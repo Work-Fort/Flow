@@ -13,9 +13,11 @@ import (
 
 	adminCmd "github.com/Work-Fort/Flow/cmd/admin"
 	auditCmd "github.com/Work-Fort/Flow/cmd/audit"
+	cliCmd "github.com/Work-Fort/Flow/cmd/cli"
 	daemonCmd "github.com/Work-Fort/Flow/cmd/daemon"
 	mcpBridgeCmd "github.com/Work-Fort/Flow/cmd/mcpbridge"
 	policyCmd "github.com/Work-Fort/Flow/cmd/policy"
+	skillsCmd "github.com/Work-Fort/Flow/cmd/skills"
 	"github.com/Work-Fort/Flow/internal/config"
 )
 
@@ -106,4 +108,8 @@ func init() {
 	rootCmd.AddCommand(daemonCmd.NewCmd())
 	rootCmd.AddCommand(mcpBridgeCmd.NewCmd())
 	rootCmd.AddCommand(policyCmd.NewCmd())
+	rootCmd.AddCommand(skillsCmd.NewCmd())
+	for _, c := range cliCmd.Commands() {
+		rootCmd.AddCommand(c)
+	}
 }

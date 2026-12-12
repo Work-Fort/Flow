@@ -39,7 +39,7 @@ func run(opts cliclient.Options) error {
 		return err
 	}
 	if tok == "" && opts.ClientCert == "" {
-		return fmt.Errorf("credentials required: provide --token/--token-file or --client-cert/--client-key")
+		return fmt.Errorf("credentials required: provide --token-file, --credentials-file, --identity, FLOW_TOKEN, or --client-cert/--client-key")
 	}
 
 	httpClient, err := opts.HTTPClient(60 * time.Second)
@@ -60,7 +60,7 @@ func run(opts cliclient.Options) error {
 		}
 
 		reqTok := tok
-		if opts.Token == "" && opts.TokenFile != "" {
+		if opts.ClientCert == "" {
 			if refreshed, rErr := opts.ReadToken(); rErr == nil && refreshed != "" {
 				reqTok = refreshed
 			}

@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: Apache-2.0
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+type externalLinkVM struct {
+	ID          string `json:"id"`
+	WorkItemID  string `json:"work_item_id"`
+	ServiceType string `json:"service_type"`
+	Adapter     string `json:"adapter"`
+	ExternalID  string `json:"external_id"`
+	URL         string `json:"url,omitempty"`
+}
+
+type workItemVM struct {
+	ID              string           `json:"id"`
+	InstanceID      string           `json:"instance_id"`
+	Title           string           `json:"title"`
+	Description     string           `json:"description"`
+	CurrentStepID   string           `json:"current_step_id"`
+	AssignedAgentID string           `json:"assigned_agent_id,omitempty"`
+	Priority        string           `json:"priority"`
+	Fields          json.RawMessage  `json:"fields,omitempty"`
+	ExternalLinks   []externalLinkVM `json:"external_links,omitempty"`
+	CreatedAt       time.Time        `json:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at"`
+}
+
+type historyVM struct {
+	ID           string    `json:"id"`
+	WorkItemID   string    `json:"work_item_id"`
+	FromStepID   string    `json:"from_step_id"`
+	ToStepID     string    `json:"to_step_id"`
+	TransitionID string    `json:"transition_id"`
+	TriggeredBy  string    `json:"triggered_by"`
+	Reason       string    `json:"reason,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
+}
+
+type approvalVM struct {
+	ID         string    `json:"id"`
+	WorkItemID string    `json:"work_item_id"`
+	StepID     string    `json:"step_id"`
+	AgentID    string    `json:"agent_id"`
+	Decision   string    `json:"decision"`
+	Comment    string    `json:"comment,omitempty"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+func newItemsCmd() *cobra.Command {
+	opts := &cliOptions{}
+	cmd := &cobra.Command{
+		Use:   "items",
+		Short: "Manage Flow work items, transitions, links, and PR sync",
+	}
+	opts.bindPersistentFlags(cmd)
+	cmd.AddCommand(
+		newItemsListCmd(opts),
+		newItemsGetCmd(opts),
+		newItemsCreateCmd(opts),
+		newItemsUpdateCmd(opts),
+		newItemsTransitionCmd(opts),
+		newItemsHistoryCmd(opts),
+		newItemsApprovalsCmd(opts),
+		newItemsLinksCmd(opts),
+		newItemsLinkCmd(opts),
+		newItemsSyncCmd(opts),
+	)
+	return cmd
+}
+
+func newItemsListCmd(opts *cliOptions) *cobra.Command {
+	var stepID, agentID, priority string
+	cmd := &cobra.Command{
+		Use:   "list <instance-id>",
+		Short: "List work items for an instance",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			reqPath := "/v1/instances/" + url.PathEscape(args[0]) + "/items"
+			q := url.Values{}
+			if stepID != "" {
+				q.Set("step_id", stepID)
+			}
+			if agentID != "" {
+				q.Set("agent_id", agentID)
+			}
+			if priority != "" {
+				q.Set("priority", priority)
+			}
+			if enc := q.Encode(); enc != "" {
+				reqPath += "?" + enc
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var items []workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, reqPath, nil, &items)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintln(tw, "ID\tSTEP\tPRIORITY\tASSIGNED\tTITLE")
+			for _, it := range items {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+					it.ID, it.CurrentStepID, it.Priority, it.AssignedAgentID, oneLine(it.Title, 60))
+			}
+			return tw.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&stepID, "step", "", "Filter by step ID")
+	cmd.Flags().StringVar(&agentID, "agent", "", "Filter by assigned agent ID")
+	cmd.Flags().StringVar(&priority, "priority", "", "Filter by priority")
+	return cmd
+}
+
+func newItemsGetCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <item-id>",
+		Short: "Get work item details",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var it workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0]), nil, &it)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintf(tw, "ID\t%s\nINSTANCE\t%s\nSTEP\t%s\nPRIORITY\t%s\nASSIGNED\t%s\nTITLE\t%s\nLINKS\t%d\n",
+				it.ID, it.InstanceID, it.CurrentStepID, it.Priority, it.AssignedAgentID, it.Title, len(it.ExternalLinks))
+			return tw.Flush()
+		},
+	}
+}
+
+func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
+	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
+	cmd := &cobra.Command{
+		Use:   "create <instance-id>",
+		Short: "Create a work item in an instance",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
+			fieldsRaw, fieldsSet, err := readJSONInput(fieldsInline, fieldsFile, c.Flags().Changed("fields"), c.Flags().Changed("fields-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
+			payload := map[string]any{"title": title}
+			if descSet {
+				payload["description"] = resolvedDesc
+			}
+			if agentID != "" {
+				payload["assigned_agent_id"] = agentID
+			}
+			if priority != "" {
+				payload["priority"] = priority
+			}
+			if fieldsSet && len(fieldsRaw) > 0 {
+				payload["fields"] = fieldsRaw
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var out workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/instances/"+url.PathEscape(args[0])+"/items", payload, &out)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "created %s (%s)\n", out.ID, out.CurrentStepID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "Work item title (required)")
+	cmd.Flags().StringVar(&desc, "description", "", "Work item description")
+	cmd.Flags().StringVar(&descFile, "description-file", "", "Read description from file (or - for stdin)")
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Assigned agent ID")
+	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority (critical, high, normal, low)")
+	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of structured fields")
+	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
+	var title, desc, descFile, agentID, fieldsInline, fieldsFile string
+	cmd := &cobra.Command{
+		Use:   "update <item-id>",
+		Short: "Update a work item's title, description, assignee, or fields",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
+			fieldsRaw, fieldsSet, err := readJSONInput(fieldsInline, fieldsFile, c.Flags().Changed("fields"), c.Flags().Changed("fields-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
+			payload := map[string]any{}
+			if title != "" {
+				payload["title"] = title
+			}
+			if descSet {
+				payload["description"] = resolvedDesc
+			}
+			if c.Flags().Changed("agent-id") {
+				payload["assigned_agent_id"] = agentID
+			}
+			if fieldsSet && len(fieldsRaw) > 0 {
+				payload["fields"] = fieldsRaw
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var out workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPatch, "/v1/items/"+url.PathEscape(args[0]), payload, &out)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "updated %s\n", out.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "Work item title")
+	cmd.Flags().StringVar(&desc, "description", "", "Work item description")
+	cmd.Flags().StringVar(&descFile, "description-file", "", "Read description from file (or - for stdin)")
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Assigned agent ID (empty string unassigns)")
+	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of fields")
+	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	return cmd
+}
+
+func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
+	var transitionID, agentID, roleID, reason string
+	cmd := &cobra.Command{
+		Use:   "transition <item-id>",
+		Short: "Transition a work item along an explicit transition ID",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			payload := map[string]any{"transition_id": transitionID}
+			if agentID != "" {
+				payload["actor_agent_id"] = agentID
+			}
+			if roleID != "" {
+				payload["actor_role_id"] = roleID
+			}
+			if reason != "" {
+				payload["reason"] = reason
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var out workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/transition", payload, &out)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s -> %s\n", out.ID, out.CurrentStepID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&transitionID, "transition", "", "Transition ID (required)")
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor agent ID (defaults to caller identity)")
+	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
+	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition")
+	_ = cmd.MarkFlagRequired("transition")
+	return cmd
+}
+
+func newItemsHistoryCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "history <item-id>",
+		Short: "Show transition history for a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var items []historyVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/history", nil, &items)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintln(tw, "TIMESTAMP\tTRANSITION\tFROM -> TO\tBY\tREASON")
+			for _, h := range items {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s -> %s\t%s\t%s\n",
+					h.Timestamp.Format(time.RFC3339), h.TransitionID, h.FromStepID, h.ToStepID, h.TriggeredBy, oneLine(h.Reason, 40))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func newItemsApprovalsCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "approvals <item-id>",
+		Short: "List gate approvals/rejections for a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var items []approvalVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/approvals", nil, &items)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintln(tw, "TIMESTAMP\tSTEP\tAGENT\tDECISION\tCOMMENT")
+			for _, a := range items {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+					a.Timestamp.Format(time.RFC3339), a.StepID, a.AgentID, a.Decision, oneLine(a.Comment, 40))
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func newItemsLinksCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "links <item-id>",
+		Short: "List external forge links attached to a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var links []externalLinkVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/links", nil, &links)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintln(tw, "ADAPTER\tTYPE\tEXTERNAL_ID\tURL")
+			for _, l := range links {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", l.Adapter, l.ServiceType, l.ExternalID, l.URL)
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
+	var adapter, serviceType, externalID, linkURL string
+	cmd := &cobra.Command{
+		Use:   "link <item-id>",
+		Short: "Attach or update an external forge link on a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var out externalLinkVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/links", map[string]string{
+				"adapter":      adapter,
+				"service_type": serviceType,
+				"external_id":  externalID,
+				"url":          linkURL,
+			}, &out)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "linked %s/%s %s -> %s\n", out.Adapter, out.ServiceType, out.ExternalID, out.WorkItemID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&adapter, "adapter", "", "Forge adapter name (combine, github)")
+	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch)")
+	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42)")
+	cmd.Flags().StringVar(&linkURL, "link-url", "", "Canonical web URL")
+	_ = cmd.MarkFlagRequired("adapter")
+	_ = cmd.MarkFlagRequired("type")
+	_ = cmd.MarkFlagRequired("external-id")
+	return cmd
+}
+
+func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "sync <item-id>",
+		Short: "Poll the linked GitHub pull request and reconcile Flow work item state",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var res struct {
+				WorkItem     workItemVM `json:"work_item"`
+				Transitioned bool       `json:"transitioned"`
+			}
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/sync", nil, &res)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "synced %s step=%s transitioned=%t\n", res.WorkItem.ID, res.WorkItem.CurrentStepID, res.Transitioned)
+			return err
+		},
+	}
+}
+
+func newApproveCmd() *cobra.Command {
+	opts := &cliOptions{}
+	cmd := newGateDecisionCmd(opts, true)
+	opts.bindPersistentFlags(cmd)
+	return cmd
+}
+
+func newRejectCmd() *cobra.Command {
+	opts := &cliOptions{}
+	cmd := newGateDecisionCmd(opts, false)
+	opts.bindPersistentFlags(cmd)
+	return cmd
+}
+
+func newGateDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
+	verb := "approve"
+	if !approve {
+		verb = "reject"
+	}
+	var agentID, comment, commentFile string
+	cmd := &cobra.Command{
+		Use:   verb + " <item-id>",
+		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			resolvedComment, commentSet, err := readTextInput(comment, commentFile, c.Flags().Changed("comment"), c.Flags().Changed("comment-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
+			payload := map[string]string{}
+			if agentID != "" {
+				payload["agent_id"] = agentID
+			}
+			if commentSet {
+				payload["comment"] = resolvedComment
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var out workItemVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/"+verb, payload, &out)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%sd %s -> %s\n", verb, out.ID, out.CurrentStepID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Reviewer/approver ID (defaults to caller identity)")
+	cmd.Flags().StringVar(&comment, "comment", "", "Decision comment")
+	cmd.Flags().StringVar(&commentFile, "comment-file", "", "Read comment from file (or - for stdin)")
+	return cmd
+}
+
+func stringsTitle(s string) string {
+	if s == "" {
+		return ""
+	}
+	return string(s[0]-('a'-'A')) + s[1:]
+}
