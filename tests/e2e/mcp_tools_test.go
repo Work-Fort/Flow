@@ -100,8 +100,17 @@ func TestMCP_ListAndGetTemplate(t *testing.T) {
 
 	var list []map[string]any
 	f.callDecode(t, "list_templates", nil, &list)
-	if len(list) != 1 {
-		t.Fatalf("list_templates: got %d, want 1", len(list))
+	if len(list) != 3 {
+		t.Fatalf("list_templates: got %d, want 3", len(list))
+	}
+	var foundTemplate bool
+	for _, tpl := range list {
+		if tpl["id"] == f.templateID {
+			foundTemplate = true
+		}
+	}
+	if !foundTemplate {
+		t.Fatalf("list_templates missing created template %q: %+v", f.templateID, list)
 	}
 
 	var got map[string]any

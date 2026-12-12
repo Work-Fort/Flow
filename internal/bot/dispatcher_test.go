@@ -87,6 +87,18 @@ func (f *fakeStore) RecordTransition(_ context.Context, _ *domain.TransitionHist
 func (f *fakeStore) GetTransitionHistory(_ context.Context, _ string) ([]*domain.TransitionHistory, error) {
 	panic("unimplemented")
 }
+func (f *fakeStore) UpsertExternalLink(_ context.Context, _ *domain.ExternalLink) error {
+	panic("unimplemented")
+}
+func (f *fakeStore) ListExternalLinks(_ context.Context, _ string) ([]domain.ExternalLink, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) FindWorkItemByExternalLink(_ context.Context, _, _, _ string) (*domain.WorkItem, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) ListExternalLinksByAdapter(_ context.Context, _, _ string) ([]domain.ExternalLink, error) {
+	panic("unimplemented")
+}
 func (f *fakeStore) RecordApproval(_ context.Context, _ *domain.Approval) error {
 	panic("unimplemented")
 }

@@ -4,6 +4,7 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -525,5 +526,76 @@ func TestStore_ListWorkItemsByAgent(t *testing.T) {
 		if it.AssignedAgentID != agentID {
 			t.Errorf("item %s assigned to %s, want %s", it.ID, it.AssignedAgentID, agentID)
 		}
+	}
+}
+
+func TestPostgresStore_ForgePersistenceAndNoSelfApproval(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+
+	tplID := newID("tpl")
+	step1ID := newID("stp")
+	step2ID := newID("stp")
+	tpl := &domain.WorkflowTemplate{
+		ID:      tplID,
+		Name:    "pg-gate-test-" + tplID,
+		Version: 1,
+		Steps: []domain.Step{
+			{ID: step1ID, TemplateID: tplID, Key: "req", Name: "Req", Type: domain.StepTypeTask, Position: 0},
+			{
+				ID: step2ID, TemplateID: tplID, Key: "gate", Name: "Gate", Type: domain.StepTypeGate, Position: 1,
+				Approval: &domain.ApprovalConfig{
+					Mode: domain.ApprovalModeAny, RequiredApprovers: 1, NoSelfApproval: true,
+				},
+			},
+		},
+	}
+	if err := store.CreateTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	gotTpl, err := store.GetTemplate(ctx, tplID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTpl.Steps[1].Approval == nil || !gotTpl.Steps[1].Approval.NoSelfApproval {
+		t.Fatalf("expected NoSelfApproval=true, got %+v", gotTpl.Steps[1].Approval)
+	}
+
+	instID := newID("ins")
+	inst := &domain.WorkflowInstance{
+		ID: instID, TemplateID: tplID, TemplateVersion: 1, TeamID: "team_1", Name: "pg-inst",
+		IntegrationConfigs: []domain.IntegrationConfig{
+			{ID: newID("ic"), InstanceID: instID, AdapterType: "combine", Config: json.RawMessage(`{"repo":"org/app"}`)},
+		},
+	}
+	if err := store.CreateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	gotInst, err := store.GetInstance(ctx, instID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotInst.IntegrationConfigs) != 1 || gotInst.IntegrationConfigs[0].AdapterType != "combine" {
+		t.Fatalf("IntegrationConfigs = %+v", gotInst.IntegrationConfigs)
+	}
+
+	wiID := newID("wi")
+	if err := store.CreateWorkItem(ctx, &domain.WorkItem{
+		ID: wiID, InstanceID: instID, Title: "pg-item", CurrentStepID: step1ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	extID := "org/pub#" + newID("pr")
+	link := &domain.ExternalLink{
+		WorkItemID: wiID, ServiceType: "pull_request", Adapter: "github",
+		ExternalID: extID, URL: "https://github.com/org/pub/pull/1",
+	}
+	if err := store.UpsertExternalLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	found, err := store.FindWorkItemByExternalLink(ctx, "github", "pull_request", extID)
+	if err != nil || found.ID != wiID {
+		t.Fatalf("FindWorkItemByExternalLink = (%+v, %v)", found, err)
 	}
 }

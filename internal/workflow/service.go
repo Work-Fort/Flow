@@ -21,6 +21,7 @@ type Service struct {
 	store    domain.Store
 	identity domain.IdentityProvider
 	chat     domain.ChatProvider
+	forges   *domain.ForgeRegistry
 }
 
 // New creates a new Service. identity and chat may each be nil — if so,
@@ -32,6 +33,13 @@ func New(store domain.Store, identity domain.IdentityProvider) *Service {
 // WithChat sets the optional ChatProvider. Returns s for chaining.
 func (s *Service) WithChat(chat domain.ChatProvider) *Service {
 	s.chat = chat
+	return s
+}
+
+// WithForges sets the optional ForgeRegistry for outbound Combine/GitHub hooks
+// and PR state synchronization. Returns s for chaining.
+func (s *Service) WithForges(r *domain.ForgeRegistry) *Service {
+	s.forges = r
 	return s
 }
 
@@ -48,6 +56,7 @@ type TransitionRequest struct {
 type ApproveRequest struct {
 	WorkItemID string
 	AgentID    string
+	CallerID   string
 	Comment    string
 }
 
@@ -177,7 +186,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	s.fireTransitionHooks(ctx, tmpl, w, tr.ID)
+	s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
 
 	return s.store.GetWorkItem(ctx, w.ID)
 }
@@ -193,12 +202,22 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		return nil, err
 	}
 
-	currentStep, tmpl, err := s.loadCurrentStep(ctx, w)
+	currentStep, tmpl, inst, err := s.loadCurrentContext(ctx, w)
 	if err != nil {
 		return nil, err
 	}
 	if currentStep == nil || currentStep.Type != domain.StepTypeGate {
 		return nil, domain.ErrNotAtGateStep
+	}
+
+	// Enforce no self-approval on gates requiring independent review (such as access-request).
+	if currentStep.Approval != nil && currentStep.Approval.NoSelfApproval {
+		if requester := stringField(w.Fields, "requester"); requester != "" {
+			if strings.EqualFold(requester, strings.TrimSpace(req.AgentID)) ||
+				(strings.TrimSpace(req.CallerID) != "" && strings.EqualFold(requester, strings.TrimSpace(req.CallerID))) {
+				return nil, fmt.Errorf("%w: self-approval is not permitted", domain.ErrPermissionDenied)
+			}
+		}
 	}
 
 	// Approver role check.
@@ -319,9 +338,25 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := s.store.RecordTransition(ctx, h); err != nil {
 					return nil, err
 				}
-				s.fireTransitionHooks(ctx, tmpl, w, chosen.ID)
+				s.fireTransitionHooks(ctx, tmpl, inst, w, chosen.ID)
 			}
 		}
+	}
+
+	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventAccessRequestApproved,
+			AgentID:    req.AgentID,
+			WorkflowID: w.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": w.ID,
+				"approver":     req.AgentID,
+				"requester":    stringField(w.Fields, "requester"),
+				"target_repo":  stringField(w.Fields, "target_repo"),
+				"scope":        stringField(w.Fields, "scope"),
+				"comment":      req.Comment,
+			}),
+		})
 	}
 
 	return s.store.GetWorkItem(ctx, w.ID)
@@ -338,7 +373,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		return nil, err
 	}
 
-	currentStep, tmpl, err := s.loadCurrentStep(ctx, w)
+	currentStep, tmpl, inst, err := s.loadCurrentContext(ctx, w)
 	if err != nil {
 		return nil, err
 	}
@@ -387,32 +422,217 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				if err := s.store.RecordTransition(ctx, h); err != nil {
 					return nil, err
 				}
-				s.fireTransitionHooks(ctx, tmpl, w, tr.ID)
+				s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
 				break
 			}
 		}
 	}
 
+	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventAccessRequestRejected,
+			AgentID:    req.AgentID,
+			WorkflowID: w.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": w.ID,
+				"approver":     req.AgentID,
+				"requester":    stringField(w.Fields, "requester"),
+				"target_repo":  stringField(w.Fields, "target_repo"),
+				"comment":      req.Comment,
+			}),
+		})
+	}
+
 	return s.store.GetWorkItem(ctx, w.ID)
 }
 
-// loadCurrentStep returns the Step the work item is currently at and the
-// full template it belongs to.
-func (s *Service) loadCurrentStep(ctx context.Context, w *domain.WorkItem) (*domain.Step, *domain.WorkflowTemplate, error) {
+// HandleGitHubPRState reconciles a work item with an authoritative GitHub PR
+// snapshot (from POST /v1/webhooks/github or outbound polling). When the PR is
+// merged and the workflow instance explicitly opts in via github config
+// auto_close_on_pr_merge=true, the work item transitions to Done recording
+// triggeredBy in transition_history and the audit sink. Unmerged closes update
+// metadata without closing the work item.
+func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr *domain.ForgePullRequest, triggeredBy string) (*domain.WorkItem, bool, error) {
+	if pr == nil {
+		return nil, false, fmt.Errorf("%w: pull request snapshot is required", domain.ErrValidation)
+	}
+	w, err := s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, err
+	}
+	_, tmpl, inst, err := s.loadCurrentContext(ctx, w)
+	if err != nil {
+		return nil, false, err
+	}
+
+	ghCfg := instanceConfig(inst, "github")
+	fields := decodeFieldsMap(w.Fields)
+	if pr.Number > 0 {
+		fields["github_pr_number"] = pr.Number
+	}
+	if pr.URL != "" {
+		fields["github_pr_url"] = pr.URL
+	}
+	if pr.State != "" {
+		fields["github_pr_state"] = pr.State
+	}
+	fields["github_pr_merged"] = pr.Merged
+	if pr.HeadSHA != "" {
+		fields["github_pr_head_sha"] = pr.HeadSHA
+	}
+	if err := s.saveItemFields(ctx, w, fields); err != nil {
+		return nil, false, err
+	}
+
+	if pr.Number > 0 {
+		if repo := firstNonEmpty(stringField(w.Fields, "github_repo"), ghCfg.Repo); repo != "" {
+			_ = s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
+				WorkItemID:  w.ID,
+				ServiceType: "pull_request",
+				Adapter:     "github",
+				ExternalID:  fmt.Sprintf("%s#%d", repo, pr.Number),
+				URL:         pr.URL,
+			})
+		}
+	}
+
+	transitioned := false
+	if pr.Merged && ghCfg.AutoCloseOnPRMerge {
+		if tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey); tr != nil {
+			fromStep := w.CurrentStepID
+			w.CurrentStepID = tr.ToStepID
+			if err := s.store.UpdateWorkItem(ctx, w); err != nil {
+				return nil, false, err
+			}
+			actor := strings.TrimSpace(triggeredBy)
+			if actor == "" {
+				actor = "system:github-sync"
+			}
+			h := &domain.TransitionHistory{
+				ID:           newID("th"),
+				WorkItemID:   w.ID,
+				FromStepID:   fromStep,
+				ToStepID:     tr.ToStepID,
+				TransitionID: tr.ID,
+				TriggeredBy:  actor,
+				Reason:       fmt.Sprintf("GitHub PR #%d merged", pr.Number),
+			}
+			if err := s.store.RecordTransition(ctx, h); err != nil {
+				return nil, false, err
+			}
+			s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
+			transitioned = true
+		}
+	}
+
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type:       domain.AuditEventGitHubPRSynced,
+		AgentID:    triggeredBy,
+		WorkflowID: w.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{
+			"work_item_id": w.ID,
+			"pr_number":    pr.Number,
+			"state":        pr.State,
+			"merged":       pr.Merged,
+			"transitioned": transitioned,
+		}),
+	})
+
+	updated, err := s.store.GetWorkItem(ctx, w.ID)
+	if err != nil {
+		return nil, transitioned, err
+	}
+	return updated, transitioned, nil
+}
+
+// SyncGitHubPullRequest queries the configured GitHub adapter for the work item's
+// linked pull request and reconciles its state via HandleGitHubPRState.
+func (s *Service) SyncGitHubPullRequest(ctx context.Context, workItemID, triggeredBy string) (*domain.WorkItem, bool, error) {
+	if s.forges == nil {
+		return nil, false, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
+	}
+	forge, ok := s.forges.Get("github")
+	if !ok {
+		return nil, false, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
+	}
+	w, err := s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, err
+	}
+	_, _, inst, err := s.loadCurrentContext(ctx, w)
+	if err != nil {
+		return nil, false, err
+	}
+	repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, w, "github", "pull_request")
+	if !ok {
+		return nil, false, fmt.Errorf("%w: work item %q has no linked GitHub pull request", domain.ErrNotFound, workItemID)
+	}
+	pr, err := forge.GetPullRequest(ctx, repo, num)
+	if err != nil {
+		return nil, false, err
+	}
+	return s.HandleGitHubPRState(ctx, workItemID, pr, triggeredBy)
+}
+
+func findCloseTransition(tmpl *domain.WorkflowTemplate, currentStepID, configuredKey string) *domain.Transition {
+	if tmpl == nil {
+		return nil
+	}
+	wantKey := strings.TrimSpace(configuredKey)
+	if wantKey == "" {
+		wantKey = "merge_close"
+	}
+	stepKeys := make(map[string]string, len(tmpl.Steps))
+	for _, st := range tmpl.Steps {
+		stepKeys[st.ID] = st.Key
+	}
+	for i := range tmpl.Transitions {
+		tr := &tmpl.Transitions[i]
+		if tr.FromStepID != currentStepID {
+			continue
+		}
+		if tr.Key == wantKey {
+			return tr
+		}
+	}
+	if strings.TrimSpace(configuredKey) == "" {
+		for i := range tmpl.Transitions {
+			tr := &tmpl.Transitions[i]
+			if tr.FromStepID == currentStepID && stepKeys[tr.ToStepID] == "done" {
+				return tr
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) recordAudit(ctx context.Context, inst *domain.WorkflowInstance, e domain.AuditEvent) {
+	if s.store == nil {
+		return
+	}
+	if inst != nil && inst.ProjectID != "" && e.Project == "" {
+		if p, err := s.store.GetProject(ctx, inst.ProjectID); err == nil && p != nil {
+			e.Project = p.Name
+		}
+	}
+	_ = s.store.RecordAuditEvent(ctx, &e)
+}
+
+func (s *Service) loadCurrentContext(ctx context.Context, w *domain.WorkItem) (*domain.Step, *domain.WorkflowTemplate, *domain.WorkflowInstance, error) {
 	inst, err := s.store.GetInstance(ctx, w.InstanceID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, inst, err
 	}
 	for i := range tmpl.Steps {
 		if tmpl.Steps[i].ID == w.CurrentStepID {
-			return &tmpl.Steps[i], tmpl, nil
+			return &tmpl.Steps[i], tmpl, inst, nil
 		}
 	}
-	return nil, tmpl, nil
+	return nil, tmpl, inst, nil
 }
 
 // checkActorHasRole returns nil if agentID has roleID, domain.ErrPermissionDenied

@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -207,4 +210,70 @@ func (s *Store) GetTransitionHistory(ctx context.Context, workItemID string) ([]
 		history = append(history, &h)
 	}
 	return history, rows.Err()
+}
+
+func (s *Store) UpsertExternalLink(ctx context.Context, link *domain.ExternalLink) error {
+	if link.ID == "" {
+		link.ID = "ext_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO external_links (id, work_item_id, service_type, adapter, external_id, url)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (work_item_id, adapter, service_type, external_id) DO UPDATE SET url = excluded.url`,
+		link.ID, link.WorkItemID, link.ServiceType, link.Adapter, link.ExternalID, link.URL)
+	if err != nil {
+		return fmt.Errorf("upsert external_link: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ListExternalLinks(ctx context.Context, workItemID string) ([]domain.ExternalLink, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, work_item_id, service_type, adapter, external_id, url
+		FROM external_links WHERE work_item_id = ? ORDER BY id`, workItemID)
+	if err != nil {
+		return nil, fmt.Errorf("list external_links: %w", err)
+	}
+	defer rows.Close()
+	return scanExternalLinks(rows)
+}
+
+func (s *Store) FindWorkItemByExternalLink(ctx context.Context, adapter, serviceType, externalID string) (*domain.WorkItem, error) {
+	var workItemID string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT work_item_id FROM external_links
+		WHERE adapter = ? AND service_type = ? AND external_id = ?
+		ORDER BY id DESC LIMIT 1`,
+		adapter, serviceType, externalID).Scan(&workItemID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: external link %s/%s/%s", domain.ErrNotFound, adapter, serviceType, externalID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find work_item by external_link: %w", err)
+	}
+	return s.GetWorkItem(ctx, workItemID)
+}
+
+func (s *Store) ListExternalLinksByAdapter(ctx context.Context, adapter, serviceType string) ([]domain.ExternalLink, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, work_item_id, service_type, adapter, external_id, url
+		FROM external_links WHERE adapter = ? AND service_type = ? ORDER BY id`,
+		adapter, serviceType)
+	if err != nil {
+		return nil, fmt.Errorf("list external_links by adapter: %w", err)
+	}
+	defer rows.Close()
+	return scanExternalLinks(rows)
+}
+
+func scanExternalLinks(rows *sql.Rows) ([]domain.ExternalLink, error) {
+	var links []domain.ExternalLink
+	for rows.Next() {
+		var link domain.ExternalLink
+		if err := rows.Scan(&link.ID, &link.WorkItemID, &link.ServiceType, &link.Adapter, &link.ExternalID, &link.URL); err != nil {
+			return nil, fmt.Errorf("scan external_link: %w", err)
+		}
+		links = append(links, link)
+	}
+	return links, rows.Err()
 }

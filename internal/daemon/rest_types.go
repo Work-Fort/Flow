@@ -38,6 +38,7 @@ type stepApprovalResponse struct {
 	RequiredApprovers int    `json:"required_approvers"`
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
+	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
 }
 
 type transitionResponse struct {
@@ -51,15 +52,42 @@ type transitionResponse struct {
 	RequiredRoleID string `json:"required_role_id,omitempty"`
 }
 
+type integrationHookIO struct {
+	ID           string          `json:"id,omitempty"`
+	TemplateID   string          `json:"template_id,omitempty"`
+	TransitionID string          `json:"transition_id"`
+	Event        string          `json:"event,omitempty"`
+	AdapterType  string          `json:"adapter_type"`
+	Action       string          `json:"action"`
+	Config       json.RawMessage `json:"config,omitempty"`
+}
+
+type integrationConfigIO struct {
+	ID          string          `json:"id,omitempty"`
+	InstanceID  string          `json:"instance_id,omitempty"`
+	AdapterType string          `json:"adapter_type"`
+	Config      json.RawMessage `json:"config"`
+}
+
+type externalLinkResponse struct {
+	ID          string `json:"id"`
+	WorkItemID  string `json:"work_item_id"`
+	ServiceType string `json:"service_type"`
+	Adapter     string `json:"adapter"`
+	ExternalID  string `json:"external_id"`
+	URL         string `json:"url,omitempty"`
+}
+
 type templateDetailResponse struct {
-	ID          string               `json:"id"`
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	Version     int                  `json:"version"`
-	Steps       []stepResponse       `json:"steps"`
-	Transitions []transitionResponse `json:"transitions"`
-	CreatedAt   time.Time            `json:"created_at"`
-	UpdatedAt   time.Time            `json:"updated_at"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	Description      string               `json:"description"`
+	Version          int                  `json:"version"`
+	Steps            []stepResponse       `json:"steps"`
+	Transitions      []transitionResponse `json:"transitions"`
+	IntegrationHooks []integrationHookIO  `json:"integration_hooks,omitempty"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
 }
 
 type TemplateOutput struct {
@@ -90,6 +118,8 @@ type PatchTemplateInput struct {
 		// set. Each Transition's TemplateID is overwritten with the
 		// URL path's id.
 		Transitions []transitionInput `json:"transitions,omitempty"`
+		// IntegrationHooks, when non-nil, REPLACES the template's hook set.
+		IntegrationHooks []integrationHookIO `json:"integration_hooks,omitempty"`
 	}
 }
 
@@ -108,6 +138,7 @@ type stepApprovalInput struct {
 	RequiredApprovers int    `json:"required_approvers"`
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
+	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
 }
 
 type transitionInput struct {
@@ -123,15 +154,16 @@ type transitionInput struct {
 // --- instances ---
 
 type instanceResponse struct {
-	ID              string    `json:"id"`
-	TemplateID      string    `json:"template_id"`
-	TemplateVersion int       `json:"template_version"`
-	TeamID          string    `json:"team_id"`
-	ProjectID       string    `json:"project_id,omitempty"`
-	Name            string    `json:"name"`
-	Status          string    `json:"status"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                 string                `json:"id"`
+	TemplateID         string                `json:"template_id"`
+	TemplateVersion    int                   `json:"template_version"`
+	TeamID             string                `json:"team_id"`
+	ProjectID          string                `json:"project_id,omitempty"`
+	Name               string                `json:"name"`
+	Status             string                `json:"status"`
+	IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty"`
+	CreatedAt          time.Time             `json:"created_at"`
+	UpdatedAt          time.Time             `json:"updated_at"`
 }
 
 type InstanceOutput struct {
@@ -148,34 +180,37 @@ type ListInstancesInput struct {
 
 type CreateInstanceInput struct {
 	Body struct {
-		TemplateID string `json:"template_id" doc:"Template ID" minLength:"1"`
-		TeamID     string `json:"team_id" doc:"Team ID" minLength:"1"`
-		ProjectID  string `json:"project_id,omitempty" doc:"Project ID (optional — links instance to a project)"`
-		Name       string `json:"name" doc:"Instance name" minLength:"1"`
+		TemplateID         string                `json:"template_id" doc:"Template ID" minLength:"1"`
+		TeamID             string                `json:"team_id" doc:"Team ID" minLength:"1"`
+		ProjectID          string                `json:"project_id,omitempty" doc:"Project ID (optional — links instance to a project)"`
+		Name               string                `json:"name" doc:"Instance name" minLength:"1"`
+		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Adapter integration configs"`
 	}
 }
 
 type PatchInstanceInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Name   string `json:"name,omitempty" doc:"Instance name"`
-		Status string `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
+		Name               string                `json:"name,omitempty" doc:"Instance name"`
+		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
+		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
 	}
 }
 
 // --- work items ---
 
 type workItemResponse struct {
-	ID              string          `json:"id"`
-	InstanceID      string          `json:"instance_id"`
-	Title           string          `json:"title"`
-	Description     string          `json:"description"`
-	CurrentStepID   string          `json:"current_step_id"`
-	AssignedAgentID string          `json:"assigned_agent_id,omitempty"`
-	Priority        string          `json:"priority"`
-	Fields          json.RawMessage `json:"fields,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	ID              string                 `json:"id"`
+	InstanceID      string                 `json:"instance_id"`
+	Title           string                 `json:"title"`
+	Description     string                 `json:"description"`
+	CurrentStepID   string                 `json:"current_step_id"`
+	AssignedAgentID string                 `json:"assigned_agent_id,omitempty"`
+	Priority        string                 `json:"priority"`
+	Fields          json.RawMessage        `json:"fields,omitempty"`
+	ExternalLinks   []externalLinkResponse `json:"external_links,omitempty"`
+	CreatedAt       time.Time              `json:"created_at"`
+	UpdatedAt       time.Time              `json:"updated_at"`
 }
 
 type historyResponse struct {
@@ -220,10 +255,11 @@ type ListWorkItemsInput struct {
 type CreateWorkItemInput struct {
 	ID   string `path:"id" doc:"Instance ID"`
 	Body struct {
-		Title           string `json:"title" doc:"Work item title" minLength:"1"`
-		Description     string `json:"description,omitempty" doc:"Work item description"`
-		AssignedAgentID string `json:"assigned_agent_id,omitempty" doc:"Assigned agent ID"`
-		Priority        string `json:"priority,omitempty" doc:"Priority" enum:"critical,high,normal,low"`
+		Title           string          `json:"title" doc:"Work item title" minLength:"1"`
+		Description     string          `json:"description,omitempty" doc:"Work item description"`
+		AssignedAgentID string          `json:"assigned_agent_id,omitempty" doc:"Assigned agent ID"`
+		Priority        string          `json:"priority,omitempty" doc:"Priority" enum:"critical,high,normal,low"`
+		Fields          json.RawMessage `json:"fields,omitempty" doc:"Structured metadata fields"`
 	}
 }
 
@@ -241,8 +277,8 @@ type TransitionWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
 		TransitionID string `json:"transition_id" doc:"Transition ID" minLength:"1"`
-		ActorAgentID string `json:"actor_agent_id" doc:"Actor agent ID" minLength:"1"`
-		ActorRoleID  string `json:"actor_role_id" doc:"Actor role ID" minLength:"1"`
+		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Actor agent ID (defaults to authenticated caller)"`
+		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Actor role ID"`
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition"`
 	}
 }
@@ -250,7 +286,7 @@ type TransitionWorkItemInput struct {
 type ApproveWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		AgentID string `json:"agent_id" doc:"Agent ID" minLength:"1"`
+		AgentID string `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
 		Comment string `json:"comment,omitempty" doc:"Approval comment"`
 	}
 }
@@ -258,8 +294,33 @@ type ApproveWorkItemInput struct {
 type RejectWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		AgentID string `json:"agent_id" doc:"Agent ID" minLength:"1"`
+		AgentID string `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
 		Comment string `json:"comment,omitempty" doc:"Rejection comment"`
+	}
+}
+
+type ExternalLinkListOutput struct {
+	Body []externalLinkResponse
+}
+
+type ExternalLinkOutput struct {
+	Body externalLinkResponse
+}
+
+type UpsertExternalLinkInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		ServiceType string `json:"service_type" doc:"External object type (issue, pull_request, branch)" minLength:"1"`
+		Adapter     string `json:"adapter" doc:"Forge adapter name (combine, github)" minLength:"1"`
+		ExternalID  string `json:"external_id" doc:"External identifier (e.g. owner/repo#42)" minLength:"1"`
+		URL         string `json:"url,omitempty" doc:"Canonical web URL"`
+	}
+}
+
+type SyncWorkItemOutput struct {
+	Body struct {
+		WorkItem     workItemResponse `json:"work_item"`
+		Transitioned bool             `json:"transitioned"`
 	}
 }
 

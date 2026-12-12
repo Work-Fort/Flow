@@ -3,11 +3,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -39,6 +42,12 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrProjectHasBot):
 		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrInvalidState):
+		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrValidation):
+		return huma.NewError(http.StatusBadRequest, err.Error())
+	case errors.Is(err, domain.ErrRuntimeUnavailable):
+		return huma.NewError(http.StatusBadGateway, err.Error())
 	default:
 		return huma.NewError(http.StatusInternalServerError, "internal error")
 	}
@@ -59,6 +68,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				RequiredApprovers: s.Approval.RequiredApprovers,
 				ApproverRoleID:    s.Approval.ApproverRoleID,
 				RejectionStepID:   s.Approval.RejectionStepID,
+				NoSelfApproval:    s.Approval.NoSelfApproval,
 			}
 		}
 		steps[i] = sr
@@ -71,9 +81,16 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 			Guard: tr.Guard, RequiredRoleID: tr.RequiredRoleID,
 		}
 	}
+	hooks := make([]integrationHookIO, len(t.IntegrationHooks))
+	for i, h := range t.IntegrationHooks {
+		hooks[i] = integrationHookIO{
+			ID: h.ID, TemplateID: h.TemplateID, TransitionID: h.TransitionID,
+			Event: h.Event, AdapterType: h.AdapterType, Action: h.Action, Config: h.Config,
+		}
+	}
 	return templateDetailResponse{
 		ID: t.ID, Name: t.Name, Description: t.Description, Version: t.Version,
-		Steps: steps, Transitions: transitions,
+		Steps: steps, Transitions: transitions, IntegrationHooks: hooks,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -86,20 +103,44 @@ func templateHeaderToResponse(t *domain.WorkflowTemplate) templateResponse {
 }
 
 func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
+	cfgs := make([]integrationConfigIO, len(i.IntegrationConfigs))
+	for idx, c := range i.IntegrationConfigs {
+		cfgs[idx] = integrationConfigIO{
+			ID: c.ID, InstanceID: c.InstanceID, AdapterType: c.AdapterType, Config: c.Config,
+		}
+	}
 	return instanceResponse{
 		ID: i.ID, TemplateID: i.TemplateID, TemplateVersion: i.TemplateVersion,
 		TeamID: i.TeamID, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
-		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt,
+		IntegrationConfigs: cfgs,
+		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
 }
 
 func workItemToResponse(w *domain.WorkItem) workItemResponse {
+	links := make([]externalLinkResponse, len(w.ExternalLinks))
+	for i, l := range w.ExternalLinks {
+		links[i] = externalLinkResponse{
+			ID: l.ID, WorkItemID: l.WorkItemID, ServiceType: l.ServiceType,
+			Adapter: l.Adapter, ExternalID: l.ExternalID, URL: l.URL,
+		}
+	}
 	return workItemResponse{
 		ID: w.ID, InstanceID: w.InstanceID, Title: w.Title, Description: w.Description,
 		CurrentStepID: w.CurrentStepID, AssignedAgentID: w.AssignedAgentID,
-		Priority: string(w.Priority), Fields: w.Fields,
+		Priority: string(w.Priority), Fields: w.Fields, ExternalLinks: links,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 	}
+}
+
+func resolveActorFromContext(ctx context.Context, explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if id, ok := flowauth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.CanonicalName()) != "" {
+		return strings.TrimSpace(id.CanonicalName())
+	}
+	return "anonymous"
 }
 
 func historyToResponse(h *domain.TransitionHistory) historyResponse {
@@ -219,6 +260,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 						RequiredApprovers: s.Approval.RequiredApprovers,
 						ApproverRoleID:    s.Approval.ApproverRoleID,
 						RejectionStepID:   s.Approval.RejectionStepID,
+						NoSelfApproval:    s.Approval.NoSelfApproval,
 					}
 				}
 				existing.Steps[i] = step
@@ -232,6 +274,23 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 					Name: tr.Name, FromStepID: tr.FromStepID,
 					ToStepID: tr.ToStepID, Guard: tr.Guard,
 					RequiredRoleID: tr.RequiredRoleID,
+				}
+			}
+		}
+		if input.Body.IntegrationHooks != nil {
+			existing.IntegrationHooks = make([]domain.IntegrationHook, len(input.Body.IntegrationHooks))
+			for i, h := range input.Body.IntegrationHooks {
+				hid := strings.TrimSpace(h.ID)
+				if hid == "" {
+					hid = NewID("ih")
+				}
+				ev := strings.TrimSpace(h.Event)
+				if ev == "" {
+					ev = "on_transition"
+				}
+				existing.IntegrationHooks[i] = domain.IntegrationHook{
+					ID: hid, TemplateID: input.ID, TransitionID: h.TransitionID,
+					Event: ev, AdapterType: h.AdapterType, Action: h.Action, Config: h.Config,
 				}
 			}
 		}
@@ -260,6 +319,30 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			return nil, mapDomainErr(err)
 		}
 		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "seed-templates",
+		Method:      http.MethodPost,
+		Path:        "/v1/templates/seed",
+		Summary:     "Idempotently seed built-in Flow workflow templates",
+		Tags:        []string{"Templates"},
+	}, func(ctx context.Context, _ *struct{}) (*TemplateListOutput, error) {
+		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
+			return nil, err
+		}
+		if err := workflow.SeedBuiltinTemplates(ctx, store); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		templates, err := store.ListTemplates(ctx)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		resp := make([]templateResponse, len(templates))
+		for i, t := range templates {
+			resp[i] = templateHeaderToResponse(t)
+		}
+		return &TemplateListOutput{Body: resp}, nil
 	})
 }
 
@@ -303,14 +386,16 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		instID := NewID("ins")
 		inst := &domain.WorkflowInstance{
-			ID:              NewID("ins"),
-			TemplateID:      input.Body.TemplateID,
-			TemplateVersion: tmpl.Version,
-			TeamID:          input.Body.TeamID,
-			ProjectID:       input.Body.ProjectID,
-			Name:            input.Body.Name,
-			Status:          domain.InstanceStatusActive,
+			ID:                 instID,
+			TemplateID:         input.Body.TemplateID,
+			TemplateVersion:    tmpl.Version,
+			TeamID:             input.Body.TeamID,
+			ProjectID:          input.Body.ProjectID,
+			Name:               input.Body.Name,
+			Status:             domain.InstanceStatusActive,
+			IntegrationConfigs: toDomainIntegrationConfigs(instID, input.Body.IntegrationConfigs),
 		}
 		if err := store.CreateInstance(ctx, inst); err != nil {
 			return nil, mapDomainErr(err)
@@ -358,6 +443,11 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		if input.Body.Status != "" {
 			existing.Status = domain.InstanceStatus(input.Body.Status)
+		}
+		if input.Body.IntegrationConfigs != nil {
+			existing.IntegrationConfigs = toDomainIntegrationConfigs(existing.ID, input.Body.IntegrationConfigs)
+		} else {
+			existing.IntegrationConfigs = nil
 		}
 		if err := store.UpdateInstance(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
@@ -417,6 +507,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			CurrentStepID:   firstStep.ID,
 			AssignedAgentID: input.Body.AssignedAgentID,
 			Priority:        priority,
+			Fields:          enrichRequesterField(ctx, inst, input.Body.Fields),
 		}
 		if err := store.CreateWorkItem(ctx, w); err != nil {
 			return nil, mapDomainErr(err)
@@ -522,6 +613,101 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		return &WorkItemHistoryOutput{Body: resp}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-work-item-links",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/links",
+		Summary:     "List external forge links for a work item",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, input *IDPathInput) (*ExternalLinkListOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		links, err := store.ListExternalLinks(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		resp := make([]externalLinkResponse, len(links))
+		for i, l := range links {
+			resp[i] = externalLinkResponse{
+				ID: l.ID, WorkItemID: l.WorkItemID, ServiceType: l.ServiceType,
+				Adapter: l.Adapter, ExternalID: l.ExternalID, URL: l.URL,
+			}
+		}
+		return &ExternalLinkListOutput{Body: resp}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "upsert-work-item-link",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/links",
+		Summary:     "Attach or update an external forge link on a work item",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, input *UpsertExternalLinkInput) (*ExternalLinkOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if _, err := store.GetWorkItem(ctx, input.ID); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		link := &domain.ExternalLink{
+			WorkItemID:  input.ID,
+			ServiceType: input.Body.ServiceType,
+			Adapter:     input.Body.Adapter,
+			ExternalID:  input.Body.ExternalID,
+			URL:         input.Body.URL,
+		}
+		if err := store.UpsertExternalLink(ctx, link); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &ExternalLinkOutput{Body: externalLinkResponse{
+			ID: link.ID, WorkItemID: link.WorkItemID, ServiceType: link.ServiceType,
+			Adapter: link.Adapter, ExternalID: link.ExternalID, URL: link.URL,
+		}}, nil
+	})
+}
+
+func toDomainIntegrationConfigs(instID string, in []integrationConfigIO) []domain.IntegrationConfig {
+	if in == nil {
+		return nil
+	}
+	out := make([]domain.IntegrationConfig, len(in))
+	for idx, c := range in {
+		id := strings.TrimSpace(c.ID)
+		if id == "" {
+			id = NewID("ic")
+		}
+		out[idx] = domain.IntegrationConfig{
+			ID:          id,
+			InstanceID:  instID,
+			AdapterType: c.AdapterType,
+			Config:      c.Config,
+		}
+	}
+	return out
+}
+
+func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, raw json.RawMessage) json.RawMessage {
+	fields := map[string]any{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &fields)
+	}
+	if id, ok := flowauth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.CanonicalName()) != "" {
+		caller := strings.TrimSpace(id.CanonicalName())
+		isAR := inst != nil && inst.TemplateID == workflow.BuiltinAccessRequestTemplateID
+		if arFlag, ok := fields["access_request"].(bool); ok && arFlag {
+			isAR = true
+		}
+		if isAR || fields["requester"] == nil || fields["requester"] == "" {
+			fields["requester"] = caller
+		}
+	}
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return b
 }
 
 // --- transition routes ---
@@ -540,7 +726,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		updated, err := svc.TransitionItem(ctx, workflow.TransitionRequest{
 			WorkItemID:   input.ID,
 			TransitionID: input.Body.TransitionID,
-			ActorAgentID: input.Body.ActorAgentID,
+			ActorAgentID: resolveActorFromContext(ctx, input.Body.ActorAgentID),
 			ActorRoleID:  input.Body.ActorRoleID,
 			Reason:       input.Body.Reason,
 		})
@@ -548,6 +734,26 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			return nil, mapDomainErr(err)
 		}
 		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "sync-work-item",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/sync",
+		Summary:     "Poll linked GitHub PR status and reconcile work item state",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, input *IDPathInput) (*SyncWorkItemOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		updated, transitioned, err := svc.SyncGitHubPullRequest(ctx, input.ID, "system:github-sync")
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := &SyncWorkItemOutput{}
+		out.Body.WorkItem = workItemToResponse(updated)
+		out.Body.Transitioned = transitioned
+		return out, nil
 	})
 }
 
@@ -564,9 +770,14 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		var callerID string
+		if id, ok := flowauth.IdentityFromContext(ctx); ok {
+			callerID = id.CanonicalName()
+		}
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
 			WorkItemID: input.ID,
-			AgentID:    input.Body.AgentID,
+			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
+			CallerID:   callerID,
 			Comment:    input.Body.Comment,
 		})
 		if err != nil {
@@ -587,7 +798,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		updated, err := svc.RejectItem(ctx, workflow.RejectRequest{
 			WorkItemID: input.ID,
-			AgentID:    input.Body.AgentID,
+			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
 			Comment:    input.Body.Comment,
 		})
 		if err != nil {

@@ -18,18 +18,29 @@ func authedClient(t *testing.T, env *harness.Env) *harness.Client {
 	return harness.NewClient(env.Daemon.BaseURL(), tok)
 }
 
-func TestTemplates_ListEmpty(t *testing.T) {
+func TestTemplates_ListDefaultBuiltins(t *testing.T) {
 	env := harness.NewEnv(t)
 	defer env.Cleanup(t)
 
 	c := authedClient(t, env)
-	var out []map[string]any
+	var out []struct {
+		ID string `json:"id"`
+	}
 	status, body, err := c.GetJSON("/v1/templates", &out)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("status=%d err=%v body=%s", status, err, body)
 	}
-	if len(out) != 0 {
-		t.Errorf("want empty list, got %d entries: %s", len(out), body)
+	if len(out) != 2 {
+		t.Fatalf("want 2 built-in templates, got %d entries: %s", len(out), body)
+	}
+	seen := map[string]bool{}
+	for _, tpl := range out {
+		seen[tpl.ID] = true
+	}
+	for _, wantID := range []string{"tpl_builtin_access_request", "tpl_builtin_dual_forge_sdlc"} {
+		if !seen[wantID] {
+			t.Errorf("missing built-in template %q in %s", wantID, body)
+		}
 	}
 }
 
@@ -68,14 +79,25 @@ func TestTemplates_CreateGetUpdateDelete(t *testing.T) {
 		t.Errorf("get: %+v", got)
 	}
 
-	// List (now non-empty)
-	var list []map[string]any
+	// List (2 built-ins + created template)
+	var list []struct {
+		ID string `json:"id"`
+	}
 	status, _, err = c.GetJSON("/v1/templates", &list)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("list after create: status=%d err=%v", status, err)
 	}
-	if len(list) != 1 {
-		t.Errorf("list len: got %d, want 1", len(list))
+	if len(list) != 3 {
+		t.Errorf("list len: got %d, want 3", len(list))
+	}
+	var foundCreated bool
+	for _, tpl := range list {
+		if tpl.ID == created.ID {
+			foundCreated = true
+		}
+	}
+	if !foundCreated {
+		t.Errorf("created template %q not present in list %+v", created.ID, list)
 	}
 
 	// Update

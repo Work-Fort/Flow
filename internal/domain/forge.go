@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+package domain
+
+import (
+	"context"
+	"strings"
+	"sync"
+)
+
+// ForgeIssue is the provider-agnostic representation of an issue on a Git forge.
+type ForgeIssue struct {
+	Number int64    `json:"number"`
+	Title  string   `json:"title"`
+	Body   string   `json:"body"`
+	State  string   `json:"state"`
+	Labels []string `json:"labels,omitempty"`
+	URL    string   `json:"url,omitempty"`
+}
+
+// CreateIssueInput supplies parameters to open an issue on a Git forge.
+type CreateIssueInput struct {
+	Repo   string
+	Title  string
+	Body   string
+	Labels []string
+}
+
+// UpdateIssueInput updates issue metadata/state on a Git forge.
+type UpdateIssueInput struct {
+	Repo   string
+	Number int64
+	Title  *string
+	Body   *string
+	State  *string
+}
+
+// ForgePullRequest is the provider-agnostic representation of a pull request.
+type ForgePullRequest struct {
+	Number       int64  `json:"number"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	SourceBranch string `json:"source_branch"`
+	TargetBranch string `json:"target_branch"`
+	State        string `json:"state"`
+	Merged       bool   `json:"merged"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+	URL          string `json:"url,omitempty"`
+}
+
+// CreatePullRequestInput supplies parameters to open a pull request.
+type CreatePullRequestInput struct {
+	Repo         string
+	Title        string
+	Body         string
+	SourceBranch string
+	TargetBranch string
+}
+
+// UpdatePullRequestInput updates an existing pull request's state or metadata.
+type UpdatePullRequestInput struct {
+	Repo   string
+	Number int64
+	Title  *string
+	Body   *string
+	State  *string
+}
+
+// PublishBranchInput supplies parameters to promote a local Combine branch to upstream.
+type PublishBranchInput struct {
+	Repo           string
+	Branch         string
+	UpstreamBranch string
+	DryRun         bool
+}
+
+// PublishBranchResult describes the outcome of publishing a branch upstream.
+type PublishBranchResult struct {
+	Branch         string `json:"branch"`
+	Commit         string `json:"commit"`
+	UpstreamBranch string `json:"upstream_branch"`
+	UpstreamURL    string `json:"upstream_url"`
+	DryRun         bool   `json:"dry_run"`
+}
+
+// GitForge is the hexagonal port for interacting with an external Git forge
+// (such as Combine or GitHub). Implementations must be safe for concurrent use.
+type GitForge interface {
+	Name() string
+	GetIssue(ctx context.Context, repo string, number int64) (*ForgeIssue, error)
+	CreateIssue(ctx context.Context, in CreateIssueInput) (*ForgeIssue, error)
+	UpdateIssue(ctx context.Context, in UpdateIssueInput) (*ForgeIssue, error)
+	AddComment(ctx context.Context, repo string, issueNumber int64, body string) error
+	GetPullRequest(ctx context.Context, repo string, number int64) (*ForgePullRequest, error)
+	CreatePullRequest(ctx context.Context, in CreatePullRequestInput) (*ForgePullRequest, error)
+	UpdatePullRequest(ctx context.Context, in UpdatePullRequestInput) (*ForgePullRequest, error)
+}
+
+// BranchPublisher is an optional capability implemented by local-first forges
+// (Combine) that promote a vetted feature branch to an upstream remote.
+type BranchPublisher interface {
+	PublishBranch(ctx context.Context, in PublishBranchInput) (*PublishBranchResult, error)
+}
+
+// ForgeRegistry holds named GitForge adapters (e.g. "combine" and "github")
+// so a single workflow instance can span multiple forges simultaneously.
+type ForgeRegistry struct {
+	mu     sync.RWMutex
+	forges map[string]GitForge
+}
+
+// NewForgeRegistry creates an initialized ForgeRegistry.
+func NewForgeRegistry() *ForgeRegistry {
+	return &ForgeRegistry{forges: make(map[string]GitForge)}
+}
+
+// Register adds or replaces a GitForge adapter keyed by its lowercase Name().
+func (r *ForgeRegistry) Register(f GitForge) {
+	if r == nil || f == nil {
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(f.Name()))
+	if name == "" {
+		return
+	}
+	r.mu.Lock()
+	r.forges[name] = f
+	r.mu.Unlock()
+}
+
+// Get retrieves the named GitForge adapter.
+func (r *ForgeRegistry) Get(name string) (GitForge, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.RLock()
+	f, ok := r.forges[strings.ToLower(strings.TrimSpace(name))]
+	r.mu.RUnlock()
+	return f, ok
+}
+
+// Publisher retrieves the named adapter if it implements BranchPublisher.
+func (r *ForgeRegistry) Publisher(name string) (BranchPublisher, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	pub, ok := f.(BranchPublisher)
+	return pub, ok
+}

@@ -37,6 +37,11 @@ type WorkItemStore interface {
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)
+
+	UpsertExternalLink(ctx context.Context, link *ExternalLink) error
+	ListExternalLinks(ctx context.Context, workItemID string) ([]ExternalLink, error)
+	FindWorkItemByExternalLink(ctx context.Context, adapter, serviceType, externalID string) (*WorkItem, error)
+	ListExternalLinksByAdapter(ctx context.Context, adapter, serviceType string) ([]ExternalLink, error)
 }
 
 type ApprovalStore interface {

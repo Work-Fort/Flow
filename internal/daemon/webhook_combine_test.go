@@ -108,3 +108,25 @@ func TestCombineWebhook_NilAuditNeverPanics(t *testing.T) {
 		t.Errorf("status = %d, want 204", w.Code)
 	}
 }
+
+func TestCombineWebhook_AcceptsXCombineEventHeader(t *testing.T) {
+	audit := &captureAudit{}
+	h := daemon.HandleCombineWebhook(audit, nil, nil)
+	b, _ := json.Marshal(map[string]any{
+		"repository": map[string]any{"name": "flow"},
+		"ref":        "refs/heads/feat/v2",
+		"before":     "000",
+		"after":      "111",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/combine", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Combine-Event", "push")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", w.Code)
+	}
+	if len(audit.events) != 1 || audit.events[0].Type != domain.AuditEventCombinePushReceived {
+		t.Fatalf("audit.events = %+v", audit.events)
+	}
+}

@@ -12,6 +12,7 @@ func publicPathSkip(protected http.Handler, unprotected http.Handler) http.Handl
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/health",
+			r.URL.Path == "/v1/webhooks/github",
 			strings.HasPrefix(r.URL.Path, "/ui/"),
 			r.URL.Path == "/openapi",
 			strings.HasPrefix(r.URL.Path, "/docs"):

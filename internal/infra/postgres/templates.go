@@ -57,6 +57,7 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		var approvalRequired sql.NullInt64
 		var approvalApproverRoleID sql.NullString
 		var approvalRejectionStepID sql.NullString
+		var approvalNoSelfApproval bool
 
 		if step.Approval != nil {
 			approvalMode = sql.NullString{String: string(step.Approval.Mode), Valid: true}
@@ -65,14 +66,15 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 			if step.Approval.RejectionStepID != "" {
 				approvalRejectionStepID = sql.NullString{String: step.Approval.RejectionStepID, Valid: true}
 			}
+			approvalNoSelfApproval = step.Approval.NoSelfApproval
 		}
 
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO steps (id, template_id, key, name, type, position,
-			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 			step.ID, step.TemplateID, step.Key, step.Name, string(step.Type), step.Position,
-			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID)
+			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval)
 		if err != nil {
 			return fmt.Errorf("insert step %q: %w", step.Key, err)
 		}
@@ -131,7 +133,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	// Steps
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, template_id, key, name, type, position,
-		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval
 		FROM steps WHERE template_id = $1 ORDER BY position`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list steps: %w", err)
@@ -143,8 +145,9 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 		var approvalRequired sql.NullInt64
 		var approvalApproverRoleID sql.NullString
 		var approvalRejectionStepID sql.NullString
+		var approvalNoSelfApproval bool
 		if err := rows.Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
-			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID); err != nil {
+			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID, &approvalNoSelfApproval); err != nil {
 			return nil, fmt.Errorf("scan step: %w", err)
 		}
 		if approvalMode.Valid {
@@ -153,6 +156,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 				RequiredApprovers: int(approvalRequired.Int64),
 				ApproverRoleID:    approvalApproverRoleID.String,
 				RejectionStepID:   approvalRejectionStepID.String,
+				NoSelfApproval:    approvalNoSelfApproval,
 			}
 		}
 		t.Steps = append(t.Steps, step)
@@ -282,6 +286,7 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		var approvalRequired sql.NullInt64
 		var approvalApproverRoleID sql.NullString
 		var approvalRejectionStepID sql.NullString
+		var approvalNoSelfApproval bool
 
 		if step.Approval != nil {
 			approvalMode = sql.NullString{String: string(step.Approval.Mode), Valid: true}
@@ -290,14 +295,15 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 			if step.Approval.RejectionStepID != "" {
 				approvalRejectionStepID = sql.NullString{String: step.Approval.RejectionStepID, Valid: true}
 			}
+			approvalNoSelfApproval = step.Approval.NoSelfApproval
 		}
 
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO steps (id, template_id, key, name, type, position,
-			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 			step.ID, step.TemplateID, step.Key, step.Name, string(step.Type), step.Position,
-			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID)
+			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval)
 		if err != nil {
 			return fmt.Errorf("insert step %q: %w", step.Key, err)
 		}

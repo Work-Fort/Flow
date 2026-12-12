@@ -64,6 +64,7 @@ type ApprovalConfig struct {
 	RequiredApprovers int          `json:"required_approvers"`
 	ApproverRoleID    string       `json:"approver_role_id"`
 	RejectionStepID   string       `json:"rejection_step_id,omitempty"`
+	NoSelfApproval    bool         `json:"no_self_approval,omitempty"`
 }
 
 type Transition struct {
@@ -205,6 +206,12 @@ const (
 	AuditEventCombinePushReceived        AuditEventType = "combine_push_received"
 	AuditEventCombineMergeReceived       AuditEventType = "combine_merge_received"
 	AuditEventProjectChannelCreateFailed AuditEventType = "project_channel_create_failed"
+	AuditEventForgeBranchPublished       AuditEventType = "forge_branch_published"
+	AuditEventForgePROpened              AuditEventType = "forge_pr_opened"
+	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
+	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"
+	AuditEventAccessRequestApproved      AuditEventType = "access_request_approved"
+	AuditEventAccessRequestRejected      AuditEventType = "access_request_rejected"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

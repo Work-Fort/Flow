@@ -22,9 +22,13 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra"
+	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
+	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // NewCmd returns the daemon cobra command.
@@ -83,6 +87,18 @@ func NewCmd() *cobra.Command {
 	flags.String("audit-s3-ca-cert", "", "Path to PEM CA bundle for S3 Object Lock HTTPS endpoint")
 	flags.String("audit-s3-credentials-file", "", "Path to YAML/JSON file containing S3 access_key and secret_key")
 
+	// Forge adapter & GitHub PR reconciler flags (tokens/secrets via *-file or FLOW_* env only)
+	flags.String("combine-url", "", "Combine daemon base URL for GitForge/upstream branch publish")
+	flags.String("combine-token-file", "", "Path to Combine Bearer token file (or set FLOW_COMBINE_TOKEN)")
+	flags.String("combine-client-cert", "", "Path to client TLS certificate PEM for Combine mTLS")
+	flags.String("combine-client-key", "", "Path to client TLS private key PEM for Combine mTLS")
+	flags.String("combine-ca-cert", "", "Path to PEM CA bundle for Combine HTTPS")
+	flags.String("github-api-url", ghinfra.DefaultAPIBaseURL, "GitHub REST API base URL")
+	flags.String("github-token-file", "", "Path to GitHub Bearer token file (or set FLOW_GITHUB_TOKEN)")
+	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
+	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
+	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
+
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
 		"webhook-base-url",
@@ -94,6 +110,8 @@ func NewCmd() *cobra.Command {
 		"audit-retention-interval", "audit-sink-file",
 		"audit-s3-endpoint", "audit-s3-bucket", "audit-s3-prefix", "audit-s3-region",
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
+		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
+		"github-api-url", "github-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
 	}
 	for _, k := range bindKeys {
 		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
@@ -113,6 +131,45 @@ func resolveServiceToken() (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 	return strings.TrimSpace(viper.GetString("service-token")), nil
+}
+
+func buildForgeRegistry() (*domain.ForgeRegistry, error) {
+	reg := domain.NewForgeRegistry()
+
+	combineURL := strings.TrimSpace(viper.GetString("combine-url"))
+	if combineURL != "" {
+		ad, err := combineinfra.New(combineinfra.Config{
+			BaseURL:    combineURL,
+			Token:      strings.TrimSpace(viper.GetString("combine-token")),
+			TokenFile:  strings.TrimSpace(viper.GetString("combine-token-file")),
+			ClientCert: strings.TrimSpace(viper.GetString("combine-client-cert")),
+			ClientKey:  strings.TrimSpace(viper.GetString("combine-client-key")),
+			CACert:     strings.TrimSpace(viper.GetString("combine-ca-cert")),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("init combine adapter: %w", err)
+		}
+		reg.Register(ad)
+	}
+
+	ghToken := strings.TrimSpace(viper.GetString("github-token"))
+	ghTokenFile := strings.TrimSpace(viper.GetString("github-token-file"))
+	ghAPI := strings.TrimSpace(viper.GetString("github-api-url"))
+	ghSync := viper.GetDuration("github-sync-interval")
+	if ghToken != "" || ghTokenFile != "" || ghSync > 0 || (ghAPI != "" && ghAPI != ghinfra.DefaultAPIBaseURL) {
+		ad, err := ghinfra.New(ghinfra.Config{
+			APIBaseURL: ghAPI,
+			Token:      ghToken,
+			TokenFile:  ghTokenFile,
+			CACert:     strings.TrimSpace(viper.GetString("github-ca-cert")),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("init github adapter: %w", err)
+		}
+		reg.Register(ad)
+	}
+
+	return reg, nil
 }
 
 func run() error {
@@ -166,6 +223,9 @@ func run() error {
 
 	if err := admin.SeedVocabularies(context.Background(), activeStore); err != nil {
 		return fmt.Errorf("seed vocabularies: %w", err)
+	}
+	if err := workflow.SeedBuiltinTemplates(context.Background(), activeStore); err != nil {
+		return fmt.Errorf("seed builtin templates: %w", err)
 	}
 
 	if botKeysDir == "" {
@@ -229,6 +289,11 @@ func run() error {
 		}
 	}
 
+	forges, err := buildForgeRegistry()
+	if err != nil {
+		return err
+	}
+
 	serverCfg := flowDaemon.ServerConfig{
 		Bind:          bind,
 		Port:          port,
@@ -242,10 +307,13 @@ func run() error {
 			Hive:     hiveSvcName,
 			Sharkfin: sharkfinSvcName,
 		},
-		WebhookBaseURL: webhookBaseURL,
-		Health:         health,
-		Store:          activeStore,
-		BotKeysDir:     botKeysDir,
+		WebhookBaseURL:          webhookBaseURL,
+		Health:                  health,
+		Store:                   activeStore,
+		BotKeysDir:              botKeysDir,
+		Forges:                  forges,
+		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
+		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 	}
 	injectStubRuntime(&serverCfg)
 	if err := injectNexusRuntime(&serverCfg, serviceToken); err != nil {
@@ -299,6 +367,16 @@ func run() error {
 		})
 		go renewer.Run(rootCtx)
 		log.Info("lease renewer started")
+	}
+
+	if syncInterval := viper.GetDuration("github-sync-interval"); syncInterval > 0 {
+		reconciler := flowDaemon.NewGitHubReconciler(
+			activeStore,
+			workflow.New(activeStore, nil).WithForges(forges),
+			syncInterval,
+		)
+		go reconciler.Run(rootCtx)
+		log.Info("github pr reconciler started", "interval", syncInterval)
 	}
 
 	for {

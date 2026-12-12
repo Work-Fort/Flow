@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const (
+	// BuiltinAccessRequestTemplateID is the seeded template ID for zero-trust access ticketing.
+	BuiltinAccessRequestTemplateID = "tpl_builtin_access_request"
+	// BuiltinDualForgeSDLCTemplateID is the seeded template ID for Combine <-> GitHub SDLC pipelines.
+	BuiltinDualForgeSDLCTemplateID = "tpl_builtin_dual_forge_sdlc"
+)
+
+// SeedBuiltinTemplates idempotently inserts Flow's built-in process templates
+// (access-request and dual-forge-sdlc). Existing templates with matching IDs are
+// left intact so operator customizations are preserved.
+func SeedBuiltinTemplates(ctx context.Context, store domain.TemplateStore) error {
+	for _, tpl := range []*domain.WorkflowTemplate{
+		builtinAccessRequestTemplate(),
+		builtinDualForgeSDLCTemplate(),
+	} {
+		if _, err := store.GetTemplate(ctx, tpl.ID); err == nil {
+			continue
+		} else if !errors.Is(err, domain.ErrNotFound) {
+			return fmt.Errorf("check template %q: %w", tpl.ID, err)
+		}
+		if err := store.CreateTemplate(ctx, tpl); err != nil && !errors.Is(err, domain.ErrAlreadyExists) {
+			return fmt.Errorf("seed template %q: %w", tpl.ID, err)
+		}
+	}
+	return nil
+}
+
+func builtinAccessRequestTemplate() *domain.WorkflowTemplate {
+	const id = BuiltinAccessRequestTemplateID
+	return &domain.WorkflowTemplate{
+		ID:          id,
+		Name:        "access-request",
+		Description: "Zero-trust cross-repo/resource access ticket with mandatory non-self gate approval and audit logging.",
+		Version:     1,
+		Steps: []domain.Step{
+			{ID: "stp_ar_requested", TemplateID: id, Key: "requested", Name: "Requested", Type: domain.StepTypeTask, Position: 0},
+			{
+				ID: "stp_ar_approval", TemplateID: id, Key: "approval", Name: "Owner/Infra Approval", Type: domain.StepTypeGate, Position: 1,
+				Approval: &domain.ApprovalConfig{
+					Mode:              domain.ApprovalModeAny,
+					RequiredApprovers: 1,
+					RejectionStepID:   "stp_ar_denied",
+					NoSelfApproval:    true,
+				},
+			},
+			{ID: "stp_ar_approved", TemplateID: id, Key: "approved", Name: "Approved", Type: domain.StepTypeTask, Position: 2},
+			{ID: "stp_ar_denied", TemplateID: id, Key: "denied", Name: "Denied", Type: domain.StepTypeTask, Position: 3},
+			{ID: "stp_ar_revoked", TemplateID: id, Key: "revoked", Name: "Revoked", Type: domain.StepTypeTask, Position: 4},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_ar_submit", TemplateID: id, Key: "submit", Name: "Submit for Approval", FromStepID: "stp_ar_requested", ToStepID: "stp_ar_approval"},
+			{ID: "trn_ar_approve", TemplateID: id, Key: "approve", Name: "Grant Access", FromStepID: "stp_ar_approval", ToStepID: "stp_ar_approved"},
+			{ID: "trn_ar_deny", TemplateID: id, Key: "deny", Name: "Deny Access", FromStepID: "stp_ar_approval", ToStepID: "stp_ar_denied"},
+			{ID: "trn_ar_revoke", TemplateID: id, Key: "revoke", Name: "Revoke Access", FromStepID: "stp_ar_approved", ToStepID: "stp_ar_revoked"},
+		},
+		IntegrationHooks: []domain.IntegrationHook{
+			{
+				ID: "ih_ar_notify_submit", TemplateID: id, TransitionID: "trn_ar_submit",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(`{"template":"Access request submitted: {{item.title}}"}`),
+			},
+			{
+				ID: "ih_ar_notify_approve", TemplateID: id, TransitionID: "trn_ar_approve",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(`{"template":"Access request approved: {{item.title}}"}`),
+			},
+			{
+				ID: "ih_ar_notify_deny", TemplateID: id, TransitionID: "trn_ar_deny",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(`{"template":"Access request denied: {{item.title}}"}`),
+			},
+		},
+	}
+}
+
+func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
+	const id = BuiltinDualForgeSDLCTemplateID
+	return &domain.WorkflowTemplate{
+		ID:          id,
+		Name:        "dual-forge-sdlc",
+		Description: "Combine local scratchpad to GitHub PR SDLC pipeline with gated branch publish and PR-merge close-out.",
+		Version:     1,
+		Steps: []domain.Step{
+			{ID: "stp_df_triage", TemplateID: id, Key: "triage", Name: "Triage / GitHub Issue", Type: domain.StepTypeTask, Position: 0},
+			{ID: "stp_df_in_progress", TemplateID: id, Key: "in_progress", Name: "In Progress / Combine Scratchpad", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_df_local_review", TemplateID: id, Key: "local_review", Name: "Local Review", Type: domain.StepTypeTask, Position: 2},
+			{
+				ID: "stp_df_publish_gate", TemplateID: id, Key: "publish_gate", Name: "Publish Gate", Type: domain.StepTypeGate, Position: 3,
+				Approval: &domain.ApprovalConfig{
+					Mode:              domain.ApprovalModeAny,
+					RequiredApprovers: 1,
+					RejectionStepID:   "stp_df_in_progress",
+				},
+			},
+			{ID: "stp_df_github_pr_open", TemplateID: id, Key: "github_pr_open", Name: "GitHub PR Open", Type: domain.StepTypeTask, Position: 4},
+			{ID: "stp_df_done", TemplateID: id, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 5},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_df_start", TemplateID: id, Key: "start", Name: "Start Work in Combine", FromStepID: "stp_df_triage", ToStepID: "stp_df_in_progress"},
+			{ID: "trn_df_review", TemplateID: id, Key: "request_local_review", Name: "Request Local Review", FromStepID: "stp_df_in_progress", ToStepID: "stp_df_local_review"},
+			{ID: "trn_df_gate", TemplateID: id, Key: "request_publish", Name: "Submit to Publish Gate", FromStepID: "stp_df_local_review", ToStepID: "stp_df_publish_gate"},
+			{ID: "trn_df_publish", TemplateID: id, Key: "publish_and_open_pr", Name: "Publish Branch & Open GitHub PR", FromStepID: "stp_df_publish_gate", ToStepID: "stp_df_github_pr_open"},
+			{ID: "trn_df_rework", TemplateID: id, Key: "rework", Name: "Send Back to Combine", FromStepID: "stp_df_publish_gate", ToStepID: "stp_df_in_progress"},
+			{ID: "trn_df_merge_close", TemplateID: id, Key: "merge_close", Name: "Close on GitHub PR Merge", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_done"},
+		},
+		IntegrationHooks: []domain.IntegrationHook{
+			{
+				ID: "ih_df_publish_branch", TemplateID: id, TransitionID: "trn_df_publish",
+				Event: "on_transition", AdapterType: "combine", Action: "publish_branch",
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_open_pr", TemplateID: id, TransitionID: "trn_df_publish",
+				Event: "on_transition", AdapterType: "github", Action: "open_pr",
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_close_issue", TemplateID: id, TransitionID: "trn_df_merge_close",
+				Event: "on_transition", AdapterType: "github", Action: "close_issue",
+				Config: json.RawMessage(`{}`),
+			},
+		},
+	}
+}

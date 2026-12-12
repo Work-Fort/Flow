@@ -5,63 +5,418 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 	"text/template"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// hookConfig is the JSON shape stored in IntegrationHook.Config for
-// adapter_type=="chat" / action=="post_message".
 type hookConfig struct {
 	Channel  string `json:"channel"`
 	Template string `json:"template"`
+	Adapter  string `json:"adapter"`
+	Repo     string `json:"repo"`
+	Base     string `json:"base"`
+	Comment  string `json:"comment"`
 }
 
-// fireTransitionHooks fires all integration hooks for the given transition.
-// Hook execution errors are logged but do not fail the transition — the
-// transition is already committed when this is called.
-func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, item *domain.WorkItem, transitionID string) {
-	if s.chat == nil {
+type forgeInstanceConfig struct {
+	Repo               string `json:"repo"`
+	DefaultBase        string `json:"default_base"`
+	Channel            string `json:"channel"`
+	AutoCloseOnPRMerge bool   `json:"auto_close_on_pr_merge"`
+	CloseTransitionKey string `json:"close_transition_key"`
+}
+
+// fireTransitionHooks fires all integration hooks for the given transition sequentially.
+// Hook execution errors are recorded/logged but never fail the already-committed transition;
+// if a forge hook fails (e.g. publish_branch), subsequent forge hooks on the same transition
+// are skipped so open_pr does not run before the branch is published.
+func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) {
+	if tmpl == nil || item == nil {
 		return
 	}
+	forgeBlocked := false
 	for _, h := range tmpl.IntegrationHooks {
 		if h.TransitionID != transitionID {
 			continue
 		}
-		if h.AdapterType != "chat" || h.Action != "post_message" {
-			continue
+		switch h.AdapterType {
+		case "chat":
+			if h.Action == "post_message" {
+				s.fireChatPostMessage(ctx, inst, h, item)
+			}
+		case "combine", "github", "git-forge":
+			if forgeBlocked {
+				continue
+			}
+			if err := s.fireForgeHook(ctx, inst, h, item); err != nil {
+				forgeBlocked = true
+				log.Warn("forge hook failed", "work_item", item.ID, "adapter", h.AdapterType, "action", h.Action, "err", err)
+				s.recordHookError(ctx, item, err)
+			}
 		}
-		s.fireChatPostMessage(ctx, h, item)
 	}
 }
 
-// fireChatPostMessage executes a single chat post_message hook.
-func (s *Service) fireChatPostMessage(ctx context.Context, h domain.IntegrationHook, item *domain.WorkItem) {
-	var cfg hookConfig
-	if err := json.Unmarshal(h.Config, &cfg); err != nil {
-		return // malformed config — skip silently
-	}
-	if cfg.Channel == "" || cfg.Template == "" {
+func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem) {
+	if s.chat == nil {
 		return
 	}
-
+	var cfg hookConfig
+	if err := json.Unmarshal(h.Config, &cfg); err != nil {
+		return
+	}
+	channel := strings.TrimSpace(cfg.Channel)
+	if channel == "" {
+		channel = stringField(item.Fields, "notify_channel")
+	}
+	if channel == "" {
+		channel = instanceConfig(inst, "chat").Channel
+	}
+	if channel == "" || cfg.Template == "" {
+		return
+	}
 	content := renderTemplate(cfg.Template, item)
+	s.chat.PostMessage(ctx, channel, content, nil) //nolint:errcheck
+}
 
-	// No metadata for plain post_message hooks.
-	s.chat.PostMessage(ctx, cfg.Channel, content, nil) //nolint:errcheck
+func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem) error {
+	if s.forges == nil {
+		return nil
+	}
+	var cfg hookConfig
+	if len(h.Config) > 0 {
+		_ = json.Unmarshal(h.Config, &cfg)
+	}
+	adapterName := h.AdapterType
+	if adapterName == "git-forge" && strings.TrimSpace(cfg.Adapter) != "" {
+		adapterName = strings.TrimSpace(cfg.Adapter)
+	}
+
+	switch h.Action {
+	case "publish_branch":
+		if adapterName == "git-forge" {
+			adapterName = "combine"
+		}
+		pub, ok := s.forges.Publisher(adapterName)
+		if !ok {
+			return fmt.Errorf("branch publisher %q not configured", adapterName)
+		}
+		ic := instanceConfig(inst, adapterName)
+		repo := firstNonEmpty(cfg.Repo, stringField(item.Fields, "combine_repo"), ic.Repo)
+		branch := firstNonEmpty(stringField(item.Fields, "combine_branch"), stringField(item.Fields, "branch"))
+		upstreamBranch := firstNonEmpty(stringField(item.Fields, "upstream_branch"), branch)
+		if repo == "" || branch == "" {
+			return fmt.Errorf("publish_branch missing repo (%q) or branch (%q)", repo, branch)
+		}
+		res, err := pub.PublishBranch(ctx, domain.PublishBranchInput{
+			Repo:           repo,
+			Branch:         branch,
+			UpstreamBranch: upstreamBranch,
+		})
+		if err != nil {
+			return fmt.Errorf("publish branch %s/%s: %w", repo, branch, err)
+		}
+		fields := decodeFieldsMap(item.Fields)
+		fields["combine_repo"] = repo
+		fields["combine_branch"] = res.Branch
+		fields["upstream_branch"] = res.UpstreamBranch
+		fields["published_commit"] = res.Commit
+		if err := s.saveItemFields(ctx, item, fields); err != nil {
+			return err
+		}
+		_ = s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
+			WorkItemID:  item.ID,
+			ServiceType: "branch",
+			Adapter:     adapterName,
+			ExternalID:  repo + ":" + res.Branch,
+			URL:         res.UpstreamURL,
+		})
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventForgeBranchPublished,
+			WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id":    item.ID,
+				"repo":            repo,
+				"branch":          res.Branch,
+				"upstream_branch": res.UpstreamBranch,
+				"commit":          res.Commit,
+			}),
+		})
+		return nil
+
+	case "open_pr":
+		if adapterName == "git-forge" {
+			adapterName = "github"
+		}
+		forge, ok := s.forges.Get(adapterName)
+		if !ok {
+			return fmt.Errorf("forge adapter %q not configured", adapterName)
+		}
+		// Idempotent: do not open a duplicate PR if this work item already links one on this adapter.
+		existingLinks, err := s.store.ListExternalLinks(ctx, item.ID)
+		if err == nil {
+			for _, l := range existingLinks {
+				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
+					return nil
+				}
+			}
+		}
+		ic := instanceConfig(inst, adapterName)
+		repo := firstNonEmpty(cfg.Repo, stringField(item.Fields, "github_repo"), ic.Repo)
+		head := firstNonEmpty(stringField(item.Fields, "upstream_branch"), stringField(item.Fields, "combine_branch"), stringField(item.Fields, "branch"))
+		base := firstNonEmpty(cfg.Base, stringField(item.Fields, "base_branch"), ic.DefaultBase, "main")
+		if repo == "" || head == "" {
+			return fmt.Errorf("open_pr missing repo (%q) or head branch (%q)", repo, head)
+		}
+		pr, err := forge.CreatePullRequest(ctx, domain.CreatePullRequestInput{
+			Repo:         repo,
+			Title:        item.Title,
+			Body:         item.Description,
+			SourceBranch: head,
+			TargetBranch: base,
+		})
+		if err != nil {
+			return fmt.Errorf("open pull request %s (%s->%s): %w", repo, head, base, err)
+		}
+		fields := decodeFieldsMap(item.Fields)
+		fields["github_repo"] = repo
+		fields["github_pr_number"] = pr.Number
+		fields["github_pr_url"] = pr.URL
+		fields["github_pr_state"] = pr.State
+		fields["github_pr_merged"] = pr.Merged
+		if pr.HeadSHA != "" {
+			fields["github_pr_head_sha"] = pr.HeadSHA
+		}
+		if err := s.saveItemFields(ctx, item, fields); err != nil {
+			return err
+		}
+		_ = s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
+			WorkItemID:  item.ID,
+			ServiceType: "pull_request",
+			Adapter:     adapterName,
+			ExternalID:  fmt.Sprintf("%s#%d", repo, pr.Number),
+			URL:         pr.URL,
+		})
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventForgePROpened,
+			WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": item.ID,
+				"adapter":      adapterName,
+				"repo":         repo,
+				"pr_number":    pr.Number,
+				"url":          pr.URL,
+			}),
+		})
+		return nil
+
+	case "comment_issue":
+		if adapterName == "git-forge" {
+			adapterName = "github"
+		}
+		forge, ok := s.forges.Get(adapterName)
+		if !ok {
+			return nil
+		}
+		repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, item, adapterName, "issue")
+		if !ok {
+			return nil
+		}
+		msg := firstNonEmpty(cfg.Comment, cfg.Template)
+		if msg == "" {
+			msg = fmt.Sprintf("Flow update for %s", item.Title)
+		} else {
+			msg = renderTemplate(msg, item)
+		}
+		return forge.AddComment(ctx, repo, num, msg)
+
+	case "close_issue":
+		if adapterName == "git-forge" {
+			adapterName = "github"
+		}
+		forge, ok := s.forges.Get(adapterName)
+		if !ok {
+			return nil
+		}
+		repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, item, adapterName, "issue")
+		if !ok {
+			return nil
+		}
+		closed := "closed"
+		_, err := forge.UpdateIssue(ctx, domain.UpdateIssueInput{
+			Repo: repo, Number: num, State: &closed,
+		})
+		return err
+	}
+	return nil
+}
+
+func (s *Service) saveItemFields(ctx context.Context, item *domain.WorkItem, fields map[string]any) error {
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("marshal work_item fields: %w", err)
+	}
+	item.Fields = raw
+	return s.store.UpdateWorkItem(ctx, item)
+}
+
+func (s *Service) recordHookError(ctx context.Context, item *domain.WorkItem, err error) {
+	fields := decodeFieldsMap(item.Fields)
+	fields["last_hook_error"] = err.Error()
+	_ = s.saveItemFields(ctx, item, fields)
+}
+
+func instanceConfig(inst *domain.WorkflowInstance, adapterType string) forgeInstanceConfig {
+	if inst == nil {
+		return forgeInstanceConfig{}
+	}
+	for _, ic := range inst.IntegrationConfigs {
+		if strings.EqualFold(ic.AdapterType, adapterType) && len(ic.Config) > 0 {
+			var cfg forgeInstanceConfig
+			if err := json.Unmarshal(ic.Config, &cfg); err == nil {
+				return cfg
+			}
+		}
+	}
+	return forgeInstanceConfig{}
+}
+
+func resolveLinkedNumber(ctx context.Context, store domain.Store, inst *domain.WorkflowInstance, item *domain.WorkItem, adapter, serviceType string) (string, int64, bool) {
+	links, err := store.ListExternalLinks(ctx, item.ID)
+	if err == nil {
+		for _, l := range links {
+			if l.Adapter == adapter && l.ServiceType == serviceType {
+				if r, n, ok := ParseRepoRef(l.ExternalID); ok {
+					return r, n, true
+				}
+			}
+		}
+	}
+	ic := instanceConfig(inst, adapter)
+	var repoKey, numKey string
+	switch {
+	case adapter == "github" && serviceType == "issue":
+		repoKey, numKey = "github_repo", "github_issue_number"
+	case adapter == "github" && serviceType == "pull_request":
+		repoKey, numKey = "github_repo", "github_pr_number"
+	case adapter == "combine" && serviceType == "issue":
+		repoKey, numKey = "combine_repo", "combine_issue_number"
+	case adapter == "combine" && serviceType == "pull_request":
+		repoKey, numKey = "combine_repo", "combine_pr_number"
+	}
+	repo := firstNonEmpty(stringField(item.Fields, repoKey), ic.Repo)
+	num := int64Field(item.Fields, numKey)
+	if repo != "" && num > 0 {
+		return repo, num, true
+	}
+	return "", 0, false
+}
+
+// ParseRepoRef splits "owner/name#42" into ("owner/name", 42, true).
+func ParseRepoRef(ref string) (string, int64, bool) {
+	idx := strings.LastIndex(ref, "#")
+	if idx <= 0 || idx >= len(ref)-1 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(ref[idx+1:]), 10, 64)
+	if err != nil || n <= 0 {
+		return "", 0, false
+	}
+	return strings.TrimSpace(ref[:idx]), n, true
+}
+
+func decodeFieldsMap(raw json.RawMessage) map[string]any {
+	out := map[string]any{}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return out
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err == nil && parsed != nil {
+		maps.Copy(out, parsed)
+	}
+	return out
+}
+
+func stringField(raw json.RawMessage, key string) string {
+	m := decodeFieldsMap(raw)
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func boolField(raw json.RawMessage, key string) bool {
+	m := decodeFieldsMap(raw)
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && b
+}
+
+func int64Field(raw json.RawMessage, key string) int64 {
+	m := decodeFieldsMap(raw)
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case json.Number:
+		parsed, _ := n.Int64()
+		return parsed
+	case string:
+		parsed, _ := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return parsed
+	default:
+		return 0
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func mustMarshalJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
 }
 
 // renderTemplate replaces {{item.title}} and {{item.priority}} placeholders
 // in the template string using Go's text/template package.
 func renderTemplate(tmplStr string, item *domain.WorkItem) string {
-	// Replace known {{item.field}} placeholders with their capitalized Go struct equivalents.
 	tmplStr = strings.ReplaceAll(tmplStr, "{{item.title}}", "{{.Item.Title}}")
 	tmplStr = strings.ReplaceAll(tmplStr, "{{item.priority}}", "{{.Item.Priority}}")
 
 	t, err := template.New("hook").Parse(tmplStr)
 	if err != nil {
-		return tmplStr // return raw on parse error
+		return tmplStr
 	}
 
 	data := struct {

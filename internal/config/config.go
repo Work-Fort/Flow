@@ -135,11 +135,27 @@ func InitViper() {
 
 	// CLI / mcp-bridge defaults
 	viper.SetDefault("url", "")
-	viper.SetDefault("token", "")
+	viper.SetDefault("identity", "")
 	viper.SetDefault("token-file", "")
+	viper.SetDefault("credentials-file", "")
 	viper.SetDefault("client-cert", "")
 	viper.SetDefault("client-key", "")
 	viper.SetDefault("ca-cert", "")
+
+	// Forge adapters & GitHub reconciler defaults (secrets via *-file or FLOW_* env only)
+	viper.SetDefault("combine-url", "")
+	viper.SetDefault("combine-token", "")
+	viper.SetDefault("combine-token-file", "")
+	viper.SetDefault("combine-client-cert", "")
+	viper.SetDefault("combine-client-key", "")
+	viper.SetDefault("combine-ca-cert", "")
+	viper.SetDefault("github-api-url", "https://api.github.com")
+	viper.SetDefault("github-token", "")
+	viper.SetDefault("github-token-file", "")
+	viper.SetDefault("github-ca-cert", "")
+	viper.SetDefault("github-webhook-secret", "")
+	viper.SetDefault("github-webhook-secret-file", "")
+	viper.SetDefault("github-sync-interval", time.Duration(0))
 
 	viper.BindEnv("lease-renewer-interval", "FLOW_LEASE_RENEWER_INTERVAL") //nolint:errcheck
 	viper.BindEnv("lease-ttl", "FLOW_LEASE_TTL")                           //nolint:errcheck

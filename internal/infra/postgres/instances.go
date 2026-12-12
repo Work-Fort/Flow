@@ -73,7 +73,34 @@ func (s *Store) GetInstance(ctx context.Context, id string) (*domain.WorkflowIns
 		return nil, fmt.Errorf("get instance: %w", err)
 	}
 	i.ProjectID = projectID.String
+
+	cfgs, err := s.listIntegrationConfigs(ctx, i.ID)
+	if err != nil {
+		return nil, err
+	}
+	i.IntegrationConfigs = cfgs
 	return &i, nil
+}
+
+func (s *Store) listIntegrationConfigs(ctx context.Context, instanceID string) ([]domain.IntegrationConfig, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, instance_id, adapter_type, config FROM integration_configs WHERE instance_id = $1 ORDER BY id`,
+		instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("list integration_configs: %w", err)
+	}
+	defer rows.Close()
+	var cfgs []domain.IntegrationConfig
+	for rows.Next() {
+		var ic domain.IntegrationConfig
+		var raw string
+		if err := rows.Scan(&ic.ID, &ic.InstanceID, &ic.AdapterType, &raw); err != nil {
+			return nil, fmt.Errorf("scan integration_config: %w", err)
+		}
+		ic.Config = json.RawMessage(raw)
+		cfgs = append(cfgs, ic)
+	}
+	return cfgs, rows.Err()
 }
 
 func (s *Store) ListInstances(ctx context.Context, teamID string) ([]*domain.WorkflowInstance, error) {
@@ -137,7 +164,13 @@ func (s *Store) scanInstance(r instanceRowScanner) (*domain.WorkflowInstance, er
 }
 
 func (s *Store) UpdateInstance(ctx context.Context, i *domain.WorkflowInstance) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE workflow_instances SET name = $1, status = $2, updated_at = NOW() WHERE id = $3`,
 		i.Name, string(i.Status), i.ID)
 	if err != nil {
@@ -147,5 +180,27 @@ func (s *Store) UpdateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 	if n == 0 {
 		return fmt.Errorf("%w: instance %q", domain.ErrNotFound, i.ID)
 	}
-	return nil
+
+	if i.IntegrationConfigs != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_configs WHERE instance_id = $1`, i.ID); err != nil {
+			return fmt.Errorf("delete integration_configs: %w", err)
+		}
+		for _, ic := range i.IntegrationConfigs {
+			cfg := ic.Config
+			if cfg == nil {
+				cfg = json.RawMessage("{}")
+			}
+			instID := ic.InstanceID
+			if instID == "" {
+				instID = i.ID
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO integration_configs (id, instance_id, adapter_type, config) VALUES ($1, $2, $3, $4)`,
+				ic.ID, instID, ic.AdapterType, string(cfg)); err != nil {
+				return fmt.Errorf("insert integration_config: %w", err)
+			}
+		}
+	}
+
+	return tx.Commit()
 }

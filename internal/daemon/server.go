@@ -39,23 +39,26 @@ type PylonServices struct {
 
 // ServerConfig holds configuration for the HTTP server(s).
 type ServerConfig struct {
-	Bind           string
-	Port           int
-	Version        string
-	OIDCValidator  flowauth.Validator
-	MTLSConfig     *flowauth.MTLSConfig
-	Policy         *policy.Reloader
-	RequireAuth    bool
-	ServiceToken   string
-	PylonURL       string
-	PylonServices  PylonServices
-	WebhookBaseURL string
-	Health         *HealthService
-	Store          domain.Store
-	Runtime        domain.RuntimeDriver
-	BotKeysDir     string
-	Dispatcher     domain.BotDispatcher
-	Chat           domain.ChatProvider
+	Bind                    string
+	Port                    int
+	Version                 string
+	OIDCValidator           flowauth.Validator
+	MTLSConfig              *flowauth.MTLSConfig
+	Policy                  *policy.Reloader
+	RequireAuth             bool
+	ServiceToken            string
+	PylonURL                string
+	PylonServices           PylonServices
+	WebhookBaseURL          string
+	Health                  *HealthService
+	Store                   domain.Store
+	Runtime                 domain.RuntimeDriver
+	BotKeysDir              string
+	Dispatcher              domain.BotDispatcher
+	Chat                    domain.ChatProvider
+	Forges                  *domain.ForgeRegistry
+	GitHubWebhookSecret     string
+	GitHubWebhookSecretFile string
 }
 
 type storeKeyLookup struct {
@@ -149,6 +152,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
+	if cfg.Forges != nil {
+		svc = svc.WithForges(cfg.Forges)
+	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {
 		cfg.Dispatcher = botpkg.New(cfg.Store, chatAdapter)
@@ -192,7 +198,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
 	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, HandleSharkfinWebhook(nil)))
-	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, HandleCombineWebhook(cfg.Store, cfg.Store, cfg.Dispatcher)))
+	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, HandleCombineWebhookWithStore(cfg.Store, cfg.Store, cfg.Dispatcher, cfg.Store)))
+	mux.Handle("POST /v1/webhooks/github", HandleGitHubWebhook(GitHubWebhookConfig{
+		Secret:     cfg.GitHubWebhookSecret,
+		SecretFile: cfg.GitHubWebhookSecretFile,
+		Store:      cfg.Store,
+		Service:    svc,
+	}))
 
 	mcpHandler := NewMCPHandler(MCPDeps{
 		Store: cfg.Store,
@@ -207,22 +219,25 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 // NewServer creates and configures the primary HTTP server.
 func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 	mainSrv, _, sch, _ := NewServers(ServerConfig{
-		Bind:           cfg.Bind,
-		Port:           cfg.Port,
-		Version:        cfg.Version,
-		OIDCValidator:  cfg.OIDCValidator,
-		Policy:         cfg.Policy,
-		RequireAuth:    cfg.RequireAuth,
-		ServiceToken:   cfg.ServiceToken,
-		PylonURL:       cfg.PylonURL,
-		PylonServices:  cfg.PylonServices,
-		WebhookBaseURL: cfg.WebhookBaseURL,
-		Health:         cfg.Health,
-		Store:          cfg.Store,
-		Runtime:        cfg.Runtime,
-		BotKeysDir:     cfg.BotKeysDir,
-		Dispatcher:     cfg.Dispatcher,
-		Chat:           cfg.Chat,
+		Bind:                    cfg.Bind,
+		Port:                    cfg.Port,
+		Version:                 cfg.Version,
+		OIDCValidator:           cfg.OIDCValidator,
+		Policy:                  cfg.Policy,
+		RequireAuth:             cfg.RequireAuth,
+		ServiceToken:            cfg.ServiceToken,
+		PylonURL:                cfg.PylonURL,
+		PylonServices:           cfg.PylonServices,
+		WebhookBaseURL:          cfg.WebhookBaseURL,
+		Health:                  cfg.Health,
+		Store:                   cfg.Store,
+		Runtime:                 cfg.Runtime,
+		BotKeysDir:              cfg.BotKeysDir,
+		Dispatcher:              cfg.Dispatcher,
+		Chat:                    cfg.Chat,
+		Forges:                  cfg.Forges,
+		GitHubWebhookSecret:     cfg.GitHubWebhookSecret,
+		GitHubWebhookSecretFile: cfg.GitHubWebhookSecretFile,
 	})
 	return mainSrv, sch
 }

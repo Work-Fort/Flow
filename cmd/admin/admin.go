@@ -14,12 +14,14 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra"
 	"github.com/Work-Fort/Flow/internal/transfer"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "admin", Short: "Admin commands"}
 	cmd.AddCommand(newSeedCmd())
 	cmd.AddCommand(newSeedVocabulariesCmd())
+	cmd.AddCommand(newSeedTemplatesCmd())
 	cmd.AddCommand(newKeyCmd())
 	return cmd
 }
@@ -159,5 +161,24 @@ func newSeedCmd() *cobra.Command {
 	cmd.Flags().StringVar(&file, "file", "", "Path to workflow JSON template (required)")
 	cmd.MarkFlagRequired("db")
 	cmd.MarkFlagRequired("file")
+	return cmd
+}
+
+func newSeedTemplatesCmd() *cobra.Command {
+	var db string
+	cmd := &cobra.Command{
+		Use:   "seed-templates",
+		Short: "Idempotently seed built-in access-request and dual-forge-sdlc templates",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			store, err := infra.Open(db)
+			if err != nil {
+				return fmt.Errorf("open store: %w", err)
+			}
+			defer store.Close()
+			return workflow.SeedBuiltinTemplates(context.Background(), store)
+		},
+	}
+	cmd.Flags().StringVar(&db, "db", "", "Database path (required)")
+	cmd.MarkFlagRequired("db")
 	return cmd
 }
