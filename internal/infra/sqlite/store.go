@@ -27,9 +27,12 @@ func Open(dsn string) (*Store, error) {
 		dsn = ":memory:"
 	}
 
-	db, err := sql.Open("sqlite", dsn+"?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)")
+	db, err := sql.Open("sqlite", dsn+"?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	if dsn == ":memory:" {
+		db.SetMaxOpenConns(1)
 	}
 
 	goose.SetBaseFS(embedMigrations)
