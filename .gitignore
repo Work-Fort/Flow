@@ -5,3 +5,7 @@ build/
 web/dist/*
 !web/dist/.gitkeep
 web/node_modules/
+
+# Local agent/cluster credentials (kept outside worktrees, ignored as safety net)
+.sharkfin/
+.nexus/

@@ -4,6 +4,12 @@ name: Release Container Image
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and push (e.g. v0.2.0)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +20,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Verify arm64 cross-compiled binary architecture
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${TAG}" \
+            -o /tmp/flow-arm64 .
+          file /tmp/flow-arm64 | grep -q "ARM aarch64"
+          rm -f /tmp/flow-arm64
+
+      - uses: docker/setup-qemu-action@v3
 
       - uses: docker/setup-buildx-action@v4
 
@@ -30,7 +54,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ inputs.tag || github.ref_name }}
           tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/work-fort/flow:${{ inputs.tag || github.ref_name }}
+            ghcr.io/work-fort/flow:latest

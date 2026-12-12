@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   test:
@@ -55,20 +56,23 @@ jobs:
 
       - name: Bump version and create tag
         id: tag_version
-        uses: Work-Fort/github-tag-action@v6.3
+        uses: mathieudutour/github-tag-action@v7
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: false
-          release_branches: master
+          release_branches: ^master$
           tag_prefix: v
+          path_filter: cmd,internal,web,main.go,go.mod,go.sum,Dockerfile
 
       - name: Check if new tag was created
         id: check_tag
+        env:
+          TAG: ${{ steps.tag_version.outputs.new_tag }}
         run: |
-          if [ -n "${{ steps.tag_version.outputs.new_tag }}" ]; then
-            echo "should_release=true" >> $GITHUB_OUTPUT
+          if [ -n "$TAG" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "should_release=false" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -108,7 +112,17 @@ jobs:
           VERSION="${{ needs.tag.outputs.new_tag }}"
           go build -trimpath \
             -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${VERSION}" \
-            -o "flow-${{ matrix.target }}"
+            -o "flow-${{ matrix.target }}" .
+
+      - name: Verify Linux binary architecture
+        if: matrix.goos == 'linux'
+        run: |
+          TARGET="${{ matrix.target }}"
+          if [ "${{ matrix.goarch }}" = "arm64" ]; then
+            file "flow-${TARGET}" | grep -q "ARM aarch64"
+          else
+            file "flow-${TARGET}" | grep -q "x86-64"
+          fi
 
       - name: Compress and generate checksum
         run: |
@@ -121,6 +135,52 @@ jobs:
           name: ${{ matrix.target }}-${{ needs.tag.outputs.new_tag }}
           path: flow-${{ matrix.target }}.*
           retention-days: 7
+
+  docker:
+    name: Docker (linux/amd64, linux/arm64)
+    runs-on: ubuntu-latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Verify arm64 cross-compiled binary architecture
+        env:
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${TAG}" \
+            -o /tmp/flow-arm64 .
+          file /tmp/flow-arm64 | grep -q "ARM aarch64"
+          rm -f /tmp/flow-arm64
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ needs.tag.outputs.new_tag }}
+          tags: |
+            ghcr.io/work-fort/flow:${{ needs.tag.outputs.new_tag }}
+            ghcr.io/work-fort/flow:latest
 
   release:
     name: Create GitHub Release

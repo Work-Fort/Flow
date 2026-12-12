@@ -1,25 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-FROM alpine:3.21 AS build
-RUN apk add --no-cache bash git \
-    && apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/edge/community mise
-SHELL ["/bin/bash", "-c"]
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 WORKDIR /src
 
-COPY mise.toml ./
-COPY .mise/ .mise/
-RUN mise trust && mise install
-
 COPY go.mod go.sum ./
-RUN eval "$(mise activate bash)" && go mod download
+RUN go mod download
 
 COPY . .
 
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
-RUN eval "$(mise activate bash)" && VERSION=${VERSION} mise run build:release
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath \
+    -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${VERSION}" \
+    -o /out/flow .
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates
-COPY --from=build /src/build/flow /usr/local/bin/flow
+COPY --from=build /out/flow /usr/local/bin/flow
 ENTRYPOINT ["flow"]
 CMD ["daemon"]
