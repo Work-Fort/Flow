@@ -3,6 +3,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -14,17 +16,14 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	auth "github.com/Work-Fort/Passport/go/service-auth"
-	"github.com/Work-Fort/Passport/go/service-auth/apikey"
-	"github.com/Work-Fort/Passport/go/service-auth/jwt"
-
 	pylonclient "github.com/Work-Fort/Pylon/client/go"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/domain"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
-	passportinfra "github.com/Work-Fort/Flow/internal/infra/passport"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowweb "github.com/Work-Fort/Flow/web"
@@ -38,49 +37,78 @@ type PylonServices struct {
 	Sharkfin string
 }
 
-// ServerConfig holds configuration for the HTTP server.
+// ServerConfig holds configuration for the HTTP server(s).
 type ServerConfig struct {
 	Bind           string
 	Port           int
-	PassportURL    string
+	OIDCValidator  flowauth.Validator
+	MTLSConfig     *flowauth.MTLSConfig
+	Policy         *policy.Reloader
+	RequireAuth    bool
 	ServiceToken   string
 	PylonURL       string
 	PylonServices  PylonServices
 	WebhookBaseURL string
 	Health         *HealthService
 	Store          domain.Store
-	// Runtime is the runtime driver bound to /v1/runtime/_diag/*. nil
-	// in production until a real driver lands; the e2e harness injects
-	// stub.Driver so the diag endpoint exercises the interface.
-	Runtime domain.RuntimeDriver
-
-	// BotKeysDir is the directory under which per-bot Passport API
-	// key plaintexts are written (mode 0600). Empty disables bot
-	// creation (the POST /v1/projects/{id}/bot handler returns 503).
-	BotKeysDir string
-
-	// Dispatcher is the optional vocabulary-driven message
-	// dispatcher. When nil, scheduler claim/release and the Combine
-	// webhook skip outbound chat posts and continue with audit-only
-	// behaviour.
-	Dispatcher domain.BotDispatcher
-
-	// Chat is the optional ChatProvider injected for auto-provisioning
-	// Sharkfin channels on project create. When nil, channel create is skipped.
-	Chat domain.ChatProvider
-
-	// Passport is the optional PassportProvider for bot API key lifecycle.
-	// When nil, auto-mint is disabled and the create-bot handler returns 503.
-	Passport domain.PassportProvider
+	Runtime        domain.RuntimeDriver
+	BotKeysDir     string
+	Dispatcher     domain.BotDispatcher
+	Chat           domain.ChatProvider
 }
 
-// NewServer creates and configures the HTTP server.
-func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
+type storeKeyLookup struct {
+	store domain.Store
+}
+
+func (l *storeKeyLookup) LookupKeyByHash(ctx context.Context, keyHash string) (*flowauth.ScopedKeyRecord, error) {
+	if l.store == nil {
+		return nil, domain.ErrNotFound
+	}
+	if k, err := l.store.GetAPIKeyByHash(ctx, keyHash); err == nil && k != nil {
+		return &flowauth.ScopedKeyRecord{
+			Principal: k.Principal,
+			Project:   k.Project,
+			Groups:    k.Groups,
+			ExpiresAt: k.ExpiresAt,
+			RevokedAt: k.RevokedAt,
+		}, nil
+	} else if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+
+	b, err := l.store.GetBotByKeyHash(ctx, keyHash)
+	if err != nil {
+		return nil, err
+	}
+	var projectName string
+	if p, pErr := l.store.GetProject(ctx, b.ProjectID); pErr == nil && p != nil {
+		projectName = p.Name
+	}
+	return &flowauth.ScopedKeyRecord{
+		Principal: b.ID,
+		Project:   projectName,
+		Groups:    []string{"bot"},
+	}, nil
+}
+
+func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
+	if authz == nil || !authz.PolicyActive() {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authz.AuthorizeHTTP(w, r, "webhook:receive", "") {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService) {
 	mux := http.NewServeMux()
 
-	// Huma API — registers /openapi and /docs automatically on the mux.
-	config := huma.DefaultConfig("Flow API", "1.0.0")
-	api := humago.New(mux, config)
+	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
+	api := humago.New(mux, humaCfg)
 
 	var identityProvider domain.IdentityProvider
 	var hiveAgentClient domain.HiveAgentClient
@@ -91,7 +119,6 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer startupCancel()
 
-		// Discover Hive via Pylon.
 		if hiveSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Hive); err == nil {
 			adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
 			identityProvider = adapter
@@ -100,7 +127,6 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
 		}
 
-		// Discover Sharkfin via Pylon.
 		if sharkfinSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Sharkfin); err == nil {
 			a := sharkfininfra.New(sharkfinSvc.BaseURL, cfg.ServiceToken)
 			chatAdapter = a
@@ -118,25 +144,15 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		}
 	}
 
-	// Wire Passport client when a URL is configured and no override was injected.
-	if cfg.Passport == nil && cfg.PassportURL != "" && cfg.ServiceToken != "" {
-		cfg.Passport = passportinfra.New(cfg.PassportURL, cfg.ServiceToken)
-	}
-
 	svc := workflow.New(cfg.Store, identityProvider)
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
 
-	// Wire the bot dispatcher when Sharkfin is available and no override was
-	// injected by the caller (e.g. tests). The dispatcher is the only path
-	// that couples Store + ChatProvider to vocabulary events.
 	if cfg.Dispatcher == nil && chatAdapter != nil {
 		cfg.Dispatcher = botpkg.New(cfg.Store, chatAdapter)
 	}
 
-	// Populate cfg.Chat from the discovered Sharkfin adapter when not already
-	// injected (tests may inject their own ChatProvider via ServerConfig.Chat).
 	if cfg.Chat == nil && chatAdapter != nil {
 		cfg.Chat = chatAdapter
 	}
@@ -152,94 +168,130 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		})
 	}
 
-	registerTemplateRoutes(api, cfg.Store)
-	registerInstanceRoutes(api, cfg.Store)
-	registerWorkItemRoutes(api, cfg.Store)
-	registerTransitionRoutes(api, svc)
-	registerApprovalRoutes(api, cfg.Store, svc)
-	registerRuntimeDiagRoutes(api, cfg.Runtime)
-	registerSchedulerAndAuditDiagRoutes(api, sch, cfg.Store)
-	registerVocabularyRoutes(api, cfg.Store)
-	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat)
-	registerBotKeyRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Passport)
-	registerAgentRoutes(api, hiveAgentClient)
-	registerAuditRoutes(api, cfg.Store)
+	authz := NewAuthzService(cfg.Store, cfg.Policy)
 
-	// UI routes — /ui/health + /ui/* embedded SPA. Sub the //go:embed
-	// "dist" subdir to root the file server. fs.Sub returns an error
-	// only on invalid path; an empty embed.FS yields a valid (empty)
-	// fsys that fileExists("remoteEntry.js") returns false for, which
-	// is exactly the dev-mode signal Scope treats as "UI not built".
+	registerTemplateRoutes(api, cfg.Store, authz)
+	registerInstanceRoutes(api, cfg.Store, authz)
+	registerWorkItemRoutes(api, cfg.Store, authz)
+	registerTransitionRoutes(api, svc, authz)
+	registerApprovalRoutes(api, cfg.Store, svc, authz)
+	registerRuntimeDiagRoutes(api, cfg.Runtime, authz)
+	registerSchedulerAndAuditDiagRoutes(api, sch, cfg.Store, authz)
+	registerVocabularyRoutes(api, cfg.Store, authz)
+	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat, authz)
+	registerBotKeyRoutes(api, cfg.Store, cfg.BotKeysDir, authz)
+	registerKeyRoutes(api, cfg.Store, authz)
+	registerAgentRoutes(api, hiveAgentClient, authz)
+	registerAuditRoutes(api, cfg.Store, authz)
+
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
 		registerUIRoutes(mux, uiFS)
 	}
 
-	// Health — raw handler (conditional status codes 200/218/503)
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
+	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, HandleSharkfinWebhook(nil)))
+	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, HandleCombineWebhook(cfg.Store, cfg.Store, cfg.Dispatcher)))
 
-	// Sharkfin webhook receiver.
-	mux.Handle("POST /v1/webhooks/sharkfin", HandleSharkfinWebhook(nil))
-
-	// Combine webhook receiver.
-	mux.Handle("POST /v1/webhooks/combine", HandleCombineWebhook(cfg.Store, cfg.Store, cfg.Dispatcher))
-
-	// MCP server — raw handler (JSON-RPC 2.0, not REST)
 	mcpHandler := NewMCPHandler(MCPDeps{
 		Store: cfg.Store,
 		Svc:   svc,
+		Authz: authz,
 	})
 	mux.Handle("/mcp", mcpHandler)
 
-	// Passport auth middleware — routes Bearer JWTs to the JWT validator and
-	// ApiKey-v1 tokens to the API-key validator. NewSchemeDispatch requires both
-	// validators non-nil; if JWKS init fails at startup (logged below) we
-	// substitute the upstream AlwaysFail stub so the API-key path keeps working.
-	var handler http.Handler
-	if cfg.PassportURL != "" {
-		opts := auth.DefaultOptions(cfg.PassportURL)
-		jwtV, err := jwt.New(context.Background(), opts.JWKSURL, opts.JWKSRefreshInterval)
-		if err != nil {
-			log.Warn("jwt validator init failed, falling back to API key only", "err", err)
-		}
+	return mux, sch, authz
+}
 
-		apiKeyV := apikey.New(opts.VerifyAPIKeyURL, opts.APIKeyCacheTTL)
+// NewServer creates and configures the primary HTTP server.
+func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
+	mainSrv, _, sch, _ := NewServers(ServerConfig{
+		Bind:           cfg.Bind,
+		Port:           cfg.Port,
+		OIDCValidator:  cfg.OIDCValidator,
+		Policy:         cfg.Policy,
+		RequireAuth:    cfg.RequireAuth,
+		ServiceToken:   cfg.ServiceToken,
+		PylonURL:       cfg.PylonURL,
+		PylonServices:  cfg.PylonServices,
+		WebhookBaseURL: cfg.WebhookBaseURL,
+		Health:         cfg.Health,
+		Store:          cfg.Store,
+		Runtime:        cfg.Runtime,
+		BotKeysDir:     cfg.BotKeysDir,
+		Dispatcher:     cfg.Dispatcher,
+		Chat:           cfg.Chat,
+	})
+	return mainSrv, sch
+}
 
-		// NewSchemeDispatch requires both validators non-nil. If JWKS init
-		// failed at startup (logged a warning above and left jwtV == nil),
-		// substitute the fail-closed stub exported by service-auth so the
-		// API-key path keeps working. Use the upstream helper rather than
-		// reimplementing it locally — single source of truth.
-		var jwtForDispatch auth.Validator
-		if jwtV != nil {
-			jwtForDispatch = jwtV
-		} else {
-			jwtForDispatch = auth.AlwaysFail(fmt.Errorf("jwt validator unavailable (jwks init failed)"))
-		}
+// NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
+// with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
+func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
+	mux, sch, _ := buildMux(cfg)
 
-		passportMW := auth.NewSchemeDispatch(jwtForDispatch, apiKeyV)
-		handler = publicPathSkip(passportMW(mux), mux)
-	} else {
-		handler = mux
+	var keyValidator flowauth.Validator
+	if cfg.Store != nil {
+		keyValidator = flowauth.NewScopedKeyValidator(&storeKeyLookup{store: cfg.Store})
+	}
+
+	var mainHandler http.Handler = mux
+	if cfg.OIDCValidator != nil || cfg.Policy != nil || cfg.RequireAuth {
+		mw := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
+			JWTValidator: cfg.OIDCValidator,
+			KeyValidator: keyValidator,
+		})
+		mainHandler = publicPathSkip(mw(mux), mux)
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port)
-
-	return &http.Server{
+	mainSrv := &http.Server{
 		Addr:         addr,
-		Handler:      handler,
+		Handler:      mainHandler,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
-	}, sch
+	}
+
+	if cfg.MTLSConfig == nil || cfg.MTLSConfig.Addr == "" {
+		return mainSrv, nil, sch, nil
+	}
+
+	reloader, err := flowauth.NewMTLSReloader(*cfg.MTLSConfig)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("init mtls listener: %w", err)
+	}
+	mtlsMW := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
+		MTLSOnly:      true,
+		MTLSSANSuffix: cfg.MTLSConfig.SANSuffix,
+	})
+	mtlsSrv := &http.Server{
+		Addr:         cfg.MTLSConfig.Addr,
+		Handler:      publicPathSkip(mtlsMW(mux), mux),
+		TLSConfig:    reloader.TLSConfig(),
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	return mainSrv, mtlsSrv, sch, nil
 }
 
-// ListenAndServe starts the server on the configured address.
+// ListenAndServe starts the HTTP server on the configured address.
 func ListenAndServe(srv *http.Server) error {
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", srv.Addr, err)
 	}
 	fmt.Printf("Flow daemon listening on %s\n", ln.Addr())
+	return srv.Serve(ln)
+}
+
+// ListenAndServeTLS starts the dedicated TLS 1.3 mTLS server on its configured address.
+func ListenAndServeTLS(srv *http.Server) error {
+	ln, err := tls.Listen("tcp", srv.Addr, srv.TLSConfig)
+	if err != nil {
+		return fmt.Errorf("listen mTLS %s: %w", srv.Addr, err)
+	}
+	fmt.Printf("Flow mTLS listener listening on %s\n", ln.Addr())
 	return srv.Serve(ln)
 }

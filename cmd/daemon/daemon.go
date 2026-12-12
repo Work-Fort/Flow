@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,77 +18,108 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/Work-Fort/Flow/cmd/admin"
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/infra"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 )
 
 // NewCmd returns the daemon cobra command.
 func NewCmd() *cobra.Command {
-	var bind string
-	var port int
-	var db string
-	var passportURL string
-	var serviceToken string
-	var pylonURL string
-	var webhookBaseURL string
-	var nexusURL string
-	var botKeysDir string
-
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Start the Flow daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("bind") {
-				bind = viper.GetString("bind")
-			}
-			if !cmd.Flags().Changed("port") {
-				port = viper.GetInt("port")
-			}
-			if !cmd.Flags().Changed("db") {
-				db = viper.GetString("db")
-			}
-			if !cmd.Flags().Changed("passport-url") {
-				passportURL = viper.GetString("passport-url")
-			}
-			if !cmd.Flags().Changed("service-token") {
-				serviceToken = viper.GetString("service-token")
-			}
-			if !cmd.Flags().Changed("pylon-url") {
-				pylonURL = viper.GetString("pylon.url")
-			}
-			if !cmd.Flags().Changed("webhook-base-url") {
-				webhookBaseURL = viper.GetString("webhook-base-url")
-			}
-			if !cmd.Flags().Changed("nexus-url") {
-				nexusURL = viper.GetString("nexus-url")
-			}
-			if !cmd.Flags().Changed("bot-keys-dir") {
-				botKeysDir = viper.GetString("bot.keys-dir")
-			}
-
-			hiveSvcName := viper.GetString("pylon.services.hive")
-			sharkfinSvcName := viper.GetString("pylon.services.sharkfin")
-
-			return run(bind, port, db, passportURL, serviceToken, pylonURL, webhookBaseURL, nexusURL, hiveSvcName, sharkfinSvcName, botKeysDir)
+			return run()
 		},
 	}
 
-	cmd.Flags().StringVar(&bind, "bind", "127.0.0.1", "Bind address")
-	cmd.Flags().IntVar(&port, "port", 17200, "Listen port")
-	cmd.Flags().StringVar(&db, "db", "", "Database file path (empty = default location)")
-	cmd.Flags().StringVar(&passportURL, "passport-url", "", "Passport auth service URL")
-	cmd.Flags().StringVar(&serviceToken, "service-token", "", "Service identity token (Passport API key)")
-	cmd.Flags().StringVar(&pylonURL, "pylon-url", "", "Pylon service registry URL")
-	cmd.Flags().StringVar(&webhookBaseURL, "webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
-	cmd.Flags().StringVar(&nexusURL, "nexus-url", "", "Nexus daemon REST URL (enables RuntimeDriver in production builds)")
-	cmd.Flags().StringVar(&botKeysDir, "bot-keys-dir", "", "Directory for per-bot Passport key files (default: <state-dir>/bot-keys)")
+	flags := cmd.Flags()
+	flags.String("bind", "127.0.0.1", "Bind address")
+	flags.Int("port", 17200, "Listen port")
+	flags.String("db", "", "Database file path or DSN (empty = default location)")
+	flags.String("service-token-file", "", "Path to file containing outbound service token (or set FLOW_SERVICE_TOKEN)")
+	flags.String("pylon-url", "", "Pylon service registry URL")
+	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
+	flags.String("nexus-url", "", "Nexus daemon REST URL (enables RuntimeDriver in production builds)")
+	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
+
+	// OIDC flags
+	flags.String("oidc-issuer", "", "OIDC issuer URL (enables Bearer JWT validation)")
+	flags.String("oidc-client-id", "", "Primary OIDC audience / client ID")
+	flags.String("oidc-audiences", "", "Comma-separated extra allowed OIDC audiences")
+	flags.String("oidc-groups-claim", "groups", "OIDC JWT claim name for groups")
+	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
+	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
+
+	// Policy flags
+	flags.String("policy-file", "", "Path to HuJSON authorization policy file")
+
+	// Dedicated mTLS listener flags
+	flags.String("mtls-addr", "", "Dedicated mTLS listen address (e.g. :17443)")
+	flags.String("mtls-cert", "", "Path to server TLS certificate PEM for mTLS listener")
+	flags.String("mtls-key", "", "Path to server TLS private key PEM for mTLS listener")
+	flags.String("mtls-client-ca", "", "Path to client CA bundle PEM for mTLS listener")
+	flags.String("mtls-san-suffix", "", "Expected DNS SAN suffix on agent/service client certs")
+
+	bindKeys := []string{
+		"bind", "port", "db", "service-token-file",
+		"webhook-base-url", "nexus-url",
+		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
+		"policy-file",
+		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
+	}
+	for _, k := range bindKeys {
+		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
+	}
+	viper.BindPFlag("pylon.url", flags.Lookup("pylon-url"))       //nolint:errcheck
+	viper.BindPFlag("bot.keys-dir", flags.Lookup("bot-keys-dir")) //nolint:errcheck
 
 	return cmd
 }
 
-func run(bind string, port int, db, passportURL, serviceToken, pylonURL, webhookBaseURL, nexusURL, hiveSvcName, sharkfinSvcName, botKeysDir string) error {
+func resolveServiceToken() (string, error) {
+	if f := strings.TrimSpace(viper.GetString("service-token-file")); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("read service-token-file %q: %w", f, err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	return strings.TrimSpace(viper.GetString("service-token")), nil
+}
+
+func run() error {
+	bind := viper.GetString("bind")
+	port := viper.GetInt("port")
+	db := viper.GetString("db")
+	pylonURL := viper.GetString("pylon.url")
+	hiveSvcName := viper.GetString("pylon.services.hive")
+	sharkfinSvcName := viper.GetString("pylon.services.sharkfin")
+	webhookBaseURL := viper.GetString("webhook-base-url")
+	nexusURL := viper.GetString("nexus-url")
+	botKeysDir := viper.GetString("bot.keys-dir")
+
+	oidcIssuer := strings.TrimSpace(viper.GetString("oidc-issuer"))
+	oidcClientID := strings.TrimSpace(viper.GetString("oidc-client-id"))
+	oidcAudiencesRaw := viper.GetString("oidc-audiences")
+	oidcGroupsClaim := viper.GetString("oidc-groups-claim")
+	oidcCACert := strings.TrimSpace(viper.GetString("oidc-ca-cert"))
+	jwksCacheFile := strings.TrimSpace(viper.GetString("jwks-cache-file"))
+	policyFile := strings.TrimSpace(viper.GetString("policy-file"))
+	mtlsAddr := strings.TrimSpace(viper.GetString("mtls-addr"))
+	mtlsCert := strings.TrimSpace(viper.GetString("mtls-cert"))
+	mtlsKey := strings.TrimSpace(viper.GetString("mtls-key"))
+	mtlsClientCA := strings.TrimSpace(viper.GetString("mtls-client-ca"))
+	mtlsSANSuffix := strings.TrimSpace(viper.GetString("mtls-san-suffix"))
+
+	serviceToken, err := resolveServiceToken()
+	if err != nil {
+		return err
+	}
+
 	health := flowDaemon.NewHealthService()
 
 	dsn := db
@@ -117,12 +149,63 @@ func run(bind string, port int, db, passportURL, serviceToken, pylonURL, webhook
 		return flowDaemon.CheckResult{Severity: flowDaemon.SeverityOK}
 	})
 
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	var oidcValidator flowauth.Validator
+	if oidcIssuer != "" {
+		var audiences []string
+		for _, part := range strings.Split(oidcAudiencesRaw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				audiences = append(audiences, p)
+			}
+		}
+		prov, err := flowauth.NewOIDCProvider(rootCtx, flowauth.OIDCConfig{
+			Issuer:      oidcIssuer,
+			ClientID:    oidcClientID,
+			Audiences:   audiences,
+			GroupsClaim: oidcGroupsClaim,
+			CACertPath:  oidcCACert,
+			CacheFile:   jwksCacheFile,
+		})
+		if err != nil {
+			return fmt.Errorf("init oidc provider: %w", err)
+		}
+		defer prov.Close()
+		oidcValidator = prov
+	}
+
+	var policyReloader *policy.Reloader
+	if policyFile != "" {
+		policyReloader, err = policy.NewReloader(rootCtx, policyFile, 100*time.Millisecond)
+		if err != nil {
+			return fmt.Errorf("load policy file: %w", err)
+		}
+		defer policyReloader.Close()
+	}
+
+	var mtlsCfg *flowauth.MTLSConfig
+	if mtlsAddr != "" {
+		if mtlsCert == "" || mtlsKey == "" || mtlsClientCA == "" {
+			return errors.New("--mtls-addr requires --mtls-cert, --mtls-key, and --mtls-client-ca")
+		}
+		mtlsCfg = &flowauth.MTLSConfig{
+			Addr:         mtlsAddr,
+			CertFile:     mtlsCert,
+			KeyFile:      mtlsKey,
+			ClientCAFile: mtlsClientCA,
+			SANSuffix:    mtlsSANSuffix,
+		}
+	}
+
 	serverCfg := flowDaemon.ServerConfig{
-		Bind:         bind,
-		Port:         port,
-		PassportURL:  passportURL,
-		ServiceToken: serviceToken,
-		PylonURL:     pylonURL,
+		Bind:          bind,
+		Port:          port,
+		OIDCValidator: oidcValidator,
+		MTLSConfig:    mtlsCfg,
+		Policy:        policyReloader,
+		ServiceToken:  serviceToken,
+		PylonURL:      pylonURL,
 		PylonServices: flowDaemon.PylonServices{
 			Hive:     hiveSvcName,
 			Sharkfin: sharkfinSvcName,
@@ -133,27 +216,35 @@ func run(bind string, port int, db, passportURL, serviceToken, pylonURL, webhook
 		BotKeysDir:     botKeysDir,
 	}
 	injectStubRuntime(&serverCfg)
-	// Nexus driver is the production default; injectNexusRuntime is a
-	// no-op under //go:build e2e so the env-gated stub above still wins
-	// in e2e builds. serviceToken doubles as the Bearer credential the
-	// driver attaches on every Nexus REST call.
 	injectNexusRuntime(&serverCfg, nexusURL, serviceToken)
-	srv, sched := flowDaemon.NewServer(serverCfg)
+
+	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
+	if err != nil {
+		return err
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	errCh := make(chan error, 1)
+	hupCh := make(chan os.Signal, 1)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	defer signal.Stop(hupCh)
+
+	errCh := make(chan error, 2)
 	go func() {
-		if err := flowDaemon.ListenAndServe(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := flowDaemon.ListenAndServe(mainSrv); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
+	if mtlsSrv != nil {
+		go func() {
+			if err := flowDaemon.ListenAndServeTLS(mtlsSrv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
 
-	// Start periodic health checks
-	healthCtx, healthCancel := context.WithCancel(context.Background())
-	defer healthCancel()
-	go health.StartPeriodic(healthCtx, 30*time.Second)
+	go health.StartPeriodic(rootCtx, 30*time.Second)
 
 	if sched != nil {
 		renewer := scheduler.NewLeaseRenewer(scheduler.RenewerConfig{
@@ -162,23 +253,35 @@ func run(bind string, port int, db, passportURL, serviceToken, pylonURL, webhook
 			Interval:  viper.GetDuration("lease-renewer-interval"),
 			LeaseTTL:  viper.GetDuration("lease-ttl"),
 		})
-		go renewer.Run(healthCtx)
+		go renewer.Run(rootCtx)
 		log.Info("lease renewer started")
 	}
 
-	select {
-	case sig := <-sigCh:
-		log.Info("received signal, shutting down", "signal", sig)
-	case err := <-errCh:
-		return fmt.Errorf("server error: %w", err)
+	for {
+		select {
+		case <-hupCh:
+			if policyReloader != nil {
+				if rErr := policyReloader.Reload(); rErr != nil {
+					log.Warn("SIGHUP policy reload failed; keeping previous policy", "err", rErr)
+				} else {
+					log.Info("policy reloaded via SIGHUP")
+				}
+			}
+		case sig := <-sigCh:
+			log.Info("received signal, shutting down", "signal", sig)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := mainSrv.Shutdown(ctx); err != nil {
+				log.Error("http shutdown", "err", err)
+			}
+			if mtlsSrv != nil {
+				if err := mtlsSrv.Shutdown(ctx); err != nil {
+					log.Error("mtls shutdown", "err", err)
+				}
+			}
+			return nil
+		case err := <-errCh:
+			return fmt.Errorf("server error: %w", err)
+		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	if err := srv.Shutdown(ctx); err != nil {
-		log.Error("http shutdown", "err", err)
-	}
-
-	return nil
 }

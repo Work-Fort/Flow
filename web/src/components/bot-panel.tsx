@@ -69,7 +69,7 @@ export function BotPanel(props: Props) {
             <div>
               <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--wf-space-sm) var(--wf-space-md);">
                 <dt style="color: var(--wf-color-text-muted);">Key ID</dt>
-                <dd>{bot()!.passport_api_key_id ?? '—'}</dd>
+                <dd>{bot()!.api_key_id ?? '—'}</dd>
                 <dt style="color: var(--wf-color-text-muted);">Roles</dt>
                 <dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd>
               </dl>
@@ -90,7 +90,7 @@ export function BotPanel(props: Props) {
 
       <wf-dialog ref={deleteDialogRef} header="Delete Bot">
         <div style="padding: var(--wf-space-sm);">
-          <p>Remove the bot from this project? The Passport API key will not be revoked automatically.</p>
+          <p>Remove the bot from this project? Its scoped API key will no longer authenticate.</p>
           <div style="display: flex; justify-content: flex-end; gap: var(--wf-space-sm); margin-top: var(--wf-space-md);">
             <wf-button variant="text" on:click={() => deleteDialogRef?.hide?.()}>Cancel</wf-button>
             <wf-button on:click={handleDelete}>Delete</wf-button>

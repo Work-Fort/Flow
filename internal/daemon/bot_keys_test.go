@@ -38,6 +38,15 @@ func (s *stubBotStore) GetBotByProject(_ context.Context, projectID string) (*do
 	return nil, fmt.Errorf("%w: bot for project %s", domain.ErrNotFound, projectID)
 }
 
+func (s *stubBotStore) GetBotByKeyHash(_ context.Context, keyHash string) (*domain.Bot, error) {
+	for _, b := range s.bots {
+		if b.APIKeyHash == keyHash {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: bot for key hash", domain.ErrNotFound)
+}
+
 func (s *stubBotStore) DeleteBotByProject(_ context.Context, projectID string) error {
 	for id, b := range s.bots {
 		if b.ProjectID == projectID {

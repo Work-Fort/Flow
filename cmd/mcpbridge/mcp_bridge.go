@@ -12,41 +12,42 @@ import (
 
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
+
+	"github.com/Work-Fort/Flow/internal/cliclient"
 )
 
 // NewCmd returns the mcp-bridge cobra command.
 func NewCmd() *cobra.Command {
-	var agentID string
-	var host string
-	var port int
+	var opts cliclient.Options
 
 	cmd := &cobra.Command{
 		Use:   "mcp-bridge",
 		Short: "Stdio-to-HTTP MCP bridge",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("host") {
-				host = viper.GetString("bind")
-			}
-			if !cmd.Flags().Changed("port") {
-				port = viper.GetInt("port")
-			}
-			return run(agentID, host, port)
+			opts.Resolve(cmd)
+			return run(opts)
 		},
 	}
 
-	cmd.Flags().StringVar(&agentID, "agent-id", "", "Agent ID (required)")
-	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "Daemon host")
-	cmd.Flags().IntVar(&port, "port", 17200, "Daemon port")
-	cmd.MarkFlagRequired("agent-id")
-
+	cliclient.RegisterFlags(cmd, &opts)
 	return cmd
 }
 
-func run(agentID, host string, port int) error {
-	mcpURL := fmt.Sprintf("http://%s:%d/mcp", host, port)
+func run(opts cliclient.Options) error {
+	tok, err := opts.ReadToken()
+	if err != nil {
+		return err
+	}
+	if tok == "" && opts.ClientCert == "" {
+		return fmt.Errorf("credentials required: provide --token/--token-file or --client-cert/--client-key")
+	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	httpClient, err := opts.HTTPClient(60 * time.Second)
+	if err != nil {
+		return err
+	}
+
+	mcpURL := opts.EffectiveURL() + "/mcp"
 	var sessionID string
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -58,19 +59,28 @@ func run(agentID, host string, port int) error {
 			continue
 		}
 
-		req, err := http.NewRequest("POST", mcpURL, bytes.NewReader(line))
+		reqTok := tok
+		if opts.Token == "" && opts.TokenFile != "" {
+			if refreshed, rErr := opts.ReadToken(); rErr == nil && refreshed != "" {
+				reqTok = refreshed
+			}
+		}
+
+		req, err := http.NewRequest(http.MethodPost, mcpURL, bytes.NewReader(line))
 		if err != nil {
 			log.Error("create request", "err", err)
 			continue
 		}
 
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Agent-Id", agentID)
+		if reqTok != "" {
+			req.Header.Set("Authorization", "Bearer "+reqTok)
+		}
 		if sessionID != "" {
 			req.Header.Set("Mcp-Session-Id", sessionID)
 		}
 
-		resp, err := client.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			log.Error("forward request", "err", err)
 			continue
@@ -84,6 +94,10 @@ func run(agentID, host string, port int) error {
 		resp.Body.Close()
 		if err != nil {
 			log.Error("read response", "err", err)
+			continue
+		}
+		body = bytes.TrimSpace(body)
+		if resp.StatusCode == http.StatusAccepted || len(body) == 0 {
 			continue
 		}
 

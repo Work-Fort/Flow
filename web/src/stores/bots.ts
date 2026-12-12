@@ -4,7 +4,7 @@ import { flowAPI } from '../client';
 export interface Bot {
   id: string;
   project_id: string;
-  passport_api_key_id?: string;
+  api_key_id?: string;
   hive_role_assignments?: string[];
   created_at: string;
   updated_at: string;
@@ -18,8 +18,8 @@ export interface BotPlaintextOutput {
 export interface CreateBotBody {
   hive_role_assignments?: string[];
   bring_your_own_key?: boolean;
-  passport_api_key?: string;
-  passport_api_key_id?: string;
+  api_key?: string;
+  api_key_id?: string;
 }
 
 export async function createBot(projectId: string, body: CreateBotBody): Promise<BotPlaintextOutput> {

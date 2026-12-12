@@ -74,7 +74,7 @@ func setupMCP(t *testing.T) *mcpFixture {
 		revStepID:  stpRev,
 		devToRev:   trnD2R,
 	}
-	f.mcp = harness.NewMCPClient(env.Daemon.BaseURL()+"/mcp", "harness-service-token")
+	f.mcp = harness.NewMCPClient(env.Daemon.BaseURL()+"/mcp", env.Daemon.SignJWT("svc", "mcp-agent", "MCP Agent", "service"))
 	if err := f.mcp.Initialize(); err != nil {
 		t.Fatalf("mcp initialize: %v", err)
 	}

@@ -24,7 +24,7 @@ var diagClaims = struct {
 // claim/release endpoints and the audit list-by-workflow endpoint.
 // sch may be nil (returns 503 from the scheduler endpoints); audit
 // must NOT be nil — the daemon always has a Store.
-func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler, audit domain.AuditEventStore) {
+func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler, audit domain.AuditEventStore, authz *AuthzService) {
 	type claimInput struct {
 		Body struct {
 			Role            string `json:"role"`
@@ -48,6 +48,9 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Scheduler/_diag"},
 	}, func(ctx context.Context, in *claimInput) (*claimOutput, error) {
+		if err := requireAuthz(ctx, authz, "agent:schedule", in.Body.Project); err != nil {
+			return nil, err
+		}
 		if sch == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "scheduler not configured")
 		}
@@ -78,6 +81,9 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Scheduler/_diag"},
 	}, func(ctx context.Context, in *releaseInput) (*struct{}, error) {
+		if err := requireAuthz(ctx, authz, "agent:schedule", ""); err != nil {
+			return nil, err
+		}
 		if sch == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "scheduler not configured")
 		}
@@ -115,6 +121,9 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		Summary:     "Internal: list audit events by workflow ID",
 		Tags:        []string{"Audit/_diag"},
 	}, func(ctx context.Context, in *listInput) (*listOutput, error) {
+		if err := requireAuthz(ctx, authz, "audit:read", ""); err != nil {
+			return nil, err
+		}
 		events, err := audit.ListAuditEventsByWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, err.Error())

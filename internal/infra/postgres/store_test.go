@@ -452,14 +452,14 @@ func TestStore_BotCRUD(t *testing.T) {
 	})
 	b := &domain.Bot{
 		ID: newID("bot"), ProjectID: prjID,
-		PassportAPIKeyHash: "deadbeef", PassportAPIKeyID: "pak_1",
+		APIKeyHash: "deadbeef", APIKeyID: "flk_1",
 		HiveRoleAssignments: []string{"developer", "reviewer"},
 	}
 	if err := store.CreateBot(ctx, b); err != nil {
 		t.Fatalf("CreateBot: %v", err)
 	}
 	if err := store.CreateBot(ctx, &domain.Bot{
-		ID: newID("bot"), ProjectID: prjID, PassportAPIKeyHash: "x", PassportAPIKeyID: "pak_2",
+		ID: newID("bot"), ProjectID: prjID, APIKeyHash: "x", APIKeyID: "flk_2",
 	}); !errors.Is(err, domain.ErrAlreadyExists) {
 		t.Errorf("expected one-bot-per-project conflict, got %v", err)
 	}

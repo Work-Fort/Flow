@@ -13,6 +13,8 @@ type envCfg struct {
 	backend     string // "sqlite" (default) or "postgres"
 	stubRuntime bool
 	nexusURL    string
+	policyFile  string
+	mtls        *MTLSOpts
 }
 
 // WithBackend selects the daemon's storage backend.
@@ -27,9 +29,18 @@ func WithStubRuntimeEnv() EnvOption {
 
 // WithNexusURL wires the Flow daemon's --nexus-url flag so the
 // production NexusDriver activates and binds /v1/runtime/_diag/*.
-// Use with StartNexusDaemon to bring up a real Nexus first.
 func WithNexusURL(url string) EnvOption {
 	return func(c *envCfg) { c.nexusURL = url }
+}
+
+// WithEnvPolicyFile passes --policy-file to the daemon.
+func WithEnvPolicyFile(path string) EnvOption {
+	return func(c *envCfg) { c.policyFile = path }
+}
+
+// WithEnvMTLS enables the dedicated TLS 1.3 mTLS listener on the daemon.
+func WithEnvMTLS(opts MTLSOpts) EnvOption {
+	return func(c *envCfg) { c.mtls = &opts }
 }
 
 var defaultBackend = "sqlite"
@@ -38,16 +49,7 @@ var defaultBackend = "sqlite"
 // without WithBackend. Wired from main_test.go's -backend flag.
 func SetDefaultBackend(b string) { defaultBackend = b }
 
-// Env is the all-in-one harness construction. Each test's setup looks like:
-//
-//	env := harness.NewEnv(t)
-//	defer env.Cleanup(t)
-//	tok := env.Daemon.SignJWT(...)
-//	c := harness.NewClient(env.Daemon.BaseURL(), tok)
-//	... assertions ...
-//
-// Env exposes the underlying JWKS stub so tests can read its
-// APIKeyVerifyCount() to assert the apikey path was actually traversed.
+// Env is the all-in-one harness construction.
 type Env struct {
 	Daemon       *Daemon
 	JWKS         *JWKSStub
@@ -58,18 +60,8 @@ type Env struct {
 	stopSharkfin func()
 }
 
-// NewEnv stands up the JWKS stub, Pylon stub, fake Hive, fake Sharkfin,
+// NewEnv stands up the OIDC/JWKS stub, Pylon stub, fake Hive, fake Sharkfin,
 // then spawns the daemon pointed at all of them. Calls t.Fatal on failure.
-//
-// The flow binary is read from FLOW_BINARY (set by `mise run e2e`). When
-// FLOW_BINARY is unset, falls back to "../../build/flow" so tests can be
-// run directly from inside tests/e2e during TDD.
-//
-// Tests using NewEnv are intentionally NOT t.Parallel — each spawn costs
-// ~200ms (subprocess fork + readiness poll) and there is no shared state
-// to keep multiple daemons consistent against. If suite latency becomes a
-// problem, batch related assertions into a single test rather than
-// parallelizing.
 func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	t.Helper()
 
@@ -103,6 +95,12 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	}
 	if cfg.nexusURL != "" {
 		daemonOpts = append(daemonOpts, withNexusDaemonURL(cfg.nexusURL))
+	}
+	if cfg.policyFile != "" {
+		daemonOpts = append(daemonOpts, WithPolicyFile(cfg.policyFile))
+	}
+	if cfg.mtls != nil {
+		daemonOpts = append(daemonOpts, WithMTLS(*cfg.mtls))
 	}
 	if cfg.backend == "postgres" {
 		dsn := os.Getenv("FLOW_E2E_PG_DSN")

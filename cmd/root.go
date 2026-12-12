@@ -14,6 +14,7 @@ import (
 	adminCmd "github.com/Work-Fort/Flow/cmd/admin"
 	daemonCmd "github.com/Work-Fort/Flow/cmd/daemon"
 	mcpBridgeCmd "github.com/Work-Fort/Flow/cmd/mcpbridge"
+	policyCmd "github.com/Work-Fort/Flow/cmd/policy"
 	"github.com/Work-Fort/Flow/internal/config"
 )
 
@@ -101,4 +102,5 @@ func init() {
 	rootCmd.AddCommand(adminCmd.NewCmd())
 	rootCmd.AddCommand(daemonCmd.NewCmd())
 	rootCmd.AddCommand(mcpBridgeCmd.NewCmd())
+	rootCmd.AddCommand(policyCmd.NewCmd())
 }

@@ -23,5 +23,18 @@ variables to exercise them.
 
 ## Open
 
-### Security
-- [ ] **Service token in OpenRC `command_args`** — The init.d script used to run `flow daemon` passes `--service-token <token>` in `command_args`, which puts the secret in argv — visible via `/proc/<pid>/cmdline`, `ps -ef`, and system logs. Fix: source the token from `/etc/conf.d/flow` as an env var, and have `flow daemon` read it via viper's `FLOW_SERVICE_TOKEN` binding instead of the CLI flag.
+### Runtime & Orchestration (Slice B)
+- [ ] **Update Nexus `RuntimeDriver` to unified Nexus `:8377`** — Replace legacy `:9600` Bearer calls with `nxk_`/mTLS auth and multi-daemon failover, aligned with Scheduler `/v1/jobs` vs VM/Drive mode.
+
+### Audit & Compliance (Slice C)
+- [ ] **Enforce `retention_days` audit pruning** — Add `PruneAuditEvents` store support and a periodic retention pruner driven by `projects.retention_days`.
+- [ ] **Generic write-once tamper-evident `AuditSink`** — Add append-only SHA-256 hash-chained JSONL sink + `flow audit verify` with pluggable WORM / generic S3 Object Lock targets.
+
+### Web UI (Slice C)
+- [ ] **Scope Voidable MF parity & `-tags ui` release builds** — Replace local `link:` `@workfort/*` paths in `web/package.json` with published packages, wire deep-link routing in `app-shell.tsx`, and embed `web/dist` (`-tags ui`) in release binaries/containers.
+
+---
+
+## Resolved
+- [x] **Service token in CLI `argv`** — Removed `--service-token` CLI flag from `flow daemon`; outbound service tokens are read only via `FLOW_SERVICE_TOKEN` env var, `--service-token-file`, or config YAML.
+- [x] **OIDC, dedicated TLS 1.3 mTLS, scoped `flk_` keys, and HuJSON policy** — Replaced Passport middleware/minting and unauthenticated `X-Agent-Id` in `mcp-bridge` with generic OIDC, TLS 1.3 mTLS, Flow-managed `flk_` keys, and `permissions.hujson` `"flow"` policy (`flow policy check`).

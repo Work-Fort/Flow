@@ -6,10 +6,9 @@ import (
 	"strings"
 )
 
-// publicPathSkip routes public paths (health, OpenAPI docs) to the
-// unprotected handler, and all other paths through the Passport auth
-// middleware.
-func publicPathSkip(passport http.Handler, unprotected http.Handler) http.Handler {
+// publicPathSkip routes public paths (health, UI assets, OpenAPI docs) to the
+// unprotected handler, and all other paths through the auth middleware.
+func publicPathSkip(protected http.Handler, unprotected http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/health",
@@ -18,7 +17,7 @@ func publicPathSkip(passport http.Handler, unprotected http.Handler) http.Handle
 			strings.HasPrefix(r.URL.Path, "/docs"):
 			unprotected.ServeHTTP(w, r)
 		default:
-			passport.ServeHTTP(w, r)
+			protected.ServeHTTP(w, r)
 		}
 	})
 }

@@ -27,8 +27,8 @@ export function BotCreateDialog(props: Props) {
       const body: CreateBotBody = {
         hive_role_assignments: roles().split(',').map(r => r.trim()).filter(Boolean),
         bring_your_own_key: byo(),
-        passport_api_key: byo() ? apiKey() : undefined,
-        passport_api_key_id: byo() ? apiKeyId() : undefined,
+        api_key: byo() ? apiKey() : undefined,
+        api_key_id: byo() ? apiKeyId() : undefined,
       };
       await props.onSubmit(body);
       setRoles('');
@@ -59,17 +59,17 @@ export function BotCreateDialog(props: Props) {
                 checked={byo()}
                 on:change={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
               />
-              Use existing Passport API key
+              Use existing scoped API key
             </label>
             {byo() && (
               <>
                 <wf-input
-                  placeholder="Passport API key"
+                  placeholder="Scoped API key"
                   value={apiKey()}
                   on:input={(e: Event) => setApiKey((e.target as HTMLInputElement).value)}
                 />
                 <wf-input
-                  placeholder="Passport API key ID"
+                  placeholder="API key ID (optional)"
                   value={apiKeyId()}
                   on:input={(e: Event) => setApiKeyId((e.target as HTMLInputElement).value)}
                 />

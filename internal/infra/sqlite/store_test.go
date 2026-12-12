@@ -425,20 +425,55 @@ func TestStore_BotCRUD(t *testing.T) {
 	})
 	b := &domain.Bot{
 		ID: "bot_b1", ProjectID: "prj_b1",
-		PassportAPIKeyHash: "deadbeef", PassportAPIKeyID: "pak_1",
+		APIKeyHash: "deadbeef", APIKeyID: "flk_1",
 		HiveRoleAssignments: []string{"developer", "reviewer"},
 	}
 	if err := store.CreateBot(ctx, b); err != nil {
 		t.Fatalf("CreateBot: %v", err)
 	}
 	if err := store.CreateBot(ctx, &domain.Bot{
-		ID: "bot_b2", ProjectID: "prj_b1", PassportAPIKeyHash: "x", PassportAPIKeyID: "pak_2",
+		ID: "bot_b2", ProjectID: "prj_b1", APIKeyHash: "x", APIKeyID: "flk_2",
 	}); !errors.Is(err, domain.ErrAlreadyExists) {
 		t.Errorf("expected one-bot-per-project conflict, got %v", err)
 	}
 	got, err := store.GetBotByProject(ctx, "prj_b1")
 	if err != nil || got.ID != "bot_b1" || len(got.HiveRoleAssignments) != 2 {
 		t.Fatalf("GetBotByProject: %v %v", got, err)
+	}
+	byHash, err := store.GetBotByKeyHash(ctx, "deadbeef")
+	if err != nil || byHash.ID != "bot_b1" {
+		t.Fatalf("GetBotByKeyHash: %v %v", byHash, err)
+	}
+}
+
+func TestStore_APIKeyCRUD(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	k := &domain.APIKey{
+		ID:        "key_1",
+		Name:      "agent-alpha",
+		Principal: "agent-alpha",
+		Project:   "flow",
+		Groups:    []string{"agent-operations"},
+		KeyHash:   "hash_1",
+	}
+	if err := store.CreateAPIKey(ctx, k); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	got, err := store.GetAPIKeyByHash(ctx, "hash_1")
+	if err != nil || got.Principal != "agent-alpha" || got.Project != "flow" {
+		t.Fatalf("GetAPIKeyByHash: %+v err=%v", got, err)
+	}
+	list, err := store.ListAPIKeys(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListAPIKeys: %+v err=%v", list, err)
+	}
+	if err := store.RevokeAPIKey(ctx, "key_1", time.Now().UTC()); err != nil {
+		t.Fatalf("RevokeAPIKey: %v", err)
+	}
+	got2, err := store.GetAPIKeyByHash(ctx, "hash_1")
+	if err != nil || got2.RevokedAt == nil {
+		t.Fatalf("expected RevokedAt set, got %+v err=%v", got2, err)
 	}
 }
 

@@ -13,26 +13,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
-
-type fakePassport struct {
-	mintPlaintext string
-	mintKeyID     string
-	mintErr       error
-	revokedKeyIDs []string
-}
-
-func (f *fakePassport) MintAPIKey(_ context.Context, _ string) (string, string, error) {
-	if f.mintErr != nil {
-		return "", "", f.mintErr
-	}
-	return f.mintPlaintext, f.mintKeyID, nil
-}
-func (f *fakePassport) RevokeAPIKey(_ context.Context, keyID string) error {
-	f.revokedKeyIDs = append(f.revokedKeyIDs, keyID)
-	return nil
-}
 
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
@@ -60,6 +43,14 @@ func (s *minimalBotStore) GetBotByProject(_ context.Context, projectID string) (
 	}
 	return nil, domain.ErrNotFound
 }
+func (s *minimalBotStore) GetBotByKeyHash(_ context.Context, keyHash string) (*domain.Bot, error) {
+	for _, b := range s.bots {
+		if b.APIKeyHash == keyHash {
+			return b, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
 func (s *minimalBotStore) DeleteBotByProject(_ context.Context, projectID string) error {
 	for i, b := range s.bots {
 		if b.ProjectID == projectID {
@@ -79,12 +70,13 @@ func (s *minimalBotStore) UpdateBot(_ context.Context, b *domain.Bot) error {
 	return domain.ErrNotFound
 }
 
-func newBotTestMux(t *testing.T, store domain.Store, passport domain.PassportProvider) *http.ServeMux {
+func newBotTestMux(t *testing.T, store domain.Store) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
-	registerProjectRoutes(api, store, "/tmp/bot-keys-test", nil)
-	registerBotKeyRoutes(api, store, "/tmp/bot-keys-test", passport)
+	keysDir := t.TempDir()
+	registerProjectRoutes(api, store, keysDir, nil, nil)
+	registerBotKeyRoutes(api, store, keysDir, nil)
 	return mux
 }
 
@@ -97,15 +89,14 @@ func postJSON2(mux http.Handler, path string, body any) *httptest.ResponseRecord
 	return rr
 }
 
-func TestCreateBot_AutoMint_ReturnsPlaintextOnce(t *testing.T) {
+func TestCreateBot_SelfGeneratesScopedKey_ReturnsPlaintextOnce(t *testing.T) {
 	store := &minimalBotStore{
 		minimalFakeStore: minimalFakeStore{
 			projects: []*domain.Project{{ID: "prj_1", Name: "flow", ChannelName: "#flow", VocabularyID: "voc_1"}},
 			vocabs:   []*domain.Vocabulary{{ID: "voc_sdlc", Name: "sdlc"}},
 		},
 	}
-	fp := &fakePassport{mintPlaintext: "wf-svc_abc123", mintKeyID: "kid_1"}
-	mux := newBotTestMux(t, store, fp)
+	mux := newBotTestMux(t, store)
 
 	rr := postJSON2(mux, "/v1/projects/prj_1/bot", map[string]any{
 		"hive_role_assignments": []string{"developer"},
@@ -121,33 +112,47 @@ func TestCreateBot_AutoMint_ReturnsPlaintextOnce(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body.PlaintextAPIKey != "wf-svc_abc123" {
-		t.Errorf("plaintext = %q, want wf-svc_abc123", body.PlaintextAPIKey)
+	if !strings.HasPrefix(body.PlaintextAPIKey, flowauth.KeyPrefix) {
+		t.Errorf("plaintext = %q, want %s prefix", body.PlaintextAPIKey, flowauth.KeyPrefix)
 	}
-	if len(store.bots) == 0 {
-		t.Fatal("no bot created in store")
+	if len(store.bots) == 0 || store.bots[0].APIKeyHash != flowauth.HashKey(body.PlaintextAPIKey) {
+		t.Fatal("stored bot hash mismatch")
+	}
+
+	// Rotate key replaces hash and returns a new flk_ key.
+	rrRot := postJSON2(mux, "/v1/projects/prj_1/bot/rotate-key", nil)
+	if rrRot.Code != http.StatusOK {
+		t.Fatalf("rotate status=%d body=%s", rrRot.Code, rrRot.Body.String())
+	}
+	var rotBody struct {
+		PlaintextAPIKey string `json:"plaintext_api_key"`
+	}
+	if err := json.NewDecoder(rrRot.Body).Decode(&rotBody); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rotBody.PlaintextAPIKey, flowauth.KeyPrefix) || rotBody.PlaintextAPIKey == body.PlaintextAPIKey {
+		t.Errorf("rotated key invalid or unchanged: %q", rotBody.PlaintextAPIKey)
 	}
 }
 
-func TestCreateBot_BYOKey_SkipsMint(t *testing.T) {
+func TestCreateBot_BYOKey_SkipsGeneration(t *testing.T) {
 	store := &minimalBotStore{
 		minimalFakeStore: minimalFakeStore{
 			projects: []*domain.Project{{ID: "prj_2", Name: "hive", ChannelName: "#hive", VocabularyID: "voc_1"}},
 			vocabs:   []*domain.Vocabulary{{ID: "voc_sdlc", Name: "sdlc"}},
 		},
 	}
-	fp := &fakePassport{mintPlaintext: "should-not-appear", mintKeyID: "should-not"}
-	mux := newBotTestMux(t, store, fp)
+	mux := newBotTestMux(t, store)
 
 	rr := postJSON2(mux, "/v1/projects/prj_2/bot", map[string]any{
-		"bring_your_own_key":  true,
-		"passport_api_key":    "wf-svc_manual",
-		"passport_api_key_id": "kid_manual",
+		"bring_your_own_key": true,
+		"api_key":            "flk_manual_test_key",
+		"api_key_id":         "flk_manual",
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	if len(store.bots) == 0 || store.bots[0].PassportAPIKeyID != "kid_manual" {
+	if len(store.bots) == 0 || store.bots[0].APIKeyID != "flk_manual" {
 		t.Errorf("expected manual key id, got %v", store.bots)
 	}
 }
@@ -158,10 +163,9 @@ func TestGetBot_NeverReturnsPlaintext(t *testing.T) {
 			projects: []*domain.Project{{ID: "prj_3", Name: "test", ChannelName: "#test", VocabularyID: "voc_1"}},
 			vocabs:   []*domain.Vocabulary{{ID: "voc_sdlc", Name: "sdlc"}},
 		},
-		bots: []*domain.Bot{{ID: "bot_1", ProjectID: "prj_3", PassportAPIKeyID: "kid_1", HiveRoleAssignments: []string{}}},
+		bots: []*domain.Bot{{ID: "bot_1", ProjectID: "prj_3", APIKeyID: "flk_1", HiveRoleAssignments: []string{}}},
 	}
-	fp := &fakePassport{}
-	mux := newBotTestMux(t, store, fp)
+	mux := newBotTestMux(t, store)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/projects/prj_3/bot", nil)
 	rr := httptest.NewRecorder()
@@ -169,7 +173,7 @@ func TestGetBot_NeverReturnsPlaintext(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	if strings.Contains(rr.Body.String(), "wf-svc_") {
+	if strings.Contains(rr.Body.String(), "plaintext_api_key") {
 		t.Errorf("GET bot leaked plaintext: %s", rr.Body.String())
 	}
 }

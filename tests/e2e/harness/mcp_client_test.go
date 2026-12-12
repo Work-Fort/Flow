@@ -12,15 +12,15 @@ import (
 )
 
 // Verifies the MCP client envelopes a tools/call request as JSON-RPC
-// 2.0, sends Authorization: ApiKey-v1 <key>, captures the
+// 2.0, sends Authorization: Bearer <token>, captures the
 // Mcp-Session-Id header, and decodes a single-line application/json
 // response into the result.
 func TestMCPClient_ToolsCallRoundTrip(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if got := r.Header.Get("Authorization"); got != "ApiKey-v1 test-key" {
-			t.Errorf("Authorization = %q, want %q", got, "ApiKey-v1 test-key")
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("Authorization = %q, want %q", got, "Bearer test-key")
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)

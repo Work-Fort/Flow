@@ -38,7 +38,7 @@ func TestListAgents_PassesFiltersThrough(t *testing.T) {
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
-	registerAgentRoutes(api, fh)
+	registerAgentRoutes(api, fh, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/v1/agents?team_id=t1&assigned=true&role=developer", nil)

@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package policy
+
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	internalpolicy "github.com/Work-Fort/Flow/internal/policy"
+)
+
+// NewCmd creates the policy subcommand for validating HuJSON policy files.
+func NewCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "policy",
+		Short: "Validate and test HuJSON permission policy files",
+	}
+
+	checkCmd := &cobra.Command{
+		Use:   "check <policy-file> [tests-file]",
+		Short: "Validate a policy file and optionally run policy assertion tests",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pol, err := internalpolicy.LoadFile(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Printf("policy OK: %s (%d groups, %d flow rules)\n", args[0], len(pol.Groups), len(pol.Flow))
+
+			if len(args) == 2 {
+				results, err := internalpolicy.RunTestsFile(pol, args[1])
+				if err != nil {
+					return err
+				}
+				failed := 0
+				for _, r := range results {
+					if r.Passed {
+						fmt.Printf("PASS: %s\n", r.Name)
+					} else {
+						fmt.Printf("FAIL: %s (got %s, want %s)\n", r.Name, r.Got, r.Want)
+						failed++
+					}
+				}
+				if failed > 0 {
+					return fmt.Errorf("%d of %d policy tests failed", failed, len(results))
+				}
+				fmt.Printf("all %d policy tests passed\n", len(results))
+			}
+			return nil
+		},
+	}
+
+	cmd.AddCommand(checkCmd)
+	return cmd
+}

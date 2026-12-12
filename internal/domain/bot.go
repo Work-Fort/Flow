@@ -9,8 +9,8 @@ import (
 type Bot struct {
 	ID                  string    `json:"id"`
 	ProjectID           string    `json:"project_id"`
-	PassportAPIKeyHash  string    `json:"-"`
-	PassportAPIKeyID    string    `json:"passport_api_key_id"`
+	APIKeyHash          string    `json:"-"`
+	APIKeyID            string    `json:"api_key_id"`
 	HiveRoleAssignments []string  `json:"hive_role_assignments"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`

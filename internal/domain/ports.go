@@ -57,8 +57,16 @@ type BotStore interface {
 	CreateBot(ctx context.Context, b *Bot) error
 	GetBotByID(ctx context.Context, id string) (*Bot, error)
 	GetBotByProject(ctx context.Context, projectID string) (*Bot, error)
+	GetBotByKeyHash(ctx context.Context, keyHash string) (*Bot, error)
 	DeleteBotByProject(ctx context.Context, projectID string) error
 	UpdateBot(ctx context.Context, b *Bot) error
+}
+
+type APIKeyStore interface {
+	CreateAPIKey(ctx context.Context, k *APIKey) error
+	GetAPIKeyByHash(ctx context.Context, keyHash string) (*APIKey, error)
+	ListAPIKeys(ctx context.Context) ([]*APIKey, error)
+	RevokeAPIKey(ctx context.Context, id string, revokedAt time.Time) error
 }
 
 type VocabularyStore interface {
@@ -77,6 +85,7 @@ type Store interface {
 	AuditEventStore
 	ProjectStore
 	BotStore
+	APIKeyStore
 	VocabularyStore
 	Ping(ctx context.Context) error
 	io.Closer
@@ -132,17 +141,6 @@ type AuditEventStore interface {
 	// ListAuditEventsFiltered returns events matching all non-zero fields
 	// of f, oldest first. Supports pagination via Limit + Offset.
 	ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]*AuditEvent, error)
-}
-
-// PassportProvider manages API key lifecycle for bot identities.
-type PassportProvider interface {
-	// MintAPIKey creates a new API key in Passport. Returns the plaintext
-	// (only available at creation time) and the key ID for future operations.
-	MintAPIKey(ctx context.Context, name string) (plaintext, keyID string, err error)
-
-	// RevokeAPIKey revokes an existing key by ID. Best-effort — callers
-	// should log failures but not abort their primary operation.
-	RevokeAPIKey(ctx context.Context, keyID string) error
 }
 
 // RuntimeDriver abstracts the runtime that actually executes an agent's

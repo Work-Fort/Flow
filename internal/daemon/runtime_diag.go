@@ -18,7 +18,7 @@ import (
 // Not part of the published API. Tagged "Runtime/_diag" in the OpenAPI
 // surface and gated to localhost in a future plan once production
 // drivers land.
-func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver) {
+func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver, authz *AuthzService) {
 	// startInput carries the canonical demo sequence inputs plus an
 	// optional caller-supplied creds-volume ref. When CredsVolumeRef is
 	// the zero value, the handler asks the driver to materialize one
@@ -50,6 +50,9 @@ func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver) {
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Runtime/_diag"},
 	}, func(ctx context.Context, input *startInput) (*startOutput, error) {
+		if err := requireAuthz(ctx, authz, "agent:schedule", authz.ResolveProjectName(ctx, input.Body.ProjectID)); err != nil {
+			return nil, err
+		}
 		if rt == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "runtime driver not configured")
 		}
@@ -103,6 +106,9 @@ func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver) {
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Runtime/_diag"},
 	}, func(ctx context.Context, input *stopInput) (*struct{}, error) {
+		if err := requireAuthz(ctx, authz, "agent:schedule", ""); err != nil {
+			return nil, err
+		}
 		if rt == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "runtime driver not configured")
 		}

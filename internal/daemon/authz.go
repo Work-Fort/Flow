@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
+)
+
+// AuthzService enforces HuJSON policy authorization across REST, webhook, and
+// MCP handlers. When policy is nil, authorization checks are skipped (local dev
+// fallback).
+type AuthzService struct {
+	store  domain.Store
+	policy *policy.Reloader
+}
+
+// NewAuthzService creates an AuthzService backed by store and pol.
+func NewAuthzService(store domain.Store, pol *policy.Reloader) *AuthzService {
+	return &AuthzService{store: store, policy: pol}
+}
+
+// PolicyActive reports whether a HuJSON policy file governs authorization.
+func (a *AuthzService) PolicyActive() bool {
+	return a != nil && a.policy != nil
+}
+
+// Authorize checks whether the authenticated caller in ctx holds capability on
+// targetProject (empty for global operations). Returns nil immediately when no
+// policy file is configured.
+func (a *AuthzService) Authorize(ctx context.Context, capability, targetProject string) error {
+	if !a.PolicyActive() {
+		return nil
+	}
+	pol := a.policy.Current()
+	if pol == nil {
+		return fmt.Errorf("%w: no active policy loaded", domain.ErrPermissionDenied)
+	}
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
+	}
+	callerProject := a.resolveCallerProject(ctx, id)
+	if !pol.Can(id.Subject, id.Username, id.Groups, capability, targetProject, callerProject) {
+		return fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, id.CanonicalName(), capability)
+	}
+	return nil
+}
+
+// AuthorizeHTTP enforces capability for raw net/http handlers (webhooks, MCP),
+// writing a 403 JSON error and returning false when denied.
+func (a *AuthzService) AuthorizeHTTP(w http.ResponseWriter, r *http.Request, capability, targetProject string) bool {
+	if err := a.Authorize(r.Context(), capability, targetProject); err != nil {
+		status := http.StatusForbidden
+		if errors.Is(err, domain.ErrPermissionDenied) {
+			http.Error(w, `{"error":"forbidden"}`, status)
+			return false
+		}
+		http.Error(w, `{"error":"authorization check failed"}`, http.StatusInternalServerError)
+		return false
+	}
+	return true
+}
+
+func (a *AuthzService) resolveCallerProject(ctx context.Context, id flowauth.Identity) string {
+	if id.Project != "" {
+		return id.Project
+	}
+	if a.store == nil {
+		return ""
+	}
+	for _, candidate := range []string{id.CanonicalName(), id.Subject} {
+		if candidate == "" {
+			continue
+		}
+		events, err := a.store.ListAuditEventsByAgent(ctx, candidate)
+		if err != nil {
+			continue
+		}
+		for i := len(events) - 1; i >= 0; i-- {
+			switch events[i].Type {
+			case domain.AuditEventAgentClaimed:
+				return events[i].Project
+			case domain.AuditEventAgentReleased:
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+// ResolveProjectName resolves a project ID (or name fallback) to its canonical
+// project name for policy evaluation. Returns "" if projectID is empty or not found.
+func (a *AuthzService) ResolveProjectName(ctx context.Context, projectID string) string {
+	if a == nil || a.store == nil || projectID == "" {
+		return ""
+	}
+	p, err := a.store.GetProject(ctx, projectID)
+	if err == nil && p != nil {
+		return p.Name
+	}
+	return ""
+}
+
+// ResolveInstanceProjectName resolves an instance ID to its bound project name,
+// returning "" if unbound or missing.
+func (a *AuthzService) ResolveInstanceProjectName(ctx context.Context, instanceID string) string {
+	if a == nil || a.store == nil || instanceID == "" {
+		return ""
+	}
+	inst, err := a.store.GetInstance(ctx, instanceID)
+	if err != nil || inst == nil || inst.ProjectID == "" {
+		return ""
+	}
+	return a.ResolveProjectName(ctx, inst.ProjectID)
+}
+
+// ResolveWorkItemProjectName resolves a work item ID to its instance's bound
+// project name, returning "" if unbound or missing.
+func (a *AuthzService) ResolveWorkItemProjectName(ctx context.Context, workItemID string) string {
+	if a == nil || a.store == nil || workItemID == "" {
+		return ""
+	}
+	wi, err := a.store.GetWorkItem(ctx, workItemID)
+	if err != nil || wi == nil {
+		return ""
+	}
+	return a.ResolveInstanceProjectName(ctx, wi.InstanceID)
+}
+
+func requireAuthz(ctx context.Context, authz *AuthzService, capability, targetProject string) error {
+	if authz == nil {
+		return nil
+	}
+	if err := authz.Authorize(ctx, capability, targetProject); err != nil {
+		if errors.Is(err, domain.ErrPermissionDenied) {
+			return huma.NewError(http.StatusForbidden, err.Error())
+		}
+		return mapDomainErr(err)
+	}
+	return nil
+}

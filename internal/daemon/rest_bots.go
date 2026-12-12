@@ -5,14 +5,16 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, passport domain.PassportProvider) {
+func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "create-bot",
 		Method:        http.MethodPost,
@@ -21,6 +23,9 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, p
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *CreateBotInput) (*BotPlaintextOutput, error) {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		if botKeysDir == "" {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "bot keys directory not configured")
 		}
@@ -28,26 +33,30 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, p
 			return nil, mapDomainErr(err)
 		}
 
-		var plaintext, keyID string
+		var plaintext, keyID, keyHash string
 		if input.Body.BringYourOwnKey {
-			plaintext = input.Body.PassportAPIKey
-			keyID = input.Body.PassportAPIKeyID
-		} else {
-			if passport == nil {
-				return nil, huma.NewError(http.StatusServiceUnavailable, "passport provider not configured")
+			plaintext = strings.TrimSpace(input.Body.APIKey)
+			if plaintext == "" {
+				return nil, huma.NewError(http.StatusUnprocessableEntity, "api_key is required when bring_your_own_key is true")
 			}
+			keyHash = flowauth.HashKey(plaintext)
+			keyID = strings.TrimSpace(input.Body.APIKeyID)
+			if keyID == "" {
+				keyID = flowauth.KeyPrefix + keyHash[:12]
+			}
+		} else {
 			var err error
-			plaintext, keyID, err = passport.MintAPIKey(ctx, "bot-"+input.ID)
+			plaintext, keyID, keyHash, err = flowauth.GenerateKey()
 			if err != nil {
-				return nil, huma.NewError(http.StatusBadGateway, "failed to mint API key: "+err.Error())
+				return nil, huma.NewError(http.StatusInternalServerError, "failed to generate API key: "+err.Error())
 			}
 		}
 
 		b := &domain.Bot{
 			ID:                  NewID("bot"),
 			ProjectID:           input.ID,
-			PassportAPIKeyHash:  hashAPIKey(plaintext),
-			PassportAPIKeyID:    keyID,
+			APIKeyHash:          keyHash,
+			APIKeyID:            keyID,
 			HiveRoleAssignments: input.Body.HiveRoleAssignments,
 		}
 		if b.HiveRoleAssignments == nil {
@@ -79,6 +88,9 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, p
 		Summary:     "Get the bot for a project",
 		Tags:        []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotOutput, error) {
+		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		b, err := store.GetBotByProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -94,6 +106,9 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, p
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		b, err := store.GetBotByProject(ctx, input.ID)
 		if err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -114,47 +129,34 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, p
 		OperationID:   "rotate-bot-key",
 		Method:        http.MethodPost,
 		Path:          "/v1/projects/{id}/bot/rotate-key",
-		Summary:       "Rotate the Passport API key for a project bot",
+		Summary:       "Rotate the scoped API key for a project bot",
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotPlaintextOutput, error) {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		if botKeysDir == "" {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "bot keys directory not configured")
-		}
-		if passport == nil {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "passport provider not configured")
 		}
 		b, err := store.GetBotByProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		oldKeyID := b.PassportAPIKeyID
 
-		plaintext, keyID, err := passport.MintAPIKey(ctx, "bot-"+input.ID)
+		plaintext, keyID, keyHash, err := flowauth.GenerateKey()
 		if err != nil {
-			return nil, huma.NewError(http.StatusBadGateway, "failed to mint new API key: "+err.Error())
+			return nil, huma.NewError(http.StatusInternalServerError, "failed to generate new API key: "+err.Error())
 		}
 
-		b.PassportAPIKeyHash = hashAPIKey(plaintext)
-		b.PassportAPIKeyID = keyID
+		b.APIKeyHash = keyHash
+		b.APIKeyID = keyID
 		if err := store.UpdateBot(ctx, b); err != nil {
-			// New key was minted but not saved — revoke it best-effort so it's not dangling.
-			if rErr := passport.RevokeAPIKey(ctx, keyID); rErr != nil {
-				log.Warn("rotate-key: update failed and new key revocation also failed",
-					"bot", b.ID, "new_key_id", keyID, "revoke_err", rErr)
-			}
 			return nil, mapDomainErr(err)
 		}
 		if err := writeBotKeyFile(botKeysDir, b.ID, plaintext); err != nil {
 			log.Warn("rotate-key: key file write failed; row updated, file stale",
 				"bot", b.ID, "err", err)
-		}
-		// Revoke old key best-effort after the row is committed.
-		if oldKeyID != "" {
-			if rErr := passport.RevokeAPIKey(ctx, oldKeyID); rErr != nil {
-				log.Warn("rotate-key: old key revocation failed (best-effort)",
-					"bot", b.ID, "old_key_id", oldKeyID, "err", rErr)
-			}
 		}
 
 		updated, err := store.GetBotByProject(ctx, input.ID)

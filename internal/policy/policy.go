@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+// Package policy parses, validates, hot-reloads, and evaluates HuJSON
+// authorization policy files for Flow.
+package policy
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/tailscale/hujson"
+)
+
+// KnownCapabilities lists all valid Flow capability strings (excluding "*").
+var KnownCapabilities = map[string]struct{}{
+	"project:read":    {},
+	"project:write":   {},
+	"template:read":   {},
+	"template:write":  {},
+	"instance:read":   {},
+	"instance:write":  {},
+	"work_item:read":  {},
+	"work_item:write": {},
+	"bot:manage":      {},
+	"agent:read":      {},
+	"agent:schedule":  {},
+	"vocabulary:read": {},
+	"audit:read":      {},
+	"webhook:receive": {},
+}
+
+// Policy defines coarse group memberships and Flow capability rules loaded from HuJSON.
+// Top-level keys owned by other services (such as "channels", "hive", or "nexus")
+// are ignored.
+type Policy struct {
+	Groups map[string][]string `json:"groups"`
+	Flow   []Rule              `json:"flow"`
+}
+
+// Rule grants capabilities on matching projects to matching principals.
+type Rule struct {
+	Project      string   `json:"project"`
+	Principals   []string `json:"principals"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// Parse parses and validates a HuJSON or JSON policy document.
+// Unknown top-level keys are ignored so a single shared permissions.hujson
+// can hold sections for multiple WorkFort services. Fields inside "groups"
+// and "flow" rules are strictly validated.
+func Parse(data []byte) (*Policy, error) {
+	std, err := hujson.Standardize(data)
+	if err != nil {
+		return nil, fmt.Errorf("standardize hujson: %w", err)
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(std, &top); err != nil {
+		return nil, fmt.Errorf("decode policy object: %w", err)
+	}
+
+	p := &Policy{
+		Groups: make(map[string][]string),
+	}
+
+	if rawGroups, ok := top["groups"]; ok && !isNullJSON(rawGroups) {
+		if err := decodeStrict(rawGroups, &p.Groups); err != nil {
+			return nil, fmt.Errorf("decode groups: %w", err)
+		}
+		for gName, members := range p.Groups {
+			if strings.TrimSpace(gName) == "" {
+				return nil, fmt.Errorf("groups: empty group name")
+			}
+			for i, m := range members {
+				if strings.TrimSpace(m) == "" {
+					return nil, fmt.Errorf("groups[%q][%d]: empty member", gName, i)
+				}
+			}
+		}
+	}
+
+	if rawFlow, ok := top["flow"]; ok && !isNullJSON(rawFlow) {
+		if err := decodeStrict(rawFlow, &p.Flow); err != nil {
+			return nil, fmt.Errorf("decode flow rules: %w", err)
+		}
+	}
+
+	for i, rule := range p.Flow {
+		if strings.TrimSpace(rule.Project) == "" {
+			return nil, fmt.Errorf("flow[%d]: project pattern is required", i)
+		}
+		if rule.Project != "*" && rule.Project != "self" {
+			if _, err := path.Match(rule.Project, "probe"); err != nil {
+				return nil, fmt.Errorf("flow[%d]: invalid project glob %q: %w", i, rule.Project, err)
+			}
+		}
+		if len(rule.Principals) == 0 {
+			return nil, fmt.Errorf("flow[%d]: principals must not be empty", i)
+		}
+		for j, pr := range rule.Principals {
+			pr = strings.TrimSpace(pr)
+			if pr == "" {
+				return nil, fmt.Errorf("flow[%d].principals[%d]: principal must not be empty", i, j)
+			}
+			if strings.HasPrefix(pr, "group:") && strings.TrimSpace(strings.TrimPrefix(pr, "group:")) == "" {
+				return nil, fmt.Errorf("flow[%d].principals[%d]: group name must not be empty", i, j)
+			}
+		}
+		if len(rule.Capabilities) == 0 {
+			return nil, fmt.Errorf("flow[%d]: capabilities must not be empty", i)
+		}
+		for j, capName := range rule.Capabilities {
+			if capName == "*" {
+				continue
+			}
+			if _, ok := KnownCapabilities[capName]; !ok {
+				return nil, fmt.Errorf("flow[%d].capabilities[%d]: unknown capability %q", i, j, capName)
+			}
+		}
+	}
+
+	return p, nil
+}
+
+func isNullJSON(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func decodeStrict(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.More() {
+		return fmt.Errorf("unexpected trailing data")
+	}
+	return nil
+}
+
+// LoadFile reads, parses, and validates a policy file from disk.
+func LoadFile(filePath string) (*Policy, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("read policy file %s: %w", filePath, err)
+	}
+	return Parse(data)
+}
+
+// EffectiveGroups returns the deduplicated, sorted union of tokenGroups and any
+// policy groups that list subject or username as a member.
+func (p *Policy) EffectiveGroups(subject, username string, tokenGroups []string) []string {
+	set := make(map[string]struct{}, len(tokenGroups))
+	for _, g := range tokenGroups {
+		if g = strings.TrimSpace(g); g != "" {
+			set[g] = struct{}{}
+		}
+	}
+	if p != nil {
+		for groupName, members := range p.Groups {
+			for _, m := range members {
+				if (subject != "" && m == subject) || (username != "" && m == username) {
+					set[groupName] = struct{}{}
+					break
+				}
+			}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for g := range set {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Can reports whether the caller (identified by subject, username, tokenGroups,
+// and optional callerProject) is allowed to exercise capability on targetProject.
+// Default is deny if policy is nil or no rule matches.
+//
+// Project matching semantics:
+//   - "*" matches any targetProject (including "" for global operations).
+//   - "self" matches only when callerProject != "" and targetProject == callerProject.
+//     Callers with no project (callerProject == "") receive no rights from "self" rules.
+//   - Any other pattern matches targetProject != "" via path.Match.
+func (p *Policy) Can(subject, username string, tokenGroups []string, capability, targetProject, callerProject string) bool {
+	if p == nil {
+		return false
+	}
+	if _, valid := KnownCapabilities[capability]; !valid {
+		return false
+	}
+
+	groups := p.EffectiveGroups(subject, username, tokenGroups)
+	groupSet := make(map[string]struct{}, len(groups))
+	for _, g := range groups {
+		groupSet[g] = struct{}{}
+	}
+
+	for _, rule := range p.Flow {
+		if !matchProject(rule.Project, targetProject, callerProject) {
+			continue
+		}
+		if !matchCapability(rule.Capabilities, capability) {
+			continue
+		}
+		if matchesPrincipal(rule.Principals, subject, username, groupSet) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchProject(pattern, targetProject, callerProject string) bool {
+	switch pattern {
+	case "*":
+		return true
+	case "self":
+		return callerProject != "" && targetProject != "" && targetProject == callerProject
+	default:
+		if targetProject == "" {
+			return false
+		}
+		matched, err := path.Match(pattern, targetProject)
+		return err == nil && matched
+	}
+}
+
+func matchCapability(caps []string, want string) bool {
+	for _, c := range caps {
+		if c == "*" || c == want {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesPrincipal(principals []string, subject, username string, groupSet map[string]struct{}) bool {
+	for _, entry := range principals {
+		if entry == "*" {
+			return true
+		}
+		if strings.HasPrefix(entry, "group:") {
+			if _, ok := groupSet[strings.TrimPrefix(entry, "group:")]; ok {
+				return true
+			}
+			continue
+		}
+		if (subject != "" && entry == subject) || (username != "" && entry == username) {
+			return true
+		}
+	}
+	return false
+}

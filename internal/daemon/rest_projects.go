@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider) {
+func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-projects",
 		Method:      http.MethodGet,
@@ -19,6 +19,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List projects",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *struct{}) (*ProjectListOutput, error) {
+		if err := requireAuthz(ctx, authz, "project:read", ""); err != nil {
+			return nil, err
+		}
 		projects, err := store.ListProjects(ctx)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -38,6 +41,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Projects"},
 	}, func(ctx context.Context, input *CreateProjectInput) (*ProjectOutput, error) {
+		if err := requireAuthz(ctx, authz, "project:write", ""); err != nil {
+			return nil, err
+		}
 		vocID := input.Body.VocabularyID
 		if vocID == "" {
 			sdlc, err := store.GetVocabularyByName(ctx, "sdlc")
@@ -83,6 +89,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectOutput, error) {
+		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		p, err := store.GetProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -97,6 +106,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Update a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *PatchProjectInput) (*ProjectOutput, error) {
+		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		existing, err := store.GetProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -140,6 +152,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		if err := store.DeleteProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -154,6 +169,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List workflow instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectInstanceListOutput, error) {
+		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -176,6 +194,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List work items for all instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectWorkItemListOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -198,6 +219,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get audit events for a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectAuditOutput, error) {
+		if err := requireAuthz(ctx, authz, "audit:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
 		p, err := store.GetProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -247,7 +271,7 @@ func botToResponse(b *domain.Bot) botResponse {
 	return botResponse{
 		ID:                  b.ID,
 		ProjectID:           b.ProjectID,
-		PassportAPIKeyID:    b.PassportAPIKeyID,
+		APIKeyID:            b.APIKeyID,
 		HiveRoleAssignments: roles,
 		CreatedAt:           b.CreatedAt,
 		UpdatedAt:           b.UpdatedAt,

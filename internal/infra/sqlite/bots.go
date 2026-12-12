@@ -12,7 +12,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const botCols = "id, project_id, passport_api_key_hash, passport_api_key_id, hive_role_assignments, created_at, updated_at"
+const botCols = "id, project_id, api_key_hash, api_key_id, hive_role_assignments, created_at, updated_at"
 
 func (s *Store) CreateBot(ctx context.Context, b *domain.Bot) error {
 	now := time.Now().UTC()
@@ -25,7 +25,7 @@ func (s *Store) CreateBot(ctx context.Context, b *domain.Bot) error {
 	rolesJSON, _ := json.Marshal(b.HiveRoleAssignments)
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO bots (`+botCols+`) VALUES (?,?,?,?,?,?,?)`,
-		b.ID, b.ProjectID, b.PassportAPIKeyHash, b.PassportAPIKeyID,
+		b.ID, b.ProjectID, b.APIKeyHash, b.APIKeyID,
 		string(rolesJSON), b.CreatedAt, b.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -37,38 +37,29 @@ func (s *Store) CreateBot(ctx context.Context, b *domain.Bot) error {
 }
 
 func (s *Store) GetBotByID(ctx context.Context, id string) (*domain.Bot, error) {
-	var b domain.Bot
-	var roles string
-	var created, updated time.Time
-	err := s.db.QueryRowContext(ctx,
-		`SELECT `+botCols+` FROM bots WHERE id = ?`, id).Scan(
-		&b.ID, &b.ProjectID, &b.PassportAPIKeyHash, &b.PassportAPIKeyID,
-		&roles, &created, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: bot %s", domain.ErrNotFound, id)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get bot by id: %w", err)
-	}
-	_ = json.Unmarshal([]byte(roles), &b.HiveRoleAssignments)
-	b.CreatedAt = created
-	b.UpdatedAt = updated
-	return &b, nil
+	return s.scanBot(ctx, `SELECT `+botCols+` FROM bots WHERE id = ?`, id, "bot "+id)
 }
 
 func (s *Store) GetBotByProject(ctx context.Context, projectID string) (*domain.Bot, error) {
+	return s.scanBot(ctx, `SELECT `+botCols+` FROM bots WHERE project_id = ?`, projectID, "bot for project "+projectID)
+}
+
+func (s *Store) GetBotByKeyHash(ctx context.Context, keyHash string) (*domain.Bot, error) {
+	return s.scanBot(ctx, `SELECT `+botCols+` FROM bots WHERE api_key_hash = ?`, keyHash, "bot for key hash")
+}
+
+func (s *Store) scanBot(ctx context.Context, query, arg, notFoundLabel string) (*domain.Bot, error) {
 	var b domain.Bot
 	var roles string
 	var created, updated time.Time
-	err := s.db.QueryRowContext(ctx,
-		`SELECT `+botCols+` FROM bots WHERE project_id = ?`, projectID).Scan(
-		&b.ID, &b.ProjectID, &b.PassportAPIKeyHash, &b.PassportAPIKeyID,
+	err := s.db.QueryRowContext(ctx, query, arg).Scan(
+		&b.ID, &b.ProjectID, &b.APIKeyHash, &b.APIKeyID,
 		&roles, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: bot for project %s", domain.ErrNotFound, projectID)
+		return nil, fmt.Errorf("%w: %s", domain.ErrNotFound, notFoundLabel)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get bot: %w", err)
+		return nil, fmt.Errorf("get %s: %w", notFoundLabel, err)
 	}
 	_ = json.Unmarshal([]byte(roles), &b.HiveRoleAssignments)
 	b.CreatedAt = created
@@ -80,8 +71,8 @@ func (s *Store) UpdateBot(ctx context.Context, b *domain.Bot) error {
 	b.UpdatedAt = time.Now().UTC()
 	rolesJSON, _ := json.Marshal(b.HiveRoleAssignments)
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE bots SET passport_api_key_hash=?, passport_api_key_id=?, hive_role_assignments=?, updated_at=? WHERE id=?`,
-		b.PassportAPIKeyHash, b.PassportAPIKeyID, string(rolesJSON), b.UpdatedAt, b.ID)
+		`UPDATE bots SET api_key_hash=?, api_key_id=?, hive_role_assignments=?, updated_at=? WHERE id=?`,
+		b.APIKeyHash, b.APIKeyID, string(rolesJSON), b.UpdatedAt, b.ID)
 	if err != nil {
 		return fmt.Errorf("update bot: %w", err)
 	}

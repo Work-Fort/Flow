@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type stubValidator struct {
+	id    Identity
+	err   error
+	calls int
+}
+
+func (s *stubValidator) Validate(_ context.Context, _ string) (Identity, error) {
+	s.calls++
+	return s.id, s.err
+}
+
+func TestMiddleware_StrictDispatch(t *testing.T) {
+	jwtV := &stubValidator{id: Identity{Subject: "u1", Username: "alice", AuthMethod: "oidc"}}
+	keyV := &stubValidator{id: Identity{Subject: "bot-1", Username: "bot-1", Project: "alpha", AuthMethod: "key"}}
+
+	mw := NewMiddleware(MiddlewareOptions{
+		JWTValidator: jwtV,
+		KeyValidator: keyV,
+	})
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := IdentityFromContext(r.Context())
+		if !ok {
+			t.Fatal("missing identity in context")
+		}
+		w.Header().Set("X-Caller", id.CanonicalName()+":"+id.AuthMethod)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. OIDC JWT routes only to JWTValidator.
+	req := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	req.Header.Set("Authorization", "Bearer eyJ.jwt.sig")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Caller") != "alice:oidc" {
+		t.Fatalf("jwt path failed: code=%d caller=%q", rec.Code, rec.Header().Get("X-Caller"))
+	}
+	if jwtV.calls != 1 || keyV.calls != 0 {
+		t.Fatalf("unexpected validator calls: jwt=%d key=%d", jwtV.calls, keyV.calls)
+	}
+
+	// 2. Scoped flk_ key routes only to KeyValidator.
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	req2.Header.Set("Authorization", "Bearer flk_deadbeef")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || rec2.Header().Get("X-Caller") != "bot-1:key" {
+		t.Fatalf("key path failed: code=%d caller=%q", rec2.Code, rec2.Header().Get("X-Caller"))
+	}
+	if jwtV.calls != 1 || keyV.calls != 1 {
+		t.Fatalf("unexpected validator calls: jwt=%d key=%d", jwtV.calls, keyV.calls)
+	}
+
+	// 3. Reject non-Bearer schemes and empty headers.
+	for _, hdr := range []string{"", "Basic dXNlcjpwYXNz", "ApiKey-v1 secret", "Bearer", "Bearer "} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+		if hdr != "" {
+			r.Header.Set("Authorization", hdr)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("hdr %q: got %d, want 401", hdr, w.Code)
+		}
+	}
+
+	// 4. Failed JWT never falls through to KeyValidator.
+	jwtFail := &stubValidator{err: errors.New("bad sig")}
+	mw2 := NewMiddleware(MiddlewareOptions{JWTValidator: jwtFail, KeyValidator: keyV})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	r3 := httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	r3.Header.Set("Authorization", "Bearer not-a-jwt")
+	w3 := httptest.NewRecorder()
+	mw2.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusUnauthorized || keyV.calls != 1 {
+		t.Fatalf("cross-fallthrough check failed: code=%d keyCalls=%d", w3.Code, keyV.calls)
+	}
+}

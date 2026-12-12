@@ -16,10 +16,9 @@ import (
 // is wire-only. If you reach for sharkfinclient or hiveclient here,
 // stop and add the request inline instead.
 //
-// Auth model (post-Passport-scheme-split). Passport's middleware now
-// dispatches by Authorization scheme:
-//   - "Bearer <jwt>"      → JWT validator only
-//   - "ApiKey-v1 <key>"   → API-key validator only
+// Auth model: Flow's middleware dispatches by Authorization scheme:
+//   - "Bearer <jwt>"      → OIDC JWT validator
+//   - "Bearer flk_<key>"  → Flow scoped key validator
 //   - any other scheme    → 401 (no fallthrough)
 //
 // Pick the constructor that documents intent:
@@ -46,8 +45,7 @@ func NewClient(baseURL, jwt string) *Client {
 }
 
 // NewClientAPIKey returns a Client that sends `Authorization: ApiKey-v1 <key>`.
-// Required for API-key auth after the Passport scheme-split — sending
-// an API key under "Bearer" is rejected as a Cluster-3b regression.
+// Used by negative-auth tests verifying unsupported schemes return 401.
 func NewClientAPIKey(baseURL, apiKey string) *Client {
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),

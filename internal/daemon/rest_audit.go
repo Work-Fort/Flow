@@ -28,7 +28,7 @@ type AuditFilteredOutput struct {
 	}
 }
 
-func registerAuditRoutes(api huma.API, store domain.AuditEventStore) {
+func registerAuditRoutes(api huma.API, store domain.AuditEventStore, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-audit-filtered",
 		Method:      http.MethodGet,
@@ -36,6 +36,9 @@ func registerAuditRoutes(api huma.API, store domain.AuditEventStore) {
 		Summary:     "List audit events with optional filters",
 		Tags:        []string{"Audit"},
 	}, func(ctx context.Context, in *AuditFilterInput) (*AuditFilteredOutput, error) {
+		if err := requireAuthz(ctx, authz, "audit:read", in.Project); err != nil {
+			return nil, err
+		}
 		lim := in.Limit
 		if lim == 0 {
 			lim = 500

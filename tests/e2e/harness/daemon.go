@@ -18,16 +18,26 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// MTLSOpts configures the daemon's optional dedicated TLS 1.3 mTLS listener.
+type MTLSOpts struct {
+	CertFile     string
+	KeyFile      string
+	ClientCAFile string
+	SANSuffix    string
+}
+
 // daemonCfg captures the per-spawn configuration. Tests build it via
 // DaemonOption helpers.
 type daemonCfg struct {
 	pylonAddr      string
-	passportAddr   string
+	oidcAddr       string
 	webhookBaseURL string
 	dbDSN          string
 	stubRuntime    bool
 	nexusURL       string
 	botKeysDir     string
+	policyFile     string
+	mtls           *MTLSOpts
 }
 
 type DaemonOption func(*daemonCfg)
@@ -48,9 +58,16 @@ func WithBotKeysDir(dir string) DaemonOption {
 	return func(c *daemonCfg) { c.botKeysDir = dir }
 }
 
+func WithPolicyFile(path string) DaemonOption {
+	return func(c *daemonCfg) { c.policyFile = path }
+}
+
+func WithMTLS(opts MTLSOpts) DaemonOption {
+	return func(c *daemonCfg) { c.mtls = &opts }
+}
+
 // withNexusDaemonURL wires the Flow daemon's --nexus-url flag so the
 // production NexusDriver activates and binds /v1/runtime/_diag/*.
-// Used internally by env.go's WithNexusURL EnvOption.
 func withNexusDaemonURL(u string) DaemonOption {
 	return func(c *daemonCfg) { c.nexusURL = u }
 }
@@ -58,29 +75,27 @@ func withNexusDaemonURL(u string) DaemonOption {
 // Daemon represents a spawned flow daemon subprocess.
 type Daemon struct {
 	cmd        *exec.Cmd
+	binary     string
 	addr       string
+	mtlsAddr   string
 	xdgDir     string
 	botKeysDir string
 	stderrFile *os.File // temp file backing stdout+stderr; read at Stop time
 	signJWT    func(id, username, displayName, userType string) string
-	stops      []func()
 }
 
 // StartDaemon spawns a flow daemon subprocess wired to in-process fakes.
-// pylonAddr and passportAddr are host:port pairs returned by the stubs.
-// signJWT is the closure returned by StartJWKSStub — re-used so tests can
-// mint JWTs that validate against the JWKS the daemon fetched at startup.
 func StartDaemon(
 	t testing.TB,
-	binary, pylonAddr, passportAddr string,
+	binary, pylonAddr, oidcAddr string,
 	signJWT func(id, username, displayName, userType string) string,
 	opts ...DaemonOption,
 ) (*Daemon, error) {
 	t.Helper()
 
 	cfg := &daemonCfg{
-		pylonAddr:    pylonAddr,
-		passportAddr: passportAddr,
+		pylonAddr: pylonAddr,
+		oidcAddr:  oidcAddr,
 	}
 	for _, o := range opts {
 		o(cfg)
@@ -103,9 +118,9 @@ func StartDaemon(
 		"daemon",
 		"--bind", host,
 		"--port", strconv.Itoa(port),
-		"--passport-url", "http://" + passportAddr,
+		"--oidc-issuer", "http://" + oidcAddr,
+		"--oidc-client-id", "flow",
 		"--pylon-url", "http://" + pylonAddr,
-		"--service-token", "harness-service-token",
 	}
 	if cfg.webhookBaseURL != "" {
 		args = append(args, "--webhook-base-url", cfg.webhookBaseURL)
@@ -113,6 +128,27 @@ func StartDaemon(
 	if cfg.nexusURL != "" {
 		args = append(args, "--nexus-url", cfg.nexusURL)
 	}
+	if cfg.policyFile != "" {
+		args = append(args, "--policy-file", cfg.policyFile)
+	}
+	var mtlsAddr string
+	if cfg.mtls != nil {
+		mtlsAddr, err = freePort()
+		if err != nil {
+			os.RemoveAll(xdgDir)
+			return nil, err
+		}
+		args = append(args,
+			"--mtls-addr", mtlsAddr,
+			"--mtls-cert", cfg.mtls.CertFile,
+			"--mtls-key", cfg.mtls.KeyFile,
+			"--mtls-client-ca", cfg.mtls.ClientCAFile,
+		)
+		if cfg.mtls.SANSuffix != "" {
+			args = append(args, "--mtls-san-suffix", cfg.mtls.SANSuffix)
+		}
+	}
+
 	botKeysDir := cfg.botKeysDir
 	if botKeysDir == "" {
 		botKeysDir = xdgDir + "/state/bot-keys"
@@ -143,6 +179,7 @@ func StartDaemon(
 	cmd.Env = append(os.Environ(),
 		"XDG_CONFIG_HOME="+xdgDir+"/config",
 		"XDG_STATE_HOME="+xdgDir+"/state",
+		"FLOW_SERVICE_TOKEN=harness-service-token",
 		// Renewer cadence overrides so the agent_pool e2e test observes
 		// a renew within its 2-second poll window.
 		"FLOW_LEASE_RENEWER_INTERVAL=100ms",
@@ -151,11 +188,6 @@ func StartDaemon(
 	if cfg.stubRuntime {
 		cmd.Env = append(cmd.Env, "FLOW_E2E_RUNTIME_STUB=1")
 	}
-	// *os.File (not io.Writer) so exec.Cmd does not create a copy
-	// goroutine; Setpgid puts the daemon and any descendants in a
-	// fresh process group; WaitDelay force-closes any inherited fds
-	// after the daemon exits. See the orphan-process hardening
-	// section of go-service-architecture.
 	cmd.Stdout = stderrFile
 	cmd.Stderr = stderrFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -169,16 +201,11 @@ func StartDaemon(
 	}
 
 	d := &Daemon{
-		cmd: cmd, addr: addr, xdgDir: xdgDir,
+		cmd: cmd, binary: binary, addr: addr, mtlsAddr: mtlsAddr, xdgDir: xdgDir,
 		botKeysDir: botKeysDir,
 		stderrFile: stderrFile, signJWT: signJWT,
 	}
 
-	// 30s, not 5s: under `mise run ci` the test, lint, and e2e jobs
-	// share a 2-core GitHub runner plus the Postgres service container;
-	// daemon startup (goose migrations + listener bind) overran 5s on
-	// run 24646023228. 30s is well below the test-binary outer timeout
-	// while absorbing CI scheduler jitter and PG contention.
 	if err := waitReady(addr, 30*time.Second); err != nil {
 		d.kill()
 		return nil, err
@@ -186,26 +213,23 @@ func StartDaemon(
 	return d, nil
 }
 
-func (d *Daemon) Addr() string       { return d.addr }
-func (d *Daemon) BaseURL() string    { return "http://" + d.addr }
-func (d *Daemon) BotKeysDir() string { return d.botKeysDir }
+func (d *Daemon) Addr() string        { return d.addr }
+func (d *Daemon) BaseURL() string     { return "http://" + d.addr }
+func (d *Daemon) MTLSBaseURL() string { return "https://" + d.mtlsAddr }
+func (d *Daemon) BotKeysDir() string  { return d.botKeysDir }
+func (d *Daemon) Binary() string      { return d.binary }
+func (d *Daemon) PID() int            { return d.cmd.Process.Pid }
 
-// SignJWT mints a 1-hour token signed by the JWKS stub's key.
+// SignJWT mints a 1-hour token signed by the OIDC stub's key.
 func (d *Daemon) SignJWT(id, username, displayName, userType string) string {
 	return d.signJWT(id, username, displayName, userType)
 }
 
 // Stop sends SIGTERM to the daemon's process group, waits up to 5s,
-// then SIGKILLs the group. Cleans tempdir. Fails the test if the
-// daemon emitted a DATA RACE marker on stderr. On test failure, dumps
-// the captured stderr to t.Logf so a daemon panic, fatal log line,
-// or context-cancel chain explains the failure even after stderr
-// scrolled off the live tty.
+// then SIGKILLs the group. Cleans tempdir.
 func (d *Daemon) Stop(t testing.TB) {
 	t.Helper()
 	if d.cmd.Process != nil {
-		// pgid == pid because of Setpgid; signal the whole group so
-		// any leaked descendants die with the daemon.
 		pgid := d.cmd.Process.Pid
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
 		done := make(chan error, 1)
@@ -221,7 +245,6 @@ func (d *Daemon) Stop(t testing.TB) {
 
 	var stderrBytes []byte
 	if d.stderrFile != nil {
-		// Read the captured output before unlinking.
 		stderrBytes, _ = os.ReadFile(d.stderrFile.Name())
 		d.stderrFile.Close()
 		os.Remove(d.stderrFile.Name())
@@ -249,7 +272,6 @@ func (d *Daemon) kill() {
 	os.RemoveAll(d.xdgDir)
 }
 
-// freePort returns 127.0.0.1:N for a currently-free N.
 func freePort() (string, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -260,8 +282,6 @@ func freePort() (string, error) {
 	return addr, nil
 }
 
-// waitReady polls /v1/health until it returns 200, 218 or 503 (any health
-// reply means the listener is up), or until deadline.
 func waitReady(addr string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	url := "http://" + addr + "/v1/health"
@@ -277,8 +297,6 @@ func waitReady(addr string, timeout time.Duration) error {
 	return fmt.Errorf("daemon did not become ready on %s within %s", addr, timeout)
 }
 
-// resetPostgres drops and recreates the public schema. Goose migrations
-// re-run on next daemon startup. Mirrors sharkfin/lead/tests/e2e harness.
 func resetPostgres(dsn string) error {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {

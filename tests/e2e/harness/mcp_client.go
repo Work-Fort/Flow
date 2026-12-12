@@ -16,7 +16,7 @@ import (
 )
 
 // MCPClient is a hand-rolled MCP-over-streaming-HTTP wire client.
-// It speaks JSON-RPC 2.0, sends Authorization: ApiKey-v1 <key>,
+// It speaks JSON-RPC 2.0, sends Authorization: Bearer <token>,
 // follows Mcp-Session-Id across calls, and copes with the three
 // response shapes Flow's NewStreamableHTTPServer produces:
 // application/json, text/event-stream, and 202 Accepted.
@@ -34,7 +34,7 @@ type MCPClient struct {
 }
 
 // NewMCPClient constructs a client targeting the given /mcp URL and
-// using the given Passport API key for Authorization.
+// using the given Bearer token (OIDC JWT or flk_ scoped key) for Authorization.
 func NewMCPClient(mcpURL, apiKey string) *MCPClient {
 	return &MCPClient{
 		mcpURL: mcpURL,
@@ -82,7 +82,7 @@ func (c *MCPClient) Initialize() error {
 		return fmt.Errorf("mcp initialize request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "ApiKey-v1 "+c.apiKey)
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
@@ -127,7 +127,7 @@ func (c *MCPClient) Call(tool string, args map[string]any) (string, error) {
 		return "", fmt.Errorf("mcp request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "ApiKey-v1 "+c.apiKey)
+	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if s := c.SessionID(); s != "" {
 		httpReq.Header.Set("Mcp-Session-Id", s)
 	}

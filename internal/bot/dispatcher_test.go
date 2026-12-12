@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -124,8 +125,23 @@ func (f *fakeStore) GetBotByID(_ context.Context, _ string) (*domain.Bot, error)
 func (f *fakeStore) GetBotByProject(_ context.Context, _ string) (*domain.Bot, error) {
 	panic("unimplemented")
 }
+func (f *fakeStore) GetBotByKeyHash(_ context.Context, _ string) (*domain.Bot, error) {
+	panic("unimplemented")
+}
 func (f *fakeStore) DeleteBotByProject(_ context.Context, _ string) error { panic("unimplemented") }
 func (f *fakeStore) UpdateBot(_ context.Context, _ *domain.Bot) error     { panic("unimplemented") }
+func (f *fakeStore) CreateAPIKey(_ context.Context, _ *domain.APIKey) error {
+	panic("unimplemented")
+}
+func (f *fakeStore) GetAPIKeyByHash(_ context.Context, _ string) (*domain.APIKey, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) ListAPIKeys(_ context.Context) ([]*domain.APIKey, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) RevokeAPIKey(_ context.Context, _ string, _ time.Time) error {
+	panic("unimplemented")
+}
 func (f *fakeStore) CreateVocabulary(_ context.Context, _ *domain.Vocabulary) error {
 	panic("unimplemented")
 }

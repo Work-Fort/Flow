@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -87,8 +88,23 @@ func (s *minimalFakeStore) GetBotByID(context.Context, string) (*domain.Bot, err
 func (s *minimalFakeStore) GetBotByProject(context.Context, string) (*domain.Bot, error) {
 	panic("unimplemented")
 }
+func (s *minimalFakeStore) GetBotByKeyHash(context.Context, string) (*domain.Bot, error) {
+	return nil, domain.ErrNotFound
+}
 func (s *minimalFakeStore) DeleteBotByProject(context.Context, string) error { panic("unimplemented") }
 func (s *minimalFakeStore) UpdateBot(context.Context, *domain.Bot) error     { panic("unimplemented") }
+func (s *minimalFakeStore) CreateAPIKey(context.Context, *domain.APIKey) error {
+	panic("unimplemented")
+}
+func (s *minimalFakeStore) GetAPIKeyByHash(context.Context, string) (*domain.APIKey, error) {
+	return nil, domain.ErrNotFound
+}
+func (s *minimalFakeStore) ListAPIKeys(context.Context) ([]*domain.APIKey, error) {
+	panic("unimplemented")
+}
+func (s *minimalFakeStore) RevokeAPIKey(context.Context, string, time.Time) error {
+	panic("unimplemented")
+}
 func (s *minimalFakeStore) CreateTemplate(context.Context, *domain.WorkflowTemplate) error {
 	panic("unimplemented")
 }
@@ -197,7 +213,7 @@ func newProjectTestMux(t *testing.T, store domain.Store, chat domain.ChatProvide
 	t.Helper()
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
-	registerProjectRoutes(api, store, "", chat)
+	registerProjectRoutes(api, store, "", chat, nil)
 	return mux
 }
 

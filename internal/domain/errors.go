@@ -44,5 +44,5 @@ var (
 
 	ErrEventNotInVocabulary = errors.New("event not in vocabulary")
 	ErrProjectHasBot        = errors.New("project still has a bound bot")
-	ErrBotKeyMissing        = errors.New("bot Passport key file missing")
+	ErrBotKeyMissing        = errors.New("bot key file missing")
 )

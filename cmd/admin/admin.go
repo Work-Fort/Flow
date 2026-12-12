@@ -20,6 +20,7 @@ func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "admin", Short: "Admin commands"}
 	cmd.AddCommand(newSeedCmd())
 	cmd.AddCommand(newSeedVocabulariesCmd())
+	cmd.AddCommand(newKeyCmd())
 	return cmd
 }
 

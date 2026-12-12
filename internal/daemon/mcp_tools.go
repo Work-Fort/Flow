@@ -9,6 +9,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -31,6 +32,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithDescription("List all workflow templates."),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.Authorize(ctx, "template:read", ""); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			templates, err := deps.Store.ListTemplates(ctx)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list templates failed: %v", err)), nil
@@ -46,6 +50,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("id", mcp.Required(), mcp.Description("Template ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.Authorize(ctx, "template:read", ""); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			id := req.GetString("id", "")
 			tmpl, err := deps.Store.GetTemplate(ctx, id)
 			if err != nil {
@@ -64,6 +71,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("name", mcp.Required(), mcp.Description("Instance name")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.Authorize(ctx, "instance:write", ""); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			templateID := req.GetString("template_id", "")
 			teamID := req.GetString("team_id", "")
 			name := req.GetString("name", "")
@@ -98,6 +108,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("team_id", mcp.Description("Filter by team ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.Authorize(ctx, "instance:read", ""); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			teamID := req.GetString("team_id", "")
 			instances, err := deps.Store.ListInstances(ctx, teamID)
 			if err != nil {
@@ -119,6 +132,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := req.GetString("instance_id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveInstanceProjectName(ctx, instanceID)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			title := req.GetString("title", "")
 			description := req.GetString("description", "")
 			assignedAgentID := req.GetString("assigned_agent_id", "")
@@ -178,6 +194,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := req.GetString("instance_id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveInstanceProjectName(ctx, instanceID)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			stepID := req.GetString("step_id", "")
 			agentID := req.GetString("agent_id", "")
 			priorityStr := req.GetString("priority", "")
@@ -198,6 +217,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			w, err := deps.Store.GetWorkItem(ctx, id)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get work item failed: %v", err)), nil
@@ -226,6 +248,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			transitionID := req.GetString("transition_id", "")
 			actorAgentID := req.GetString("actor_agent_id", "")
 			actorRoleID := req.GetString("actor_role_id", "")
@@ -255,6 +280,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			agentID := req.GetString("agent_id", "")
 			comment := req.GetString("comment", "")
 
@@ -280,6 +308,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			agentID := req.GetString("agent_id", "")
 			comment := req.GetString("comment", "")
 
@@ -304,6 +335,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			agentID := req.GetString("agent_id", "")
 
 			w, err := deps.Store.GetWorkItem(ctx, id)
@@ -330,6 +364,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "instance:read", deps.Authz.ResolveInstanceProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			inst, err := deps.Store.GetInstance(ctx, id)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get instance failed: %v", err)), nil
@@ -358,6 +395,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			agentID := req.GetString("agent_id", "")
+			if agentID == "" {
+				if caller, ok := flowauth.IdentityFromContext(ctx); ok {
+					agentID = caller.CanonicalName()
+				}
+			}
 			events, err := deps.Store.ListAuditEventsByAgent(ctx, agentID)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -371,6 +413,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				if events[i].Type == domain.AuditEventAgentReleased {
 					return mcp.NewToolResultError("agent has no active claim"), nil
 				}
+			}
+			if err := deps.Authz.Authorize(ctx, "project:read", projectName); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if projectName == "" {
 				return mcp.NewToolResultError("agent has no claim history"), nil
@@ -395,6 +440,18 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			agentID := req.GetString("agent_id", "")
+			if agentID == "" {
+				if caller, ok := flowauth.IdentityFromContext(ctx); ok {
+					agentID = caller.CanonicalName()
+				}
+			}
+			targetProj := ""
+			if caller, ok := flowauth.IdentityFromContext(ctx); ok {
+				targetProj = deps.Authz.resolveCallerProject(ctx, caller)
+			}
+			if err := deps.Authz.Authorize(ctx, "work_item:read", targetProj); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			items, err := deps.Store.ListWorkItemsByAgent(ctx, agentID)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -410,6 +467,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("id", mcp.Required(), mcp.Description("Vocabulary ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.Authorize(ctx, "vocabulary:read", ""); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			id := req.GetString("id", "")
 			v, err := deps.Store.GetVocabulary(ctx, id)
 			if err != nil {

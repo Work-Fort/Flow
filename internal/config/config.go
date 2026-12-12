@@ -80,14 +80,42 @@ func InitViper() {
 	viper.SetDefault("port", DefaultPort)
 	viper.SetDefault("log-level", "debug")
 	viper.SetDefault("db", "")
-	viper.SetDefault("passport-url", "")
 	viper.SetDefault("service-token", "")
+	viper.SetDefault("service-token-file", "")
 	viper.SetDefault("pylon.url", "")
 	viper.SetDefault("pylon.services.hive", "hive")
 	viper.SetDefault("pylon.services.sharkfin", "sharkfin")
 	viper.SetDefault("webhook-base-url", "")
+	viper.SetDefault("nexus-url", "")
+	viper.SetDefault("bot.keys-dir", "")
 	viper.SetDefault("lease-renewer-interval", 30*time.Second)
 	viper.SetDefault("lease-ttl", 2*time.Minute)
+
+	// OIDC defaults
+	viper.SetDefault("oidc-issuer", "")
+	viper.SetDefault("oidc-client-id", "")
+	viper.SetDefault("oidc-audiences", "")
+	viper.SetDefault("oidc-groups-claim", "groups")
+	viper.SetDefault("oidc-ca-cert", "")
+	viper.SetDefault("jwks-cache-file", "")
+
+	// Policy defaults
+	viper.SetDefault("policy-file", "")
+
+	// Dedicated mTLS listener defaults
+	viper.SetDefault("mtls-addr", "")
+	viper.SetDefault("mtls-cert", "")
+	viper.SetDefault("mtls-key", "")
+	viper.SetDefault("mtls-client-ca", "")
+	viper.SetDefault("mtls-san-suffix", "")
+
+	// CLI / mcp-bridge defaults
+	viper.SetDefault("url", "")
+	viper.SetDefault("token", "")
+	viper.SetDefault("token-file", "")
+	viper.SetDefault("client-cert", "")
+	viper.SetDefault("client-key", "")
+	viper.SetDefault("ca-cert", "")
 
 	viper.BindEnv("lease-renewer-interval", "FLOW_LEASE_RENEWER_INTERVAL") //nolint:errcheck
 	viper.BindEnv("lease-ttl", "FLOW_LEASE_TTL")                           //nolint:errcheck

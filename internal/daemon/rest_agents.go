@@ -10,7 +10,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-func registerAgentRoutes(api huma.API, hive domain.HiveAgentClient) {
+func registerAgentRoutes(api huma.API, hive domain.HiveAgentClient, authz *AuthzService) {
 	if hive == nil {
 		return
 	}
@@ -21,6 +21,9 @@ func registerAgentRoutes(api huma.API, hive domain.HiveAgentClient) {
 		Summary:     "List Hive pool agents (proxied)",
 		Tags:        []string{"Agents"},
 	}, func(ctx context.Context, in *AgentFilterInput) (*AgentListOutput, error) {
+		if err := requireAuthz(ctx, authz, "agent:read", in.Project); err != nil {
+			return nil, err
+		}
 		records, err := hive.ListAgents(ctx, domain.HiveAgentFilter{
 			TeamID:     in.TeamID,
 			Assigned:   in.Assigned,
