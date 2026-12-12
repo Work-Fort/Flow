@@ -22,60 +22,74 @@ export function AuditLogView(props: Props) {
 
   const { events, refetch } = createAuditStore(filter);
 
+  function inputVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
+  }
+
   return (
     <div>
       <h2>Audit Log{props.project ? ` — ${props.project.name}` : ''}</h2>
 
-      <div style="display: flex; gap: var(--wf-space-sm); margin-bottom: var(--wf-space-md); flex-wrap: wrap;">
-        <wf-input
+      <div class="flow-filters">
+        <void-input
+          aria-label="Filter by workflow ID"
           placeholder="Filter by workflow ID"
           value={filterWorkflow()}
-          on:input={(e: Event) => setFilterWorkflow((e.target as HTMLInputElement).value)}
+          on:void-input={(e: Event) => setFilterWorkflow(inputVal(e))}
+          on:input={(e: Event) => setFilterWorkflow(inputVal(e))}
         />
-        <wf-input
+        <void-input
+          aria-label="Filter by agent ID"
           placeholder="Filter by agent ID"
           value={filterAgent()}
-          on:input={(e: Event) => setFilterAgent((e.target as HTMLInputElement).value)}
+          on:void-input={(e: Event) => setFilterAgent(inputVal(e))}
+          on:input={(e: Event) => setFilterAgent(inputVal(e))}
         />
-        <wf-input
+        <void-input
+          aria-label="Filter by event type"
           placeholder="Filter by event type"
           value={filterType()}
-          on:input={(e: Event) => setFilterType((e.target as HTMLInputElement).value)}
+          on:void-input={(e: Event) => setFilterType(inputVal(e))}
+          on:input={(e: Event) => setFilterType(inputVal(e))}
         />
-        <wf-button variant="text" on:click={() => refetch()}>Refresh</wf-button>
+        <void-button variant="ghost" on:click={() => refetch()}>Refresh</void-button>
       </div>
 
-      <Show when={events.loading && !events()}><wf-skeleton /></Show>
+      <Show when={events.loading && !events()}>
+        <void-skeleton shape="text" />
+      </Show>
       <Show when={events.error}>
-        <wf-banner variant="error" headline="Failed to load audit events" />
+        <void-banner color="error">
+          <void-banner-description>Failed to load audit events</void-banner-description>
+        </void-banner>
       </Show>
       <Show when={events()}>
-        <wf-list>
-          <For each={events()!}>
-            {(event) => (
-              <wf-list-item>
-                <span style="font-size: var(--wf-text-sm); color: var(--wf-color-text-muted);">
-                  {new Date(event.occurred_at).toLocaleString()}
-                </span>
-                <wf-badge data-wf="trailing" style="margin: 0 var(--wf-space-sm);">
-                  {event.type}
-                </wf-badge>
-                <Show when={event.project}>
-                  <span style="color: var(--wf-color-text-secondary); font-size: var(--wf-text-sm);">
-                    {event.project}
-                  </span>
-                </Show>
-                <Show when={event.agent_id}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {event.agent_id}
-                  </span>
-                </Show>
-              </wf-list-item>
-            )}
-          </For>
-        </wf-list>
-        <Show when={(events() ?? []).length === 0}>
-          <p style="color: var(--wf-color-text-muted); padding: var(--wf-space-md);">No events found.</p>
+        <Show
+          when={(events() ?? []).length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>No events found</h3>
+              <p>Audit events will appear here as workflows run.</p>
+            </void-empty>
+          }
+        >
+          <void-rows>
+            <For each={events()!}>
+              {(event) => (
+                <void-row>
+                  <void-row-text>
+                    <span>{new Date(event.occurred_at).toLocaleString()}</span>
+                    <Show when={event.project || event.agent_id}>
+                      <span class="flow-muted">
+                        {[event.project, event.agent_id].filter(Boolean).join(' · ')}
+                      </span>
+                    </Show>
+                  </void-row-text>
+                  <void-badge variant="outline">{event.type}</void-badge>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
         </Show>
       </Show>
     </div>

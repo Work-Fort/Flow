@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { createEffect, createSignal, For } from 'solid-js';
-import type { Project, CreateProjectBody } from '../stores/projects';
+import { createSignal, For } from 'solid-js';
+import type { CreateProjectBody } from '../stores/projects';
 import type { Vocabulary } from '../stores/vocabularies';
 
 interface Props {
@@ -19,7 +19,6 @@ const RETENTION_OPTIONS = [
 ];
 
 export function ProjectCreateDialog(props: Props) {
-  let dialogRef!: HTMLElement & { show(): void; hide(): void };
   const [name, setName] = createSignal('');
   const [description, setDescription] = createSignal('');
   const [channelName, setChannelName] = createSignal('');
@@ -28,10 +27,13 @@ export function ProjectCreateDialog(props: Props) {
   const [channelAlreadyExists, setChannelAlreadyExists] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
 
-  createEffect(() => {
-    if (props.open) dialogRef?.show?.();
-    else dialogRef?.hide?.();
-  });
+  function inputVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
+  }
+
+  function selectVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
+  }
 
   async function handleSubmit() {
     if (!name().trim()) return;
@@ -42,7 +44,7 @@ export function ProjectCreateDialog(props: Props) {
         description: description().trim() || undefined,
         channel_name: channelName().trim() || undefined,
         vocabulary_id: vocabularyId() || undefined,
-        retention_days: retentionDays() ? parseInt(retentionDays()) : null,
+        retention_days: retentionDays() ? parseInt(retentionDays(), 10) : null,
         channel_already_exists: channelAlreadyExists() || undefined,
       };
       await props.onSubmit(body);
@@ -58,60 +60,73 @@ export function ProjectCreateDialog(props: Props) {
   }
 
   return (
-    <wf-dialog ref={dialogRef} header="Create Project" on:wf-close={props.onClose}>
-      <div style="display: flex; flex-direction: column; gap: var(--wf-space-md); padding: var(--wf-space-sm);">
-        <wf-input
-          placeholder="Project name *"
-          value={name()}
-          on:input={(e: Event) => setName((e.target as HTMLInputElement).value)}
-        />
-        <wf-input
-          placeholder="Description"
-          value={description()}
-          on:input={(e: Event) => setDescription((e.target as HTMLInputElement).value)}
-        />
-        <wf-input
-          placeholder="Sharkfin channel (e.g. #flow)"
-          value={channelName()}
-          on:input={(e: Event) => setChannelName((e.target as HTMLInputElement).value)}
-        />
-        <wf-select
-          value={vocabularyId()}
-          on:change={(e: Event) => setVocabularyId((e.target as HTMLSelectElement).value)}
-        >
-          <option value="">-- Vocabulary --</option>
-          <For each={props.vocabularies}>
-            {(v) => <option value={v.id}>{v.name}</option>}
-          </For>
-        </wf-select>
-        <wf-select
-          value={retentionDays()}
-          on:change={(e: Event) => setRetentionDays((e.target as HTMLSelectElement).value)}
-        >
-          <For each={RETENTION_OPTIONS}>
-            {(o) => <option value={o.value}>{o.label}</option>}
-          </For>
-        </wf-select>
-        <details>
-          <summary style="font-size: var(--wf-text-sm); color: var(--wf-color-text-muted); cursor: pointer;">
-            Advanced
-          </summary>
-          <label style="display: flex; align-items: center; gap: var(--wf-space-sm); font-size: var(--wf-text-sm); margin-top: var(--wf-space-sm);">
-            <input
-              type="checkbox"
-              checked={channelAlreadyExists()}
-              on:change={(e: Event) => setChannelAlreadyExists((e.target as HTMLInputElement).checked)}
+    <void-dialog open={props.open || undefined} on:void-close={props.onClose}>
+      <void-dialog-title>Create Project</void-dialog-title>
+      <void-dialog-body>
+        <void-stack gap="inside">
+          <void-field label="Project name" required>
+            <void-input
+              placeholder="Project name"
+              value={name()}
+              required
+              on:void-input={(e: Event) => setName(inputVal(e))}
+              on:input={(e: Event) => setName(inputVal(e))}
             />
-            Channel already exists in Sharkfin
-          </label>
-        </details>
-        <div style="display: flex; justify-content: flex-end; gap: var(--wf-space-sm);">
-          <wf-button variant="text" on:click={props.onClose}>Cancel</wf-button>
-          <wf-button on:click={handleSubmit} disabled={submitting() || !name().trim()}>
-            {submitting() ? 'Creating…' : 'Create'}
-          </wf-button>
-        </div>
-      </div>
-    </wf-dialog>
+          </void-field>
+          <void-field label="Description">
+            <void-input
+              placeholder="Description"
+              value={description()}
+              on:void-input={(e: Event) => setDescription(inputVal(e))}
+              on:input={(e: Event) => setDescription(inputVal(e))}
+            />
+          </void-field>
+          <void-field label="Sharkfin channel">
+            <void-input
+              placeholder="#flow"
+              value={channelName()}
+              on:void-input={(e: Event) => setChannelName(inputVal(e))}
+              on:input={(e: Event) => setChannelName(inputVal(e))}
+            />
+          </void-field>
+          <void-field label="Vocabulary">
+            <void-select value={vocabularyId()} on:void-change={(e: Event) => setVocabularyId(selectVal(e))}>
+              <select value={vocabularyId()} on:change={(e: Event) => setVocabularyId(selectVal(e))}>
+                <option value="">Default (SDLC)</option>
+                <For each={props.vocabularies}>
+                  {(v) => <option value={v.id}>{v.name}</option>}
+                </For>
+              </select>
+            </void-select>
+          </void-field>
+          <void-field label="Audit retention">
+            <void-select value={retentionDays()} on:void-change={(e: Event) => setRetentionDays(selectVal(e))}>
+              <select value={retentionDays()} on:change={(e: Event) => setRetentionDays(selectVal(e))}>
+                <For each={RETENTION_OPTIONS}>
+                  {(o) => <option value={o.value}>{o.label}</option>}
+                </For>
+              </select>
+            </void-select>
+          </void-field>
+          <details>
+            <summary class="flow-muted" style="cursor: pointer;">Advanced</summary>
+            <label style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
+              <input
+                type="checkbox"
+                checked={channelAlreadyExists()}
+                on:change={(e: Event) => setChannelAlreadyExists((e.target as HTMLInputElement).checked)}
+              />
+              Channel already exists in Sharkfin
+            </label>
+          </details>
+        </void-stack>
+      </void-dialog-body>
+      <void-dialog-actions>
+        <void-button variant="ghost" on:click={props.onClose}>Cancel</void-button>
+        <void-button variant="filled" on:click={handleSubmit} disabled={submitting() || !name().trim()}>
+          {submitting() ? 'Creating…' : 'Create'}
+        </void-button>
+      </void-dialog-actions>
+    </void-dialog>
   );
 }

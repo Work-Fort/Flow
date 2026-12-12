@@ -13,39 +13,45 @@ export function WorkItemList(props: Props) {
   return (
     <div>
       <Show when={workItems.loading}>
-        <wf-skeleton />
+        <void-stack gap="tight">
+          <void-skeleton shape="text" />
+          <void-skeleton shape="text" />
+        </void-stack>
       </Show>
       <Show when={workItems.error}>
-        <wf-banner variant="error" headline="Failed to load work items" />
+        <void-banner color="error">
+          <void-banner-description>Failed to load work items</void-banner-description>
+        </void-banner>
       </Show>
       <Show when={workItems()}>
-        <wf-list>
-          <For each={workItems()!}>
-            {(item) => (
-              <wf-list-item on:wf-select={() => props.onSelect(item)}>
-                <span>{item.title || item.id}</span>
-                <Show when={item.current_step_id}>
-                  <wf-badge
-                    data-wf="trailing"
-                    count={undefined}
-                    style="margin-left: var(--wf-space-sm);"
-                  >
-                    {item.current_step_id}
-                  </wf-badge>
-                </Show>
-                <Show when={item.assigned_agent_id}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {item.assigned_agent_id}
-                  </span>
-                </Show>
-              </wf-list-item>
-            )}
-          </For>
-        </wf-list>
-        <Show when={(workItems() ?? []).length === 0}>
-          <p style="color: var(--wf-color-text-muted); padding: var(--wf-space-md);">
-            No work items for this project.
-          </p>
+        <Show
+          when={(workItems() ?? []).length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>No work items</h3>
+              <p>No work items for this project.</p>
+            </void-empty>
+          }
+        >
+          <void-rows>
+            <For each={workItems()!}>
+              {(item) => (
+                <void-row>
+                  <button type="button" class="flow-row-btn" on:click={() => props.onSelect(item)}>
+                    <void-row-text>
+                      <span>{item.title || item.id}</span>
+                      <Show when={item.assigned_agent_id}>
+                        <span class="flow-muted">{item.assigned_agent_id}</span>
+                      </Show>
+                    </void-row-text>
+                    <Show when={item.current_step_id}>
+                      <void-badge variant="outline">{item.current_step_id}</void-badge>
+                    </Show>
+                  </button>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
         </Show>
       </Show>
     </div>

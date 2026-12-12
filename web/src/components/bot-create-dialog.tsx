@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { createEffect, createSignal } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import type { CreateBotBody } from '../stores/bots';
 
 interface Props {
@@ -9,23 +9,21 @@ interface Props {
 }
 
 export function BotCreateDialog(props: Props) {
-  let dialogRef!: HTMLElement & { show(): void; hide(): void };
   const [byo, setByo] = createSignal(false);
   const [apiKey, setApiKey] = createSignal('');
   const [apiKeyId, setApiKeyId] = createSignal('');
   const [roles, setRoles] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
 
-  createEffect(() => {
-    if (props.open) dialogRef?.show?.();
-    else dialogRef?.hide?.();
-  });
+  function inputVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
+  }
 
   async function handleSubmit() {
     setSubmitting(true);
     try {
       const body: CreateBotBody = {
-        hive_role_assignments: roles().split(',').map(r => r.trim()).filter(Boolean),
+        hive_role_assignments: roles().split(',').map((r) => r.trim()).filter(Boolean),
         bring_your_own_key: byo(),
         api_key: byo() ? apiKey() : undefined,
         api_key_id: byo() ? apiKeyId() : undefined,
@@ -41,49 +39,57 @@ export function BotCreateDialog(props: Props) {
   }
 
   return (
-    <wf-dialog ref={dialogRef} header="Create Bot" on:wf-close={props.onClose}>
-      <div style="display: flex; flex-direction: column; gap: var(--wf-space-md); padding: var(--wf-space-sm);">
-        <wf-input
-          placeholder="Hive roles (comma-separated)"
-          value={roles()}
-          on:input={(e: Event) => setRoles((e.target as HTMLInputElement).value)}
-        />
-        <details>
-          <summary style="font-size: var(--wf-text-sm); color: var(--wf-color-text-muted); cursor: pointer;">
-            Advanced — bring your own key
-          </summary>
-          <div style="margin-top: var(--wf-space-sm); display: flex; flex-direction: column; gap: var(--wf-space-sm);">
-            <label style="display: flex; align-items: center; gap: var(--wf-space-sm); font-size: var(--wf-text-sm);">
-              <input
-                type="checkbox"
-                checked={byo()}
-                on:change={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
-              />
-              Use existing scoped API key
-            </label>
-            {byo() && (
-              <>
-                <wf-input
-                  placeholder="Scoped API key"
-                  value={apiKey()}
-                  on:input={(e: Event) => setApiKey((e.target as HTMLInputElement).value)}
+    <void-dialog open={props.open || undefined} on:void-close={props.onClose}>
+      <void-dialog-title>Create Bot</void-dialog-title>
+      <void-dialog-body>
+        <void-stack gap="inside">
+          <void-field label="Hive role assignments">
+            <void-input
+              placeholder="developer, reviewer"
+              value={roles()}
+              on:void-input={(e: Event) => setRoles(inputVal(e))}
+              on:input={(e: Event) => setRoles(inputVal(e))}
+            />
+          </void-field>
+          <details>
+            <summary class="flow-muted" style="cursor: pointer;">Advanced — bring your own key</summary>
+            <void-stack gap="tight" style="margin-top: 0.5rem;">
+              <label style="display: flex; align-items: center; gap: 0.5rem;">
+                <input
+                  type="checkbox"
+                  checked={byo()}
+                  on:change={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
                 />
-                <wf-input
-                  placeholder="API key ID (optional)"
-                  value={apiKeyId()}
-                  on:input={(e: Event) => setApiKeyId((e.target as HTMLInputElement).value)}
-                />
-              </>
-            )}
-          </div>
-        </details>
-        <div style="display: flex; justify-content: flex-end; gap: var(--wf-space-sm);">
-          <wf-button variant="text" on:click={props.onClose}>Cancel</wf-button>
-          <wf-button on:click={handleSubmit} disabled={submitting()}>
-            {submitting() ? 'Creating…' : 'Create Bot'}
-          </wf-button>
-        </div>
-      </div>
-    </wf-dialog>
+                Use existing scoped API key
+              </label>
+              <Show when={byo()}>
+                <void-field label="Scoped API key">
+                  <void-input
+                    placeholder="flk_..."
+                    value={apiKey()}
+                    on:void-input={(e: Event) => setApiKey(inputVal(e))}
+                    on:input={(e: Event) => setApiKey(inputVal(e))}
+                  />
+                </void-field>
+                <void-field label="API key ID (optional)">
+                  <void-input
+                    placeholder="flk_..."
+                    value={apiKeyId()}
+                    on:void-input={(e: Event) => setApiKeyId(inputVal(e))}
+                    on:input={(e: Event) => setApiKeyId(inputVal(e))}
+                  />
+                </void-field>
+              </Show>
+            </void-stack>
+          </details>
+        </void-stack>
+      </void-dialog-body>
+      <void-dialog-actions>
+        <void-button variant="ghost" on:click={props.onClose}>Cancel</void-button>
+        <void-button variant="filled" on:click={handleSubmit} disabled={submitting()}>
+          {submitting() ? 'Creating…' : 'Create Bot'}
+        </void-button>
+      </void-dialog-actions>
+    </void-dialog>
   );
 }

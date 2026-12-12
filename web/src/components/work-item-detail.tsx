@@ -12,42 +12,49 @@ export function WorkItemDetail(props: Props) {
 
   return (
     <div>
-      <wf-button variant="text" on:click={props.onBack}>← Work Items</wf-button>
+      <void-button variant="ghost" on:click={props.onBack}>← Work Items</void-button>
       <h2>{props.item.title || props.item.id}</h2>
 
-      <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--wf-space-sm) var(--wf-space-md); margin-bottom: var(--wf-space-md);">
-        <dt style="color: var(--wf-color-text-muted);">Step</dt>
+      <dl class="flow-dl">
+        <dt>Step</dt>
         <dd>{props.item.current_step_id || '—'}</dd>
-        <dt style="color: var(--wf-color-text-muted);">Assigned</dt>
+        <dt>Assigned</dt>
         <dd>{props.item.assigned_agent_id || '—'}</dd>
-        <dt style="color: var(--wf-color-text-muted);">Priority</dt>
+        <dt>Priority</dt>
         <dd>{props.item.priority || '—'}</dd>
-        <dt style="color: var(--wf-color-text-muted);">Updated</dt>
+        <dt>Updated</dt>
         <dd>{new Date(props.item.updated_at).toLocaleString()}</dd>
       </dl>
 
       <h3>Transition History</h3>
-      <Show when={history.loading}><wf-skeleton /></Show>
+      <Show when={history.loading}>
+        <void-skeleton shape="text" />
+      </Show>
       <Show when={history()}>
-        <wf-list>
-          <For each={history()!}>
-            {(entry) => (
-              <wf-list-item>
-                <span>{entry.from_step_id} → {entry.to_step_id}</span>
-                <Show when={entry.triggered_by}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {entry.triggered_by}
-                  </span>
-                </Show>
-                <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                  {new Date(entry.timestamp).toLocaleString()}
-                </span>
-              </wf-list-item>
-            )}
-          </For>
-        </wf-list>
-        <Show when={(history() ?? []).length === 0}>
-          <p style="color: var(--wf-color-text-muted);">No history yet.</p>
+        <Show
+          when={(history() ?? []).length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>No history yet</h3>
+              <p>Transitions will appear here as this item moves through steps.</p>
+            </void-empty>
+          }
+        >
+          <void-rows>
+            <For each={history()!}>
+              {(entry) => (
+                <void-row>
+                  <void-row-text>
+                    <span>{entry.from_step_id} → {entry.to_step_id}</span>
+                    <Show when={entry.triggered_by}>
+                      <span class="flow-muted">{entry.triggered_by}</span>
+                    </Show>
+                  </void-row-text>
+                  <span class="flow-muted">{new Date(entry.timestamp).toLocaleString()}</span>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
         </Show>
       </Show>
     </div>

@@ -23,12 +23,12 @@ func TestUIHealth_ServiceUnavailable_NoEmbed(t *testing.T) {
 		t.Fatalf("status = %d, want 503", rr.Code)
 	}
 	var body struct {
-		Status, Name, Label, Route string
+		Status, Name, Label, Route, Display string
 	}
 	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body.Name != "flow" || body.Label != "Flow" || body.Route != "/flow" {
+	if body.Name != "flow" || body.Label != "Flow" || body.Route != "/flow" || body.Display != "nav" {
 		t.Errorf("manifest = %+v", body)
 	}
 }
@@ -45,6 +45,15 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 	mux.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	var body struct {
+		Status, Name, Label, Route, Display string
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Name != "flow" || body.Label != "Flow" || body.Route != "/flow" || body.Display != "nav" {
+		t.Errorf("manifest = %+v", body)
 	}
 }
 

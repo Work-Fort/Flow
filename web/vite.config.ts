@@ -13,8 +13,9 @@ export default defineConfig({
       },
       shared: {
         'solid-js': { singleton: true },
-        '@workfort/ui': { singleton: true },
-        '@workfort/ui-solid': { singleton: true },
+        'solid-js/web': { singleton: true },
+        'solid-js/store': { singleton: true },
+        '@voidable/ui': { singleton: true },
       },
     }),
   ],

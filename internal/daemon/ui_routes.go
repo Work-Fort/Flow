@@ -16,13 +16,15 @@ type uiManifest struct {
 	Name    string   `json:"name"`
 	Label   string   `json:"label"`
 	Route   string   `json:"route"`
+	Display string   `json:"display,omitempty"`
 	WSPaths []string `json:"ws_paths"`
 }
 
 const (
-	uiName  = "flow"
-	uiLabel = "Flow"
-	uiRoute = "/flow"
+	uiName    = "flow"
+	uiLabel   = "Flow"
+	uiRoute   = "/flow"
+	uiDisplay = "nav"
 )
 
 // registerUIRoutes mounts /ui/health and the static file server at
@@ -36,7 +38,7 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS) {
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		m := uiManifest{Name: uiName, Label: uiLabel, Route: uiRoute, WSPaths: []string{}}
+		m := uiManifest{Name: uiName, Label: uiLabel, Route: uiRoute, Display: uiDisplay, WSPaths: []string{}}
 		if hasRemoteEntry {
 			m.Status = "ok"
 			w.WriteHeader(http.StatusOK)

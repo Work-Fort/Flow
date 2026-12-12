@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { render } from 'solid-js/web';
+import { setAPIBase } from './client';
 import { AppShell } from './components/app-shell';
+
+export interface MountProps {
+  fort?: string;
+  apiBase?: string;
+  connected: boolean;
+  route?: string;
+}
 
 const roots = new WeakMap<HTMLElement, () => void>();
 
-export function mount(el: HTMLElement, props: { connected: boolean }) {
-  const dispose = render(() => <AppShell connected={props.connected} />, el);
+export function mount(el: HTMLElement, props: MountProps) {
+  setAPIBase(props.apiBase ?? '');
+  const dispose = render(() => <AppShell connected={props.connected} route={props.route} />, el);
   roots.set(el, dispose);
 }
 

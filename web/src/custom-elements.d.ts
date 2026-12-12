@@ -1,63 +1,94 @@
-// Ambient declarations for @workfort/ui custom elements used as JSX tags.
-// Solid-js JSX uses JSX.IntrinsicElements from solid-js/jsx-runtime.
+// SPDX-License-Identifier: GPL-2.0-only
+// Ambient declarations for @voidable/ui 0.13.1 custom elements used as JSX tags.
 import type { JSX } from 'solid-js';
 
-type WfBaseProps = JSX.HTMLAttributes<HTMLElement>;
+type VoidColor = 'default' | 'error' | 'warning' | 'caution' | 'success' | 'info' | 'notice' | 'highlight';
 
-type WfBannerProps = WfBaseProps & {
-  variant?: 'info' | 'warning' | 'error';
-  headline?: string;
+type VoidBannerProps = JSX.HTMLAttributes<HTMLElement> & {
+  color?: VoidColor;
+  variant?: 'subtle' | 'filled';
 };
 
-type WfButtonProps = WfBaseProps & {
-  variant?: string;
-  title?: string;
-  slot?: string;
+type VoidButtonProps = JSX.HTMLAttributes<HTMLElement> & {
+  variant?: 'outline' | 'filled' | 'ghost';
+  color?: VoidColor;
   disabled?: boolean;
+  size?: 'sm' | 'md' | 'lg';
+  type?: 'button' | 'submit' | 'reset';
 };
 
-type WfInputProps = WfBaseProps & {
+type VoidInputProps = JSX.HTMLAttributes<HTMLElement> & {
   placeholder?: string;
   value?: string;
   type?: string;
-};
-
-type WfSelectProps = WfBaseProps & {
-  value?: string;
   disabled?: boolean;
+  required?: boolean;
+  name?: string;
 };
 
-type WfListProps = WfBaseProps;
-
-type WfListItemProps = WfBaseProps & {
-  active?: boolean;
+type VoidSelectProps = JSX.HTMLAttributes<HTMLElement> & {
+  value?: string;
+  size?: 'sm' | 'md' | 'lg';
 };
 
-type WfDialogProps = WfBaseProps & {
-  header?: string;
+type VoidDialogProps = JSX.HTMLAttributes<HTMLElement> & {
   open?: boolean;
+  size?: 'sm' | 'md' | 'lg';
+  'aria-label'?: string;
+  'hide-close'?: boolean;
 };
 
-type WfSkeletonProps = WfBaseProps;
+type VoidSkeletonProps = JSX.HTMLAttributes<HTMLElement> & {
+  shape?: 'text' | 'circular' | 'rectangular';
+};
 
-type WfBadgeProps = WfBaseProps & {
-  count?: number;
-  size?: string;
-  'data-wf'?: string;
+type VoidBadgeProps = JSX.HTMLAttributes<HTMLElement> & {
+  color?: VoidColor;
+  variant?: 'filled' | 'outline';
+  size?: 'sm' | 'md' | 'lg';
+};
+
+type VoidStackProps = JSX.HTMLAttributes<HTMLElement> & {
+  gap?: 'tight' | 'inside' | 'stack' | 'group' | 'section';
+};
+
+type VoidEmptyProps = JSX.HTMLAttributes<HTMLElement> & {
+  bordered?: boolean;
+  size?: 'sm' | 'md';
+};
+
+type VoidFieldProps = JSX.HTMLAttributes<HTMLElement> & {
+  label?: string;
+  helper?: string;
+  error?: string;
+  required?: boolean;
 };
 
 declare module 'solid-js' {
   namespace JSX {
     interface IntrinsicElements {
-      'wf-banner': WfBannerProps;
-      'wf-button': WfButtonProps;
-      'wf-input': WfInputProps;
-      'wf-select': WfSelectProps;
-      'wf-list': WfListProps;
-      'wf-list-item': WfListItemProps;
-      'wf-dialog': WfDialogProps;
-      'wf-skeleton': WfSkeletonProps;
-      'wf-badge': WfBadgeProps;
+      'void-banner': VoidBannerProps;
+      'void-banner-title': JSX.HTMLAttributes<HTMLElement>;
+      'void-banner-description': JSX.HTMLAttributes<HTMLElement>;
+      'void-banner-actions': JSX.HTMLAttributes<HTMLElement>;
+      'void-button': VoidButtonProps;
+      'void-input': VoidInputProps;
+      'void-select': VoidSelectProps;
+      'void-field': VoidFieldProps;
+      'void-dialog': VoidDialogProps;
+      'void-dialog-title': JSX.HTMLAttributes<HTMLElement>;
+      'void-dialog-description': JSX.HTMLAttributes<HTMLElement>;
+      'void-dialog-body': JSX.HTMLAttributes<HTMLElement>;
+      'void-dialog-actions': JSX.HTMLAttributes<HTMLElement>;
+      'void-skeleton': VoidSkeletonProps;
+      'void-badge': VoidBadgeProps;
+      'void-rows': JSX.HTMLAttributes<HTMLElement>;
+      'void-row': JSX.HTMLAttributes<HTMLElement>;
+      'void-row-text': JSX.HTMLAttributes<HTMLElement>;
+      'void-stack': VoidStackProps;
+      'void-actions': JSX.HTMLAttributes<HTMLElement>;
+      'void-empty': VoidEmptyProps;
+      'void-toolbar': JSX.HTMLAttributes<HTMLElement>;
     }
   }
 }

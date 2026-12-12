@@ -1,3 +1,73 @@
-/* Layout-only. Spacing tokens come from @workfort/ui. */
-nav { display: flex; gap: var(--wf-space-sm); padding: var(--wf-space-md); }
-main { padding: var(--wf-space-md); }
+/* Layout styles using @voidable/theme tokens. */
+.flow-shell {
+  padding: var(--void-space-4, 1rem);
+}
+
+.flow-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2, 0.5rem);
+  margin-bottom: var(--void-space-4, 1rem);
+}
+
+.flow-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--void-space-3, 0.75rem);
+  margin-bottom: var(--void-space-4, 1rem);
+}
+
+.flow-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2, 0.5rem);
+  margin-bottom: var(--void-space-4, 1rem);
+}
+
+.flow-dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--void-space-2, 0.5rem) var(--void-space-4, 1rem);
+  margin-bottom: var(--void-space-4, 1rem);
+}
+
+.flow-dl dt {
+  color: var(--void-color-fg-muted, inherit);
+}
+
+.flow-muted {
+  color: var(--void-color-fg-muted, inherit);
+  font-size: var(--void-text-sm, 0.875rem);
+}
+
+.flow-row-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.flow-key-box {
+  border: 1px solid var(--void-color-rule, #ccc);
+  border-radius: var(--void-radius-md, 4px);
+  padding: var(--void-space-4, 1rem);
+  background: var(--void-color-surface, transparent);
+}
+
+.flow-key-code {
+  display: block;
+  padding: var(--void-space-2, 0.5rem);
+  background: var(--void-color-surface-raised, rgba(127, 127, 127, 0.08));
+  border-radius: var(--void-radius-sm, 4px);
+  word-break: break-all;
+  margin-bottom: var(--void-space-4, 1rem);
+}

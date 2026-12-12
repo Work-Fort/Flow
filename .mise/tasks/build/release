@@ -12,7 +12,7 @@ VERSION="${VERSION:-dev-$GIT_SHORT_SHA}"
 
 mkdir -p "$BUILD_DIR"
 
-CGO_ENABLED=0 go build -trimpath \
+CGO_ENABLED=0 go build ${TAGS:+-tags "$TAGS"} -trimpath \
     -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=$VERSION" \
     -o "$BUILD_DIR/$BINARY_NAME"
-echo "Built $BUILD_DIR/$BINARY_NAME (static, stripped)"
+echo "Built $BUILD_DIR/$BINARY_NAME (static, stripped${TAGS:+, tags=$TAGS})"

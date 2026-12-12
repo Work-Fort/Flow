@@ -15,6 +15,14 @@ export function AgentPoolView() {
 
   const { agents } = createAgentsStore(filter);
 
+  function inputVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
+  }
+
+  function selectVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
+  }
+
   function leaseCountdown(expiresAt: string | null | undefined): string {
     if (!expiresAt) return '—';
     const diff = new Date(expiresAt).getTime() - Date.now();
@@ -28,59 +36,84 @@ export function AgentPoolView() {
     <div>
       <h2>Agent Pool</h2>
 
-      <div style="display: flex; gap: var(--wf-space-sm); margin-bottom: var(--wf-space-md); flex-wrap: wrap;">
-        <wf-select
+      <div class="flow-filters">
+        <void-select
+          aria-label="Assignment filter"
           value={filterAssigned() === undefined ? '' : String(filterAssigned())}
-          on:change={(e: Event) => {
-            const v = (e.target as HTMLSelectElement).value;
+          on:void-change={(e: Event) => {
+            const v = selectVal(e);
             setFilterAssigned(v === '' ? undefined : v === 'true');
           }}
         >
-          <option value="">Any assignment</option>
-          <option value="true">Claimed</option>
-          <option value="false">Idle</option>
-        </wf-select>
-        <wf-input
+          <select
+            aria-label="Assignment filter"
+            value={filterAssigned() === undefined ? '' : String(filterAssigned())}
+            on:change={(e: Event) => {
+              const v = selectVal(e);
+              setFilterAssigned(v === '' ? undefined : v === 'true');
+            }}
+          >
+            <option value="">Any assignment</option>
+            <option value="true">Claimed</option>
+            <option value="false">Idle</option>
+          </select>
+        </void-select>
+        <void-input
+          aria-label="Filter by role"
           placeholder="Filter by role"
           value={filterRole()}
-          on:input={(e: Event) => setFilterRole((e.target as HTMLInputElement).value)}
+          on:void-input={(e: Event) => setFilterRole(inputVal(e))}
+          on:input={(e: Event) => setFilterRole(inputVal(e))}
         />
-        <wf-input
+        <void-input
+          aria-label="Filter by project"
           placeholder="Filter by project"
           value={filterProject()}
-          on:input={(e: Event) => setFilterProject((e.target as HTMLInputElement).value)}
+          on:void-input={(e: Event) => setFilterProject(inputVal(e))}
+          on:input={(e: Event) => setFilterProject(inputVal(e))}
         />
       </div>
 
-      <Show when={agents.loading && !agents()}><wf-skeleton /></Show>
+      <Show when={agents.loading && !agents()}>
+        <void-skeleton shape="text" />
+      </Show>
       <Show when={agents.error}>
-        <wf-banner variant="error" headline="Failed to load agents" />
+        <void-banner color="error">
+          <void-banner-description>Failed to load agents</void-banner-description>
+        </void-banner>
       </Show>
       <Show when={agents()}>
-        <wf-list>
-          <For each={agents()!}>
-            {(agent) => (
-              <wf-list-item>
-                <span style="font-weight: bold;">{agent.name ?? agent.id}</span>
-                <wf-badge data-wf="trailing" style="margin-left: var(--wf-space-sm);">
-                  {agent.assigned ? 'Claimed' : 'Idle'}
-                </wf-badge>
-                <Show when={agent.assigned}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {agent.current_project} · {agent.current_role} · {leaseCountdown(agent.lease_expires_at)}
-                  </span>
-                </Show>
-                <Show when={agent.model}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {agent.model}
-                  </span>
-                </Show>
-              </wf-list-item>
-            )}
-          </For>
-        </wf-list>
-        <Show when={(agents() ?? []).length === 0}>
-          <p style="color: var(--wf-color-text-muted); padding: var(--wf-space-md);">No agents found.</p>
+        <Show
+          when={(agents() ?? []).length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>No agents found</h3>
+              <p>Try adjusting the filters or check Hive pool status.</p>
+            </void-empty>
+          }
+        >
+          <void-rows>
+            <For each={agents()!}>
+              {(agent) => (
+                <void-row>
+                  <void-row-text>
+                    <span>{agent.name ?? agent.id}</span>
+                    <Show when={agent.assigned}>
+                      <span class="flow-muted">
+                        {agent.current_project} · {agent.current_role} · {leaseCountdown(agent.lease_expires_at)}
+                      </span>
+                    </Show>
+                    <Show when={!agent.assigned && agent.model}>
+                      <span class="flow-muted">{agent.model}</span>
+                    </Show>
+                  </void-row-text>
+                  <void-badge color={agent.assigned ? 'info' : 'default'} variant="outline">
+                    {agent.assigned ? 'Claimed' : 'Idle'}
+                  </void-badge>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
         </Show>
       </Show>
     </div>

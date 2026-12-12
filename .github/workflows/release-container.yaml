@@ -23,6 +23,22 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref_name }}
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web assets
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -31,7 +47,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags ui -trimpath \
             -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${TAG}" \
             -o /tmp/flow-arm64 .
           file /tmp/flow-arm64 | grep -q "ARM aarch64"

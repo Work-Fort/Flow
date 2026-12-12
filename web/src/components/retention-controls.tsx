@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { createSignal } from 'solid-js';
-import type { Project, PatchProjectBody } from '../stores/projects';
 import { flowAPI } from '../client';
+import type { PatchProjectBody, Project } from '../stores/projects';
 
 interface Props {
   project: Project;
@@ -19,12 +19,16 @@ const RETENTION_OPTIONS = [
 export function RetentionControls(props: Props) {
   const [saving, setSaving] = createSignal(false);
 
+  function selectVal(e: Event): string {
+    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
+  }
+
   async function handleChange(e: Event) {
-    const val = (e.target as HTMLSelectElement).value;
+    const val = selectVal(e);
     setSaving(true);
     try {
       const body: PatchProjectBody = val
-        ? { retention_days: parseInt(val) }
+        ? { retention_days: parseInt(val, 10) }
         : { clear_retention_days: true };
       const updated = await flowAPI.patch<Project>(`/v1/projects/${props.project.id}`, body);
       props.onUpdated(updated);
@@ -37,24 +41,21 @@ export function RetentionControls(props: Props) {
     props.project.retention_days != null ? String(props.project.retention_days) : '';
 
   return (
-    <div>
-      <wf-banner
-        variant="info"
-        headline="Retention is recorded but not yet enforced"
-      >
-        Events are stored permanently. A future release will add scheduled purging.
-      </wf-banner>
-      <div style="margin-top: var(--wf-space-sm); display: flex; align-items: center; gap: var(--wf-space-sm);">
-        <label style="font-size: var(--wf-text-sm); color: var(--wf-color-text-secondary);">
-          Audit retention:
-        </label>
-        <wf-select
-          value={currentValue()}
-          disabled={saving()}
-          on:change={handleChange}
-        >
-          {RETENTION_OPTIONS.map(o => <option value={o.value}>{o.label}</option>)}
-        </wf-select>
+    <div style="margin-top: 1rem;">
+      <void-banner color="info">
+        <void-banner-title>Retention is recorded but not yet enforced</void-banner-title>
+        <void-banner-description>
+          Events are stored permanently. A future release will add scheduled purging.
+        </void-banner-description>
+      </void-banner>
+      <div style="margin-top: 0.75rem;">
+        <void-field label="Audit retention">
+          <void-select value={currentValue()} on:void-change={handleChange}>
+            <select value={currentValue()} disabled={saving()} on:change={handleChange}>
+              {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
+            </select>
+          </void-select>
+        </void-field>
       </div>
     </div>
   );

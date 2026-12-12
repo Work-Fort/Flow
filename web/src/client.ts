@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Auth is handled by Scope's reverse proxy via session cookie — no explicit Bearer header needed.
 
-const BASE = ''; // relative — same-origin via Scope's reverse proxy
+let apiBase = '';
+
+export function setAPIBase(base: string): void {
+  apiBase = base ? base.replace(/\/+$/, '') : '';
+}
+
+export function getAPIBase(): string {
+  return apiBase;
+}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const res = await fetch(BASE + path, {
+  const res = await fetch(apiBase + path, {
     method,
     headers,
     credentials: 'same-origin',

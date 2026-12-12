@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { createResource, createSignal, Show } from 'solid-js';
-import { getBot, createBot, deleteBot, rotateBotKey, type Bot, type BotPlaintextOutput } from '../stores/bots';
+import { createBot, deleteBot, getBot, rotateBotKey, type Bot, type BotPlaintextOutput } from '../stores/bots';
 import { BotCreateDialog } from './bot-create-dialog';
 import { KeyRevealModal } from './key-reveal-modal';
 
@@ -13,8 +13,8 @@ export function BotPanel(props: Props) {
     () => getBot(props.projectId)
   );
   const [createOpen, setCreateOpen] = createSignal(false);
+  const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [revealKey, setRevealKey] = createSignal<string | null>(null);
-  let deleteDialogRef!: HTMLElement & { show(): void; hide(): void };
 
   async function handleCreateBot(body: Parameters<typeof createBot>[1]) {
     const result: BotPlaintextOutput = await createBot(props.projectId, body);
@@ -37,13 +37,13 @@ export function BotPanel(props: Props) {
 
   async function handleDelete() {
     await deleteBot(props.projectId);
-    deleteDialogRef?.hide?.();
+    setDeleteOpen(false);
     refetch();
   }
 
   return (
-    <div style="margin-top: var(--wf-space-md);">
-      <h3 style="margin: 0 0 var(--wf-space-sm);">Bot Identity</h3>
+    <div style="margin-top: 1rem;">
+      <h3 style="margin: 0 0 0.5rem;">Bot Identity</h3>
 
       <Show when={revealKey()}>
         <KeyRevealModal
@@ -54,29 +54,34 @@ export function BotPanel(props: Props) {
 
       <Show when={!revealKey()}>
         <Show when={bot.loading}>
-          <wf-skeleton />
+          <void-skeleton shape="text" />
         </Show>
         <Show when={bot.error}>
-          <wf-banner variant="error" headline="Failed to load bot" />
+          <void-banner color="error">
+            <void-banner-description>Failed to load bot</void-banner-description>
+          </void-banner>
         </Show>
         <Show when={!bot.loading && !bot.error}>
-          <Show when={bot()} fallback={
+          <Show
+            when={bot()}
+            fallback={
+              <div>
+                <p class="flow-muted">No bot configured for this project.</p>
+                <void-button variant="outline" on:click={() => setCreateOpen(true)}>Create Bot</void-button>
+              </div>
+            }
+          >
             <div>
-              <p style="color: var(--wf-color-text-muted);">No bot configured for this project.</p>
-              <wf-button on:click={() => setCreateOpen(true)}>Create Bot</wf-button>
-            </div>
-          }>
-            <div>
-              <dl style="display: grid; grid-template-columns: max-content 1fr; gap: var(--wf-space-sm) var(--wf-space-md);">
-                <dt style="color: var(--wf-color-text-muted);">Key ID</dt>
+              <dl class="flow-dl">
+                <dt>Key ID</dt>
                 <dd>{bot()!.api_key_id ?? '—'}</dd>
-                <dt style="color: var(--wf-color-text-muted);">Roles</dt>
+                <dt>Roles</dt>
                 <dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd>
               </dl>
-              <div style="display: flex; gap: var(--wf-space-sm); margin-top: var(--wf-space-sm);">
-                <wf-button variant="text" on:click={handleRotate}>Rotate Key</wf-button>
-                <wf-button variant="text" on:click={() => deleteDialogRef?.show?.()}>Delete Bot</wf-button>
-              </div>
+              <void-actions>
+                <void-button variant="ghost" on:click={handleRotate}>Rotate Key</void-button>
+                <void-button variant="ghost" color="error" on:click={() => setDeleteOpen(true)}>Delete Bot</void-button>
+              </void-actions>
             </div>
           </Show>
         </Show>
@@ -88,15 +93,16 @@ export function BotPanel(props: Props) {
         onClose={() => setCreateOpen(false)}
       />
 
-      <wf-dialog ref={deleteDialogRef} header="Delete Bot">
-        <div style="padding: var(--wf-space-sm);">
-          <p>Remove the bot from this project? Its scoped API key will no longer authenticate.</p>
-          <div style="display: flex; justify-content: flex-end; gap: var(--wf-space-sm); margin-top: var(--wf-space-md);">
-            <wf-button variant="text" on:click={() => deleteDialogRef?.hide?.()}>Cancel</wf-button>
-            <wf-button on:click={handleDelete}>Delete</wf-button>
-          </div>
-        </div>
-      </wf-dialog>
+      <void-dialog open={deleteOpen() || undefined} size="sm" on:void-close={() => setDeleteOpen(false)}>
+        <void-dialog-title>Delete Bot</void-dialog-title>
+        <void-dialog-description>
+          Remove the bot from this project? Its scoped API key will no longer authenticate.
+        </void-dialog-description>
+        <void-dialog-actions>
+          <void-button variant="ghost" on:click={() => setDeleteOpen(false)}>Cancel</void-button>
+          <void-button variant="filled" color="error" on:click={handleDelete}>Delete</void-button>
+        </void-dialog-actions>
+      </void-dialog>
     </div>
   );
 }

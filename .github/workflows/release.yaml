@@ -75,10 +75,40 @@ jobs:
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 
+  build-web:
+    name: Build Web UI
+    runs-on: ubuntu-latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 7
+
   build:
     name: Build (${{ matrix.target }})
     runs-on: ubuntu-latest
-    needs: tag
+    needs: [tag, build-web]
     if: needs.tag.outputs.should_release == 'true'
     strategy:
       matrix:
@@ -103,6 +133,11 @@ jobs:
 
       - uses: jdx/mise-action@v3
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
       - name: Build binary
         env:
           CGO_ENABLED: '0'
@@ -110,7 +145,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           VERSION="${{ needs.tag.outputs.new_tag }}"
-          go build -trimpath \
+          go build -tags ui -trimpath \
             -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${VERSION}" \
             -o "flow-${{ matrix.target }}" .
 
@@ -139,12 +174,17 @@ jobs:
   docker:
     name: Docker (linux/amd64, linux/arm64)
     runs-on: ubuntu-latest
-    needs: tag
+    needs: [tag, build-web]
     if: needs.tag.outputs.should_release == 'true'
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
 
       - uses: actions/setup-go@v5
         with:
@@ -154,7 +194,7 @@ jobs:
         env:
           TAG: ${{ needs.tag.outputs.new_tag }}
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags ui -trimpath \
             -ldflags "-s -w -X github.com/Work-Fort/Flow/cmd.Version=${TAG}" \
             -o /tmp/flow-arm64 .
           file /tmp/flow-arm64 | grep -q "ARM aarch64"

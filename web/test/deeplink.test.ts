@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import { describe, it, expect } from 'vitest';
+import { parseFlowRoute, parseDeepLinkEvent } from '../src/lib/deeplink';
+
+describe('parseFlowRoute', () => {
+  it('parses root and project routes with or without fort prefix', () => {
+    expect(parseFlowRoute('/flow')).toEqual({ screen: 'projects', projectId: undefined });
+    expect(parseFlowRoute('/flow/projects')).toEqual({ screen: 'projects', projectId: undefined });
+    expect(parseFlowRoute('/flow/projects/proj-1')).toEqual({ screen: 'projects', projectId: 'proj-1' });
+    expect(parseFlowRoute('/forts/main/flow/projects/proj-2/work-items')).toEqual({
+      screen: 'work-items',
+      projectId: 'proj-2',
+    });
+  });
+
+  it('parses work-items routes and query params', () => {
+    expect(parseFlowRoute('/flow/work-items')).toEqual({
+      screen: 'work-items',
+      projectId: undefined,
+      workItemId: undefined,
+    });
+    expect(parseFlowRoute('/flow/work-items/wi-42?project_id=proj-9')).toEqual({
+      screen: 'work-items',
+      projectId: 'proj-9',
+      workItemId: 'wi-42',
+    });
+    expect(parseFlowRoute('/forts/dev/flow/work-items?project=proj-3')).toEqual({
+      screen: 'work-items',
+      projectId: 'proj-3',
+      workItemId: undefined,
+    });
+  });
+
+  it('parses agents and audit routes', () => {
+    expect(parseFlowRoute('/flow/agents')).toEqual({ screen: 'agents' });
+    expect(parseFlowRoute('/forts/prod/flow/agents')).toEqual({ screen: 'agents' });
+    expect(parseFlowRoute('/flow/audit')).toEqual({ screen: 'audit', projectId: undefined });
+    expect(parseFlowRoute('/flow/audit?project_id=proj-7')).toEqual({ screen: 'audit', projectId: 'proj-7' });
+  });
+
+  it('returns null for non-flow or invalid routes', () => {
+    expect(parseFlowRoute('')).toBeNull();
+    expect(parseFlowRoute(undefined)).toBeNull();
+    expect(parseFlowRoute('/hive/teams')).toBeNull();
+    expect(parseFlowRoute('/flow/unknown')).toBeNull();
+  });
+});
+
+describe('parseDeepLinkEvent', () => {
+  it('ignores events targeting another serviceRoute', () => {
+    expect(parseDeepLinkEvent({ serviceRoute: '/sharkfin', path: '/flow/agents' })).toBeNull();
+  });
+
+  it('parses path/search and rawRoute payloads', () => {
+    expect(
+      parseDeepLinkEvent({ serviceRoute: '/flow', path: '/flow/work-items/wi-7', search: '?project=p1' }),
+    ).toEqual({
+      screen: 'work-items',
+      projectId: 'p1',
+      workItemId: 'wi-7',
+    });
+    expect(parseDeepLinkEvent({ rawRoute: '/forts/main/flow/agents' })).toEqual({
+      screen: 'agents',
+    });
+  });
+});

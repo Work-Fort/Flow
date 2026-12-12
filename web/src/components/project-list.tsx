@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { createSignal, For, Show } from 'solid-js';
-import { createResource } from 'solid-js';
+import { createResource, For, Show } from 'solid-js';
 import { flowAPI } from '../client';
 import type { Project } from '../stores/projects';
 
@@ -9,37 +8,49 @@ interface Props {
 }
 
 export function ProjectList(props: Props) {
-  const [projects, { refetch }] = createResource<Project[]>(
+  const [projects] = createResource<Project[]>(
     () => flowAPI.get<Project[]>('/v1/projects')
   );
 
   return (
     <div>
       <Show when={projects.loading}>
-        <wf-skeleton />
+        <void-stack gap="tight">
+          <void-skeleton shape="text" />
+          <void-skeleton shape="text" />
+        </void-stack>
       </Show>
       <Show when={projects.error}>
-        <wf-banner variant="error" headline="Failed to load projects" />
+        <void-banner color="error">
+          <void-banner-description>Failed to load projects</void-banner-description>
+        </void-banner>
       </Show>
       <Show when={projects()}>
-        <wf-list>
-          <For each={projects()!}>
-            {(p) => (
-              <wf-list-item on:wf-select={() => props.onSelect(p)}>
-                <span>{p.name}</span>
-                <Show when={p.channel_name}>
-                  <span style="color: var(--wf-color-text-muted); font-size: var(--wf-text-sm);">
-                    {p.channel_name}
-                  </span>
-                </Show>
-              </wf-list-item>
-            )}
-          </For>
-        </wf-list>
-        <Show when={(projects() ?? []).length === 0}>
-          <p style="color: var(--wf-color-text-muted); padding: var(--wf-space-md);">
-            No projects yet.
-          </p>
+        <Show
+          when={(projects() ?? []).length > 0}
+          fallback={
+            <void-empty bordered size="sm">
+              <h3>No projects yet</h3>
+              <p>Create a project to start tracking workflows.</p>
+            </void-empty>
+          }
+        >
+          <void-rows>
+            <For each={projects()!}>
+              {(p) => (
+                <void-row>
+                  <button type="button" class="flow-row-btn" on:click={() => props.onSelect(p)}>
+                    <void-row-text>
+                      <span>{p.name}</span>
+                      <Show when={p.channel_name}>
+                        <span class="flow-muted">{p.channel_name}</span>
+                      </Show>
+                    </void-row-text>
+                  </button>
+                </void-row>
+              )}
+            </For>
+          </void-rows>
         </Show>
       </Show>
     </div>
