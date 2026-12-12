@@ -12,8 +12,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@voidable/theme": "0.21.0",
-    "@voidable/ui": "0.21.0",
+    "@voidable/theme": "0.23.0",
+    "@voidable/ui": "0.23.0",
     "solid-js": "^1.9.0"
   },
   "devDependencies": {
