@@ -41,6 +41,7 @@ type PylonServices struct {
 type ServerConfig struct {
 	Bind           string
 	Port           int
+	Version        string
 	OIDCValidator  flowauth.Validator
 	MTLSConfig     *flowauth.MTLSConfig
 	Policy         *policy.Reloader
@@ -186,7 +187,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
-		registerUIRoutes(mux, uiFS)
+		registerUIRoutes(mux, uiFS, cfg.Version)
 	}
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
@@ -208,6 +209,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 	mainSrv, _, sch, _ := NewServers(ServerConfig{
 		Bind:           cfg.Bind,
 		Port:           cfg.Port,
+		Version:        cfg.Version,
 		OIDCValidator:  cfg.OIDCValidator,
 		Policy:         cfg.Policy,
 		RequireAuth:    cfg.RequireAuth,

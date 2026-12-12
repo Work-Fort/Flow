@@ -2,7 +2,7 @@
 package e2e_test
 
 import (
-	"bytes"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -38,17 +38,35 @@ func TestHealth_UIHealthReturnsManifest(t *testing.T) {
 	env := harness.NewEnv(t)
 	defer env.Cleanup(t)
 
-	c := harness.NewClientNoAuth(env.Daemon.BaseURL())
-	status, body, err := c.GetJSON("/ui/health", nil)
+	resp, err := http.Get(env.Daemon.BaseURL() + "/ui/health")
 	if err != nil {
 		t.Fatalf("get /ui/health: %v", err)
 	}
-	// 200 when UI is embedded (-tags ui), 503 when not. Either is valid here.
-	if status != http.StatusOK && status != http.StatusServiceUnavailable {
-		t.Fatalf("/ui/health status=%d body=%s", status, body)
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("/ui/health status=%d", resp.StatusCode)
 	}
-	// Either way, the manifest JSON must be present.
-	if !bytes.Contains(body, []byte(`"name":"flow"`)) {
-		t.Errorf("/ui/health body missing manifest: %s", body)
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("/ui/health Cache-Control = %q, want no-cache", cc)
+	}
+
+	var manifest struct {
+		Status  string `json:"status"`
+		Name    string `json:"name"`
+		Label   string `json:"label"`
+		Route   string `json:"route"`
+		Display string `json:"display"`
+		Version string `json:"version"`
+		UIHash  string `json:"ui_hash"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
+		t.Fatalf("decode /ui/health: %v", err)
+	}
+	if manifest.Name != "flow" || manifest.Display != "nav" || manifest.Version == "" {
+		t.Errorf("unexpected /ui/health manifest: %+v", manifest)
+	}
+	if resp.StatusCode == http.StatusOK && len(manifest.UIHash) != 16 {
+		t.Errorf("ui_hash len = %d (%q), want 16 when embedded UI is served", len(manifest.UIHash), manifest.UIHash)
 	}
 }

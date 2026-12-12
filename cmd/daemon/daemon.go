@@ -232,6 +232,7 @@ func run() error {
 	serverCfg := flowDaemon.ServerConfig{
 		Bind:          bind,
 		Port:          port,
+		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
 		MTLSConfig:    mtlsCfg,
 		Policy:        policyReloader,

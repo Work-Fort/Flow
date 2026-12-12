@@ -94,6 +94,7 @@ func init() {
 
 	if Version != "" {
 		rootCmd.Version = Version
+		config.BuildVersion = Version
 	} else {
 		rootCmd.Version = "dev"
 	}

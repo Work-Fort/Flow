@@ -26,6 +26,9 @@ type Paths struct {
 	StateDir  string
 }
 
+// BuildVersion holds the binary's version injected at link time via cmd.Version.
+var BuildVersion = "dev"
+
 var GlobalPaths *Paths
 
 func init() {

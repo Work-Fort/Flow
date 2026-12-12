@@ -2,21 +2,26 @@
 package daemon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"strings"
 )
 
 // uiManifest is the JSON envelope the Scope shell decodes from
-// /ui/health. Mirrors the Sharkfin shape so the shell handles both
-// services with one ServiceTracker code path.
+// /ui/health. Mirrors the Sharkfin/Hive shape so Scope handles
+// discovery and ui_hash auto-refresh with one code path.
 type uiManifest struct {
 	Status  string   `json:"status"`
 	Name    string   `json:"name"`
 	Label   string   `json:"label"`
 	Route   string   `json:"route"`
 	Display string   `json:"display,omitempty"`
+	Version string   `json:"version,omitempty"`
+	UIHash  string   `json:"ui_hash,omitempty"`
 	WSPaths []string `json:"ws_paths"`
 }
 
@@ -33,12 +38,29 @@ const (
 // case, or a testing fs in tests). When fsys has no remoteEntry.js,
 // /ui/health returns 503 — Scope's ServiceTracker treats that as
 // "service reachable, UI not built".
-func registerUIRoutes(mux *http.ServeMux, fsys fs.FS) {
+func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string) {
 	hasRemoteEntry := fileExists(fsys, "remoteEntry.js")
+	ver := strings.TrimSpace(version)
+	if ver == "" {
+		ver = "dev"
+	}
+	var uiHash string
+	if hasRemoteEntry {
+		uiHash = computeUIHash(fsys)
+	}
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		m := uiManifest{Name: uiName, Label: uiLabel, Route: uiRoute, Display: uiDisplay, WSPaths: []string{}}
+		w.Header().Set("Cache-Control", "no-cache")
+		m := uiManifest{
+			Name:    uiName,
+			Label:   uiLabel,
+			Route:   uiRoute,
+			Display: uiDisplay,
+			Version: ver,
+			UIHash:  uiHash,
+			WSPaths: []string{},
+		}
 		if hasRemoteEntry {
 			m.Status = "ok"
 			w.WriteHeader(http.StatusOK)
@@ -68,6 +90,31 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS) {
 		}
 		fileServer.ServeHTTP(w, r)
 	}))
+}
+
+func computeUIHash(fsys fs.FS) string {
+	h := sha256.New()
+	hasFiles := false
+	_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		f, oErr := fsys.Open(path)
+		if oErr != nil {
+			return nil
+		}
+		defer f.Close()
+		hasFiles = true
+		_, _ = io.WriteString(h, path)
+		_, _ = h.Write([]byte{0})
+		_, _ = io.Copy(h, f)
+		_, _ = h.Write([]byte{0})
+		return nil
+	})
+	if !hasFiles {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func fileExists(fsys fs.FS, name string) bool {
