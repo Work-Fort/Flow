@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { flowAPI } from '../client';
 import { parseDeepLinkEvent, parseFlowRoute, type DeepLinkDetail, type FlowNavigationTarget, type Screen } from '../lib/deeplink';

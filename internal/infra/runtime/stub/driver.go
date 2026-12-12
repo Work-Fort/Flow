@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package stub provides a test-only RuntimeDriver implementation. It
 // records every call so tests can assert on the sequence and returns

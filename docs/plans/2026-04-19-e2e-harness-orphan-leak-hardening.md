@@ -112,7 +112,7 @@ daemon's PID (its own pgid) and `kill(-pgid, 0)` returns ESRCH after
 `Stop` because every member of the group is gone.
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (

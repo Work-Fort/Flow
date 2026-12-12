@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run end-to-end tests against a real flow daemon (builds e2e-tagged binary)"
 set -euo pipefail
 

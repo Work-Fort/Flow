@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mount, unmount, manifest } from '../src/index';
 import { getAPIBase, setAPIBase } from '../src/client';

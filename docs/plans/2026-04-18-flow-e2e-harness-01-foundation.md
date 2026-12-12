@@ -187,7 +187,7 @@ Read: `internal/infra/sharkfin/adapter.go`. Note that:
 Replace the file contents:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package sharkfin provides a Flow ChatProvider backed by the Sharkfin chat service.
 package sharkfin
@@ -341,7 +341,7 @@ The error-on-construction branch disappears because `NewRESTClient` cannot fail.
 Create `internal/infra/sharkfin/adapter_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sharkfin
 
 import (
@@ -674,7 +674,7 @@ Write `.mise/tasks/e2e`:
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run end-to-end tests against a real flow daemon (rebuilds via build:dev)"
 #MISE depends=["build:dev"]
 set -euo pipefail
@@ -737,7 +737,7 @@ The Passport JWT validator in Flow (`internal/daemon/server.go:120-130`) calls `
 Create `tests/e2e/harness/jwks_stub.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -941,7 +941,7 @@ The Pylon client (`pylon/lead/client/go/client.go`) calls `GET /api/services` an
 Create `tests/e2e/harness/pylon_stub.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1021,7 +1021,7 @@ The fake is **stateless and seeded** — each test constructs a fake with a smal
 Create `tests/e2e/harness/fake_hive.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1205,7 +1205,7 @@ With Task 2's adapter switch in place, the daemon only ever speaks HTTP to Shark
 Create `tests/e2e/harness/fake_sharkfin.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1457,7 +1457,7 @@ Flow's main module pulls in `modernc.org/sqlite` and `pgx`. The harness does NOT
 Create `tests/e2e/harness/daemon.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1719,7 +1719,7 @@ EOF
 Create `tests/e2e/harness/env.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1828,7 +1828,7 @@ func (e *Env) Cleanup(t testing.TB) {
 Create `tests/e2e/harness/client.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -1974,7 +1974,7 @@ This is the first test that actually spawns the daemon. It validates the harness
 Create `tests/e2e/health_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (

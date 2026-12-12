@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package scheduler implements the runtime-agnostic agent pool
 // scheduler. Workflows call AcquireAgent / ReleaseAgent; the scheduler

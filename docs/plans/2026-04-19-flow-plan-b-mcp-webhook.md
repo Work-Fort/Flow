@@ -317,7 +317,7 @@ read top-to-bottom against a stable wire client.
 **Step 1: Write the failing test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness_test
 
 import (
@@ -426,7 +426,7 @@ Expected: FAIL with `undefined: harness.NewMCPClient` and friends.
 **Step 3: Write minimal implementation**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -698,7 +698,7 @@ approve, etc.).
 **Step 1: Write the failing test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -988,7 +988,7 @@ test in Task 6 has a regression net under the same handler it uses.
 **Step 1: Write the failing test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1142,7 +1142,7 @@ Foundation plan accept arbitrary string values). The existing
 **Step 2: Write the failing handler unit test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon_test
 
 import (
@@ -1251,7 +1251,7 @@ Expected: FAIL with `undefined: daemon.HandleCombineWebhook`.
 **Step 4: Write minimal implementation**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon
 
 import (
@@ -1406,7 +1406,7 @@ Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 **Step 1: Write the test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1510,7 +1510,7 @@ Combine webhook receivers + their e2e tests).
 **Step 1: Write the test**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (

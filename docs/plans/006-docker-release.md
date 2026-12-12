@@ -37,7 +37,7 @@ These will fail in CI and Docker builds. The chosen strategy is **multi-repo che
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Build flow (dev, dynamic)"
 #MISE sources=["**/*.go", "**/*.sql", "go.mod", "go.sum"]
 #MISE outputs=["build/flow"]
@@ -70,7 +70,7 @@ echo "Built $BUILD_DIR/$BINARY_NAME"
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Build optimized static release binary"
 #MISE sources=["**/*.go", "**/*.sql", "go.mod", "go.sum"]
 #MISE outputs=["build/flow"]
@@ -105,7 +105,7 @@ echo "Built $BUILD_DIR/$BINARY_NAME (static, stripped)"
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run linters"
 set -euo pipefail
 
@@ -123,7 +123,7 @@ go vet ./...
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run tests with coverage"
 set -euo pipefail
 
@@ -149,7 +149,7 @@ go test -v -race -coverprofile="$BUILD_DIR/coverage.out" ./...
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run all CI checks"
 #MISE depends=["lint", "test"]
 set -euo pipefail
@@ -175,7 +175,7 @@ This task populates `vendor-local/` from the local sibling repos so developers c
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Populate vendor-local/ from sibling repos for local Docker builds"
 set -euo pipefail
 
@@ -209,7 +209,7 @@ The current `mise.toml` has inline task definitions. Replace them with the `.mis
 - [ ] **Step 1: Update `mise.toml`**
 
 ```toml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 [tools]
 go = "1.26.0"
 ```
@@ -252,7 +252,7 @@ The replace directives require the dependency source trees to be present during 
 - [ ] **Step 1: Create `Dockerfile`**
 
 ```dockerfile
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 
 FROM alpine:3.21 AS build
 RUN apk add --no-cache bash git \
@@ -308,7 +308,7 @@ CI runs on PR and push to master. It checks out all three dependency repos along
 - [ ] **Step 1: Create `.github/workflows/ci.yaml`**
 
 ```yaml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:
@@ -374,7 +374,7 @@ The `test` job rewrites replace directives and runs `go mod tidy` before `mise r
 - [ ] **Step 1: Create `.github/workflows/release.yaml`**
 
 ```yaml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 name: Release
 
 on:
@@ -651,7 +651,7 @@ The container workflow populates `vendor-local/` inside the Docker build context
 - [ ] **Step 1: Create `.github/workflows/release-container.yaml`**
 
 ```yaml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 name: Release Container Image
 
 on:

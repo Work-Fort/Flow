@@ -447,7 +447,7 @@ Task 2 can declare port methods over them.
 
 ```go
 // internal/domain/vocabulary_test.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain_test
 
 import (
@@ -530,7 +530,7 @@ Expected: FAIL with `undefined: domain.Vocabulary` and friends.
 
 ```go
 // internal/domain/project.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import "time"
@@ -549,7 +549,7 @@ type Project struct {
 
 ```go
 // internal/domain/bot.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import (
@@ -579,7 +579,7 @@ type BotDispatcher interface {
 
 ```go
 // internal/domain/vocabulary.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import (
@@ -1004,7 +1004,7 @@ DROP TABLE vocabularies;
 
 ```go
 // internal/infra/sqlite/projects.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sqlite
 
 import (
@@ -1117,7 +1117,7 @@ func (s *Store) scanProjectRow(rows *sql.Rows) (*domain.Project, error) {
 
 ```go
 // internal/infra/sqlite/bots.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sqlite
 
 import (
@@ -1180,7 +1180,7 @@ func (s *Store) DeleteBotByProject(ctx context.Context, projectID string) error 
 
 ```go
 // internal/infra/sqlite/vocabularies.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sqlite
 
 import (
@@ -1417,7 +1417,7 @@ Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 Add `tests/e2e/projects_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1783,7 +1783,7 @@ The dispatcher accepts `(ctx, projectID, eventType, payload)` and:
 
 ```go
 // internal/bot/dispatcher.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package bot owns the per-project bot dispatch surface — the thing
 // that takes a workflow event, looks up the project's vocabulary,
@@ -1842,7 +1842,7 @@ Test (full code):
 
 ```go
 // internal/bot/dispatcher_test.go (full)
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package bot_test
 
 // imports + a minimal in-mem fake Store covering only Project + Vocabulary,
@@ -2354,7 +2354,7 @@ project + vocabulary + bot machinery:
 
 ```go
 // tests/e2e/bot_vocabulary_test.go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (

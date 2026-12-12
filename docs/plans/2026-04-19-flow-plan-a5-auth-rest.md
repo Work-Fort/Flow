@@ -390,7 +390,7 @@ In `StartJWKSStub`, after the existing `stub.signJWT = func(...)` block
 Create `tests/e2e/auth_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -738,7 +738,7 @@ tests in Task 5.
 **Step 1: Write `templates_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -863,7 +863,7 @@ func TestTemplates_GetNotFound(t *testing.T) {
 **Step 2: Write `instances_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1486,7 +1486,7 @@ func seedActiveInstance(t *testing.T, c *harness.Client, tplID, teamID string) s
 **Step 2: Write `items_test.go` (covers ops 10-14)**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1616,7 +1616,7 @@ func TestWorkItems_HistoryEmptyBeforeTransition(t *testing.T) {
 **Step 3: Write `transitions_test.go` (covers op 15)**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1719,7 +1719,7 @@ func TestTransitions_InvalidTransitionRejected(t *testing.T) {
 **Step 4: Write `approvals_test.go` (covers ops 16, 17, 18)**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -1961,7 +1961,7 @@ representative, the README captures the patterns once.
 Create `tests/e2e/README.md`:
 
 ````markdown
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Flow E2E test harness
 
 End-to-end tests in this directory spawn a real `flow daemon` subprocess

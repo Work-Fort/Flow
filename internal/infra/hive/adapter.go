@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package hive provides a Flow IdentityProvider backed by the Hive identity service.
 package hive
@@ -19,7 +19,7 @@ type Adapter struct {
 }
 
 // New creates a new Adapter. baseURL is the Hive daemon URL (e.g.,
-// "http://127.0.0.1:17000"). token is a Passport JWT or API key.
+// "http://127.0.0.1:17000"). token is an OIDC Bearer JWT or hvk_ scoped key.
 func New(baseURL, token string) *Adapter {
 	return &Adapter{client: hiveclient.New(baseURL, token)}
 }
@@ -162,7 +162,7 @@ func (a *Adapter) ListAgents(ctx context.Context, filter domain.HiveAgentFilter)
 			TeamID:            ag.TeamID,
 			Model:             ag.Model,
 			Runtime:           ag.Runtime,
-			CurrentRole:       ag.CurrentRole,
+			CurrentRole:       ag.AssignedRole,
 			CurrentProject:    ag.CurrentProject,
 			CurrentWorkflowID: ag.CurrentWorkflowID,
 		}

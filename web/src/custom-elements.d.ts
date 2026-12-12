@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // Ambient declarations for @voidable/ui 0.13.1 custom elements used as JSX tags.
 import type { JSX } from 'solid-js';
 

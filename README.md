@@ -111,4 +111,4 @@ infra/
 
 ## License
 
-GPL-v2.0-Only
+Apache-2.0 (see [LICENSE.md](LICENSE.md))

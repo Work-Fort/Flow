@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package hive
 
 import (
@@ -9,13 +9,9 @@ import (
 	"testing"
 )
 
-// TestHiveAdapter_OutboundIsApiKeyV1 asserts that the Hive adapter sends the
-// service token under the ApiKey-v1 Authorization scheme. This is the
-// construction-side wire-format guard for the Cluster 3b scheme-split:
-// Hive's client now sends ApiKey-v1 (parameter renamed token → apiKey,
-// signature unchanged). Any future drift in the upstream wire format is
-// caught here at Flow's boundary rather than at deploy time.
-func TestHiveAdapter_OutboundIsApiKeyV1(t *testing.T) {
+// TestHiveAdapter_OutboundIsBearer asserts that the Hive client v0.6.1+
+// sends the service token under the Bearer Authorization scheme.
+func TestHiveAdapter_OutboundIsBearer(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -30,11 +26,11 @@ func TestHiveAdapter_OutboundIsApiKeyV1(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	a := New(srv.URL, "wf-svc_secret")
+	a := New(srv.URL, "hvk_secret")
 	// ResolveAgent calls hiveclient.GetAgent which hits GET /v1/agents/:id.
 	_, _ = a.ResolveAgent(context.Background(), "agent-1")
 
-	want := "ApiKey-v1 wf-svc_secret"
+	want := "Bearer hvk_secret"
 	if gotAuth != want {
 		t.Errorf("Authorization = %q, want %q", gotAuth, want)
 	}

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { createSignal, For } from 'solid-js';
 import type { CreateProjectBody } from '../stores/projects';
 import type { Vocabulary } from '../stores/vocabularies';

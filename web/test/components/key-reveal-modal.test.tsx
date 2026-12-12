@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { render } from 'solid-js/web';
 import { describe, it, expect, vi } from 'vitest';
 import { KeyRevealModal } from '../../src/components/key-reveal-modal';

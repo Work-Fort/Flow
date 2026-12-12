@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
 import { parseFlowRoute, parseDeepLinkEvent } from '../src/lib/deeplink';
 

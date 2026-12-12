@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { createResource, createSignal, Show } from 'solid-js';
 import { createBot, deleteBot, getBot, rotateBotKey, type Bot, type BotPlaintextOutput } from '../stores/bots';
 import { BotCreateDialog } from './bot-create-dialog';

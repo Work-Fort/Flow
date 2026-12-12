@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { For, Show } from 'solid-js';
 import { createWorkItemsStore, type WorkItem } from '../stores/work-items';
 

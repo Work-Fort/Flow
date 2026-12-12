@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 import { render } from 'solid-js/web';
 import { setAPIBase } from './client';
 import { AppShell } from './components/app-shell';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package domain defines core types and port interfaces for Flow.
 // This package has no infrastructure dependencies.

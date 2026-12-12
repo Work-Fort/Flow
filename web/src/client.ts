@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 // Auth is handled by Scope's reverse proxy via session cookie — no explicit Bearer header needed.
 
 let apiBase = '';

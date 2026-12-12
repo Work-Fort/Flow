@@ -252,7 +252,7 @@ first so test files can grow alongside.
 Create `internal/infra/runtime/nexus/driver_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package nexus_test
 
 import (
@@ -279,7 +279,7 @@ Expected: FAIL — `package internal/infra/runtime/nexus is not in std`.
 Create `internal/infra/runtime/nexus/doc.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package nexus provides a domain.RuntimeDriver backed by a Nexus
 // daemon. The driver speaks Nexus's REST API directly via net/http;
@@ -307,7 +307,7 @@ package nexus
 Create `internal/infra/runtime/nexus/driver.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package nexus
 
 import (
@@ -517,7 +517,7 @@ compile.
 Create `internal/infra/runtime/nexus/client_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package nexus
 
 import (
@@ -1768,7 +1768,7 @@ Notes for the developer:
 Create `cmd/daemon/runtime_nexus.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build !e2e
 
@@ -1818,7 +1818,7 @@ In `cmd/daemon/runtime_stub_e2e.go`, add a no-op
 build flavors:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build e2e
 
@@ -2143,7 +2143,7 @@ out-of-process spawn.
 Create `tests/e2e/harness/nexus_daemon.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package harness
 
 import (
@@ -2417,7 +2417,7 @@ expects the stub-runtime path.
 Create `tests/e2e/nexus_driver_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build nexus_e2e
 

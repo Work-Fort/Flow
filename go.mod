@@ -28,7 +28,7 @@ require (
 
 require (
 	cel.dev/expr v0.25.1 // indirect
-	github.com/Work-Fort/Hive/client v0.3.0
+	github.com/Work-Fort/Hive/client v0.6.1
 	github.com/Work-Fort/Pylon/client/go v0.1.0
 	github.com/Work-Fort/sharkfin/client/go v0.3.0
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
@@ -64,7 +64,7 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.4 // indirect
+	go.yaml.in/yaml/v3 v3.0.4
 	golang.org/x/exp v0.0.0-20260218203240-3dfff04db8fa // indirect
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.42.0 // indirect

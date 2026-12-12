@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package bot owns the per-project bot dispatch surface — the thing
 // that takes a workflow event, looks up the project's vocabulary,

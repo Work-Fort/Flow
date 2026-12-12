@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Flow E2E test harness
 
 End-to-end tests in this directory spawn a real `flow daemon` subprocess

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package auth provides generic OpenID Connect (OIDC) JWT verification,
 // dedicated mutual-TLS (mTLS) client certificate authentication, and

@@ -93,7 +93,7 @@ The adapter wraps the Hive client and maps client types to domain types. It must
 - [ ] **Step 1: Create `internal/infra/hive/adapter.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package hive provides a Flow IdentityProvider backed by the Hive identity service.
 package hive
@@ -431,7 +431,7 @@ Tests use an in-process stub — no real Hive client, no HTTP. The stub is defin
 - [ ] **Step 1: Create `internal/workflow/service_identity_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package workflow_test
 
 import (

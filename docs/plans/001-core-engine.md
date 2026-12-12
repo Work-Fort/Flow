@@ -23,7 +23,7 @@
 - [ ] **Step 1: Create mise.toml** — follow `hive/lead/mise.toml` exactly, substituting `hive` → `flow`, port 17000 → 17200, module path `github.com/Work-Fort/Flow`.
 
 ```toml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 [tools]
 go = "1.26.0"
 
@@ -56,7 +56,7 @@ go mod edit -go=1.26
 
 `main.go`:
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import "github.com/Work-Fort/Flow/cmd"
@@ -103,7 +103,7 @@ The domain package has zero external dependencies (stdlib only: `time`, `encodin
 - [ ] **Step 1: Create `internal/domain/types.go`** with the following types. All fields must match the design doc exactly.
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package domain defines core types and port interfaces for Flow.
 // This package has zero infrastructure dependencies.
@@ -275,7 +275,7 @@ type Approval struct {
 - [ ] **Step 1: Create `internal/domain/errors.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import "errors"
@@ -295,7 +295,7 @@ var (
 - [ ] **Step 2: Create `internal/domain/ports.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import (
@@ -367,7 +367,7 @@ Defines `GuardContext` (fields: `Item`, `Actor`, `Approval` — matching the spe
 CEL env uses three dynamic-map variables: `item`, `actor`, `approval`. Struct-to-map conversion uses a JSON round-trip.
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import (
@@ -617,7 +617,7 @@ DROP TABLE workflow_templates;
 - [ ] **Step 5: Create `internal/infra/open.go`** — delegates to `sqlite.Open`. Postgres is Phase 2.
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package infra
 
 import (
@@ -729,7 +729,7 @@ go get github.com/google/uuid && go mod tidy
 ```
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon
 
 import (
@@ -963,7 +963,7 @@ Define `RoleIndex map[string]string` (semantic name → Hive role ID; in Phase 1
 - [ ] **Step 1: Create `cmd/admin/admin.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package admin
 
 import (

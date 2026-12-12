@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package pylon contains construction-side wire-format tests for the Pylon
 // client that Flow uses for service discovery. Flow uses pylonclient.New

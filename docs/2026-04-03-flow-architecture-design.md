@@ -10,7 +10,7 @@ Flow is **process-agnostic**. The SDLC is its first workflow template, but the
 domain model makes no assumptions about software development. Steps, transitions,
 guards, and actions are the primitives; specific processes are configurations.
 
-**License**: GPL-v2.0-Only
+**License**: Apache-2.0
 
 ## Design Principles
 

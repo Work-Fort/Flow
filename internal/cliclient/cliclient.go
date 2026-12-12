@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package cliclient builds configured HTTP clients for Flow CLI subcommands
 // from Cobra flags and Viper/environment settings.

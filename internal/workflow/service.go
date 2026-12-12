@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package workflow contains the core workflow engine business logic.
 // The Service type owns the transition and approval logic that was

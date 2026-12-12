@@ -407,7 +407,7 @@ interface).
 Create `internal/infra/runtime/stub/driver_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package stub_test
 
 import (
@@ -494,7 +494,7 @@ Expected: fails with `no Go files in .../internal/infra/runtime/stub`
 Create `internal/infra/runtime/stub/driver.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package stub provides a test-only RuntimeDriver implementation. It
 // records every call so tests can assert on the sequence and returns
@@ -662,7 +662,7 @@ EOF
 Create `internal/domain/scheduler.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package domain
 
 import (
@@ -768,7 +768,7 @@ real `hiveclient.Client`; we exercise it against an
 error-mapping is correct end-to-end through the client.
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package hive_test
 
 import (
@@ -1215,7 +1215,7 @@ EOF
 Create `internal/infra/sqlite/audit_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sqlite_test
 
 import (
@@ -1328,7 +1328,7 @@ Expected: FAIL at build time —
 Create `internal/infra/sqlite/audit.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package sqlite
 
 import (
@@ -1587,7 +1587,7 @@ be wired together without a circular import.
 Create `internal/scheduler/scheduler_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package scheduler_test
 
 import (
@@ -1782,7 +1782,7 @@ Expected: FAIL with `no Go files in .../internal/scheduler`
 Create `internal/scheduler/scheduler.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package scheduler implements the runtime-agnostic agent pool
 // scheduler. Workflows call AcquireAgent / ReleaseAgent; the scheduler
@@ -2057,7 +2057,7 @@ wall-clock `time.Sleep`. This eliminates CI flakiness under `-race`.
 Create `internal/scheduler/renewer_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package scheduler_test
 
 import (
@@ -2174,7 +2174,7 @@ Expected: FAIL — `NewLeaseRenewer` / `RenewerConfig` undefined.
 Create `internal/scheduler/renewer.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package scheduler
 
 import (
@@ -2458,7 +2458,7 @@ this is a one-task scope, not a follow-up.
 Create `internal/daemon/runtime_diag.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon
 
 import (
@@ -2992,7 +2992,7 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 Create `tests/e2e/agent_pool_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -3104,7 +3104,7 @@ shows just the scheduler half; Step 5 fills in the audit half.)
 And create `internal/daemon/scheduler_diag.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon
 
 import (
@@ -3237,7 +3237,7 @@ the renewer's `ActiveClaims` returns empty and no calls land.)
 Create `tests/e2e/audit_events_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -3378,7 +3378,7 @@ the assignment satisfies the parameter type without a cast.
 Create `tests/e2e/runtime_diag_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -3513,7 +3513,7 @@ Replace the body of `.mise/tasks/test`:
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run tests with coverage (PG path mandatory; falls back loudly)"
 set -euo pipefail
 
@@ -3567,7 +3567,7 @@ Replace the body of `.mise/tasks/e2e`:
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run end-to-end tests against a real flow daemon (rebuilds via build:dev)"
 #MISE depends=["build:dev"]
 set -euo pipefail
@@ -3628,7 +3628,7 @@ variable read by `harness.NewEnv` defaults. Concretely, add
 `tests/e2e/main_test.go`:
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package e2e_test
 
 import (
@@ -3670,7 +3670,7 @@ Replace the body of `.mise/tasks/ci`:
 
 ```bash
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 #MISE description="Run all CI checks (single-backend; CI workflow runs the matrix)"
 #MISE depends=["lint", "test", "e2e"]
 set -euo pipefail
@@ -3686,7 +3686,7 @@ backend**
 Replace `.github/workflows/ci.yaml`:
 
 ```yaml
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:

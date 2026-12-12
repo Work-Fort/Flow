@@ -123,7 +123,7 @@ The adapter wraps the Sharkfin WebSocket client and implements `domain.ChatProvi
 - [ ] **Step 1: Create `internal/infra/sharkfin/adapter.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package sharkfin provides a Flow ChatProvider backed by the Sharkfin chat service.
 package sharkfin
@@ -256,7 +256,7 @@ A minimal stub used by workflow service tests.
 - [ ] **Step 1: Create `internal/workflow/stub_chat_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package workflow_test
 
 import (
@@ -343,7 +343,7 @@ After a successful transition in `TransitionItem`, fire any `integration_hooks` 
 - [ ] **Step 1: Write failing test in `internal/workflow/hooks_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package workflow_test
 
 import (
@@ -493,7 +493,7 @@ Expected: compile error or FAIL (hook execution not yet implemented).
 - [ ] **Step 3: Create `internal/workflow/hooks.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package workflow
 
 import (
@@ -625,7 +625,7 @@ Define the inbound webhook payload types and the HTTP handler. Sharkfin POSTs a 
 - [ ] **Step 1: Write failing test in `internal/daemon/webhook_sharkfin_test.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon_test
 
 import (
@@ -720,7 +720,7 @@ Expected: compile error (types/handler not yet defined).
 - [ ] **Step 3: Create `internal/daemon/webhook_sharkfin.go`**
 
 ```go
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 package daemon
 
 import (

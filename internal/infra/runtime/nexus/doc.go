@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 // Package nexus provides a domain.RuntimeDriver backed by one or more
 // unified Nexus daemons (default port :8377, VM/Drive mode: /v1/vms,
