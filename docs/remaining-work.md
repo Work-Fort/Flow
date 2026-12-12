@@ -22,11 +22,13 @@ variables to exercise them.
 ---
 
 ## Open
-(None currently tracked — all Dec 11 WorkFort contract & audit parity slices are resolved.)
+(None currently tracked — all Dec 11 WorkFort contract & Dec 12 Flow v0.11.0 slices are resolved.)
 
 ---
 
 ## Resolved
+- [x] **Bash-first `flow` CLI, `.flow/` discovery, & embedded `flow skills` (v0.11.0)** — Removed `--token` from CLI `argv`, added `internal/cliclient` (`.flow/` walk-up, XDG/env/`--token-file`/`--credentials-file`/mTLS resolution, dynamic token reload shared with `cmd/mcpbridge`), implemented Bash-first resource commands in `cmd/cli` (`health`, `templates`, `instances`, `items`, `approve`, `reject`, `access`, `projects`) with `--json` and `-` stdin streaming, and added `cmd/skills` (`flow skills list|show` for `flow-cli`, `flow-access`, `flow-sdlc`).
+- [x] **Dual Hexagonal Git Forge Port (`Combine` + `GitHub`), Webhooks, & Reconciler (v0.11.0)** — Added `domain.GitForge`/`BranchPublisher`/`ForgeRegistry`, `007_forge_and_gates.sql` (SQLite + Postgres `approval_no_self_approval`, `external_links` lookup indexes, `integration_configs`, generalized `audit_events.event_type` check), stdlib `internal/infra/combine` + `internal/infra/github` adapters, `access-request` & `dual-forge-sdlc` built-in templates, sequential `publish_branch -> open_pr` hooks with guarded PR-merge close-out, `POST /v1/webhooks/combine` (`X-Combine-Event` / `X-SoftServe-Event`), fail-closed `POST /v1/webhooks/github` (`X-Hub-Signature-256`), and outbound `GitHubReconciler` / `flow items sync`.
 - [x] **Update Nexus `RuntimeDriver` to unified Nexus `:8377`** — Updated `internal/infra/runtime/nexus` to unified `:8377` VM/Drive mode (`/v1/vms`, `/v1/drives`, `/v1/drives/clone`) with `--nexus-urls` multi-daemon placement failover (`domain.ErrRuntimeUnavailable`), node affinity via `VolumeRef.Node`/`RuntimeHandle.Node`, `nxk_` auth (`--nexus-token-file` / `FLOW_NEXUS_TOKEN` / `.nexus/` discovery), and dynamic TLS 1.3 mTLS + multi-root CA reload (`--nexus-client-cert`, `--nexus-client-key`, `--nexus-ca-cert`).
 - [x] **Enforce `retention_days` audit pruning** — Added `AuditEventStore.PruneAuditEvents` (SQLite + Postgres) and `audit.RetentionPruner` driven by `projects.retention_days` (`--audit-retention-interval`).
 - [x] **Generic write-once tamper-evident `AuditSink`** — Added SHA-256 hash-chained `audit.ChainSink` + `audit.WrapStore`, local append-only JSONL `FileTarget`, pure-stdlib non-AWS generic `S3ObjectLockTarget` (`GOVERNANCE`/`COMPLIANCE`), and `flow audit verify <file-or-dir>`.
