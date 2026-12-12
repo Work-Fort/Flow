@@ -9,11 +9,11 @@ importers:
   .:
     dependencies:
       '@voidable/theme':
-        specifier: 0.14.0
-        version: 0.14.0
+        specifier: 0.15.0
+        version: 0.15.0
       '@voidable/ui':
-        specifier: 0.14.0
-        version: 0.14.0(lit@3.3.3)(solid-js@1.9.12)
+        specifier: 0.15.0
+        version: 0.15.0(lit@3.3.3)(solid-js@1.9.12)
       solid-js:
         specifier: ^1.9.0
         version: 1.9.12
@@ -566,11 +566,11 @@ packages:
   '@vitest/utils@3.2.4':
     resolution: {integrity: sha512-fB2V0JFrQSMsCo9HiSq3Ezpdv4iYaXRG1Sx8edX3MwxfyNn83mKiGzOcH+Fkxt4MHxr3y42fQi1oeAInqgX2QA==}
 
-  '@voidable/theme@0.14.0':
-    resolution: {integrity: sha512-cn4kz2JoUc8zxCaSvrxPLYoqmM33LqL4x4TzqnvV/OUDUq0QXbAbAOnfbHhQnWln6CAhO4XvPiNfSU69YPF99g==}
+  '@voidable/theme@0.15.0':
+    resolution: {integrity: sha512-ohJy+1wdpRrYn3fZVrHeWTL7U/z124h2HvV3kbBHZHF766ZfbE8wIZ0s61zWew76L5j5+X2rHHoF6PWFI6R7Gg==}
 
-  '@voidable/ui@0.14.0':
-    resolution: {integrity: sha512-7FvMcpW72LznN2/n/JbS79nmOFroYmQC+tyA0MP3yzLeUmIclBNEJzGLLK7gY5eBTdgRx4NdaQ0+LWdYFOb+Xw==}
+  '@voidable/ui@0.15.0':
+    resolution: {integrity: sha512-GTs+kPFnB1xnmP/GzAV5gQa4MW2uvHj4L52wYrKgvm5kHIK6MTQInfBgmu62xkMST+qPuAt8L503XSVLz8kuZQ==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -1740,9 +1740,9 @@ snapshots:
       loupe: 3.2.1
       tinyrainbow: 2.0.0
 
-  '@voidable/theme@0.14.0': {}
+  '@voidable/theme@0.15.0': {}
 
-  '@voidable/ui@0.14.0(lit@3.3.3)(solid-js@1.9.12)':
+  '@voidable/ui@0.15.0(lit@3.3.3)(solid-js@1.9.12)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
