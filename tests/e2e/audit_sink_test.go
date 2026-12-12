@@ -78,3 +78,18 @@ func TestDaemon_RejectsS3SecretCLIFlag(t *testing.T) {
 		t.Errorf("expected unknown flag error, got: %s", out)
 	}
 }
+
+func TestDaemon_RejectsNexusTokenCLIFlag(t *testing.T) {
+	bin := os.Getenv("FLOW_BINARY")
+	if bin == "" {
+		bin = "../../build/flow"
+	}
+	cmd := exec.Command(bin, "daemon", "--nexus-token=not-allowed-in-argv")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected daemon --nexus-token to fail, succeeded with: %s", out)
+	}
+	if !strings.Contains(string(out), "unknown flag") {
+		t.Errorf("expected unknown flag error, got: %s", out)
+	}
+}

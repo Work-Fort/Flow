@@ -185,9 +185,12 @@ type IdentityRole struct {
 // namespace>. Maps to Nexus: Kind="nexus-drive", ID=<drive UUID>.
 type VolumeRef struct {
 	// Kind is driver-specific ("nexus-drive", "k8s-pvc", "stub", …).
-	Kind string
+	Kind string `json:"kind"`
 	// ID is driver-specific (drive ID, PVC name, …).
-	ID string
+	ID string `json:"id"`
+	// Node optionally identifies the runtime daemon owning this volume
+	// (used for multi-daemon Nexus placement affinity).
+	Node string `json:"node,omitempty"`
 }
 
 // --- audit events ---
@@ -232,7 +235,9 @@ type AuditEvent struct {
 // Maps to Nexus: Kind="nexus-vm", ID=<VM ID>.
 type RuntimeHandle struct {
 	// Kind is driver-specific ("nexus-vm", "k8s-pod", "stub", …).
-	Kind string
+	Kind string `json:"kind"`
 	// ID is driver-specific (VM ID, pod name, …).
-	ID string
+	ID string `json:"id"`
+	// Node optionally identifies the runtime daemon owning this VM.
+	Node string `json:"node,omitempty"`
 }

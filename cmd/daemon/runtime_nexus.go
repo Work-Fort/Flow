@@ -5,7 +5,10 @@
 package daemon
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/log"
+	"github.com/spf13/viper"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
@@ -15,24 +18,54 @@ import (
 // tag overrides this with the env-gated stub injector.
 func injectStubRuntime(_ *flowDaemon.ServerConfig) {}
 
-// injectNexusRuntime constructs the Nexus RuntimeDriver when a
-// --nexus-url is configured. When the URL is empty, the runtime
+// injectNexusRuntime constructs the Nexus RuntimeDriver when one or more Nexus
+// endpoints (or --nexus-config-dir) are configured. When empty, cfg.Runtime
 // remains nil and /v1/runtime/_diag/* returns 503 (operator opt-in).
-//
-// Called AFTER injectStubRuntime so the e2e stub injector still
-// wins in e2e builds. In production (this build), injectStubRuntime
-// is the no-op above, so this is the only writer of cfg.Runtime.
-func injectNexusRuntime(cfg *flowDaemon.ServerConfig, nexusURL, serviceToken string) {
+func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if cfg.Runtime != nil {
-		return // already populated (defence in depth — should be unreachable in !e2e)
+		return nil // already populated
 	}
-	if nexusURL == "" {
-		log.Info("nexus runtime driver disabled (no --nexus-url)")
-		return
+
+	rawURLs := []string{
+		viper.GetString("nexus-url"),
+		viper.GetString("nexus-urls"),
 	}
+	configDir := strings.TrimSpace(viper.GetString("nexus-config-dir"))
+	tokenFile := strings.TrimSpace(viper.GetString("nexus-token-file"))
+	explicitToken := strings.TrimSpace(viper.GetString("nexus-token"))
+
+	hasExplicitEndpoint := false
+	for _, u := range rawURLs {
+		if strings.TrimSpace(u) != "" {
+			hasExplicitEndpoint = true
+			break
+		}
+	}
+	if !hasExplicitEndpoint && configDir == "" {
+		log.Info("nexus runtime driver disabled (no --nexus-url or --nexus-urls)")
+		return nil
+	}
+
+	urls, resolvedToken, err := nexus.ResolveCredentials(rawURLs, explicitToken, tokenFile, configDir)
+	if err != nil {
+		return err
+	}
+	if len(urls) == 0 {
+		log.Info("nexus runtime driver disabled (no nexus daemon URLs resolved)")
+		return nil
+	}
+	if resolvedToken == "" {
+		resolvedToken = serviceToken
+	}
+
 	cfg.Runtime = nexus.New(nexus.Config{
-		BaseURL:      nexusURL,
-		ServiceToken: serviceToken,
+		BaseURLs:       urls,
+		ServiceToken:   resolvedToken,
+		TokenFile:      tokenFile,
+		ClientCertFile: strings.TrimSpace(viper.GetString("nexus-client-cert")),
+		ClientKeyFile:  strings.TrimSpace(viper.GetString("nexus-client-key")),
+		CACertFile:     strings.TrimSpace(viper.GetString("nexus-ca-cert")),
 	})
-	log.Info("nexus runtime driver enabled", "url", nexusURL)
+	log.Info("nexus runtime driver enabled", "urls", urls)
+	return nil
 }

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -27,53 +29,85 @@ var ErrUnsupportedKind = errors.New("nexus driver: unsupported ref kind")
 
 // Config carries driver construction parameters.
 type Config struct {
-	// BaseURL is the Nexus daemon's REST root, e.g. "http://nexus:9600".
-	// Trailing slash is tolerated.
+	// BaseURL is a single Nexus daemon's REST root, e.g. "http://nexus:8377".
+	// Retained for compatibility; merged with BaseURLs in priority order.
 	BaseURL string
-	// ServiceToken is the Passport API key the driver attaches as a
-	// Bearer credential on every request. Empty disables auth (used
-	// by e2e against an unauthed Nexus).
+	// BaseURLs lists one or more unified Nexus :8377 daemon endpoints for
+	// placement failover and affinity routing.
+	BaseURLs []string
+	// ServiceToken is the Nexus nxk_ or Bearer credential attached when
+	// TokenFile is unset. Empty disables Bearer auth (e.g. mTLS-only or dev).
 	ServiceToken string
-	// HTTPClient is optional; nil yields a 30s-timeout default.
+	// TokenFile optionally points to a file holding an nxk_ token; read
+	// dynamically so rotated keys apply without restart.
+	TokenFile string
+	// ClientCertFile, ClientKeyFile, and CACertFile configure optional TLS 1.3
+	// mutual TLS with dynamic client-cert and multi-root CA reloading when
+	// HTTPClient is nil.
+	ClientCertFile string
+	ClientKeyFile  string
+	CACertFile     string
+	// HTTPClient is optional; nil builds a 30s-timeout client (TLS 1.3 mTLS
+	// enabled automatically when any TLS file field is set).
 	HTTPClient *http.Client
-	// VMImage is the OCI image used when StartAgentRuntime creates a
-	// fresh VM. Empty defaults to "docker.io/library/alpine:latest"
-	// — sufficient for the diagnostic happy path; production wiring
-	// overrides per-deployment.
+	// VMImage is the OCI image used when StartAgentRuntime creates a fresh VM.
 	VMImage string
 }
 
-// Driver implements domain.RuntimeDriver against a Nexus daemon.
+// Driver implements domain.RuntimeDriver against one or more Nexus daemons.
 type Driver struct {
-	cfg  Config
-	http *http.Client
+	cfg   Config
+	nodes []string
+	http  *http.Client
 
-	mu      sync.Mutex
-	masters map[string]domain.VolumeRef // projectID -> master ref
+	mu         sync.Mutex
+	masters    map[string]domain.VolumeRef // projectID -> master ref
+	driveNodes map[string]string           // driveID -> node base URL
+	vmNodes    map[string]string           // vmID -> node base URL
 }
 
-// New constructs a Driver. Network I/O is deferred until a method is
-// called.
+// New constructs a Driver. Network I/O is deferred until a method is called.
 func New(cfg Config) *Driver {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" || cfg.CACertFile != "" {
+			cli, err := NewTLSHTTPClient(TLSConfig{
+				ClientCertFile: cfg.ClientCertFile,
+				ClientKeyFile:  cfg.ClientKeyFile,
+				CACertFile:     cfg.CACertFile,
+			}, 30*time.Second)
+			if err != nil {
+				log.Warn("nexus driver tls init failed; falling back to default transport", "err", err)
+				cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+			} else {
+				cfg.HTTPClient = cli
+			}
+		} else {
+			cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+		}
 	}
 	if cfg.VMImage == "" {
 		cfg.VMImage = "docker.io/library/alpine:latest"
 	}
+
+	rawURLs := make([]string, 0, 1+len(cfg.BaseURLs))
+	if cfg.BaseURL != "" {
+		rawURLs = append(rawURLs, cfg.BaseURL)
+	}
+	rawURLs = append(rawURLs, cfg.BaseURLs...)
+
 	return &Driver{
-		cfg:     cfg,
-		http:    cfg.HTTPClient,
-		masters: make(map[string]domain.VolumeRef),
+		cfg:        cfg,
+		nodes:      normalizeURLs(rawURLs),
+		http:       cfg.HTTPClient,
+		masters:    make(map[string]domain.VolumeRef),
+		driveNodes: make(map[string]string),
+		vmNodes:    make(map[string]string),
 	}
 }
 
 // nexusName converts an arbitrary string into a valid Nexus drive/VM name:
 // only ASCII lowercase a-z, 0-9 and dashes; must start and end with a-z0-9;
-// max 24 characters. Non-ASCII input is safe: ToLower is applied first so
-// all kept characters are in [a-z0-9]; everything else becomes a dash.
-// When the sanitised form exceeds 24 chars, a 15-char ASCII prefix is
-// combined with an 8-char SHA-256 hex suffix to preserve uniqueness.
+// max 24 characters.
 func nexusName(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
@@ -87,28 +121,89 @@ func nexusName(s string) string {
 	if len(out) <= 24 {
 		return out
 	}
-	// Preserve uniqueness via a short hash suffix.
-	// out is all ASCII at this point so byte-slicing is safe.
 	h := sha256.Sum256([]byte(s))
-	suffix := fmt.Sprintf("%x", h[:4]) // 8 hex chars
+	suffix := fmt.Sprintf("%x", h[:4])
 	prefix := strings.Trim(out[:15], "-")
 	return prefix + "-" + suffix
 }
 
-// StartAgentRuntime creates a fresh Nexus VM, attaches the creds
-// and work drives, and starts the VM. The returned RuntimeHandle
-// carries the Nexus VM ID. On any failure after VM creation, the
-// VM is deleted before returning the error so no orphan VM is left
-// in Nexus's pool.
-//
-// v1: a fresh VM per call. Pool reuse (tag=pool=claude-cli) is a
-// follow-up plan.
+func (d *Driver) recordDriveNode(id, node string) {
+	if id == "" || node == "" {
+		return
+	}
+	d.mu.Lock()
+	d.driveNodes[id] = node
+	d.mu.Unlock()
+}
+
+func (d *Driver) resolveDriveNode(ref domain.VolumeRef) string {
+	if n := strings.TrimRight(strings.TrimSpace(ref.Node), "/"); n != "" {
+		return n
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.driveNodes[ref.ID]
+}
+
+func (d *Driver) recordVMNode(id, node string) {
+	if id == "" || node == "" {
+		return
+	}
+	d.mu.Lock()
+	d.vmNodes[id] = node
+	d.mu.Unlock()
+}
+
+func (d *Driver) resolveVMNode(h domain.RuntimeHandle) string {
+	if n := strings.TrimRight(strings.TrimSpace(h.Node), "/"); n != "" {
+		return n
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.vmNodes[h.ID]
+}
+
+func (d *Driver) forgetVM(id string) {
+	d.mu.Lock()
+	delete(d.vmNodes, id)
+	d.mu.Unlock()
+}
+
+func (d *Driver) forgetDrive(id string) {
+	d.mu.Lock()
+	delete(d.driveNodes, id)
+	d.mu.Unlock()
+}
+
+// StartAgentRuntime creates a fresh Nexus VM, attaches the creds and work
+// drives on the owning node (or selects a healthy node with VM support enabled
+// when unpinned), and starts the VM.
 func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, work domain.VolumeRef) (domain.RuntimeHandle, error) {
 	if creds.Kind != VolumeKind {
 		return domain.RuntimeHandle{}, fmt.Errorf("creds.Kind=%q: %w", creds.Kind, ErrUnsupportedKind)
 	}
 	if work.Kind != VolumeKind {
 		return domain.RuntimeHandle{}, fmt.Errorf("work.Kind=%q: %w", work.Kind, ErrUnsupportedKind)
+	}
+
+	cNode := d.resolveDriveNode(creds)
+	wNode := d.resolveDriveNode(work)
+	if cNode != "" && wNode != "" && cNode != wNode {
+		return domain.RuntimeHandle{}, fmt.Errorf("creds drive on %s and work drive on %s: %w", cNode, wNode, domain.ErrValidation)
+	}
+	pinnedNode := wNode
+	if pinnedNode == "" {
+		pinnedNode = cNode
+	}
+
+	var candidates []string
+	if pinnedNode != "" {
+		candidates = []string{pinnedNode}
+	} else {
+		if len(d.nodes) == 0 {
+			return domain.RuntimeHandle{}, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+		}
+		candidates = d.nodes
 	}
 
 	createBody := struct {
@@ -118,45 +213,60 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 		Name:  nexusName("agent-" + agentID),
 		Image: d.cfg.VMImage,
 	}
-	var vm struct {
-		ID string `json:"id"`
+
+	var (
+		selectedNode string
+		vmID         string
+		lastErr      error
+	)
+	for _, node := range candidates {
+		var vm struct {
+			ID string `json:"id"`
+		}
+		if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
+			if isPlacementSkip(err) {
+				lastErr = err
+				log.Debug("nexus runtime placement skipped node", "node", node, "err", err)
+				continue
+			}
+			return domain.RuntimeHandle{}, fmt.Errorf("create vm: %w", err)
+		}
+		selectedNode = node
+		vmID = vm.ID
+		break
 	}
-	if err := d.postJSON(ctx, "/v1/vms", createBody, &vm); err != nil {
-		return domain.RuntimeHandle{}, fmt.Errorf("create vm: %w", err)
+	if selectedNode == "" {
+		return domain.RuntimeHandle{}, fmt.Errorf("no nexus node available for vm placement (%v): %w", lastErr, domain.ErrRuntimeUnavailable)
 	}
 
-	// From here on, any failure must clean up the VM to avoid leaking
-	// a partly-configured pool member. A delete failure on the
-	// cleanup path is logged in the wrapped error but does NOT
-	// override the original failure cause.
 	cleanupOnErr := func(origErr error) error {
-		if delErr := d.delete(context.Background(), "/v1/vms/"+vm.ID); delErr != nil &&
+		if delErr := d.deleteOn(context.Background(), selectedNode, "/v1/vms/"+vmID); delErr != nil &&
 			!errors.Is(delErr, domain.ErrNotFound) {
-			return fmt.Errorf("%w (cleanup of %s also failed: %v)", origErr, vm.ID, delErr)
+			return fmt.Errorf("%w (cleanup of %s also failed: %v)", origErr, vmID, delErr)
 		}
 		return origErr
 	}
 
 	attachBody := struct {
 		VMID string `json:"vm_id"`
-	}{VMID: vm.ID}
-	if err := d.postJSON(ctx, "/v1/drives/"+creds.ID+"/attach", attachBody, nil); err != nil {
+	}{VMID: vmID}
+	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+creds.ID+"/attach", attachBody, nil); err != nil {
 		return domain.RuntimeHandle{}, cleanupOnErr(fmt.Errorf("attach creds: %w", err))
 	}
-	if err := d.postJSON(ctx, "/v1/drives/"+work.ID+"/attach", attachBody, nil); err != nil {
+	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+work.ID+"/attach", attachBody, nil); err != nil {
 		return domain.RuntimeHandle{}, cleanupOnErr(fmt.Errorf("attach work: %w", err))
 	}
-	if err := d.postJSON(ctx, "/v1/vms/"+vm.ID+"/start", nil, nil); err != nil {
+	if err := d.postJSONOn(ctx, selectedNode, "/v1/vms/"+vmID+"/start", nil, nil); err != nil {
 		return domain.RuntimeHandle{}, cleanupOnErr(fmt.Errorf("start vm: %w", err))
 	}
 
-	return domain.RuntimeHandle{Kind: RuntimeHandleKind, ID: vm.ID}, nil
+	d.recordDriveNode(creds.ID, selectedNode)
+	d.recordDriveNode(work.ID, selectedNode)
+	d.recordVMNode(vmID, selectedNode)
+	return domain.RuntimeHandle{Kind: RuntimeHandleKind, ID: vmID, Node: selectedNode}, nil
 }
 
-// StopAgentRuntime stops the VM and then deletes it. Both calls are
-// best-effort against an already-stopped or already-deleted VM:
-// 404 and 409 from the stop call do not abort the delete; 404 from
-// the delete call is treated as success (idempotent).
+// StopAgentRuntime stops and deletes the VM on its owning Nexus node.
 func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) error {
 	if h.Kind == "" && h.ID == "" {
 		return nil
@@ -164,59 +274,102 @@ func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) e
 	if h.Kind != RuntimeHandleKind {
 		return fmt.Errorf("h.Kind=%q: %w", h.Kind, ErrUnsupportedKind)
 	}
-	if err := d.postJSON(ctx, "/v1/vms/"+h.ID+"/stop", nil, nil); err != nil {
-		// 404 (gone) and 409 (already stopped) are non-fatal — proceed
-		// to delete. Anything else fails fast.
-		if !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, domain.ErrInvalidState) {
-			return err
-		}
+
+	node := d.resolveVMNode(h)
+	candidates := d.nodes
+	if node != "" {
+		candidates = []string{node}
 	}
-	if err := d.delete(ctx, "/v1/vms/"+h.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if len(candidates) == 0 {
+		return fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+
+	var lastErr error
+	for _, n := range candidates {
+		err := d.stopAndDeleteOn(ctx, n, h.ID)
+		if err == nil {
+			d.forgetVM(h.ID)
+			return nil
+		}
+		if len(candidates) > 1 && isPlacementSkip(err) {
+			lastErr = err
+			continue
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			d.forgetVM(h.ID)
+			return nil
+		}
 		return err
+	}
+	d.forgetVM(h.ID)
+	if lastErr != nil && !errors.Is(lastErr, domain.ErrNotFound) {
+		return lastErr
 	}
 	return nil
 }
 
-// IsRuntimeAlive reports true when the VM's state is "running". A
-// 404 (VM gone) is reported as (false, nil) — alive=false is the
-// correct answer for a missing runtime. The driver caps internal
-// network timeouts at the smaller of ctx's deadline and 2s per the
-// port contract; the cap is enforced via http.Client.Timeout in
-// New() (default 30s) plus the caller's ctx deadline.
+func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string) error {
+	stopErr := d.postJSONOn(ctx, node, "/v1/vms/"+vmID+"/stop", nil, nil)
+	if stopErr != nil && !errors.Is(stopErr, domain.ErrNotFound) && !errors.Is(stopErr, domain.ErrInvalidState) {
+		return stopErr
+	}
+	delErr := d.deleteOn(ctx, node, "/v1/vms/"+vmID)
+	if delErr != nil {
+		return delErr
+	}
+	return nil
+}
+
+// IsRuntimeAlive reports true when the VM's state is "running".
 func (d *Driver) IsRuntimeAlive(ctx context.Context, h domain.RuntimeHandle) (bool, error) {
 	if h.Kind != RuntimeHandleKind {
 		return false, fmt.Errorf("h.Kind=%q: %w", h.Kind, ErrUnsupportedKind)
 	}
-	// Cap at 2s OR the caller's ctx deadline, whichever is sooner.
-	// context.WithTimeout returns a context whose deadline is the
-	// EARLIER of (now+2s, parent.Deadline()), so passing 2s here
-	// naturally inherits a tighter caller budget when the parent
-	// already has one — confirmed by
-	// TestIsRuntimeAlive_RespectsContextDeadline (50ms parent
-	// deadline wins over the 2s cap).
+
 	subCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var vm struct {
-		State string `json:"state"`
+
+	node := d.resolveVMNode(h)
+	candidates := d.nodes
+	if node != "" {
+		candidates = []string{node}
 	}
-	if err := d.getJSON(subCtx, "/v1/vms/"+h.ID, &vm); err != nil {
+	if len(candidates) == 0 {
+		return false, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+
+	var lastErr error
+	for _, n := range candidates {
+		var vm struct {
+			State string `json:"state"`
+		}
+		err := d.getJSONOn(subCtx, n, "/v1/vms/"+h.ID, &vm)
+		if err == nil {
+			d.recordVMNode(h.ID, n)
+			return vm.State == "running", nil
+		}
 		if errors.Is(err, domain.ErrNotFound) {
-			return false, nil
+			lastErr = err
+			continue
+		}
+		if len(candidates) > 1 && isPlacementSkip(err) {
+			lastErr = err
+			continue
 		}
 		return false, err
 	}
-	return vm.State == "running", nil
+	if lastErr == nil || errors.Is(lastErr, domain.ErrNotFound) {
+		return false, nil
+	}
+	return false, lastErr
 }
 
-// CloneWorkItemVolume issues POST /v1/drives/clone with a CSI-shaped
-// body. Mount path is intentionally OMITTED from the request: per
-// Nexus's clone endpoint contract, an unset mount_path inherits the
-// source drive's mount_path (which the project master already has
-// set). Flow does not need to assert a per-work-item mount path.
+// CloneWorkItemVolume clones master on the Nexus node owning master.
 func (d *Driver) CloneWorkItemVolume(ctx context.Context, master domain.VolumeRef, workItemID string) (domain.VolumeRef, error) {
 	if master.Kind != VolumeKind {
 		return domain.VolumeRef{}, fmt.Errorf("master.Kind=%q: %w", master.Kind, ErrUnsupportedKind)
 	}
+
 	body := struct {
 		SourceVolumeRef string `json:"source_volume_ref"`
 		Name            string `json:"name"`
@@ -224,19 +377,37 @@ func (d *Driver) CloneWorkItemVolume(ctx context.Context, master domain.VolumeRe
 		SourceVolumeRef: master.ID,
 		Name:            nexusName("work-item-" + workItemID),
 	}
-	var resp struct {
-		ID string `json:"id"`
+
+	node := d.resolveDriveNode(master)
+	candidates := d.nodes
+	if node != "" {
+		candidates = []string{node}
 	}
-	if err := d.postJSON(ctx, "/v1/drives/clone", body, &resp); err != nil {
+	if len(candidates) == 0 {
+		return domain.VolumeRef{}, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+
+	var lastErr error
+	for _, n := range candidates {
+		var resp struct {
+			ID string `json:"id"`
+		}
+		err := d.postJSONOn(ctx, n, "/v1/drives/clone", body, &resp)
+		if err == nil {
+			d.recordDriveNode(master.ID, n)
+			d.recordDriveNode(resp.ID, n)
+			return domain.VolumeRef{Kind: VolumeKind, ID: resp.ID, Node: n}, nil
+		}
+		if len(candidates) > 1 && isPlacementSkip(err) {
+			lastErr = err
+			continue
+		}
 		return domain.VolumeRef{}, err
 	}
-	return domain.VolumeRef{Kind: VolumeKind, ID: resp.ID}, nil
+	return domain.VolumeRef{}, lastErr
 }
 
-// DeleteVolume issues DELETE /v1/drives/{id}. Idempotent: a 404
-// response is reported as success so cleanup paths can be
-// unconditional. A zero-value VolumeRef (orchestrator aborted before
-// clone) is also a no-op.
+// DeleteVolume destroys a volume on its owning Nexus node.
 func (d *Driver) DeleteVolume(ctx context.Context, v domain.VolumeRef) error {
 	if v.Kind == "" && v.ID == "" {
 		return nil
@@ -244,32 +415,42 @@ func (d *Driver) DeleteVolume(ctx context.Context, v domain.VolumeRef) error {
 	if v.Kind != VolumeKind {
 		return fmt.Errorf("v.Kind=%q: %w", v.Kind, ErrUnsupportedKind)
 	}
-	err := d.delete(ctx, "/v1/drives/"+v.ID)
-	if err != nil && errors.Is(err, domain.ErrNotFound) {
+
+	node := d.resolveDriveNode(v)
+	candidates := d.nodes
+	if node != "" {
+		candidates = []string{node}
+	}
+	if len(candidates) == 0 {
+		return fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+
+	var lastErr error
+	for _, n := range candidates {
+		err := d.deleteOn(ctx, n, "/v1/drives/"+v.ID)
+		if err == nil {
+			d.forgetDrive(v.ID)
+			return nil
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			lastErr = err
+			continue
+		}
+		if len(candidates) > 1 && isPlacementSkip(err) {
+			lastErr = err
+			continue
+		}
+		return err
+	}
+	d.forgetDrive(v.ID)
+	if lastErr == nil || errors.Is(lastErr, domain.ErrNotFound) {
 		return nil
 	}
-	return err
+	return lastErr
 }
 
-// RefreshProjectMaster ensures a project master drive exists in
-// Nexus and remembers it for later CloneWorkItemVolume calls.
-//
-// v1 implementation: idempotent first-time create only. The first
-// call POSTs /v1/drives to create a fresh drive named
-// "project-master-{projectID}" and records its Nexus drive ID in
-// the in-process master map. Subsequent calls are no-ops — the
-// gitRef argument is accepted but ignored.
-//
-// The k8s contract is "launch a one-shot Job that mounts the
-// master PVC, runs git pull + warming script, then snapshots the
-// PVC." The Nexus equivalent is "ephemeral VM with master drive
-// attached, run warming script, snapshot the result." Both are
-// non-trivial flows that earn their own plan; v1 of this driver
-// covers the minimum needed for the diagnostic happy path so the
-// rest of the orchestration can be exercised end-to-end.
-//
-// TODO(plan: warming) — actual git-pull + warming-script + master-
-// drive-snapshot logic.
+// RefreshProjectMaster creates the project master drive on the first healthy
+// Nexus node supporting drives and pins the project master ref to that node.
 func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) error {
 	d.mu.Lock()
 	if _, ok := d.masters[projectID]; ok {
@@ -278,33 +459,54 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 	}
 	d.mu.Unlock()
 
+	if len(d.nodes) == 0 {
+		return fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+
 	body := struct {
 		Name      string `json:"name"`
 		Size      string `json:"size"`
 		MountPath string `json:"mount_path"`
 	}{
-		Name: nexusName("project-master-" + projectID),
-		// TODO(plan: warming) — expose a per-project size knob.
-		// 1Gi is enough for the diag happy path and the typical
-		// claude-cli runtime image; the warming flow needs the
-		// real source repo size + a build-output budget, which
-		// implies a per-project Config entry or a Nexus tag query.
+		Name:      nexusName("project-master-" + projectID),
 		Size:      "1Gi",
 		MountPath: "/work",
 	}
-	var resp struct {
-		ID string `json:"id"`
+
+	var (
+		selectedNode string
+		driveID      string
+		lastErr      error
+	)
+	for _, node := range d.nodes {
+		var resp struct {
+			ID string `json:"id"`
+		}
+		if err := d.postJSONOn(ctx, node, "/v1/drives", body, &resp); err != nil {
+			if isPlacementSkip(err) {
+				lastErr = err
+				log.Debug("nexus master placement skipped node", "node", node, "err", err)
+				continue
+			}
+			return fmt.Errorf("create master drive for %s: %w", projectID, err)
+		}
+		selectedNode = node
+		driveID = resp.ID
+		break
 	}
-	if err := d.postJSON(ctx, "/v1/drives", body, &resp); err != nil {
-		return fmt.Errorf("create master drive for %s: %w", projectID, err)
+	if selectedNode == "" {
+		return fmt.Errorf("create master drive for %s (%v): %w", projectID, lastErr, domain.ErrRuntimeUnavailable)
 	}
 
+	ref := domain.VolumeRef{Kind: VolumeKind, ID: driveID, Node: selectedNode}
 	d.mu.Lock()
-	d.masters[projectID] = domain.VolumeRef{Kind: VolumeKind, ID: resp.ID}
+	d.masters[projectID] = ref
+	d.driveNodes[driveID] = selectedNode
 	d.mu.Unlock()
 	return nil
 }
 
+// GetProjectMasterRef returns the VolumeRef for projectID's current master.
 func (d *Driver) GetProjectMasterRef(projectID string) domain.VolumeRef {
 	d.mu.Lock()
 	defer d.mu.Unlock()

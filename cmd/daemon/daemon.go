@@ -44,7 +44,13 @@ func NewCmd() *cobra.Command {
 	flags.String("service-token-file", "", "Path to file containing outbound service token (or set FLOW_SERVICE_TOKEN)")
 	flags.String("pylon-url", "", "Pylon service registry URL")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
-	flags.String("nexus-url", "", "Nexus daemon REST URL (enables RuntimeDriver in production builds)")
+	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
+	flags.String("nexus-urls", "", "Comma-separated Nexus daemon REST URLs for placement affinity and failover")
+	flags.String("nexus-token-file", "", "Path to file containing Nexus nxk_ token (or set FLOW_NEXUS_TOKEN)")
+	flags.String("nexus-config-dir", "", "Path to .nexus directory containing config.yaml and identities/")
+	flags.String("nexus-client-cert", "", "Path to TLS client certificate PEM for Nexus mTLS")
+	flags.String("nexus-client-key", "", "Path to TLS client private key PEM for Nexus mTLS")
+	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
 	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
 
 	// OIDC flags
@@ -79,7 +85,9 @@ func NewCmd() *cobra.Command {
 
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
-		"webhook-base-url", "nexus-url",
+		"webhook-base-url",
+		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
+		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
@@ -115,7 +123,6 @@ func run() error {
 	hiveSvcName := viper.GetString("pylon.services.hive")
 	sharkfinSvcName := viper.GetString("pylon.services.sharkfin")
 	webhookBaseURL := viper.GetString("webhook-base-url")
-	nexusURL := viper.GetString("nexus-url")
 	botKeysDir := viper.GetString("bot.keys-dir")
 
 	oidcIssuer := strings.TrimSpace(viper.GetString("oidc-issuer"))
@@ -240,7 +247,9 @@ func run() error {
 		BotKeysDir:     botKeysDir,
 	}
 	injectStubRuntime(&serverCfg)
-	injectNexusRuntime(&serverCfg, nexusURL, serviceToken)
+	if err := injectNexusRuntime(&serverCfg, serviceToken); err != nil {
+		return err
+	}
 
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {

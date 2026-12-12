@@ -25,4 +25,4 @@ func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 // E2E tests that need a real Nexus driver build without the e2e
 // tag (or use the dedicated nexus_driver_test.go scenarios that
 // drive the production binary).
-func injectNexusRuntime(_ *flowDaemon.ServerConfig, _, _ string) {}
+func injectNexusRuntime(_ *flowDaemon.ServerConfig, _ string) error { return nil }

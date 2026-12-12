@@ -22,13 +22,12 @@ variables to exercise them.
 ---
 
 ## Open
-
-### Runtime & Orchestration (Slice B)
-- [ ] **Update Nexus `RuntimeDriver` to unified Nexus `:8377`** — Replace legacy `:9600` Bearer calls with `nxk_`/mTLS auth and multi-daemon failover, aligned with Scheduler `/v1/jobs` vs VM/Drive mode.
+(None currently tracked — all Dec 11 WorkFort contract & audit parity slices are resolved.)
 
 ---
 
 ## Resolved
+- [x] **Update Nexus `RuntimeDriver` to unified Nexus `:8377`** — Updated `internal/infra/runtime/nexus` to unified `:8377` VM/Drive mode (`/v1/vms`, `/v1/drives`, `/v1/drives/clone`) with `--nexus-urls` multi-daemon placement failover (`domain.ErrRuntimeUnavailable`), node affinity via `VolumeRef.Node`/`RuntimeHandle.Node`, `nxk_` auth (`--nexus-token-file` / `FLOW_NEXUS_TOKEN` / `.nexus/` discovery), and dynamic TLS 1.3 mTLS + multi-root CA reload (`--nexus-client-cert`, `--nexus-client-key`, `--nexus-ca-cert`).
 - [x] **Enforce `retention_days` audit pruning** — Added `AuditEventStore.PruneAuditEvents` (SQLite + Postgres) and `audit.RetentionPruner` driven by `projects.retention_days` (`--audit-retention-interval`).
 - [x] **Generic write-once tamper-evident `AuditSink`** — Added SHA-256 hash-chained `audit.ChainSink` + `audit.WrapStore`, local append-only JSONL `FileTarget`, pure-stdlib non-AWS generic `S3ObjectLockTarget` (`GOVERNANCE`/`COMPLIANCE`), and `flow audit verify <file-or-dir>`.
 - [x] **Scope Voidable MF parity & `-tags ui` release builds** — Migrated `web/` to published `@voidable/ui` / `@voidable/theme` `0.13.1` + `solid-js` `^1.9.0`, added `mount(el, { fort, apiBase, connected, route })` + `workfort:deep-link` navigation, set `display: "nav"` on `/ui/health`, and enabled `-tags ui` builds in `.mise/tasks/build/release`, `Dockerfile`, and GitHub Actions workflows.
