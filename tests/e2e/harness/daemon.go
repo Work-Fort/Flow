@@ -38,6 +38,7 @@ type daemonCfg struct {
 	botKeysDir     string
 	policyFile     string
 	mtls           *MTLSOpts
+	extraArgs      []string
 }
 
 type DaemonOption func(*daemonCfg)
@@ -64,6 +65,11 @@ func WithPolicyFile(path string) DaemonOption {
 
 func WithMTLS(opts MTLSOpts) DaemonOption {
 	return func(c *daemonCfg) { c.mtls = &opts }
+}
+
+// WithExtraArgs appends additional CLI arguments to the spawned daemon.
+func WithExtraArgs(args ...string) DaemonOption {
+	return func(c *daemonCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
 
 // withNexusDaemonURL wires the Flow daemon's --nexus-url flag so the
@@ -168,6 +174,7 @@ func StartDaemon(
 			}
 		}
 	}
+	args = append(args, cfg.extraArgs...)
 
 	stderrFile, err := os.CreateTemp("", "flow-e2e-stderr-*")
 	if err != nil {

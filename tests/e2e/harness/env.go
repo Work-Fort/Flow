@@ -15,6 +15,7 @@ type envCfg struct {
 	nexusURL    string
 	policyFile  string
 	mtls        *MTLSOpts
+	extraArgs   []string
 }
 
 // WithBackend selects the daemon's storage backend.
@@ -41,6 +42,11 @@ func WithEnvPolicyFile(path string) EnvOption {
 // WithEnvMTLS enables the dedicated TLS 1.3 mTLS listener on the daemon.
 func WithEnvMTLS(opts MTLSOpts) EnvOption {
 	return func(c *envCfg) { c.mtls = &opts }
+}
+
+// WithEnvExtraArgs passes extra CLI arguments to the Flow daemon.
+func WithEnvExtraArgs(args ...string) EnvOption {
+	return func(c *envCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
 
 var defaultBackend = "sqlite"
@@ -101,6 +107,9 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	}
 	if cfg.mtls != nil {
 		daemonOpts = append(daemonOpts, WithMTLS(*cfg.mtls))
+	}
+	if len(cfg.extraArgs) > 0 {
+		daemonOpts = append(daemonOpts, WithExtraArgs(cfg.extraArgs...))
 	}
 	if cfg.backend == "postgres" {
 		dsn := os.Getenv("FLOW_E2E_PG_DSN")

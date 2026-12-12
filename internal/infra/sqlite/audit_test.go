@@ -98,3 +98,58 @@ func TestAuditEvent_OrderedByOccurredAt(t *testing.T) {
 			events[0].Type, events[1].Type, events[2].Type)
 	}
 }
+
+func TestAuditEvent_PruneAuditEvents(t *testing.T) {
+	s, err := sqlite.Open("")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	events := []*domain.AuditEvent{
+		{OccurredAt: now.Add(-10 * 24 * time.Hour), Type: domain.AuditEventAgentClaimed, AgentID: "a1", WorkflowID: "wf-old", Project: "proj-a"},
+		{OccurredAt: now.Add(-2 * 24 * time.Hour), Type: domain.AuditEventAgentReleased, AgentID: "a1", WorkflowID: "wf-new", Project: "proj-a"},
+		{OccurredAt: now.Add(-10 * 24 * time.Hour), Type: domain.AuditEventAgentClaimed, AgentID: "a2", WorkflowID: "wf-other", Project: "proj-b"},
+	}
+	for _, ev := range events {
+		if err := s.RecordAuditEvent(ctx, ev); err != nil {
+			t.Fatalf("RecordAuditEvent: %v", err)
+		}
+	}
+
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	pruned, err := s.PruneAuditEvents(ctx, "proj-a", cutoff)
+	if err != nil {
+		t.Fatalf("PruneAuditEvents: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("pruned = %d, want 1", pruned)
+	}
+
+	remainingA, err := s.ListAuditEventsByProject(ctx, "proj-a")
+	if err != nil {
+		t.Fatalf("ListAuditEventsByProject(proj-a): %v", err)
+	}
+	if len(remainingA) != 1 || remainingA[0].WorkflowID != "wf-new" {
+		t.Fatalf("remaining proj-a = %+v, want [wf-new]", remainingA)
+	}
+
+	remainingB, err := s.ListAuditEventsByProject(ctx, "proj-b")
+	if err != nil {
+		t.Fatalf("ListAuditEventsByProject(proj-b): %v", err)
+	}
+	if len(remainingB) != 1 {
+		t.Fatalf("remaining proj-b = %d, want 1", len(remainingB))
+	}
+
+	prunedAgain, err := s.PruneAuditEvents(ctx, "proj-a", cutoff)
+	if err != nil {
+		t.Fatalf("second PruneAuditEvents: %v", err)
+	}
+	if prunedAgain != 0 {
+		t.Fatalf("second pruned = %d, want 0", prunedAgain)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/Work-Fort/Flow/cmd/admin"
+	"github.com/Work-Fort/Flow/internal/audit"
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
@@ -64,12 +65,27 @@ func NewCmd() *cobra.Command {
 	flags.String("mtls-client-ca", "", "Path to client CA bundle PEM for mTLS listener")
 	flags.String("mtls-san-suffix", "", "Expected DNS SAN suffix on agent/service client certs")
 
+	// Audit retention and WORM sink flags (credentials via env, --audit-s3-credentials-file, or YAML only)
+	flags.Duration("audit-retention-interval", time.Hour, "Periodic audit retention pruning interval (0 disables)")
+	flags.String("audit-sink-file", "", "Path to append-only hash-chained JSONL audit log")
+	flags.String("audit-s3-endpoint", "", "Generic S3-compatible Object Lock endpoint URL")
+	flags.String("audit-s3-bucket", "", "S3 bucket name for immutable audit objects")
+	flags.String("audit-s3-prefix", "flow-audit/", "Object key prefix inside the audit S3 bucket")
+	flags.String("audit-s3-region", "us-east-1", "S3 signing region")
+	flags.String("audit-s3-lock-mode", "GOVERNANCE", "S3 Object Lock retention mode: GOVERNANCE or COMPLIANCE")
+	flags.Int("audit-s3-retain-days", 30, "S3 Object Lock retention duration in days")
+	flags.String("audit-s3-ca-cert", "", "Path to PEM CA bundle for S3 Object Lock HTTPS endpoint")
+	flags.String("audit-s3-credentials-file", "", "Path to YAML/JSON file containing S3 access_key and secret_key")
+
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
 		"webhook-base-url", "nexus-url",
 		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
+		"audit-retention-interval", "audit-sink-file",
+		"audit-s3-endpoint", "audit-s3-bucket", "audit-s3-prefix", "audit-s3-region",
+		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 	}
 	for _, k := range bindKeys {
 		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
@@ -133,17 +149,25 @@ func run() error {
 	}
 	defer store.Close()
 
-	if err := admin.SeedVocabularies(context.Background(), store); err != nil {
+	activeStore, auditSink, err := initAuditSink(store)
+	if err != nil {
+		return fmt.Errorf("init audit sink: %w", err)
+	}
+	if auditSink != nil {
+		defer auditSink.Close()
+	}
+
+	if err := admin.SeedVocabularies(context.Background(), activeStore); err != nil {
 		return fmt.Errorf("seed vocabularies: %w", err)
 	}
 
 	if botKeysDir == "" {
 		botKeysDir = filepath.Join(config.GlobalPaths.StateDir, "bot-keys")
 	}
-	flowDaemon.SweepOrphanBotKeyFiles(context.Background(), botKeysDir, store)
+	flowDaemon.SweepOrphanBotKeyFiles(context.Background(), botKeysDir, activeStore)
 
 	health.RegisterPeriodicCheck("db", func(ctx context.Context) flowDaemon.CheckResult {
-		if err := store.Ping(ctx); err != nil {
+		if err := activeStore.Ping(ctx); err != nil {
 			return flowDaemon.CheckResult{Severity: flowDaemon.SeverityError, Message: err.Error()}
 		}
 		return flowDaemon.CheckResult{Severity: flowDaemon.SeverityOK}
@@ -212,7 +236,7 @@ func run() error {
 		},
 		WebhookBaseURL: webhookBaseURL,
 		Health:         health,
-		Store:          store,
+		Store:          activeStore,
 		BotKeysDir:     botKeysDir,
 	}
 	injectStubRuntime(&serverCfg)
@@ -245,6 +269,16 @@ func run() error {
 	}
 
 	go health.StartPeriodic(rootCtx, 30*time.Second)
+
+	if retentionInterval := viper.GetDuration("audit-retention-interval"); retentionInterval > 0 {
+		pruner := audit.NewRetentionPruner(audit.RetentionConfig{
+			Projects: activeStore,
+			Audit:    activeStore,
+			Interval: retentionInterval,
+		})
+		go pruner.Run(rootCtx)
+		log.Info("audit retention pruner started", "interval", retentionInterval)
+	}
 
 	if sched != nil {
 		renewer := scheduler.NewLeaseRenewer(scheduler.RenewerConfig{

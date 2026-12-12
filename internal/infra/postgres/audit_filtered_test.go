@@ -4,6 +4,7 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -65,5 +66,51 @@ func TestListAuditEventsFiltered_Limit_PG(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Fatalf("got %d events, want 3", len(got))
+	}
+}
+
+func TestPruneAuditEvents_PG(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	projA := newID("proj-a")
+	projB := newID("proj-b")
+
+	mustRecordAuditPG(t, s, &domain.AuditEvent{OccurredAt: now.Add(-10 * 24 * time.Hour), Type: domain.AuditEventAgentClaimed, AgentID: "a1", WorkflowID: "wf-old", Project: projA})
+	mustRecordAuditPG(t, s, &domain.AuditEvent{OccurredAt: now.Add(-2 * 24 * time.Hour), Type: domain.AuditEventAgentReleased, AgentID: "a1", WorkflowID: "wf-new", Project: projA})
+	mustRecordAuditPG(t, s, &domain.AuditEvent{OccurredAt: now.Add(-10 * 24 * time.Hour), Type: domain.AuditEventAgentClaimed, AgentID: "a2", WorkflowID: "wf-other", Project: projB})
+
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	pruned, err := s.PruneAuditEvents(ctx, projA, cutoff)
+	if err != nil {
+		t.Fatalf("PruneAuditEvents: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("pruned = %d, want 1", pruned)
+	}
+
+	remainingA, err := s.ListAuditEventsByProject(ctx, projA)
+	if err != nil {
+		t.Fatalf("ListAuditEventsByProject: %v", err)
+	}
+	if len(remainingA) != 1 || remainingA[0].WorkflowID != "wf-new" {
+		t.Fatalf("remaining proj-a = %+v, want [wf-new]", remainingA)
+	}
+
+	remainingB, err := s.ListAuditEventsByProject(ctx, projB)
+	if err != nil {
+		t.Fatalf("ListAuditEventsByProject(proj-b): %v", err)
+	}
+	if len(remainingB) != 1 {
+		t.Fatalf("remaining proj-b = %d, want 1", len(remainingB))
+	}
+
+	prunedAgain, err := s.PruneAuditEvents(ctx, projA, cutoff)
+	if err != nil {
+		t.Fatalf("second PruneAuditEvents: %v", err)
+	}
+	if prunedAgain != 0 {
+		t.Fatalf("second pruned = %d, want 0", prunedAgain)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/viper"
 
 	adminCmd "github.com/Work-Fort/Flow/cmd/admin"
+	auditCmd "github.com/Work-Fort/Flow/cmd/audit"
 	daemonCmd "github.com/Work-Fort/Flow/cmd/daemon"
 	mcpBridgeCmd "github.com/Work-Fort/Flow/cmd/mcpbridge"
 	policyCmd "github.com/Work-Fort/Flow/cmd/policy"
@@ -100,6 +101,7 @@ func init() {
 	rootCmd.SilenceErrors = true
 
 	rootCmd.AddCommand(adminCmd.NewCmd())
+	rootCmd.AddCommand(auditCmd.NewCmd())
 	rootCmd.AddCommand(daemonCmd.NewCmd())
 	rootCmd.AddCommand(mcpBridgeCmd.NewCmd())
 	rootCmd.AddCommand(policyCmd.NewCmd())

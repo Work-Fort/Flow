@@ -141,6 +141,10 @@ type AuditEventStore interface {
 	// ListAuditEventsFiltered returns events matching all non-zero fields
 	// of f, oldest first. Supports pagination via Limit + Offset.
 	ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]*AuditEvent, error)
+
+	// PruneAuditEvents deletes audit events for the given project recorded
+	// strictly before cutoff, returning the number of deleted rows.
+	PruneAuditEvents(ctx context.Context, project string, before time.Time) (int64, error)
 }
 
 // RuntimeDriver abstracts the runtime that actually executes an agent's

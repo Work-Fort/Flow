@@ -109,6 +109,20 @@ func InitViper() {
 	viper.SetDefault("mtls-client-ca", "")
 	viper.SetDefault("mtls-san-suffix", "")
 
+	// Audit retention and WORM sink defaults
+	viper.SetDefault("audit-retention-interval", time.Hour)
+	viper.SetDefault("audit-sink-file", "")
+	viper.SetDefault("audit-s3-endpoint", "")
+	viper.SetDefault("audit-s3-bucket", "")
+	viper.SetDefault("audit-s3-prefix", "flow-audit/")
+	viper.SetDefault("audit-s3-region", "us-east-1")
+	viper.SetDefault("audit-s3-lock-mode", "GOVERNANCE")
+	viper.SetDefault("audit-s3-retain-days", 30)
+	viper.SetDefault("audit-s3-ca-cert", "")
+	viper.SetDefault("audit-s3-credentials-file", "")
+	viper.SetDefault("audit-s3-access-key", "")
+	viper.SetDefault("audit-s3-secret-key", "")
+
 	// CLI / mcp-bridge defaults
 	viper.SetDefault("url", "")
 	viper.SetDefault("token", "")

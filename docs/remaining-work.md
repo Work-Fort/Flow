@@ -26,11 +26,11 @@ variables to exercise them.
 ### Runtime & Orchestration (Slice B)
 - [ ] **Update Nexus `RuntimeDriver` to unified Nexus `:8377`** — Replace legacy `:9600` Bearer calls with `nxk_`/mTLS auth and multi-daemon failover, aligned with Scheduler `/v1/jobs` vs VM/Drive mode.
 
-### Audit & Compliance (Slice C)
-- [ ] **Enforce `retention_days` audit pruning** — Add `PruneAuditEvents` store support and a periodic retention pruner driven by `projects.retention_days`.
-- [ ] **Generic write-once tamper-evident `AuditSink`** — Add append-only SHA-256 hash-chained JSONL sink + `flow audit verify` with pluggable WORM / generic S3 Object Lock targets.
+---
 
 ## Resolved
+- [x] **Enforce `retention_days` audit pruning** — Added `AuditEventStore.PruneAuditEvents` (SQLite + Postgres) and `audit.RetentionPruner` driven by `projects.retention_days` (`--audit-retention-interval`).
+- [x] **Generic write-once tamper-evident `AuditSink`** — Added SHA-256 hash-chained `audit.ChainSink` + `audit.WrapStore`, local append-only JSONL `FileTarget`, pure-stdlib non-AWS generic `S3ObjectLockTarget` (`GOVERNANCE`/`COMPLIANCE`), and `flow audit verify <file-or-dir>`.
 - [x] **Scope Voidable MF parity & `-tags ui` release builds** — Migrated `web/` to published `@voidable/ui` / `@voidable/theme` `0.13.1` + `solid-js` `^1.9.0`, added `mount(el, { fort, apiBase, connected, route })` + `workfort:deep-link` navigation, set `display: "nav"` on `/ui/health`, and enabled `-tags ui` builds in `.mise/tasks/build/release`, `Dockerfile`, and GitHub Actions workflows.
 - [x] **Service token in CLI `argv`** — Removed `--service-token` CLI flag from `flow daemon`; outbound service tokens are read only via `FLOW_SERVICE_TOKEN` env var, `--service-token-file`, or config YAML.
 - [x] **OIDC, dedicated TLS 1.3 mTLS, scoped `flk_` keys, and HuJSON policy** — Replaced Passport middleware/minting and unauthenticated `X-Agent-Id` in `mcp-bridge` with generic OIDC, TLS 1.3 mTLS, Flow-managed `flk_` keys, and `permissions.hujson` `"flow"` policy (`flow policy check`).

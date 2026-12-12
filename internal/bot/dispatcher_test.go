@@ -109,6 +109,9 @@ func (f *fakeStore) ListAuditEventsByProject(_ context.Context, _ string) ([]*do
 func (f *fakeStore) ListAuditEventsFiltered(_ context.Context, _ domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	panic("unimplemented")
 }
+func (f *fakeStore) PruneAuditEvents(_ context.Context, _ string, _ time.Time) (int64, error) {
+	panic("unimplemented")
+}
 func (f *fakeStore) GetProjectByName(_ context.Context, _ string) (*domain.Project, error) {
 	panic("unimplemented")
 }

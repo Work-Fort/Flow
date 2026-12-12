@@ -140,6 +140,22 @@ func (s *Store) ListAuditEventsFiltered(ctx context.Context, f domain.AuditFilte
 	return scanAuditEvents(rows)
 }
 
+// PruneAuditEvents deletes audit events for project recorded strictly before cutoff.
+func (s *Store) PruneAuditEvents(ctx context.Context, project string, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM audit_events
+		WHERE project = ? AND occurred_at < ?`,
+		project, before.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("prune audit_events: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("prune audit_events rows affected: %w", err)
+	}
+	return n, nil
+}
+
 func scanAuditEvents(rows *sql.Rows) ([]*domain.AuditEvent, error) {
 	var out []*domain.AuditEvent
 	for rows.Next() {

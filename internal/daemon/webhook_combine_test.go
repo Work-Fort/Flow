@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	daemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -33,6 +34,9 @@ func (c *captureAudit) ListAuditEventsByProject(context.Context, string) ([]*dom
 
 func (c *captureAudit) ListAuditEventsFiltered(context.Context, domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	return nil, nil
+}
+func (c *captureAudit) PruneAuditEvents(context.Context, string, time.Time) (int64, error) {
+	return 0, nil
 }
 
 func postCombine(t *testing.T, h http.Handler, event string, payload any) *httptest.ResponseRecorder {

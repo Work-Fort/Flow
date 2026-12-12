@@ -176,6 +176,9 @@ func (s *minimalFakeStore) ListAuditEventsByProject(context.Context, string) ([]
 func (s *minimalFakeStore) ListAuditEventsFiltered(context.Context, domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	return nil, nil
 }
+func (s *minimalFakeStore) PruneAuditEvents(context.Context, string, time.Time) (int64, error) {
+	return 0, nil
+}
 func (s *minimalFakeStore) CreateVocabulary(context.Context, *domain.Vocabulary) error {
 	panic("unimplemented")
 }
