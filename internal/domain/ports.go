@@ -94,8 +94,23 @@ type Store interface {
 	BotStore
 	APIKeyStore
 	VocabularyStore
+	WorkerTeardownStore
 	Ping(ctx context.Context) error
 	io.Closer
+}
+
+// WorkerTeardownStore persists outstanding worker teardowns.
+type WorkerTeardownStore interface {
+	// PutWorkerTeardown inserts or replaces the record for a work item.
+	PutWorkerTeardown(ctx context.Context, t *WorkerTeardown) error
+	// GetWorkerTeardown returns ErrNotFound when nothing is outstanding.
+	GetWorkerTeardown(ctx context.Context, workItemID string) (*WorkerTeardown, error)
+	// ListPendingWorkerTeardowns returns the records that are not wedged.
+	ListPendingWorkerTeardowns(ctx context.Context) ([]*WorkerTeardown, error)
+	// UpdateWorkerTeardown and DeleteWorkerTeardown do nothing unless the
+	// stored token matches.
+	UpdateWorkerTeardown(ctx context.Context, t *WorkerTeardown) error
+	DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

@@ -218,6 +218,9 @@ const (
 	AuditEventWorkerSpawnFailed          AuditEventType = "worker_spawn_failed"
 	AuditEventWorkerTornDown             AuditEventType = "worker_torn_down"
 	AuditEventWorkerTeardownFailed       AuditEventType = "worker_teardown_failed"
+	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
+	// remove the worker's resources.
+	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
@@ -253,4 +256,21 @@ type RuntimeHandle struct {
 	ID string `json:"id"`
 	// Node optionally identifies the runtime daemon owning this VM.
 	Node string `json:"node,omitempty"`
+}
+
+// WorkerTeardown is a worker that still has to be removed. The record exists
+// from the moment a work item leaves its worker steps until the teardown
+// succeeds. VM and drive names derive from the work item ID.
+type WorkerTeardown struct {
+	WorkItemID string
+	InstanceID string
+	NodeURL    string
+	// Token identifies this request, so finishing an older teardown never
+	// removes the record of a newer one.
+	Token       string
+	Attempts    int
+	LastError   string
+	NextRetryAt time.Time
+	// Wedged records are no longer retried by the reconciler.
+	Wedged bool
 }

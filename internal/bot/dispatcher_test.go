@@ -269,3 +269,13 @@ func TestDispatcher_NilChat_ReturnsNil(t *testing.T) {
 		t.Errorf("expected nil with nil chat, got %v", err)
 	}
 }
+
+func (*fakeStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*fakeStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerTeardown, error) {
+	return nil, nil
+}
+func (*fakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*fakeStore) DeleteWorkerTeardown(context.Context, string, string) error         { return nil }

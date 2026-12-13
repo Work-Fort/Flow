@@ -4,8 +4,10 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -40,9 +42,15 @@ func DefaultWorkerEnv() map[string]string {
 // btrfs clones can be slow, but must not hang forever).
 const workerOpTimeout = 10 * time.Minute
 
-// teardownRetryDelays are the waits between attempts to tear a worker down,
-// long enough to ride out a brief runtime outage.
-var teardownRetryDelays = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
+// teardownRetryDelays are the waits after each failed teardown attempt. When
+// they run out the teardown is wedged and needs an operator.
+var teardownRetryDelays = []time.Duration{
+	5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute,
+	30 * time.Minute, time.Hour, 2 * time.Hour,
+}
+
+// DefaultTeardownReconcileInterval is how often due teardowns are looked for.
+const DefaultTeardownReconcileInterval = 15 * time.Second
 
 // WorkerDefaults are daemon-level worker settings that per-instance config
 // may override.
@@ -89,7 +97,7 @@ type workerState struct {
 	// sync runs operations inline (tests); production runs them async so
 	// a transition never waits on VM boot.
 	sync bool
-	// retryDelays are the waits between teardown attempts.
+	// retryDelays are the waits after failed teardown attempts.
 	retryDelays []time.Duration
 	wg          sync.WaitGroup
 	mu          sync.Mutex
@@ -170,12 +178,167 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 
 	switch {
 	case nowIn && !wasIn:
-		spec := s.workerSpec(cfg, inst, item)
-		s.runWorkerOp(item.ID, func(ctx context.Context) { s.spawnWorker(ctx, inst, spec, transitionID) })
+		s.queueSpawn(inst, s.workerSpec(cfg, inst, item), transitionID)
 	case wasIn && !nowIn:
-		itemID, instID, node := item.ID, item.InstanceID, cfg.NodeURL
-		s.runWorkerOp(item.ID, func(ctx context.Context) { s.teardownWorker(ctx, inst, itemID, instID, node, transitionID) })
+		s.queueTeardown(inst, item, cfg.NodeURL, transitionID)
 	}
+}
+
+// queueTeardown persists the teardown before running it, so that it survives
+// a restart.
+func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
+	rec := &domain.WorkerTeardown{
+		WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node,
+		Token: rand.Text(),
+		// Not due yet, so the reconciler leaves the first attempt to us.
+		NextRetryAt: time.Now().UTC().Add(teardownRetryDelays[0]),
+	}
+	if err := s.store.PutWorkerTeardown(context.Background(), rec); err != nil {
+		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", item.ID, "err", err)
+	}
+	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
+}
+
+// queueSpawn spawns a worker. If a teardown is still outstanding for the item,
+// the old worker is removed first, and nothing is spawned while that fails: a
+// running worker that is marked for teardown must never be reused.
+func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
+	// Read now: a teardown requested after this spawn is not a reason to block it.
+	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
+	s.runWorkerOp(spec.WorkItemID, func(ctx context.Context) {
+		err := staleErr
+		if errors.Is(err, domain.ErrNotFound) {
+			err = nil
+		} else if err == nil {
+			err = s.clearStaleWorker(ctx, inst, stale, transitionID)
+		}
+		if err != nil {
+			s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("previous worker is still awaiting teardown: %w", err))
+			return
+		}
+		s.spawnWorker(ctx, inst, spec, transitionID)
+	})
+}
+
+// clearStaleWorker runs the teardown that was outstanding when a spawn was
+// requested, unless it has finished since.
+func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowInstance, stale *domain.WorkerTeardown, transitionID string) error {
+	rec, err := s.store.GetWorkerTeardown(ctx, stale.WorkItemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.Token != stale.Token {
+		return nil // a newer request, with its own teardown queued behind us
+	}
+	return s.attemptTeardown(ctx, inst, rec, transitionID)
+}
+
+// attemptTeardown makes one attempt and records its outcome. transitionID is
+// empty for attempts made by the reconciler.
+func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
+	err := s.workers.launcher.TeardownWorker(ctx, rec.WorkItemID, rec.NodeURL)
+	rec.Attempts++
+	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
+	if transitionID != "" {
+		payload["transition_id"] = transitionID
+	}
+	audit := func(t domain.AuditEventType) {
+		s.recordAudit(ctx, inst, domain.AuditEvent{Type: t, WorkflowID: rec.InstanceID, Payload: mustMarshalJSON(payload)})
+	}
+	// The outcome must be stored even if the attempt used up ctx.
+	storeCtx := context.WithoutCancel(ctx)
+
+	if err == nil {
+		if derr := s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token); derr != nil {
+			log.Warn("worker teardown record not removed", "work_item", rec.WorkItemID, "err", derr)
+		}
+		log.Info("worker torn down", "work_item", rec.WorkItemID)
+		audit(domain.AuditEventWorkerTornDown)
+		return nil
+	}
+
+	delays := s.workers.retryDelays
+	rec.LastError = err.Error()
+	// A validation error (e.g. an unconfigured node_url) cannot succeed later.
+	rec.Wedged = errors.Is(err, domain.ErrValidation) || rec.Attempts > len(delays)
+	if !rec.Wedged {
+		rec.NextRetryAt = time.Now().UTC().Add(delays[rec.Attempts-1])
+		payload["next_retry_at"] = rec.NextRetryAt
+	}
+	if uerr := s.store.UpdateWorkerTeardown(storeCtx, rec); uerr != nil {
+		log.Warn("worker teardown record not updated", "work_item", rec.WorkItemID, "err", uerr)
+	}
+	log.Warn("worker teardown failed", "work_item", rec.WorkItemID, "attempt", rec.Attempts, "err", err)
+	payload["error"] = err.Error()
+	audit(domain.AuditEventWorkerTeardownFailed)
+	if rec.Wedged {
+		log.Error("worker teardown wedged; remove its VM and drives by hand", "work_item", rec.WorkItemID, "err", err)
+		audit(domain.AuditEventWorkerTeardownWedged)
+	}
+	return err
+}
+
+// RunWorkerReconciler resumes outstanding teardowns until ctx ends. The first
+// pass ignores retry times, so a restart picks everything up at once.
+func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duration) {
+	if s.workers == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = DefaultTeardownReconcileInterval
+	}
+	s.ReconcileWorkerTeardowns(ctx, true)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.ReconcileWorkerTeardowns(ctx, false)
+		}
+	}
+}
+
+// ReconcileWorkerTeardowns queues an attempt for every pending teardown that is
+// due (or all of them with ignoreSchedule) and has no operation in flight.
+func (s *Service) ReconcileWorkerTeardowns(ctx context.Context, ignoreSchedule bool) {
+	if s.workers == nil {
+		return
+	}
+	pending, err := s.store.ListPendingWorkerTeardowns(ctx)
+	if err != nil {
+		log.Warn("list pending worker teardowns", "err", err)
+		return
+	}
+	for _, p := range pending {
+		if (!ignoreSchedule && p.NextRetryAt.After(time.Now())) || s.workers.busy(p.WorkItemID) {
+			continue
+		}
+		inst, err := s.store.GetInstance(ctx, p.InstanceID)
+		if err != nil {
+			log.Warn("worker teardown instance lookup", "instance", p.InstanceID, "err", err)
+			inst = nil
+		}
+		s.runWorkerOp(p.WorkItemID, func(ctx context.Context) {
+			rec, err := s.store.GetWorkerTeardown(ctx, p.WorkItemID)
+			if err != nil || rec.Token != p.Token || rec.Wedged {
+				return // finished or superseded meanwhile
+			}
+			_ = s.attemptTeardown(ctx, inst, rec, "")
+		})
+	}
+}
+
+// busy reports whether an asynchronous operation is queued for a work item.
+func (w *workerState) busy(itemID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.tail[itemID]
+	return ok
 }
 
 func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) domain.WorkerSpec {
@@ -266,50 +429,21 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 }
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
-	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID}
 	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
 	if err != nil {
-		log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
-		payload["error"] = err.Error()
-		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+		s.spawnFailed(ctx, inst, spec, transitionID, err)
 		return
 	}
 	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node)
-	payload["vm_name"], payload["vm_id"], payload["node"], payload["image"] = h.VMName, h.VMID, h.Node, spec.Image
+	payload := map[string]any{
+		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
+		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
+	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 
-// teardownWithRetry tears a worker down, retrying failures a bounded number of
-// times. Retries live in memory, so they do not survive a Flow restart. Later
-// operations for the same item stay queued behind them.
-func (s *Service) teardownWithRetry(ctx context.Context, itemID, node string) (attempts int, err error) {
-	delays := s.workers.retryDelays
-	for {
-		attempts++
-		err = s.workers.launcher.TeardownWorker(ctx, itemID, node)
-		// A validation error (e.g. an unconfigured node_url) cannot succeed later.
-		if err == nil || errors.Is(err, domain.ErrValidation) || attempts > len(delays) {
-			return attempts, err
-		}
-		log.Warn("worker teardown failed, will retry", "work_item", itemID, "attempt", attempts, "err", err)
-		select {
-		case <-ctx.Done():
-			return attempts, err
-		case <-time.After(delays[attempts-1]):
-		}
-	}
-}
-
-func (s *Service) teardownWorker(ctx context.Context, inst *domain.WorkflowInstance, itemID, instanceID, node, transitionID string) {
-	payload := map[string]any{"work_item_id": itemID, "transition_id": transitionID}
-	attempts, err := s.teardownWithRetry(ctx, itemID, node)
-	payload["attempts"] = attempts
-	if err != nil {
-		log.Warn("worker teardown failed", "work_item", itemID, "err", err)
-		payload["error"] = err.Error()
-		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerTeardownFailed, WorkflowID: instanceID, Payload: mustMarshalJSON(payload)})
-		return
-	}
-	log.Info("worker torn down", "work_item", itemID)
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerTornDown, WorkflowID: instanceID, Payload: mustMarshalJSON(payload)})
+func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
+	log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
+	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID, "error": err.Error()}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }

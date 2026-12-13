@@ -177,3 +177,15 @@ func TestGetBot_NeverReturnsPlaintext(t *testing.T) {
 		t.Errorf("GET bot leaked plaintext: %s", rr.Body.String())
 	}
 }
+
+func (*minimalBotStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*minimalBotStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerTeardown, error) {
+	return nil, nil
+}
+func (*minimalBotStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error {
+	return nil
+}
+func (*minimalBotStore) DeleteWorkerTeardown(context.Context, string, string) error { return nil }
