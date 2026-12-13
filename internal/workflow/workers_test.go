@@ -262,3 +262,29 @@ func TestWorkerSpec_Sizing(t *testing.T) {
 		t.Fatalf("sizing = %+v, want %+v", got, want)
 	}
 }
+
+// The instance network_id overrides the daemon default; without one the
+// default applies.
+func TestWorkerSpec_Network(t *testing.T) {
+	for _, tc := range []struct{ cfg, daemon, want string }{
+		{`{}`, "", ""},
+		{`{}`, "workfort", "workfort"},
+		{`{"network_id":"other"}`, "workfort", "other"},
+		{`{"network_id":" "}`, "workfort", "workfort"},
+	} {
+		f := newWorkerFixture(t, tc.cfg, `{}`, false)
+		f.svc.workers.defaults.NetworkID = tc.daemon
+		inst, err := f.store.GetInstance(context.Background(), "ins_wk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, ok := runtimeConfig(inst)
+		if !ok {
+			t.Fatal("runtime config not found")
+		}
+		got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}).NetworkID
+		if got != tc.want {
+			t.Errorf("cfg %s, daemon %q: network = %q, want %q", tc.cfg, tc.daemon, got, tc.want)
+		}
+	}
+}

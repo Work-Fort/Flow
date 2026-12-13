@@ -2,6 +2,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -44,6 +45,8 @@ type WorkerDefaults struct {
 	Image  string
 	Shares []string
 	Env    map[string]string
+	// NetworkID is the network (ID or name) workers join.
+	NetworkID string
 	domain.WorkerSizing
 }
 
@@ -69,6 +72,8 @@ type runtimeInstanceConfig struct {
 	Shares []string `json:"shares"`
 	// WorkerSteps lists step keys during which the worker stays up.
 	WorkerSteps []string `json:"worker_steps"`
+	// NetworkID overrides the daemon --nexus-network.
+	NetworkID string `json:"network_id,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -207,6 +212,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		MasterDrive:     master,
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
+		NetworkID:       cmp.Or(strings.TrimSpace(cfg.NetworkID), d.NetworkID),
 		WorkerSizing:    d.WorkerSizing.Override(cfg.WorkerSizing),
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
 		Image:           image,

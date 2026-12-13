@@ -153,6 +153,11 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		name, _ := b["name"].(string)
+		// The only virtual network, addressable by name or ID.
+		if ref, ok := b["network_id"]; ok && ref != "workfort" && ref != "net_wf" {
+			http.Error(w, "network not found", http.StatusNotFound)
+			return
+		}
 		if n.vms[name] != nil {
 			http.Error(w, "already exists", http.StatusConflict)
 			return
@@ -455,4 +460,36 @@ func TestWorker_Sizing(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWorker_Network(t *testing.T) {
+	for _, tc := range []struct {
+		name, network string
+		wantErr       bool
+	}{
+		{name: "unset is omitted"},
+		{name: "by name", network: "workfort"},
+		{name: "by id", network: "net_wf"},
+		{name: "unknown fails without leftovers", network: "nope", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			spec := workerSpec("")
+			spec.NetworkID = tc.network
+			_, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec)
+			if tc.wantErr {
+				if err == nil || len(n.vms) != 0 || len(n.drives) != 2 {
+					t.Fatalf("err = %v, vms = %d, drives = %d; want failure and cleanup", err, len(n.vms), len(n.drives))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SpawnWorker: %v", err)
+			}
+			got, sent := n.lastVM["network_id"]
+			if sent != (tc.network != "") || (sent && got != tc.network) {
+				t.Fatalf("network_id = %v (sent %v), want %q", got, sent, tc.network)
+			}
+		})
+	}
 }
