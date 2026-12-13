@@ -107,6 +107,9 @@ func TestWorkers_SpawnOnStartTeardownOnReview(t *testing.T) {
 	if sp.MasterDrive != "flow-state" || sp.SecretsDrive != "flow-secrets" {
 		t.Fatalf("drives = %q/%q, want flow-state/flow-secrets", sp.MasterDrive, sp.SecretsDrive)
 	}
+	if !sp.AllowLiveMaster {
+		t.Fatalf("allow_live_master must default to true")
+	}
 	if sp.NodeURL != "http://n1" || sp.Image != "localhost/adjutant-acp-dev:v0.9.0" {
 		t.Fatalf("node/image = %q/%q", sp.NodeURL, sp.Image)
 	}
@@ -163,9 +166,12 @@ func TestWorkers_DisabledWithoutRuntimeConfig(t *testing.T) {
 }
 
 func TestWorkers_ExplicitDrivesAndRepoFallback(t *testing.T) {
-	f := newWorkerFixture(t, `{"master_drive":"warm","secrets_drive":"keys","image":"img:2","shares":[]}`, `{}`, false)
+	f := newWorkerFixture(t, `{"master_drive":"warm","secrets_drive":"keys","image":"img:2","shares":[],"allow_live_master":false}`, `{}`, false)
 	f.transition(t, "trn_df_start")
 	sp := f.launcher.spawns[0]
+	if sp.AllowLiveMaster {
+		t.Fatalf("allow_live_master=false not honoured")
+	}
 	if sp.MasterDrive != "warm" || sp.SecretsDrive != "keys" || sp.Image != "img:2" || len(sp.Shares) != 0 {
 		t.Fatalf("spec overrides not applied: %+v", sp)
 	}

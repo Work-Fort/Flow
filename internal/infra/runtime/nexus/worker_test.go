@@ -16,7 +16,8 @@ import (
 
 // statefulNexus is a minimal in-memory model of the Nexus VM/drive API
 // subset the worker launcher uses: name-or-ID resolution, exclusive drive
-// attachment, clone-only-when-detached, stop/delete state rules.
+// attachment, clone rules for attached
+// sources (allow_live), stop/delete state rules.
 type statefulNexus struct {
 	mu        sync.Mutex
 	drives    map[string]*fakeDrive // by name
@@ -29,6 +30,7 @@ type statefulNexus struct {
 
 type fakeDrive struct {
 	ID, Name, MountPath, VMID string
+	ReadOnly                  bool
 }
 
 type fakeVM struct {
@@ -75,6 +77,21 @@ func (n *statefulNexus) vm(ref string) *fakeVM {
 	return nil
 }
 
+// stopped reports a known, non-running VM. Like Nexus, a drive held by an
+// unknown VM does not count as safe to clone.
+func (n *statefulNexus) stopped(ref string) bool {
+	v := n.vm(ref)
+	return v != nil && v.State != "running"
+}
+
+// hold attaches a drive to a running VM, like a live Team Lead.
+func (n *statefulNexus) hold(drive string, readOnly bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.vms["lead"] = &fakeVM{ID: "vm_lead", Name: "lead", State: "running"}
+	n.drives[drive].VMID, n.drives[drive].ReadOnly = "vm_lead", readOnly
+}
+
 func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -89,13 +106,14 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			SourceVolumeRef string `json:"source_volume_ref"`
 			Name            string `json:"name"`
+			AllowLive       bool   `json:"allow_live"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		src := n.drive(b.SourceVolumeRef)
 		switch {
 		case src == nil:
 			http.Error(w, "not found", http.StatusNotFound)
-		case src.VMID != "":
+		case src.VMID != "" && !src.ReadOnly && !b.AllowLive && !n.stopped(src.VMID):
 			http.Error(w, "source attached", http.StatusConflict)
 		case n.drives[b.Name] != nil:
 			http.Error(w, "already exists", http.StatusConflict)
@@ -106,7 +124,8 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case len(parts) == 4 && parts[1] == "drives" && parts[3] == "attach" && r.Method == http.MethodPost:
 		var b struct {
-			VMID string `json:"vm_id"`
+			VMID     string `json:"vm_id"`
+			ReadOnly bool   `json:"read_only"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		d, v := n.drive(parts[2]), n.vm(b.VMID)
@@ -116,7 +135,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		case d.VMID != "":
 			http.Error(w, "drive attached", http.StatusConflict)
 		default:
-			d.VMID = v.ID
+			d.VMID, d.ReadOnly = v.ID, b.ReadOnly
 			w.WriteHeader(http.StatusOK)
 		}
 	case len(parts) == 3 && parts[1] == "drives" && r.Method == http.MethodDelete:
@@ -180,7 +199,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		default:
 			for _, d := range n.drives {
 				if d.VMID == v.ID {
-					d.VMID = ""
+					d.VMID, d.ReadOnly = "", false
 				}
 			}
 			delete(n.vms, v.Name)
@@ -221,6 +240,12 @@ func TestWorker_SpawnAndTeardown(t *testing.T) {
 		if dr := n.drives[name]; dr == nil || dr.VMID != vm.ID {
 			t.Fatalf("drive %s not attached to worker: %+v", name, dr)
 		}
+	}
+	if !n.drives["sec-wi-6a4d6f5f"].ReadOnly {
+		t.Fatalf("secrets clone must be attached read-only")
+	}
+	if n.drives["wrk-wi-6a4d6f5f"].ReadOnly {
+		t.Fatalf("work clone must stay read-write")
 	}
 	if n.drives["sec-wi-6a4d6f5f"].MountPath != "/flow-secrets" {
 		t.Fatalf("secrets clone must inherit source mount path")
@@ -350,5 +375,36 @@ func TestWorker_StrictTeardownReportsUnreachableNode(t *testing.T) {
 	d := New(Config{BaseURLs: []string{url}})
 	if err := d.TeardownWorker(context.Background(), "wi_1", url); err == nil {
 		t.Fatal("expected teardown on an unreachable pinned node to fail")
+	}
+}
+
+func TestWorker_CloneOfLiveDrives(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		held      string
+		readOnly  bool
+		allowLive bool
+		wantErr   bool
+	}{
+		{name: "live master with allow_live", held: "flow-state", allowLive: true},
+		{name: "live master without allow_live", held: "flow-state", wantErr: true},
+		{name: "read-only secrets holder", held: "flow-secrets", readOnly: true, allowLive: true},
+		{name: "read-write secrets holder is never cloned live", held: "flow-secrets", allowLive: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			n.hold(tc.held, tc.readOnly)
+			d := New(Config{BaseURLs: []string{n.srv.URL}})
+			spec := workerSpec("")
+			spec.AllowLiveMaster = tc.allowLive
+
+			_, err := d.SpawnWorker(context.Background(), spec)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("SpawnWorker err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr && len(n.drives) != 2 {
+				t.Fatalf("clones left behind: %d drives", len(n.drives))
+			}
+		})
 	}
 }

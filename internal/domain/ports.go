@@ -235,6 +235,10 @@ type WorkerSpec struct {
 	InstanceID   string
 	MasterDrive  string
 	SecretsDrive string
+	// AllowLiveMaster permits cloning MasterDrive while a running VM holds
+	// it read-write. Such a clone is only crash-consistent. SecretsDrive is
+	// never cloned live.
+	AllowLiveMaster bool
 	// NodeURL pins placement to one configured runtime node; empty lets the
 	// launcher pick the first node that holds MasterDrive.
 	NodeURL string
