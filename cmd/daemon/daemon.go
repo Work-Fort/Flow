@@ -55,6 +55,8 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-client-cert", "", "Path to TLS client certificate PEM for Nexus mTLS")
 	flags.String("nexus-client-key", "", "Path to TLS client private key PEM for Nexus mTLS")
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
+	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
+	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached read-only to ephemeral worker VMs")
 	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
 
 	// OIDC flags
@@ -105,6 +107,7 @@ func NewCmd() *cobra.Command {
 		"webhook-base-url",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
+		"nexus-vm-image", "nexus-worker-shares",
 		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
@@ -378,7 +381,7 @@ func run() error {
 	if syncInterval := viper.GetDuration("github-sync-interval"); syncInterval > 0 {
 		reconciler := flowDaemon.NewGitHubReconciler(
 			activeStore,
-			workflow.New(activeStore, nil).WithForges(forges),
+			workflow.New(activeStore, nil).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults),
 			syncInterval,
 		)
 		go reconciler.Run(rootCtx)

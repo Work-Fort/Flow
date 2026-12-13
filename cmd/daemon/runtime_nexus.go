@@ -12,7 +12,19 @@ import (
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
+
+// splitCSV splits a comma-separated flag into trimmed, non-empty values.
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 // injectStubRuntime is a no-op in production builds — the e2e build
 // tag overrides this with the env-gated stub injector.
@@ -60,6 +72,7 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 		ClientCertFile: strings.TrimSpace(viper.GetString("nexus-client-cert")),
 		ClientKeyFile:  strings.TrimSpace(viper.GetString("nexus-client-key")),
 		CACertFile:     strings.TrimSpace(viper.GetString("nexus-ca-cert")),
+		VMImage:        strings.TrimSpace(viper.GetString("nexus-vm-image")),
 	}
 	ncfg.ServiceToken = nexus.ResolveBearer(resolvedToken, serviceToken, ncfg.MTLSEnabled())
 
@@ -68,6 +81,12 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 		return err
 	}
 	cfg.Runtime = drv
-	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "")
+	cfg.Workers = drv
+	cfg.WorkerDefaults = workflow.WorkerDefaults{
+		Image:  ncfg.VMImage,
+		Shares: splitCSV(viper.GetString("nexus-worker-shares")),
+	}
+	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "",
+		"worker_image", ncfg.VMImage, "worker_shares", cfg.WorkerDefaults.Shares)
 	return nil
 }

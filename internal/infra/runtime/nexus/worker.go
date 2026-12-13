@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+package nexus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Compile-time check: Driver implements the ephemeral worker port.
+var _ domain.WorkerLauncher = (*Driver)(nil)
+
+// workerNames returns the deterministic Nexus names for a work item's worker
+// VM and its two private drive clones. Determinism lets teardown address the
+// resources by name after a Flow restart without persisted handles.
+func workerNames(workItemID string) (vm, work, secrets string) {
+	return nexusName("worker-" + workItemID), nexusName("wrk-" + workItemID), nexusName("sec-" + workItemID)
+}
+
+// workerCandidates resolves placement candidates. A pinned node must be one of
+// the configured Nexus endpoints: per-instance config must never redirect
+// Flow (and its Nexus credentials) at an arbitrary host.
+func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
+	if pinned := strings.TrimRight(strings.TrimSpace(nodeURL), "/"); pinned != "" {
+		for _, n := range d.nodes {
+			if n == pinned {
+				return []string{n}, nil
+			}
+		}
+		return nil, fmt.Errorf("node_url %q is not a configured nexus endpoint: %w", pinned, domain.ErrValidation)
+	}
+	if len(d.nodes) == 0 {
+		return nil, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
+	}
+	return d.nodes, nil
+}
+
+// SpawnWorker boots worker-<work item> on a Nexus node: it clones the warm
+// MasterDrive and the SecretsDrive into private per-item drives, creates the
+// VM (untagged, so the reaper may collect it), attaches both clones and starts
+// it. A worker that is already running is returned as-is; a stale stopped
+// worker or leftover clones are removed first so a re-entry (rework) starts
+// from fresh state. Partial progress is rolled back on failure.
+func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	if strings.TrimSpace(spec.WorkItemID) == "" {
+		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
+	}
+	if strings.TrimSpace(spec.MasterDrive) == "" || strings.TrimSpace(spec.SecretsDrive) == "" {
+		return domain.WorkerHandle{}, fmt.Errorf("worker spec needs master_drive and secrets_drive: %w", domain.ErrValidation)
+	}
+	candidates, err := d.workerCandidates(spec.NodeURL)
+	if err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	vmName, workName, secName := workerNames(spec.WorkItemID)
+	image := strings.TrimSpace(spec.Image)
+	if image == "" {
+		image = d.cfg.VMImage
+	}
+
+	// Idempotency: an already-running worker is reused.
+	for _, node := range candidates {
+		var vm struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		}
+		if err := d.getJSONOn(ctx, node, "/v1/vms/"+vmName, &vm); err != nil {
+			if isPlacementSkip(err) {
+				continue
+			}
+			return domain.WorkerHandle{}, fmt.Errorf("inspect worker vm: %w", err)
+		}
+		if vm.State == "running" {
+			d.recordVMNode(vm.ID, node)
+			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
+		}
+		break
+	}
+	// Clear any stale (stopped) worker or orphaned clones before re-creating.
+	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, false); err != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
+	}
+
+	var lastErr error
+	for _, node := range candidates {
+		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName)
+		if err == nil {
+			return h, nil
+		}
+		// Skip nodes that are unreachable, have VMs disabled, or do not hold
+		// the master drive (404 on clone); anything else is a hard failure.
+		if len(candidates) > 1 && isPlacementSkip(err) {
+			lastErr = err
+			log.Debug("nexus worker placement skipped node", "node", node, "err", err)
+			continue
+		}
+		return domain.WorkerHandle{}, err
+	}
+	return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s (%v): %w", vmName, lastErr, domain.ErrRuntimeUnavailable)
+}
+
+func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpec, image, vmName, workName, secName string) (domain.WorkerHandle, error) {
+	type cloneBody struct {
+		SourceVolumeRef string `json:"source_volume_ref"`
+		Name            string `json:"name"`
+	}
+	var created []string // cleanup paths, newest last
+	rollback := func(origErr error) error {
+		for i := len(created) - 1; i >= 0; i-- {
+			if delErr := d.deleteOn(context.Background(), node, created[i]); delErr != nil && !errors.Is(delErr, domain.ErrNotFound) {
+				origErr = fmt.Errorf("%w (cleanup of %s also failed: %v)", origErr, created[i], delErr)
+			}
+		}
+		return origErr
+	}
+
+	var work struct {
+		ID string `json:"id"`
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.MasterDrive, Name: workName}, &work); err != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
+	}
+	created = append(created, "/v1/drives/"+workName)
+
+	var sec struct {
+		ID string `json:"id"`
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.SecretsDrive, Name: secName}, &sec); err != nil {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: %w", spec.SecretsDrive, err))
+	}
+	created = append(created, "/v1/drives/"+secName)
+
+	createBody := struct {
+		Name   string            `json:"name"`
+		Image  string            `json:"image"`
+		Env    map[string]string `json:"env,omitempty"`
+		Shares []string          `json:"shares,omitempty"`
+	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares}
+	var vm struct {
+		ID string `json:"id"`
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("create worker vm: %w", err))
+	}
+	// Rollback runs newest-first, so the (never-started) VM is deleted
+	// before the clones; deleting a stopped VM detaches its drives.
+	created = append(created, "/v1/vms/"+vmName)
+
+	attach := struct {
+		VMID string `json:"vm_id"`
+	}{VMID: vm.ID}
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+workName+"/attach", attach, nil); err != nil {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach work drive: %w", err))
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attach, nil); err != nil {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.ID+"/start", nil, nil); err != nil {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("start worker vm: %w", err))
+	}
+
+	d.recordVMNode(vm.ID, node)
+	d.recordDriveNode(work.ID, node)
+	d.recordDriveNode(sec.ID, node)
+	return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
+}
+
+// TeardownWorker stops and deletes worker-<work item> and its two private
+// drive clones. With nodeURL empty every configured node is swept. Missing
+// resources are not errors, so teardown is safe to repeat.
+func (d *Driver) TeardownWorker(ctx context.Context, workItemID, nodeURL string) error {
+	if strings.TrimSpace(workItemID) == "" {
+		return fmt.Errorf("teardown missing work item id: %w", domain.ErrValidation)
+	}
+	candidates, err := d.workerCandidates(nodeURL)
+	if err != nil {
+		return err
+	}
+	return d.teardownOn(ctx, candidates, workItemID, true)
+}
+
+// teardownOn removes the worker VM and its clones on each node. Missing
+// resources are always fine. With strict=false (pre-spawn cleanup) an
+// unreachable node is skipped; with strict=true (an explicit teardown) it is
+// reported, because the worker may still be running there.
+func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID string, strict bool) error {
+	vmName, workName, secName := workerNames(workItemID)
+	ignorable := func(err error) bool {
+		if errors.Is(err, domain.ErrNotFound) {
+			return true
+		}
+		if strict {
+			return false
+		}
+		var te transportError
+		return errors.As(err, &te) || errors.Is(err, domain.ErrRuntimeUnavailable)
+	}
+	var errs []error
+	for _, node := range nodes {
+		if err := d.stopAndDeleteOn(ctx, node, vmName); err != nil && !ignorable(err) {
+			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))
+			continue // drives stay attached while the VM exists
+		}
+		for _, drive := range []string{workName, secName} {
+			if err := d.deleteOn(ctx, node, "/v1/drives/"+drive); err != nil && !ignorable(err) {
+				errs = append(errs, fmt.Errorf("%s: delete drive %s: %w", node, drive, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

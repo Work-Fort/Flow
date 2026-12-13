@@ -22,7 +22,9 @@ variables to exercise them.
 ---
 
 ## Open
-(None currently tracked — all Dec 11 WorkFort contract & Dec 12 Flow v0.11.0 slices are resolved.)
+- [ ] **Read-only secrets mount for worker VMs (Nexus)** — Nexus v0.31.2 `POST /v1/drives/{id}/attach` has no `read_only` option and drives attach exclusively, so each worker gets a private writable clone of `<repo>-secrets` at `/run/secrets`. Needs a per-attach read-only flag in Nexus.
+- [ ] **Clone from an attached source drive (Nexus)** — `POST /v1/drives/clone` returns 409 when the source drive is attached to a VM. Workers fail to spawn (`worker_spawn_failed`) while `<repo>-state` / `<repo>-secrets` are mounted on a long-lived VM. Needs snapshot-from-attached support in Nexus, or detached golden drives.
+- [ ] **Worker e2e against a real Nexus** — `internal/infra/runtime/nexus/worker_test.go` covers the launcher against a stateful fake; add a `nexus_e2e` scenario once Nexus v0.31.3 (`--mtls-listen`) is deployed.
 
 ---
 

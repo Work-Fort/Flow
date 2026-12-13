@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+)
+
+type fakeLauncher struct {
+	mu        sync.Mutex
+	spawns    []domain.WorkerSpec
+	teardowns []string // "<item>@<node>"
+	spawnErr  error
+}
+
+func (f *fakeLauncher) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.spawns = append(f.spawns, spec)
+	if f.spawnErr != nil {
+		return domain.WorkerHandle{}, f.spawnErr
+	}
+	return domain.WorkerHandle{VMName: "worker-" + spec.WorkItemID, VMID: "vm-1", Node: "http://n1"}, nil
+}
+
+func (f *fakeLauncher) TeardownWorker(_ context.Context, itemID, node string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.teardowns = append(f.teardowns, itemID+"@"+node)
+	return nil
+}
+
+type workerFixture struct {
+	store    domain.Store
+	svc      *Service
+	launcher *fakeLauncher
+}
+
+func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool) *workerFixture {
+	t.Helper()
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := SeedBuiltinTemplates(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	inst := &domain.WorkflowInstance{
+		ID: "ins_wk", TemplateID: BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1,
+		TeamID: "team_1", Name: "sdlc",
+		IntegrationConfigs: []domain.IntegrationConfig{
+			{ID: "ic_wk_comb", InstanceID: "ins_wk", AdapterType: "combine", Config: json.RawMessage(`{"repo":"org/fallback"}`)},
+		},
+	}
+	if runtimeCfg != "" {
+		inst.IntegrationConfigs = append(inst.IntegrationConfigs,
+			domain.IntegrationConfig{ID: "ic_wk_rt", InstanceID: "ins_wk", AdapterType: RuntimeAdapterType, Config: json.RawMessage(runtimeCfg)})
+	}
+	if err := store.CreateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	wi := &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk", Title: "X", CurrentStepID: "stp_df_triage", Fields: json.RawMessage(fields)}
+	if err := store.CreateWorkItem(ctx, wi); err != nil {
+		t.Fatal(err)
+	}
+	l := &fakeLauncher{}
+	svc := New(store, nil).WithWorkers(l, WorkerDefaults{
+		Image:  "localhost/adjutant-acp-dev:v0.9.0",
+		Shares: []string{"workfort-auth-claude"},
+		Env:    map[string]string{"DAEMON_DEFAULT": "1"},
+	})
+	svc.workers.sync = !async
+	return &workerFixture{store: store, svc: svc, launcher: l}
+}
+
+func (f *workerFixture) transition(t *testing.T, trID string) {
+	t.Helper()
+	if _, err := f.svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: "wi_wk", TransitionID: trID, ActorAgentID: "a"}); err != nil {
+		t.Fatalf("transition %s: %v", trID, err)
+	}
+}
+
+func (f *workerFixture) reject(t *testing.T) {
+	t.Helper()
+	if _, err := f.svc.RejectItem(context.Background(), RejectRequest{WorkItemID: "wi_wk", AgentID: "reviewer", Comment: "rework"}); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+}
+
+func TestWorkers_SpawnOnStartTeardownOnReview(t *testing.T) {
+	f := newWorkerFixture(t, `{"node_url":"http://n1","env":{"EXTRA":"x"}}`, `{"combine_repo":"flow"}`, false)
+
+	f.transition(t, "trn_df_start")
+	if len(f.launcher.spawns) != 1 {
+		t.Fatalf("spawns = %d, want 1", len(f.launcher.spawns))
+	}
+	sp := f.launcher.spawns[0]
+	if sp.MasterDrive != "flow-state" || sp.SecretsDrive != "flow-secrets" {
+		t.Fatalf("drives = %q/%q, want flow-state/flow-secrets", sp.MasterDrive, sp.SecretsDrive)
+	}
+	if sp.NodeURL != "http://n1" || sp.Image != "localhost/adjutant-acp-dev:v0.9.0" {
+		t.Fatalf("node/image = %q/%q", sp.NodeURL, sp.Image)
+	}
+	if len(sp.Shares) != 1 || sp.Shares[0] != "workfort-auth-claude" {
+		t.Fatalf("shares = %v", sp.Shares)
+	}
+	wantEnv := map[string]string{
+		"ADJUTANT_SHARKFIN_HANDLE": "", "ADJUTANT_ACP_MODE": "claude-agent-acp",
+		"DAEMON_DEFAULT": "1", "EXTRA": "x",
+		"FLOW_WORK_ITEM_ID": "wi_wk", "FLOW_INSTANCE_ID": "ins_wk",
+	}
+	for k, v := range wantEnv {
+		got, ok := sp.Env[k]
+		if !ok || got != v {
+			t.Fatalf("env[%s] = %q (present=%v), want %q", k, got, ok, v)
+		}
+	}
+	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerSpawned]; n != 1 {
+		t.Fatalf("worker_spawned audits = %d, want 1", n)
+	}
+
+	f.transition(t, "trn_df_review")
+	if len(f.launcher.teardowns) != 1 || f.launcher.teardowns[0] != "wi_wk@http://n1" {
+		t.Fatalf("teardowns = %v, want [wi_wk@http://n1]", f.launcher.teardowns)
+	}
+	// local_review -> publish_gate stays outside worker steps: no-op.
+	f.transition(t, "trn_df_gate")
+	if len(f.launcher.spawns) != 1 || len(f.launcher.teardowns) != 1 {
+		t.Fatalf("unexpected worker ops after gate: spawns=%d teardowns=%d", len(f.launcher.spawns), len(f.launcher.teardowns))
+	}
+	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerTornDown]; n != 1 {
+		t.Fatalf("worker_torn_down audits = %d, want 1", n)
+	}
+}
+
+func TestWorkers_ReworkRespawns(t *testing.T) {
+	f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	f.transition(t, "trn_df_gate")
+	f.reject(t) // publish_gate rejection -> in_progress
+	if len(f.launcher.spawns) != 2 {
+		t.Fatalf("spawns = %d, want 2 (start + rework)", len(f.launcher.spawns))
+	}
+}
+
+func TestWorkers_DisabledWithoutRuntimeConfig(t *testing.T) {
+	f := newWorkerFixture(t, "", `{"combine_repo":"flow"}`, false)
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	if len(f.launcher.spawns)+len(f.launcher.teardowns) != 0 {
+		t.Fatalf("expected no worker ops, got spawns=%v teardowns=%v", f.launcher.spawns, f.launcher.teardowns)
+	}
+}
+
+func TestWorkers_ExplicitDrivesAndRepoFallback(t *testing.T) {
+	f := newWorkerFixture(t, `{"master_drive":"warm","secrets_drive":"keys","image":"img:2","shares":[]}`, `{}`, false)
+	f.transition(t, "trn_df_start")
+	sp := f.launcher.spawns[0]
+	if sp.MasterDrive != "warm" || sp.SecretsDrive != "keys" || sp.Image != "img:2" || len(sp.Shares) != 0 {
+		t.Fatalf("spec overrides not applied: %+v", sp)
+	}
+
+	g := newWorkerFixture(t, `{}`, `{}`, false) // repo from combine instance config "org/fallback"
+	g.transition(t, "trn_df_start")
+	if sp := g.launcher.spawns[0]; sp.MasterDrive != "fallback-state" || sp.SecretsDrive != "fallback-secrets" {
+		t.Fatalf("fallback drives = %q/%q", sp.MasterDrive, sp.SecretsDrive)
+	}
+}
+
+func TestWorkers_SpawnFailureIsAuditedNotFatal(t *testing.T) {
+	f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
+	f.launcher.spawnErr = errors.New("nexus down")
+	f.transition(t, "trn_df_start") // must still commit
+	got, _ := f.store.GetWorkItem(context.Background(), "wi_wk")
+	if got.CurrentStepID != "stp_df_in_progress" {
+		t.Fatalf("step = %q, want stp_df_in_progress", got.CurrentStepID)
+	}
+	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerSpawnFailed]; n != 1 {
+		t.Fatalf("worker_spawn_failed audits = %d, want 1", n)
+	}
+}
+
+// orderLauncher records op order and makes spawns slow, so a FIFO violation
+// (teardown overtaking spawn) would show up as the wrong order.
+type orderLauncher struct {
+	mu    sync.Mutex
+	order []string
+}
+
+func (o *orderLauncher) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	time.Sleep(20 * time.Millisecond)
+	o.mu.Lock()
+	o.order = append(o.order, "spawn")
+	o.mu.Unlock()
+	return domain.WorkerHandle{VMName: "worker-" + spec.WorkItemID}, nil
+}
+
+func (o *orderLauncher) TeardownWorker(context.Context, string, string) error {
+	o.mu.Lock()
+	o.order = append(o.order, "teardown")
+	o.mu.Unlock()
+	return nil
+}
+
+func TestWorkers_AsyncOpsRunInOrderPerItem(t *testing.T) {
+	f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, true)
+	ol := &orderLauncher{}
+	f.svc.workers.launcher = ol
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	f.transition(t, "trn_df_gate")
+	f.reject(t)
+	f.transition(t, "trn_df_review")
+	f.svc.WaitWorkers()
+	want := []string{"spawn", "teardown", "spawn", "teardown"}
+	if len(ol.order) != len(want) {
+		t.Fatalf("order = %v, want %v", ol.order, want)
+	}
+	for i := range want {
+		if ol.order[i] != want[i] {
+			t.Fatalf("order = %v, want %v", ol.order, want)
+		}
+	}
+	if len(f.svc.workers.tail) != 0 {
+		t.Fatalf("queue tails not released: %d", len(f.svc.workers.tail))
+	}
+}

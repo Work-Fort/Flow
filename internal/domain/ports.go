@@ -227,6 +227,43 @@ type RuntimeDriver interface {
 	GetProjectMasterRef(projectID string) VolumeRef
 }
 
+// WorkerSpec describes one ephemeral per-work-item worker runtime: a fresh
+// VM booted from Image with a private clone of the warm repo state drive
+// (MasterDrive) and a private clone of the repo secrets drive (SecretsDrive).
+type WorkerSpec struct {
+	WorkItemID   string
+	InstanceID   string
+	MasterDrive  string
+	SecretsDrive string
+	// NodeURL pins placement to one configured runtime node; empty lets the
+	// launcher pick the first node that holds MasterDrive.
+	NodeURL string
+	Image   string
+	Env     map[string]string
+	// Shares names runtime-node host shares to attach (read-only).
+	Shares []string
+}
+
+// WorkerHandle identifies a running worker. Names are deterministic per work
+// item so teardown never depends on persisted handles.
+type WorkerHandle struct {
+	VMName       string `json:"vm_name"`
+	VMID         string `json:"vm_id"`
+	Node         string `json:"node"`
+	WorkDrive    string `json:"work_drive"`
+	SecretsDrive string `json:"secrets_drive"`
+}
+
+// WorkerLauncher spawns and tears down ephemeral per-work-item workers. It is
+// deliberately separate from the seven-method RuntimeDriver port so the agent
+// pool contract stays stable. Both methods are idempotent: SpawnWorker returns
+// the existing worker when one is already running for the item, and
+// TeardownWorker succeeds when nothing is left to remove.
+type WorkerLauncher interface {
+	SpawnWorker(ctx context.Context, spec WorkerSpec) (WorkerHandle, error)
+	TeardownWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
 // IdentityProvider resolves agents and roles from an external identity service.
 // It is an optional dependency — if nil, role checks are skipped.
 type IdentityProvider interface {
