@@ -44,6 +44,7 @@ type WorkerDefaults struct {
 	Image  string
 	Shares []string
 	Env    map[string]string
+	domain.WorkerSizing
 }
 
 // runtimeInstanceConfig is the per-instance "runtime" integration config.
@@ -68,6 +69,8 @@ type runtimeInstanceConfig struct {
 	Shares []string `json:"shares"`
 	// WorkerSteps lists step keys during which the worker stays up.
 	WorkerSteps []string `json:"worker_steps"`
+	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
+	domain.WorkerSizing
 }
 
 type workerState struct {
@@ -204,6 +207,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		MasterDrive:     master,
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
+		WorkerSizing:    d.WorkerSizing.Override(cfg.WorkerSizing),
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
 		Image:           image,
 		Env:             env,

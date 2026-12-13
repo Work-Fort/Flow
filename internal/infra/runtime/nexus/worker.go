@@ -53,6 +53,9 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	if strings.TrimSpace(spec.MasterDrive) == "" || strings.TrimSpace(spec.SecretsDrive) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec needs master_drive and secrets_drive: %w", domain.ErrValidation)
 	}
+	if err := spec.WorkerSizing.Validate(); err != nil {
+		return domain.WorkerHandle{}, err
+	}
 	candidates, err := d.workerCandidates(spec.NodeURL)
 	if err != nil {
 		return domain.WorkerHandle{}, err
@@ -141,7 +144,8 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		Image  string            `json:"image"`
 		Env    map[string]string `json:"env,omitempty"`
 		Shares []string          `json:"shares,omitempty"`
-	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares}
+		domain.WorkerSizing
+	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, WorkerSizing: spec.WorkerSizing}
 	var vm struct {
 		ID string `json:"id"`
 	}

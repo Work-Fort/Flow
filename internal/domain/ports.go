@@ -2,8 +2,10 @@
 package domain
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 )
@@ -246,6 +248,46 @@ type WorkerSpec struct {
 	Env     map[string]string
 	// Shares names runtime-node host shares to attach (read-only).
 	Shares []string
+	WorkerSizing
+}
+
+// WorkerSizing holds the optional resource and lifetime limits of a worker.
+// A zero value leaves that setting to the runtime's own default.
+type WorkerSizing struct {
+	Cores     int    `json:"cores,omitempty"`
+	MemoryGiB int    `json:"memory_gib,omitempty"`
+	RootSize  string `json:"root_size,omitempty"` // e.g. "10G"
+	// IdleTimeoutSec and MaxDurationSec let the runtime reap the worker.
+	IdleTimeoutSec int `json:"idle_timeout_sec,omitempty"`
+	MaxDurationSec int `json:"max_duration_sec,omitempty"`
+}
+
+// Override returns s with every setting that o sets replaced by o's.
+func (s WorkerSizing) Override(o WorkerSizing) WorkerSizing {
+	s.Cores = cmp.Or(o.Cores, s.Cores)
+	s.MemoryGiB = cmp.Or(o.MemoryGiB, s.MemoryGiB)
+	s.RootSize = cmp.Or(o.RootSize, s.RootSize)
+	s.IdleTimeoutSec = cmp.Or(o.IdleTimeoutSec, s.IdleTimeoutSec)
+	s.MaxDurationSec = cmp.Or(o.MaxDurationSec, s.MaxDurationSec)
+	return s
+}
+
+// Validate rejects negative limits with ErrValidation.
+func (s WorkerSizing) Validate() error {
+	for _, f := range []struct {
+		name  string
+		value int
+	}{
+		{"cores", s.Cores},
+		{"memory_gib", s.MemoryGiB},
+		{"idle_timeout_sec", s.IdleTimeoutSec},
+		{"max_duration_sec", s.MaxDurationSec},
+	} {
+		if f.value < 0 {
+			return fmt.Errorf("worker %s must not be negative (got %d): %w", f.name, f.value, ErrValidation)
+		}
+	}
+	return nil
 }
 
 // WorkerHandle identifies a running worker. Names are deterministic per work

@@ -5,12 +5,14 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/log"
 	"github.com/spf13/viper"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -76,6 +78,17 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 	}
 	ncfg.ServiceToken = nexus.ResolveBearer(resolvedToken, serviceToken, ncfg.MTLSEnabled())
 
+	sizing := domain.WorkerSizing{
+		Cores:          viper.GetInt("nexus-vm-cores"),
+		MemoryGiB:      viper.GetInt("nexus-vm-memory-gib"),
+		RootSize:       strings.TrimSpace(viper.GetString("nexus-vm-root-size")),
+		IdleTimeoutSec: viper.GetInt("nexus-vm-idle-timeout-sec"),
+		MaxDurationSec: viper.GetInt("nexus-vm-max-duration-sec"),
+	}
+	if err := sizing.Validate(); err != nil {
+		return fmt.Errorf("--nexus-vm-* flags: %w", err)
+	}
+
 	drv, err := nexus.NewStrict(ncfg)
 	if err != nil {
 		return err
@@ -85,6 +98,8 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 	cfg.WorkerDefaults = workflow.WorkerDefaults{
 		Image:  ncfg.VMImage,
 		Shares: splitCSV(viper.GetString("nexus-worker-shares")),
+
+		WorkerSizing: sizing,
 	}
 	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "",
 		"worker_image", ncfg.VMImage, "worker_shares", cfg.WorkerDefaults.Shares)
