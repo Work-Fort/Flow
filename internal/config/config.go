@@ -97,6 +97,8 @@ func InitViper() {
 	viper.SetDefault("nexus-client-cert", "")
 	viper.SetDefault("nexus-client-key", "")
 	viper.SetDefault("nexus-ca-cert", "")
+	viper.SetDefault("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0")
+	viper.SetDefault("nexus-worker-shares", "workfort-auth-claude")
 	viper.SetDefault("bot.keys-dir", "")
 	viper.SetDefault("lease-renewer-interval", 30*time.Second)
 	viper.SetDefault("lease-ttl", 2*time.Minute)

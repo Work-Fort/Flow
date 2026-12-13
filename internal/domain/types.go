@@ -214,6 +214,10 @@ const (
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"
 	AuditEventAccessRequestApproved      AuditEventType = "access_request_approved"
 	AuditEventAccessRequestRejected      AuditEventType = "access_request_rejected"
+	AuditEventWorkerSpawned              AuditEventType = "worker_spawned"
+	AuditEventWorkerSpawnFailed          AuditEventType = "worker_spawn_failed"
+	AuditEventWorkerTornDown             AuditEventType = "worker_torn_down"
+	AuditEventWorkerTeardownFailed       AuditEventType = "worker_teardown_failed"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

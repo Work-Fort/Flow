@@ -23,6 +23,7 @@ type Service struct {
 	identity domain.IdentityProvider
 	chat     domain.ChatProvider
 	forges   *domain.ForgeRegistry
+	workers  *workerState
 }
 
 // New creates a new Service. identity and chat may each be nil — if so,

@@ -114,7 +114,8 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 	return nil
 }
 
-// fireTransitionHooks fires the non-blocking integration hooks for a transition
+// fireTransitionHooks reconciles the ephemeral worker runtime (see workers.go)
+// and fires the non-blocking integration hooks for a transition
 // that has already been committed (chat notifications, comment_issue,
 // close_issue). Blocking forge hooks are skipped here; they already ran in
 // runPreCommitHooks. Errors are recorded/logged but never fail the committed
@@ -124,6 +125,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 	if tmpl == nil || item == nil {
 		return
 	}
+	s.reconcileWorker(tmpl, inst, item, transitionID)
 	forgeBlocked := false
 	for _, h := range tmpl.IntegrationHooks {
 		if h.TransitionID != transitionID || isBlockingForgeHook(h) {

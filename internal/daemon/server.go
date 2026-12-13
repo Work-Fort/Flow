@@ -39,20 +39,24 @@ type PylonServices struct {
 
 // ServerConfig holds configuration for the HTTP server(s).
 type ServerConfig struct {
-	Bind                    string
-	Port                    int
-	Version                 string
-	OIDCValidator           flowauth.Validator
-	MTLSConfig              *flowauth.MTLSConfig
-	Policy                  *policy.Reloader
-	RequireAuth             bool
-	ServiceToken            string
-	PylonURL                string
-	PylonServices           PylonServices
-	WebhookBaseURL          string
-	Health                  *HealthService
-	Store                   domain.Store
-	Runtime                 domain.RuntimeDriver
+	Bind           string
+	Port           int
+	Version        string
+	OIDCValidator  flowauth.Validator
+	MTLSConfig     *flowauth.MTLSConfig
+	Policy         *policy.Reloader
+	RequireAuth    bool
+	ServiceToken   string
+	PylonURL       string
+	PylonServices  PylonServices
+	WebhookBaseURL string
+	Health         *HealthService
+	Store          domain.Store
+	Runtime        domain.RuntimeDriver
+	// Workers launches ephemeral per-work-item worker VMs for instances with
+	// a "runtime" integration config; nil disables the feature.
+	Workers                 domain.WorkerLauncher
+	WorkerDefaults          workflow.WorkerDefaults
 	BotKeysDir              string
 	Dispatcher              domain.BotDispatcher
 	Chat                    domain.ChatProvider
@@ -154,6 +158,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
+	}
+	if cfg.Workers != nil {
+		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults)
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {

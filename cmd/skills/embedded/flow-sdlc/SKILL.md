@@ -14,3 +14,16 @@ The built-in `dual-forge-sdlc` template (`tpl_builtin_dual_forge_sdlc`) coordina
    - Hook 1 calls Combine `POST /api/v1/repos/{repo}/upstream/publish` to push only the vetted feature branch to upstream.
    - Hook 2 opens the GitHub pull request (`open_pr`), links `github/pull_request` on the work item, and advances to `github_pr_open`.
 5. When the upstream GitHub PR merges, either `POST /v1/webhooks/github` (HMAC-SHA256 verified, `system:github-webhook`) or outbound polling (`--github-sync-interval` / `flow items sync <item-id>`, `system:github-sync`) moves the work item to `done` and closes any linked issue. Unmerged closes stay open in `github_pr_open`.
+
+## Ephemeral worker VMs (`runtime` integration config)
+
+Add a `"runtime"` integration config to an instance to give each work item its own short-lived worker VM on Nexus while it is in progress (the daemon needs `--nexus-urls`):
+
+```json
+{"master_drive":"flow-state","secrets_drive":"flow-secrets","node_url":"https://node-1:8377","image":"localhost/adjutant-acp-dev:v0.9.0"}
+```
+
+- Every field is optional. `master_drive` and `secrets_drive` default to `<repo>-state` / `<repo>-secrets`, where `<repo>` comes from `repo`, then the item's `combine_repo` field, then the instance's `combine` config. `image` defaults to `--nexus-vm-image`. `node_url` must be one of the configured Nexus URLs.
+- When an item enters a worker step (`worker_steps`, default `["in_progress"]`, so this covers `start` and rework), Flow clones both drives to `wrk-<item>` / `sec-<item>`, boots VM `worker-<item>` (untagged, so it can be reaped) with host shares from `--nexus-worker-shares`, and sets env `ADJUTANT_SHARKFIN_HANDLE=""`, `ADJUTANT_ACP_MODE=claude-agent-acp`, `FLOW_WORK_ITEM_ID` and `FLOW_INSTANCE_ID` (instance `env` is merged over these defaults).
+- When the item leaves the worker steps (`local_review`, `done`, ...), Flow stops and deletes the VM and both clones. Work that should survive must already be pushed to Combine.
+- Spawning and teardown run in the background and never block the transition. Watch the audit log for `worker_spawned`, `worker_spawn_failed`, `worker_torn_down` and `worker_teardown_failed`.
