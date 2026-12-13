@@ -87,3 +87,32 @@ func TestMiddleware_StrictDispatch(t *testing.T) {
 		t.Fatalf("cross-fallthrough check failed: code=%d keyCalls=%d", w3.Code, keyV.calls)
 	}
 }
+
+func TestMiddleware_RefsScope(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	cases := []struct {
+		scope, method, path string
+		want                int
+	}{
+		{RestrictedScopeRefs, http.MethodPost, "/v1/refs", http.StatusOK},
+		{RestrictedScopeRefs, http.MethodGet, "/v1/refs", http.StatusForbidden},
+		{RestrictedScopeRefs, http.MethodPost, "/v1/refs/", http.StatusForbidden},
+		{RestrictedScopeRefs, http.MethodGet, "/v1/items", http.StatusForbidden},
+		{RestrictedScopeRefs, http.MethodPost, "/v1/instances", http.StatusForbidden},
+		{RestrictedScopeRefs, http.MethodPost, "/mcp", http.StatusForbidden},
+		{RestrictedScopeRefs, http.MethodPost, "/v1/webhooks/combine", http.StatusForbidden},
+		{"unknown", http.MethodPost, "/v1/refs", http.StatusForbidden},
+		{"", http.MethodGet, "/v1/items", http.StatusOK},
+	}
+	for _, tc := range cases {
+		v := &stubValidator{id: Identity{Subject: "u1", AuthMethod: "oidc", RestrictedScope: tc.scope}}
+		h := NewMiddleware(MiddlewareOptions{JWTValidator: v})(ok)
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer a.b.c")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("scope %q %s %s = %d, want %d", tc.scope, tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+}

@@ -60,6 +60,19 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
 
+## Reference lookup
+
+`POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and
+transition (`trn_`) IDs to titles, status, deep links, and Mermaid diagrams, so
+that chat clients can render inline references. IDs that do not exist or that
+the caller may not read are left out of the response. Audiences listed in
+`--oidc-refs-audiences` can call this route and nothing else.
+
+```sh
+curl -sS -X POST "$FLOW_URL/v1/refs" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"ids":["wi_1a2b3c4d","stp_df_triage"]}'
+```
+
 ## Quick start
 
 ### Prerequisites

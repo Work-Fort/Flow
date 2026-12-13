@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Reference kinds returned by POST /v1/refs.
+const (
+	refKindWorkItem   = "work_item"
+	refKindStep       = "step"
+	refKindTransition = "transition"
+)
+
+// ResolveRefsInput is the request body of POST /v1/refs.
+type ResolveRefsInput struct {
+	Body struct {
+		IDs []string `json:"ids" maxItems:"100" doc:"Work item (wi_), step (stp_), or transition (trn_) IDs"`
+	}
+}
+
+type refEntry struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind" enum:"work_item,step,transition"`
+	Title    string `json:"title"`
+	Subtitle string `json:"subtitle,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Tone     string `json:"tone,omitempty" enum:"neutral,info,success,warning,danger"`
+	URL      string `json:"url,omitempty"`
+	Diagram  string `json:"diagram,omitempty"`
+}
+
+// ResolveRefsOutput maps each resolved ID to its entry.
+type ResolveRefsOutput struct {
+	Body struct {
+		Refs map[string]refEntry `json:"refs"`
+	}
+}
+
+func registerRefRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+	huma.Register(api, huma.Operation{
+		OperationID: "resolve-refs",
+		Method:      http.MethodPost,
+		Path:        "/v1/refs",
+		Summary:     "Resolve work item, step, and transition IDs",
+		Description: "IDs that do not exist or that the caller may not read are omitted from the result.",
+		Tags:        []string{"Refs"},
+	}, func(ctx context.Context, input *ResolveRefsInput) (*ResolveRefsOutput, error) {
+		r := newRefResolver(store, authz)
+		out := &ResolveRefsOutput{}
+		out.Body.Refs = map[string]refEntry{}
+		seen := make(map[string]bool, len(input.Body.IDs))
+		for _, raw := range input.Body.IDs {
+			id := strings.TrimSpace(raw)
+			// No stored ID contains NUL, and Postgres rejects it in a query.
+			if seen[id] || strings.ContainsRune(id, 0) {
+				continue
+			}
+			seen[id] = true
+
+			entry, err := r.resolve(ctx, id)
+			if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
+				continue
+			}
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			if entry != nil {
+				out.Body.Refs[id] = *entry
+			}
+		}
+		return out, nil
+	})
+}
+
+// refResolver memoizes lookups for the duration of one request.
+type refResolver struct {
+	store     domain.Store
+	authz     *AuthzService
+	allowed   map[[2]string]error
+	instances map[string]*domain.WorkflowInstance
+	templates map[string]*refTemplate
+	projects  map[string]string
+}
+
+func newRefResolver(store domain.Store, authz *AuthzService) *refResolver {
+	return &refResolver{
+		store:     store,
+		authz:     authz,
+		allowed:   map[[2]string]error{},
+		instances: map[string]*domain.WorkflowInstance{},
+		templates: map[string]*refTemplate{},
+		projects:  map[string]string{},
+	}
+}
+
+// resolve returns nil, nil for an ID with an unrecognized prefix.
+func (r *refResolver) resolve(ctx context.Context, id string) (*refEntry, error) {
+	switch {
+	case strings.HasPrefix(id, "wi_"):
+		return r.workItem(ctx, id)
+	case strings.HasPrefix(id, "stp_"):
+		return r.step(ctx, id)
+	case strings.HasPrefix(id, "trn_"):
+		return r.transition(ctx, id)
+	}
+	return nil, nil
+}
+
+func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error) {
+	wi, err := r.store.GetWorkItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := r.instance(ctx, wi.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	project, err := r.projectName(ctx, inst.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.authorize(ctx, "work_item:read", project); err != nil {
+		return nil, err
+	}
+
+	link := "/flow/work-items/" + url.PathEscape(wi.ID)
+	if inst.ProjectID != "" {
+		link += "?project_id=" + url.QueryEscape(inst.ProjectID)
+	}
+	entry := &refEntry{
+		ID:       wi.ID,
+		Kind:     refKindWorkItem,
+		Title:    wi.Title,
+		Subtitle: inst.Name,
+		URL:      link,
+	}
+
+	tpl, err := r.template(ctx, inst.TemplateID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return entry, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if step, ok := tpl.steps[wi.CurrentStepID]; ok {
+		entry.Status = step.Name
+		entry.Tone = tpl.stepTone(step)
+		entry.Diagram = tpl.diagram(step.ID, "")
+	}
+	return entry, nil
+}
+
+func (r *refResolver) step(ctx context.Context, id string) (*refEntry, error) {
+	if err := r.authorize(ctx, "template:read", ""); err != nil {
+		return nil, err
+	}
+	step, err := r.store.GetStep(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := r.template(ctx, step.TemplateID)
+	if err != nil {
+		return nil, err
+	}
+	return &refEntry{
+		ID:       step.ID,
+		Kind:     refKindStep,
+		Title:    step.Name,
+		Subtitle: tpl.name,
+		Status:   string(step.Type),
+		Tone:     tpl.stepTone(*step),
+		Diagram:  tpl.diagram(step.ID, ""),
+	}, nil
+}
+
+func (r *refResolver) transition(ctx context.Context, id string) (*refEntry, error) {
+	if err := r.authorize(ctx, "template:read", ""); err != nil {
+		return nil, err
+	}
+	tr, err := r.store.GetTransition(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := r.template(ctx, tr.TemplateID)
+	if err != nil {
+		return nil, err
+	}
+	entry := &refEntry{
+		ID:       tr.ID,
+		Kind:     refKindTransition,
+		Title:    tr.Name,
+		Subtitle: tpl.name,
+		Diagram:  tpl.diagram("", tr.ID),
+	}
+	from, fromOK := tpl.steps[tr.FromStepID]
+	to, toOK := tpl.steps[tr.ToStepID]
+	if fromOK && toOK {
+		entry.Status = from.Name + " -> " + to.Name
+		if to.Position < from.Position {
+			entry.Tone = toneWarning
+		} else {
+			entry.Tone = tpl.stepTone(to)
+		}
+	}
+	return entry, nil
+}
+
+func (r *refResolver) authorize(ctx context.Context, capability, project string) error {
+	if r.authz == nil {
+		return nil
+	}
+	key := [2]string{capability, project}
+	err, ok := r.allowed[key]
+	if !ok {
+		err = r.authz.Authorize(ctx, capability, project)
+		r.allowed[key] = err
+	}
+	return err
+}
+
+func (r *refResolver) instance(ctx context.Context, id string) (*domain.WorkflowInstance, error) {
+	if inst, ok := r.instances[id]; ok {
+		return inst, nil
+	}
+	inst, err := r.store.GetInstance(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r.instances[id] = inst
+	return inst, nil
+}
+
+// projectName returns "" for an unbound instance or a missing project, which
+// matches how the other work item routes evaluate policy.
+func (r *refResolver) projectName(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	if name, ok := r.projects[id]; ok {
+		return name, nil
+	}
+	var name string
+	p, err := r.store.GetProject(ctx, id)
+	switch {
+	case err == nil:
+		name = p.Name
+	case !errors.Is(err, domain.ErrNotFound):
+		return "", err
+	}
+	r.projects[id] = name
+	return name, nil
+}
+
+func (r *refResolver) template(ctx context.Context, id string) (*refTemplate, error) {
+	if tpl, ok := r.templates[id]; ok {
+		return tpl, nil
+	}
+	t, err := r.store.GetTemplate(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	tpl := newRefTemplate(t)
+	r.templates[id] = tpl
+	return tpl, nil
+}

@@ -70,6 +70,7 @@ func NewCmd() *cobra.Command {
 	flags.String("oidc-issuer", "", "OIDC issuer URL (enables Bearer JWT validation)")
 	flags.String("oidc-client-id", "", "Primary OIDC audience / client ID")
 	flags.String("oidc-audiences", "", "Comma-separated extra allowed OIDC audiences")
+	flags.String("oidc-refs-audiences", "", "Comma-separated OIDC audiences accepted only for POST /v1/refs")
 	flags.String("oidc-groups-claim", "groups", "OIDC JWT claim name for groups")
 	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
@@ -117,7 +118,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
+		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
@@ -144,6 +145,17 @@ func resolveServiceToken() (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 	return strings.TrimSpace(viper.GetString("service-token")), nil
+}
+
+// splitList splits a comma-separated value, dropping empty entries.
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func buildForgeRegistry() (*domain.ForgeRegistry, error) {
@@ -203,6 +215,7 @@ func run() error {
 	oidcIssuer := strings.TrimSpace(viper.GetString("oidc-issuer"))
 	oidcClientID := strings.TrimSpace(viper.GetString("oidc-client-id"))
 	oidcAudiencesRaw := viper.GetString("oidc-audiences")
+	oidcRefsAudiencesRaw := viper.GetString("oidc-refs-audiences")
 	oidcGroupsClaim := viper.GetString("oidc-groups-claim")
 	oidcCACert := strings.TrimSpace(viper.GetString("oidc-ca-cert"))
 	jwksCacheFile := strings.TrimSpace(viper.GetString("jwks-cache-file"))
@@ -263,19 +276,14 @@ func run() error {
 
 	var oidcValidator flowauth.Validator
 	if oidcIssuer != "" {
-		var audiences []string
-		for _, part := range strings.Split(oidcAudiencesRaw, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				audiences = append(audiences, p)
-			}
-		}
 		prov, err := flowauth.NewOIDCProvider(rootCtx, flowauth.OIDCConfig{
-			Issuer:      oidcIssuer,
-			ClientID:    oidcClientID,
-			Audiences:   audiences,
-			GroupsClaim: oidcGroupsClaim,
-			CACertPath:  oidcCACert,
-			CacheFile:   jwksCacheFile,
+			Issuer:        oidcIssuer,
+			ClientID:      oidcClientID,
+			Audiences:     splitList(oidcAudiencesRaw),
+			RefsAudiences: splitList(oidcRefsAudiencesRaw),
+			GroupsClaim:   oidcGroupsClaim,
+			CACertPath:    oidcCACert,
+			CacheFile:     jwksCacheFile,
 		})
 		if err != nil {
 			return fmt.Errorf("init oidc provider: %w", err)

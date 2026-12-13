@@ -16,6 +16,10 @@ type TemplateStore interface {
 	ListTemplates(ctx context.Context) ([]*WorkflowTemplate, error)
 	UpdateTemplate(ctx context.Context, t *WorkflowTemplate) error
 	DeleteTemplate(ctx context.Context, id string) error
+	// GetStep and GetTransition look up a single row by ID, returning
+	// ErrNotFound when it does not exist.
+	GetStep(ctx context.Context, id string) (*Step, error)
+	GetTransition(ctx context.Context, id string) (*Transition, error)
 }
 
 type InstanceStore interface {

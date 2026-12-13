@@ -230,6 +230,50 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	return &t, nil
 }
 
+func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
+	var step domain.Step
+	var approvalMode, approverRoleID, rejectionStepID sql.NullString
+	var approvalRequired sql.NullInt64
+	var noSelfApproval bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, template_id, key, name, type, position,
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval
+		FROM steps WHERE id = ?`, id,
+	).Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
+		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: step %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get step: %w", err)
+	}
+	if approvalMode.Valid {
+		step.Approval = &domain.ApprovalConfig{
+			Mode:              domain.ApprovalMode(approvalMode.String),
+			RequiredApprovers: int(approvalRequired.Int64),
+			ApproverRoleID:    approverRoleID.String,
+			RejectionStepID:   rejectionStepID.String,
+			NoSelfApproval:    noSelfApproval,
+		}
+	}
+	return &step, nil
+}
+
+func (s *Store) GetTransition(ctx context.Context, id string) (*domain.Transition, error) {
+	var tr domain.Transition
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, template_id, key, name, from_step_id, to_step_id, guard, required_role_id
+		FROM transitions WHERE id = ?`, id,
+	).Scan(&tr.ID, &tr.TemplateID, &tr.Key, &tr.Name, &tr.FromStepID, &tr.ToStepID, &tr.Guard, &tr.RequiredRoleID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: transition %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get transition: %w", err)
+	}
+	return &tr, nil
+}
+
 func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT id, name, description, version, created_at, updated_at FROM workflow_templates ORDER BY name")
