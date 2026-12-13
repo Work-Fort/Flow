@@ -23,6 +23,8 @@ type hookConfig struct {
 	Repo     string `json:"repo"`
 	Base     string `json:"base"`
 	Comment  string `json:"comment"`
+	// MergeMethod selects merge|squash|rebase for merge_pr (empty = repo default).
+	MergeMethod string `json:"merge_method"`
 }
 
 type forgeInstanceConfig struct {
@@ -31,6 +33,25 @@ type forgeInstanceConfig struct {
 	Channel            string `json:"channel"`
 	AutoCloseOnPRMerge bool   `json:"auto_close_on_pr_merge"`
 	CloseTransitionKey string `json:"close_transition_key"`
+	MergeMethod        string `json:"merge_method"`
+}
+
+// MergeCapability is the Flow policy capability required (in addition to
+// work_item:write) to fire a transition carrying a merge_pr hook, so only
+// authorized leads can land Flow-opened PRs.
+const MergeCapability = "forge:merge"
+
+// transitionHasAction reports whether tmpl attaches a hook with action to transitionID.
+func transitionHasAction(tmpl *domain.WorkflowTemplate, transitionID, action string) bool {
+	if tmpl == nil {
+		return false
+	}
+	for _, h := range tmpl.IntegrationHooks {
+		if h.TransitionID == transitionID && h.Action == action {
+			return true
+		}
+	}
+	return false
 }
 
 // isBlockingForgeHook reports whether h must succeed before its transition
@@ -84,7 +105,7 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 					"error":         err.Error(),
 				}),
 			})
-			return fmt.Errorf("%w: %s %s: %v", domain.ErrHookFailed, h.AdapterType, h.Action, err)
+			return fmt.Errorf("%w: %s %s: %w", domain.ErrHookFailed, h.AdapterType, h.Action, err)
 		}
 	}
 	if ran {
@@ -275,6 +296,71 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 				"repo":         repo,
 				"pr_number":    pr.Number,
 				"url":          pr.URL,
+			}),
+		})
+		return nil
+
+	case "merge_pr":
+		if adapterName == "git-forge" {
+			adapterName = "github"
+		}
+		merger, ok := s.forges.Merger(adapterName)
+		if !ok {
+			return fmt.Errorf("pull request merger %q not configured", adapterName)
+		}
+		// Only merge PRs Flow linked to this item (opened via open_pr or
+		// reconciled via webhook/sync); never fall back to free-form fields.
+		var repo string
+		var num int64
+		if links, err := s.store.ListExternalLinks(ctx, item.ID); err == nil {
+			for _, l := range links {
+				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
+					if r, n, ok := ParseRepoRef(l.ExternalID); ok {
+						repo, num = r, n
+						break
+					}
+				}
+			}
+		}
+		if repo == "" || num <= 0 {
+			return fmt.Errorf("merge_pr: work item has no linked %s pull request", adapterName)
+		}
+		sha := stringField(item.Fields, "github_pr_head_sha")
+		if sha == "" {
+			return fmt.Errorf("merge_pr: no recorded head sha for %s#%d (sync the PR first)", repo, num)
+		}
+		ic := instanceConfig(inst, adapterName)
+		method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), ic.MergeMethod)
+		res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
+			Repo:        repo,
+			Number:      num,
+			SHA:         sha,
+			Method:      method,
+			CommitTitle: fmt.Sprintf("%s (#%d)", item.Title, num),
+		})
+		if err != nil {
+			return fmt.Errorf("merge pull request %s#%d: %w", repo, num, err)
+		}
+		fields := decodeFieldsMap(item.Fields)
+		fields["github_pr_merged"] = true
+		fields["github_pr_state"] = "closed"
+		if res.SHA != "" {
+			fields["github_pr_merge_sha"] = res.SHA
+		}
+		if err := s.saveItemFields(ctx, item, fields); err != nil {
+			return err
+		}
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventForgePRMerged,
+			WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": item.ID,
+				"adapter":      adapterName,
+				"repo":         repo,
+				"pr_number":    num,
+				"head_sha":     sha,
+				"merge_sha":    res.SHA,
+				"method":       method,
 			}),
 		})
 		return nil

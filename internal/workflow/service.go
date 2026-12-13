@@ -51,6 +51,11 @@ type TransitionRequest struct {
 	ActorAgentID string
 	ActorRoleID  string
 	Reason       string
+	// Authorize, when set, is called with any extra capability the chosen
+	// transition requires beyond work_item:write (currently MergeCapability
+	// for transitions carrying a merge_pr hook). A non-nil error aborts the
+	// transition. Nil skips the check (trusted internal callers).
+	Authorize func(ctx context.Context, capability string) error
 }
 
 // ApproveRequest holds all parameters for an approval decision.
@@ -109,6 +114,12 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 
 	if w.CurrentStepID != tr.FromStepID {
 		return nil, domain.ErrInvalidTransition
+	}
+
+	if req.Authorize != nil && transitionHasAction(tmpl, tr.ID, "merge_pr") {
+		if err := req.Authorize(ctx, MergeCapability); err != nil {
+			return nil, err
+		}
 	}
 
 	// Refuse to directly transition out of a gate step. Callers must use

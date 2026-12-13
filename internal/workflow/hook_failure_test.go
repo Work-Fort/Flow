@@ -180,3 +180,75 @@ func TestDualForge_OpenPRFailureDoesNotStrandItem(t *testing.T) {
 		t.Fatalf("github_pr_number = %d, want 5", int64Field(after.Fields, "github_pr_number"))
 	}
 }
+
+// TestDualForge_MergePR covers the optional merge_pr hook on trn_df_merge:
+// forge:merge authorization, head-SHA pinning, failure keeping the item at
+// github_pr_open, and a successful server-side merge closing the item.
+func TestDualForge_MergePR(t *testing.T) {
+	ctx := context.Background()
+	f := newDualForgeFixture(t, "stp_df_publish_gate")
+	if _, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: "wi_hf", AgentID: "reviewer"}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	var askedCap string
+	deny := func(_ context.Context, c string) error {
+		askedCap = c
+		return domain.ErrPermissionDenied
+	}
+	_, err := f.svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_hf", TransitionID: "trn_df_merge", ActorAgentID: "lead", Authorize: deny})
+	if !errors.Is(err, domain.ErrPermissionDenied) || askedCap != MergeCapability {
+		t.Fatalf("expected forge:merge denial, err=%v cap=%q", err, askedCap)
+	}
+	if f.mergeCalls.Load() != 0 || f.lastMergeSHA.Load().(string) != "" {
+		t.Fatal("merge must not be attempted when unauthorized")
+	}
+
+	allow := func(context.Context, string) error { return nil }
+
+	// Branch protection says no: item must stay at github_pr_open.
+	f.failMerge.Store(true)
+	_, err = f.svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_hf", TransitionID: "trn_df_merge", ActorAgentID: "lead", Authorize: allow})
+	if !errors.Is(err, domain.ErrHookFailed) || !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("expected ErrHookFailed wrapping ErrInvalidState, got %v", err)
+	}
+	if got, _ := f.store.GetWorkItem(ctx, "wi_hf"); got.CurrentStepID != "stp_df_github_pr_open" {
+		t.Fatalf("step = %q, want stp_df_github_pr_open", got.CurrentStepID)
+	}
+	if sha := f.lastMergeSHA.Load().(string); sha != "c0ffee" {
+		t.Fatalf("merge not pinned to recorded head sha: %q", sha)
+	}
+
+	// Checks go green: merge succeeds and the item closes.
+	f.failMerge.Store(false)
+	done, err := f.svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_hf", TransitionID: "trn_df_merge", ActorAgentID: "lead", Authorize: allow})
+	if err != nil {
+		t.Fatalf("merge transition: %v", err)
+	}
+	if done.CurrentStepID != "stp_df_done" || f.mergeCalls.Load() != 1 {
+		t.Fatalf("step=%q mergeCalls=%d", done.CurrentStepID, f.mergeCalls.Load())
+	}
+	if !boolField(done.Fields, "github_pr_merged") || stringField(done.Fields, "github_pr_merge_sha") != "m3rg3d" {
+		t.Fatalf("merge fields not recorded: %s", done.Fields)
+	}
+	if stringField(done.Fields, "last_hook_error") != "" {
+		t.Fatal("last_hook_error should be cleared after successful merge")
+	}
+	if n := auditTypes(t, f.store, "ins_hf")[domain.AuditEventForgePRMerged]; n != 1 {
+		t.Fatalf("forge_pr_merged audit events = %d, want 1", n)
+	}
+}
+
+// TestDualForge_MergePRRequiresLinkedPR ensures merge_pr never merges a PR
+// that Flow did not link to the item.
+func TestDualForge_MergePRRequiresLinkedPR(t *testing.T) {
+	ctx := context.Background()
+	f := newDualForgeFixture(t, "stp_df_github_pr_open")
+	_, err := f.svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_hf", TransitionID: "trn_df_merge", ActorAgentID: "lead"})
+	if !errors.Is(err, domain.ErrHookFailed) {
+		t.Fatalf("expected ErrHookFailed, got %v", err)
+	}
+	if f.mergeCalls.Load() != 0 {
+		t.Fatal("merge must not be attempted without a linked PR")
+	}
+}

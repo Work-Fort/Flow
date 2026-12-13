@@ -222,6 +222,39 @@ func (a *Adapter) UpdatePullRequest(ctx context.Context, in domain.UpdatePullReq
 // readToken returns the Bearer token for owner. A configured per-owner token
 // file takes precedence and fails closed when unreadable (never silently
 // falling back to another org's credential); otherwise the default token.
+// MergePullRequest merges a PR via PUT /repos/{owner}/{repo}/pulls/{n}/merge.
+// GitHub enforces branch protection (required checks/reviews): a PR that is
+// not mergeable returns 405 and a head SHA mismatch returns 409, both mapped
+// to domain.ErrInvalidState.
+func (a *Adapter) MergePullRequest(ctx context.Context, in domain.MergePullRequestInput) (*domain.MergePullRequestResult, error) {
+	rp, err := repoPath(in.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if in.Number <= 0 {
+		return nil, fmt.Errorf("%w: pull request number is required", domain.ErrValidation)
+	}
+	req := map[string]any{}
+	if s := strings.TrimSpace(in.SHA); s != "" {
+		req["sha"] = s
+	}
+	switch m := strings.TrimSpace(in.Method); m {
+	case "":
+	case "merge", "squash", "rebase":
+		req["merge_method"] = m
+	default:
+		return nil, fmt.Errorf("%w: merge method %q must be merge, squash or rebase", domain.ErrValidation, m)
+	}
+	if t := strings.TrimSpace(in.CommitTitle); t != "" {
+		req["commit_title"] = t
+	}
+	var resp domain.MergePullRequestResult
+	if err := a.doJSON(ctx, http.MethodPut, fmt.Sprintf("%s/pulls/%d/merge", rp, in.Number), req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 func (a *Adapter) readToken(owner string) (string, error) {
 	if f, ok := a.orgTokens[strings.ToLower(strings.TrimSpace(owner))]; ok && owner != "" {
 		b, err := os.ReadFile(f)
@@ -304,6 +337,8 @@ func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any
 			return fmt.Errorf("%w: github %s %s: %s", domain.ErrPermissionDenied, method, path, strings.TrimSpace(string(respBody)))
 		case http.StatusUnprocessableEntity:
 			return fmt.Errorf("%w: github %s %s: %s", domain.ErrValidation, method, path, strings.TrimSpace(string(respBody)))
+		case http.StatusMethodNotAllowed, http.StatusConflict:
+			return fmt.Errorf("%w: github %s %s: %s", domain.ErrInvalidState, method, path, strings.TrimSpace(string(respBody)))
 		default:
 			return fmt.Errorf("github HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}

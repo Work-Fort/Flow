@@ -101,6 +101,31 @@ type BranchPublisher interface {
 	PublishBranch(ctx context.Context, in PublishBranchInput) (*PublishBranchResult, error)
 }
 
+// MergePullRequestInput supplies parameters to merge an open pull request.
+// SHA pins the merge to the head commit Flow last observed so commits pushed
+// after review cannot be merged unseen; the forge rejects a mismatch.
+type MergePullRequestInput struct {
+	Repo        string
+	Number      int64
+	SHA         string
+	Method      string // "merge", "squash" or "rebase"; empty = forge default
+	CommitTitle string
+}
+
+// MergePullRequestResult describes a successful merge.
+type MergePullRequestResult struct {
+	SHA     string `json:"sha"`
+	Merged  bool   `json:"merged"`
+	Message string `json:"message"`
+}
+
+// PullRequestMerger is an optional capability implemented by forges (GitHub)
+// that can merge a pull request server-side, so agents never need forge
+// credentials to land a reviewed change.
+type PullRequestMerger interface {
+	MergePullRequest(ctx context.Context, in MergePullRequestInput) (*MergePullRequestResult, error)
+}
+
 // ForgeRegistry holds named GitForge adapters (e.g. "combine" and "github")
 // so a single workflow instance can span multiple forges simultaneously.
 type ForgeRegistry struct {
@@ -146,4 +171,14 @@ func (r *ForgeRegistry) Publisher(name string) (BranchPublisher, bool) {
 	}
 	pub, ok := f.(BranchPublisher)
 	return pub, ok
+}
+
+// Merger retrieves the named adapter if it implements PullRequestMerger.
+func (r *ForgeRegistry) Merger(name string) (PullRequestMerger, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	m, ok := f.(PullRequestMerger)
+	return m, ok
 }

@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -30,6 +31,9 @@ func TestMapDomainErr(t *testing.T) {
 		{"ErrGateRequiresApproval", domain.ErrGateRequiresApproval, http.StatusUnprocessableEntity, false},
 		{"ErrInvalidGuard", domain.ErrInvalidGuard, http.StatusUnprocessableEntity, false},
 		{"ErrPermissionDenied", domain.ErrPermissionDenied, http.StatusForbidden, false},
+		{"ErrHookFailed", domain.ErrHookFailed, http.StatusBadGateway, false},
+		{"ErrHookFailed wrapping forge 404", fmt.Errorf("%w: github open_pr: %w", domain.ErrHookFailed, domain.ErrNotFound), http.StatusBadGateway, false},
+		{"ErrHookFailed wrapping forge 403", fmt.Errorf("%w: github merge_pr: %w", domain.ErrHookFailed, domain.ErrPermissionDenied), http.StatusBadGateway, false},
 		{"unknown", errOther, http.StatusInternalServerError, false},
 	}
 
