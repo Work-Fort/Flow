@@ -105,7 +105,15 @@ func TestProjects_AuditFiltered(t *testing.T) {
 	if status, _, err := c.GetJSON("/v1/projects/"+prj.ID+"/audit", &resp); err != nil || status != 200 {
 		t.Fatalf("get audit: status=%d err=%v", status, err)
 	}
-	if len(resp.Events) != 2 {
-		t.Errorf("expected 2 events (claim + release), got %d", len(resp.Events))
+	// The lease renewer ticks every 100ms under the harness, so renewals may
+	// add events between the claim and the release.
+	var types []any
+	for _, e := range resp.Events {
+		if e["type"] != "lease_renewed" {
+			types = append(types, e["type"])
+		}
+	}
+	if len(types) != 2 {
+		t.Errorf("expected claim + release, got %v", types)
 	}
 }

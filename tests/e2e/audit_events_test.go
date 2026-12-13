@@ -49,10 +49,18 @@ func TestAuditEvents_RecordedThroughDaemon(t *testing.T) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode audit response: %v", err)
 	}
-	if len(resp.Events) < 2 {
-		t.Fatalf("want >= 2 events, got %d (%s)", len(resp.Events), body)
+	// The lease renewer ticks every 100ms under the harness, so renewals may
+	// land anywhere between the claim and the release.
+	events := resp.Events[:0]
+	for _, e := range resp.Events {
+		if e.Type != "lease_renewed" {
+			events = append(events, e)
+		}
 	}
-	first, second := resp.Events[0], resp.Events[1]
+	if len(events) != 2 {
+		t.Fatalf("want claim and release, got %d events (%s)", len(events), body)
+	}
+	first, second := events[0], events[1]
 	if first.Type != "agent_claimed" {
 		t.Errorf("event[0].type = %q, want agent_claimed", first.Type)
 	}
