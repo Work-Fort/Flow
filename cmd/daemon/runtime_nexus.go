@@ -54,18 +54,20 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 		log.Info("nexus runtime driver disabled (no nexus daemon URLs resolved)")
 		return nil
 	}
-	if resolvedToken == "" {
-		resolvedToken = serviceToken
-	}
-
-	cfg.Runtime = nexus.New(nexus.Config{
+	ncfg := nexus.Config{
 		BaseURLs:       urls,
-		ServiceToken:   resolvedToken,
 		TokenFile:      tokenFile,
 		ClientCertFile: strings.TrimSpace(viper.GetString("nexus-client-cert")),
 		ClientKeyFile:  strings.TrimSpace(viper.GetString("nexus-client-key")),
 		CACertFile:     strings.TrimSpace(viper.GetString("nexus-ca-cert")),
-	})
-	log.Info("nexus runtime driver enabled", "urls", urls)
+	}
+	ncfg.ServiceToken = nexus.ResolveBearer(resolvedToken, serviceToken, ncfg.MTLSEnabled())
+
+	drv, err := nexus.NewStrict(ncfg)
+	if err != nil {
+		return err
+	}
+	cfg.Runtime = drv
+	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "")
 	return nil
 }

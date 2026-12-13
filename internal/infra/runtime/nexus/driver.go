@@ -66,6 +66,47 @@ type Driver struct {
 	vmNodes    map[string]string           // vmID -> node base URL
 }
 
+// MTLSEnabled reports whether cfg carries a client certificate, i.e. the
+// driver authenticates to Nexus with mutual TLS (Step B) rather than a
+// static nxk_ Bearer key.
+func (c Config) MTLSEnabled() bool {
+	return strings.TrimSpace(c.ClientCertFile) != ""
+}
+
+// NewStrict constructs a Driver like New but fails closed: when any TLS file
+// is configured and the mTLS client cannot be built (missing/invalid cert,
+// key or CA bundle), it returns the error instead of silently downgrading to
+// the default transport. Daemon wiring uses this path.
+func NewStrict(cfg Config) (*Driver, error) {
+	if cfg.HTTPClient == nil && (cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" || cfg.CACertFile != "") {
+		cli, err := NewTLSHTTPClient(TLSConfig{
+			ClientCertFile: cfg.ClientCertFile,
+			ClientKeyFile:  cfg.ClientKeyFile,
+			CACertFile:     cfg.CACertFile,
+		}, 30*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("nexus mtls client: %w", err)
+		}
+		cfg.HTTPClient = cli
+	}
+	return New(cfg), nil
+}
+
+// ResolveBearer picks the Bearer credential the driver should present to
+// Nexus. An explicitly resolved nxk_ token always wins. Otherwise Flow's own
+// outbound service token is reused only when mTLS is NOT configured: under
+// Step B mTLS the client certificate is the credential and Flow's service
+// token must never be forwarded to Nexus.
+func ResolveBearer(resolvedToken, serviceToken string, mtls bool) string {
+	if t := strings.TrimSpace(resolvedToken); t != "" {
+		return t
+	}
+	if mtls {
+		return ""
+	}
+	return strings.TrimSpace(serviceToken)
+}
+
 // New constructs a Driver. Network I/O is deferred until a method is called.
 func New(cfg Config) *Driver {
 	if cfg.HTTPClient == nil {
