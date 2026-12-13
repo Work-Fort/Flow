@@ -27,8 +27,14 @@ type Config struct {
 	APIBaseURL string
 	Token      string
 	TokenFile  string
-	CACert     string
-	Timeout    time.Duration
+	// OrgTokenFiles maps a repository owner (user or organization login,
+	// matched case-insensitively) to a token file used for every request
+	// against that owner's repositories. Files are re-read per request so
+	// atomic 0600 secret-sync rotation applies without restart. Owners not
+	// listed fall back to Token/TokenFile.
+	OrgTokenFiles map[string]string
+	CACert        string
+	Timeout       time.Duration
 }
 
 // Adapter calls GitHub's REST v3 API for issues and pull requests.
@@ -36,6 +42,7 @@ type Adapter struct {
 	baseURL    string
 	token      string
 	tokenFile  string
+	orgTokens  map[string]string // lower(owner) -> token file
 	httpClient *http.Client
 }
 
@@ -53,12 +60,51 @@ func New(cfg Config) (*Adapter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("github HTTP client: %w", err)
 	}
+	orgTokens := make(map[string]string, len(cfg.OrgTokenFiles))
+	for owner, file := range cfg.OrgTokenFiles {
+		o := strings.ToLower(strings.TrimSpace(owner))
+		f := strings.TrimSpace(file)
+		if o == "" || f == "" {
+			return nil, fmt.Errorf("%w: github org token file entry %q=%q must have owner and path", domain.ErrValidation, owner, file)
+		}
+		orgTokens[o] = f
+	}
 	return &Adapter{
 		baseURL:    baseURL,
 		token:      strings.TrimSpace(cfg.Token),
 		tokenFile:  strings.TrimSpace(cfg.TokenFile),
+		orgTokens:  orgTokens,
 		httpClient: hc,
 	}, nil
+}
+
+// ParseOrgTokenFiles parses "Owner=/path/to/token" entries (as supplied via
+// repeated or comma-separated --github-org-token-file flags) into a map.
+// Owners are matched case-insensitively; duplicate owners are rejected so a
+// typo cannot silently route one org's requests with another org's token.
+func ParseOrgTokenFiles(entries []string) (map[string]string, error) {
+	out := make(map[string]string)
+	seen := make(map[string]string)
+	for _, raw := range entries {
+		for _, entry := range strings.Split(raw, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			owner, path, ok := strings.Cut(entry, "=")
+			owner, path = strings.TrimSpace(owner), strings.TrimSpace(path)
+			if !ok || owner == "" || path == "" {
+				return nil, fmt.Errorf("%w: github org token file %q must be Owner=/path", domain.ErrValidation, entry)
+			}
+			key := strings.ToLower(owner)
+			if prev, dup := seen[key]; dup {
+				return nil, fmt.Errorf("%w: github org token file owner %q given twice (%q and %q)", domain.ErrValidation, owner, prev, entry)
+			}
+			seen[key] = entry
+			out[owner] = path
+		}
+	}
+	return out, nil
 }
 
 func (a *Adapter) Name() string { return "github" }
@@ -173,7 +219,54 @@ func (a *Adapter) UpdatePullRequest(ctx context.Context, in domain.UpdatePullReq
 	return resp.toDomain(), nil
 }
 
-func (a *Adapter) readToken() (string, error) {
+// readToken returns the Bearer token for owner. A configured per-owner token
+// file takes precedence and fails closed when unreadable (never silently
+// falling back to another org's credential); otherwise the default token.
+// MergePullRequest merges a PR via PUT /repos/{owner}/{repo}/pulls/{n}/merge.
+// GitHub enforces branch protection (required checks/reviews): a PR that is
+// not mergeable returns 405 and a head SHA mismatch returns 409, both mapped
+// to domain.ErrInvalidState.
+func (a *Adapter) MergePullRequest(ctx context.Context, in domain.MergePullRequestInput) (*domain.MergePullRequestResult, error) {
+	rp, err := repoPath(in.Repo)
+	if err != nil {
+		return nil, err
+	}
+	if in.Number <= 0 {
+		return nil, fmt.Errorf("%w: pull request number is required", domain.ErrValidation)
+	}
+	req := map[string]any{}
+	if s := strings.TrimSpace(in.SHA); s != "" {
+		req["sha"] = s
+	}
+	switch m := strings.TrimSpace(in.Method); m {
+	case "":
+	case "merge", "squash", "rebase":
+		req["merge_method"] = m
+	default:
+		return nil, fmt.Errorf("%w: merge method %q must be merge, squash or rebase", domain.ErrValidation, m)
+	}
+	if t := strings.TrimSpace(in.CommitTitle); t != "" {
+		req["commit_title"] = t
+	}
+	var resp domain.MergePullRequestResult
+	if err := a.doJSON(ctx, http.MethodPut, fmt.Sprintf("%s/pulls/%d/merge", rp, in.Number), req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (a *Adapter) readToken(owner string) (string, error) {
+	if f, ok := a.orgTokens[strings.ToLower(strings.TrimSpace(owner))]; ok && owner != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("read github token file for owner %q: %w", owner, err)
+		}
+		tok := strings.TrimSpace(string(b))
+		if tok == "" {
+			return "", fmt.Errorf("github token file for owner %q is empty", owner)
+		}
+		return tok, nil
+	}
 	if a.tokenFile != "" {
 		b, err := os.ReadFile(a.tokenFile)
 		if err != nil {
@@ -182,6 +275,21 @@ func (a *Adapter) readToken() (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 	return a.token, nil
+}
+
+// ownerFromPath extracts the repository owner from a "/repos/{owner}/..." API
+// path built by repoPath. Returns "" for non-repository paths.
+func ownerFromPath(path string) string {
+	rest, ok := strings.CutPrefix(path, "/repos/")
+	if !ok {
+		return ""
+	}
+	seg, _, _ := strings.Cut(rest, "/")
+	owner, err := url.PathUnescape(seg)
+	if err != nil {
+		return ""
+	}
+	return owner
 }
 
 func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any) error {
@@ -203,7 +311,7 @@ func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	tok, err := a.readToken()
+	tok, err := a.readToken(ownerFromPath(path))
 	if err != nil {
 		return err
 	}
@@ -229,6 +337,8 @@ func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any
 			return fmt.Errorf("%w: github %s %s: %s", domain.ErrPermissionDenied, method, path, strings.TrimSpace(string(respBody)))
 		case http.StatusUnprocessableEntity:
 			return fmt.Errorf("%w: github %s %s: %s", domain.ErrValidation, method, path, strings.TrimSpace(string(respBody)))
+		case http.StatusMethodNotAllowed, http.StatusConflict:
+			return fmt.Errorf("%w: github %s %s: %s", domain.ErrInvalidState, method, path, strings.TrimSpace(string(respBody)))
 		default:
 			return fmt.Errorf("github HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}

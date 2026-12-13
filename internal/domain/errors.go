@@ -42,6 +42,11 @@ var (
 	// state (e.g., trying to clone a drive whose source is attached).
 	ErrInvalidState = errors.New("invalid state")
 
+	// ErrHookFailed means a blocking integration hook (publish_branch,
+	// open_pr, merge_pr) failed, so the transition was NOT committed and
+	// the work item stays at its from-step for a retry.
+	ErrHookFailed = errors.New("integration hook failed")
+
 	ErrEventNotInVocabulary = errors.New("event not in vocabulary")
 	ErrProjectHasBot        = errors.New("project still has a bound bot")
 	ErrBotKeyMissing        = errors.New("bot key file missing")

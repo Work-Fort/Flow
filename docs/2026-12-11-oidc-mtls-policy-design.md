@@ -50,7 +50,7 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
       ],
     }
     ```
-  - Capabilities: `project:read`, `project:write`, `template:read`, `template:write`, `instance:read`, `instance:write`, `work_item:read`, `work_item:write`, `bot:manage`, `agent:read`, `agent:schedule`, `vocabulary:read`, `audit:read`, `webhook:receive` (plus `"*"`).
+  - Capabilities: `project:read`, `project:write`, `template:read`, `template:write`, `instance:read`, `instance:write`, `work_item:read`, `work_item:write`, `bot:manage`, `agent:read`, `agent:schedule`, `vocabulary:read`, `audit:read`, `webhook:receive`, `forge:merge` (required in addition to `work_item:write` for transitions carrying a `merge_pr` hook) (plus `"*"`).
   - `project: "self"` matches the caller's own project (from scoped key `project` or most recent unreleased `agent_claimed` audit event); callers with no active project receive no rights from `"self"`.
   - Default deny when `--policy-file` is set; enforced across REST (`/v1/*`), webhooks (`/v1/webhooks/*`), and MCP (`/mcp`).
   - Hot-reloaded via `fsnotify` on the parent directory (atomic renames) and `SIGHUP`.

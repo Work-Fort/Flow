@@ -23,6 +23,8 @@ type hookConfig struct {
 	Repo     string `json:"repo"`
 	Base     string `json:"base"`
 	Comment  string `json:"comment"`
+	// MergeMethod selects merge|squash|rebase for merge_pr (empty = repo default).
+	MergeMethod string `json:"merge_method"`
 }
 
 type forgeInstanceConfig struct {
@@ -31,19 +33,100 @@ type forgeInstanceConfig struct {
 	Channel            string `json:"channel"`
 	AutoCloseOnPRMerge bool   `json:"auto_close_on_pr_merge"`
 	CloseTransitionKey string `json:"close_transition_key"`
+	MergeMethod        string `json:"merge_method"`
 }
 
-// fireTransitionHooks fires all integration hooks for the given transition sequentially.
-// Hook execution errors are recorded/logged but never fail the already-committed transition;
-// if a forge hook fails (e.g. publish_branch), subsequent forge hooks on the same transition
-// are skipped so open_pr does not run before the branch is published.
+// MergeCapability is the Flow policy capability required (in addition to
+// work_item:write) to fire a transition carrying a merge_pr hook, so only
+// authorized leads can land Flow-opened PRs.
+const MergeCapability = "forge:merge"
+
+// transitionHasAction reports whether tmpl attaches a hook with action to transitionID.
+func transitionHasAction(tmpl *domain.WorkflowTemplate, transitionID, action string) bool {
+	if tmpl == nil {
+		return false
+	}
+	for _, h := range tmpl.IntegrationHooks {
+		if h.TransitionID == transitionID && h.Action == action {
+			return true
+		}
+	}
+	return false
+}
+
+// isBlockingForgeHook reports whether h must succeed before its transition
+// commits. publish_branch, open_pr and merge_pr move the item into a step whose
+// meaning depends on the external side effect (a published branch, an open or
+// merged PR); committing the step without it strands the item in a dead end
+// with no retry path. These run pre-commit via runPreCommitHooks.
+func isBlockingForgeHook(h domain.IntegrationHook) bool {
+	switch h.AdapterType {
+	case "combine", "github", "git-forge":
+	default:
+		return false
+	}
+	switch h.Action {
+	case "publish_branch", "open_pr", "merge_pr":
+		return true
+	}
+	return false
+}
+
+// runPreCommitHooks runs the blocking forge hooks attached to transitionID, in
+// template order, BEFORE the caller persists the step change. The first
+// failure aborts: it records last_hook_error on the item (still at its
+// from-step), emits a forge_hook_failed audit event and returns an error
+// wrapping domain.ErrHookFailed so the caller leaves the item where it is and
+// the transition can simply be retried (open_pr is idempotent per item).
+// On success any stale last_hook_error is cleared.
+func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) error {
+	if tmpl == nil || item == nil {
+		return nil
+	}
+	ran := false
+	for _, h := range tmpl.IntegrationHooks {
+		if h.TransitionID != transitionID || !isBlockingForgeHook(h) {
+			continue
+		}
+		ran = true
+		if err := s.fireForgeHook(ctx, inst, h, item); err != nil {
+			log.Warn("blocking forge hook failed; transition not committed",
+				"work_item", item.ID, "transition", transitionID, "adapter", h.AdapterType, "action", h.Action, "err", err)
+			s.recordHookError(ctx, item, err)
+			s.recordAudit(ctx, inst, domain.AuditEvent{
+				Type:       domain.AuditEventForgeHookFailed,
+				WorkflowID: item.InstanceID,
+				Payload: mustMarshalJSON(map[string]any{
+					"work_item_id":  item.ID,
+					"transition_id": transitionID,
+					"step_id":       item.CurrentStepID,
+					"adapter":       h.AdapterType,
+					"action":        h.Action,
+					"error":         err.Error(),
+				}),
+			})
+			return fmt.Errorf("%w: %s %s: %w", domain.ErrHookFailed, h.AdapterType, h.Action, err)
+		}
+	}
+	if ran {
+		s.clearHookError(ctx, item)
+	}
+	return nil
+}
+
+// fireTransitionHooks fires the non-blocking integration hooks for a transition
+// that has already been committed (chat notifications, comment_issue,
+// close_issue). Blocking forge hooks are skipped here; they already ran in
+// runPreCommitHooks. Errors are recorded/logged but never fail the committed
+// transition; if one forge hook fails, later forge hooks on the same
+// transition are skipped.
 func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) {
 	if tmpl == nil || item == nil {
 		return
 	}
 	forgeBlocked := false
 	for _, h := range tmpl.IntegrationHooks {
-		if h.TransitionID != transitionID {
+		if h.TransitionID != transitionID || isBlockingForgeHook(h) {
 			continue
 		}
 		switch h.AdapterType {
@@ -217,6 +300,71 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		})
 		return nil
 
+	case "merge_pr":
+		if adapterName == "git-forge" {
+			adapterName = "github"
+		}
+		merger, ok := s.forges.Merger(adapterName)
+		if !ok {
+			return fmt.Errorf("pull request merger %q not configured", adapterName)
+		}
+		// Only merge PRs Flow linked to this item (opened via open_pr or
+		// reconciled via webhook/sync); never fall back to free-form fields.
+		var repo string
+		var num int64
+		if links, err := s.store.ListExternalLinks(ctx, item.ID); err == nil {
+			for _, l := range links {
+				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
+					if r, n, ok := ParseRepoRef(l.ExternalID); ok {
+						repo, num = r, n
+						break
+					}
+				}
+			}
+		}
+		if repo == "" || num <= 0 {
+			return fmt.Errorf("merge_pr: work item has no linked %s pull request", adapterName)
+		}
+		sha := stringField(item.Fields, "github_pr_head_sha")
+		if sha == "" {
+			return fmt.Errorf("merge_pr: no recorded head sha for %s#%d (sync the PR first)", repo, num)
+		}
+		ic := instanceConfig(inst, adapterName)
+		method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), ic.MergeMethod)
+		res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
+			Repo:        repo,
+			Number:      num,
+			SHA:         sha,
+			Method:      method,
+			CommitTitle: fmt.Sprintf("%s (#%d)", item.Title, num),
+		})
+		if err != nil {
+			return fmt.Errorf("merge pull request %s#%d: %w", repo, num, err)
+		}
+		fields := decodeFieldsMap(item.Fields)
+		fields["github_pr_merged"] = true
+		fields["github_pr_state"] = "closed"
+		if res.SHA != "" {
+			fields["github_pr_merge_sha"] = res.SHA
+		}
+		if err := s.saveItemFields(ctx, item, fields); err != nil {
+			return err
+		}
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventForgePRMerged,
+			WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": item.ID,
+				"adapter":      adapterName,
+				"repo":         repo,
+				"pr_number":    num,
+				"head_sha":     sha,
+				"merge_sha":    res.SHA,
+				"method":       method,
+			}),
+		})
+		return nil
+
 	case "comment_issue":
 		if adapterName == "git-forge" {
 			adapterName = "github"
@@ -270,6 +418,15 @@ func (s *Service) saveItemFields(ctx context.Context, item *domain.WorkItem, fie
 func (s *Service) recordHookError(ctx context.Context, item *domain.WorkItem, err error) {
 	fields := decodeFieldsMap(item.Fields)
 	fields["last_hook_error"] = err.Error()
+	_ = s.saveItemFields(ctx, item, fields)
+}
+
+func (s *Service) clearHookError(ctx context.Context, item *domain.WorkItem) {
+	fields := decodeFieldsMap(item.Fields)
+	if _, ok := fields["last_hook_error"]; !ok {
+		return
+	}
+	delete(fields, "last_hook_error")
 	_ = s.saveItemFields(ctx, item, fields)
 }
 

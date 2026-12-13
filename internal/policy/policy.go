@@ -32,6 +32,9 @@ var KnownCapabilities = map[string]struct{}{
 	"vocabulary:read": {},
 	"audit:read":      {},
 	"webhook:receive": {},
+	// forge:merge gates transitions carrying a merge_pr hook (server-side
+	// merge of Flow-opened PRs with Flow's GitHub credentials).
+	"forge:merge": {},
 }
 
 // Policy defines coarse group memberships and Flow capability rules loaded from HuJSON.

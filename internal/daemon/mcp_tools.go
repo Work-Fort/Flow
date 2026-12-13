@@ -262,6 +262,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				ActorAgentID: actorAgentID,
 				ActorRoleID:  actorRoleID,
 				Reason:       reason,
+				Authorize: func(ctx context.Context, capability string) error {
+					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProjectName(ctx, id))
+				},
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
