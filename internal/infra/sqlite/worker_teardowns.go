@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const teardownCols = "work_item_id, instance_id, node_url, token, attempts, last_error, next_retry_at, wedged"
+
+// PutWorkerTeardown inserts or replaces the record for a work item.
+func (s *Store) PutWorkerTeardown(ctx context.Context, t *domain.WorkerTeardown) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO worker_teardowns (`+teardownCols+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (work_item_id) DO UPDATE SET
+			instance_id = excluded.instance_id, node_url = excluded.node_url,
+			token = excluded.token, attempts = excluded.attempts,
+			last_error = excluded.last_error, next_retry_at = excluded.next_retry_at,
+			wedged = excluded.wedged`,
+		t.WorkItemID, t.InstanceID, t.NodeURL, t.Token, t.Attempts, t.LastError, t.NextRetryAt.UTC(), t.Wedged)
+	if err != nil {
+		return fmt.Errorf("put worker teardown: %w", err)
+	}
+	return nil
+}
+
+func scanWorkerTeardown(row interface{ Scan(...any) error }) (*domain.WorkerTeardown, error) {
+	var t domain.WorkerTeardown
+	err := row.Scan(&t.WorkItemID, &t.InstanceID, &t.NodeURL, &t.Token, &t.Attempts, &t.LastError, &t.NextRetryAt, &t.Wedged)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// GetWorkerTeardown returns the outstanding teardown for a work item.
+func (s *Store) GetWorkerTeardown(ctx context.Context, workItemID string) (*domain.WorkerTeardown, error) {
+	t, err := scanWorkerTeardown(s.db.QueryRowContext(ctx,
+		`SELECT `+teardownCols+` FROM worker_teardowns WHERE work_item_id = ?`, workItemID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: worker teardown %q", domain.ErrNotFound, workItemID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get worker teardown: %w", err)
+	}
+	return t, nil
+}
+
+// ListPendingWorkerTeardowns returns the records that are not wedged.
+func (s *Store) ListPendingWorkerTeardowns(ctx context.Context) ([]*domain.WorkerTeardown, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+teardownCols+` FROM worker_teardowns WHERE NOT wedged ORDER BY next_retry_at`)
+	if err != nil {
+		return nil, fmt.Errorf("list worker teardowns: %w", err)
+	}
+	defer rows.Close()
+	var out []*domain.WorkerTeardown
+	for rows.Next() {
+		t, err := scanWorkerTeardown(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan worker teardown: %w", err)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// UpdateWorkerTeardown records an attempt, if the token still matches.
+func (s *Store) UpdateWorkerTeardown(ctx context.Context, t *domain.WorkerTeardown) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE worker_teardowns SET attempts = ?, last_error = ?, next_retry_at = ?, wedged = ?
+		WHERE work_item_id = ? AND token = ?`,
+		t.Attempts, t.LastError, t.NextRetryAt.UTC(), t.Wedged, t.WorkItemID, t.Token)
+	if err != nil {
+		return fmt.Errorf("update worker teardown: %w", err)
+	}
+	return nil
+}
+
+// DeleteWorkerTeardown removes the record, if the token still matches.
+func (s *Store) DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM worker_teardowns WHERE work_item_id = ? AND token = ?`, workItemID, token)
+	if err != nil {
+		return fmt.Errorf("delete worker teardown: %w", err)
+	}
+	return nil
+}

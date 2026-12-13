@@ -16,6 +16,7 @@ type envCfg struct {
 	policyFile  string
 	mtls        *MTLSOpts
 	extraArgs   []string
+	daemonEnv   []string
 }
 
 // WithBackend selects the daemon's storage backend.
@@ -42,6 +43,11 @@ func WithEnvPolicyFile(path string) EnvOption {
 // WithEnvMTLS enables the dedicated TLS 1.3 mTLS listener on the daemon.
 func WithEnvMTLS(opts MTLSOpts) EnvOption {
 	return func(c *envCfg) { c.mtls = &opts }
+}
+
+// WithEnvDaemonEnv adds KEY=value entries to the daemon's environment.
+func WithEnvDaemonEnv(kv ...string) EnvOption {
+	return func(c *envCfg) { c.daemonEnv = append(c.daemonEnv, kv...) }
 }
 
 // WithEnvExtraArgs passes extra CLI arguments to the Flow daemon.
@@ -107,6 +113,9 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	}
 	if cfg.mtls != nil {
 		daemonOpts = append(daemonOpts, WithMTLS(*cfg.mtls))
+	}
+	if len(cfg.daemonEnv) > 0 {
+		daemonOpts = append(daemonOpts, WithDaemonEnv(cfg.daemonEnv...))
 	}
 	if len(cfg.extraArgs) > 0 {
 		daemonOpts = append(daemonOpts, WithExtraArgs(cfg.extraArgs...))

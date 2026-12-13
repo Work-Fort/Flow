@@ -55,14 +55,17 @@ type ServerConfig struct {
 	Runtime        domain.RuntimeDriver
 	// Workers launches ephemeral per-work-item worker VMs for instances with
 	// a "runtime" integration config; nil disables the feature.
-	Workers                 domain.WorkerLauncher
-	WorkerDefaults          workflow.WorkerDefaults
-	BotKeysDir              string
-	Dispatcher              domain.BotDispatcher
-	Chat                    domain.ChatProvider
-	Forges                  *domain.ForgeRegistry
-	GitHubWebhookSecret     string
-	GitHubWebhookSecretFile string
+	Workers domain.WorkerLauncher
+	// BackgroundCtx, when set, runs the worker teardown reconciler until it ends.
+	BackgroundCtx             context.Context
+	TeardownReconcileInterval time.Duration
+	WorkerDefaults            workflow.WorkerDefaults
+	BotKeysDir                string
+	Dispatcher                domain.BotDispatcher
+	Chat                      domain.ChatProvider
+	Forges                    *domain.ForgeRegistry
+	GitHubWebhookSecret       string
+	GitHubWebhookSecretFile   string
 }
 
 type storeKeyLookup struct {
@@ -161,6 +164,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Workers != nil {
 		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults)
+		// On this service, so reconciliation shares the per-item queue.
+		if cfg.BackgroundCtx != nil {
+			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
+		}
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {

@@ -34,6 +34,7 @@ type daemonCfg struct {
 	webhookBaseURL string
 	dbDSN          string
 	stubRuntime    bool
+	env            []string
 	nexusURL       string
 	botKeysDir     string
 	policyFile     string
@@ -65,6 +66,11 @@ func WithPolicyFile(path string) DaemonOption {
 
 func WithMTLS(opts MTLSOpts) DaemonOption {
 	return func(c *daemonCfg) { c.mtls = &opts }
+}
+
+// WithDaemonEnv adds KEY=value entries to the daemon's environment.
+func WithDaemonEnv(kv ...string) DaemonOption {
+	return func(c *daemonCfg) { c.env = append(c.env, kv...) }
 }
 
 // WithExtraArgs appends additional CLI arguments to the spawned daemon.
@@ -195,6 +201,7 @@ func StartDaemon(
 	if cfg.stubRuntime {
 		cmd.Env = append(cmd.Env, "FLOW_E2E_RUNTIME_STUB=1")
 	}
+	cmd.Env = append(cmd.Env, cfg.env...)
 	cmd.Stdout = stderrFile
 	cmd.Stderr = stderrFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -317,4 +324,25 @@ func resetPostgres(dsn string) error {
 		return fmt.Errorf("create schema: %w", err)
 	}
 	return nil
+}
+
+// Restart kills the daemon without a chance to clean up and starts it again
+// with the same arguments, environment and database.
+func (d *Daemon) Restart(t testing.TB) {
+	t.Helper()
+	old := d.cmd
+	_ = syscall.Kill(-old.Process.Pid, syscall.SIGKILL)
+	_ = old.Wait()
+
+	cmd := exec.Command(old.Path, old.Args[1:]...)
+	cmd.Env, cmd.Stdout, cmd.Stderr = old.Env, old.Stdout, old.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = old.WaitDelay
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("restart daemon: %v", err)
+	}
+	d.cmd = cmd
+	if err := waitReady(d.addr, 30*time.Second); err != nil {
+		t.Fatalf("restart daemon: %v", err)
+	}
 }

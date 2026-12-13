@@ -8,7 +8,9 @@ import (
 	"os"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // injectStubRuntime is compiled only in e2e builds. It reads
@@ -17,6 +19,11 @@ import (
 func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 	if os.Getenv("FLOW_E2E_RUNTIME_STUB") == "1" {
 		cfg.Runtime = stub.New()
+	}
+	// Ephemeral workers against a test's fake Nexus.
+	if url := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); url != "" {
+		cfg.Workers = nexus.New(nexus.Config{BaseURLs: []string{url}})
+		cfg.WorkerDefaults = workflow.WorkerDefaults{Image: "e2e-worker"}
 	}
 }
 

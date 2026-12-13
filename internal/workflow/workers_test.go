@@ -297,33 +297,132 @@ func TestWorkerSpec_Network(t *testing.T) {
 	}
 }
 
-func TestWorkers_TeardownRetry(t *testing.T) {
-	transient := errors.New("nexus http 500")
+func (f *workerFixture) teardownRecord(t *testing.T) *domain.WorkerTeardown {
+	t.Helper()
+	rec, err := f.store.GetWorkerTeardown(context.Background(), "wi_wk")
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// failingFixture has left the worker steps with every teardown attempt failing
+// until the launcher's error queue runs out.
+func failingFixture(t *testing.T, errs ...error) *workerFixture {
+	t.Helper()
+	f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
+	f.svc.workers.retryDelays = []time.Duration{time.Hour, time.Hour}
+	f.launcher.teardownErrs = errs
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	return f
+}
+
+var errTransient = errors.New("nexus http 500")
+
+func TestWorkers_TeardownIsReconciledAfterRestart(t *testing.T) {
+	f := failingFixture(t, errTransient)
+	rec := f.teardownRecord(t)
+	if rec == nil || rec.Attempts != 1 || rec.Wedged || rec.LastError == "" {
+		t.Fatalf("record = %+v", rec)
+	}
+	// Not due for an hour.
+	f.svc.ReconcileWorkerTeardowns(context.Background(), false)
+	if len(f.launcher.teardowns) != 1 {
+		t.Fatalf("teardowns = %d, want 1", len(f.launcher.teardowns))
+	}
+
+	// A new service on the same store stands in for a restarted Flow.
+	l := &fakeLauncher{}
+	svc := New(f.store, nil).WithWorkers(l, WorkerDefaults{})
+	svc.workers.sync = true
+	svc.ReconcileWorkerTeardowns(context.Background(), true)
+	if len(l.teardowns) != 1 || f.teardownRecord(t) != nil {
+		t.Fatalf("teardowns = %v, record = %+v", l.teardowns, f.teardownRecord(t))
+	}
+	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerTornDown]; n != 1 {
+		t.Fatalf("worker_torn_down audits = %d, want 1", n)
+	}
+}
+
+func TestWorkers_TeardownWedges(t *testing.T) {
 	invalid := fmt.Errorf("bad node: %w", domain.ErrValidation)
 	for _, tc := range []struct {
 		name     string
 		errs     []error
 		attempts int
-		want     domain.AuditEventType
 	}{
-		{"recovers", []error{transient, transient}, 3, domain.AuditEventWorkerTornDown},
-		{"gives up", []error{transient, transient, transient, transient}, 3, domain.AuditEventWorkerTeardownFailed},
-		{"validation is not retried", []error{invalid}, 1, domain.AuditEventWorkerTeardownFailed},
+		{"attempts exhausted", []error{errTransient, errTransient, errTransient}, 3},
+		{"validation error", []error{invalid}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
-			f.svc.workers.retryDelays = []time.Duration{0, 0}
-			f.launcher.teardownErrs = tc.errs
-
-			f.transition(t, "trn_df_start")
-			f.transition(t, "trn_df_review")
-
-			if got := len(f.launcher.teardowns); got != tc.attempts {
-				t.Fatalf("teardown attempts = %d, want %d", got, tc.attempts)
+			f := failingFixture(t, tc.errs...)
+			for range 5 {
+				f.svc.ReconcileWorkerTeardowns(context.Background(), true)
 			}
-			if n := auditTypes(t, f.store, "ins_wk")[tc.want]; n != 1 {
-				t.Fatalf("%s audits = %d, want 1", tc.want, n)
+			rec := f.teardownRecord(t)
+			if rec == nil || !rec.Wedged || rec.Attempts != tc.attempts || len(f.launcher.teardowns) != tc.attempts {
+				t.Fatalf("record = %+v, teardowns = %d", rec, len(f.launcher.teardowns))
+			}
+			if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerTeardownWedged]; n != 1 {
+				t.Fatalf("wedged audits = %d, want 1", n)
 			}
 		})
+	}
+}
+
+func TestWorkers_ReworkWhileTeardownOutstanding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		errs   []error
+		spawns int // including the first
+	}{
+		{"old worker removed, then respawned", []error{errTransient}, 2},
+		{"blocked while teardown keeps failing", []error{errTransient, errTransient}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := failingFixture(t, tc.errs...)
+			f.transition(t, "trn_df_gate")
+			f.reject(t)
+
+			if len(f.launcher.spawns) != tc.spawns || len(f.launcher.teardowns) != 2 {
+				t.Fatalf("spawns = %d, teardowns = %d", len(f.launcher.spawns), len(f.launcher.teardowns))
+			}
+			blocked := tc.spawns == 1
+			if (f.teardownRecord(t) != nil) != blocked {
+				t.Fatalf("record = %+v, blocked = %v", f.teardownRecord(t), blocked)
+			}
+			want := 0
+			if blocked {
+				want = 1
+			}
+			if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerSpawnFailed]; n != want {
+				t.Fatalf("worker_spawn_failed audits = %d, want %d", n, want)
+			}
+		})
+	}
+}
+
+// An older teardown finishing must not drop a newer request.
+func TestWorkerTeardownStore_TokenGuard(t *testing.T) {
+	f := newWorkerFixture(t, ``, `{}`, false)
+	ctx := context.Background()
+	rec := &domain.WorkerTeardown{WorkItemID: "wi_wk", InstanceID: "ins_wk", Token: "new", NextRetryAt: time.Now()}
+	if err := f.store.PutWorkerTeardown(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.DeleteWorkerTeardown(ctx, "wi_wk", "old"); err != nil {
+		t.Fatal(err)
+	}
+	stale := *rec
+	stale.Token, stale.Wedged = "old", true
+	if err := f.store.UpdateWorkerTeardown(ctx, &stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.teardownRecord(t); got == nil || got.Wedged || got.Token != "new" {
+		t.Fatalf("record = %+v", got)
 	}
 }

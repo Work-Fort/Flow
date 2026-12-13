@@ -296,3 +296,15 @@ func TestCreateProject_ChannelCreateFails_ProjectStillCommitted_AuditFired(t *te
 		t.Errorf("expected 1 project in store, got %d", len(store.projects))
 	}
 }
+
+func (*minimalFakeStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*minimalFakeStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerTeardown, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error {
+	return nil
+}
+func (*minimalFakeStore) DeleteWorkerTeardown(context.Context, string, string) error { return nil }
