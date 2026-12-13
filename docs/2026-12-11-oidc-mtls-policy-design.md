@@ -14,6 +14,12 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
 - Canonical identity resolves `preferred_username` first, then `sub` (falling back to `username`/`email` only if both are empty).
 - Coarse groups are read from the configured `groups` claim and merged with policy `"groups"`.
 
+#### Refs-only audiences
+- `--oidc-refs-audiences` (env `FLOW_OIDC_REFS_AUDIENCES`) lists audiences whose tokens may call only `POST /v1/refs`; every other authenticated route, `/mcp` included, returns `403`.
+- The daemon refuses to start if an audience is also the client ID or listed in `--oidc-audiences`.
+- A token carrying both a full-access and a refs-only audience has full access. A refs-only audience restricts its token even when no full-access audience is configured.
+- Policy still applies: `work_item:read` (per project) for `wi_` IDs and `template:read` for `stp_` and `trn_` IDs.
+
 ### Agents & Services — Dedicated TLS 1.3 mTLS Listener
 - Configured via `--mtls-addr`, `--mtls-cert`, `--mtls-key`, `--mtls-client-ca`, and `--mtls-san-suffix`.
 - Separate listener from the OIDC endpoint so browsers are never prompted for client certificates and agent client CAs remain isolated.

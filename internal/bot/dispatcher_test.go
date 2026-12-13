@@ -48,6 +48,12 @@ func (f *fakeStore) UpdateTemplate(_ context.Context, _ *domain.WorkflowTemplate
 	panic("unimplemented")
 }
 func (f *fakeStore) DeleteTemplate(_ context.Context, _ string) error { panic("unimplemented") }
+func (f *fakeStore) GetStep(context.Context, string) (*domain.Step, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) GetTransition(context.Context, string) (*domain.Transition, error) {
+	panic("unimplemented")
+}
 func (f *fakeStore) CreateInstance(_ context.Context, _ *domain.WorkflowInstance) error {
 	panic("unimplemented")
 }

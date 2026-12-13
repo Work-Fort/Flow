@@ -22,6 +22,12 @@ type JWKSStub struct {
 	srv            *http.Server
 	signJWT        func(id, username, displayName string, groups []string) string
 	signExpiredJWT func(id, username, displayName string) string
+	signAudience   func(id, username, audience string, groups []string) string
+}
+
+// SignJWTForAudience produces a 1-hour OIDC token for the given audience.
+func (s *JWKSStub) SignJWTForAudience(id, username, audience string, groups []string) string {
+	return s.signAudience(id, username, audience, groups)
 }
 
 // SignJWT produces a 1-hour OIDC token signed by the stub's key, audience "flow".
@@ -95,12 +101,12 @@ func StartJWKSStub() *JWKSStub {
 	go srv.Serve(ln)
 
 	stub := &JWKSStub{Addr: addr, srv: srv}
-	stub.signJWT = func(id, username, displayName string, groups []string) string {
+	sign := func(id, username, displayName, audience string, groups []string) string {
 		now := time.Now()
 		b := jwt.NewBuilder().
 			Subject(id).
 			Issuer(issuer).
-			Audience([]string{"flow"}).
+			Audience([]string{audience}).
 			IssuedAt(now).
 			Expiration(now.Add(1*time.Hour)).
 			Claim("preferred_username", username).
@@ -117,6 +123,13 @@ func StartJWKSStub() *JWKSStub {
 			panic(fmt.Sprintf("jwks_stub: sign JWT: %v", err))
 		}
 		return string(signedBytes)
+	}
+
+	stub.signJWT = func(id, username, displayName string, groups []string) string {
+		return sign(id, username, displayName, "flow", groups)
+	}
+	stub.signAudience = func(id, username, audience string, groups []string) string {
+		return sign(id, username, username, audience, groups)
 	}
 
 	stub.signExpiredJWT = func(id, username, displayName string) string {

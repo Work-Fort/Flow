@@ -107,6 +107,7 @@ func InitViper() {
 	viper.SetDefault("oidc-issuer", "")
 	viper.SetDefault("oidc-client-id", "")
 	viper.SetDefault("oidc-audiences", "")
+	viper.SetDefault("oidc-refs-audiences", "")
 	viper.SetDefault("oidc-groups-claim", "groups")
 	viper.SetDefault("oidc-ca-cert", "")
 	viper.SetDefault("jwks-cache-file", "")

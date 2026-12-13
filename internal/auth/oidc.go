@@ -35,9 +35,12 @@ var supportedJWSAlgs = []jose.SignatureAlgorithm{
 
 // OIDCConfig configures generic OpenID Connect discovery and JWKS validation.
 type OIDCConfig struct {
-	Issuer          string
-	ClientID        string
-	Audiences       []string
+	Issuer    string
+	ClientID  string
+	Audiences []string
+	// RefsAudiences are accepted only for POST /v1/refs. They must not
+	// overlap with ClientID or Audiences.
+	RefsAudiences   []string
 	GroupsClaim     string
 	CACertPath      string
 	CacheFile       string
@@ -62,6 +65,7 @@ type OIDCProvider struct {
 	cfg              OIDCConfig
 	httpClient       *http.Client
 	allowedAudiences map[string]struct{}
+	refsAudiences    map[string]struct{}
 	verifier         *oidc.IDTokenVerifier
 
 	mu                 sync.RWMutex
@@ -106,10 +110,22 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 		}
 	}
 
+	refsAudiences := make(map[string]struct{})
+	for _, a := range cfg.RefsAudiences {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		if _, ok := audiences[a]; ok {
+			return nil, fmt.Errorf("oidc audience %q cannot be both a full-access and a refs-only audience", a)
+		}
+		refsAudiences[a] = struct{}{}
+	}
+
 	p := &OIDCProvider{
 		cfg:              cfg,
 		httpClient:       httpClient,
 		allowedAudiences: audiences,
+		refsAudiences:    refsAudiences,
 		stopCh:           make(chan struct{}),
 		doneCh:           make(chan struct{}),
 	}
@@ -385,17 +401,9 @@ func (p *OIDCProvider) Validate(ctx context.Context, rawJWT string) (Identity, e
 		return Identity{}, fmt.Errorf("%w: oidc token missing sub claim", ErrInvalidToken)
 	}
 
-	if len(p.allowedAudiences) > 0 {
-		matched := false
-		for _, aud := range tok.Audience {
-			if _, ok := p.allowedAudiences[aud]; ok {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return Identity{}, fmt.Errorf("%w: oidc token audience not allowed", ErrInvalidToken)
-		}
+	restrictedScope, err := p.audienceScope(tok.Audience)
+	if err != nil {
+		return Identity{}, err
 	}
 
 	claims := map[string]any{}
@@ -417,7 +425,35 @@ func (p *OIDCProvider) Validate(ctx context.Context, rawJWT string) (Identity, e
 		Name:       firstNonEmpty(name, username),
 		Groups:     groups,
 		AuthMethod: "oidc",
+
+		RestrictedScope: restrictedScope,
 	}, nil
+}
+
+// audienceScope returns the restricted scope for a token with these audiences.
+// Full-access audiences win over refs-only ones. When no full-access audience
+// is configured any other audience is accepted, but a refs-only audience still
+// restricts the token.
+func (p *OIDCProvider) audienceScope(tokenAudiences []string) (string, error) {
+	if containsAny(p.allowedAudiences, tokenAudiences) {
+		return "", nil
+	}
+	if containsAny(p.refsAudiences, tokenAudiences) {
+		return RestrictedScopeRefs, nil
+	}
+	if len(p.allowedAudiences) == 0 {
+		return "", nil
+	}
+	return "", fmt.Errorf("%w: oidc token audience not allowed", ErrInvalidToken)
+}
+
+func containsAny(set map[string]struct{}, vals []string) bool {
+	for _, v := range vals {
+		if _, ok := set[v]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func firstNonEmpty(vals ...string) string {

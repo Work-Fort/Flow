@@ -169,3 +169,61 @@ func TestOIDCProvider_ValidateAndDiskCache(t *testing.T) {
 		t.Fatalf("Validate from disk cache failed: %v", err)
 	}
 }
+
+func TestOIDCProvider_RefsAudiences(t *testing.T) {
+	srv, priv, kid := startTestOIDCServer(t)
+	ctx := context.Background()
+	now := time.Now()
+	sign := func(aud ...string) string {
+		return signTestJWT(t, priv, kid, map[string]any{
+			"iss": srv.URL, "sub": "u1", "aud": aud,
+			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		})
+	}
+
+	tests := []struct {
+		name      string
+		cfg       OIDCConfig
+		audiences []string
+		wantScope string
+		wantErr   bool
+	}{
+		{"full", OIDCConfig{ClientID: "flow", RefsAudiences: []string{"chat"}}, []string{"flow"}, "", false},
+		{"refs only", OIDCConfig{ClientID: "flow", RefsAudiences: []string{" chat "}}, []string{"chat"}, RestrictedScopeRefs, false},
+		{"full wins over refs", OIDCConfig{ClientID: "flow", RefsAudiences: []string{"chat"}}, []string{"chat", "flow"}, "", false},
+		{"unknown", OIDCConfig{ClientID: "flow", RefsAudiences: []string{"chat"}}, []string{"other"}, "", true},
+		{"no full set still restricts", OIDCConfig{RefsAudiences: []string{"chat"}}, []string{"chat"}, RestrictedScopeRefs, false},
+		{"no full set accepts others", OIDCConfig{RefsAudiences: []string{"chat"}}, []string{"other"}, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.Issuer = srv.URL
+			prov, err := NewOIDCProvider(ctx, cfg)
+			if err != nil {
+				t.Fatalf("NewOIDCProvider: %v", err)
+			}
+			defer prov.Close()
+			id, err := prov.Validate(ctx, sign(tc.audiences...))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if id.RestrictedScope != tc.wantScope {
+				t.Fatalf("RestrictedScope = %q, want %q", id.RestrictedScope, tc.wantScope)
+			}
+		})
+	}
+}
+
+func TestOIDCProvider_RejectsOverlappingAudiences(t *testing.T) {
+	for name, cfg := range map[string]OIDCConfig{
+		"client id": {ClientID: "flow", RefsAudiences: []string{"flow"}},
+		"audiences": {ClientID: "flow", Audiences: []string{"chat"}, RefsAudiences: []string{"chat"}},
+	} {
+		cfg.Issuer = "http://127.0.0.1:1"
+		if prov, err := NewOIDCProvider(context.Background(), cfg); err == nil {
+			prov.Close()
+			t.Fatalf("%s: expected overlap error", name)
+		}
+	}
+}
