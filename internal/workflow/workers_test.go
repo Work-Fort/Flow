@@ -77,6 +77,8 @@ func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool
 		Image:  "localhost/adjutant-acp-dev:v0.9.0",
 		Shares: []string{"workfort-auth-claude"},
 		Env:    map[string]string{"DAEMON_DEFAULT": "1"},
+
+		WorkerSizing: domain.WorkerSizing{Cores: 2, MemoryGiB: 4, MaxDurationSec: 7200},
 	})
 	svc.workers.sync = !async
 	return &workerFixture{store: store, svc: svc, launcher: l}
@@ -239,5 +241,24 @@ func TestWorkers_AsyncOpsRunInOrderPerItem(t *testing.T) {
 	}
 	if len(f.svc.workers.tail) != 0 {
 		t.Fatalf("queue tails not released: %d", len(f.svc.workers.tail))
+	}
+}
+
+// Each sizing setting in the instance config overrides the daemon default on
+// its own; unset settings keep the default.
+func TestWorkerSpec_Sizing(t *testing.T) {
+	f := newWorkerFixture(t, `{"memory_gib":6,"root_size":"10G","idle_timeout_sec":900}`, `{}`, false)
+	inst, err := f.store.GetInstance(context.Background(), "ins_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := runtimeConfig(inst)
+	if !ok {
+		t.Fatal("runtime config not found")
+	}
+	got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}).WorkerSizing
+	want := domain.WorkerSizing{Cores: 2, MemoryGiB: 6, RootSize: "10G", IdleTimeoutSec: 900, MaxDurationSec: 7200}
+	if got != want {
+		t.Fatalf("sizing = %+v, want %+v", got, want)
 	}
 }

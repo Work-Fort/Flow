@@ -57,6 +57,11 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
 	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
 	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached read-only to ephemeral worker VMs")
+	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
+	flags.Int("nexus-vm-memory-gib", 0, "Memory in GiB for ephemeral worker VMs (0 uses the Nexus default)")
+	flags.String("nexus-vm-root-size", "", "Root filesystem size limit for ephemeral worker VMs, e.g. 10G (empty uses the Nexus default)")
+	flags.Int("nexus-vm-idle-timeout-sec", 0, "Reap a worker VM this many seconds after its last Nexus start or exec, even if busy inside (0 uses the Nexus default)")
+	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
 	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
 
 	// OIDC flags
@@ -108,6 +113,8 @@ func NewCmd() *cobra.Command {
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"nexus-vm-image", "nexus-worker-shares",
+		"nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
+		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
 		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",

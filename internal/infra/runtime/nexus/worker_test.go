@@ -408,3 +408,51 @@ func TestWorker_CloneOfLiveDrives(t *testing.T) {
 		})
 	}
 }
+
+func TestWorker_Sizing(t *testing.T) {
+	keys := []string{"cores", "memory_gib", "root_size", "idle_timeout_sec", "max_duration_sec"}
+
+	t.Run("sent when set", func(t *testing.T) {
+		n := newStatefulNexus(t, "flow-state", "flow-secrets")
+		spec := workerSpec("")
+		spec.WorkerSizing = domain.WorkerSizing{Cores: 6, MemoryGiB: 6, RootSize: "10G", IdleTimeoutSec: 900, MaxDurationSec: 3600}
+		if _, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec); err != nil {
+			t.Fatalf("SpawnWorker: %v", err)
+		}
+		want := []any{float64(6), float64(6), "10G", float64(900), float64(3600)}
+		for i, k := range keys {
+			if n.lastVM[k] != want[i] {
+				t.Errorf("%s = %v, want %v", k, n.lastVM[k], want[i])
+			}
+		}
+	})
+
+	t.Run("omitted when unset", func(t *testing.T) {
+		n := newStatefulNexus(t, "flow-state", "flow-secrets")
+		if _, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), workerSpec("")); err != nil {
+			t.Fatalf("SpawnWorker: %v", err)
+		}
+		for _, k := range keys {
+			if v, ok := n.lastVM[k]; ok {
+				t.Errorf("%s must be omitted, got %v", k, v)
+			}
+		}
+	})
+
+	t.Run("negative rejected before any resource", func(t *testing.T) {
+		for _, sizing := range []domain.WorkerSizing{
+			{Cores: -1}, {MemoryGiB: -1}, {IdleTimeoutSec: -1}, {MaxDurationSec: -1},
+		} {
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			spec := workerSpec("")
+			spec.WorkerSizing = sizing
+			_, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec)
+			if !errors.Is(err, domain.ErrValidation) {
+				t.Errorf("%+v: err = %v, want ErrValidation", sizing, err)
+			}
+			if len(n.drives) != 2 || len(n.vms) != 0 {
+				t.Errorf("%+v: resources created", sizing)
+			}
+		}
+	})
+}
