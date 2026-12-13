@@ -95,6 +95,7 @@ func NewCmd() *cobra.Command {
 	flags.String("combine-ca-cert", "", "Path to PEM CA bundle for Combine HTTPS")
 	flags.String("github-api-url", ghinfra.DefaultAPIBaseURL, "GitHub REST API base URL")
 	flags.String("github-token-file", "", "Path to GitHub Bearer token file (or set FLOW_GITHUB_TOKEN)")
+	flags.StringSlice("github-org-token-file", nil, "Per-owner GitHub token file as Owner=/path (repeatable or comma-separated; re-read per request; overrides --github-token-file for that owner)")
 	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
@@ -111,7 +112,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-endpoint", "audit-s3-bucket", "audit-s3-prefix", "audit-s3-region",
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
-		"github-api-url", "github-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
+		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
 	}
 	for _, k := range bindKeys {
 		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
@@ -156,12 +157,17 @@ func buildForgeRegistry() (*domain.ForgeRegistry, error) {
 	ghTokenFile := strings.TrimSpace(viper.GetString("github-token-file"))
 	ghAPI := strings.TrimSpace(viper.GetString("github-api-url"))
 	ghSync := viper.GetDuration("github-sync-interval")
-	if ghToken != "" || ghTokenFile != "" || ghSync > 0 || (ghAPI != "" && ghAPI != ghinfra.DefaultAPIBaseURL) {
+	ghOrgTokens, err := ghinfra.ParseOrgTokenFiles(viper.GetStringSlice("github-org-token-file"))
+	if err != nil {
+		return nil, err
+	}
+	if ghToken != "" || ghTokenFile != "" || len(ghOrgTokens) > 0 || ghSync > 0 || (ghAPI != "" && ghAPI != ghinfra.DefaultAPIBaseURL) {
 		ad, err := ghinfra.New(ghinfra.Config{
-			APIBaseURL: ghAPI,
-			Token:      ghToken,
-			TokenFile:  ghTokenFile,
-			CACert:     strings.TrimSpace(viper.GetString("github-ca-cert")),
+			APIBaseURL:    ghAPI,
+			Token:         ghToken,
+			TokenFile:     ghTokenFile,
+			OrgTokenFiles: ghOrgTokens,
+			CACert:        strings.TrimSpace(viper.GetString("github-ca-cert")),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init github adapter: %w", err)

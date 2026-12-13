@@ -152,6 +152,7 @@ func InitViper() {
 	viper.SetDefault("github-api-url", "https://api.github.com")
 	viper.SetDefault("github-token", "")
 	viper.SetDefault("github-token-file", "")
+	viper.SetDefault("github-org-token-file", []string{})
 	viper.SetDefault("github-ca-cert", "")
 	viper.SetDefault("github-webhook-secret", "")
 	viper.SetDefault("github-webhook-secret-file", "")
