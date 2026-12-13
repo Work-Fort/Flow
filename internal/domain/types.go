@@ -208,6 +208,8 @@ const (
 	AuditEventProjectChannelCreateFailed AuditEventType = "project_channel_create_failed"
 	AuditEventForgeBranchPublished       AuditEventType = "forge_branch_published"
 	AuditEventForgePROpened              AuditEventType = "forge_pr_opened"
+	AuditEventForgePRMerged              AuditEventType = "forge_pr_merged"
+	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"
 	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"
 	AuditEventAccessRequestApproved      AuditEventType = "access_request_approved"

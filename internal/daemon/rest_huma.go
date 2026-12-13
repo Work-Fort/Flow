@@ -48,6 +48,8 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrRuntimeUnavailable):
 		return huma.NewError(http.StatusBadGateway, err.Error())
+	case errors.Is(err, domain.ErrHookFailed):
+		return huma.NewError(http.StatusBadGateway, err.Error())
 	default:
 		return huma.NewError(http.StatusInternalServerError, "internal error")
 	}

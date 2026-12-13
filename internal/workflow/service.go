@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -168,6 +169,10 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID); err != nil {
+		return nil, err
+	}
+
 	w.CurrentStepID = tr.ToStepID
 	if err := s.store.UpdateWorkItem(ctx, w); err != nil {
 		return nil, err
@@ -321,6 +326,13 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			}
 
 			if chosen != nil {
+				// Blocking hooks (publish_branch/open_pr) run before the
+				// step change commits. On failure the approval stays
+				// recorded and the item stays at the gate; approving again
+				// retries the auto-advance.
+				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID); err != nil {
+					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
+				}
 				fromStepID := w.CurrentStepID
 				w.CurrentStepID = chosen.ToStepID
 				if err := s.store.UpdateWorkItem(ctx, w); err != nil {
@@ -403,28 +415,37 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	// Route to rejection step if configured.
 	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {
 		fromStepID := w.CurrentStepID
+		var rejTr *domain.Transition
+		for i := range tmpl.Transitions {
+			tr := &tmpl.Transitions[i]
+			if tr.FromStepID == fromStepID && tr.ToStepID == currentStep.Approval.RejectionStepID {
+				rejTr = tr
+				break
+			}
+		}
+		if rejTr != nil {
+			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, rejTr.ID); err != nil {
+				return nil, fmt.Errorf("rejection recorded but routing blocked: %w", err)
+			}
+		}
 		w.CurrentStepID = currentStep.Approval.RejectionStepID
 		if err := s.store.UpdateWorkItem(ctx, w); err != nil {
 			return nil, err
 		}
-		for i := range tmpl.Transitions {
-			tr := &tmpl.Transitions[i]
-			if tr.FromStepID == fromStepID && tr.ToStepID == currentStep.Approval.RejectionStepID {
-				h := &domain.TransitionHistory{
-					ID:           newID("th"),
-					WorkItemID:   w.ID,
-					FromStepID:   fromStepID,
-					ToStepID:     currentStep.Approval.RejectionStepID,
-					TransitionID: tr.ID,
-					TriggeredBy:  req.AgentID,
-					Reason:       "rejected: " + req.Comment,
-				}
-				if err := s.store.RecordTransition(ctx, h); err != nil {
-					return nil, err
-				}
-				s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
-				break
+		if rejTr != nil {
+			h := &domain.TransitionHistory{
+				ID:           newID("th"),
+				WorkItemID:   w.ID,
+				FromStepID:   fromStepID,
+				ToStepID:     currentStep.Approval.RejectionStepID,
+				TransitionID: rejTr.ID,
+				TriggeredBy:  req.AgentID,
+				Reason:       "rejected: " + req.Comment,
 			}
+			if err := s.store.RecordTransition(ctx, h); err != nil {
+				return nil, err
+			}
+			s.fireTransitionHooks(ctx, tmpl, inst, w, rejTr.ID)
 		}
 	}
 
@@ -498,7 +519,14 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 
 	transitioned := false
 	if pr.Merged && ghCfg.AutoCloseOnPRMerge {
-		if tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey); tr != nil {
+		tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey)
+		if tr != nil {
+			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID); err != nil {
+				log.Warn("github pr merged but close transition blocked", "work_item", w.ID, "err", err)
+				tr = nil
+			}
+		}
+		if tr != nil {
 			fromStep := w.CurrentStepID
 			w.CurrentStepID = tr.ToStepID
 			if err := s.store.UpdateWorkItem(ctx, w); err != nil {
