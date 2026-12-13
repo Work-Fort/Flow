@@ -349,16 +349,20 @@ func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) e
 	return nil
 }
 
+// stopAndDeleteOn stops then deletes a VM. A failed stop does not prevent the
+// delete, which stops a running VM itself; the stop error is only reported
+// when the delete fails too.
 func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string) error {
 	stopErr := d.postJSONOn(ctx, node, "/v1/vms/"+vmID+"/stop", nil, nil)
-	if stopErr != nil && !errors.Is(stopErr, domain.ErrNotFound) && !errors.Is(stopErr, domain.ErrInvalidState) {
-		return stopErr
+	if errors.Is(stopErr, domain.ErrNotFound) || errors.Is(stopErr, domain.ErrInvalidState) {
+		stopErr = nil // gone, or not running
 	}
 	delErr := d.deleteOn(ctx, node, "/v1/vms/"+vmID)
-	if delErr != nil {
-		return delErr
+	if delErr != nil && stopErr != nil {
+		// %v: callers classify on the delete error alone.
+		return fmt.Errorf("%w (stop also failed: %v)", delErr, stopErr)
 	}
-	return nil
+	return delErr
 }
 
 // IsRuntimeAlive reports true when the VM's state is "running".

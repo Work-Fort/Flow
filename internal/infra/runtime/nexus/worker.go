@@ -210,8 +210,9 @@ func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID stri
 	var errs []error
 	for _, node := range nodes {
 		if err := d.stopAndDeleteOn(ctx, node, vmName); err != nil && !ignorable(err) {
+			// Still try the drives: Nexus refuses to delete attached ones,
+			// and the report should show everything left behind.
 			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))
-			continue // drives stay attached while the VM exists
 		}
 		for _, drive := range []string{workName, secName} {
 			if err := d.deleteOn(ctx, node, "/v1/drives/"+drive); err != nil && !ignorable(err) {

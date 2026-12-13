@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ type fakeLauncher struct {
 	spawns    []domain.WorkerSpec
 	teardowns []string // "<item>@<node>"
 	spawnErr  error
+	// teardownErrs are returned by successive teardowns, then nil.
+	teardownErrs []error
 }
 
 func (f *fakeLauncher) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
@@ -34,6 +37,11 @@ func (f *fakeLauncher) TeardownWorker(_ context.Context, itemID, node string) er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.teardowns = append(f.teardowns, itemID+"@"+node)
+	if len(f.teardownErrs) > 0 {
+		err := f.teardownErrs[0]
+		f.teardownErrs = f.teardownErrs[1:]
+		return err
+	}
 	return nil
 }
 
@@ -286,5 +294,36 @@ func TestWorkerSpec_Network(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("cfg %s, daemon %q: network = %q, want %q", tc.cfg, tc.daemon, got, tc.want)
 		}
+	}
+}
+
+func TestWorkers_TeardownRetry(t *testing.T) {
+	transient := errors.New("nexus http 500")
+	invalid := fmt.Errorf("bad node: %w", domain.ErrValidation)
+	for _, tc := range []struct {
+		name     string
+		errs     []error
+		attempts int
+		want     domain.AuditEventType
+	}{
+		{"recovers", []error{transient, transient}, 3, domain.AuditEventWorkerTornDown},
+		{"gives up", []error{transient, transient, transient, transient}, 3, domain.AuditEventWorkerTeardownFailed},
+		{"validation is not retried", []error{invalid}, 1, domain.AuditEventWorkerTeardownFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
+			f.svc.workers.retryDelays = []time.Duration{0, 0}
+			f.launcher.teardownErrs = tc.errs
+
+			f.transition(t, "trn_df_start")
+			f.transition(t, "trn_df_review")
+
+			if got := len(f.launcher.teardowns); got != tc.attempts {
+				t.Fatalf("teardown attempts = %d, want %d", got, tc.attempts)
+			}
+			if n := auditTypes(t, f.store, "ins_wk")[tc.want]; n != 1 {
+				t.Fatalf("%s audits = %d, want 1", tc.want, n)
+			}
+		})
 	}
 }
