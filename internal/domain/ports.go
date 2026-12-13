@@ -248,6 +248,9 @@ type WorkerSpec struct {
 	Env     map[string]string
 	// Shares names runtime-node host shares to attach (read-only).
 	Shares []string
+	// NetworkID names the runtime network (ID or name) the worker joins;
+	// empty leaves it on the runtime's default network.
+	NetworkID string
 	WorkerSizing
 }
 

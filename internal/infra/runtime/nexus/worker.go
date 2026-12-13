@@ -140,12 +140,13 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	created = append(created, "/v1/drives/"+secName)
 
 	createBody := struct {
-		Name   string            `json:"name"`
-		Image  string            `json:"image"`
-		Env    map[string]string `json:"env,omitempty"`
-		Shares []string          `json:"shares,omitempty"`
+		Name      string            `json:"name"`
+		Image     string            `json:"image"`
+		Env       map[string]string `json:"env,omitempty"`
+		Shares    []string          `json:"shares,omitempty"`
+		NetworkID string            `json:"network_id,omitempty"` // Nexus resolves an ID or a name
 		domain.WorkerSizing
-	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, WorkerSizing: spec.WorkerSizing}
+	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
 	var vm struct {
 		ID string `json:"id"`
 	}
