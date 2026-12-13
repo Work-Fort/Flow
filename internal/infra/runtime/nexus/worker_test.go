@@ -24,8 +24,10 @@ type statefulNexus struct {
 	vms       map[string]*fakeVM    // by name
 	nextID    int
 	failStart bool
-	lastVM    map[string]any // last POST /v1/vms body
-	srv       *httptest.Server
+	// failures maps "METHOD /path-ref[/action]" to a forced 500.
+	failures map[string]bool
+	lastVM   map[string]any // last POST /v1/vms body
+	srv      *httptest.Server
 }
 
 type fakeDrive struct {
@@ -100,6 +102,10 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	if n.failures[r.Method+" "+r.URL.Path] {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
 	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/drives/clone":
@@ -199,9 +205,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case v == nil:
 			http.Error(w, "not found", http.StatusNotFound)
-		case v.State == "running":
-			http.Error(w, "invalid state transition", http.StatusConflict)
-		default:
+		default: // like Nexus, delete stops a running VM itself
 			for _, d := range n.drives {
 				if d.VMID == v.ID {
 					d.VMID, d.ReadOnly = "", false
@@ -489,6 +493,64 @@ func TestWorker_Network(t *testing.T) {
 			got, sent := n.lastVM["network_id"]
 			if sent != (tc.network != "") || (sent && got != tc.network) {
 				t.Fatalf("network_id = %v (sent %v), want %q", got, sent, tc.network)
+			}
+		})
+	}
+}
+
+func TestWorker_TeardownFailures(t *testing.T) {
+	const (
+		stop    = "POST /v1/vms/worker-wi-6a4d6f5f/stop"
+		delVM   = "DELETE /v1/vms/worker-wi-6a4d6f5f"
+		delWork = "DELETE /v1/drives/wrk-wi-6a4d6f5f"
+	)
+	for _, tc := range []struct {
+		name       string
+		fail       []string
+		wantInErr  []string // empty: teardown succeeds
+		wantVMs    int
+		wantDrives int // includes the two source drives
+	}{
+		{name: "failed stop still deletes", fail: []string{stop}, wantDrives: 2},
+		{
+			name: "failed vm delete still tries both drives", fail: []string{delVM},
+			wantInErr: []string{"delete vm", "delete drive wrk-", "delete drive sec-"},
+			wantVMs:   1, wantDrives: 4,
+		},
+		{
+			name: "stop and delete both reported", fail: []string{stop, delVM},
+			wantInErr: []string{"delete vm", "stop also failed"},
+			wantVMs:   1, wantDrives: 4,
+		},
+		{
+			name: "one failed drive does not keep the other", fail: []string{delWork},
+			wantInErr:  []string{"delete drive wrk-"},
+			wantDrives: 3,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			d := New(Config{BaseURLs: []string{n.srv.URL}})
+			ctx := context.Background()
+			if _, err := d.SpawnWorker(ctx, workerSpec("")); err != nil {
+				t.Fatalf("SpawnWorker: %v", err)
+			}
+			n.failures = map[string]bool{}
+			for _, f := range tc.fail {
+				n.failures[f] = true
+			}
+
+			err := d.TeardownWorker(ctx, "wi_6a4d6f5f", "")
+			if (err != nil) != (len(tc.wantInErr) > 0) {
+				t.Fatalf("TeardownWorker err = %v", err)
+			}
+			for _, want := range tc.wantInErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error lacks %q: %v", want, err)
+				}
+			}
+			if len(n.vms) != tc.wantVMs || len(n.drives) != tc.wantDrives {
+				t.Errorf("left vms=%d drives=%d, want %d and %d", len(n.vms), len(n.drives), tc.wantVMs, tc.wantDrives)
 			}
 		})
 	}
