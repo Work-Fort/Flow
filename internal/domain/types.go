@@ -221,6 +221,9 @@ const (
 	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
 	// remove the worker's resources.
 	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
+	AuditEventPolicyUpdated        AuditEventType = "policy_updated"
+	AuditEventPolicyImported       AuditEventType = "policy_imported"
+	AuditEventPolicyRolledBack     AuditEventType = "policy_rolled_back"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
@@ -273,4 +276,16 @@ type WorkerTeardown struct {
 	NextRetryAt time.Time
 	// Wedged records are no longer retried by the reconciler.
 	Wedged bool
+}
+
+// PolicyRevision is one immutable version of the runtime authorization policy.
+type PolicyRevision struct {
+	Revision   int64
+	GroupsJSON json.RawMessage
+	RulesJSON  json.RawMessage
+	Source     string // "import", "api", "rollback", or "admin_cli"
+	Actor      string
+	Comment    string
+	SHA256     string
+	CreatedAt  time.Time
 }

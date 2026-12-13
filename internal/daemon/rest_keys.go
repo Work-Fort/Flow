@@ -57,6 +57,9 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 		if err := requireAuthz(ctx, authz, "bot:manage", input.Body.Project); err != nil {
 			return nil, err
 		}
+		if err := authz.GuardKeyIdentity(ctx, strings.TrimSpace(input.Body.Principal), strings.TrimSpace(input.Body.Project), input.Body.Groups); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		plaintext, keyID, keyHash, err := flowauth.GenerateKey()
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, "generate api key: "+err.Error())

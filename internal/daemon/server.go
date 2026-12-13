@@ -39,12 +39,14 @@ type PylonServices struct {
 
 // ServerConfig holds configuration for the HTTP server(s).
 type ServerConfig struct {
-	Bind           string
-	Port           int
-	Version        string
-	OIDCValidator  flowauth.Validator
-	MTLSConfig     *flowauth.MTLSConfig
-	Policy         *policy.Reloader
+	Bind          string
+	Port          int
+	Version       string
+	OIDCValidator flowauth.Validator
+	MTLSConfig    *flowauth.MTLSConfig
+	// Policy is a *policy.Manager in the daemon, which also enables the
+	// /v1/policy routes.
+	Policy         policy.Provider
 	RequireAuth    bool
 	ServiceToken   string
 	PylonURL       string
@@ -104,9 +106,10 @@ func (l *storeKeyLookup) LookupKeyByHash(ctx context.Context, keyHash string) (*
 }
 
 func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
-	if authz == nil || !authz.PolicyActive() {
+	if authz == nil {
 		return next
 	}
+	// Checked per request: a policy can become active at runtime.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !authz.AuthorizeHTTP(w, r, "webhook:receive", "") {
 			return
@@ -190,6 +193,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	authz := NewAuthzService(cfg.Store, cfg.Policy)
+	if mgr, ok := cfg.Policy.(*policy.Manager); ok && mgr != nil {
+		authz = NewAuthzService(cfg.Store, mgr, mgr.BootstrapAdmins()...)
+		registerPolicyRoutes(api, cfg.Store, mgr, authz)
+	}
 
 	registerTemplateRoutes(api, cfg.Store, authz)
 	registerInstanceRoutes(api, cfg.Store, authz)
@@ -267,7 +274,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	}
 
 	var mainHandler http.Handler = mux
-	if cfg.OIDCValidator != nil || cfg.Policy != nil || cfg.RequireAuth {
+	if cfg.OIDCValidator != nil || (cfg.Policy != nil && cfg.Policy.Current() != nil) || cfg.RequireAuth {
 		mw := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
 			JWTValidator: cfg.OIDCValidator,
 			KeyValidator: keyValidator,

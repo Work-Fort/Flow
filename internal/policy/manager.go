@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: Apache-2.0
+package policy
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/charmbracelet/log"
+	"github.com/google/uuid"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Provider supplies the active policy. A nil result means policy enforcement
+// is off (local development).
+type Provider interface {
+	Current() *Policy
+}
+
+var (
+	_ Provider = (*Reloader)(nil)
+	_ Provider = (*Manager)(nil)
+)
+
+// Policy sources reported by Manager.Snapshot.
+const (
+	SourceDatabase = "database"
+	SourceFile     = "file"
+	SourceEmpty    = "empty"
+)
+
+// Revision sources.
+const (
+	RevisionImport   = "import"
+	RevisionAPI      = "api"
+	RevisionRollback = "rollback"
+	RevisionAdminCLI = "admin_cli"
+)
+
+// Store is the persistence Manager needs.
+type Store interface {
+	domain.PolicyStore
+	RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error
+}
+
+// Caller identifies who is changing the policy.
+type Caller struct {
+	Name     string // recorded as the revision's actor
+	Subject  string
+	Username string
+	Groups   []string
+	// Offline marks direct database access (flow admin), which is trusted.
+	Offline bool
+}
+
+// Change describes one policy write.
+type Change struct {
+	Caller  Caller
+	Source  string
+	Comment string
+	// Expected, when set, must equal the latest revision (0 = none yet).
+	Expected *int64
+}
+
+// Snapshot is the active policy and where it came from.
+type Snapshot struct {
+	Policy   *Policy
+	Revision int64
+	Source   string
+	SHA256   string
+}
+
+type dbState struct {
+	policy   *Policy
+	revision int64
+	sha      string
+}
+
+// Manager serves the database policy when one exists, falling back to the
+// --policy-file reloader, and applies all runtime policy changes. It assumes
+// a single daemon writes the database; call Refresh after outside writes.
+type Manager struct {
+	store     Store
+	file      *Reloader
+	bootstrap []string
+	db        atomic.Pointer[dbState]
+	mu        sync.Mutex
+}
+
+// NewManager loads the latest database revision, if any. file may be nil.
+func NewManager(ctx context.Context, store Store, file *Reloader, bootstrapAdmins []string) (*Manager, error) {
+	m := &Manager{store: store, file: file}
+	for _, a := range bootstrapAdmins {
+		if a = strings.TrimSpace(a); a != "" {
+			m.bootstrap = append(m.bootstrap, a)
+		}
+	}
+	if err := m.load(ctx); err != nil {
+		return nil, err
+	}
+	if m.db.Load() != nil && file != nil {
+		log.Info("database policy is active; --policy-file is ignored and can be removed", "path", file.path)
+	}
+	return m, nil
+}
+
+func (m *Manager) load(ctx context.Context) error {
+	rev, err := m.store.GetLatestPolicyRevision(ctx)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load policy revision: %w", err)
+	}
+	pol, err := FromRevision(rev)
+	if err != nil {
+		return err
+	}
+	m.db.Store(&dbState{policy: pol, revision: rev.Revision, sha: rev.SHA256})
+	return nil
+}
+
+// Refresh re-reads the database, or the policy file while the database is empty.
+func (m *Manager) Refresh(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.load(ctx); err != nil {
+		return err
+	}
+	if m.db.Load() == nil && m.file != nil {
+		return m.file.Reload()
+	}
+	return nil
+}
+
+// BootstrapAdmins returns the principals that always hold every capability.
+func (m *Manager) BootstrapAdmins() []string { return slices.Clone(m.bootstrap) }
+
+// Current returns the active policy, or nil when nothing configures one.
+func (m *Manager) Current() *Policy {
+	if m == nil {
+		return nil
+	}
+	// Called on every authorization check, so no hashing here.
+	if s := m.db.Load(); s != nil {
+		return s.policy
+	}
+	if p := m.file.Current(); p != nil {
+		return p
+	}
+	if len(m.bootstrap) > 0 {
+		return &Policy{}
+	}
+	return nil
+}
+
+// Snapshot returns the active policy with its source.
+func (m *Manager) Snapshot() Snapshot {
+	if s := m.db.Load(); s != nil {
+		return Snapshot{Policy: s.policy, Revision: s.revision, Source: SourceDatabase, SHA256: s.sha}
+	}
+	if p := m.file.Current(); p != nil {
+		_, _, sum, err := encode(p)
+		if err != nil {
+			sum = ""
+		}
+		return Snapshot{Policy: p, Source: SourceFile, SHA256: sum}
+	}
+	return Snapshot{Policy: m.Current(), Source: SourceEmpty}
+}
+
+// Replace swaps in a whole document (PUT and import). Requires
+// policy:super_admin. It is the only write allowed while the file is active.
+func (m *Manager) Replace(ctx context.Context, c Change, next *Policy) (*domain.PolicyRevision, error) {
+	return m.apply(ctx, c, true, func(*Policy) (*Policy, error) { return next.Clone(), nil })
+}
+
+// Rollback re-commits an earlier revision as the newest one. Requires
+// policy:super_admin.
+func (m *Manager) Rollback(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, error) {
+	c.Source = RevisionRollback
+	return m.apply(ctx, c, true, func(*Policy) (*Policy, error) {
+		rev, err := m.store.GetPolicyRevision(ctx, revision)
+		if err != nil {
+			return nil, err
+		}
+		return FromRevision(rev)
+	})
+}
+
+// Mutate edits a copy of the database policy. Requires policy:operate, and
+// callers without policy:super_admin are limited by ValidateDelegatedChange.
+func (m *Manager) Mutate(ctx context.Context, c Change, edit func(*Policy) error) (*domain.PolicyRevision, error) {
+	return m.apply(ctx, c, false, func(before *Policy) (*Policy, error) {
+		next := before.Clone()
+		if err := edit(next); err != nil {
+			return nil, err
+		}
+		return next, nil
+	})
+}
+
+func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build func(*Policy) (*Policy, error)) (*domain.PolicyRevision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Authorize and diff against the stored revision, then append on top of
+	// exactly that revision.
+	if err := m.load(ctx); err != nil {
+		return nil, err
+	}
+	snap := m.Snapshot()
+	before := snap.Policy
+	super := c.Caller.Offline
+	if !c.Caller.Offline {
+		if before == nil {
+			return nil, fmt.Errorf("%w: no policy is active; set --bootstrap-admin or run `flow admin policy import`", domain.ErrInvalidState)
+		}
+		super = m.can(before, c.Caller, CapPolicySuperAdmin)
+		need := CapPolicyOperate
+		if fullDocument {
+			need = CapPolicySuperAdmin
+		}
+		if !super && (fullDocument || !m.can(before, c.Caller, CapPolicyOperate)) {
+			return nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
+		}
+	}
+	if !fullDocument && snap.Source == SourceFile {
+		return nil, fmt.Errorf("%w: policy is served from --policy-file; run `flow policy import` first", domain.ErrInvalidState)
+	}
+	if c.Expected != nil && *c.Expected != snap.Revision {
+		return nil, fmt.Errorf("%w: policy revision conflict (expected %d, latest %d)", domain.ErrInvalidState, *c.Expected, snap.Revision)
+	}
+	if before == nil {
+		before = &Policy{}
+	}
+
+	next, err := build(before)
+	if err != nil {
+		return nil, err
+	}
+	next.normalize()
+	if err := next.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	if !super {
+		if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
+			return nil, err
+		}
+	}
+
+	groupsJSON, rulesJSON, sum, err := encode(next)
+	if err != nil {
+		return nil, err
+	}
+	rev, err := m.store.AppendPolicyRevision(ctx, snap.Revision, &domain.PolicyRevision{
+		GroupsJSON: groupsJSON, RulesJSON: rulesJSON, Source: c.Source,
+		Actor: c.Caller.Name, Comment: c.Comment, SHA256: sum,
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.db.Store(&dbState{policy: next, revision: rev.Revision, sha: rev.SHA256})
+	m.audit(ctx, rev, snap.Revision)
+	return rev, nil
+}
+
+func (m *Manager) can(p *Policy, c Caller, capability string) bool {
+	return IsBootstrapAdmin(m.bootstrap, c.Subject, c.Username) ||
+		p.Can(c.Subject, c.Username, c.Groups, capability, "", "")
+}
+
+// IsBootstrapAdmin reports whether subject or username is a bootstrap admin.
+func IsBootstrapAdmin(admins []string, subject, username string) bool {
+	return (subject != "" && slices.Contains(admins, subject)) ||
+		(username != "" && slices.Contains(admins, username))
+}
+
+func (m *Manager) audit(ctx context.Context, rev *domain.PolicyRevision, previous int64) {
+	typ := domain.AuditEventPolicyUpdated
+	switch rev.Source {
+	case RevisionImport, RevisionAdminCLI:
+		typ = domain.AuditEventPolicyImported
+	case RevisionRollback:
+		typ = domain.AuditEventPolicyRolledBack
+	}
+	payload, err := json.Marshal(map[string]any{
+		"actor": rev.Actor, "source": rev.Source, "previous_revision": previous,
+		"revision": rev.Revision, "sha256": rev.SHA256,
+	})
+	if err == nil {
+		err = m.store.RecordAuditEvent(ctx, &domain.AuditEvent{Type: typ, AgentName: rev.Actor, Payload: payload})
+	}
+	if err != nil {
+		log.Error("record policy audit event", "revision", rev.Revision, "err", err)
+	}
+}
+
+// Clone returns a deep copy.
+func (p *Policy) Clone() *Policy {
+	out := &Policy{Groups: map[string][]string{}, Flow: []Rule{}}
+	if p == nil {
+		return out
+	}
+	for g, members := range p.Groups {
+		out.Groups[g] = slices.Clone(members)
+	}
+	for _, r := range p.Flow {
+		r.Principals = slices.Clone(r.Principals)
+		r.Capabilities = slices.Clone(r.Capabilities)
+		out.Flow = append(out.Flow, r)
+	}
+	return out
+}
+
+// NewRuleID returns an unused stable rule identifier.
+func NewRuleID() string {
+	return "polr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+}
+
+// normalize sorts and dedupes group members and gives every rule an ID.
+func (p *Policy) normalize() {
+	for g, members := range p.Groups {
+		p.Groups[g] = append([]string{}, uniqueSorted(members)...)
+	}
+	for i := range p.Flow {
+		if p.Flow[i].ID == "" {
+			p.Flow[i].ID = NewRuleID()
+		}
+	}
+}
+
+func encode(p *Policy) (groups, rules json.RawMessage, sum string, err error) {
+	c := p.Clone()
+	if groups, err = json.Marshal(c.Groups); err != nil {
+		return nil, nil, "", fmt.Errorf("encode groups: %w", err)
+	}
+	if rules, err = json.Marshal(c.Flow); err != nil {
+		return nil, nil, "", fmt.Errorf("encode rules: %w", err)
+	}
+	doc, err := json.Marshal(c)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("encode policy: %w", err)
+	}
+	h := sha256.Sum256(doc)
+	return groups, rules, hex.EncodeToString(h[:]), nil
+}
+
+// FromRevision decodes a stored revision.
+func FromRevision(rev *domain.PolicyRevision) (*Policy, error) {
+	doc, err := json.Marshal(map[string]json.RawMessage{"groups": rev.GroupsJSON, "flow": rev.RulesJSON})
+	if err != nil {
+		return nil, fmt.Errorf("decode policy revision %d: %w", rev.Revision, err)
+	}
+	p, err := Parse(doc)
+	if err != nil {
+		return nil, fmt.Errorf("decode policy revision %d: %w", rev.Revision, err)
+	}
+	return p, nil
+}

@@ -29,4 +29,8 @@ flow items create <instance-id> --title "Fix race" --description-file - < notes.
 flow items transition <item-id> --transition <transition-id>
 flow approve <item-id> --comment "Verified tests"
 flow reject <item-id> --comment "Needs rebase"
+flow policy show                       # policy:read
+flow policy groups add-member <group> <principal>   # policy:operate
+flow policy rules list
+flow policy import permissions.hujson  # policy:super_admin
 ```

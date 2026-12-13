@@ -35,7 +35,22 @@ var KnownCapabilities = map[string]struct{}{
 	// forge:merge gates transitions carrying a merge_pr hook (server-side
 	// merge of Flow-opened PRs with Flow's GitHub credentials).
 	"forge:merge": {},
+	// Runtime policy administration (global: only project "*" rules grant
+	// these). super_admin implies operate, and operate implies read.
+	CapPolicyRead:       {},
+	CapPolicyOperate:    {},
+	CapPolicySuperAdmin: {},
 }
+
+// Policy administration capabilities.
+const (
+	CapPolicyRead = "policy:read"
+	// CapPolicyOperate allows delegated changes, limited by
+	// ValidateDelegatedChange.
+	CapPolicyOperate = "policy:operate"
+	// CapPolicySuperAdmin allows any policy change.
+	CapPolicySuperAdmin = "policy:super_admin"
+)
 
 // Policy defines coarse group memberships and Flow capability rules loaded from HuJSON.
 // Top-level keys owned by other services (such as "channels", "hive", or "nexus")
@@ -47,6 +62,8 @@ type Policy struct {
 
 // Rule grants capabilities on matching projects to matching principals.
 type Rule struct {
+	ID           string   `json:"id,omitempty"`
+	Description  string   `json:"description,omitempty"`
 	Project      string   `json:"project"`
 	Principals   []string `json:"principals"`
 	Capabilities []string `json:"capabilities"`
@@ -75,16 +92,6 @@ func Parse(data []byte) (*Policy, error) {
 		if err := decodeStrict(rawGroups, &p.Groups); err != nil {
 			return nil, fmt.Errorf("decode groups: %w", err)
 		}
-		for gName, members := range p.Groups {
-			if strings.TrimSpace(gName) == "" {
-				return nil, fmt.Errorf("groups: empty group name")
-			}
-			for i, m := range members {
-				if strings.TrimSpace(m) == "" {
-					return nil, fmt.Errorf("groups[%q][%d]: empty member", gName, i)
-				}
-			}
-		}
 	}
 
 	if rawFlow, ok := top["flow"]; ok && !isNullJSON(rawFlow) {
@@ -93,41 +100,67 @@ func Parse(data []byte) (*Policy, error) {
 		}
 	}
 
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Validate checks group names, members, and rules.
+func (p *Policy) Validate() error {
+	for gName, members := range p.Groups {
+		if strings.TrimSpace(gName) == "" {
+			return fmt.Errorf("groups: empty group name")
+		}
+		for i, m := range members {
+			if strings.TrimSpace(m) == "" {
+				return fmt.Errorf("groups[%q][%d]: empty member", gName, i)
+			}
+		}
+	}
+
+	ids := make(map[string]struct{}, len(p.Flow))
 	for i, rule := range p.Flow {
+		if rule.ID != "" {
+			if _, dup := ids[rule.ID]; dup {
+				return fmt.Errorf("flow[%d]: duplicate rule id %q", i, rule.ID)
+			}
+			ids[rule.ID] = struct{}{}
+		}
 		if strings.TrimSpace(rule.Project) == "" {
-			return nil, fmt.Errorf("flow[%d]: project pattern is required", i)
+			return fmt.Errorf("flow[%d]: project pattern is required", i)
 		}
 		if rule.Project != "*" && rule.Project != "self" {
 			if _, err := path.Match(rule.Project, "probe"); err != nil {
-				return nil, fmt.Errorf("flow[%d]: invalid project glob %q: %w", i, rule.Project, err)
+				return fmt.Errorf("flow[%d]: invalid project glob %q: %w", i, rule.Project, err)
 			}
 		}
 		if len(rule.Principals) == 0 {
-			return nil, fmt.Errorf("flow[%d]: principals must not be empty", i)
+			return fmt.Errorf("flow[%d]: principals must not be empty", i)
 		}
 		for j, pr := range rule.Principals {
 			pr = strings.TrimSpace(pr)
 			if pr == "" {
-				return nil, fmt.Errorf("flow[%d].principals[%d]: principal must not be empty", i, j)
+				return fmt.Errorf("flow[%d].principals[%d]: principal must not be empty", i, j)
 			}
 			if strings.HasPrefix(pr, "group:") && strings.TrimSpace(strings.TrimPrefix(pr, "group:")) == "" {
-				return nil, fmt.Errorf("flow[%d].principals[%d]: group name must not be empty", i, j)
+				return fmt.Errorf("flow[%d].principals[%d]: group name must not be empty", i, j)
 			}
 		}
 		if len(rule.Capabilities) == 0 {
-			return nil, fmt.Errorf("flow[%d]: capabilities must not be empty", i)
+			return fmt.Errorf("flow[%d]: capabilities must not be empty", i)
 		}
 		for j, capName := range rule.Capabilities {
 			if capName == "*" {
 				continue
 			}
 			if _, ok := KnownCapabilities[capName]; !ok {
-				return nil, fmt.Errorf("flow[%d].capabilities[%d]: unknown capability %q", i, j, capName)
+				return fmt.Errorf("flow[%d].capabilities[%d]: unknown capability %q", i, j, capName)
 			}
 		}
 	}
 
-	return p, nil
+	return nil
 }
 
 func isNullJSON(raw json.RawMessage) bool {
@@ -241,6 +274,16 @@ func matchCapability(caps []string, want string) bool {
 	for _, c := range caps {
 		if c == "*" || c == want {
 			return true
+		}
+		switch want {
+		case CapPolicyRead:
+			if c == CapPolicyOperate || c == CapPolicySuperAdmin {
+				return true
+			}
+		case CapPolicyOperate:
+			if c == CapPolicySuperAdmin {
+				return true
+			}
 		}
 	}
 	return false
