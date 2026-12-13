@@ -42,8 +42,8 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 
 // SpawnWorker boots worker-<work item> on a Nexus node: it clones the warm
 // MasterDrive and the SecretsDrive into private per-item drives, creates the
-// VM (untagged, so the reaper may collect it), attaches both clones and starts
-// it. A worker that is already running is returned as-is; a stale stopped
+// VM (untagged, so the reaper may collect it), attaches both clones (secrets
+// read-only) and starts it. A worker that is already running is returned as-is; a stale stopped
 // worker or leftover clones are removed first so a re-entry (rework) starts
 // from fresh state. Partial progress is rolled back on failure.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
@@ -108,6 +108,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	type cloneBody struct {
 		SourceVolumeRef string `json:"source_volume_ref"`
 		Name            string `json:"name"`
+		AllowLive       bool   `json:"allow_live,omitempty"`
 	}
 	var created []string // cleanup paths, newest last
 	rollback := func(origErr error) error {
@@ -122,7 +123,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	var work struct {
 		ID string `json:"id"`
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.MasterDrive, Name: workName}, &work); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.MasterDrive, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
 	}
 	created = append(created, "/v1/drives/"+workName)
@@ -151,13 +152,14 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	// before the clones; deleting a stopped VM detaches its drives.
 	created = append(created, "/v1/vms/"+vmName)
 
-	attach := struct {
-		VMID string `json:"vm_id"`
-	}{VMID: vm.ID}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/"+workName+"/attach", attach, nil); err != nil {
+	type attachBody struct {
+		VMID     string `json:"vm_id"`
+		ReadOnly bool   `json:"read_only,omitempty"`
+	}
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+workName+"/attach", attachBody{VMID: vm.ID}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach work drive: %w", err))
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attach, nil); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attachBody{VMID: vm.ID, ReadOnly: true}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.ID+"/start", nil, nil); err != nil {

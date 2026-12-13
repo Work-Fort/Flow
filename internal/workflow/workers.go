@@ -52,6 +52,9 @@ type runtimeInstanceConfig struct {
 	MasterDrive string `json:"master_drive"`
 	// SecretsDrive is the repo secrets drive to clone (default <repo>-secrets).
 	SecretsDrive string `json:"secrets_drive"`
+	// AllowLiveMaster permits a crash-consistent clone of a master drive
+	// that a running VM holds read-write (default true).
+	AllowLiveMaster *bool `json:"allow_live_master"`
 	// NodeURL pins placement to one configured Nexus endpoint.
 	NodeURL string `json:"node_url"`
 	// Image overrides the daemon --nexus-vm-image.
@@ -194,15 +197,17 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	if image == "" {
 		image = d.Image
 	}
+	allowLiveMaster := cfg.AllowLiveMaster == nil || *cfg.AllowLiveMaster
 	return domain.WorkerSpec{
-		WorkItemID:   item.ID,
-		InstanceID:   item.InstanceID,
-		MasterDrive:  master,
-		SecretsDrive: secrets,
-		NodeURL:      strings.TrimSpace(cfg.NodeURL),
-		Image:        image,
-		Env:          env,
-		Shares:       slices.Clone(shares),
+		WorkItemID:      item.ID,
+		InstanceID:      item.InstanceID,
+		MasterDrive:     master,
+		SecretsDrive:    secrets,
+		AllowLiveMaster: allowLiveMaster,
+		NodeURL:         strings.TrimSpace(cfg.NodeURL),
+		Image:           image,
+		Env:             env,
+		Shares:          slices.Clone(shares),
 	}
 }
 
