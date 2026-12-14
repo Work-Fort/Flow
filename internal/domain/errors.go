@@ -47,6 +47,11 @@ var (
 	// the work item stays at its from-step for a retry.
 	ErrHookFailed = errors.New("integration hook failed")
 
+	// ErrStaleWrite is returned when an optimistic-concurrency check
+	// fails: the caller's expected updated_at no longer matches the
+	// stored row, so the write was refused without mutating anything.
+	ErrStaleWrite = errors.New("stale write: resource was modified concurrently")
+
 	ErrEventNotInVocabulary = errors.New("event not in vocabulary")
 	ErrProjectHasBot        = errors.New("project still has a bound bot")
 	ErrBotKeyMissing        = errors.New("bot key file missing")

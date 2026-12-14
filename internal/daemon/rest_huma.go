@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,8 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrPermissionDenied):
 		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrProjectHasBot):
+		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrStaleWrite):
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrInvalidState):
 		return huma.NewError(http.StatusConflict, err.Error())
@@ -96,6 +99,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 	return templateDetailResponse{
 		ID: t.ID, Name: t.Name, Description: t.Description, Version: t.Version,
 		Steps: steps, Transitions: transitions, IntegrationHooks: hooks,
+		UIConfig:  t.UIConfig,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -103,6 +107,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 func templateHeaderToResponse(t *domain.WorkflowTemplate) templateResponse {
 	return templateResponse{
 		ID: t.ID, Name: t.Name, Description: t.Description, Version: t.Version,
+		UIConfig:  t.UIConfig,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -118,6 +123,7 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 		ID: i.ID, TemplateID: i.TemplateID, TemplateVersion: i.TemplateVersion,
 		TeamID: i.TeamID, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
 		IntegrationConfigs: cfgs,
+		UIConfig:           i.UIConfig,
 		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
 }
@@ -198,11 +204,16 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
 			return nil, err
 		}
+		uiCfg, err := parseUIConfig(input.Body.UIConfig)
+		if err != nil {
+			return nil, err
+		}
 		t := &domain.WorkflowTemplate{
 			ID:          NewID("tpl"),
 			Name:        input.Body.Name,
 			Description: input.Body.Description,
 			Version:     1,
+			UIConfig:    uiCfg,
 		}
 		if err := store.CreateTemplate(ctx, t); err != nil {
 			return nil, mapDomainErr(err)
@@ -241,9 +252,16 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
 			return nil, err
 		}
+		uiCfg, err := parseUIConfig(input.Body.UIConfig)
+		if err != nil {
+			return nil, err
+		}
 		existing, err := store.GetTemplate(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if input.Body.UIConfig != nil {
+			existing.UIConfig = uiCfg
 		}
 		if input.Body.Name != "" {
 			existing.Name = input.Body.Name
@@ -386,6 +404,10 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveProjectName(ctx, input.Body.ProjectID)); err != nil {
 			return nil, err
 		}
+		uiCfg, err := parseUIConfig(input.Body.UIConfig)
+		if err != nil {
+			return nil, err
+		}
 		// Snapshot template version
 		tmpl, err := store.GetTemplate(ctx, input.Body.TemplateID)
 		if err != nil {
@@ -401,6 +423,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			Name:               input.Body.Name,
 			Status:             domain.InstanceStatusActive,
 			IntegrationConfigs: toDomainIntegrationConfigs(instID, input.Body.IntegrationConfigs),
+			UIConfig:           uiCfg,
 		}
 		if err := store.CreateInstance(ctx, inst); err != nil {
 			return nil, mapDomainErr(err)
@@ -439,9 +462,16 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProjectName(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		uiCfg, err := parseUIConfig(input.Body.UIConfig)
+		if err != nil {
+			return nil, err
+		}
 		existing, err := store.GetInstance(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if input.Body.UIConfig != nil {
+			existing.UIConfig = uiCfg
 		}
 		if input.Body.Name != "" {
 			existing.Name = input.Body.Name
@@ -572,26 +602,22 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		existing, err := store.GetWorkItem(ctx, input.ID)
-		if err != nil {
-			return nil, mapDomainErr(err)
+		patch := &domain.WorkItemPatch{
+			Title:             input.Body.Title,
+			Description:       input.Body.Description,
+			AssignedAgentID:   input.Body.AssignedAgentID,
+			Fields:            input.Body.Fields,
+			FieldsPatch:       input.Body.FieldsPatch,
+			ExpectedUpdatedAt: input.Body.ExpectedUpdatedAt,
 		}
-		if input.Body.Title != "" {
-			existing.Title = input.Body.Title
+		if input.Body.Priority != nil {
+			pr := domain.Priority(*input.Body.Priority)
+			patch.Priority = &pr
 		}
-		if input.Body.Description != "" {
-			existing.Description = input.Body.Description
+		if err := patch.Validate(); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
-		if input.Body.AssignedAgentID != nil {
-			existing.AssignedAgentID = *input.Body.AssignedAgentID
-		}
-		if input.Body.Fields != nil {
-			existing.Fields = input.Body.Fields
-		}
-		if err := store.UpdateWorkItem(ctx, existing); err != nil {
-			return nil, mapDomainErr(err)
-		}
-		updated, err := store.GetWorkItem(ctx, input.ID)
+		updated, err := store.PatchWorkItem(ctx, input.ID, patch)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -835,4 +861,21 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		return &ApprovalListOutput{Body: resp}, nil
 	})
+}
+
+// parseUIConfig validates an optional ui_config request value. Flow is
+// UI-agnostic: it accepts any JSON object verbatim (or null to clear)
+// and never inspects its contents. Returns nil for omitted or null.
+func parseUIConfig(raw json.RawMessage) (json.RawMessage, error) {
+	if raw == nil || domain.IsJSONNull(raw) {
+		return nil, nil
+	}
+	if !domain.IsJSONObject(raw) {
+		return nil, huma.Error422UnprocessableEntity("ui_config must be a JSON object or null")
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return nil, huma.Error422UnprocessableEntity("ui_config must be a JSON object or null")
+	}
+	return buf.Bytes(), nil
 }

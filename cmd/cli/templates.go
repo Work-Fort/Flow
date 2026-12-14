@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -149,21 +150,29 @@ func newTemplatesGetCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
-	var name, desc string
+	var name, desc, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create an empty workflow template",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			payload := map[string]any{
+				"name":        name,
+				"description": desc,
+			}
+			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
+			if err != nil {
+				return err
+			}
+			if uiSet {
+				payload["ui_config"] = uiCfg
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
 			}
 			var out templateDetail
-			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/templates", map[string]string{
-				"name":        name,
-				"description": desc,
-			}, &out)
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/templates", payload, &out)
 			if err != nil {
 				return err
 			}
@@ -176,23 +185,37 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Template name (required)")
 	cmd.Flags().StringVar(&desc, "description", "", "Template description")
+	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("name")
 	return cmd
 }
 
 func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var bodyInline, bodyFile string
+	var bodyInline, bodyFile, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "update <template-id>",
-		Short: "Patch a workflow template using JSON payload (--body or --body-file -)",
+		Short: "Patch a workflow template using JSON payload (--body or --body-file -) and/or --ui-config",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			payload, set, err := readJSONInput(bodyInline, bodyFile, c.Flags().Changed("body"), c.Flags().Changed("body-file"), c.InOrStdin())
+			body, set, err := readJSONInput(bodyInline, bodyFile, c.Flags().Changed("body"), c.Flags().Changed("body-file"), c.InOrStdin())
 			if err != nil {
 				return err
 			}
-			if !set || len(payload) == 0 {
-				return fmt.Errorf("specify --body or --body-file with a JSON patch")
+			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
+			if err != nil {
+				return err
+			}
+			if (!set || len(body) == 0) && !uiSet {
+				return fmt.Errorf("specify --body, --body-file or --ui-config with a JSON patch")
+			}
+			payload := map[string]json.RawMessage{}
+			if len(body) > 0 {
+				if err := json.Unmarshal(body, &payload); err != nil {
+					return fmt.Errorf("parse body: must be a JSON object: %w", err)
+				}
+			}
+			if uiSet {
+				payload["ui_config"] = uiCfg
 			}
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -212,6 +235,7 @@ func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&bodyInline, "body", "", "JSON patch payload")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to JSON patch file (or - for stdin)")
+	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd
 }
 

@@ -15,12 +15,13 @@ type IDPathInput struct {
 // --- templates ---
 
 type templateResponse struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Version     int       `json:"version"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Version     int             `json:"version"`
+	UIConfig    json.RawMessage `json:"ui_config"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 type stepResponse struct {
@@ -86,6 +87,7 @@ type templateDetailResponse struct {
 	Steps            []stepResponse       `json:"steps"`
 	Transitions      []transitionResponse `json:"transitions"`
 	IntegrationHooks []integrationHookIO  `json:"integration_hooks,omitempty"`
+	UIConfig         json.RawMessage      `json:"ui_config"`
 	CreatedAt        time.Time            `json:"created_at"`
 	UpdatedAt        time.Time            `json:"updated_at"`
 }
@@ -100,8 +102,9 @@ type TemplateListOutput struct {
 
 type CreateTemplateInput struct {
 	Body struct {
-		Name        string `json:"name" doc:"Template name" minLength:"1"`
-		Description string `json:"description,omitempty" doc:"Template description"`
+		Name        string          `json:"name" doc:"Template name" minLength:"1"`
+		Description string          `json:"description,omitempty" doc:"Template description"`
+		UIConfig    json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
 	}
 }
 
@@ -120,6 +123,9 @@ type PatchTemplateInput struct {
 		Transitions []transitionInput `json:"transitions,omitempty"`
 		// IntegrationHooks, when non-nil, REPLACES the template's hook set.
 		IntegrationHooks []integrationHookIO `json:"integration_hooks,omitempty"`
+		// UIConfig: omitted leaves it unchanged, null clears it, an
+		// object replaces it.
+		UIConfig json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
 	}
 }
 
@@ -162,6 +168,7 @@ type instanceResponse struct {
 	Name               string                `json:"name"`
 	Status             string                `json:"status"`
 	IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty"`
+	UIConfig           json.RawMessage       `json:"ui_config"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
 }
@@ -185,6 +192,7 @@ type CreateInstanceInput struct {
 		ProjectID          string                `json:"project_id,omitempty" doc:"Project ID (optional — links instance to a project)"`
 		Name               string                `json:"name" doc:"Instance name" minLength:"1"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Adapter integration configs"`
+		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
 	}
 }
 
@@ -194,6 +202,7 @@ type PatchInstanceInput struct {
 		Name               string                `json:"name,omitempty" doc:"Instance name"`
 		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
+		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
 	}
 }
 
@@ -266,10 +275,15 @@ type CreateWorkItemInput struct {
 type PatchWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		Title           string          `json:"title,omitempty" doc:"Work item title"`
-		Description     string          `json:"description,omitempty" doc:"Work item description"`
-		AssignedAgentID *string         `json:"assigned_agent_id,omitempty" doc:"Assigned agent ID (empty string to unassign)"`
-		Fields          json.RawMessage `json:"fields,omitempty" doc:"Custom fields"`
+		Title           *string                    `json:"title,omitempty" doc:"Work item title (must not be empty or whitespace when provided)"`
+		Description     *string                    `json:"description,omitempty" doc:"Work item description (empty string clears it; omit to leave unchanged)"`
+		AssignedAgentID *string                    `json:"assigned_agent_id,omitempty" doc:"Assigned agent ID (empty string to unassign)"`
+		Priority        *string                    `json:"priority,omitempty" doc:"Priority" enum:"critical,high,normal,low"`
+		Fields          json.RawMessage            `json:"fields,omitempty" doc:"Custom fields (replaces the whole object; mutually exclusive with fields_patch)"`
+		FieldsPatch     map[string]json.RawMessage `json:"fields_patch,omitempty" doc:"Per-key merge onto existing fields; a null value deletes the key (mutually exclusive with fields)"`
+		// ExpectedUpdatedAt enables optimistic concurrency: the update
+		// is refused with 409 when it does not match the stored item.
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty" doc:"Optimistic concurrency guard: the item's current updated_at; a mismatch returns 409 Conflict without changes"`
 	}
 }
 

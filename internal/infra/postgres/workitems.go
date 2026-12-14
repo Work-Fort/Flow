@@ -16,7 +16,7 @@ import (
 )
 
 func (s *Store) CreateWorkItem(ctx context.Context, w *domain.WorkItem) error {
-	now := time.Now().UTC()
+	now := domain.NormalizeTimestamp(time.Now())
 	if w.CreatedAt.IsZero() {
 		w.CreatedAt = now
 	}
@@ -175,9 +175,10 @@ func (s *Store) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 		fields = json.RawMessage("{}")
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, updated_at = NOW()
-		WHERE id = $7`,
-		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ID)
+		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, updated_at = $7
+		WHERE id = $8`,
+		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields),
+		domain.NormalizeTimestamp(time.Now()), w.ID)
 	if err != nil {
 		return fmt.Errorf("update work_item: %w", err)
 	}

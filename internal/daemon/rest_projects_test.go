@@ -157,6 +157,9 @@ func (s *minimalFakeStore) ListWorkItemsByProject(context.Context, string) ([]*d
 func (s *minimalFakeStore) UpdateWorkItem(context.Context, *domain.WorkItem) error {
 	panic("unimplemented")
 }
+func (s *minimalFakeStore) PatchWorkItem(context.Context, string, *domain.WorkItemPatch) (*domain.WorkItem, error) {
+	panic("unimplemented")
+}
 func (s *minimalFakeStore) RecordTransition(context.Context, *domain.TransitionHistory) error {
 	panic("unimplemented")
 }
