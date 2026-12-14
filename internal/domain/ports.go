@@ -40,6 +40,11 @@ type WorkItemStore interface {
 	// ListWorkItemsByProject returns all work items for instances bound to the given project.
 	ListWorkItemsByProject(ctx context.Context, projectID string) ([]*WorkItem, error)
 	UpdateWorkItem(ctx context.Context, w *WorkItem) error
+	// PatchWorkItem applies p to the stored work item atomically
+	// (read, check ExpectedUpdatedAt, apply, write in one transaction)
+	// and returns the updated item. Returns ErrStaleWrite when
+	// p.ExpectedUpdatedAt is set and does not match the stored row.
+	PatchWorkItem(ctx context.Context, id string, p *WorkItemPatch) (*WorkItem, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

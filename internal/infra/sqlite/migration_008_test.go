@@ -59,6 +59,10 @@ func TestMigration008_UpgradesExistingDualForgeTemplate(t *testing.T) {
 			t.Fatalf("up to 8: %v", err)
 		}
 	}
+	// Restore the latest schema so the current store code can read rows.
+	if err := goose.Up(s.db, "migrations"); err != nil {
+		t.Fatalf("up to latest: %v", err)
+	}
 
 	got, err := s.GetTemplate(ctx, tid)
 	if err != nil {

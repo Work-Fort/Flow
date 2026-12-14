@@ -112,7 +112,7 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
-	var templateID, teamID, projectID, name, cfgInline, cfgFile string
+	var templateID, teamID, projectID, name, cfgInline, cfgFile, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workflow instance",
@@ -137,6 +137,13 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 				}
 				payload["integration_configs"] = cfgs
 			}
+			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
+			if err != nil {
+				return err
+			}
+			if uiSet {
+				payload["ui_config"] = uiCfg
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
@@ -159,6 +166,7 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Instance name (required)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of integration_configs")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
+	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("template")
 	_ = cmd.MarkFlagRequired("team")
 	_ = cmd.MarkFlagRequired("name")
@@ -166,7 +174,7 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var name, status, cfgInline, cfgFile string
+	var name, status, cfgInline, cfgFile, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "update <instance-id>",
 		Short: "Update a workflow instance",
@@ -190,6 +198,13 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 				}
 				payload["integration_configs"] = cfgs
 			}
+			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
+			if err != nil {
+				return err
+			}
+			if uiSet {
+				payload["ui_config"] = uiCfg
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
@@ -210,5 +225,6 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "Status (active, paused, completed, archived)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of replacement integration_configs")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
+	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd
 }

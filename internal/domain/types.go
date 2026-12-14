@@ -45,8 +45,11 @@ type WorkflowTemplate struct {
 	Transitions      []Transition      `json:"transitions"`
 	RoleMappings     []RoleMapping     `json:"role_mappings"`
 	IntegrationHooks []IntegrationHook `json:"integration_hooks"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
+	// stores and returns it verbatim and never interprets its contents.
+	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 type Step struct {
@@ -105,8 +108,11 @@ type WorkflowInstance struct {
 	Name               string              `json:"name"`
 	Status             InstanceStatus      `json:"status"`
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
+	// stores and returns it verbatim and never interprets its contents.
+	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 type IntegrationConfig struct {
