@@ -416,11 +416,15 @@ func TestWorkerNotifyChannel_Resolution(t *testing.T) {
 		inst *domain.WorkflowInstance
 		want string
 	}{
-		{"repo", `{"combine_repo":"org/flow.git"}`, runtimeInstanceConfig{}, inst, "flow"},
-		{"project", `{"combine_repo":"flow"}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "scope"},
-		{"chat", `{}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1", IntegrationConfigs: []domain.IntegrationConfig{
+		{"project_fallback", `{}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "scope"},
+		{"combine_repo_over_project", `{}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1", IntegrationConfigs: []domain.IntegrationConfig{
+			{AdapterType: "combine", Config: json.RawMessage(`{"repo":"hive"}`)}}}, "hive"},
+		{"item_repo_over_project", `{"combine_repo":"org/flow.git"}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "flow"},
+		{"runtime_repo_over_project", `{}`, runtimeInstanceConfig{Repo: "adjutant"}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "adjutant"},
+		{"chat", `{"combine_repo":"flow"}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1", IntegrationConfigs: []domain.IntegrationConfig{
+			{AdapterType: "combine", Config: json.RawMessage(`{"repo":"hive"}`)},
 			{AdapterType: "chat", Config: json.RawMessage(`{"channel":"#chatcfg"}`)}}}, "chatcfg"},
-		{"runtime", `{}`, runtimeInstanceConfig{NotifyChannel: "rt"}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "rt"},
+		{"runtime", `{"combine_repo":"flow"}`, runtimeInstanceConfig{NotifyChannel: "rt"}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "rt"},
 		{"item", `{"notify_channel":"#mine"}`, runtimeInstanceConfig{NotifyChannel: "rt"}, inst, "mine"},
 	}
 	for _, c := range cases {
