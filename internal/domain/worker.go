@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+package domain
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+)
+
+// Worker runtime states reported by WorkerInspector implementations. Drivers
+// pass their runtime's own state string through; these are the values Flow
+// interprets.
+const (
+	WorkerStateRunning = "running"
+	WorkerStateStopped = "stopped"
+	WorkerStateExited  = "exited"
+	WorkerStateFailed  = "failed"
+	// WorkerStateMissing is never returned by a driver (it returns
+	// ErrNotFound); Flow reports it for a worker that no longer exists.
+	WorkerStateMissing = "missing"
+)
+
+// WorkerStateDead reports whether state means the worker is no longer
+// running and will not come back by itself.
+func WorkerStateDead(state string) bool {
+	switch state {
+	case WorkerStateStopped, WorkerStateExited, WorkerStateFailed, "crashed", "error", "dead":
+		return true
+	}
+	return false
+}
+
+// Worker event types delivered by WorkerEventWatcher.
+const (
+	WorkerEventExited = "exited"
+	WorkerEventReaped = "reaped"
+)
+
+// ErrLogsUnavailable means the runtime cannot return a worker's logs: the
+// worker is gone, or the runtime does not support log retrieval.
+var ErrLogsUnavailable = errors.New("worker logs unavailable")
+
+// ErrWorkerEventsUnsupported means the runtime has no worker event stream.
+var ErrWorkerEventsUnsupported = errors.New("worker events unsupported")
+
+// WorkerStatus is the live state of one work item's worker runtime.
+type WorkerStatus struct {
+	WorkItemID   string     `json:"work_item_id"`
+	VMName       string     `json:"vm_name"`
+	VMID         string     `json:"vm_id,omitempty"`
+	Node         string     `json:"node,omitempty"`
+	State        string     `json:"state"`
+	WorkDrive    string     `json:"work_drive,omitempty"`
+	SecretsDrive string     `json:"secrets_drive,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty"`
+	LastExitCode *int       `json:"last_exit_code,omitempty"`
+	ExitReason   string     `json:"exit_reason,omitempty"`
+}
+
+// WorkerLogsOpts selects which worker logs to return.
+type WorkerLogsOpts struct {
+	// Tail limits output to the last Tail lines; 0 means the runtime default.
+	Tail int
+	// Follow keeps the stream open for new output until ctx ends.
+	Follow bool
+}
+
+// WorkerEvent is a lifecycle notification from the worker runtime.
+type WorkerEvent struct {
+	Type   string // WorkerEventExited or WorkerEventReaped
+	VMName string
+	VMID   string
+	// WorkItemID is empty when the driver cannot map the VM to a work item.
+	WorkItemID string
+	Node       string
+	ExitCode   *int
+	Reason     string
+	Timestamp  time.Time
+}
+
+// WorkerInspector is an optional extension of WorkerLauncher that reports on
+// a work item's worker. Every runtime that launches workers should implement
+// it.
+type WorkerInspector interface {
+	// InspectWorker returns ErrNotFound when the worker does not exist on
+	// any candidate node.
+	InspectWorker(ctx context.Context, workItemID, nodeURL string) (WorkerStatus, error)
+	// WorkerLogs returns ErrNotFound when the worker does not exist and
+	// ErrLogsUnavailable when the runtime cannot serve its logs.
+	WorkerLogs(ctx context.Context, workItemID, nodeURL string, opts WorkerLogsOpts) (io.ReadCloser, error)
+}
+
+// WorkerEventWatcher is an optional extension of WorkerLauncher that pushes
+// worker exit and reap events. The channel closes when ctx ends. Periodic
+// inspection remains the fallback, so an implementation may silently deliver
+// nothing when its runtime has no event stream.
+type WorkerEventWatcher interface {
+	WatchWorkerEvents(ctx context.Context, nodeURL string) (<-chan WorkerEvent, error)
+}

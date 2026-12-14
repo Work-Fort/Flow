@@ -1,0 +1,768 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Worker liveness defaults.
+const (
+	DefaultWorkerLivenessInterval = 30 * time.Second
+	DefaultWorkerSpawnGrace       = 2 * time.Minute
+)
+
+// Crash log snapshot bounds: the last crashLogTailLines lines, at most
+// crashLogMaxBytes bytes.
+const (
+	crashLogTailLines = 200
+	crashLogMaxBytes  = 16 << 10
+)
+
+// workerNoticeTimeout bounds one chat post.
+const workerNoticeTimeout = 15 * time.Second
+
+// Log sources reported by ItemWorkerLogs.
+const (
+	WorkerLogSourceLive     = "live"
+	WorkerLogSourceSnapshot = "snapshot"
+)
+
+// WithWorkerLiveness sets the liveness sweep period (<= 0 disables the
+// periodic sweep; runtime events still trigger checks) and the grace period
+// after a spawn during which the sweep leaves a worker alone.
+func (s *Service) WithWorkerLiveness(interval, spawnGrace time.Duration) *Service {
+	if s.workers == nil {
+		return s
+	}
+	s.workers.livenessInterval = max(interval, 0)
+	if spawnGrace >= 0 {
+		s.workers.spawnGrace = spawnGrace
+	}
+	return s
+}
+
+// workerLifecycle lists the audit events that make up a worker's history.
+var workerLifecycle = map[domain.AuditEventType]bool{
+	domain.AuditEventWorkerSpawned:     true,
+	domain.AuditEventWorkerSpawnFailed: true,
+	domain.AuditEventWorkerTornDown:    true,
+	domain.AuditEventWorkerExited:      true,
+	domain.AuditEventWorkerReaped:      true,
+	domain.AuditEventWorkerRestarted:   true,
+	domain.AuditEventWorkerStopped:     true,
+}
+
+// workerHistory summarizes one work item's worker lifecycle audit events.
+// The audit trail is the dedup state: the liveness sweep only acts on a
+// worker whose latest lifecycle event is worker_spawned, and records
+// worker_exited/worker_reaped before it notifies, so neither a repeat sweep
+// nor a daemon restart notifies twice for the same spawn.
+type workerHistory struct {
+	latest      *domain.AuditEvent
+	spawned     *domain.AuditEvent // latest worker_spawned
+	spawnFailed *domain.AuditEvent // latest worker_spawn_failed
+	death       *domain.AuditEvent // latest worker_exited / worker_reaped
+	// deadSinceSpawn and stoppedSinceSpawn describe the current generation.
+	deadSinceSpawn    bool
+	stoppedSinceSpawn bool
+}
+
+func (h *workerHistory) add(e *domain.AuditEvent) {
+	h.latest = e
+	switch e.Type {
+	case domain.AuditEventWorkerSpawned:
+		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
+	case domain.AuditEventWorkerSpawnFailed:
+		h.spawnFailed = e
+	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
+		h.death, h.deadSinceSpawn = e, true
+	case domain.AuditEventWorkerStopped:
+		h.stoppedSinceSpawn = true
+	case domain.AuditEventWorkerRestarted:
+		h.stoppedSinceSpawn = false
+	}
+}
+
+// awaitingLiveness reports whether the current worker generation was spawned
+// and nothing has been recorded about it since.
+func (h *workerHistory) awaitingLiveness() bool {
+	return h != nil && h.latest != nil && h.latest.Type == domain.AuditEventWorkerSpawned
+}
+
+type eventPayload struct {
+	WorkItemID string `json:"work_item_id"`
+}
+
+// workerHistories reads an instance's worker lifecycle events, by work item.
+func (s *Service) workerHistories(ctx context.Context, instanceID string) (map[string]*workerHistory, error) {
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: instanceID})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*workerHistory{}
+	for _, e := range events {
+		if !workerLifecycle[e.Type] {
+			continue
+		}
+		var p eventPayload
+		if json.Unmarshal(e.Payload, &p) != nil || p.WorkItemID == "" {
+			continue
+		}
+		h := out[p.WorkItemID]
+		if h == nil {
+			h = &workerHistory{}
+			out[p.WorkItemID] = h
+		}
+		h.add(e)
+	}
+	return out, nil
+}
+
+// workerStepKeys maps the IDs of the template steps that keep a worker
+// alive to their keys.
+func workerStepKeys(tmpl *domain.WorkflowTemplate, cfg runtimeInstanceConfig) map[string]string {
+	keys := cfg.WorkerSteps
+	if len(keys) == 0 {
+		keys = DefaultWorkerSteps
+	}
+	out := map[string]string{}
+	if tmpl == nil {
+		return out
+	}
+	for _, st := range tmpl.Steps {
+		if slices.Contains(keys, st.Key) {
+			out[st.ID] = st.Key
+		}
+	}
+	return out
+}
+
+// WorkerInfo is Flow's view of one work item's worker: the live runtime state
+// merged with what Flow recorded (spawn errors, exit details, crash log
+// snapshot), so exited and cleaned-up workers stay diagnosable.
+type WorkerInfo struct {
+	WorkItemID    string `json:"work_item_id"`
+	InstanceID    string `json:"instance_id"`
+	Title         string `json:"title"`
+	StepID        string `json:"step_id"`
+	StepKey       string `json:"step_key,omitempty"`
+	InWorkerSteps bool   `json:"in_worker_steps"`
+	// State is the live runtime state when the worker exists, otherwise
+	// one of not_spawned, spawn_failed, exited, reaped, stopped, torn_down,
+	// missing or unknown (runtime unreachable).
+	State        string               `json:"state"`
+	Live         *domain.WorkerStatus `json:"live,omitempty"`
+	InspectError string               `json:"inspect_error,omitempty"`
+
+	LastEvent   string     `json:"last_event,omitempty"`
+	LastEventAt *time.Time `json:"last_event_at,omitempty"`
+	SpawnedAt   *time.Time `json:"spawned_at,omitempty"`
+
+	LastSpawnError   string     `json:"last_spawn_error,omitempty"`
+	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
+
+	LastExitCode      *int       `json:"last_exit_code,omitempty"`
+	ExitReason        string     `json:"exit_reason,omitempty"`
+	ExitedAt          *time.Time `json:"exited_at,omitempty"`
+	CrashLogAvailable bool       `json:"crash_log_available"`
+
+	OperatorStopped bool   `json:"operator_stopped"`
+	PendingTeardown bool   `json:"pending_teardown"`
+	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
+	TeardownError   string `json:"teardown_error,omitempty"`
+}
+
+// deathPayload is the payload of worker_exited / worker_reaped.
+type deathPayload struct {
+	WorkItemID string     `json:"work_item_id"`
+	VMName     string     `json:"vm_name,omitempty"`
+	VMID       string     `json:"vm_id,omitempty"`
+	Node       string     `json:"node,omitempty"`
+	State      string     `json:"state,omitempty"`
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	ExitReason string     `json:"exit_reason,omitempty"`
+	StoppedAt  *time.Time `json:"stopped_at,omitempty"`
+	LogTail    string     `json:"log_tail,omitempty"`
+	LogError   string     `json:"log_error,omitempty"`
+	// SpawnEventID ties the record to the worker generation it ends.
+	SpawnEventID  string `json:"spawn_event_id,omitempty"`
+	RuntimeEvent  string `json:"runtime_event,omitempty"`
+	NotifyChannel string `json:"notify_channel,omitempty"`
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}
+
+// buildWorkerInfo assembles a WorkerInfo, inspecting the live worker when
+// the launcher supports it.
+func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig, steps map[string]string, item *domain.WorkItem, h *workerHistory) WorkerInfo {
+	info := WorkerInfo{
+		WorkItemID: item.ID, InstanceID: item.InstanceID, Title: item.Title,
+		StepID: item.CurrentStepID, StepKey: steps[item.CurrentStepID],
+	}
+	_, info.InWorkerSteps = steps[item.CurrentStepID]
+	if h == nil {
+		h = &workerHistory{}
+	}
+	if h.latest != nil {
+		info.LastEvent = string(h.latest.Type)
+		info.LastEventAt = timePtr(h.latest.OccurredAt)
+	}
+	if h.spawned != nil {
+		info.SpawnedAt = timePtr(h.spawned.OccurredAt)
+	}
+	if e := h.spawnFailed; e != nil {
+		var p struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(e.Payload, &p)
+		info.LastSpawnError, info.LastSpawnErrorAt = p.Error, timePtr(e.OccurredAt)
+	}
+	if e := h.death; e != nil {
+		var p deathPayload
+		_ = json.Unmarshal(e.Payload, &p)
+		info.LastExitCode, info.ExitReason = p.ExitCode, p.ExitReason
+		info.ExitedAt = timePtr(e.OccurredAt)
+		info.CrashLogAvailable = p.LogTail != ""
+	}
+	info.OperatorStopped = h.stoppedSinceSpawn
+
+	if rec, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
+		info.PendingTeardown, info.TeardownWedged, info.TeardownError = true, rec.Wedged, rec.LastError
+	}
+
+	inspectErr := errors.New("worker inspection unsupported by launcher")
+	if s.workers != nil && s.workers.inspector != nil {
+		st, err := s.workers.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
+		inspectErr = err
+		if err == nil {
+			info.Live = &st
+			info.State = st.State
+			if st.LastExitCode != nil {
+				info.LastExitCode = st.LastExitCode
+			}
+			if st.ExitReason != "" {
+				info.ExitReason = st.ExitReason
+			}
+			return info
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			info.InspectError = err.Error()
+		}
+	}
+
+	switch {
+	case h.latest == nil:
+		info.State = "not_spawned"
+	case h.stoppedSinceSpawn:
+		info.State = "stopped"
+	case h.deadSinceSpawn:
+		info.State = string(h.death.Type)[len("worker_"):]
+	case h.latest.Type == domain.AuditEventWorkerSpawnFailed:
+		info.State = "spawn_failed"
+	case h.latest.Type == domain.AuditEventWorkerTornDown:
+		info.State = "torn_down"
+	case errors.Is(inspectErr, domain.ErrNotFound):
+		info.State = domain.WorkerStateMissing
+	default:
+		info.State = "unknown"
+	}
+	return info
+}
+
+// ListWorkersFilter selects the workers ListWorkers returns.
+type ListWorkersFilter struct {
+	// InstanceID limits the result to one instance.
+	InstanceID string
+	// Allow, when set, drops instances it returns false for.
+	Allow func(*domain.WorkflowInstance) bool
+}
+
+// ListWorkers reports the workers of every work item currently in a worker
+// step of a runtime-enabled instance.
+func (s *Service) ListWorkers(ctx context.Context, f ListWorkersFilter) ([]WorkerInfo, error) {
+	instances, err := s.loadInstances(ctx, f.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	out := []WorkerInfo{}
+	for _, inst := range instances {
+		cfg, ok := runtimeConfig(inst)
+		if !ok || (f.Allow != nil && !f.Allow(inst)) {
+			continue
+		}
+		tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+		if err != nil {
+			return nil, err
+		}
+		steps := workerStepKeys(tmpl, cfg)
+		hist, err := s.workerHistories(ctx, inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, stepID := range slices.Sorted(maps.Keys(steps)) {
+			items, err := s.store.ListWorkItems(ctx, inst.ID, stepID, "", "")
+			if err != nil {
+				return nil, err
+			}
+			for _, it := range items {
+				out = append(out, s.buildWorkerInfo(ctx, cfg, steps, it, hist[it.ID]))
+			}
+		}
+	}
+	return out, nil
+}
+
+// loadInstances returns the instance with instanceID, or every instance when
+// it is empty, with integration configs loaded (ListInstances omits them).
+func (s *Service) loadInstances(ctx context.Context, instanceID string) ([]*domain.WorkflowInstance, error) {
+	if instanceID != "" {
+		inst, err := s.store.GetInstance(ctx, instanceID)
+		if err != nil {
+			return nil, err
+		}
+		return []*domain.WorkflowInstance{inst}, nil
+	}
+	all, err := s.store.ListInstances(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*domain.WorkflowInstance, 0, len(all))
+	for _, i := range all {
+		inst, err := s.store.GetInstance(ctx, i.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inst)
+	}
+	return out, nil
+}
+
+// itemWorkerContext loads a work item with its instance, template and
+// runtime config.
+func (s *Service) itemWorkerContext(ctx context.Context, workItemID string) (*domain.WorkItem, *domain.WorkflowInstance, *domain.WorkflowTemplate, runtimeInstanceConfig, bool, error) {
+	item, err := s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, nil, nil, runtimeInstanceConfig{}, false, err
+	}
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return nil, nil, nil, runtimeInstanceConfig{}, false, err
+	}
+	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+	if err != nil {
+		return nil, nil, nil, runtimeInstanceConfig{}, false, err
+	}
+	cfg, ok := runtimeConfig(inst)
+	return item, inst, tmpl, cfg, ok, nil
+}
+
+// InspectItemWorker reports one work item's worker.
+func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*WorkerInfo, error) {
+	item, inst, tmpl, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	hist, err := s.workerHistories(ctx, inst.ID)
+	if err != nil {
+		return nil, err
+	}
+	info := s.buildWorkerInfo(ctx, cfg, workerStepKeys(tmpl, cfg), item, hist[item.ID])
+	return &info, nil
+}
+
+// ItemWorkerLogs returns the worker's live logs or, when the worker is gone
+// or the runtime cannot serve logs, the crash log tail Flow snapshotted when
+// it found the worker dead. source tells which one it is.
+func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (rc io.ReadCloser, source string, err error) {
+	_, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
+	if err != nil {
+		return nil, "", err
+	}
+	liveErr := domain.ErrLogsUnavailable
+	if s.workers != nil && s.workers.inspector != nil {
+		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, cfg.NodeURL, opts)
+		if err == nil {
+			return rc, WorkerLogSourceLive, nil
+		}
+		liveErr = err
+	}
+	hist, err := s.workerHistories(ctx, inst.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if h := hist[workItemID]; h != nil && h.death != nil {
+		var p deathPayload
+		if json.Unmarshal(h.death.Payload, &p) == nil && p.LogTail != "" {
+			return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, nil
+		}
+	}
+	if errors.Is(liveErr, domain.ErrNotFound) || errors.Is(liveErr, domain.ErrLogsUnavailable) {
+		return nil, "", fmt.Errorf("no live or snapshotted logs for %s: %w", workItemID, domain.ErrLogsUnavailable)
+	}
+	return nil, "", liveErr
+}
+
+// tailLines keeps the last n lines of s (n <= 0 keeps everything).
+func tailLines(s string, n int) string {
+	if n <= 0 {
+		return s
+	}
+	trimmed := strings.TrimSuffix(s, "\n")
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) <= n {
+		return s
+	}
+	return strings.Join(lines[len(lines)-n:], "\n") + "\n"
+}
+
+// WorkerActionResult acknowledges a queued restart or stop.
+type WorkerActionResult struct {
+	WorkItemID string `json:"work_item_id"`
+	Action     string `json:"action"`
+	Queued     bool   `json:"queued"`
+}
+
+// requireWorkerControl validates that a work item's worker can be managed.
+func (s *Service) requireWorkerControl(inst *domain.WorkflowInstance, ok bool) error {
+	if !ok {
+		return fmt.Errorf("instance %s has no runtime integration config: %w", inst.ID, domain.ErrValidation)
+	}
+	if s.workers == nil {
+		return fmt.Errorf("no worker launcher is configured: %w", domain.ErrRuntimeUnavailable)
+	}
+	return nil
+}
+
+// RestartItemWorker replaces a work item's worker with a fresh one: any
+// existing VM and clones are removed first, then a new worker is spawned,
+// starting a new notice generation. The item must be in a worker step.
+func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor string) (*WorkerActionResult, error) {
+	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkerControl(inst, ok); err != nil {
+		return nil, err
+	}
+	if _, in := workerStepKeys(tmpl, cfg)[item.CurrentStepID]; !in {
+		return nil, fmt.Errorf("work item %s is not in a worker step: %w", item.ID, domain.ErrInvalidState)
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
+	log.Info("worker restart requested", "work_item", item.ID, "actor", actor)
+	s.queueTeardown(inst, item, cfg.NodeURL, "")
+	s.queueSpawn(inst, s.workerSpec(cfg, inst, item), "")
+	return &WorkerActionResult{WorkItemID: item.ID, Action: "restart", Queued: true}, nil
+}
+
+// StopItemWorker tears a work item's worker down without moving the item.
+// The worker is marked operator-stopped, so its absence is not reported as a
+// silent death; a restart or a re-entry into the worker steps spawns anew.
+func (s *Service) StopItemWorker(ctx context.Context, workItemID, actor string) (*WorkerActionResult, error) {
+	item, inst, _, cfg, ok, err := s.itemWorkerContext(ctx, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkerControl(inst, ok); err != nil {
+		return nil, err
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerStopped, WorkflowID: inst.ID, AgentID: actor,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
+	log.Info("worker stop requested", "work_item", item.ID, "actor", actor)
+	s.queueTeardown(inst, item, cfg.NodeURL, "")
+	return &WorkerActionResult{WorkItemID: item.ID, Action: "stop", Queued: true}, nil
+}
+
+// SweepWorkerLiveness checks every worker that should be running and handles
+// the ones that exited or vanished.
+func (s *Service) SweepWorkerLiveness(ctx context.Context) {
+	if s.workers == nil || s.workers.inspector == nil {
+		return
+	}
+	instances, err := s.loadInstances(ctx, "")
+	if err != nil {
+		log.Warn("worker liveness: list instances", "err", err)
+		return
+	}
+	for _, inst := range instances {
+		if ctx.Err() != nil {
+			return
+		}
+		cfg, ok := runtimeConfig(inst)
+		if !ok {
+			continue
+		}
+		tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+		if err != nil {
+			log.Warn("worker liveness: template lookup", "instance", inst.ID, "err", err)
+			continue
+		}
+		hist, err := s.workerHistories(ctx, inst.ID)
+		if err != nil {
+			log.Warn("worker liveness: audit history", "instance", inst.ID, "err", err)
+			continue
+		}
+		for stepID := range workerStepKeys(tmpl, cfg) {
+			items, err := s.store.ListWorkItems(ctx, inst.ID, stepID, "", "")
+			if err != nil {
+				log.Warn("worker liveness: list items", "instance", inst.ID, "err", err)
+				continue
+			}
+			for _, it := range items {
+				s.checkWorkerLiveness(ctx, inst, cfg, it, hist[it.ID], nil)
+			}
+		}
+	}
+}
+
+// HandleWorkerEvent checks the worker a runtime event is about at once. An
+// event that cannot be attributed to a work item triggers a full sweep.
+func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) {
+	if s.workers == nil {
+		return
+	}
+	if ev.WorkItemID == "" {
+		s.SweepWorkerLiveness(ctx)
+		return
+	}
+	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, ev.WorkItemID)
+	if err != nil || !ok {
+		return
+	}
+	if _, in := workerStepKeys(tmpl, cfg)[item.CurrentStepID]; !in {
+		return
+	}
+	hist, err := s.workerHistories(ctx, inst.ID)
+	if err != nil {
+		log.Warn("worker event: audit history", "work_item", item.ID, "err", err)
+		return
+	}
+	s.checkWorkerLiveness(ctx, inst, cfg, item, hist[item.ID], &ev)
+}
+
+// checkWorkerLiveness inspects a worker that should be running and, when it
+// is dead or missing, queues the exit handling on the item's op queue.
+// Workers with an operation in flight, a pending teardown, an operator stop
+// or a recorded death are left alone; so is a fresh spawn during the grace
+// window unless the runtime reported an event.
+func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, h *workerHistory, ev *domain.WorkerEvent) {
+	w := s.workers
+	if !h.awaitingLiveness() || w.busy(item.ID) {
+		return
+	}
+	if ev == nil && w.now().Sub(h.spawned.OccurredAt) < w.spawnGrace {
+		return
+	}
+	if _, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
+		return
+	}
+	st, err := w.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+	case err != nil:
+		log.Debug("worker liveness: inspect failed; will retry", "work_item", item.ID, "err", err)
+		return
+	case !domain.WorkerStateDead(st.State):
+		return
+	}
+	spawnID := h.spawned.ID
+	s.runWorkerOp(item.ID, func(ctx context.Context) { s.handleWorkerDeath(ctx, inst, cfg, item.ID, spawnID, ev) })
+}
+
+// handleWorkerDeath runs on the item's op queue. It re-checks that the
+// worker generation that was found dead is still current, snapshots the
+// crash log, records worker_exited/worker_reaped, removes the VM and clones
+// (never the master drives) and posts one notice.
+func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID, spawnID string, ev *domain.WorkerEvent) {
+	item, err := s.store.GetWorkItem(ctx, itemID)
+	if err != nil {
+		return
+	}
+	hist, err := s.workerHistories(ctx, inst.ID)
+	if err != nil {
+		log.Warn("worker death: audit history", "work_item", itemID, "err", err)
+		return
+	}
+	h := hist[itemID]
+	if !h.awaitingLiveness() || h.spawned.ID != spawnID {
+		return // handled, stopped or respawned meanwhile
+	}
+	if _, err := s.store.GetWorkerTeardown(ctx, itemID); err == nil {
+		return
+	}
+	insp := s.workers.inspector
+	st, err := insp.InspectWorker(ctx, itemID, cfg.NodeURL)
+	missing := errors.Is(err, domain.ErrNotFound)
+	if (err != nil && !missing) || (err == nil && !domain.WorkerStateDead(st.State)) {
+		return
+	}
+
+	p := deathPayload{WorkItemID: itemID, SpawnEventID: spawnID}
+	typ := domain.AuditEventWorkerReaped
+	if !missing {
+		typ = domain.AuditEventWorkerExited
+		p.VMName, p.VMID, p.Node, p.State = st.VMName, st.VMID, st.Node, st.State
+		p.ExitCode, p.ExitReason, p.StoppedAt = st.LastExitCode, st.ExitReason, st.StoppedAt
+		// Snapshot before the VM (and its logs) are deleted.
+		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, cfg.NodeURL)
+	}
+	if ev != nil {
+		p.RuntimeEvent = ev.Type
+		if p.ExitCode == nil {
+			p.ExitCode = ev.ExitCode
+		}
+		if p.ExitReason == "" {
+			p.ExitReason = ev.Reason
+		}
+		if p.VMName == "" {
+			p.VMName, p.VMID, p.Node = ev.VMName, ev.VMID, ev.Node
+		}
+	}
+	p.NotifyChannel = s.workerNotifyChannel(ctx, inst, cfg, item)
+
+	// Persist the teardown first so a crash from here on still removes the
+	// VM and clones; then record the death, which is the dedup marker.
+	rec := s.putTeardown(ctx, item, cfg.NodeURL)
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	log.Warn("worker died while its work item needed it", "work_item", itemID, "event", typ, "exit_code", p.ExitCode, "reason", p.ExitReason)
+	_ = s.attemptTeardown(ctx, inst, rec, "")
+
+	what := "exited"
+	if missing {
+		what = "disappeared (reaped by the runtime or removed externally)"
+	}
+	var details []string
+	if p.ExitCode != nil {
+		details = append(details, fmt.Sprintf("exit code %d", *p.ExitCode))
+	}
+	if p.ExitReason != "" {
+		details = append(details, "reason: "+truncate(p.ExitReason, 200))
+	}
+	if len(details) > 0 {
+		what += " (" + strings.Join(details, ", ") + ")"
+	}
+	s.postWorkerNotice(ctx, p.NotifyChannel, item, what)
+}
+
+// snapshotWorkerLogs returns the bounded tail of a worker's logs. An
+// unavailable log is not an error.
+func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (tail, errMsg string) {
+	rc, err := s.workers.inspector.WorkerLogs(ctx, itemID, node, domain.WorkerLogsOpts{Tail: crashLogTailLines})
+	if err != nil {
+		if errors.Is(err, domain.ErrLogsUnavailable) || errors.Is(err, domain.ErrNotFound) {
+			return "", ""
+		}
+		return "", err.Error()
+	}
+	defer rc.Close()
+	// Read more than we keep, in case the runtime ignores tail.
+	b, err := io.ReadAll(io.LimitReader(rc, 4<<20))
+	if err != nil && len(b) == 0 {
+		return "", err.Error()
+	}
+	return boundTail(b, crashLogTailLines, crashLogMaxBytes), ""
+}
+
+// boundTail keeps at most maxLines trailing lines and maxBytes bytes of b,
+// cutting at a line boundary where possible.
+func boundTail(b []byte, maxLines, maxBytes int) string {
+	if len(b) > maxBytes {
+		b = b[len(b)-maxBytes:]
+		if i := bytes.IndexByte(b, '\n'); i >= 0 && i < len(b)-1 {
+			b = b[i+1:]
+		}
+	}
+	return strings.ToValidUTF8(tailLines(string(b), maxLines), "�")
+}
+
+// workerNotifyChannel picks the chat channel for worker notices: the item's
+// notify_channel field, the runtime config notify_channel, the chat
+// integration channel, the bound project name, then the repository name.
+func (s *Service) workerNotifyChannel(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem) string {
+	candidates := []func() string{
+		func() string { return stringField(item.Fields, "notify_channel") },
+		func() string { return cfg.NotifyChannel },
+		func() string { return instanceConfig(inst, "chat").Channel },
+		func() string {
+			if inst == nil || inst.ProjectID == "" {
+				return ""
+			}
+			if p, err := s.store.GetProject(context.WithoutCancel(ctx), inst.ProjectID); err == nil && p != nil {
+				return p.Name
+			}
+			return ""
+		},
+		func() string { return workerRepo(cfg, inst, item) },
+	}
+	for _, c := range candidates {
+		if ch := strings.TrimPrefix(strings.TrimSpace(c()), "#"); ch != "" {
+			return ch
+		}
+	}
+	return ""
+}
+
+// postWorkerNotice posts a worker failure notice with recovery hints.
+func (s *Service) postWorkerNotice(ctx context.Context, channel string, item *domain.WorkItem, what string) {
+	if s.chat == nil || channel == "" {
+		log.Info("worker notice not posted (no chat provider or channel)", "work_item", item.ID, "channel", channel)
+		return
+	}
+	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
+	msg := fmt.Sprintf("⚠️ Flow worker for %s (%s) %s.\nLogs: `flow items worker logs %s` · Restart: `flow items worker restart %s`",
+		item.ID, truncate(title, 120), what, item.ID, item.ID)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerNoticeTimeout)
+	defer cancel()
+	if _, err := s.chat.PostMessage(pctx, channel, msg, nil); err != nil {
+		log.Warn("worker notice failed", "work_item", item.ID, "channel", channel, "err", err)
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
+func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// watchWorkerEvents subscribes to runtime worker events when the launcher
+// supports them; nil otherwise (the liveness sweep remains the fallback).
+func (s *Service) watchWorkerEvents(ctx context.Context) <-chan domain.WorkerEvent {
+	if s.workers == nil || s.workers.watcher == nil || s.workers.inspector == nil {
+		return nil
+	}
+	ch, err := s.workers.watcher.WatchWorkerEvents(ctx, "")
+	if err != nil {
+		log.Warn("worker events unavailable; relying on the liveness sweep", "err", err)
+		return nil
+	}
+	return ch
+}

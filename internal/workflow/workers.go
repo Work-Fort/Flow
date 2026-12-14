@@ -87,6 +87,8 @@ type runtimeInstanceConfig struct {
 	WorkerSteps []string `json:"worker_steps"`
 	// NetworkID overrides the daemon --nexus-network.
 	NetworkID string `json:"network_id,omitempty"`
+	// NotifyChannel is the chat channel for worker failure notices.
+	NotifyChannel string `json:"notify_channel,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -102,6 +104,16 @@ type workerState struct {
 	wg          sync.WaitGroup
 	mu          sync.Mutex
 	tail        map[string]chan struct{} // work item ID -> done signal of its latest queued op
+
+	// inspector and watcher are the launcher's optional extensions (nil
+	// when it does not implement them).
+	inspector domain.WorkerInspector
+	watcher   domain.WorkerEventWatcher
+	// livenessInterval is the period of the liveness sweep (0 disables it);
+	// spawnGrace is how long after a spawn the sweep leaves a worker alone.
+	livenessInterval time.Duration
+	spawnGrace       time.Duration
+	now              func() time.Time
 }
 
 // WithWorkers enables ephemeral worker VMs for instances that carry a
@@ -111,8 +123,15 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		s.workers = nil
 		return s
 	}
-	s.workers = &workerState{launcher: launcher, defaults: defaults, tail: map[string]chan struct{}{},
-		retryDelays: teardownRetryDelays}
+	w := &workerState{launcher: launcher, defaults: defaults, tail: map[string]chan struct{}{},
+		retryDelays:      teardownRetryDelays,
+		livenessInterval: DefaultWorkerLivenessInterval,
+		spawnGrace:       DefaultWorkerSpawnGrace,
+		now:              time.Now,
+	}
+	w.inspector, _ = launcher.(domain.WorkerInspector)
+	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
+	s.workers = w
 	return s
 }
 
@@ -187,16 +206,23 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 // queueTeardown persists the teardown before running it, so that it survives
 // a restart.
 func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
+	rec := s.putTeardown(context.Background(), item, node)
+	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
+}
+
+// putTeardown persists a teardown request whose first attempt the caller
+// makes itself.
+func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node string) *domain.WorkerTeardown {
 	rec := &domain.WorkerTeardown{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node,
 		Token: rand.Text(),
 		// Not due yet, so the reconciler leaves the first attempt to us.
 		NextRetryAt: time.Now().UTC().Add(teardownRetryDelays[0]),
 	}
-	if err := s.store.PutWorkerTeardown(context.Background(), rec); err != nil {
+	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {
 		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", item.ID, "err", err)
 	}
-	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
+	return rec
 }
 
 // queueSpawn spawns a worker. If a teardown is still outstanding for the item,
@@ -282,7 +308,9 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 }
 
 // RunWorkerReconciler resumes outstanding teardowns until ctx ends. The first
-// pass ignores retry times, so a restart picks everything up at once.
+// pass ignores retry times, so a restart picks everything up at once. It also
+// runs the periodic worker liveness sweep and, when the launcher supports it,
+// checks a worker as soon as the runtime reports it exited or reaped.
 func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duration) {
 	if s.workers == nil {
 		return
@@ -293,12 +321,28 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	s.ReconcileWorkerTeardowns(ctx, true)
 	t := time.NewTicker(interval)
 	defer t.Stop()
+
+	var liveness <-chan time.Time
+	if li := s.workers.livenessInterval; li > 0 {
+		lt := time.NewTicker(li)
+		defer lt.Stop()
+		liveness = lt.C
+	}
+	events := s.watchWorkerEvents(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			s.ReconcileWorkerTeardowns(ctx, false)
+		case <-liveness:
+			s.SweepWorkerLiveness(ctx)
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			s.HandleWorkerEvent(ctx, ev)
 		}
 	}
 }
@@ -341,7 +385,10 @@ func (w *workerState) busy(itemID string) bool {
 	return ok
 }
 
-func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) domain.WorkerSpec {
+// workerRepo names the repository a work item's worker serves: the runtime
+// config repo, then the item's combine_repo field, then the instance combine
+// config repo. Only the last path element is kept.
+func workerRepo(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) string {
 	repo := strings.TrimSpace(cfg.Repo)
 	if repo == "" {
 		repo = stringField(item.Fields, "combine_repo")
@@ -353,6 +400,11 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	if repo == "." || repo == "/" {
 		repo = ""
 	}
+	return repo
+}
+
+func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) domain.WorkerSpec {
+	repo := workerRepo(cfg, inst, item)
 	master, secrets := strings.TrimSpace(cfg.MasterDrive), strings.TrimSpace(cfg.SecretsDrive)
 	if master == "" && repo != "" {
 		master = repo + "-state"
@@ -445,5 +497,17 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
 	log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
 	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID, "error": err.Error()}
+	item, ierr := s.store.GetWorkItem(context.WithoutCancel(ctx), spec.WorkItemID)
+	channel := ""
+	if ierr == nil {
+		cfg, _ := runtimeConfig(inst)
+		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
+		payload["notify_channel"] = channel
+	}
+	// Recorded once per spawn attempt; spawns are never retried
+	// automatically, so the notice below is posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	if item != nil {
+		s.postWorkerNotice(ctx, channel, item, "failed to start: "+truncate(err.Error(), 400))
+	}
 }

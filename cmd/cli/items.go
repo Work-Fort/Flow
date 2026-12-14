@@ -73,6 +73,7 @@ func newItemsCmd() *cobra.Command {
 		newItemsLinksCmd(opts),
 		newItemsLinkCmd(opts),
 		newItemsSyncCmd(opts),
+		newItemsWorkerCmd(opts),
 	)
 	return cmd
 }

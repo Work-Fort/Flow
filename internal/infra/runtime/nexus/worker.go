@@ -80,6 +80,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		}
 		if vm.State == "running" {
 			d.recordVMNode(vm.ID, node)
+			d.recordWorker(spec.WorkItemID, vmName, vm.ID)
 			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
 		}
 		break
@@ -172,6 +173,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	}
 
 	d.recordVMNode(vm.ID, node)
+	d.recordWorker(spec.WorkItemID, vmName, vm.ID)
 	d.recordDriveNode(work.ID, node)
 	d.recordDriveNode(sec.ID, node)
 	return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
