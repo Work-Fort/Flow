@@ -509,6 +509,40 @@ func (c *APIClient) Do(ctx context.Context, method, reqPath string, body any) ([
 	return respBody, resp.StatusCode, nil
 }
 
+// Stream executes a GET without the client's overall timeout (ctx bounds it)
+// and returns the open response for status < 400; the caller closes its body.
+// Larger statuses yield *APIError.
+func (c *APIClient) Stream(ctx context.Context, reqPath, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+reqPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	if c.opts != nil && c.opts.ClientCert == "" {
+		tok, err := c.opts.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	hc := *c.httpClient
+	hc.Timeout = 0
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request GET %s: %w", reqPath, err)
+	}
+	if resp.StatusCode < http.StatusBadRequest {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return nil, apiErrorFrom(resp.StatusCode, body)
+}
+
 // DoJSON executes an HTTP request, returning *APIError for status >= 400 and
 // unmarshaling JSON into out when non-nil.
 func (c *APIClient) DoJSON(ctx context.Context, method, reqPath string, body, out any) ([]byte, error) {
@@ -517,24 +551,7 @@ func (c *APIClient) DoJSON(ctx context.Context, method, reqPath string, body, ou
 		return nil, err
 	}
 	if status >= http.StatusBadRequest {
-		var errPayload struct {
-			Detail string `json:"detail"`
-			Title  string `json:"title"`
-			Error  string `json:"error"`
-		}
-		_ = json.Unmarshal(respBody, &errPayload)
-		msg := strings.TrimSpace(errPayload.Detail)
-		if msg == "" {
-			msg = strings.TrimSpace(errPayload.Error)
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(errPayload.Title)
-		}
-		return respBody, &APIError{
-			StatusCode: status,
-			Message:    msg,
-			RawBody:    strings.TrimSpace(string(respBody)),
-		}
+		return respBody, apiErrorFrom(status, respBody)
 	}
 	if out != nil && len(bytes.TrimSpace(respBody)) > 0 {
 		if err := json.Unmarshal(respBody, out); err != nil {
@@ -542,4 +559,26 @@ func (c *APIClient) DoJSON(ctx context.Context, method, reqPath string, body, ou
 		}
 	}
 	return respBody, nil
+}
+
+// apiErrorFrom builds an *APIError from an error response body.
+func apiErrorFrom(status int, body []byte) *APIError {
+	var errPayload struct {
+		Detail string `json:"detail"`
+		Title  string `json:"title"`
+		Error  string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &errPayload)
+	msg := strings.TrimSpace(errPayload.Detail)
+	if msg == "" {
+		msg = strings.TrimSpace(errPayload.Error)
+	}
+	if msg == "" {
+		msg = strings.TrimSpace(errPayload.Title)
+	}
+	return &APIError{
+		StatusCode: status,
+		Message:    msg,
+		RawBody:    strings.TrimSpace(string(body)),
+	}
 }

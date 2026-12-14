@@ -10,6 +10,8 @@ package stub
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -22,6 +24,7 @@ type Driver struct {
 	calls   []string
 	started map[string]bool
 	masters map[string]domain.VolumeRef
+	workers map[string]*stubWorker
 	nextID  int
 }
 
@@ -49,6 +52,7 @@ func (d *Driver) Reset() {
 	d.calls = nil
 	d.started = make(map[string]bool)
 	d.masters = make(map[string]domain.VolumeRef)
+	d.workers = nil
 	d.nextID = 0
 }
 
@@ -127,4 +131,78 @@ func (d *Driver) GetProjectMasterRef(projectID string) domain.VolumeRef {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.masters[projectID]
+}
+
+// Compile-time checks: the stub also stands in for a worker launcher.
+var (
+	_ domain.WorkerLauncher  = (*Driver)(nil)
+	_ domain.WorkerInspector = (*Driver)(nil)
+)
+
+// SpawnWorker implements domain.WorkerLauncher: it records a running worker.
+func (d *Driver) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.record("SpawnWorker:" + spec.WorkItemID)
+	if d.workers == nil {
+		d.workers = map[string]*stubWorker{}
+	}
+	w := &stubWorker{status: domain.WorkerStatus{
+		WorkItemID: spec.WorkItemID, VMName: "worker-" + spec.WorkItemID, VMID: d.nextRef("vm"),
+		Node: "stub", State: domain.WorkerStateRunning,
+		WorkDrive: "wrk-" + spec.WorkItemID, SecretsDrive: "sec-" + spec.WorkItemID,
+	}}
+	d.workers[spec.WorkItemID] = w
+	s := w.status
+	return domain.WorkerHandle{VMName: s.VMName, VMID: s.VMID, Node: s.Node, WorkDrive: s.WorkDrive, SecretsDrive: s.SecretsDrive}, nil
+}
+
+// TeardownWorker implements domain.WorkerLauncher.
+func (d *Driver) TeardownWorker(_ context.Context, workItemID, _ string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.record("TeardownWorker:" + workItemID)
+	delete(d.workers, workItemID)
+	return nil
+}
+
+type stubWorker struct {
+	status domain.WorkerStatus
+	logs   string
+}
+
+// SetWorker installs or replaces a worker's status and logs; logs == ""
+// makes WorkerLogs report ErrLogsUnavailable.
+func (d *Driver) SetWorker(status domain.WorkerStatus, logs string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.workers == nil {
+		d.workers = map[string]*stubWorker{}
+	}
+	d.workers[status.WorkItemID] = &stubWorker{status: status, logs: logs}
+}
+
+// InspectWorker implements domain.WorkerInspector.
+func (d *Driver) InspectWorker(_ context.Context, workItemID, _ string) (domain.WorkerStatus, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	w, ok := d.workers[workItemID]
+	if !ok {
+		return domain.WorkerStatus{}, domain.ErrNotFound
+	}
+	return w.status, nil
+}
+
+// WorkerLogs implements domain.WorkerInspector.
+func (d *Driver) WorkerLogs(_ context.Context, workItemID, _ string, _ domain.WorkerLogsOpts) (io.ReadCloser, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	w, ok := d.workers[workItemID]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	if w.logs == "" {
+		return nil, domain.ErrLogsUnavailable
+	}
+	return io.NopCloser(strings.NewReader(w.logs)), nil
 }

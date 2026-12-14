@@ -64,6 +64,12 @@ type Driver struct {
 	masters    map[string]domain.VolumeRef // projectID -> master ref
 	driveNodes map[string]string           // driveID -> node base URL
 	vmNodes    map[string]string           // vmID -> node base URL
+	// workerItems maps worker VM names and IDs to their work item IDs, so
+	// runtime events can be attributed (names are not reversible).
+	workerItems map[string]string
+
+	// Event stream reconnect waits; zero values use the defaults.
+	eventRetryMin, eventRetryMax, eventUnsupportedRetry time.Duration
 }
 
 // MTLSEnabled reports whether cfg carries a client certificate, i.e. the
@@ -143,6 +149,8 @@ func New(cfg Config) *Driver {
 		masters:    make(map[string]domain.VolumeRef),
 		driveNodes: make(map[string]string),
 		vmNodes:    make(map[string]string),
+
+		workerItems: make(map[string]string),
 	}
 }
 

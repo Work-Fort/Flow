@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// inspectingLauncher is a fakeLauncher that also tracks worker state, like a
+// runtime that implements domain.WorkerInspector.
+type inspectingLauncher struct {
+	*fakeLauncher
+	mu     sync.Mutex
+	status map[string]domain.WorkerStatus
+	logs   map[string]string
+}
+
+func newInspectingLauncher() *inspectingLauncher {
+	return &inspectingLauncher{fakeLauncher: &fakeLauncher{}, status: map[string]domain.WorkerStatus{}, logs: map[string]string{}}
+}
+
+func (l *inspectingLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	h, err := l.fakeLauncher.SpawnWorker(ctx, spec)
+	if err == nil {
+		l.mu.Lock()
+		l.status[spec.WorkItemID] = domain.WorkerStatus{WorkItemID: spec.WorkItemID, VMName: h.VMName, VMID: h.VMID, Node: h.Node, State: domain.WorkerStateRunning}
+		l.mu.Unlock()
+	}
+	return h, err
+}
+
+func (l *inspectingLauncher) TeardownWorker(ctx context.Context, itemID, node string) error {
+	err := l.fakeLauncher.TeardownWorker(ctx, itemID, node)
+	if err == nil {
+		l.mu.Lock()
+		delete(l.status, itemID)
+		delete(l.logs, itemID)
+		l.mu.Unlock()
+	}
+	return err
+}
+
+func (l *inspectingLauncher) InspectWorker(_ context.Context, itemID, _ string) (domain.WorkerStatus, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, ok := l.status[itemID]
+	if !ok {
+		return domain.WorkerStatus{}, domain.ErrNotFound
+	}
+	return st, nil
+}
+
+func (l *inspectingLauncher) WorkerLogs(_ context.Context, itemID, _ string, _ domain.WorkerLogsOpts) (io.ReadCloser, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.status[itemID]; !ok {
+		return nil, domain.ErrNotFound
+	}
+	logs, ok := l.logs[itemID]
+	if !ok {
+		return nil, domain.ErrLogsUnavailable
+	}
+	return io.NopCloser(strings.NewReader(logs)), nil
+}
+
+func (l *inspectingLauncher) kill(itemID string, code int, reason string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := l.status[itemID]
+	st.State, st.LastExitCode, st.ExitReason = domain.WorkerStateStopped, &code, reason
+	l.status[itemID] = st
+}
+
+func (l *inspectingLauncher) vanish(itemID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.status, itemID)
+}
+
+type recordingChat struct {
+	mu   sync.Mutex
+	msgs []string // "<channel>: <content>"
+}
+
+func (c *recordingChat) PostMessage(_ context.Context, channel, content string, _ json.RawMessage) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.msgs = append(c.msgs, channel+": "+content)
+	return int64(len(c.msgs)), nil
+}
+func (c *recordingChat) CreateChannel(context.Context, string, bool) error { return nil }
+func (c *recordingChat) JoinChannel(context.Context, string) error         { return nil }
+
+func (c *recordingChat) all() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.msgs...)
+}
+
+type livenessFixture struct {
+	*workerFixture
+	l    *inspectingLauncher
+	chat *recordingChat
+}
+
+func newLivenessFixture(t *testing.T, runtimeCfg, fields string) *livenessFixture {
+	t.Helper()
+	f := newWorkerFixture(t, runtimeCfg, fields, false)
+	lf := &livenessFixture{workerFixture: f, l: newInspectingLauncher(), chat: &recordingChat{}}
+	lf.svc = lf.newService()
+	return lf
+}
+
+// newService builds a service on the fixture's store, as after a restart.
+func (f *livenessFixture) newService() *Service {
+	svc := New(f.store, nil).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	svc.workers.sync = true
+	return svc
+}
+
+func (f *livenessFixture) deathPayload(t *testing.T, typ domain.AuditEventType) deathPayload {
+	t.Helper()
+	evs, err := f.store.ListAuditEventsFiltered(context.Background(), domain.AuditFilter{WorkflowID: "ins_wk", EventType: string(typ)})
+	if err != nil || len(evs) == 0 {
+		t.Fatalf("no %s event (err=%v)", typ, err)
+	}
+	var p deathPayload
+	if err := json.Unmarshal(evs[len(evs)-1].Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestWorkerLiveness_ExitSnapshotsCleansUpAndNotifiesOnce(t *testing.T) {
+	f := newLivenessFixture(t, `{"node_url":"http://n1"}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+
+	f.svc.SweepWorkerLiveness(ctx) // running: nothing to do
+	if msgs := f.chat.all(); len(msgs) != 0 {
+		t.Fatalf("running worker produced notices: %v", msgs)
+	}
+
+	var logs strings.Builder
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&logs, "line %d\n", i)
+	}
+	f.l.logs["wi_wk"] = logs.String()
+	f.l.kill("wi_wk", 137, "oom")
+	f.svc.SweepWorkerLiveness(ctx)
+
+	p := f.deathPayload(t, domain.AuditEventWorkerExited)
+	if p.ExitCode == nil || *p.ExitCode != 137 || p.ExitReason != "oom" || p.NotifyChannel != "flow" {
+		t.Fatalf("payload = %+v", p)
+	}
+	if !strings.HasPrefix(p.LogTail, "line 101\n") || !strings.HasSuffix(p.LogTail, "line 300\n") {
+		t.Fatalf("log tail not bounded to the last 200 lines: %q...", p.LogTail[:20])
+	}
+	if got := f.l.teardowns; len(got) != 1 || got[0] != "wi_wk@http://n1" {
+		t.Fatalf("teardowns = %v", got)
+	}
+	msgs := f.chat.all()
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0], "flow: ") || !strings.Contains(msgs[0], "wi_wk (X) exited (exit code 137, reason: oom)") ||
+		!strings.Contains(msgs[0], "flow items worker logs wi_wk") || !strings.Contains(msgs[0], "flow items worker restart wi_wk") {
+		t.Fatalf("notices = %v", msgs)
+	}
+
+	// Repeat sweeps, a restarted daemon and a late runtime event stay quiet.
+	f.svc.SweepWorkerLiveness(ctx)
+	restarted := f.newService()
+	restarted.SweepWorkerLiveness(ctx)
+	restarted.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventExited, WorkItemID: "wi_wk"})
+	if msgs := f.chat.all(); len(msgs) != 1 {
+		t.Fatalf("notice repeated: %v", msgs)
+	}
+
+	// The crash log outlives the VM.
+	rc, source, err := restarted.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{Tail: 2})
+	if err != nil || source != WorkerLogSourceSnapshot {
+		t.Fatalf("logs = %q, %v", source, err)
+	}
+	b, _ := io.ReadAll(rc)
+	if string(b) != "line 299\nline 300\n" {
+		t.Fatalf("snapshot tail = %q", b)
+	}
+	info, err := restarted.InspectItemWorker(ctx, "wi_wk")
+	if err != nil || info.State != "exited" || !info.CrashLogAvailable || info.LastExitCode == nil || *info.LastExitCode != 137 || !info.InWorkerSteps {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+}
+
+func TestWorkerLiveness_ReapedWorkerKeepsRuntimeReason(t *testing.T) {
+	f := newLivenessFixture(t, `{"notify_channel":"#ops"}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	f.l.vanish("wi_wk")
+
+	f.svc.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventReaped, WorkItemID: "wi_wk", VMName: "worker-wi-wk", Reason: "idle_timeout"})
+	p := f.deathPayload(t, domain.AuditEventWorkerReaped)
+	if p.ExitReason != "idle_timeout" || p.RuntimeEvent != "reaped" || p.LogTail != "" {
+		t.Fatalf("payload = %+v", p)
+	}
+	if got := f.l.teardowns; len(got) != 1 {
+		t.Fatalf("orphaned clones not swept: teardowns = %v", got)
+	}
+	msgs := f.chat.all()
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0], "ops: ") || !strings.Contains(msgs[0], "disappeared") || !strings.Contains(msgs[0], "idle_timeout") {
+		t.Fatalf("notices = %v", msgs)
+	}
+	f.svc.SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 1 {
+		t.Fatalf("reap notified twice: %v", f.chat.all())
+	}
+}
+
+func TestWorkerLiveness_SpawnGraceAndUnattributedEvents(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.svc.WithWorkerLiveness(time.Second, time.Hour)
+	f.transition(t, "trn_df_start")
+	f.l.kill("wi_wk", 1, "")
+
+	f.svc.SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 0 {
+		t.Fatal("sweep acted inside the spawn grace window")
+	}
+	// A runtime event is evidence enough; one without a work item triggers
+	// a sweep, which still honours the grace window.
+	f.svc.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventExited, VMName: "worker-unknown"})
+	if len(f.chat.all()) != 0 {
+		t.Fatal("unattributed event bypassed the grace window")
+	}
+	f.svc.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventExited, WorkItemID: "wi_wk"})
+	if msgs := f.chat.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "exit code 1") {
+		t.Fatalf("notices = %v", msgs)
+	}
+}
+
+func TestWorkerLiveness_SkipsBusyAndPendingTeardown(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	f.l.kill("wi_wk", 1, "")
+	if err := f.store.PutWorkerTeardown(ctx, &domain.WorkerTeardown{WorkItemID: "wi_wk", InstanceID: "ins_wk", Token: "t", NextRetryAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 0 {
+		t.Fatal("sweep acted on an item with a pending teardown")
+	}
+	if err := f.store.DeleteWorkerTeardown(ctx, "wi_wk", "t"); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.workers.mu.Lock()
+	f.svc.workers.tail["wi_wk"] = make(chan struct{})
+	f.svc.workers.mu.Unlock()
+	f.svc.SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 0 {
+		t.Fatal("sweep acted on a busy item")
+	}
+}
+
+func TestWorkerStop_SuppressesSilentDeathNotices(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+
+	res, err := f.svc.StopItemWorker(ctx, "wi_wk", "alice")
+	if err != nil || res.Action != "stop" {
+		t.Fatalf("stop = %+v, %v", res, err)
+	}
+	if len(f.l.teardowns) != 1 {
+		t.Fatalf("teardowns = %v", f.l.teardowns)
+	}
+	f.svc.SweepWorkerLiveness(ctx)
+	f.svc.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventReaped, WorkItemID: "wi_wk"})
+	if msgs := f.chat.all(); len(msgs) != 0 {
+		t.Fatalf("operator stop produced notices: %v", msgs)
+	}
+	item, _ := f.store.GetWorkItem(ctx, "wi_wk")
+	if item.CurrentStepID != "stp_df_in_progress" {
+		t.Fatalf("stop moved the item to %s", item.CurrentStepID)
+	}
+	info, err := f.svc.InspectItemWorker(ctx, "wi_wk")
+	if err != nil || info.State != "stopped" || !info.OperatorStopped {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+}
+
+func TestWorkerRestart_StartsNewGeneration(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	f.l.kill("wi_wk", 2, "")
+	f.svc.SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 1 {
+		t.Fatalf("notices = %v", f.chat.all())
+	}
+
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.l.spawns) != 2 {
+		t.Fatalf("spawns = %d, want 2", len(f.l.spawns))
+	}
+	info, _ := f.svc.InspectItemWorker(ctx, "wi_wk")
+	if info.State != domain.WorkerStateRunning || info.OperatorStopped {
+		t.Fatalf("after restart: %+v", info)
+	}
+	// The new generation is watched (and notified) afresh.
+	f.l.kill("wi_wk", 3, "")
+	f.svc.SweepWorkerLiveness(ctx)
+	if msgs := f.chat.all(); len(msgs) != 2 || !strings.Contains(msgs[1], "exit code 3") {
+		t.Fatalf("notices = %v", msgs)
+	}
+
+	// Restart clears an operator stop too.
+	if _, err := f.svc.StopItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := f.svc.InspectItemWorker(ctx, "wi_wk"); info.State != domain.WorkerStateRunning || info.OperatorStopped {
+		t.Fatalf("after stop+restart: %+v", info)
+	}
+
+	// If a restart after a worker death fails to spawn, report spawn_failed
+	// rather than keeping the previous generation's exited state.
+	f.l.kill("wi_wk", 4, "oom")
+	f.svc.SweepWorkerLiveness(ctx)
+	f.l.spawnErr = errors.New("quota exceeded")
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := f.svc.InspectItemWorker(ctx, "wi_wk"); info.State != "spawn_failed" || info.LastSpawnError == "" {
+		t.Fatalf("after dead+failed restart: %+v", info)
+	}
+	f.l.spawnErr = nil
+
+	f.transition(t, "trn_df_review")
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("restart outside worker steps: err = %v, want ErrInvalidState", err)
+	}
+}
+
+func TestWorkerControl_Validation(t *testing.T) {
+	f := newLivenessFixture(t, "", `{}`)
+	ctx := context.Background()
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "a"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("no runtime config: err = %v", err)
+	}
+	if _, err := f.svc.StopItemWorker(ctx, "wi_nope", "a"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing item: err = %v", err)
+	}
+	g := newWorkerFixture(t, `{}`, `{}`, false)
+	noWorkers := New(g.store, nil)
+	if _, err := noWorkers.StopItemWorker(ctx, "wi_wk", "a"); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Fatalf("no launcher: err = %v", err)
+	}
+}
+
+func TestWorkerSpawnFailure_NotifiesOncePerAttempt(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.l.spawnErr = errors.New("nexus http 403: vm quota exceeded")
+	f.transition(t, "trn_df_start")
+
+	msgs := f.chat.all()
+	if len(msgs) != 1 || !strings.Contains(msgs[0], "failed to start: nexus http 403: vm quota exceeded") {
+		t.Fatalf("notices = %v", msgs)
+	}
+	f.svc.SweepWorkerLiveness(ctx)
+	f.newService().SweepWorkerLiveness(ctx)
+	if len(f.chat.all()) != 1 {
+		t.Fatalf("spawn failure re-notified: %v", f.chat.all())
+	}
+	info, _ := f.svc.InspectItemWorker(ctx, "wi_wk")
+	if info.State != "spawn_failed" || !strings.Contains(info.LastSpawnError, "quota") {
+		t.Fatalf("info = %+v", info)
+	}
+
+	f.l.spawnErr = nil
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := f.svc.InspectItemWorker(ctx, "wi_wk"); info.State != domain.WorkerStateRunning {
+		t.Fatalf("after restart: %+v", info)
+	}
+}
+
+func TestWorkerNotifyChannel_Resolution(t *testing.T) {
+	ctx := context.Background()
+	f := newLivenessFixture(t, `{}`, `{}`)
+	if err := f.store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc", Name: "voc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CreateProject(ctx, &domain.Project{ID: "prj_1", Name: "scope", ChannelName: "#scope", VocabularyID: "voc"}); err != nil {
+		t.Fatal(err)
+	}
+	item := &domain.WorkItem{ID: "wi_1", Fields: json.RawMessage(`{"combine_repo":"org/flow.git"}`)}
+	inst := &domain.WorkflowInstance{ID: "ins_1"}
+	cases := []struct {
+		name string
+		item string
+		cfg  runtimeInstanceConfig
+		inst *domain.WorkflowInstance
+		want string
+	}{
+		{"repo", `{"combine_repo":"org/flow.git"}`, runtimeInstanceConfig{}, inst, "flow"},
+		{"project", `{"combine_repo":"flow"}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "scope"},
+		{"chat", `{}`, runtimeInstanceConfig{}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1", IntegrationConfigs: []domain.IntegrationConfig{
+			{AdapterType: "chat", Config: json.RawMessage(`{"channel":"#chatcfg"}`)}}}, "chatcfg"},
+		{"runtime", `{}`, runtimeInstanceConfig{NotifyChannel: "rt"}, &domain.WorkflowInstance{ID: "i", ProjectID: "prj_1"}, "rt"},
+		{"item", `{"notify_channel":"#mine"}`, runtimeInstanceConfig{NotifyChannel: "rt"}, inst, "mine"},
+	}
+	for _, c := range cases {
+		item.Fields = json.RawMessage(c.item)
+		if got := f.svc.workerNotifyChannel(ctx, c.inst, c.cfg, item); got != c.want {
+			t.Errorf("%s: channel = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestListWorkers_FiltersAndMergesState(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+
+	if got, err := f.svc.ListWorkers(ctx, ListWorkersFilter{}); err != nil || len(got) != 0 {
+		t.Fatalf("before start: %v, %v", got, err)
+	}
+	f.transition(t, "trn_df_start")
+	got, err := f.svc.ListWorkers(ctx, ListWorkersFilter{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("list = %v, %v", got, err)
+	}
+	w := got[0]
+	if w.WorkItemID != "wi_wk" || w.State != domain.WorkerStateRunning || w.Live == nil || w.StepKey != "in_progress" || w.SpawnedAt == nil {
+		t.Fatalf("worker = %+v", w)
+	}
+	if got, _ := f.svc.ListWorkers(ctx, ListWorkersFilter{Allow: func(*domain.WorkflowInstance) bool { return false }}); len(got) != 0 {
+		t.Fatalf("Allow not applied: %v", got)
+	}
+	if _, err := f.svc.ListWorkers(ctx, ListWorkersFilter{InstanceID: "ins_nope"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown instance: err = %v", err)
+	}
+	f.l.vanish("wi_wk")
+	if got, _ := f.svc.ListWorkers(ctx, ListWorkersFilter{InstanceID: "ins_wk"}); len(got) != 1 || got[0].State != domain.WorkerStateMissing {
+		t.Fatalf("vanished worker = %+v", got)
+	}
+}
+
+func TestItemWorkerLogs_LiveAndUnavailable(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	if _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) {
+		t.Fatalf("no logs: err = %v", err)
+	}
+	f.l.logs["wi_wk"] = "hello\n"
+	rc, source, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+	if err != nil || source != WorkerLogSourceLive {
+		t.Fatalf("logs = %q, %v", source, err)
+	}
+	b, _ := io.ReadAll(rc)
+	if string(b) != "hello\n" {
+		t.Fatalf("logs = %q", b)
+	}
+	if _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_nope", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing item: err = %v", err)
+	}
+}
+
+func TestBoundTail(t *testing.T) {
+	big := strings.Repeat("x", 100) + "\n" + strings.Repeat("y", 10) + "\n"
+	if got := boundTail([]byte(big), 200, 50); got != strings.Repeat("y", 10)+"\n" {
+		t.Fatalf("byte bound = %q", got)
+	}
+	if got := boundTail([]byte("a\nb\nc\n"), 2, 1<<10); got != "b\nc\n" {
+		t.Fatalf("line bound = %q", got)
+	}
+}

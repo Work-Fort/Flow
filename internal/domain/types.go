@@ -227,6 +227,16 @@ const (
 	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
 	// remove the worker's resources.
 	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
+	// AuditEventWorkerExited records a worker found stopped while its work
+	// item still needed it, with a snapshot of its last log lines.
+	AuditEventWorkerExited AuditEventType = "worker_exited"
+	// AuditEventWorkerReaped records a worker that disappeared (reaped by the
+	// runtime or removed externally) while its work item still needed it.
+	AuditEventWorkerReaped AuditEventType = "worker_reaped"
+	// AuditEventWorkerRestarted and AuditEventWorkerStopped record operator
+	// actions; a stop suppresses silent-death notices until the next spawn.
+	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
+	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
