@@ -334,6 +334,19 @@ func TestWorkerRestart_StartsNewGeneration(t *testing.T) {
 		t.Fatalf("after stop+restart: %+v", info)
 	}
 
+	// If a restart after a worker death fails to spawn, report spawn_failed
+	// rather than keeping the previous generation's exited state.
+	f.l.kill("wi_wk", 4, "oom")
+	f.svc.SweepWorkerLiveness(ctx)
+	f.l.spawnErr = errors.New("quota exceeded")
+	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := f.svc.InspectItemWorker(ctx, "wi_wk"); info.State != "spawn_failed" || info.LastSpawnError == "" {
+		t.Fatalf("after dead+failed restart: %+v", info)
+	}
+	f.l.spawnErr = nil
+
 	f.transition(t, "trn_df_review")
 	if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); !errors.Is(err, domain.ErrInvalidState) {
 		t.Fatalf("restart outside worker steps: err = %v, want ErrInvalidState", err)

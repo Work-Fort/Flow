@@ -86,13 +86,13 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 	case domain.AuditEventWorkerSpawned:
 		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
 	case domain.AuditEventWorkerSpawnFailed:
-		h.spawnFailed = e
+		h.spawnFailed, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
 	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
 		h.death, h.deadSinceSpawn = e, true
 	case domain.AuditEventWorkerStopped:
 		h.stoppedSinceSpawn = true
 	case domain.AuditEventWorkerRestarted:
-		h.stoppedSinceSpawn = false
+		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
 	}
 }
 
@@ -646,7 +646,11 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	// VM and clones; then record the death, which is the dedup marker.
 	rec := s.putTeardown(ctx, item, cfg.NodeURL)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
-	log.Warn("worker died while its work item needed it", "work_item", itemID, "event", typ, "exit_code", p.ExitCode, "reason", p.ExitReason)
+	var exitCode any
+	if p.ExitCode != nil {
+		exitCode = *p.ExitCode
+	}
+	log.Warn("worker died while its work item needed it", "work_item", itemID, "event", typ, "exit_code", exitCode, "reason", p.ExitReason)
 	_ = s.attemptTeardown(ctx, inst, rec, "")
 
 	what := "exited"
