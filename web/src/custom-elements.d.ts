@@ -57,6 +57,18 @@ type VoidEmptyProps = JSX.HTMLAttributes<HTMLElement> & {
   size?: 'sm' | 'md';
 };
 
+type VoidTableProps = JSX.HTMLAttributes<HTMLElement> & {
+  striped?: boolean;
+  hoverable?: boolean;
+  compact?: boolean;
+  bordered?: boolean;
+  inset?: boolean;
+  stack?: boolean;
+  scrollable?: boolean;
+  'sticky-header'?: boolean;
+  'sticky-column'?: boolean;
+};
+
 type VoidFieldProps = JSX.HTMLAttributes<HTMLElement> & {
   label?: string;
   helper?: string;
@@ -89,6 +101,7 @@ declare module 'solid-js' {
       'void-actions': JSX.HTMLAttributes<HTMLElement>;
       'void-empty': VoidEmptyProps;
       'void-toolbar': JSX.HTMLAttributes<HTMLElement>;
+      'void-table': VoidTableProps;
     }
   }
 }

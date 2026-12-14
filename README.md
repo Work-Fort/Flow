@@ -73,6 +73,42 @@ curl -sS -X POST "$FLOW_URL/v1/refs" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"ids":["wi_1a2b3c4d","stp_df_triage"]}'
 ```
 
+## Scope UI
+
+`web/` is the Flow remote for Scope (`@workfort/flow-ui`, SolidJS on
+`@voidable/ui`). Build it into the daemon with `go build -tags ui`; it is
+served at `/ui/remoteEntry.js` with health at `/ui/health`.
+
+The **Work Items** workspace picks a workflow instance (filtered by the
+selected project), shows its items in a pluggable view (`kanban` step
+swimlanes or a `list` table), and offers a **New Item** quick-create.
+Clicking an item opens the editable detail view at
+`/flow/work-items/<id>?project_id=<pid>` (the URL `POST /v1/refs` returns):
+title, description, priority, assignee and `fields` are saved through
+`PATCH /v1/items/{id}` with `expected_updated_at` (a `409` prompts a reload),
+next to transitions, gate approve/reject, links and history.
+
+The UI reads these optional keys from `ui_config` (instance first, then
+template; the backend never inspects them):
+
+| Key | Meaning |
+|-----|---------|
+| `default_view` | `kanban` or `list`. Unknown views fall back to `list`. |
+| `views` | View IDs offered in the switcher, in order. |
+| `card_fields` | Keys shown on board cards (`priority`, `assigned_agent_id`, `id`, `updated_at`, or a `fields` key). |
+| `table_columns` | Columns of the list view (`title`, `step`, `priority`, `assigned_agent_id`, `created_at`, `updated_at`, or a `fields` key). |
+| `collapsed_steps` | Step IDs or keys whose board lanes start collapsed. |
+| `field_hints` | Typed editors for `fields` keys: a map `{"requirements": {"type": "string_list"}}` or a list of `{key, type, label?, description?, options?}`; `type` is `string`, `string_list`, `enum`, `boolean`, `number` or `markdown`. Other keys remain editable as inferred types or raw JSON. |
+
+The view in use is, in order: the user's last choice (kept in the
+browser per instance), then `instance.ui_config.default_view`, then
+`template.ui_config.default_view`, then `kanban` when the template has two or
+more steps (`list` otherwise).
+
+```sh
+cd web && pnpm install && pnpm test && pnpm typecheck && pnpm build
+```
+
 ## Quick start
 
 ### Prerequisites

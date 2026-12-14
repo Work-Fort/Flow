@@ -5,19 +5,27 @@ import { parseDeepLinkEvent, parseFlowRoute, type DeepLinkDetail, type FlowNavig
 import { createProjectsStore, type Project } from '../stores/projects';
 import { createVocabulariesStore } from '../stores/vocabularies';
 import type { WorkItem } from '../stores/work-items';
+import type { Instance } from '../stores/instances';
 import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
 import { ProjectCreateDialog } from './project-create-dialog';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
 import { WorkItemDetail } from './work-item-detail';
-import { WorkItemList } from './work-item-list';
+import { Workspace } from './workspace';
 import '../styles/app.css';
 
 export function AppShell(props: { connected: boolean; route?: string }) {
   const [screen, setScreen] = createSignal<Screen>('projects');
   const [selectedProject, setSelectedProject] = createSignal<Project | null>(null);
+  const [selectedWorkItemId, setSelectedWorkItemId] = createSignal<string | null>(null);
   const [selectedWorkItem, setSelectedWorkItem] = createSignal<WorkItem | null>(null);
+  const [selectedInstanceId, setSelectedInstanceId] = createSignal<string | null>(null);
+
+  function openWorkItem(id: string | null, item?: WorkItem | null) {
+    setSelectedWorkItemId(id);
+    setSelectedWorkItem(item ?? null);
+  }
   const [createOpen, setCreateOpen] = createSignal(false);
 
   const { reload: reloadProjects, createProject } = createProjectsStore();
@@ -28,8 +36,15 @@ export function AppShell(props: { connected: boolean; route?: string }) {
     setScreen(target.screen);
     if (target.screen === 'projects' && !target.projectId) {
       setSelectedProject(null);
-      setSelectedWorkItem(null);
+      openWorkItem(null);
       return;
+    }
+    if (target.instanceId) setSelectedInstanceId(target.instanceId);
+    if (target.workItemId) {
+      // The detail view loads the item itself; open it immediately.
+      openWorkItem(target.workItemId);
+    } else if (target.screen === 'work-items') {
+      openWorkItem(null);
     }
     if (target.projectId) {
       try {
@@ -38,16 +53,6 @@ export function AppShell(props: { connected: boolean; route?: string }) {
       } catch {
         // Non-fatal if project is missing or caller is unauthorized.
       }
-    }
-    if (target.workItemId) {
-      try {
-        const wi = await flowAPI.get<WorkItem>(`/v1/items/${encodeURIComponent(target.workItemId)}`);
-        setSelectedWorkItem(wi);
-      } catch {
-        // Non-fatal if item is missing or caller is unauthorized.
-      }
-    } else if (target.screen === 'work-items') {
-      setSelectedWorkItem(null);
     }
   }
 
@@ -123,31 +128,29 @@ export function AppShell(props: { connected: boolean; route?: string }) {
 
         <Show when={screen() === 'work-items'}>
           <Show
-            when={selectedWorkItem()}
+            when={selectedWorkItemId()}
+            keyed
             fallback={
-              <Show
-                when={selectedProject()}
-                fallback={
-                  <void-empty bordered size="sm">
-                    <h3>No project selected</h3>
-                    <p>Select a project in the Projects tab first.</p>
-                  </void-empty>
-                }
-              >
-                <div>
-                  <h2>Work Items — {selectedProject()!.name}</h2>
-                  <WorkItemList
-                    projectId={selectedProject()!.id}
-                    onSelect={(wi) => setSelectedWorkItem(wi)}
-                  />
-                </div>
-              </Show>
+              <Workspace
+                projectId={selectedProject()?.id ?? null}
+                projectName={selectedProject()?.name}
+                instanceId={selectedInstanceId()}
+                onInstanceChange={setSelectedInstanceId}
+                onOpenItem={(wi: WorkItem, inst: Instance) => {
+                  setSelectedInstanceId(inst.id);
+                  openWorkItem(wi.id, wi);
+                }}
+              />
             }
           >
-            <WorkItemDetail
-              item={selectedWorkItem()!}
-              onBack={() => setSelectedWorkItem(null)}
-            />
+            {(id) => (
+              <WorkItemDetail
+                itemId={id}
+                initial={selectedWorkItem()}
+                onBack={() => openWorkItem(null)}
+                onChanged={(wi) => setSelectedWorkItem(wi)}
+              />
+            )}
           </Show>
         </Show>
 
