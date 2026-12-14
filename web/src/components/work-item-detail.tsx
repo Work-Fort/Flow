@@ -1,61 +1,404 @@
 // SPDX-License-Identifier: Apache-2.0
-import { For, Show } from 'solid-js';
-import { createWorkItemHistoryStore, type WorkItem } from '../stores/work-items';
+// Shared editable work item detail view (/flow/work-items/<id>). Every
+// workspace view opens items here; it owns editing, transitions, gate
+// approvals, links and history.
+import { createEffect, createMemo, createResource, createSignal, For, on, Show } from 'solid-js';
+import { FieldEditor } from './primitives/field-editor';
+import { FlowAPIError } from '../client';
+import { diffFields } from '../lib/fields';
+import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
+import { fetchInstance } from '../stores/instances';
+import { fetchTemplate, outgoingTransitions, stepName } from '../stores/templates';
+import {
+  createWorkItemHistoryStore,
+  PRIORITIES,
+  workItemsAPI,
+  type ExternalLink,
+  type PatchWorkItemBody,
+  type Priority,
+  type WorkItem,
+} from '../stores/work-items';
 
 interface Props {
-  item: WorkItem;
+  itemId: string;
+  /** Optional already-loaded copy, shown while the fresh copy loads. */
+  initial?: WorkItem | null;
   onBack: () => void;
+  onChanged?: (item: WorkItem) => void;
+}
+
+interface Draft {
+  title: string;
+  description: string;
+  priority: string;
+  assigned_agent_id: string;
+  fields: Record<string, unknown>;
+}
+
+function toDraft(w: WorkItem): Draft {
+  return {
+    title: w.title ?? '',
+    description: w.description ?? '',
+    priority: w.priority || 'normal',
+    assigned_agent_id: w.assigned_agent_id ?? '',
+    fields: { ...(w.fields ?? {}) },
+  };
+}
+
+/** Builds the minimal PATCH body for the edits in `d` relative to `w`. */
+export function buildPatch(w: WorkItem, d: Draft): PatchWorkItemBody | null {
+  const body: PatchWorkItemBody = {};
+  if (d.title !== (w.title ?? '')) body.title = d.title;
+  if (d.description !== (w.description ?? '')) body.description = d.description;
+  if (d.priority !== (w.priority || 'normal')) body.priority = d.priority as Priority;
+  if (d.assigned_agent_id !== (w.assigned_agent_id ?? '')) body.assigned_agent_id = d.assigned_agent_id;
+  const fp = diffFields(w.fields ?? {}, d.fields);
+  if (Object.keys(fp).length > 0) body.fields_patch = fp;
+  if (Object.keys(body).length === 0) return null;
+  body.expected_updated_at = w.updated_at;
+  return body;
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof FlowAPIError) {
+    try {
+      const parsed = JSON.parse(err.message) as { detail?: string; title?: string };
+      return parsed.detail || parsed.title || err.message;
+    } catch {
+      return err.message;
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 export function WorkItemDetail(props: Props) {
-  const { history } = createWorkItemHistoryStore(() => props.item.id);
+  const [item, { mutate: setItem, refetch: refetchItem }] = createResource(
+    () => props.itemId,
+    (id) => workItemsAPI.get(id),
+    { initialValue: props.initial && props.initial.id === props.itemId ? props.initial : undefined }
+  );
+  const [instance] = createResource(() => item()?.instance_id, fetchInstance);
+  const [template] = createResource(() => instance()?.template_id, fetchTemplate);
+  const [links] = createResource(
+    () => item() && { id: item()!.id, v: item()!.updated_at },
+    async (src): Promise<ExternalLink[]> => {
+      try {
+        return (await workItemsAPI.links(src.id)) ?? [];
+      } catch {
+        return [];
+      }
+    }
+  );
+  const { history } = createWorkItemHistoryStore(() => item()?.id ?? null, () => item()?.current_step_id);
+
+  const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
+
+  const [draft, setDraft] = createSignal<Draft | null>(null);
+  createEffect(on(() => item()?.updated_at, () => {
+    const w = item();
+    if (w) setDraft(toDraft(w));
+  }));
+  const patchBody = createMemo(() => {
+    const w = item();
+    const d = draft();
+    return w && d ? buildPatch(w, d) : null;
+  });
+  const dirty = () => patchBody() !== null;
+
+  const [fieldsValid, setFieldsValid] = createSignal(true);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [conflict, setConflict] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
+  const [comment, setComment] = createSignal('');
+
+  function update<K extends keyof Draft>(key: K, value: Draft[K]) {
+    setSaved(false);
+    setDraft((d) => (d ? { ...d, [key]: value } : d));
+  }
+
+  function accept(next: WorkItem) {
+    setItem(next);
+    setDraft(toDraft(next));
+    props.onChanged?.(next);
+  }
+
+  async function save() {
+    const w = item();
+    const body = patchBody();
+    if (!w || !body || !fieldsValid() || !draft()!.title.trim()) return;
+    setBusy(true);
+    setError('');
+    setConflict(false);
+    try {
+      accept(await workItemsAPI.patch(w.id, body));
+      setSaved(true);
+    } catch (err) {
+      if (err instanceof FlowAPIError && err.status === 409) setConflict(true);
+      else setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reload() {
+    setConflict(false);
+    setError('');
+    const fresh = await refetchItem();
+    if (fresh) setDraft(toDraft(fresh));
+  }
+
+  async function act(fn: () => Promise<WorkItem>) {
+    setBusy(true);
+    setError('');
+    try {
+      accept(await fn());
+      setComment('');
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const currentStep = () => template()?.steps?.find((s) => s.id === item()?.current_step_id);
+  const transitions = () => outgoingTransitions(template(), item()?.current_step_id ?? '');
+  const sName = (id: string) => stepName(template(), id);
+  const allLinks = () => {
+    const fromList = links() ?? [];
+    return fromList.length > 0 ? fromList : item()?.external_links ?? [];
+  };
 
   return (
-    <div>
+    <div class="flow-detail">
       <void-button variant="ghost" on:click={props.onBack}>← Work Items</void-button>
-      <h2>{props.item.title || props.item.id}</h2>
 
-      <dl class="flow-dl">
-        <dt>Step</dt>
-        <dd>{props.item.current_step_id || '—'}</dd>
-        <dt>Assigned</dt>
-        <dd>{props.item.assigned_agent_id || '—'}</dd>
-        <dt>Priority</dt>
-        <dd>{props.item.priority || '—'}</dd>
-        <dt>Updated</dt>
-        <dd>{new Date(props.item.updated_at).toLocaleString()}</dd>
-      </dl>
-
-      <h3>Transition History</h3>
-      <Show when={history.loading}>
+      <Show when={item.error && !item()}>
+        <void-banner color="error">
+          <void-banner-description>Failed to load work item {props.itemId}</void-banner-description>
+        </void-banner>
+      </Show>
+      <Show when={!item() && item.loading}>
         <void-skeleton shape="text" />
       </Show>
-      <Show when={history()}>
-        <Show
-          when={(history() ?? []).length > 0}
-          fallback={
-            <void-empty bordered size="sm">
-              <h3>No history yet</h3>
-              <p>Transitions will appear here as this item moves through steps.</p>
-            </void-empty>
-          }
+
+      <Show when={item() && draft()}>
+        <div class="flow-detail-head">
+          <span class="flow-muted">{item()!.id}</span>
+          <Show when={instance()}>
+            <span class="flow-muted">· {instance()!.name}</span>
+          </Show>
+          <void-badge variant="outline" color={currentStep()?.type === 'gate' ? 'notice' : 'default'} data-testid="current-step">
+            {sName(item()!.current_step_id)}
+          </void-badge>
+          <Show when={currentStep()?.type === 'gate'}>
+            <void-badge size="sm" color="notice">gate</void-badge>
+          </Show>
+        </div>
+
+        <Show when={conflict()}>
+          <void-banner color="warning" data-testid="conflict">
+            <void-banner-title>This item changed since you opened it</void-banner-title>
+            <void-banner-description>Someone else saved changes. Reload to get the latest version (your unsaved edits will be discarded).</void-banner-description>
+            <void-banner-actions>
+              <void-button size="sm" variant="filled" on:click={reload}>Reload</void-button>
+            </void-banner-actions>
+          </void-banner>
+        </Show>
+        <Show when={error()}>
+          <void-banner color="error">
+            <void-banner-description>{error()}</void-banner-description>
+          </void-banner>
+        </Show>
+
+        <form
+          class="flow-form"
+          aria-label="Edit work item"
+          on:submit={(e: Event) => {
+            e.preventDefault();
+            void save();
+          }}
         >
-          <void-rows>
-            <For each={history()!}>
-              {(entry) => (
-                <void-row>
-                  <void-row-text>
-                    <span>{entry.from_step_id} → {entry.to_step_id}</span>
-                    <Show when={entry.triggered_by}>
-                      <span class="flow-muted">{entry.triggered_by}</span>
-                    </Show>
-                  </void-row-text>
-                  <span class="flow-muted">{new Date(entry.timestamp).toLocaleString()}</span>
-                </void-row>
+          <label class="flow-form-label">
+            Title
+            <input
+              type="text"
+              name="title"
+              value={draft()!.title}
+              disabled={busy()}
+              on:input={(e: Event) => update('title', (e.target as HTMLInputElement).value)}
+            />
+          </label>
+          <label class="flow-form-label">
+            Description
+            <textarea
+              name="description"
+              rows={6}
+              value={draft()!.description}
+              disabled={busy()}
+              on:input={(e: Event) => update('description', (e.target as HTMLTextAreaElement).value)}
+            />
+          </label>
+          <div class="flow-form-row">
+            <label class="flow-form-label">
+              Priority
+              <select
+                name="priority"
+                value={draft()!.priority}
+                disabled={busy()}
+                on:change={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
+              >
+                <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{p}</option>}</For>
+              </select>
+            </label>
+            <label class="flow-form-label">
+              Assignee
+              <input
+                type="text"
+                name="assigned_agent_id"
+                placeholder="Unassigned"
+                value={draft()!.assigned_agent_id}
+                disabled={busy()}
+                on:input={(e: Event) => update('assigned_agent_id', (e.target as HTMLInputElement).value)}
+              />
+            </label>
+          </div>
+
+          <h3>Fields</h3>
+          <FieldEditor
+            value={draft()!.fields}
+            hints={config().field_hints}
+            disabled={busy()}
+            onChange={(f) => update('fields', f)}
+            onValidityChange={setFieldsValid}
+          />
+
+          <void-actions>
+            <void-button
+              variant="filled"
+              data-action="save"
+              disabled={busy() || !dirty() || !fieldsValid() || !draft()!.title.trim()}
+              on:click={() => void save()}
+            >
+              {busy() ? 'Saving…' : 'Save'}
+            </void-button>
+            <void-button
+              variant="ghost"
+              disabled={busy() || !dirty()}
+              on:click={() => {
+                setDraft(toDraft(item()!));
+                setFieldsValid(true);
+              }}
+            >
+              Discard
+            </void-button>
+            <Show when={saved() && !dirty()}>
+              <span class="flow-muted" role="status">Saved</span>
+            </Show>
+          </void-actions>
+        </form>
+
+        <section class="flow-detail-section" aria-label="Workflow actions">
+          <h3>Move</h3>
+          <Show when={dirty()}>
+            <p class="flow-muted">Save or discard your edits before moving this item.</p>
+          </Show>
+          <input
+            type="text"
+            class="flow-comment"
+            aria-label="Reason or comment"
+            placeholder="Reason / comment (optional)"
+            value={comment()}
+            on:input={(e: Event) => setComment((e.target as HTMLInputElement).value)}
+          />
+          <void-actions>
+            <Show when={currentStep()?.type === 'gate'}>
+              <void-button
+                variant="filled"
+                color="success"
+                data-action="approve"
+                disabled={busy() || dirty()}
+                on:click={() => act(() => workItemsAPI.approve(item()!.id, comment()))}
+              >
+                Approve
+              </void-button>
+              <void-button
+                variant="outline"
+                color="error"
+                data-action="reject"
+                disabled={busy() || dirty()}
+                on:click={() => act(() => workItemsAPI.reject(item()!.id, comment()))}
+              >
+                Reject
+              </void-button>
+            </Show>
+            <For each={transitions()}>
+              {(tr) => (
+                <void-button
+                  variant="outline"
+                  attr:data-transition={tr.id}
+                  disabled={busy() || dirty()}
+                  on:click={() => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()))}
+                >
+                  {tr.name || tr.key} → {sName(tr.to_step_id)}
+                </void-button>
               )}
             </For>
-          </void-rows>
+          </void-actions>
+          <Show when={template() && transitions().length === 0 && currentStep()?.type !== 'gate'}>
+            <p class="flow-muted">No outgoing transitions from this step.</p>
+          </Show>
+        </section>
+
+        <Show when={allLinks().length > 0}>
+          <section class="flow-detail-section" aria-label="External links">
+            <h3>Links</h3>
+            <ul class="flow-links">
+              <For each={allLinks()}>
+                {(l) => (
+                  <li>
+                    <void-badge size="sm" variant="outline">{l.adapter} {l.service_type}</void-badge>{' '}
+                    <Show when={l.url} fallback={<span>{l.external_id}</span>}>
+                      <a href={l.url} target="_blank" rel="noopener noreferrer">{l.external_id}</a>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </section>
         </Show>
+
+        <section class="flow-detail-section" aria-label="Transition history">
+          <h3>History</h3>
+          <Show when={history.loading && !history()}>
+            <void-skeleton shape="text" />
+          </Show>
+          <Show
+            when={(history() ?? []).length > 0}
+            fallback={
+              <Show when={!history.loading}>
+                <p class="flow-muted">No transitions yet.</p>
+              </Show>
+            }
+          >
+            <void-rows>
+              <For each={history()!}>
+                {(entry) => (
+                  <void-row>
+                    <void-row-text>
+                      <span>{sName(entry.from_step_id)} → {sName(entry.to_step_id)}</span>
+                      <span class="flow-muted">
+                        {entry.triggered_by}
+                        {entry.reason ? ` — ${entry.reason}` : ''}
+                      </span>
+                    </void-row-text>
+                    <span class="flow-muted">{new Date(entry.timestamp).toLocaleString()}</span>
+                  </void-row>
+                )}
+              </For>
+            </void-rows>
+          </Show>
+        </section>
       </Show>
     </div>
   );

@@ -14,6 +14,7 @@ export interface FlowNavigationTarget {
   screen: Screen;
   projectId?: string;
   workItemId?: string;
+  instanceId?: string;
 }
 
 /**
@@ -24,8 +25,10 @@ export interface FlowNavigationTarget {
  *   - `/flow` | `/flow/projects`
  *   - `/flow/projects/<id>`
  *   - `/flow/projects/<id>/work-items`
- *   - `/flow/work-items` (optional `?project=<id>` or `?project_id=<id>`)
- *   - `/flow/work-items/<id>`
+ *   - `/flow/work-items` (optional `?project=<id>` or `?project_id=<id>`,
+ *     and `?instance=<id>` or `?instance_id=<id>`)
+ *   - `/flow/work-items/<id>` (optional `?project_id=<id>`; canonical
+ *     form returned by `POST /v1/refs`)
  *   - `/flow/agents`
  *   - `/flow/audit` (optional `?project=<id>` or `?project_id=<id>`)
  */
@@ -54,6 +57,7 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
   const sub = segments[1] ?? '';
   const params = new URLSearchParams(parsed.search);
   const queryProject = params.get('project_id') ?? params.get('project') ?? undefined;
+  const queryInstance = params.get('instance_id') ?? params.get('instance') ?? undefined;
 
   switch (sub) {
     case '':
@@ -66,11 +70,9 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
     }
     case 'work-items': {
       const workItemId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
-      return {
-        screen: 'work-items',
-        projectId: queryProject,
-        workItemId,
-      };
+      const target: FlowNavigationTarget = { screen: 'work-items', projectId: queryProject, workItemId };
+      if (queryInstance) target.instanceId = queryInstance;
+      return target;
     }
     case 'agents':
       return { screen: 'agents' };

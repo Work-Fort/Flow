@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render } from 'solid-js/web';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Workspace } from '../../src/components/workspace';
+import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
+
+function routes(opts: { instanceUI?: unknown; templateUI?: unknown } = {}) {
+  const items = [
+    workItem(),
+    workItem({ id: 'wi_2', title: 'Write tests', current_step_id: 'stp_doing', priority: 'high' }),
+  ];
+  return mockFetch((c) => {
+    if (c.url === '/v1/instances' && c.method === 'GET') {
+      return { body: [{ ...instance, ui_config: opts.instanceUI ?? null }, { ...instance, id: 'ins_other', project_id: 'prj_2' }] };
+    }
+    if (c.url === '/v1/templates/tpl_1') return { body: { ...template, ui_config: opts.templateUI ?? null } };
+    if (c.url === '/v1/instances/ins_1/items' && c.method === 'GET') return { body: items };
+    if (c.url === '/v1/instances/ins_1/items' && c.method === 'POST') {
+      const created = workItem({ id: 'wi_new', ...(c.body as object) });
+      items.push(created);
+      return { status: 201, body: created };
+    }
+    return undefined;
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe('Workspace', () => {
+  it('defaults to a kanban board with lanes ordered by step position', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
+    await tick();
+    const lanes = Array.from(el.querySelectorAll('[data-lane]')).map((l) => l.getAttribute('data-lane'));
+    expect(lanes).toEqual(['stp_todo', 'stp_doing', 'stp_review']);
+    expect(el.textContent).toContain('Fix bug');
+    expect(el.textContent).toContain('Write tests');
+    // Instance picker is filtered to the project.
+    expect(el.querySelectorAll('select[aria-label="Workflow instance"] option').length).toBe(1);
+  });
+
+  it('honors ui_config precedence and the user toggle (persisted locally)', async () => {
+    routes({ instanceUI: { default_view: 'list', table_columns: ['step', 'requirements'] }, templateUI: { default_view: 'kanban' } });
+    const el = document.createElement('div');
+    const opened: string[] = [];
+    render(() => <Workspace projectId="prj_1" onOpenItem={(wi) => opened.push(wi.id)} />, el);
+    await tick();
+    expect(el.querySelector('table')).not.toBeNull();
+    const headers = Array.from(el.querySelectorAll('th')).map((th) => th.textContent);
+    expect(headers).toEqual(['Title', 'Step', 'Requirements']);
+    expect(el.textContent).toContain('a, b');
+
+    click(el.querySelector('table .flow-link'));
+    expect(opened).toEqual(['wi_1']);
+
+    click(el.querySelector('void-button[data-view="kanban"]'));
+    expect(el.querySelector('[data-lane]')).not.toBeNull();
+    expect(localStorage.getItem('flow.workspace.view.ins_1')).toBe('kanban');
+  });
+
+  it('falls back to list when the configured view is not registered', async () => {
+    routes({ instanceUI: { default_view: 'queue' } });
+    localStorage.setItem('flow.workspace.view.ins_1', 'inbox');
+    const el = document.createElement('div');
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
+    await tick();
+    // queue/inbox are unknown; template has 3 steps so the default (kanban) applies.
+    expect(el.querySelector('[data-lane]')).not.toBeNull();
+  });
+
+  it('filters by search text', async () => {
+    routes({ instanceUI: { default_view: 'list' } });
+    const el = document.createElement('div');
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
+    await tick();
+    input(el.querySelector('input[type="search"]') as HTMLInputElement, 'tests');
+    expect(el.textContent).toContain('Write tests');
+    expect(el.textContent).not.toContain('Fix bug');
+  });
+
+  it('quick-creates an item via POST /v1/instances/{id}/items', async () => {
+    const calls = routes();
+    const el = document.createElement('div');
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
+    await tick();
+    click(el.querySelector('void-button[data-action="new-item"]'));
+    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'Login broken');
+    input(el.querySelector('select[name="priority"]') as HTMLSelectElement, 'high');
+    click(el.querySelector('void-button[data-action="create-item"]'));
+    await tick();
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post).toMatchObject({ url: '/v1/instances/ins_1/items', body: { title: 'Login broken', priority: 'high' } });
+    expect(el.textContent).toContain('Login broken');
+  });
+});
