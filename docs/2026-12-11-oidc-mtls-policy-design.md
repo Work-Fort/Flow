@@ -9,7 +9,7 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
 ## 1. Authentication
 
 ### People — OIDC Bearer JWT (Main Listener)
-- Configured via `--oidc-issuer`, `--oidc-client-id`, `--oidc-audiences`, `--oidc-groups-claim` (default `"groups"`), `--oidc-ca-cert`, and `--jwks-cache-file`.
+- Configured via `--oidc-issuer`, `--oidc-jwks-url` (optional; fetches JWKS directly and skips discovery while still enforcing `iss`), `--oidc-client-id`, `--oidc-audiences`, `--oidc-groups-claim` (default `"groups"`), `--oidc-ca-cert`, and `--jwks-cache-file`.
 - Uses `coreos/go-oidc/v3` + `go-jose/v4` with disk-cached discovery metadata and JWKS (`0600`), allowing Flow to validate tokens even when the IdP is temporarily unreachable.
 - Canonical identity resolves `preferred_username` first, then `sub` (falling back to `username`/`email` only if both are empty).
 - Coarse groups are read from the configured `groups` claim and merged with policy `"groups"`.

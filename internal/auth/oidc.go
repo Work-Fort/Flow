@@ -35,7 +35,10 @@ var supportedJWSAlgs = []jose.SignatureAlgorithm{
 
 // OIDCConfig configures generic OpenID Connect discovery and JWKS validation.
 type OIDCConfig struct {
-	Issuer    string
+	Issuer string
+	// JWKSURL, when set, is fetched directly and OIDC discovery against Issuer
+	// is skipped. Issuer is still enforced as the expected iss claim.
+	JWKSURL   string
 	ClientID  string
 	Audiences []string
 	// RefsAudiences are accepted only for POST /v1/refs. They must not
@@ -88,6 +91,7 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 		return nil, errors.New("oidc issuer is required")
 	}
 	cfg.Issuer = strings.TrimRight(cfg.Issuer, "/")
+	cfg.JWKSURL = strings.TrimSpace(cfg.JWKSURL)
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"
 	}
@@ -264,27 +268,39 @@ func (p *OIDCProvider) refreshLoop(ctx context.Context) {
 	}
 }
 
+// resolveDiscovery returns the issuer and JWKS location, running OIDC discovery
+// only when no explicit JWKS URL is configured.
+func (p *OIDCProvider) resolveDiscovery(ctx context.Context) (DiscoveryDoc, error) {
+	if p.cfg.JWKSURL != "" {
+		return DiscoveryDoc{Issuer: p.cfg.Issuer, JWKSURI: p.cfg.JWKSURL}, nil
+	}
+
+	prov, err := oidc.NewProvider(oidc.ClientContext(ctx, p.httpClient), p.cfg.Issuer)
+	if err != nil {
+		return DiscoveryDoc{}, fmt.Errorf("oidc discovery %s: %w", p.cfg.Issuer, err)
+	}
+	var doc DiscoveryDoc
+	if err := prov.Claims(&doc); err != nil {
+		return DiscoveryDoc{}, fmt.Errorf("decode discovery claims: %w", err)
+	}
+	if doc.JWKSURI == "" {
+		return DiscoveryDoc{}, errors.New("discovery document missing jwks_uri")
+	}
+	if doc.Issuer == "" {
+		doc.Issuer = p.cfg.Issuer
+	}
+	return doc, nil
+}
+
 func (p *OIDCProvider) refresh(ctx context.Context) error {
 	_, err, _ := p.sf.Do("refresh", func() (any, error) {
 		p.mu.Lock()
 		p.lastRefreshAttempt = time.Now()
 		p.mu.Unlock()
 
-		clientCtx := oidc.ClientContext(ctx, p.httpClient)
-		prov, err := oidc.NewProvider(clientCtx, p.cfg.Issuer)
+		doc, err := p.resolveDiscovery(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("oidc discovery %s: %w", p.cfg.Issuer, err)
-		}
-
-		var doc DiscoveryDoc
-		if err := prov.Claims(&doc); err != nil {
-			return nil, fmt.Errorf("decode discovery claims: %w", err)
-		}
-		if doc.JWKSURI == "" {
-			return nil, errors.New("discovery document missing jwks_uri")
-		}
-		if doc.Issuer == "" {
-			doc.Issuer = p.cfg.Issuer
+			return nil, err
 		}
 
 		jwksReq, err := http.NewRequestWithContext(ctx, http.MethodGet, doc.JWKSURI, nil)

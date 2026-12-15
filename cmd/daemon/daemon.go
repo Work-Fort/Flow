@@ -76,6 +76,7 @@ func NewCmd() *cobra.Command {
 
 	// OIDC flags
 	flags.String("oidc-issuer", "", "OIDC issuer URL (enables Bearer JWT validation)")
+	flags.String("oidc-jwks-url", "", "Explicit JWKS URL; skips OIDC discovery against --oidc-issuer (iss is still enforced)")
 	flags.String("oidc-client-id", "", "Primary OIDC audience / client ID")
 	flags.String("oidc-audiences", "", "Comma-separated extra allowed OIDC audiences")
 	flags.String("oidc-refs-audiences", "", "Comma-separated OIDC audiences accepted only for POST /v1/refs")
@@ -129,7 +130,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
+		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file", "bootstrap-admin",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
@@ -321,6 +322,7 @@ func run() error {
 	if oidcIssuer != "" {
 		prov, err := flowauth.NewOIDCProvider(rootCtx, flowauth.OIDCConfig{
 			Issuer:        oidcIssuer,
+			JWKSURL:       viper.GetString("oidc-jwks-url"),
 			ClientID:      oidcClientID,
 			Audiences:     splitList(oidcAudiencesRaw),
 			RefsAudiences: splitList(oidcRefsAudiencesRaw),

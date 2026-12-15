@@ -113,6 +113,7 @@ func InitViper() {
 
 	// OIDC defaults
 	viper.SetDefault("oidc-issuer", "")
+	viper.SetDefault("oidc-jwks-url", "")
 	viper.SetDefault("oidc-client-id", "")
 	viper.SetDefault("oidc-audiences", "")
 	viper.SetDefault("oidc-refs-audiences", "")
