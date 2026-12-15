@@ -82,8 +82,15 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 
 	// Read the checks of exactly the commit that gets merged.
 	report, checksErr := readChecks(ctx, forge, repo, approved, instanceConfig(inst, adapterName).NonBlockingChecks)
-	overridden := checksErr != nil || len(report.blocking) > 0
+	missing := false
+	if checksErr == nil && report.total == 0 {
+		missing, checksErr = s.checksExpected(ctx, forge, inst.ID, repo, live)
+	}
+	overridden := checksErr != nil || missing || len(report.blocking) > 0
 	if overridden && override == nil {
+		if missing {
+			return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrChecksNotPassed, describeMissingChecks(item.ID, approved))
+		}
 		if checksErr != nil {
 			return fmt.Errorf("%s refused: %s: %w", ref, describeUnreadableChecks(item.ID, approved), checksErr)
 		}
@@ -105,7 +112,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s: %w", ref, err)
 	}
 	if overridden {
-		s.auditChecksOverride(ctx, inst, item, override, repo, num, approved, report, checksErr)
+		s.auditChecksOverride(ctx, inst, item, override, repo, num, approved, report, missing, checksErr)
 	}
 	fields := decodeFieldsMap(item.Fields)
 	fields["github_pr_merged"] = true

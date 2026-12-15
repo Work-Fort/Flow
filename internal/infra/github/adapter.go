@@ -436,6 +436,7 @@ type ghPullRequest struct {
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 }
 
@@ -449,6 +450,7 @@ func (p ghPullRequest) toDomain() *domain.ForgePullRequest {
 		State:        p.State,
 		Merged:       p.Merged || p.MergedAt != nil,
 		HeadSHA:      p.Head.SHA,
+		BaseSHA:      p.Base.SHA,
 		URL:          p.HTMLURL,
 	}
 }

@@ -18,9 +18,9 @@ import (
 // through the real CLI, that Flow merges it only once a Lead approved it and its
 // checks passed or were overridden.
 func TestApproveCommit_AfterPublishGate(t *testing.T) {
-	published, pushed := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	published, pushed, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var mu sync.Mutex
-	head, writes, merged := published, []string{}, ""
+	head, writes, merged, checksCreated := published, []string{}, "", false
 
 	repo := harness.NewGitRepo(t, "acme/app")
 	gitHandler := repo.Handler(t)
@@ -43,13 +43,20 @@ func TestApproveCommit_AfterPublishGate(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "POST /repos/acme/app/pulls", "GET /repos/acme/app/pulls/7":
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "head": map[string]any{"ref": "feat/x", "sha": head}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "head": map[string]any{"ref": "feat/x", "sha": head},
+				"base": map[string]any{"ref": "master", "sha": base}})
 		case "GET /repos/acme/app/compare/" + published + "..." + pushed:
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "total_commits": 1,
 				"commits": []map[string]any{{"sha": pushed, "commit": map[string]any{"message": "Fix CI\n\nDetails"}}}})
-		case "GET /repos/acme/app/actions/runs", "GET /repos/acme/app/commits/" + pushed + "/status":
+		case "GET /repos/acme/app/actions/runs", "GET /repos/acme/app/commits/" + pushed + "/status", "GET /repos/acme/app/commits/" + base + "/status":
 			_, _ = w.Write([]byte(`{}`))
+		case "GET /repos/acme/app/commits/" + base + "/check-runs":
+			_, _ = w.Write([]byte(`{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}`))
 		case "GET /repos/acme/app/commits/" + pushed + "/check-runs":
+			if !checksCreated {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"},
 				{"name":"visual","status":"completed","conclusion":"cancelled"},{"name":"NVDA","status":"completed","conclusion":"failure"}]}`))
 		case "PUT /repos/acme/app/pulls/7/merge":
@@ -157,6 +164,12 @@ func TestApproveCommit_AfterPublishGate(t *testing.T) {
 	mu.Unlock()
 
 	merge := []string{"items", "transition", item.ID, "--transition", "trn_df_merge"}
+	if code, _, errOut = lead(merge...); code == 0 || !strings.Contains(errOut, "no checks yet") {
+		t.Fatalf("merge before the checks exist: code=%d %s", code, errOut)
+	}
+	mu.Lock()
+	checksCreated = true
+	mu.Unlock()
 	code, _, errOut = lead(append(merge, "--reason", "visual is broken")...)
 	if code == 0 || !strings.Contains(errOut, "visual: cancelled") || strings.Contains(errOut, "NVDA") {
 		t.Fatalf("merge with a cancelled check: code=%d %s", code, errOut)

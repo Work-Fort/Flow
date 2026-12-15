@@ -299,7 +299,7 @@ type TransitionWorkItemInput struct {
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition. Required to close an item without publishing."`
 
 		OverrideWorkCheck bool    `json:"override_work_check,omitempty" doc:"Skip the check that the item's branch has commits. Requires a reason; refused for the item's own worker."`
-		OverrideChecks    *string `json:"override_checks,omitempty" doc:"Merge although checks on the approved commit have not passed or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge."`
+		OverrideChecks    *string `json:"override_checks,omitempty" doc:"Merge although checks on the approved commit have not passed, do not exist yet or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge."`
 	}
 }
 
