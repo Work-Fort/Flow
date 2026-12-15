@@ -42,7 +42,7 @@ Instances with a `runtime` integration config run one worker VM per work item wh
 ```sh
 flow workers list [--instance <instance-id>] [--json]   # state, last exit, spawn errors
 flow items worker inspect <item-id> [--json]
-flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log
+flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
 flow items worker stop <item-id>                         # remove the worker; no failure notice
 ```

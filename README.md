@@ -95,6 +95,11 @@ title, description, priority, assignee and `fields` are saved through
 `PATCH /v1/items/{id}` with `expected_updated_at` (a `409` prompts a reload),
 next to transitions, gate approve/reject, links and history.
 
+While a reload would lose work (unsaved work item edits, an open create or
+edit dialog, a one-time key being issued or shown), the UI sets
+`data-wf-busy="true"` on its mount element. Scope waits for the attribute to
+go away before it reloads.
+
 The UI reads these optional keys from `ui_config` (instance first, then
 template; the backend never inspects them):
 

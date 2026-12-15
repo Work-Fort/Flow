@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createResource, createSignal, Show } from 'solid-js';
+import { useBusy } from '../lib/busy';
 import { createBot, deleteBot, getBot, rotateBotKey, type Bot, type BotPlaintextOutput } from '../stores/bots';
 import { BotCreateDialog } from './bot-create-dialog';
 import { KeyRevealModal } from './key-reveal-modal';
@@ -16,24 +17,28 @@ export function BotPanel(props: Props) {
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [revealKey, setRevealKey] = createSignal<string | null>(null);
 
-  async function handleCreateBot(body: Parameters<typeof createBot>[1]) {
-    const result: BotPlaintextOutput = await createBot(props.projectId, body);
-    setCreateOpen(false);
-    if (result.plaintext_api_key) {
-      setRevealKey(result.plaintext_api_key);
-    } else {
-      refetch();
+  // A reload while a key is being issued would lose its one-time plaintext.
+  const [issuing, setIssuing] = createSignal(0);
+  useBusy(() => issuing() > 0);
+
+  async function issueKey(request: () => Promise<BotPlaintextOutput>) {
+    setIssuing((n) => n + 1);
+    try {
+      const result = await request();
+      setCreateOpen(false);
+      if (result.plaintext_api_key) {
+        setRevealKey(result.plaintext_api_key);
+      } else {
+        refetch();
+      }
+    } finally {
+      setIssuing((n) => n - 1);
     }
   }
 
-  async function handleRotate() {
-    const result: BotPlaintextOutput = await rotateBotKey(props.projectId);
-    if (result.plaintext_api_key) {
-      setRevealKey(result.plaintext_api_key);
-    } else {
-      refetch();
-    }
-  }
+  const handleCreateBot = (body: Parameters<typeof createBot>[1]) =>
+    issueKey(() => createBot(props.projectId, body));
+  const handleRotate = () => issueKey(() => rotateBotKey(props.projectId));
 
   async function handleDelete() {
     await deleteBot(props.projectId);

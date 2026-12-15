@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, For } from 'solid-js';
+import { useBusy } from '../lib/busy';
 import type { CreateProjectBody } from '../stores/projects';
 import type { Vocabulary } from '../stores/vocabularies';
 
@@ -26,6 +27,8 @@ export function ProjectCreateDialog(props: Props) {
   const [retentionDays, setRetentionDays] = createSignal('');
   const [channelAlreadyExists, setChannelAlreadyExists] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
+
+  useBusy(() => props.open);
 
   function inputVal(e: Event): string {
     return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;

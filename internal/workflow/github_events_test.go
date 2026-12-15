@@ -610,7 +610,7 @@ func TestWorkerNotice_PingsConfiguredMentionsOnly(t *testing.T) {
 	it, _ := f.store.GetWorkItem(context.Background(), "wi_wk")
 	it.Title = "hi @all"
 	inst, _ := f.store.GetInstance(context.Background(), "ins_wk")
-	f.svc.postWorkerNotice(context.Background(), inst, "ops", it, "exited")
+	f.svc.postWorkerNotice(context.Background(), inst, "ops", it, "exited", workerLogsHint(it.ID))
 	if len(f.chat.notices) != 1 || !slices.Equal(f.chat.notices[0].Mentions, []string{"flow-lead"}) || !strings.HasPrefix(f.chat.notices[0].Content, "@flow-lead ⚠️") {
 		t.Fatalf("notices = %+v", f.chat.notices)
 	}
