@@ -161,7 +161,7 @@ func newLivenessFixture(t *testing.T, runtimeCfg, fields string) *livenessFixtur
 
 // newService builds a service on the fixture's store, as after a restart.
 func (f *livenessFixture) newService() *Service {
-	svc := New(f.store, nil).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	svc := New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	svc.workers.sync = true
 	return svc
 }

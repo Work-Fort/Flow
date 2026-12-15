@@ -224,6 +224,8 @@ func TestV011_DualForgeSDLC_WebhookAndSync(t *testing.T) {
 	var pr78Merged atomic.Bool
 	var pr78Closed atomic.Bool
 
+	repo := harness.NewGitRepo(t, "acme/app")
+	gitHandler := repo.Handler(t)
 	combineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/acme/app/upstream/publish" {
 			publishCalls.Add(1)
@@ -235,7 +237,7 @@ func TestV011_DualForgeSDLC_WebhookAndSync(t *testing.T) {
 			})
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		gitHandler.ServeHTTP(w, r)
 	}))
 	defer combineSrv.Close()
 
@@ -331,6 +333,7 @@ func TestV011_DualForgeSDLC_WebhookAndSync(t *testing.T) {
 
 	// Helper to advance an item to GitHub PR Open via Publish Gate approval.
 	createAndPublish := func(title, branch string, issue int) string {
+		repo.Branch(t, branch, true)
 		var item struct {
 			ID            string `json:"id"`
 			CurrentStepID string `json:"current_step_id"`

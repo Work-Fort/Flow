@@ -118,6 +118,11 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 		},
 		IntegrationHooks: []domain.IntegrationHook{
 			{
+				ID: "ih_df_require_commits", TemplateID: id, TransitionID: "trn_df_review",
+				Event: "on_transition", AdapterType: "combine", Action: actionRequireCommits,
+				Config: json.RawMessage(`{}`),
+			},
+			{
 				ID: "ih_df_publish_branch", TemplateID: id, TransitionID: "trn_df_publish",
 				Event: "on_transition", AdapterType: "combine", Action: "publish_branch",
 				Config: json.RawMessage(`{}`),

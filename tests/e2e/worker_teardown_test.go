@@ -84,9 +84,13 @@ func startWorkerItem(t *testing.T) (*harness.Env, *harness.Client, *workerNexus,
 	nexus := &workerNexus{stuck: true}
 	srv := httptest.NewServer(nexus)
 	t.Cleanup(srv.Close)
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/w", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
 	env := harness.NewEnv(t,
 		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
-		harness.WithEnvExtraArgs("--nexus-teardown-reconcile-interval", "100ms"))
+		harness.WithEnvExtraArgs("--combine-url", combine.URL, "--nexus-teardown-reconcile-interval", "100ms"))
 	t.Cleanup(func() { env.Cleanup(t) })
 	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 
@@ -101,7 +105,9 @@ func startWorkerItem(t *testing.T) (*harness.Env, *harness.Client, *workerNexus,
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
 	}
-	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "w"}, &item); err != nil || status != http.StatusCreated {
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "w", "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master"},
+	}, &item); err != nil || status != http.StatusCreated {
 		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
 	}
 	moveItem(t, c, item.ID, "trn_df_start")

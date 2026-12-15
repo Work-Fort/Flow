@@ -92,6 +92,9 @@ type runtimeInstanceConfig struct {
 	// NotifyMentions lists the chat handles pinged by worker and GitHub
 	// notices. The item field notify_mentions overrides it.
 	NotifyMentions handleList `json:"notify_mentions,omitempty"`
+	// WorkerIdentity lists the names workers authenticate to Flow with. These
+	// callers may never override the require_commits check.
+	WorkerIdentity handleList `json:"worker_identity,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
