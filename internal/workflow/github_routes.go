@@ -95,7 +95,7 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		link := fmt.Sprintf("[%s](%s)", repo, safeURL(ev.URL, "https://github.com/"+repo+"/releases"))
 		switch ev.Action {
 		case "ready":
-			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready and its container image is built.", label, link)}
+			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready: its release workflow finished.", label, link)}
 		case "failed":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
 		}

@@ -65,6 +65,9 @@ has the same name (`head_repo`); it only matches the head commit of a linked PR.
 Failed CI notices name the workflows, taken from the `workflow_run` records of
 the same commit.
 
+`release/ready` means that the release workflow finished. It says nothing about
+a container image, because not every repository builds one.
+
 ## Delivery
 
 - The cursor is stored per instance and repository (`github_event_cursors`) and

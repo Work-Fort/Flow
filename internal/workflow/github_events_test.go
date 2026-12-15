@@ -212,7 +212,7 @@ func TestGitHubEvents_Routing(t *testing.T) {
 		{"changes requested by outsider", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "changes_requested", Number: 8, AuthorAssociation: "NONE"}, "", false},
 		{"approved", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "approved", Number: 8, AuthorAssociation: "MEMBER"}, "", false},
 		{"release failed", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Tag: "v1.2.0"}, "`v1.2.0`", true},
-		{"release ready", `{}`, domain.UpstreamEvent{Type: "release", Action: "ready", Tag: "v1.2.0"}, "container image is built", true},
+		{"release ready", `{}`, domain.UpstreamEvent{Type: "release", Action: "ready", Tag: "v1.2.0"}, "`v1.2.0` of [org/pub](https://github.com/org/pub/releases) is ready: its release workflow finished.", true},
 		{"release published", `{}`, domain.UpstreamEvent{Type: "release", Action: "published", Tag: "v1.2.0"}, "", false},
 		{"unknown type", `{}`, domain.UpstreamEvent{Type: "push", Action: "pushed"}, "", false},
 	}
