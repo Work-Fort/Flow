@@ -19,6 +19,8 @@ import (
 
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
+	domain.PolicyStore // unused
+
 	minimalFakeStore
 	bots []*domain.Bot
 }

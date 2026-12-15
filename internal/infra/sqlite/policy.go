@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const policyCols = "revision, groups_json, rules_json, source, actor, comment, sha256, created_at"
+
+func scanPolicyRevision(row interface{ Scan(...any) error }) (*domain.PolicyRevision, error) {
+	var r domain.PolicyRevision
+	var groups, rules string
+	if err := row.Scan(&r.Revision, &groups, &rules, &r.Source, &r.Actor, &r.Comment, &r.SHA256, &r.CreatedAt); err != nil {
+		return nil, err
+	}
+	r.GroupsJSON, r.RulesJSON = json.RawMessage(groups), json.RawMessage(rules)
+	return &r, nil
+}
+
+// GetLatestPolicyRevision returns the highest revision.
+func (s *Store) GetLatestPolicyRevision(ctx context.Context) (*domain.PolicyRevision, error) {
+	r, err := scanPolicyRevision(s.db.QueryRowContext(ctx,
+		`SELECT `+policyCols+` FROM policy_revisions ORDER BY revision DESC LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: no policy revision", domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get latest policy revision: %w", err)
+	}
+	return r, nil
+}
+
+// GetPolicyRevision returns one revision.
+func (s *Store) GetPolicyRevision(ctx context.Context, revision int64) (*domain.PolicyRevision, error) {
+	r, err := scanPolicyRevision(s.db.QueryRowContext(ctx,
+		`SELECT `+policyCols+` FROM policy_revisions WHERE revision = ?`, revision))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: policy revision %d", domain.ErrNotFound, revision)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get policy revision: %w", err)
+	}
+	return r, nil
+}
+
+// ListPolicyRevisions returns revisions newest first.
+func (s *Store) ListPolicyRevisions(ctx context.Context, limit, offset int) ([]*domain.PolicyRevision, error) {
+	query := `SELECT ` + policyCols + ` FROM policy_revisions ORDER BY revision DESC`
+	var args []any
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list policy revisions: %w", err)
+	}
+	defer rows.Close()
+	var out []*domain.PolicyRevision
+	for rows.Next() {
+		r, err := scanPolicyRevision(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan policy revision: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AppendPolicyRevision stores rev as expectedRevision+1. A concurrent writer
+// that wins the race trips the primary key.
+func (s *Store) AppendPolicyRevision(ctx context.Context, expectedRevision int64, rev *domain.PolicyRevision) (*domain.PolicyRevision, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin policy append: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var latest int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM policy_revisions`).Scan(&latest); err != nil {
+		return nil, fmt.Errorf("read latest policy revision: %w", err)
+	}
+	conflict := fmt.Errorf("%w: policy revision conflict (expected %d)", domain.ErrInvalidState, expectedRevision)
+	if latest != expectedRevision {
+		return nil, conflict
+	}
+
+	out := *rev
+	out.Revision = latest + 1
+	if out.CreatedAt.IsZero() {
+		out.CreatedAt = time.Now().UTC()
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO policy_revisions (`+policyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		out.Revision, string(out.GroupsJSON), string(out.RulesJSON), out.Source, out.Actor, out.Comment, out.SHA256, out.CreatedAt.UTC())
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, conflict
+		}
+		return nil, fmt.Errorf("insert policy revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit policy revision: %w", err)
+	}
+	return &out, nil
+}

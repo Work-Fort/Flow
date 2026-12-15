@@ -93,6 +93,19 @@ type VocabularyStore interface {
 }
 
 // Store combines all storage interfaces.
+// PolicyStore persists immutable policy revisions.
+type PolicyStore interface {
+	// GetLatestPolicyRevision returns ErrNotFound when none exists.
+	GetLatestPolicyRevision(ctx context.Context) (*PolicyRevision, error)
+	GetPolicyRevision(ctx context.Context, revision int64) (*PolicyRevision, error)
+	// ListPolicyRevisions returns revisions newest first; limit 0 = no limit.
+	ListPolicyRevisions(ctx context.Context, limit, offset int) ([]*PolicyRevision, error)
+	// AppendPolicyRevision stores rev as expectedRevision+1. It returns
+	// ErrInvalidState when the latest revision is not expectedRevision
+	// (0 = no revision yet).
+	AppendPolicyRevision(ctx context.Context, expectedRevision int64, rev *PolicyRevision) (*PolicyRevision, error)
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
@@ -105,6 +118,7 @@ type Store interface {
 	VocabularyStore
 	WorkerTeardownStore
 	GitHubEventCursorStore
+	PolicyStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

@@ -122,6 +122,7 @@ func InitViper() {
 
 	// Policy defaults
 	viper.SetDefault("policy-file", "")
+	viper.SetDefault("bootstrap-admin", "")
 
 	// Dedicated mTLS listener defaults
 	viper.SetDefault("mtls-addr", "")
