@@ -99,6 +99,15 @@ transition uses the same evaluation (`internal/workflow/checks.go`).
   notice says "CI failed" and names the workflows from the `workflow_run` records
   of the same commit.
 
+A merge is also refused while the approved commit has no checks at all but the
+repository has CI, because GitHub creates the checks only seconds after a push.
+Evidence of CI is a `ci` or `workflow_run` event that the instance recorded in
+the last 30 days, or any check on the pull request's base commit (`base.sha`).
+If the base commit cannot be read, the merge is refused too. A repository that
+runs CI only for pull requests is recognized only through recorded events. When
+path filters skip every workflow, the Lead uses the override, which is audited
+with `checks_missing`.
+
 The GitHub token needs read access to Checks, Actions and Commit statuses.
 
 ### Failed releases

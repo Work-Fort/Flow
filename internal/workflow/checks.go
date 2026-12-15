@@ -84,6 +84,31 @@ func readChecks(ctx context.Context, forge domain.GitForge, repo, sha string, no
 	return evaluateChecks(checks, nonBlocking), nil
 }
 
+// checksExpected reports whether a pull request commit without any check should
+// have some, because the repository has CI: GitHub creates them only seconds
+// after a push. Evidence is a run that Flow recorded recently, or a check on the
+// pull request's base commit.
+func (s *Service) checksExpected(ctx context.Context, forge domain.GitForge, instanceID, repo string, pr *domain.ForgePullRequest) (bool, error) {
+	records, err := s.handledGitHubEvents(ctx, instanceID)
+	if err != nil {
+		return false, fmt.Errorf("the commit has no checks, and Flow's records of earlier runs could not be read: %w", err)
+	}
+	if slices.ContainsFunc(records, func(r githubEventRecord) bool {
+		return (r.Type == "ci" || r.Type == "workflow_run") && strings.EqualFold(r.UpstreamRepo, repo)
+	}) {
+		return true, nil
+	}
+	base := normalizeSHA(pr.BaseSHA)
+	if base == "" {
+		return false, fmt.Errorf("%w: the commit has no checks, and the forge did not report the base commit that shows whether the repository has any", domain.ErrInvalidState)
+	}
+	r, err := readChecks(ctx, forge, repo, base, nil)
+	if err != nil {
+		return false, fmt.Errorf("the commit has no checks, and those of base branch %q (%s), which show whether the repository has any, could not be read: %w", pr.TargetBranch, base, err)
+	}
+	return r.total > 0, nil
+}
+
 func (r checkReport) unfinished() bool { return slices.ContainsFunc(r.blocking, checkUnfinished) }
 
 // onlyCancelled reports whether every blocking check was cancelled, as happens
@@ -168,8 +193,13 @@ func (r checkReport) describeRefusal(itemID, commit string) string {
 	return b.String()
 }
 
+func describeMissingChecks(itemID, commit string) string {
+	return fmt.Sprintf("nothing was merged.\nCommit: %s\nIt has no checks yet, although this repository has CI. GitHub creates them some seconds after a push: wait for them to pass, then retry the merge.\n"+
+		"If none appear within a few minutes, path filters may have skipped every workflow for this change. No check will come then, and the override is the way to merge. %s", commit, overrideHint(itemID))
+}
+
 func describeUnreadableChecks(itemID, commit string) string {
-	return fmt.Sprintf("the checks of commit %s could not be read, so nothing was merged. Try again in a minute. %s\nCause", commit, overrideHint(itemID))
+	return fmt.Sprintf("the checks of commit %s could not be verified, so nothing was merged. Try again in a minute. %s\nCause", commit, overrideHint(itemID))
 }
 
 func overrideHint(itemID string) string {
@@ -202,7 +232,9 @@ func newChecksOverride(tmpl *domain.WorkflowTemplate, transitionID string, req T
 	return ov, nil
 }
 
-func (s *Service) auditChecksOverride(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, ov *checksOverride, repo string, num int64, commit string, r checkReport, checksErr error) {
+// auditChecksOverride records a merge despite the checks. Without any check on
+// the commit, "checks" is empty and "checks_missing" is true.
+func (s *Service) auditChecksOverride(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, ov *checksOverride, repo string, num int64, commit string, r checkReport, missing bool, checksErr error) {
 	payload := map[string]any{
 		"work_item_id":   item.ID,
 		"repo":           repo,
@@ -211,6 +243,9 @@ func (s *Service) auditChecksOverride(ctx context.Context, inst *domain.Workflow
 		"reason":         ov.reason,
 		"actor_agent_id": ov.actor,
 		"checks":         append([]domain.CommitCheck{}, r.blocking...),
+	}
+	if missing {
+		payload["checks_missing"] = true
 	}
 	if checksErr != nil {
 		payload["checks_error"] = truncate(checksErr.Error(), 1000)

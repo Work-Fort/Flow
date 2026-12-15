@@ -24,9 +24,18 @@ type fakePRForge struct {
 	checks     []domain.CommitCheck
 	checksErr  error
 	checkedSHA string
+
+	// The checks of the base commit, baseSHA.
+	baseChecks    []domain.CommitCheck
+	baseChecksErr error
 }
 
+const baseSHA = "ba5e"
+
 func (f *fakePRForge) ListCommitChecks(_ context.Context, _, sha string) ([]domain.CommitCheck, error) {
+	if sha == baseSHA {
+		return f.baseChecks, f.baseChecksErr
+	}
 	f.checkedSHA = sha
 	return f.checks, f.checksErr
 }
@@ -41,7 +50,7 @@ func (f *fakePRForge) check(repo string, n int64) error {
 }
 
 func (f *fakePRForge) CreatePullRequest(_ context.Context, in domain.CreatePullRequestInput) (*domain.ForgePullRequest, error) {
-	f.pr = domain.ForgePullRequest{Number: 5, Title: in.Title, Body: in.Body, State: "open", HeadSHA: "c0ffee"}
+	f.pr = domain.ForgePullRequest{Number: 5, Title: in.Title, Body: in.Body, State: "open", HeadSHA: "c0ffee", TargetBranch: in.TargetBranch, BaseSHA: baseSHA}
 	pr := f.pr
 	return &pr, nil
 }

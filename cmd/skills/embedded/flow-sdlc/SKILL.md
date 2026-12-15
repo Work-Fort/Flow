@@ -91,7 +91,7 @@ combine repos sync <repo>   # bring the merge back into Combine
 Before merging, Flow reads the results of the approved commit's single checks (jobs) and commit statuses from GitHub. `success`, `skipped` and `neutral` pass. Anything else blocks, including checks that are unfinished, cancelled or timed out; a job that reaches its time limit shows as cancelled. The refusal names them.
 
 - Only the latest attempt of a check counts, and only the latest run of each workflow per event. A run that a newer run of the same workflow for the same event replaced is ignored; push and pull request runs of one commit both count.
-- A commit without any checks can be merged.
+- A commit without any checks can be merged only if the repository seems to have no CI. GitHub needs some seconds after a push to create the checks, so Flow refuses the merge if it recorded a CI run for the repository in the last 30 days, or if the PR's base commit has checks. Wait for the checks and retry. If path filters skip every workflow for the change, no check ever comes: use `--override-checks`.
 - If GitHub cannot be read, nothing is merged. Try again.
 - The GitHub token needs read access to Checks, Actions and Commit statuses. A classic token with the `repo` scope has it. GitHub documents no Checks permission for fine-grained personal access tokens, so test one on a private repository first.
 

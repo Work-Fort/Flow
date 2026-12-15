@@ -325,7 +325,7 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition (required to close an item without publishing)")
 	cmd.Flags().BoolVar(&overrideWorkCheck, "override-work-check", false, "Skip the check that the item's branch has commits (requires --reason; refused for the item's own worker)")
-	cmd.Flags().StringVar(&overrideChecks, "override-checks", "", "Merge although checks have not passed or cannot be read; the value is the `reason`, kept in the audit log (--reason does not count)")
+	cmd.Flags().StringVar(&overrideChecks, "override-checks", "", "Merge although checks have not passed, do not exist yet or cannot be read; the value is the `reason`, kept in the audit log (--reason does not count)")
 	_ = cmd.MarkFlagRequired("transition")
 	return cmd
 }

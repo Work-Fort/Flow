@@ -273,7 +273,7 @@ func TestMergeChecks(t *testing.T) {
 		f := newCommitFixture(t)
 		f.forge.checksErr = errors.New("github down")
 		err := f.merge()
-		f.assertRefused(t, err, "could not be read", "github down")
+		f.assertRefused(t, err, "could not be verified", "github down")
 		if errors.Is(err, domain.ErrChecksNotPassed) {
 			t.Errorf("err = %v", err)
 		}
@@ -298,6 +298,68 @@ func TestMergeChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub creates the checks of a pushed commit only after some seconds.
+func TestMergeWithoutChecks(t *testing.T) {
+	record := func(t *testing.T, f *commitFixture, typ, repo string) {
+		t.Helper()
+		if err := f.store.RecordAuditEvent(context.Background(), &domain.AuditEvent{
+			Type: domain.AuditEventGitHubEventHandled, WorkflowID: "ins_pr",
+			Payload: mustMarshalJSON(githubEventRecord{Type: typ, UpstreamRepo: repo}),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name    string
+		setup   func(*testing.T, *commitFixture)
+		want    []string // substrings of the refusal; empty = merges
+		missing bool     // the refusal is ErrChecksNotPassed
+	}{
+		{"repository without CI", func(*testing.T, *commitFixture) {}, nil, false},
+		{"base has checks", func(_ *testing.T, f *commitFixture) { f.forge.baseChecks = checks("ci", "failure") },
+			[]string{"no checks yet", sha1Approved, "path filters", "--override-checks"}, true},
+		{"run recorded", func(t *testing.T, f *commitFixture) { record(t, f, "workflow_run", "Org/App") },
+			[]string{"no checks yet", "--override-checks"}, true},
+		{"run of another repository recorded", func(t *testing.T, f *commitFixture) { record(t, f, "ci", "org/other") }, nil, false},
+		{"other event recorded", func(t *testing.T, f *commitFixture) { record(t, f, "issue", "org/app") }, nil, false},
+		{"base unreadable", func(_ *testing.T, f *commitFixture) { f.forge.baseChecksErr = errors.New("github down") },
+			[]string{"could not be read", "base branch", baseSHA, "github down", "--override-checks"}, false},
+		{"base unknown", func(_ *testing.T, f *commitFixture) { f.forge.pr.BaseSHA = "" },
+			[]string{"did not report the base commit"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCommitFixture(t)
+			c.setup(t, f)
+			err := f.merge()
+			if len(c.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			f.assertRefused(t, err, c.want...)
+			if errors.Is(err, domain.ErrChecksNotPassed) != c.missing {
+				t.Errorf("err = %v", err)
+			}
+			if err := f.mergeOverriding("docs only"); err != nil {
+				t.Fatal(err)
+			}
+			a := prAudits(t, f.store, domain.AuditEventForgeChecksOverridden)
+			if len(a) != 1 || a[0]["reason"] != "docs only" || (a[0]["checks_missing"] == true) != c.missing || (a[0]["checks_error"] != nil) == c.missing {
+				t.Fatalf("audits = %v", a)
+			}
+		})
+	}
+	t.Run("checks present", func(t *testing.T) {
+		f := newCommitFixture(t)
+		f.forge.checks, f.forge.baseChecksErr = checks("ci", "success"), errors.New("must not be read")
+		if err := f.merge(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestMergeOverrideChecks(t *testing.T) {

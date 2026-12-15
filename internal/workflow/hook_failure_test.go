@@ -76,6 +76,7 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/app/pulls/5":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 5, "state": "open", "head": map[string]any{"ref": "feat/x", "sha": "c0ffee"},
+				"base": map[string]any{"ref": "master", "sha": "ba5e"},
 			})
 		case r.Method == http.MethodPut && r.URL.Path == "/repos/org/app/pulls/5/merge":
 			var body map[string]any
@@ -92,7 +93,7 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"})
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/org/app/issues/10":
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 10, "state": "closed"})
-		case r.Method == http.MethodGet && (r.URL.Path == "/repos/org/app/actions/runs" || strings.HasPrefix(r.URL.Path, "/repos/org/app/commits/c0ffee/")):
+		case r.Method == http.MethodGet && (r.URL.Path == "/repos/org/app/actions/runs" || strings.HasPrefix(r.URL.Path, "/repos/org/app/commits/")):
 			_, _ = w.Write([]byte(`{}`)) // no checks
 		default:
 			w.WriteHeader(http.StatusNotFound)

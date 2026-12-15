@@ -56,8 +56,8 @@ var (
 	// Lead approved, so Flow did not ask the forge to merge it.
 	ErrCommitNotApproved = errors.New("commit not approved")
 
-	// ErrChecksNotPassed means a check on the approved commit is unfinished or
-	// did not pass, so Flow did not ask the forge to merge it.
+	// ErrChecksNotPassed means a check on the approved commit is unfinished, did
+	// not pass or has yet to be created, so Flow did not ask the forge to merge it.
 	ErrChecksNotPassed = errors.New("checks have not passed")
 
 	// ErrPullRequestChanged means the forge refused a merge because the pull
