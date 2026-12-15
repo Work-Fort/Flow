@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, For, Show } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
+import { useBusy } from '../lib/busy';
 import type { FieldHint } from '../lib/ui-config';
 import { PRIORITIES, type CreateWorkItemBody, type Priority } from '../stores/work-items';
 
@@ -21,6 +22,8 @@ export function QuickCreateDialog(props: Props) {
   const [fieldsValid, setFieldsValid] = createSignal(true);
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal('');
+
+  useBusy(() => props.open);
 
   function reset() {
     setTitle('');

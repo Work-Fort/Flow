@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, Show } from 'solid-js';
+import { useBusy } from '../lib/busy';
 import type { CreateBotBody } from '../stores/bots';
 
 interface Props {
@@ -14,6 +15,8 @@ export function BotCreateDialog(props: Props) {
   const [apiKeyId, setApiKeyId] = createSignal('');
   const [roles, setRoles] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
+
+  useBusy(() => props.open);
 
   function inputVal(e: Event): string {
     return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
