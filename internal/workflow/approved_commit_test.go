@@ -291,6 +291,25 @@ func TestApproveCommitThenMerge(t *testing.T) {
 	}
 }
 
+// gateStore changes the approval config of every template it returns.
+type gateStore struct {
+	domain.Store
+	change func(*domain.ApprovalConfig)
+}
+
+func (s gateStore) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTemplate, error) {
+	tmpl, err := s.Store.GetTemplate(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range tmpl.Steps {
+		if st.Approval != nil {
+			s.change(st.Approval)
+		}
+	}
+	return tmpl, nil
+}
+
 func TestApproveCommitRefusals(t *testing.T) {
 	ctx := context.Background()
 	setRuntime := func(cfg string) func(*testing.T, *commitFixture) {
@@ -302,22 +321,6 @@ func TestApproveCommitRefusals(t *testing.T) {
 			inst.IntegrationConfigs = append(inst.IntegrationConfigs, domain.IntegrationConfig{
 				ID: "ic_rt", InstanceID: "ins_pr", AdapterType: RuntimeAdapterType, Config: json.RawMessage(cfg)})
 			if err := f.store.UpdateInstance(ctx, inst); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	setGate := func(change func(*domain.ApprovalConfig)) func(*testing.T, *commitFixture) {
-		return func(t *testing.T, f *commitFixture) {
-			tmpl, err := f.store.GetTemplate(ctx, BuiltinDualForgeSDLCTemplateID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := range tmpl.Steps {
-				if tmpl.Steps[i].Approval != nil {
-					change(tmpl.Steps[i].Approval)
-				}
-			}
-			if err := f.store.UpdateTemplate(ctx, tmpl); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -342,12 +345,13 @@ func TestApproveCommitRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, sha2Pushed, "", []string{"dev"}, domain.ErrPermissionDenied},
-		"without the gate's role": {func(t *testing.T, f *commitFixture) {
-			setGate(func(a *domain.ApprovalConfig) { a.ApproverRoleID = "publisher" })(t, f)
+		"without the gate's role": {func(_ *testing.T, f *commitFixture) {
+			f.svc.store = gateStore{f.store, func(a *domain.ApprovalConfig) { a.ApproverRoleID = "publisher" }}
 			f.svc.identity = fakeRoles{roles: map[string]string{"lead": "publisher"}}
 		}, sha2Pushed, "lead", []string{"dev"}, domain.ErrPermissionDenied},
-		"requester of a gate without self-approval": {
-			setGate(func(a *domain.ApprovalConfig) { a.NoSelfApproval = true }), sha2Pushed, "", []string{"asker"}, domain.ErrPermissionDenied},
+		"requester of a gate without self-approval": {func(_ *testing.T, f *commitFixture) {
+			f.svc.store = gateStore{f.store, func(a *domain.ApprovalConfig) { a.NoSelfApproval = true }}
+		}, sha2Pushed, "", []string{"asker"}, domain.ErrPermissionDenied},
 		"short commit": {nil, sha2Pushed[:7], "", []string{"lead"}, domain.ErrValidation},
 		"no commit":    {nil, "", "", []string{"lead"}, domain.ErrValidation},
 		"closed pull request": {func(_ *testing.T, f *commitFixture) { f.forge.pr.State = "closed" },
