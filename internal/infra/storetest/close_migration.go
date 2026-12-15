@@ -29,6 +29,12 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
+	// forget makes the next open run migration 016 and everything after it.
+	forget := func() {
+		t.Helper()
+		exec(`DROP TABLE local_settings`)
+		exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
+	}
 	template := func(s domain.Store) *domain.WorkflowTemplate {
 		t.Helper()
 		tmpl, err := s.GetTemplate(ctx, workflow.BuiltinDualForgeSDLCTemplateID)
@@ -78,14 +84,14 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	// A database seeded before the transitions existed.
 	exec(`DELETE FROM integration_hooks WHERE action = 'close_without_publishing'`)
 	exec(`DELETE FROM transitions WHERE name = 'Close Without Publishing'`)
-	exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
+	forget()
 	upgraded := open(t)
 	if got := template(upgraded); !reflect.DeepEqual(got, want) {
 		t.Errorf("upgraded template = %+v\nwant %+v", got, want)
 	}
 	approveGatePublishes(t, upgraded, "wi_upgraded")
 
-	exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
+	forget()
 	again := open(t)
 	if got := template(again); !reflect.DeepEqual(got, want) {
 		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)

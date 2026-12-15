@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -29,6 +31,18 @@ func (s *storeWithSink) RecordAuditEvent(ctx context.Context, e *domain.AuditEve
 		return err
 	}
 	return s.sink.Append(ctx, e)
+}
+
+// ImportLocalSeed also appends the seed's audit event to the sink. The import
+// is already committed by then, so a sink failure is only logged.
+func (s *storeWithSink) ImportLocalSeed(ctx context.Context, seed *domain.LocalSeed) error {
+	if err := s.Store.ImportLocalSeed(ctx, seed); err != nil {
+		return err
+	}
+	if err := s.sink.Append(ctx, seed.Audit); err != nil {
+		log.Error("append seed import to the audit sink", "err", err)
+	}
+	return nil
 }
 
 func (s *storeWithSink) Close() error {

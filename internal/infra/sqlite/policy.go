@@ -83,6 +83,17 @@ func (s *Store) AppendPolicyRevision(ctx context.Context, expectedRevision int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	out, err := insertPolicyRevision(ctx, tx, expectedRevision, rev)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit policy revision: %w", err)
+	}
+	return out, nil
+}
+
+func insertPolicyRevision(ctx context.Context, tx *sql.Tx, expectedRevision int64, rev *domain.PolicyRevision) (*domain.PolicyRevision, error) {
 	var latest int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM policy_revisions`).Scan(&latest); err != nil {
 		return nil, fmt.Errorf("read latest policy revision: %w", err)
@@ -97,7 +108,7 @@ func (s *Store) AppendPolicyRevision(ctx context.Context, expectedRevision int64
 	if out.CreatedAt.IsZero() {
 		out.CreatedAt = time.Now().UTC()
 	}
-	_, err = tx.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO policy_revisions (`+policyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		out.Revision, string(out.GroupsJSON), string(out.RulesJSON), out.Source, out.Actor, out.Comment, out.SHA256, out.CreatedAt.UTC())
 	if err != nil {
@@ -105,9 +116,6 @@ func (s *Store) AppendPolicyRevision(ctx context.Context, expectedRevision int64
 			return nil, conflict
 		}
 		return nil, fmt.Errorf("insert policy revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit policy revision: %w", err)
 	}
 	return &out, nil
 }

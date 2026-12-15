@@ -43,6 +43,7 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 	defer db.Close()
 	for _, q := range []string{
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
+		`DROP TABLE local_settings`,
 		`DELETE FROM goose_db_version WHERE version_id >= 15`,
 	} {
 		if _, err := db.Exec(q); err != nil {

@@ -27,6 +27,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		// Later migrations run again too, so undo what they created.
 		`DROP TABLE worker_spawn_queue`,
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
+		`DROP TABLE local_settings`,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
 	} {
 		if _, err := db.Exec(q); err != nil {

@@ -108,6 +108,16 @@ type PolicyStore interface {
 	AppendPolicyRevision(ctx context.Context, expectedRevision int64, rev *PolicyRevision) (*PolicyRevision, error)
 }
 
+// LocalSeedStore persists what a local-mode seed delivers.
+type LocalSeedStore interface {
+	// ImportLocalSeed writes all of seed or nothing. It returns
+	// ErrInvalidState when a policy revision already exists.
+	ImportLocalSeed(ctx context.Context, seed *LocalSeed) error
+	// GetLocalSettings returns ErrNotFound when no seed was imported. The
+	// result holds plaintext peer keys and must not leave the daemon.
+	GetLocalSettings(ctx context.Context) (*LocalSettings, error)
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
@@ -122,6 +132,7 @@ type Store interface {
 	WorkerSpawnQueueStore
 	GitHubEventCursorStore
 	PolicyStore
+	LocalSeedStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

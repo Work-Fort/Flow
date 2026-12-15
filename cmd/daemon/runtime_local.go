@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,8 +36,9 @@ var localKeyServices = []struct{ name, apiPath string }{
 
 func viperTrimmed(key string) string { return strings.TrimSpace(viper.GetString(key)) }
 
-// injectWorkerRuntime sets up the runtime chosen by --worker-runtime.
-func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error {
+// injectWorkerRuntime sets up the runtime chosen by --worker-runtime. stored
+// holds the settings of a local-mode seed, or nil.
+func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
 	nexusConfigured := viperTrimmed("nexus-url") != "" || viperTrimmed("nexus-urls") != "" || viperTrimmed("nexus-config-dir") != ""
 
 	switch rt := viperTrimmed("worker-runtime"); rt {
@@ -51,7 +53,7 @@ func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) erro
 		if nexusConfigured {
 			return errors.New("--worker-runtime=local conflicts with --nexus-url, --nexus-urls and --nexus-config-dir; configure only one runtime")
 		}
-		return injectLocalRuntime(cfg)
+		return injectLocalRuntime(cfg, stored)
 	default:
 		return fmt.Errorf("invalid --worker-runtime %q (want nexus, local or empty)", rt)
 	}
@@ -59,8 +61,8 @@ func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) erro
 
 // injectLocalRuntime configures ephemeral workers on a local Docker or Podman
 // engine. Pooled agents (cfg.Runtime) are not supported in this mode.
-func injectLocalRuntime(cfg *flowDaemon.ServerConfig) error {
-	minters, err := localKeyMinters(cfg.Store)
+func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettings) error {
+	minters, err := localKeyMinters(cfg.Store, stored)
 	if err != nil {
 		return err
 	}
@@ -88,7 +90,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig) error {
 	cfg.Workers = drv
 	cfg.WorkerDefaults = workflow.WorkerDefaults{
 		Image:        dcfg.Image,
-		Env:          localWorkerEnv(),
+		Env:          localWorkerEnv(stored),
 		NetworkID:    dcfg.Network,
 		WorkerSizing: sizing,
 	}
@@ -117,14 +119,28 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig) error {
 }
 
 // localKeyMinters builds Flow's own minter plus one for every service with a
-// --local-<service>-url and admin key.
-func localKeyMinters(store domain.APIKeyStore) ([]docker.KeyMinter, error) {
-	flow, err := docker.NewFlowKeyMinter(store, splitList(viper.GetString("local-flow-key-scopes")))
+// --local-<service>-url and admin key, or else a seeded peer.
+func localKeyMinters(store domain.APIKeyStore, stored *domain.LocalSettings) ([]docker.KeyMinter, error) {
+	flowScopes := splitList(viper.GetString("local-flow-key-scopes"))
+	if len(flowScopes) == 0 && stored != nil {
+		flowScopes = []string{domain.LocalWorkerRole}
+	}
+	flow, err := docker.NewFlowKeyMinter(store, flowScopes)
 	if err != nil {
 		return nil, fmt.Errorf("--local-flow-key-scopes: %w", err)
 	}
 	minters := []docker.KeyMinter{flow}
 	for _, svc := range localKeyServices {
+		if p, ok := storedPeer(stored, svc.name); ok {
+			m, err := docker.NewHTTPKeyMinter(docker.HTTPKeyMinterConfig{
+				Service: svc.name, BaseURL: p.BaseURL, AdminKey: p.AdminKey.Reveal(), Scopes: p.WorkerScopes,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("seeded peer: %w", err)
+			}
+			minters = append(minters, m)
+			continue
+		}
 		prefix := "local-" + svc.name
 		baseURL := viperTrimmed(prefix + "-url")
 		adminKey := viperTrimmed(prefix + "-admin-key")
@@ -148,13 +164,29 @@ func localKeyMinters(store domain.APIKeyStore) ([]docker.KeyMinter, error) {
 	return minters, nil
 }
 
-// localWorkerEnv tells workers where the services are.
-func localWorkerEnv() map[string]string {
+// localWorkerEnv tells workers where the services are. --local-*-url flags win
+// over the seed, which does not say where Flow itself is: there, it defaults to
+// its service name on the container network.
+func localWorkerEnv(stored *domain.LocalSettings) map[string]string {
 	env := map[string]string{}
-	for _, name := range []string{"flow", "sharkfin", "hive", "combine"} {
-		if u := viperTrimmed("local-" + name + "-url"); u != "" {
+	set := func(name, seeded string) {
+		if u := cmp.Or(viperTrimmed("local-"+name+"-url"), seeded); u != "" {
 			env[strings.ToUpper(name)+"_URL"] = u
 		}
+	}
+	flowURL := ""
+	if stored != nil {
+		flowURL = fmt.Sprintf("http://flow:%d", viper.GetInt("port"))
+	}
+	set("flow", flowURL)
+	for _, svc := range localKeyServices {
+		seeded := ""
+		if stored != nil {
+			if p, ok := stored.Peers[svc.name]; ok {
+				seeded = peerRootURL(p, svc.apiPath)
+			}
+		}
+		set(svc.name, seeded)
 	}
 	return env
 }

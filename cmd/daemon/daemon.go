@@ -76,6 +76,7 @@ func NewCmd() *cobra.Command {
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
 	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus, local (Docker/Podman), or empty to use Nexus when it is configured")
+	flags.String("seed-file", config.DefaultSeedFile, "Local-mode seed (workfort.local-seed/v1), imported on the first start with --worker-runtime=local")
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
 	flags.String("local-network", docker.DefaultNetwork, "Container network local workers join")
 	flags.String("local-worker-image", "", "OCI image for local workers (an instance's runtime config may override it)")
@@ -87,7 +88,7 @@ func NewCmd() *cobra.Command {
 	flags.String("local-model-credentials-file", "", "File with model credentials to copy into every local worker (re-read at each spawn)")
 	flags.String("local-model-credentials-path", docker.DefaultModelCredentialsPath, "Where the model credentials are placed in local workers (below /run/workfort)")
 	flags.String("local-flow-url", "", "Flow base URL given to local workers as FLOW_URL")
-	flags.String("local-flow-key-scopes", "", "Comma-separated policy groups for the Flow key minted per local worker (required with --worker-runtime=local)")
+	flags.String("local-flow-key-scopes", "", "Comma-separated policy groups for the Flow key minted per local worker (required with --worker-runtime=local unless a seed was imported, then default local-worker)")
 	for _, svc := range localKeyServices {
 		env := strings.ToUpper(svc.name)
 		flags.String("local-"+svc.name+"-url", "", fmt.Sprintf("%s base URL, used to mint per-worker keys and given to local workers as %s_URL", svc.name, env))
@@ -154,7 +155,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"worker-runtime", "local-engine-socket", "local-network", "local-worker-image", "local-tools-volume", "local-tools-mount",
+		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
@@ -288,13 +289,6 @@ func run() error {
 	webhookBaseURL := viper.GetString("webhook-base-url")
 	botKeysDir := viper.GetString("bot.keys-dir")
 
-	oidcIssuer := strings.TrimSpace(viper.GetString("oidc-issuer"))
-	oidcClientID := strings.TrimSpace(viper.GetString("oidc-client-id"))
-	oidcAudiencesRaw := viper.GetString("oidc-audiences")
-	oidcRefsAudiencesRaw := viper.GetString("oidc-refs-audiences")
-	oidcGroupsClaim := viper.GetString("oidc-groups-claim")
-	oidcCACert := strings.TrimSpace(viper.GetString("oidc-ca-cert"))
-	jwksCacheFile := strings.TrimSpace(viper.GetString("jwks-cache-file"))
 	policyFile := strings.TrimSpace(viper.GetString("policy-file"))
 	mtlsAddr := strings.TrimSpace(viper.GetString("mtls-addr"))
 	mtlsCert := strings.TrimSpace(viper.GetString("mtls-cert"))
@@ -328,6 +322,14 @@ func run() error {
 		defer auditSink.Close()
 	}
 
+	if err := importLocalSeed(context.Background(), activeStore); err != nil {
+		return err
+	}
+	localSettings, err := storedLocalSettings(context.Background(), activeStore)
+	if err != nil {
+		return err
+	}
+
 	if err := admin.SeedVocabularies(context.Background(), activeStore); err != nil {
 		return fmt.Errorf("seed vocabularies: %w", err)
 	}
@@ -351,17 +353,8 @@ func run() error {
 	defer rootCancel()
 
 	var oidcValidator flowauth.Validator
-	if oidcIssuer != "" {
-		prov, err := flowauth.NewOIDCProvider(rootCtx, flowauth.OIDCConfig{
-			Issuer:        oidcIssuer,
-			JWKSURL:       viper.GetString("oidc-jwks-url"),
-			ClientID:      oidcClientID,
-			Audiences:     splitList(oidcAudiencesRaw),
-			RefsAudiences: splitList(oidcRefsAudiencesRaw),
-			GroupsClaim:   oidcGroupsClaim,
-			CACertPath:    oidcCACert,
-			CacheFile:     jwksCacheFile,
-		})
+	if oidcCfg := resolveOIDCConfig(localSettings); oidcCfg.Issuer != "" {
+		prov, err := flowauth.NewOIDCProvider(rootCtx, oidcCfg)
 		if err != nil {
 			return fmt.Errorf("init oidc provider: %w", err)
 		}
@@ -380,6 +373,9 @@ func run() error {
 	policyManager, err := policy.NewManager(rootCtx, activeStore, policyReloader, strings.Split(viper.GetString("bootstrap-admin"), ","))
 	if err != nil {
 		return fmt.Errorf("load policy: %w", err)
+	}
+	if err := requireLocalPolicy(policyManager.Current() != nil); err != nil {
+		return err
 	}
 
 	var mtlsCfg *flowauth.MTLSConfig
@@ -423,7 +419,7 @@ func run() error {
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 	}
 	injectStubRuntime(&serverCfg)
-	if err := injectWorkerRuntime(&serverCfg, serviceToken); err != nil {
+	if err := injectWorkerRuntime(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
 
