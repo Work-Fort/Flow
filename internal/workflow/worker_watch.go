@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -197,14 +199,14 @@ func (s *Service) heartbeatTail(ctx context.Context, itemID, node string) string
 // chatReason is an exit reason as it may appear in chat: shortened, and
 // without the name of the node the worker ran on.
 func chatReason(reason, node string) string {
-	if node != "" {
-		names := []string{node}
-		if u, err := url.Parse(node); err == nil && u.Hostname() != "" {
+	if u, err := url.Parse(node); err == nil && u.Hostname() != "" {
+		names := []string{node, u.Host, u.Hostname()}
+		if net.ParseIP(u.Hostname()) == nil {
 			short, _, _ := strings.Cut(u.Hostname(), ".")
-			names = append(names, u.Host, u.Hostname(), short)
+			names = append(names, short)
 		}
 		for _, n := range names {
-			reason = strings.ReplaceAll(reason, n, "<node>")
+			reason = regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(n)+`\b`).ReplaceAllLiteralString(reason, "(node)")
 		}
 	}
 	return truncate(reason, 200)

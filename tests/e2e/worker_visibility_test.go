@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
 
 // vmNexus is a fake Nexus that tracks one worker VM's state and serves its
-// logs, but has no VM event stream (like a pre-Phase-1 node).
+// logs. Without events it has no VM event stream and no heartbeat endpoint
+// (like a pre-Phase-1 node).
 type vmNexus struct {
 	mu       sync.Mutex
 	vms      map[string]string // name -> state
@@ -24,9 +26,31 @@ type vmNexus struct {
 	deleted  []string
 	created  int
 	limit    int // max_vms; 0 means unlimited
+
+	events chan string // SSE payloads of reaped events; set before serving
+	beats  int
+}
+
+func (n *vmNexus) serveEvents(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	w.(http.Flusher).Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case data := <-n.events:
+			_, _ = fmt.Fprintf(w, "event: reaped\ndata: %s\n\n", data)
+			w.(http.Flusher).Flush()
+		}
+	}
 }
 
 func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if n.events != nil && r.URL.Path == "/v1/vms/events" {
+		n.serveEvents(w, r)
+		return
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -68,6 +92,13 @@ func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.vms[b.Name] = "created"
 		n.created++
 		writeJSON(map[string]string{"id": b.Name})
+	case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "vms" && parts[3] == "heartbeat":
+		if n.vms[parts[2]] != "running" || n.events == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		n.beats++
+		writeJSON(map[string]string{"id": parts[2]})
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "vms" && parts[3] == "start":
 		n.vms[parts[2]] = "running"
 		w.WriteHeader(http.StatusOK)
@@ -101,6 +132,7 @@ type workerView struct {
 	LastExitCode      *int   `json:"last_exit_code"`
 	ExitReason        string `json:"exit_reason"`
 	CrashLogAvailable bool   `json:"crash_log_available"`
+	CrashLogSavedAt   string `json:"crash_log_saved_at"`
 	OperatorStopped   bool   `json:"operator_stopped"`
 }
 
@@ -189,6 +221,69 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 	eventually(t, "worker stopped", func() bool { w := inspect(); return w.State == "stopped" && w.OperatorStopped })
 	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {
 		t.Fatalf("vms created = %d, want 2", n)
+	}
+}
+
+// A running worker gets a heartbeat. When Nexus removes it all the same, Flow
+// records the reason, although the event follows the removal, and still has the
+// log it saved with the heartbeat.
+func TestWorkerReaped_HeartbeatReasonAndSavedLog(t *testing.T) {
+	nexus := &vmNexus{vms: map[string]string{}, logs: "compiling\n", events: make(chan string)}
+	srv := httptest.NewServer(nexus)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--worker-liveness-interval", "100ms", "--worker-spawn-grace", "0s"))
+	t.Cleanup(srv.Close) // after the daemon, which holds the event stream open
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "reaped",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "quiet"}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start")
+	beats := func() (n int) { nexus.with(func() { n = nexus.beats }); return }
+	eventually(t, "heartbeat", func() bool { return beats() > 0 })
+	time.Sleep(500 * time.Millisecond) // several sweeps, and time to save the log
+	if n := beats(); n != 1 {
+		t.Fatalf("heartbeats = %d, want 1 within the interval", n)
+	}
+
+	var vm string
+	nexus.with(func() {
+		for vm = range nexus.vms {
+			delete(nexus.vms, vm)
+		}
+	})
+	time.Sleep(500 * time.Millisecond) // the sweep notices first
+	select {
+	case nexus.events <- fmt.Sprintf(`{"type":"reaped","vm_id":%q,"vm_name":%q,"reason":"idle_timeout"}`, vm, vm):
+	case <-time.After(10 * time.Second):
+		t.Fatal("flow is not following the event stream")
+	}
+	var w workerView
+	eventually(t, "reap recorded", func() bool {
+		if status, body, err := c.GetJSON("/v1/items/"+item.ID+"/worker", &w); err != nil || status != http.StatusOK {
+			t.Fatalf("inspect: status=%d body=%s err=%v", status, body, err)
+		}
+		return w.State == "reaped"
+	})
+	if w.ExitReason != "idle_timeout" || !w.CrashLogAvailable || w.CrashLogSavedAt == "" {
+		t.Fatalf("worker = %+v", w)
+	}
+	status, body, err := c.Do(http.MethodGet, "/v1/items/"+item.ID+"/worker/logs", nil, nil)
+	if err != nil || status != http.StatusOK || string(body) != "compiling\n" {
+		t.Fatalf("saved log: status=%d body=%q err=%v", status, body, err)
 	}
 }
 

@@ -26,7 +26,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		worker := map[string]any{
 			"work_item_id": "wi_1", "instance_id": "ins_1", "title": "Fix the thing", "step_key": "in_progress",
 			"in_worker_steps": true, "state": "exited", "last_event": "worker_torn_down",
-			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true,
+			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true, "crash_log_saved_at": "2026-12-15T10:25:00Z",
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait":
@@ -35,6 +35,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			_ = json.NewEncoder(w).Encode(worker)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "snapshot")
+			w.Header().Set("X-Flow-Log-Saved-At", "2026-12-15T10:25:00Z")
 			_, _ = io.WriteString(w, "panic: boom\n")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_empty/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "live")
@@ -106,7 +107,7 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "flow items worker logs wi_1"} {
+	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "saved 2026-12-15", "flow items worker logs wi_1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("inspect output missing %q:\n%s", want, out)
 		}
@@ -117,7 +118,7 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	}
 
 	out, errOut, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_1", "--tail", "50", "--follow")
-	if err != nil || out != "panic: boom\n" || !strings.Contains(errOut, "crash log") {
+	if err != nil || out != "panic: boom\n" || !strings.Contains(errOut, "crash log Flow saved at 2026-12-15T10:25:00Z") {
 		t.Fatalf("logs = %q / %q, %v", out, errOut, err)
 	}
 	if last := (*seen)[len(*seen)-1]; last != "GET /v1/items/wi_1/worker/logs?follow=true&tail=50" {

@@ -117,8 +117,8 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
-	// inspector, watcher and heartbeater are the launcher's optional extensions (nil
-	// when it does not implement them).
+	// inspector, watcher and heartbeater are the launcher's optional
+	// extensions (nil when it does not implement them).
 	inspector   domain.WorkerInspector
 	watcher     domain.WorkerEventWatcher
 	heartbeater domain.WorkerHeartbeater
