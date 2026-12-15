@@ -27,8 +27,14 @@ flow instances list --team default
 flow items list <instance-id>
 flow items create <instance-id> --title "Fix race" --description-file - < notes.md
 flow items transition <item-id> --transition <transition-id>
+flow items update-pr <item-id> --dry-run  # push pr_title/pr_body to the linked open GitHub PR
+flow items close-pr <item-id> --comment "Superseded"  # close it without merging; the comment is public
 flow approve <item-id> --comment "Verified tests"
 flow reject <item-id> --comment "Needs rebase"
+flow policy show                       # policy:read
+flow policy groups add-member <group> <principal>   # policy:operate
+flow policy rules list
+flow policy import permissions.hujson  # policy:super_admin
 ```
 
 ## Ephemeral Workers
@@ -36,9 +42,9 @@ flow reject <item-id> --comment "Needs rebase"
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the last 200 lines of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
-flow workers list [--instance <instance-id>] [--json]   # state, last exit, spawn errors
+flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot), last exit, spawn errors
 flow items worker inspect <item-id> [--json]
-flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log
+flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
 flow items worker stop <item-id>                         # remove the worker; no failure notice
 ```

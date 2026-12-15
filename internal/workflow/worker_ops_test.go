@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,9 +20,10 @@ import (
 // runtime that implements domain.WorkerInspector.
 type inspectingLauncher struct {
 	*fakeLauncher
-	mu     sync.Mutex
-	status map[string]domain.WorkerStatus
-	logs   map[string]string
+	mu      sync.Mutex
+	status  map[string]domain.WorkerStatus
+	logs    map[string]string
+	logsErr error // returned by WorkerLogs for existing workers
 }
 
 func newInspectingLauncher() *inspectingLauncher {
@@ -65,6 +67,9 @@ func (l *inspectingLauncher) WorkerLogs(_ context.Context, itemID, _ string, _ d
 	if _, ok := l.status[itemID]; !ok {
 		return nil, domain.ErrNotFound
 	}
+	if l.logsErr != nil {
+		return nil, l.logsErr
+	}
 	logs, ok := l.logs[itemID]
 	if !ok {
 		return nil, domain.ErrLogsUnavailable
@@ -87,8 +92,42 @@ func (l *inspectingLauncher) vanish(itemID string) {
 }
 
 type recordingChat struct {
-	mu   sync.Mutex
-	msgs []string // "<channel>: <content>"
+	mu      sync.Mutex
+	msgs    []string // "<channel>: <content>"
+	notices []domain.ChatNotice
+	keys    map[string]bool
+	// unknown handles come back unresolved; postErr, when set, decides the
+	// outcome of a notice before it is delivered.
+	unknown []string
+	postErr func(domain.ChatNotice) error
+}
+
+func (c *recordingChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.postErr != nil {
+		if err := c.postErr(n); err != nil {
+			return nil, err
+		}
+	}
+	res := &domain.ChatNoticeResult{}
+	for _, m := range n.Mentions {
+		if slices.Contains(c.unknown, m) {
+			res.UnresolvedMentions = append(res.UnresolvedMentions, m)
+		}
+	}
+	if n.IdempotencyKey != "" {
+		if c.keys[n.IdempotencyKey] {
+			return res, nil
+		}
+		if c.keys == nil {
+			c.keys = map[string]bool{}
+		}
+		c.keys[n.IdempotencyKey] = true
+	}
+	c.msgs = append(c.msgs, n.Channel+": "+n.Content)
+	c.notices = append(c.notices, n)
+	return res, nil
 }
 
 func (c *recordingChat) PostMessage(_ context.Context, channel, content string, _ json.RawMessage) (int64, error) {
@@ -122,7 +161,7 @@ func newLivenessFixture(t *testing.T, runtimeCfg, fields string) *livenessFixtur
 
 // newService builds a service on the fixture's store, as after a restart.
 func (f *livenessFixture) newService() *Service {
-	svc := New(f.store, nil).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	svc := New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	svc.workers.sync = true
 	return svc
 }
@@ -481,6 +520,94 @@ func TestItemWorkerLogs_LiveAndUnavailable(t *testing.T) {
 	}
 	if _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_nope", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing item: err = %v", err)
+	}
+}
+
+func TestWorkerLiveness_RecordsWhyLogsAreMissing(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+	cases := []struct {
+		name    string
+		logs    *string // nil: the runtime cannot serve logs
+		logsErr error
+		vanish  bool
+		reason  string // "" means the log was saved
+	}{
+		{name: "unavailable", reason: domain.ErrLogsUnavailable.Error()},
+		{name: "not_found", logsErr: domain.ErrNotFound, reason: logReasonNotFound},
+		{name: "vm_gone", vanish: true, reason: logReasonNotFound},
+		{name: "fetch_failed", logsErr: errors.New("boom"), reason: "boom"},
+		{name: "empty_body", logs: ptr(""), reason: logReasonEmpty},
+		{name: "blank_body", logs: ptr("\n\n"), reason: logReasonEmpty},
+		{name: "normal", logs: ptr("panic: lost\n")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+			ctx := context.Background()
+			f.transition(t, "trn_df_start")
+			typ := domain.AuditEventWorkerExited
+			if c.logs != nil {
+				f.l.logs["wi_wk"] = *c.logs
+			}
+			f.l.logsErr = c.logsErr
+			f.l.kill("wi_wk", 1, "")
+			if c.vanish {
+				typ = domain.AuditEventWorkerReaped
+				f.l.vanish("wi_wk")
+			}
+			f.svc.SweepWorkerLiveness(ctx)
+			f.l.logsErr = nil
+
+			p := f.deathPayload(t, typ)
+			if p.LogError != c.reason || (p.LogTail != "") != (c.reason == "") {
+				t.Fatalf("log_error = %q, log_tail = %q", p.LogError, p.LogTail)
+			}
+			info, err := f.svc.InspectItemWorker(ctx, "wi_wk")
+			if err != nil || info.CrashLogError != c.reason || info.CrashLogAvailable != (c.reason == "") {
+				t.Fatalf("info = %+v, %v", info, err)
+			}
+			msgs := f.chat.all()
+			if len(msgs) != 1 {
+				t.Fatalf("notices = %v", msgs)
+			}
+			none := strings.Contains(msgs[0], "no logs were returned by the server")
+			cmd := strings.Contains(msgs[0], "flow items worker logs")
+			if none != (c.reason != "") || cmd != (c.reason == "") {
+				t.Fatalf("notice = %q", msgs[0])
+			}
+			_, source, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+			if c.reason == "" {
+				if err != nil || source != WorkerLogSourceSnapshot {
+					t.Fatalf("logs = %q, %v", source, err)
+				}
+			} else if !errors.Is(err, domain.ErrLogsUnavailable) || !strings.Contains(err.Error(), "("+c.reason+")") {
+				t.Fatalf("logs err = %v, want reason %q", err, c.reason)
+			}
+		})
+	}
+}
+
+// An empty live log means "no output yet" for a running worker, but for a
+// dead one still awaiting teardown Flow answers with what it recorded.
+func TestItemWorkerLogs_EmptyLiveLog(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	f.l.logs["wi_wk"] = ""
+	rc, source, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+	if err != nil || source != WorkerLogSourceLive {
+		t.Fatalf("running: logs = %q, %v", source, err)
+	}
+	if b, err := io.ReadAll(rc); err != nil || len(b) != 0 {
+		t.Fatalf("running: body = %q, %v", b, err)
+	}
+
+	f.l.kill("wi_wk", 1, "")
+	dead := f.l.status["wi_wk"]
+	f.svc.SweepWorkerLiveness(ctx)
+	f.l.status["wi_wk"], f.l.logs["wi_wk"] = dead, "" // the VM is still there
+	if _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) || !strings.Contains(err.Error(), logReasonEmpty) {
+		t.Fatalf("dead: err = %v", err)
 	}
 }
 

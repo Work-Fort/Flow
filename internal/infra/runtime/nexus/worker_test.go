@@ -26,6 +26,8 @@ type statefulNexus struct {
 	failStart bool
 	// failures maps "METHOD /path-ref[/action]" to a forced 500.
 	failures map[string]bool
+	// refuseVM, when set, is the 403 detail that answers POST /v1/vms.
+	refuseVM string
 	lastVM   map[string]any // last POST /v1/vms body
 	srv      *httptest.Server
 }
@@ -159,6 +161,10 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		name, _ := b["name"].(string)
+		if n.refuseVM != "" {
+			writeJSON(http.StatusForbidden, map[string]any{"title": "Forbidden", "status": 403, "detail": n.refuseVM})
+			return
+		}
 		// The only virtual network, addressable by name or ID.
 		if ref, ok := b["network_id"]; ok && ref != "workfort" && ref != "net_wf" {
 			http.Error(w, "network not found", http.StatusNotFound)
@@ -553,5 +559,49 @@ func TestWorker_TeardownFailures(t *testing.T) {
 				t.Errorf("left vms=%d drives=%d, want %d and %d", len(n.vms), len(n.drives), tc.wantVMs, tc.wantDrives)
 			}
 		})
+	}
+}
+
+func TestWorker_VMLimitIsCapacityError(t *testing.T) {
+	ctx := context.Background()
+	a := newStatefulNexus(t, "flow-state", "flow-secrets")
+	a.refuseVM = "vm count quota exceeded (17 > 16)"
+	d := New(Config{BaseURLs: []string{a.srv.URL}})
+
+	_, err := d.SpawnWorker(ctx, workerSpec(""))
+	var full *domain.WorkerCapacityError
+	if !errors.As(err, &full) || !errors.Is(err, domain.ErrWorkerCapacity) || len(full.Nodes) != 1 || full.Nodes[0] != a.srv.URL {
+		t.Fatalf("err = %v, want a capacity error for %s", err, a.srv.URL)
+	}
+	if len(a.drives) != 2 {
+		t.Fatalf("clones not rolled back: %v", a.drives)
+	}
+
+	// The status alone means nothing: other 403s are permission errors.
+	a.refuseVM = "image not permitted"
+	if _, err := d.SpawnWorker(ctx, workerSpec("")); err == nil || errors.Is(err, domain.ErrWorkerCapacity) {
+		t.Fatalf("permission error = %v, must not be a capacity error", err)
+	}
+
+	// A full node is passed over for one with room, but a node that cannot
+	// host the worker does not hide that the other one is full.
+	a.refuseVM = "vm count quota exceeded (17 > 16)"
+	b := newStatefulNexus(t, "flow-state", "flow-secrets")
+	d = New(Config{BaseURLs: []string{a.srv.URL, b.srv.URL}})
+	if h, err := d.SpawnWorker(ctx, workerSpec("")); err != nil || h.Node != b.srv.URL {
+		t.Fatalf("placed on %q, %v; want %s", h.Node, err, b.srv.URL)
+	}
+	d = New(Config{BaseURLs: []string{a.srv.URL, newStatefulNexus(t).srv.URL}})
+	if _, err := d.SpawnWorker(ctx, workerSpec("")); !errors.As(err, &full) || len(full.Nodes) != 1 || full.Nodes[0] != a.srv.URL {
+		t.Fatalf("err = %v, want a capacity error for %s only", err, a.srv.URL)
+	}
+}
+
+func TestWorker_SpawnOnUnreachableNodeIsUnavailable(t *testing.T) {
+	n := newStatefulNexus(t)
+	n.srv.Close()
+	d := New(Config{BaseURLs: []string{n.srv.URL}})
+	if _, err := d.SpawnWorker(context.Background(), workerSpec("")); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Fatalf("err = %v, want ErrRuntimeUnavailable", err)
 	}
 }

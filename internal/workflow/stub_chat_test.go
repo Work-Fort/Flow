@@ -4,6 +4,8 @@ package workflow_test
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // stubChat records PostMessage calls for assertions.
@@ -32,4 +34,9 @@ func (s *stubChat) CreateChannel(ctx context.Context, name string, public bool) 
 
 func (s *stubChat) JoinChannel(ctx context.Context, channel string) error {
 	return nil
+}
+
+func (s *stubChat) PostNotice(ctx context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	id, err := s.PostMessage(ctx, n.Channel, n.Content, nil)
+	return &domain.ChatNoticeResult{MessageID: id}, err
 }

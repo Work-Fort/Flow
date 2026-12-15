@@ -16,6 +16,8 @@ import (
 // fakeStore is a minimal in-memory store for dispatcher tests.
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
+	domain.PolicyStore // unused
+
 	projects     map[string]*domain.Project
 	vocabularies map[string]*domain.Vocabulary
 }
@@ -288,3 +290,20 @@ func (*fakeStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerT
 }
 func (*fakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
 func (*fakeStore) DeleteWorkerTeardown(context.Context, string, string) error         { return nil }
+
+func (*fakeStore) PutQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*fakeStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) { return nil, nil }
+func (*fakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error    { return nil }
+func (*fakeStore) DeleteQueuedSpawn(context.Context, string) error                 { return nil }
+
+func (*fakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error { return nil }
+
+func (*stubChat) PostNotice(context.Context, domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	return &domain.ChatNoticeResult{}, nil
+}

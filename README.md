@@ -57,6 +57,15 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
 
+When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
+
+### GitHub events
+
+Flow can wake a project's Lead in Sharkfin on GitHub events (failed CI, new
+issues, requested changes, releases), read from Combine's upstream event feed.
+It is off by default and enabled per instance with `"events": true` in the
+`github` config. See [the design](docs/2026-12-15-github-events-design.md).
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:
@@ -79,6 +88,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `transition_work_item` | Move a work item to the next step |
 | `approve_work_item` | Approve at a gate step |
 | `reject_work_item` | Reject at a gate step |
+| `update_work_item_pr` | Push the item's public title and body to its linked open GitHub PR |
+| `close_work_item_pr` | Comment on the linked GitHub PR and close it without merging |
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
 
@@ -109,6 +120,11 @@ Clicking an item opens the editable detail view at
 title, description, priority, assignee and `fields` are saved through
 `PATCH /v1/items/{id}` with `expected_updated_at` (a `409` prompts a reload),
 next to transitions, gate approve/reject, links and history.
+
+While a reload would lose work (unsaved work item edits, an open create or
+edit dialog, a one-time key being issued or shown), the UI sets
+`data-wf-busy="true"` on its mount element. Scope waits for the attribute to
+go away before it reloads.
 
 The UI reads these optional keys from `ui_config` (instance first, then
 template; the backend never inspects them):
@@ -156,6 +172,37 @@ mise run build
 ```bash
 claude mcp add flow -- flow mcp-bridge
 ```
+
+## Authorization policy
+
+Policy (`groups` and `flow` capability rules) lives in Flow's database as
+immutable revisions. `--policy-file` still works while the database holds none,
+with hot reload and SIGHUP; the first import switches the running daemon to the
+database, and the flag can then be removed.
+
+- `--bootstrap-admin` / `FLOW_BOOTSTRAP_ADMIN`: comma-separated principals that
+  always hold every capability. Set it before cutover so no import can lock you
+  out.
+- `policy:read`: read the policy, its history, and dry-run checks.
+- `policy:operate`: delegated changes to unprotected groups and rules. It cannot
+  touch `admin`, any group granted `*`, `policy:super_admin` or
+  `policy:operate`, super-admin principals, or the rules that grant or name them.
+- `policy:super_admin`: any change, including import, replace and rollback.
+  `*` includes it.
+
+```sh
+flow policy import permissions.hujson      # live cutover
+flow policy groups add-member <group> <principal>
+flow policy eval work_item:write --username <name> --project <project>
+flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
+```
+
+The offline `flow admin policy import` writes to the database directly; send the
+running daemon SIGHUP (or restart it) afterwards. A single daemon per database is
+assumed.
+
+With no policy file, no revision and no bootstrap admin, policy is inactive:
+authenticated callers have full access, as before.
 
 ## Architecture
 

@@ -245,6 +245,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("actor_agent_id", mcp.Required(), mcp.Description("Actor agent ID")),
 			mcp.WithString("actor_role_id", mcp.Required(), mcp.Description("Actor role ID")),
 			mcp.WithString("reason", mcp.Description("Reason for transition")),
+			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits. Requires a reason; refused for the item's own worker.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -262,6 +263,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				ActorAgentID: actorAgentID,
 				ActorRoleID:  actorRoleID,
 				Reason:       reason,
+
+				OverrideWorkCheck: req.GetBool("override_work_check", false),
+				CallerIDs:         callerIDs(ctx),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProjectName(ctx, id))
 				},
@@ -326,6 +330,54 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return jsonResult(updated)
+		},
+	)
+
+	// update_work_item_pr
+	s.AddTool(
+		mcp.NewTool("update_work_item_pr",
+			mcp.WithDescription("Push the work item's public title and body (pr_title and pr_body fields) to its linked open GitHub pull request."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithBoolean("dry_run", mcp.Description("Return the old and new text without changing the pull request")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			res, err := deps.Svc.UpdatePullRequest(ctx, workflow.UpdatePullRequestRequest{
+				WorkItemID:   id,
+				ActorAgentID: resolveActorFromContext(ctx, ""),
+				DryRun:       req.GetBool("dry_run", false),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(res)
+		},
+	)
+
+	// close_work_item_pr
+	s.AddTool(
+		mcp.NewTool("close_work_item_pr",
+			mcp.WithDescription("Comment on the work item's linked GitHub pull request and close it without merging. Fails if it is already merged."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("comment", mcp.Required(), mcp.Description("Comment posted publicly on the pull request")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProjectName(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			res, err := deps.Svc.ClosePullRequest(ctx, workflow.ClosePullRequestRequest{
+				WorkItemID:   id,
+				ActorAgentID: resolveActorFromContext(ctx, ""),
+				Comment:      req.GetString("comment", ""),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(res)
 		},
 	)
 

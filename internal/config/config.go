@@ -132,6 +132,7 @@ func InitViper() {
 
 	// OIDC defaults
 	viper.SetDefault("oidc-issuer", "")
+	viper.SetDefault("oidc-jwks-url", "")
 	viper.SetDefault("oidc-client-id", "")
 	viper.SetDefault("oidc-audiences", "")
 	viper.SetDefault("oidc-refs-audiences", "")
@@ -141,6 +142,7 @@ func InitViper() {
 
 	// Policy defaults
 	viper.SetDefault("policy-file", "")
+	viper.SetDefault("bootstrap-admin", "")
 
 	// Dedicated mTLS listener defaults
 	viper.SetDefault("mtls-addr", "")
@@ -187,6 +189,7 @@ func InitViper() {
 	viper.SetDefault("github-webhook-secret", "")
 	viper.SetDefault("github-webhook-secret-file", "")
 	viper.SetDefault("github-sync-interval", time.Duration(0))
+	viper.SetDefault("github-events-interval", 30*time.Second)
 
 	viper.BindEnv("lease-renewer-interval", "FLOW_LEASE_RENEWER_INTERVAL") //nolint:errcheck
 	viper.BindEnv("lease-ttl", "FLOW_LEASE_TTL")                           //nolint:errcheck

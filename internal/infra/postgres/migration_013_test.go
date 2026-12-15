@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+package postgres_test
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/infra/postgres"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// TestMigration013_UpgradesExistingDualForgeTemplate checks that a template
+// seeded before the hand-in check existed gains it on the next start.
+func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
+	ctx := context.Background()
+	if err := workflow.SeedBuiltinTemplates(ctx, openTestStore(t)); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`DELETE FROM integration_hooks WHERE id = 'ih_df_require_commits'`,
+		// Later migrations run again too, so undo what they created.
+		`DROP TABLE worker_spawn_queue`,
+		`DELETE FROM goose_db_version WHERE version_id >= 13`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s, err := postgres.Open(dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.GetTemplate(ctx, workflow.BuiltinDualForgeSDLCTemplateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, h := range got.IntegrationHooks {
+		if h.TransitionID == "trn_df_review" && h.Action == "require_commits" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("require_commits hooks = %d, want 1 in %+v", n, got.IntegrationHooks)
+	}
+}

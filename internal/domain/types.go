@@ -215,6 +215,8 @@ const (
 	AuditEventForgeBranchPublished       AuditEventType = "forge_branch_published"
 	AuditEventForgePROpened              AuditEventType = "forge_pr_opened"
 	AuditEventForgePRMerged              AuditEventType = "forge_pr_merged"
+	AuditEventForgePRUpdated             AuditEventType = "forge_pr_updated"
+	AuditEventForgePRClosed              AuditEventType = "forge_pr_closed"
 	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"
 	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"
@@ -222,8 +224,11 @@ const (
 	AuditEventAccessRequestRejected      AuditEventType = "access_request_rejected"
 	AuditEventWorkerSpawned              AuditEventType = "worker_spawned"
 	AuditEventWorkerSpawnFailed          AuditEventType = "worker_spawn_failed"
-	AuditEventWorkerTornDown             AuditEventType = "worker_torn_down"
-	AuditEventWorkerTeardownFailed       AuditEventType = "worker_teardown_failed"
+	// AuditEventWorkerSpawnQueued records a worker start that waits for a
+	// free VM slot. It is recorded once, not per attempt.
+	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"
+	AuditEventWorkerTornDown       AuditEventType = "worker_torn_down"
+	AuditEventWorkerTeardownFailed AuditEventType = "worker_teardown_failed"
 	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
 	// remove the worker's resources.
 	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
@@ -237,6 +242,24 @@ const (
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
 	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	// AuditEventWorkCheckOverridden records a transition committed without
+	// its require_commits check, with the reason given.
+	AuditEventWorkCheckOverridden AuditEventType = "work_check_overridden"
+	// AuditEventGitHubEventHandled records one event of Combine's upstream
+	// feed and what Flow did with it.
+	AuditEventGitHubEventHandled AuditEventType = "github_event_handled"
+	// AuditEventGitHubEventsLost means events expired from the feed before
+	// Flow read them.
+	AuditEventGitHubEventsLost AuditEventType = "github_events_lost"
+	// AuditEventGitHubFeedReset means the feed restarted below Flow's cursor
+	// and is read again from the beginning.
+	AuditEventGitHubFeedReset AuditEventType = "github_feed_reset"
+	// AuditEventChatMentionUnresolved means a notice was delivered but the
+	// listed handles are unknown to the chat service, so nobody was woken.
+	AuditEventChatMentionUnresolved AuditEventType = "chat_mention_unresolved"
+	AuditEventPolicyUpdated         AuditEventType = "policy_updated"
+	AuditEventPolicyImported        AuditEventType = "policy_imported"
+	AuditEventPolicyRolledBack      AuditEventType = "policy_rolled_back"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
@@ -289,4 +312,35 @@ type WorkerTeardown struct {
 	NextRetryAt time.Time
 	// Wedged records are no longer retried by the reconciler.
 	Wedged bool
+}
+
+// QueuedSpawn is a worker start waiting for a free VM slot on a runtime node.
+// The record exists until the worker starts, fails permanently, or is no
+// longer wanted.
+type QueuedSpawn struct {
+	WorkItemID string
+	InstanceID string
+	// Nodes are the runtime nodes whose VM limit the item waits on; empty
+	// while that is unknown.
+	Nodes []string
+	// Token identifies this request; see WorkerTeardown.Token.
+	Token       string
+	QueuedAt    time.Time
+	Attempts    int
+	LastError   string
+	NextRetryAt time.Time
+	// Notified is set once the waiting notice has been handled.
+	Notified bool
+}
+
+// PolicyRevision is one immutable version of the runtime authorization policy.
+type PolicyRevision struct {
+	Revision   int64
+	GroupsJSON json.RawMessage
+	RulesJSON  json.RawMessage
+	Source     string // "import", "api", "rollback", or "admin_cli"
+	Actor      string
+	Comment    string
+	SHA256     string
+	CreatedAt  time.Time
 }

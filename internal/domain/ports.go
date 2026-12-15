@@ -93,6 +93,19 @@ type VocabularyStore interface {
 }
 
 // Store combines all storage interfaces.
+// PolicyStore persists immutable policy revisions.
+type PolicyStore interface {
+	// GetLatestPolicyRevision returns ErrNotFound when none exists.
+	GetLatestPolicyRevision(ctx context.Context) (*PolicyRevision, error)
+	GetPolicyRevision(ctx context.Context, revision int64) (*PolicyRevision, error)
+	// ListPolicyRevisions returns revisions newest first; limit 0 = no limit.
+	ListPolicyRevisions(ctx context.Context, limit, offset int) ([]*PolicyRevision, error)
+	// AppendPolicyRevision stores rev as expectedRevision+1. It returns
+	// ErrInvalidState when the latest revision is not expectedRevision
+	// (0 = no revision yet).
+	AppendPolicyRevision(ctx context.Context, expectedRevision int64, rev *PolicyRevision) (*PolicyRevision, error)
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
@@ -104,6 +117,9 @@ type Store interface {
 	APIKeyStore
 	VocabularyStore
 	WorkerTeardownStore
+	WorkerSpawnQueueStore
+	GitHubEventCursorStore
+	PolicyStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
@@ -122,6 +138,21 @@ type WorkerTeardownStore interface {
 	DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error
 }
 
+// WorkerSpawnQueueStore persists worker starts that wait for a free VM slot.
+type WorkerSpawnQueueStore interface {
+	// PutQueuedSpawn inserts or replaces the record for a work item.
+	PutQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
+	// GetQueuedSpawn returns ErrNotFound when the item is not queued.
+	GetQueuedSpawn(ctx context.Context, workItemID string) (*QueuedSpawn, error)
+	// ListQueuedSpawns returns every record, oldest first.
+	ListQueuedSpawns(ctx context.Context) ([]*QueuedSpawn, error)
+	// UpdateQueuedSpawn does nothing unless the stored token matches, so a
+	// record deleted or replaced during an attempt is not brought back.
+	UpdateQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
+	// DeleteQueuedSpawn removes a work item's record, if any.
+	DeleteQueuedSpawn(ctx context.Context, workItemID string) error
+}
+
 // ChatProvider posts messages and manages channels in an external chat service.
 // It is an optional dependency — if nil, chat notifications are skipped.
 type ChatProvider interface {
@@ -129,11 +160,35 @@ type ChatProvider interface {
 	// metadata may be nil.
 	PostMessage(ctx context.Context, channel, content string, metadata json.RawMessage) (int64, error)
 
+	// PostNotice sends a message that pings exactly n.Mentions, whatever its
+	// text contains, at most once per idempotency key. A message the service
+	// will never accept returns ErrValidation, ErrNotFound or ErrInvalidState;
+	// any other error may be retried with the same key.
+	PostNotice(ctx context.Context, n ChatNotice) (*ChatNoticeResult, error)
+
 	// CreateChannel creates a channel with the given name and visibility.
 	CreateChannel(ctx context.Context, name string, public bool) error
 
 	// JoinChannel joins the named channel.
 	JoinChannel(ctx context.Context, channel string) error
+}
+
+// ChatNotice is a message whose text may be untrusted.
+type ChatNotice struct {
+	Channel string
+	Content string
+	// Mentions lists the handles to ping; empty pings nobody.
+	Mentions []string
+	// IdempotencyKey, when set, makes repeats of the same notice harmless.
+	IdempotencyKey string
+}
+
+// ChatNoticeResult describes a delivered notice.
+type ChatNoticeResult struct {
+	MessageID int64
+	// UnresolvedMentions are the handles the chat service does not know, so
+	// nobody was pinged for them.
+	UnresolvedMentions []string
 }
 
 // AuditFilter is the combined filter for ListAuditEventsFiltered.

@@ -47,6 +47,11 @@ var (
 	// the work item stays at its from-step for a retry.
 	ErrHookFailed = errors.New("integration hook failed")
 
+	// ErrHandInRefused means the work item has nothing to hand in (no branch
+	// set, branch missing, or no commits beyond its base), so the transition
+	// was NOT committed. The message tells the worker how to fix it.
+	ErrHandInRefused = errors.New("hand-in refused")
+
 	// ErrStaleWrite is returned when an optimistic-concurrency check
 	// fails: the caller's expected updated_at no longer matches the
 	// stored row, so the write was refused without mutating anything.

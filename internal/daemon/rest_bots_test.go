@@ -19,6 +19,8 @@ import (
 
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
+	domain.PolicyStore // unused
+
 	minimalFakeStore
 	bots []*domain.Bot
 }
@@ -189,3 +191,20 @@ func (*minimalBotStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTear
 	return nil
 }
 func (*minimalBotStore) DeleteWorkerTeardown(context.Context, string, string) error { return nil }
+
+func (*minimalBotStore) PutQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalBotStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) {
+	return nil, nil
+}
+func (*minimalBotStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalBotStore) DeleteQueuedSpawn(context.Context, string) error              { return nil }
+
+func (*minimalBotStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error {
+	return nil
+}

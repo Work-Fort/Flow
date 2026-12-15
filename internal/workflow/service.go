@@ -57,6 +57,12 @@ type TransitionRequest struct {
 	// for transitions carrying a merge_pr hook). A non-nil error aborts the
 	// transition. Nil skips the check (trusted internal callers).
 	Authorize func(ctx context.Context, capability string) error
+	// OverrideWorkCheck skips the transition's require_commits check. It needs
+	// a Reason and a caller who is not the item's own worker.
+	OverrideWorkCheck bool
+	// CallerIDs are the names of the authenticated caller, canonical name
+	// first. Unlike ActorAgentID the client cannot choose them.
+	CallerIDs []string
 }
 
 // ApproveRequest holds all parameters for an approval decision.
@@ -87,6 +93,8 @@ func newID(prefix string) string {
 //     is not currently at the transition's from-step
 //   - domain.ErrGuardDenied if the transition guard expression evaluates false
 //   - domain.ErrInvalidGuard if the guard expression is malformed
+//   - domain.ErrHandInRefused if the transition requires commits and the item's
+//     branch has none
 func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*domain.WorkItem, error) {
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
@@ -181,7 +189,13 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID); err != nil {
+	overridden := req.OverrideWorkCheck && transitionHasAction(tmpl, tr.ID, actionRequireCommits)
+	if overridden {
+		if err := authorizeWorkCheckOverride(inst, w, req); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, overridden); err != nil {
 		return nil, err
 	}
 
@@ -201,6 +215,10 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
 		return nil, err
+	}
+
+	if overridden {
+		s.auditWorkCheckOverride(ctx, inst, w, tr.ID, req)
 	}
 
 	s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
@@ -342,7 +360,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID); err != nil {
+				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, false); err != nil {
 					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
 				}
 				fromStepID := w.CurrentStepID
@@ -436,7 +454,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 			}
 		}
 		if rejTr != nil {
-			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, rejTr.ID); err != nil {
+			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, rejTr.ID, false); err != nil {
 				return nil, fmt.Errorf("rejection recorded but routing blocked: %w", err)
 			}
 		}
@@ -513,6 +531,9 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	if pr.HeadSHA != "" {
 		fields["github_pr_head_sha"] = pr.HeadSHA
 	}
+	if pr.Merged && pr.MergeSHA != "" {
+		fields["github_pr_merge_sha"] = pr.MergeSHA
+	}
 	if err := s.saveItemFields(ctx, w, fields); err != nil {
 		return nil, false, err
 	}
@@ -533,7 +554,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	if pr.Merged && ghCfg.AutoCloseOnPRMerge {
 		tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey)
 		if tr != nil {
-			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID); err != nil {
+			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, false); err != nil {
 				log.Warn("github pr merged but close transition blocked", "work_item", w.ID, "err", err)
 				tr = nil
 			}

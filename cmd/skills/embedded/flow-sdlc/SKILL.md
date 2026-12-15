@@ -9,11 +9,69 @@ The built-in `dual-forge-sdlc` template (`tpl_builtin_dual_forge_sdlc`) coordina
 
 1. Bind an instance to both `"combine"` (`{"repo":"org/app"}`) and `"github"` (`{"repo":"org/app","default_base":"main","auto_close_on_pr_merge":true}`) integration configs.
 2. Track work through `triage` -> `in_progress` -> `local_review` -> `publish_gate`.
-3. Attach branch metadata on the work item (`combine_branch`, optional `upstream_branch`, `base_branch`, `github_issue_number`).
+3. Attach branch metadata on the work item (`combine_branch`, optional `upstream_branch`, `base_branch`, `github_issue_number`, and the public PR text `pr_title` and `pr_body`).
 4. When a reviewer approves `publish_gate`:
    - Hook 1 calls Combine `POST /api/v1/repos/{repo}/upstream/publish` to push only the vetted feature branch to upstream.
    - Hook 2 opens the GitHub pull request (`open_pr`), links `github/pull_request` on the work item, and advances to `github_pr_open`.
 5. When the upstream GitHub PR merges, either `POST /v1/webhooks/github` (HMAC-SHA256 verified, `system:github-webhook`) or outbound polling (`--github-sync-interval` / `flow items sync <item-id>`, `system:github-sync`) moves the work item to `done` and closes any linked issue. Unmerged closes stay open in `github_pr_open`.
+
+## Hand-in check (`request_local_review`)
+
+An item only moves from `in_progress` to `local_review` if its branch holds work. Flow asks Combine first, and refuses, leaving the item and its worker as they are, when:
+
+- `combine_branch` is not set, or that branch does not exist in `combine_repo` (default: the instance's `combine` repo).
+- The branch has no commits beyond `base_branch` (default: `default_base` of the instance's `github` config, then `main`).
+- Combine cannot be reached. Try again.
+
+The error says what to do. For a worker that is: commit, push, set `combine_branch`, try again.
+
+To move an item that has no work (for example to park it), a Lead can skip the check. It needs a reason and is recorded in the audit log as `work_check_overridden`:
+
+```sh
+flow items transition <item-id> --transition trn_df_review --override-work-check --reason "Parked: superseded by ..."
+```
+
+Flow refuses this for the item's assigned agent and its worker. If the instance has a `runtime` config, set `worker_identity` in it to the name (or list of names) its workers authenticate to Flow with; until then nobody can override.
+
+Other templates opt in with an integration hook on the transition: adapter `combine`, action `require_commits`.
+
+To close several GitHub issues with one work item, list them in the `github_issues` field: `[12, "#13", "owner/repo#14"]`.
+
+## Public pull request text
+
+The GitHub PR is public; the work item description is internal and is never published. Set the public text with two optional item fields before approving `publish_gate`:
+
+```sh
+flow items update <item-id> --fields-patch '{"pr_title":"Add retry to uploads","pr_body":"Retries failed uploads up to three times."}'
+```
+
+- `pr_title`: the PR title, also used for the merge commit. **Unset: the work item title is published**, so keep the title free of internal text or set this field.
+- `pr_body`: the PR body. Unset: the body is only the published title and the work item ID.
+
+Correct or close the PR linked to an item without a GitHub login:
+
+```sh
+flow items update-pr <item-id> --dry-run   # show old and new text
+flow items update-pr <item-id>             # push pr_title / pr_body to the open PR
+flow items close-pr <item-id> --comment "Superseded by a newer change."
+```
+
+- REST: `POST /v1/items/{id}/update-pr` (`{"dry_run":true}`) and `POST /v1/items/{id}/close-pr` (`{"comment":"..."}`). MCP: `update_work_item_pr` and `close_work_item_pr`.
+- Both need what publishing needs: `work_item:write` on the item's project, plus the publish gate's approver role if the template sets one.
+- Both act only on the GitHub PR linked to the item, and refuse a PR that is already merged or closed. The `close-pr` comment is required and public.
+- Closing a PR does not move the work item; it stays in `github_pr_open`.
+- Calls that reach an open PR, dry runs included, are audited as `forge_pr_updated` or `forge_pr_closed` with the old and new text.
+- Editing a PR does not remove its old text: GitHub keeps earlier revisions in the edit history, and only a repository admin can delete them, on the GitHub web page.
+
+## GitHub events in Sharkfin
+
+Set `"events": true` in the instance's `"github"` config and `"notify_mentions": ["<lead-handle>"]` in its `"runtime"` config. Flow then reads Combine's upstream event feed for the `combine` repo and posts to the project channel:
+
+- Pings the handles for: CI failed on the trunk or tracked work, CI passed on a commit a work item waits for, a new issue, a PR from outside the team, requested changes, a failed release, and a release whose release workflow finished. A failed release run is posted once, not also as a CI failure, unless another workflow failed too.
+- Posts one line without a ping when a PR is merged or closed. Everything else is only in the audit log (`github_event_handled`).
+- Creates a linked work item in triage for issues opened by owners, members and collaborators. It never starts a worker.
+
+Worker notices ping `notify_mentions` too. The item fields `notify_channel` and `notify_mentions` override the instance (`[]` pings nobody). The first sync posts nothing. Combine needs `upstream_events` enabled for the repo.
 
 ## Ephemeral worker VMs (`runtime` integration config)
 
@@ -30,4 +88,5 @@ Add a `"runtime"` integration config to an instance to give each work item its o
 - To add this to an existing instance, use `flow instances update <id> --configs-file <file>`. The list replaces all of the instance's integration configs, so copy the current ones from `flow instances get <id> --json` and append the `runtime` entry.
 - When an item enters a worker step (`worker_steps`, default `["in_progress"]`, so this covers `start` and rework), Flow clones both drives to `wrk-<item>` / `sec-<item>`, boots VM `worker-<item>` (untagged, so it can be reaped) with host shares from `--nexus-worker-shares`, and sets env `ADJUTANT_SHARKFIN_HANDLE=""`, `ADJUTANT_ACP_MODE=claude-agent-acp`, `FLOW_WORK_ITEM_ID` and `FLOW_INSTANCE_ID` (instance `env` is merged over these defaults).
 - When the item leaves the worker steps (`local_review`, `done`, ...), Flow stops and deletes the VM and both clones. Work that should survive must already be pushed to Combine.
-- Spawning and teardown run in the background and never block the transition. Watch the audit log for `worker_spawned`, `worker_spawn_failed`, `worker_torn_down` and `worker_teardown_failed`. Outstanding teardowns are stored in the database and retried after 5s, 30s, 2m, 10m, 30m, 1h and 2h, including across Flow restarts. After that, or on an error that cannot succeed later, Flow records `worker_teardown_wedged` and stops: remove the `worker-`, `wrk-` and `sec-` resources by hand. An item that re-enters a worker step first removes the old worker; while that fails, no worker is spawned (`worker_spawn_failed`).
+- Spawning and teardown run in the background and never block the transition. Watch the audit log for `worker_spawned`, `worker_spawn_queued`, `worker_spawn_failed`, `worker_torn_down` and `worker_teardown_failed`. Outstanding teardowns are stored in the database and retried after 5s, 30s, 2m, 10m, 30m, 1h and 2h, including across Flow restarts. After that, or on an error that cannot succeed later, Flow records `worker_teardown_wedged` and stops: remove the `worker-`, `wrk-` and `sec-` resources by hand. An item that re-enters a worker step first removes the old worker; while that fails, no worker is spawned (`worker_spawn_failed`).
+- When Nexus refuses a worker because the host is at its VM limit (`vm count quota exceeded`), Flow queues the start instead of failing it: state `waiting_for_slot`, one `worker_spawn_queued` event and one chat notice. `critical` and then `high` items go first, oldest first within each group, and new starts for that host join the queue. Flow retries when a worker on the host is torn down, and otherwise after 30s, 1m, 2m and then every 5m, including across Flow restarts. Leaving the worker steps or `flow items worker stop` removes the item from the queue; `restart` puts it at the back of its priority group. Any other spawn error (missing image, permission denied, ...) is not retried and needs `flow items worker restart`.

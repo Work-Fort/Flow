@@ -21,6 +21,8 @@ import (
 // Only the methods exercised by registerProjectRoutes are implemented;
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
+	domain.PolicyStore // unused
+
 	projects  []*domain.Project
 	bots      []*domain.Bot
 	vocabs    []*domain.Vocabulary
@@ -317,3 +319,24 @@ func (*minimalFakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTea
 	return nil
 }
 func (*minimalFakeStore) DeleteWorkerTeardown(context.Context, string, string) error { return nil }
+
+func (*minimalFakeStore) PutQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalFakeStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalFakeStore) DeleteQueuedSpawn(context.Context, string) error              { return nil }
+
+func (*minimalFakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error {
+	return nil
+}
+
+func (*fakeChat) PostNotice(context.Context, domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	return &domain.ChatNoticeResult{}, nil
+}

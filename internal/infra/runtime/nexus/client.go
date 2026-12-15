@@ -61,11 +61,19 @@ func (d *Driver) doWith(client *http.Client, req *http.Request) (*http.Response,
 	return client.Do(req)
 }
 
+// vmQuotaDetail is how Nexus words a refusal at its max_vms limit. Nexus
+// answers 403 for it, as it does for real permission errors, so only the
+// detail tells them apart.
+const vmQuotaDetail = "vm count quota exceeded"
+
 // statusErr maps a non-2xx response to a domain-aware error.
 func (d *Driver) statusErr(resp *http.Response) error {
 	const maxBody = 4096
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	bodyStr := strings.TrimSpace(string(body))
+	if strings.Contains(strings.ToLower(bodyStr), vmQuotaDetail) {
+		return fmt.Errorf("nexus http %d: %s: %w", resp.StatusCode, bodyStr, domain.ErrWorkerCapacity)
+	}
 	switch resp.StatusCode {
 	case http.StatusBadRequest:
 		return fmt.Errorf("nexus rejected: %s: %w", bodyStr, domain.ErrValidation)

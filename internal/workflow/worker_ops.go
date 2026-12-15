@@ -2,6 +2,7 @@
 package workflow
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,6 +41,12 @@ const (
 	WorkerLogSourceSnapshot = "snapshot"
 )
 
+// Reasons recorded in a death record's log_error when there is no log tail.
+const (
+	logReasonEmpty    = "the runtime returned an empty log"
+	logReasonNotFound = "the worker no longer existed when Flow asked for its logs"
+)
+
 // WithWorkerLiveness sets the liveness sweep period (<= 0 disables the
 // periodic sweep; runtime events still trigger checks) and the grace period
 // after a spawn during which the sweep leaves a worker alone.
@@ -58,6 +65,7 @@ func (s *Service) WithWorkerLiveness(interval, spawnGrace time.Duration) *Servic
 var workerLifecycle = map[domain.AuditEventType]bool{
 	domain.AuditEventWorkerSpawned:     true,
 	domain.AuditEventWorkerSpawnFailed: true,
+	domain.AuditEventWorkerSpawnQueued: true,
 	domain.AuditEventWorkerTornDown:    true,
 	domain.AuditEventWorkerExited:      true,
 	domain.AuditEventWorkerReaped:      true,
@@ -87,6 +95,8 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
 	case domain.AuditEventWorkerSpawnFailed:
 		h.spawnFailed, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
+	case domain.AuditEventWorkerSpawnQueued:
+		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
 	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
 		h.death, h.deadSinceSpawn = e, true
 	case domain.AuditEventWorkerStopped:
@@ -161,7 +171,7 @@ type WorkerInfo struct {
 	StepKey       string `json:"step_key,omitempty"`
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
-	// one of not_spawned, spawn_failed, exited, reaped, stopped, torn_down,
+	// one of not_spawned, waiting_for_slot, spawn_failed, exited, reaped, stopped, torn_down,
 	// missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
 	Live         *domain.WorkerStatus `json:"live,omitempty"`
@@ -174,15 +184,30 @@ type WorkerInfo struct {
 	LastSpawnError   string     `json:"last_spawn_error,omitempty"`
 	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
 
+	// SpawnQueue is set while the worker waits for a free VM slot.
+	SpawnQueue *WorkerQueueInfo `json:"spawn_queue,omitempty"`
+
 	LastExitCode      *int       `json:"last_exit_code,omitempty"`
 	ExitReason        string     `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time `json:"exited_at,omitempty"`
 	CrashLogAvailable bool       `json:"crash_log_available"`
+	// CrashLogError says why no crash log was saved.
+	CrashLogError string `json:"crash_log_error,omitempty"`
 
 	OperatorStopped bool   `json:"operator_stopped"`
 	PendingTeardown bool   `json:"pending_teardown"`
 	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
 	TeardownError   string `json:"teardown_error,omitempty"`
+}
+
+// WorkerQueueInfo describes a worker start that waits for a free VM slot.
+type WorkerQueueInfo struct {
+	QueuedAt time.Time `json:"queued_at"`
+	Attempts int       `json:"attempts"`
+	// NextRetryAt is the next timed retry; a freed slot is used sooner.
+	// Unset when the item waits behind others.
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 // deathPayload is the payload of worker_exited / worker_reaped.
@@ -196,7 +221,8 @@ type deathPayload struct {
 	ExitReason string     `json:"exit_reason,omitempty"`
 	StoppedAt  *time.Time `json:"stopped_at,omitempty"`
 	LogTail    string     `json:"log_tail,omitempty"`
-	LogError   string     `json:"log_error,omitempty"`
+	// LogError says why LogTail is empty.
+	LogError string `json:"log_error,omitempty"`
 	// SpawnEventID ties the record to the worker generation it ends.
 	SpawnEventID  string `json:"spawn_event_id,omitempty"`
 	RuntimeEvent  string `json:"runtime_event,omitempty"`
@@ -241,12 +267,19 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 		_ = json.Unmarshal(e.Payload, &p)
 		info.LastExitCode, info.ExitReason = p.ExitCode, p.ExitReason
 		info.ExitedAt = timePtr(e.OccurredAt)
-		info.CrashLogAvailable = p.LogTail != ""
+		info.CrashLogAvailable, info.CrashLogError = p.LogTail != "", p.LogError
 	}
 	info.OperatorStopped = h.stoppedSinceSpawn
 
 	if rec, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
 		info.PendingTeardown, info.TeardownWedged, info.TeardownError = true, rec.Wedged, rec.LastError
+	}
+
+	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
+		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
+		if q.NextRetryAt.After(time.Now()) {
+			info.SpawnQueue.NextRetryAt = timePtr(q.NextRetryAt)
+		}
 	}
 
 	inspectErr := errors.New("worker inspection unsupported by launcher")
@@ -270,7 +303,9 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 	}
 
 	switch {
-	case h.latest == nil:
+	case info.SpawnQueue != nil:
+		info.State = WorkerStateWaiting
+	case h.latest == nil, h.latest.Type == domain.AuditEventWorkerSpawnQueued:
 		info.State = "not_spawned"
 	case h.stoppedSinceSpawn:
 		info.State = "stopped"
@@ -394,34 +429,71 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 
 // ItemWorkerLogs returns the worker's live logs or, when the worker is gone
 // or the runtime cannot serve logs, the crash log tail Flow snapshotted when
-// it found the worker dead. source tells which one it is.
+// it found the worker dead. source tells which one it is. A dead worker whose
+// runtime answers with an empty log counts as having no live logs.
 func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (rc io.ReadCloser, source string, err error) {
 	_, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
 	if err != nil {
 		return nil, "", err
 	}
 	liveErr := domain.ErrLogsUnavailable
+	var emptyLive io.ReadCloser
 	if s.workers != nil && s.workers.inspector != nil {
 		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, cfg.NodeURL, opts)
 		if err == nil {
-			return rc, WorkerLogSourceLive, nil
+			if opts.Follow { // peeking would block until the first output
+				return rc, WorkerLogSourceLive, nil
+			}
+			var empty bool
+			if rc, empty = peekEmpty(rc); !empty {
+				return rc, WorkerLogSourceLive, nil
+			}
+			emptyLive = rc
+		} else {
+			liveErr = err
 		}
-		liveErr = err
 	}
 	hist, err := s.workerHistories(ctx, inst.ID)
 	if err != nil {
+		if emptyLive != nil {
+			_ = emptyLive.Close()
+		}
 		return nil, "", err
 	}
-	if h := hist[workItemID]; h != nil && h.death != nil {
+	h := hist[workItemID]
+	if emptyLive != nil {
+		if h == nil || !h.deadSinceSpawn {
+			return emptyLive, WorkerLogSourceLive, nil // no output yet
+		}
+		_ = emptyLive.Close()
+	}
+	var reason string
+	if h != nil && h.death != nil {
 		var p deathPayload
-		if json.Unmarshal(h.death.Payload, &p) == nil && p.LogTail != "" {
-			return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, nil
+		if json.Unmarshal(h.death.Payload, &p) == nil {
+			if p.LogTail != "" {
+				return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, nil
+			}
+			if h.deadSinceSpawn && p.LogError != "" {
+				reason = " (" + p.LogError + ")"
+			}
 		}
 	}
 	if errors.Is(liveErr, domain.ErrNotFound) || errors.Is(liveErr, domain.ErrLogsUnavailable) {
-		return nil, "", fmt.Errorf("no live or snapshotted logs for %s: %w", workItemID, domain.ErrLogsUnavailable)
+		return nil, "", fmt.Errorf("no live or snapshotted logs for %s%s: %w", workItemID, reason, domain.ErrLogsUnavailable)
 	}
 	return nil, "", liveErr
+}
+
+// peekEmpty reports whether rc ends without any output. The returned reader
+// replaces rc and still yields everything.
+func peekEmpty(rc io.ReadCloser) (io.ReadCloser, bool) {
+	br := bufio.NewReader(rc)
+	_, err := br.Peek(1)
+	return struct {
+		io.Reader
+		io.Closer
+	}{br, rc}, errors.Is(err, io.EOF)
 }
 
 // tailLines keeps the last n lines of s (n <= 0 keeps everything).
@@ -619,7 +691,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		return
 	}
 
-	p := deathPayload{WorkItemID: itemID, SpawnEventID: spawnID}
+	p := deathPayload{WorkItemID: itemID, SpawnEventID: spawnID, LogError: logReasonNotFound}
 	typ := domain.AuditEventWorkerReaped
 	if !missing {
 		typ = domain.AuditEventWorkerExited
@@ -667,16 +739,22 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	if len(details) > 0 {
 		what += " (" + strings.Join(details, ", ") + ")"
 	}
-	s.postWorkerNotice(ctx, p.NotifyChannel, item, what)
+	logs := workerLogsHint(itemID)
+	if p.LogTail == "" {
+		// The reason can name runtime nodes, so it stays out of chat.
+		logs = fmt.Sprintf("no logs were returned by the server (details: `flow items worker inspect %s`)", itemID)
+	}
+	s.postWorkerNotice(ctx, inst, p.NotifyChannel, item, what, logs)
 }
 
-// snapshotWorkerLogs returns the bounded tail of a worker's logs. An
-// unavailable log is not an error.
-func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (tail, errMsg string) {
+// snapshotWorkerLogs returns the bounded tail of a worker's logs, or the
+// reason there is none. Some runtimes answer with an empty log when they did
+// not capture the output, so an empty log needs a reason too.
+func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (tail, reason string) {
 	rc, err := s.workers.inspector.WorkerLogs(ctx, itemID, node, domain.WorkerLogsOpts{Tail: crashLogTailLines})
 	if err != nil {
-		if errors.Is(err, domain.ErrLogsUnavailable) || errors.Is(err, domain.ErrNotFound) {
-			return "", ""
+		if errors.Is(err, domain.ErrNotFound) {
+			return "", logReasonNotFound
 		}
 		return "", err.Error()
 	}
@@ -685,6 +763,9 @@ func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (
 	b, err := io.ReadAll(io.LimitReader(rc, 4<<20))
 	if err != nil && len(b) == 0 {
 		return "", err.Error()
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return "", logReasonEmpty
 	}
 	return boundTail(b, crashLogTailLines, crashLogMaxBytes), ""
 }
@@ -729,18 +810,35 @@ func (s *Service) workerNotifyChannel(ctx context.Context, inst *domain.Workflow
 	return ""
 }
 
-// postWorkerNotice posts a worker failure notice with recovery hints.
-func (s *Service) postWorkerNotice(ctx context.Context, channel string, item *domain.WorkItem, what string) {
+// workerLogsHint is the notice text pointing at a worker's logs.
+func workerLogsHint(itemID string) string {
+	return fmt.Sprintf("`flow items worker logs %s`", itemID)
+}
+
+// postWorkerNotice posts a worker failure notice with recovery hints, pinging
+// the configured handles; logs says where the logs are or that there are none.
+func (s *Service) postWorkerNotice(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, what, logs string) {
+	s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf("⚠️ Flow worker for %s %s.\nLogs: %s · Restart: `flow items worker restart %s`",
+		itemLabel(item), what, logs, item.ID))
+}
+
+// itemLabel names a work item in a notice: its ID and shortened title.
+func itemLabel(item *domain.WorkItem) string {
+	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
+	return fmt.Sprintf("%s (%s)", item.ID, truncate(title, 120))
+}
+
+// postWorkerMessage posts msg about a worker, if there is somewhere to post
+// it. Empty mentions ping nobody.
+func (s *Service) postWorkerMessage(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, mentions []string, msg string) {
 	if s.chat == nil || channel == "" {
 		log.Info("worker notice not posted (no chat provider or channel)", "work_item", item.ID, "channel", channel)
 		return
 	}
-	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
-	msg := fmt.Sprintf("⚠️ Flow worker for %s (%s) %s.\nLogs: `flow items worker logs %s` · Restart: `flow items worker restart %s`",
-		item.ID, truncate(title, 120), what, item.ID, item.ID)
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerNoticeTimeout)
-	defer cancel()
-	if _, err := s.chat.PostMessage(pctx, channel, msg, nil); err != nil {
+	_, err := s.postNotice(context.WithoutCancel(ctx), inst,
+		domain.ChatNotice{Channel: channel, Content: msg, Mentions: mentions},
+		map[string]any{"work_item_id": item.ID})
+	if err != nil {
 		log.Warn("worker notice failed", "work_item", item.ID, "channel", channel, "err", err)
 	}
 }
