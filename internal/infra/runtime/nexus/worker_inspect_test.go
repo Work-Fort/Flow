@@ -254,3 +254,40 @@ func TestTeardownExitedWorker_RemovesClonesOnly(t *testing.T) {
 		t.Fatal("teardown must never touch the master drives")
 	}
 }
+
+func TestHeartbeatWorker(t *testing.T) {
+	status := http.StatusOK
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	d := New(Config{BaseURLs: []string{"http://127.0.0.1:1", srv.URL}})
+	ctx := context.Background()
+	st := domain.WorkerStatus{VMName: "worker-wi-1", VMID: "vm_9", Node: srv.URL}
+
+	if err := d.HeartbeatWorker(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "POST /v1/vms/vm_9/heartbeat" {
+		t.Fatalf("requests = %v", got)
+	}
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+		status = code
+		if err := d.HeartbeatWorker(ctx, st); !errors.Is(err, domain.ErrWorkerHeartbeatUnsupported) {
+			t.Fatalf("status %d: err = %v, want ErrWorkerHeartbeatUnsupported", code, err)
+		}
+	}
+	for _, code := range []int{http.StatusConflict, http.StatusForbidden, http.StatusInternalServerError} {
+		status = code
+		if err := d.HeartbeatWorker(ctx, st); err == nil || errors.Is(err, domain.ErrWorkerHeartbeatUnsupported) {
+			t.Fatalf("status %d: err = %v, want a plain failure", code, err)
+		}
+	}
+	// A node that is not configured is never contacted.
+	st.Node = "http://elsewhere.invalid"
+	if err := d.HeartbeatWorker(ctx, st); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("unknown node: err = %v", err)
+	}
+}

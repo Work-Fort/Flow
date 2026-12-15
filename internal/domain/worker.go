@@ -62,6 +62,9 @@ var ErrLogsUnavailable = errors.New("worker logs unavailable")
 // ErrWorkerEventsUnsupported means the runtime has no worker event stream.
 var ErrWorkerEventsUnsupported = errors.New("worker events unsupported")
 
+// ErrWorkerHeartbeatUnsupported means the runtime node has no worker heartbeat.
+var ErrWorkerHeartbeatUnsupported = errors.New("worker heartbeat unsupported")
+
 // WorkerStatus is the live state of one work item's worker runtime.
 type WorkerStatus struct {
 	WorkItemID   string     `json:"work_item_id"`
@@ -108,6 +111,15 @@ type WorkerInspector interface {
 	// WorkerLogs returns ErrNotFound when the worker does not exist and
 	// ErrLogsUnavailable when the runtime cannot serve its logs.
 	WorkerLogs(ctx context.Context, workItemID, nodeURL string, opts WorkerLogsOpts) (io.ReadCloser, error)
+}
+
+// WorkerHeartbeater is an optional extension of WorkerLauncher for runtimes
+// that remove workers they consider idle.
+type WorkerHeartbeater interface {
+	// HeartbeatWorker resets the idle timer of a worker that InspectWorker
+	// just reported running. It returns ErrWorkerHeartbeatUnsupported when
+	// the worker's node cannot do that.
+	HeartbeatWorker(ctx context.Context, st WorkerStatus) error
 }
 
 // WorkerEventWatcher is an optional extension of WorkerLauncher that pushes

@@ -191,6 +191,8 @@ type WorkerInfo struct {
 	ExitReason        string     `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time `json:"exited_at,omitempty"`
 	CrashLogAvailable bool       `json:"crash_log_available"`
+	// CrashLogSavedAt is when Flow read the crash log from the runtime.
+	CrashLogSavedAt *time.Time `json:"crash_log_saved_at,omitempty"`
 	// CrashLogError says why no crash log was saved.
 	CrashLogError string `json:"crash_log_error,omitempty"`
 
@@ -221,6 +223,9 @@ type deathPayload struct {
 	ExitReason string     `json:"exit_reason,omitempty"`
 	StoppedAt  *time.Time `json:"stopped_at,omitempty"`
 	LogTail    string     `json:"log_tail,omitempty"`
+	// LogSavedAt is when LogTail was read: at the death, or with the last
+	// heartbeat when the logs were gone by then.
+	LogSavedAt *time.Time `json:"log_saved_at,omitempty"`
 	// LogError says why LogTail is empty.
 	LogError string `json:"log_error,omitempty"`
 	// SpawnEventID ties the record to the worker generation it ends.
@@ -268,6 +273,7 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 		info.LastExitCode, info.ExitReason = p.ExitCode, p.ExitReason
 		info.ExitedAt = timePtr(e.OccurredAt)
 		info.CrashLogAvailable, info.CrashLogError = p.LogTail != "", p.LogError
+		info.CrashLogSavedAt = p.LogSavedAt
 	}
 	info.OperatorStopped = h.stoppedSinceSpawn
 
@@ -428,13 +434,13 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 }
 
 // ItemWorkerLogs returns the worker's live logs or, when the worker is gone
-// or the runtime cannot serve logs, the crash log tail Flow snapshotted when
-// it found the worker dead. source tells which one it is. A dead worker whose
+// or the runtime cannot serve logs, the crash log tail Flow saved. source
+// tells which one it is, and savedAt when a snapshot was taken (if known). A dead worker whose
 // runtime answers with an empty log counts as having no live logs.
-func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (rc io.ReadCloser, source string, err error) {
+func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (rc io.ReadCloser, source string, savedAt *time.Time, err error) {
 	_, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	liveErr := domain.ErrLogsUnavailable
 	var emptyLive io.ReadCloser
@@ -442,11 +448,11 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, cfg.NodeURL, opts)
 		if err == nil {
 			if opts.Follow { // peeking would block until the first output
-				return rc, WorkerLogSourceLive, nil
+				return rc, WorkerLogSourceLive, nil, nil
 			}
 			var empty bool
 			if rc, empty = peekEmpty(rc); !empty {
-				return rc, WorkerLogSourceLive, nil
+				return rc, WorkerLogSourceLive, nil, nil
 			}
 			emptyLive = rc
 		} else {
@@ -458,12 +464,12 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		if emptyLive != nil {
 			_ = emptyLive.Close()
 		}
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	h := hist[workItemID]
 	if emptyLive != nil {
 		if h == nil || !h.deadSinceSpawn {
-			return emptyLive, WorkerLogSourceLive, nil // no output yet
+			return emptyLive, WorkerLogSourceLive, nil, nil // no output yet
 		}
 		_ = emptyLive.Close()
 	}
@@ -472,7 +478,7 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		var p deathPayload
 		if json.Unmarshal(h.death.Payload, &p) == nil {
 			if p.LogTail != "" {
-				return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, nil
+				return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, p.LogSavedAt, nil
 			}
 			if h.deadSinceSpawn && p.LogError != "" {
 				reason = " (" + p.LogError + ")"
@@ -480,9 +486,9 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		}
 	}
 	if errors.Is(liveErr, domain.ErrNotFound) || errors.Is(liveErr, domain.ErrLogsUnavailable) {
-		return nil, "", fmt.Errorf("no live or snapshotted logs for %s%s: %w", workItemID, reason, domain.ErrLogsUnavailable)
+		return nil, "", nil, fmt.Errorf("no live or snapshotted logs for %s%s: %w", workItemID, reason, domain.ErrLogsUnavailable)
 	}
-	return nil, "", liveErr
+	return nil, "", nil, liveErr
 }
 
 // peekEmpty reports whether rc ends without any output. The returned reader
@@ -568,8 +574,14 @@ func (s *Service) StopItemWorker(ctx context.Context, workItemID, actor string) 
 }
 
 // SweepWorkerLiveness checks every worker that should be running and handles
-// the ones that exited or vanished.
+// the ones that exited or vanished. Running ones get a heartbeat when due.
 func (s *Service) SweepWorkerLiveness(ctx context.Context) {
+	s.sweepWorkers(ctx, nil)
+}
+
+// sweepWorkers is SweepWorkerLiveness with an optional runtime event that has
+// no work item; it is applied to the worker whose VM it names.
+func (s *Service) sweepWorkers(ctx context.Context, unattributed *domain.WorkerEvent) {
 	if s.workers == nil || s.workers.inspector == nil {
 		return
 	}
@@ -603,20 +615,24 @@ func (s *Service) SweepWorkerLiveness(ctx context.Context) {
 				continue
 			}
 			for _, it := range items {
-				s.checkWorkerLiveness(ctx, inst, cfg, it, hist[it.ID], nil)
+				h, ev := hist[it.ID], unattributed
+				if ev != nil && (h == nil || h.spawned == nil || !eventMatchesSpawn(ev, h.spawned)) {
+					ev = nil
+				}
+				s.checkWorkerLiveness(ctx, inst, cfg, it, h, ev)
 			}
 		}
 	}
 }
 
 // HandleWorkerEvent checks the worker a runtime event is about at once. An
-// event that cannot be attributed to a work item triggers a full sweep.
+// event that names no work item triggers a full sweep.
 func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) {
-	if s.workers == nil {
+	if s.workers == nil || s.workers.inspector == nil {
 		return
 	}
 	if ev.WorkItemID == "" {
-		s.SweepWorkerLiveness(ctx)
+		s.sweepWorkers(ctx, &ev)
 		return
 	}
 	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, ev.WorkItemID)
@@ -638,13 +654,23 @@ func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) 
 // is dead or missing, queues the exit handling on the item's op queue.
 // Workers with an operation in flight, a pending teardown, an operator stop
 // or a recorded death are left alone; so is a fresh spawn during the grace
-// window unless the runtime reported an event.
+// window unless the runtime reported an event. An event is remembered for the
+// worker generation it is about, so it counts whether it arrives before or
+// after Flow notices the death by itself. A worker found running gets a
+// heartbeat when one is due.
 func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, h *workerHistory, ev *domain.WorkerEvent) {
 	w := s.workers
-	if !h.awaitingLiveness() || w.busy(item.ID) {
+	if !h.awaitingLiveness() {
 		return
 	}
-	if ev == nil && w.now().Sub(h.spawned.OccurredAt) < w.spawnGrace {
+	spawnID := h.spawned.ID
+	if ev != nil && !eventIsStale(ev, h.spawned) {
+		w.noteEvent(item.ID, spawnID, *ev)
+	}
+	if w.busy(item.ID) {
+		return
+	}
+	if w.knownEvent(item.ID, spawnID) == nil && w.now().Sub(h.spawned.OccurredAt) < w.spawnGrace {
 		return
 	}
 	if _, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
@@ -653,21 +679,24 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 	st, err := w.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
+		if w.awaitReason(item.ID, spawnID) {
+			return
+		}
 	case err != nil:
 		log.Debug("worker liveness: inspect failed; will retry", "work_item", item.ID, "err", err)
 		return
 	case !domain.WorkerStateDead(st.State):
+		s.heartbeatWorker(ctx, st, item.ID, spawnID)
 		return
 	}
-	spawnID := h.spawned.ID
-	s.runWorkerOp(item.ID, func(ctx context.Context) { s.handleWorkerDeath(ctx, inst, cfg, item.ID, spawnID, ev) })
+	s.runWorkerOp(item.ID, func(ctx context.Context) { s.handleWorkerDeath(ctx, inst, cfg, item.ID, spawnID) })
 }
 
 // handleWorkerDeath runs on the item's op queue. It re-checks that the
 // worker generation that was found dead is still current, snapshots the
 // crash log, records worker_exited/worker_reaped, removes the VM and clones
 // (never the master drives) and posts one notice.
-func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID, spawnID string, ev *domain.WorkerEvent) {
+func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID, spawnID string) {
 	item, err := s.store.GetWorkItem(ctx, itemID)
 	if err != nil {
 		return
@@ -690,6 +719,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	if (err != nil && !missing) || (err == nil && !domain.WorkerStateDead(st.State)) {
 		return
 	}
+	if missing && s.workers.awaitReason(itemID, spawnID) {
+		return // stopped a moment ago and removed since; the sweep comes back
+	}
 
 	p := deathPayload{WorkItemID: itemID, SpawnEventID: spawnID, LogError: logReasonNotFound}
 	typ := domain.AuditEventWorkerReaped
@@ -699,8 +731,17 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		p.ExitCode, p.ExitReason, p.StoppedAt = st.LastExitCode, st.ExitReason, st.StoppedAt
 		// Snapshot before the VM (and its logs) are deleted.
 		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, cfg.NodeURL)
+		if p.LogTail != "" {
+			p.LogSavedAt = timePtr(s.workers.now())
+		}
 	}
-	if ev != nil {
+	earlierLog := false
+	if p.LogTail == "" {
+		if tail, at := s.workers.savedTail(itemID, spawnID); tail != "" {
+			p.LogTail, p.LogSavedAt, p.LogError, earlierLog = tail, timePtr(at), "", true
+		}
+	}
+	if ev := s.workers.knownEvent(itemID, spawnID); ev != nil {
 		p.RuntimeEvent = ev.Type
 		if p.ExitCode == nil {
 			p.ExitCode = ev.ExitCode
@@ -734,12 +775,15 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		details = append(details, fmt.Sprintf("exit code %d", *p.ExitCode))
 	}
 	if p.ExitReason != "" {
-		details = append(details, "reason: "+truncate(p.ExitReason, 200))
+		details = append(details, "reason: "+chatReason(p.ExitReason, p.Node))
 	}
 	if len(details) > 0 {
 		what += " (" + strings.Join(details, ", ") + ")"
 	}
 	logs := workerLogsHint(itemID)
+	if earlierLog {
+		logs += " (last saved " + p.LogSavedAt.Format(time.RFC3339) + ")"
+	}
 	if p.LogTail == "" {
 		// The reason can name runtime nodes, so it stays out of chat.
 		logs = fmt.Sprintf("no logs were returned by the server (details: `flow items worker inspect %s`)", itemID)

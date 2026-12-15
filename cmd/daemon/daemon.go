@@ -54,7 +54,7 @@ func NewCmd() *cobra.Command {
 	flags.String("sharkfin-client-cert", "", "Path to TLS client certificate PEM for Sharkfin mTLS")
 	flags.String("sharkfin-client-key", "", "Path to TLS client private key PEM for Sharkfin mTLS")
 	flags.String("sharkfin-ca-cert", "", "Path to PEM CA bundle for verifying Sharkfin")
-	flags.Duration("worker-liveness-interval", workflow.DefaultWorkerLivenessInterval, "How often to check that ephemeral workers are still alive (0 disables the periodic sweep)")
+	flags.Duration("worker-liveness-interval", workflow.DefaultWorkerLivenessInterval, "How often to check that ephemeral workers are still alive (0 disables the periodic sweep and the heartbeats that keep quiet workers from being reaped as idle)")
 	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
 	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
@@ -71,7 +71,7 @@ func NewCmd() *cobra.Command {
 	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
 	flags.Int("nexus-vm-memory-gib", 0, "Memory in GiB for ephemeral worker VMs (0 uses the Nexus default)")
 	flags.String("nexus-vm-root-size", "", "Root filesystem size limit for ephemeral worker VMs, e.g. 10G (empty uses the Nexus default)")
-	flags.Int("nexus-vm-idle-timeout-sec", 0, "Reap a worker VM this many seconds after its last Nexus start or exec, even if busy inside (0 uses the Nexus default)")
+	flags.Int("nexus-vm-idle-timeout-sec", 0, "Reap a worker VM this many seconds after its last start, exec, heartbeat or new log output (0 uses the Nexus default). Flow sends a heartbeat every 5 minutes while the worker is needed, so use a longer value")
 	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
