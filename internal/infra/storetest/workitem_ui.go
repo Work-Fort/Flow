@@ -22,6 +22,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("InstanceUIConfigRoundTrip", func(t *testing.T) { testInstanceUIConfig(t, open(t)) })
 	t.Run("PatchWorkItem", func(t *testing.T) { testPatchWorkItem(t, open(t)) })
 	t.Run("PatchWorkItemStale", func(t *testing.T) { testPatchWorkItemStale(t, open(t)) })
+	t.Run("ApprovedCommit", func(t *testing.T) { testApprovedCommit(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {
@@ -209,6 +210,57 @@ func testPatchWorkItem(t *testing.T, s domain.Store) {
 	}
 	if _, err := s.PatchWorkItem(ctx, orig.ID, &domain.WorkItemPatch{Title: ptr("  ")}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("blank title err = %v", err)
+	}
+}
+
+// testApprovedCommit checks that only WorkItemPatch.ApprovedCommit changes the
+// approved commit, and that every read returns it.
+func testApprovedCommit(t *testing.T, s domain.Store) {
+	ctx := context.Background()
+	stale := seedWorkItem(t, s)
+	if stale.ApprovedCommit != "" {
+		t.Fatalf("new item has approved commit %q", stale.ApprovedCommit)
+	}
+	if _, err := s.PatchWorkItem(ctx, stale.ID, &domain.WorkItemPatch{ApprovedCommit: ptr("abc")}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		got, err := s.GetWorkItem(ctx, stale.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.ListWorkItems(ctx, "ins_w", "", "", "")
+		if err != nil || len(list) != 1 {
+			t.Fatalf("list = %v, %v", list, err)
+		}
+		if got.ApprovedCommit != "abc" || list[0].ApprovedCommit != "abc" {
+			t.Fatalf("%s: approved commit = %q, listed %q", when, got.ApprovedCommit, list[0].ApprovedCommit)
+		}
+	}
+	check("after approval")
+	for name, p := range map[string]*domain.WorkItemPatch{
+		"fields":       {Fields: json.RawMessage(`{"approved_commit":"evil","published_commit":"evil"}`)},
+		"fields_patch": {FieldsPatch: map[string]json.RawMessage{"approved_commit": json.RawMessage(`null`), "published_commit": json.RawMessage(`"evil"`)}},
+		"empty fields": {Fields: json.RawMessage(`{}`)},
+	} {
+		if _, err := s.PatchWorkItem(ctx, stale.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		check(name)
+	}
+	// A writer holding an item from before the approval.
+	stale.AssignedAgentID = "agent"
+	if err := s.UpdateWorkItem(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	check("stale update")
+	byAgent, err := s.ListWorkItemsByAgent(ctx, "agent")
+	if err != nil || len(byAgent) != 1 || byAgent[0].ApprovedCommit != "abc" {
+		t.Fatalf("by agent = %+v, %v", byAgent, err)
+	}
+	if _, err := s.ListWorkItemsByProject(ctx, "none"); err != nil {
+		t.Fatal(err)
 	}
 }
 

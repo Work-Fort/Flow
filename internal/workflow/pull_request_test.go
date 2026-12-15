@@ -185,6 +185,10 @@ func TestOpenPR_PublishesOnlyPublicText(t *testing.T) {
 func TestMergePR_CommitTitleIsPublicTitle(t *testing.T) {
 	store, svc, forge := newPRFixture(t, `{"combine_branch":"feat/x","pr_title":"Public"}`)
 	openPR(t, store, svc)
+	approved := forge.pr.HeadSHA
+	if _, err := store.PatchWorkItem(context.Background(), "wi_pr", &domain.WorkItemPatch{ApprovedCommit: &approved}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: "wi_pr", TransitionID: "trn_df_merge"}); err != nil {
 		t.Fatal(err)
 	}

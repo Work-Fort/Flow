@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+// TestApproveCommit_AfterPublishGate pushes a commit to an open PR and checks,
+// through the real CLI, that Flow merges it only once a Lead approved it.
+func TestApproveCommit_AfterPublishGate(t *testing.T) {
+	published, pushed := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	var mu sync.Mutex
+	head, writes, merged := published, []string{}, ""
+
+	repo := harness.NewGitRepo(t, "acme/app")
+	gitHandler := repo.Handler(t)
+	combineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/repos/acme/app/upstream/publish" {
+			mu.Lock()
+			writes = append(writes, "publish")
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"branch": "feat/x", "commit": published, "upstream_branch": "feat/x"})
+			return
+		}
+		gitHandler.ServeHTTP(w, r)
+	}))
+	defer combineSrv.Close()
+	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /repos/acme/app/pulls", "GET /repos/acme/app/pulls/7":
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": "open", "head": map[string]any{"ref": "feat/x", "sha": head}})
+		case "GET /repos/acme/app/compare/" + published + "..." + pushed:
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "total_commits": 1,
+				"commits": []map[string]any{{"sha": pushed, "commit": map[string]any{"message": "Fix CI\n\nDetails"}}}})
+		case "PUT /repos/acme/app/pulls/7/merge":
+			var body struct {
+				SHA string `json:"sha"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			merged = body.SHA
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "merge1", "merged": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer githubSrv.Close()
+
+	dir := t.TempDir()
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs("--combine-url", combineSrv.URL, "--github-api-url", githubSrv.URL))
+	defer env.Cleanup(t)
+	cli := func(user string) func(args ...string) (int, string, string) {
+		tok := filepath.Join(dir, user)
+		if err := os.WriteFile(tok, []byte(env.Daemon.SignJWT("usr-"+user, user, user, "user")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return func(args ...string) (int, string, string) {
+			return runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"),
+				[]string{"FLOW_URL=" + env.Daemon.BaseURL(), "FLOW_TOKEN_FILE=" + tok}, args...)
+		}
+	}
+	lead, worker := cli("lead"), cli("worker")
+	must := func(args ...string) string {
+		t.Helper()
+		code, out, errOut := lead(args...)
+		if code != 0 {
+			t.Fatalf("flow %v exited %d: %s%s", args, code, out, errOut)
+		}
+		return out
+	}
+
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "lead", "Lead", "user"))
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "t", "name": "approve-commit",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "combine", "config": map[string]any{"repo": "acme/app"}},
+			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master"}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: %d %s %v", status, body, err)
+	}
+	repo.Branch(t, "feat/x", true)
+	// A commit named at creation is not an approval either.
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "X", "assigned_agent_id": "worker",
+		"fields": map[string]any{"combine_branch": "feat/x", "approved_commit": pushed, "published_commit": pushed},
+	}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: %d %s %v", status, body, err)
+	}
+	for _, tr := range []string{"trn_df_start", "trn_df_review", "trn_df_gate"} {
+		must("items", "transition", item.ID, "--transition", tr)
+	}
+	must("approve", item.ID)
+
+	mu.Lock()
+	head, writes = pushed, nil
+	mu.Unlock()
+
+	// The worker tries every way to approve its own commit.
+	if code, _, errOut := worker("approve", item.ID, "--commit", pushed); code == 0 || !strings.Contains(errOut, "own worker") {
+		t.Fatalf("worker approved its own commit: code=%d %s", code, errOut)
+	}
+	if code, _, _ := worker("approve", item.ID, "--commit", pushed, "--agent-id", "lead"); code == 0 {
+		t.Fatal("worker approved its own commit as the lead")
+	}
+	for _, flag := range []string{"--fields-patch", "--fields"} {
+		if code, _, errOut := worker("items", "update", item.ID, flag, `{"approved_commit":"`+pushed+`","published_commit":"`+pushed+`","github_pr_head_sha":"`+pushed+`"}`); code != 0 {
+			t.Fatalf("update %s: %s", flag, errOut)
+		}
+	}
+	if status, _, _ := c.PatchJSON("/v1/items/"+item.ID, map[string]any{"approved_commit": pushed}, nil); status != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH approved_commit = %d, want 422", status)
+	}
+
+	code, _, errOut := lead("items", "transition", item.ID, "--transition", "trn_df_merge")
+	if code == 0 {
+		t.Fatal("merged an unapproved commit")
+	}
+	for _, want := range []string{published, pushed, "bbbbbbb Fix CI", "flow approve " + item.ID + " --commit " + pushed} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("refusal lacks %q: %s", want, errOut)
+		}
+	}
+
+	if code, _, _ := lead("approve", item.ID, "--commit", published); code == 0 {
+		t.Fatal("approved a commit that is not the head")
+	}
+	if out := must("approve", item.ID, "--commit", pushed); !strings.Contains(out, "still at stp_df_github_pr_open") {
+		t.Errorf("approve output = %q", out)
+	}
+	mu.Lock()
+	if len(writes) != 0 {
+		t.Errorf("wrote to a forge before the merge: %v", writes)
+	}
+	mu.Unlock()
+	must("items", "transition", item.ID, "--transition", "trn_df_merge")
+	mu.Lock()
+	defer mu.Unlock()
+	if merged != pushed {
+		t.Fatalf("merged %q, want %q", merged, pushed)
+	}
+}

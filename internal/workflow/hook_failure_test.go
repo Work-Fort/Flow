@@ -72,6 +72,10 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 				"head":     map[string]any{"ref": "feat/x", "sha": "c0ffee"},
 				"base":     map[string]any{"ref": "master"},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/app/pulls/5":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 5, "state": "open", "head": map[string]any{"ref": "feat/x", "sha": "c0ffee"},
+			})
 		case r.Method == http.MethodPut && r.URL.Path == "/repos/org/app/pulls/5/merge":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -216,7 +220,7 @@ func TestDualForge_MergePR(t *testing.T) {
 		t.Fatalf("step = %q, want stp_df_github_pr_open", got.CurrentStepID)
 	}
 	if sha := f.lastMergeSHA.Load().(string); sha != "c0ffee" {
-		t.Fatalf("merge not pinned to recorded head sha: %q", sha)
+		t.Fatalf("merge not pinned to the approved commit: %q", sha)
 	}
 
 	// Checks go green: merge succeeds and the item closes.
