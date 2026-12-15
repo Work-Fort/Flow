@@ -65,6 +65,15 @@ has the same name (`head_repo`); it only matches the head commit of a linked PR.
 Failed CI notices name the workflows, taken from the `workflow_run` records of
 the same commit.
 
+A failed release run on the trunk produces both `release/failed` and a failed
+`ci` event for the same commit, in either order. A channel that got a notice for
+the first one gets none for the second, which is only recorded, unless `ci`
+names failed workflows other than the release one: then both are posted. A `ci`
+notice covers one `release/failed`, so a re-run that fails again is reported.
+
+`release/ready` means that the release workflow finished. It says nothing about
+a container image, because not every repository builds one.
+
 ## Delivery
 
 - The cursor is stored per instance and repository (`github_event_cursors`) and

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,8 +184,9 @@ func (s *Service) auditFeed(ctx context.Context, inst *domain.WorkflowInstance, 
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, AgentID: githubEventsActor, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
 }
 
-// githubEventRecord is the audit payload of one handled event. Later ci
-// events use the workflow_run records to name the workflows that failed.
+// githubEventRecord is the audit payload of one handled event. Later events
+// use these records to name the workflows that failed, and to report a failed
+// release only once.
 type githubEventRecord struct {
 	Repo              string               `json:"repo"`
 	Seq               int64                `json:"seq"`
@@ -219,16 +221,20 @@ type githubEventDeliver struct {
 	Error              string   `json:"error,omitempty"`
 }
 
-// handleGitHubEvent applies one event and records it. A returned error means
-// the event must be retried. Silent events are only recorded.
-func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
-	rec := githubEventRecord{
+func newGitHubEventRecord(repo string, ev *domain.UpstreamEvent, silent bool) githubEventRecord {
+	return githubEventRecord{
 		Repo: repo, Seq: ev.Seq, EventID: ev.ID, UpstreamRepo: ev.UpstreamRepo,
 		Type: ev.Type, Action: ev.Action, Result: ev.Result, OccurredAt: ev.OccurredAt,
 		Actor: cleanText(ev.Actor, 100), AuthorAssociation: ev.AuthorAssociation, URL: ev.URL, Title: cleanText(ev.Title, 200),
 		CommitSHA: ev.CommitSHA, Branch: ev.Branch, HeadRepo: ev.HeadRepo, Number: ev.Number,
 		RunID: ev.RunID, RunAttempt: ev.RunAttempt, Tag: ev.Tag, Silent: silent,
 	}
+}
+
+// handleGitHubEvent applies one event and records it. A returned error means
+// the event must be retried. Silent events are only recorded.
+func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
+	rec := newGitHubEventRecord(repo, ev, silent)
 	if !silent {
 		n, err := s.routeGitHubEvent(ctx, inst, ev)
 		if err != nil {
@@ -259,6 +265,9 @@ func (s *Service) deliverGitHubNotice(ctx context.Context, inst *domain.Workflow
 	}
 	var out []githubEventDeliver
 	for _, t := range targets {
+		if slices.Contains(n.noticed, t.Channel) {
+			continue
+		}
 		if n.wake && len(t.Mentions) == 0 {
 			log.Warn("github notice pings nobody: notify_mentions is empty", "instance", inst.ID, "channel", t.Channel, "event", ev.ID)
 		}
