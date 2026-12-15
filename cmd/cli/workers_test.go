@@ -29,7 +29,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true,
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait":
 			_ = json.NewEncoder(w).Encode([]any{worker})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker":
 			_ = json.NewEncoder(w).Encode(worker)
@@ -38,6 +38,16 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			_, _ = io.WriteString(w, "panic: boom\n")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_empty/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "live")
+		case r.Method == http.MethodGet && (r.URL.RequestURI() == "/v1/workers?instance_id=ins_wait" || r.URL.Path == "/v1/items/wi_wait/worker"):
+			waiting := map[string]any{
+				"work_item_id": "wi_wait", "state": "waiting_for_slot", "last_exit_code": exit,
+				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "attempts": 3, "next_retry_at": "2026-12-15T01:07:03Z", "last_error": "vm count quota exceeded (17 > 16)"},
+			}
+			if r.URL.Path == "/v1/workers" {
+				_ = json.NewEncoder(w).Encode([]any{waiting})
+			} else {
+				_ = json.NewEncoder(w).Encode(waiting)
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker":
 			worker["work_item_id"], worker["crash_log_available"] = "wi_none", false
 			worker["crash_log_error"] = "the runtime returned an empty log"
@@ -132,5 +142,22 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "stop", "wi_1", "--json")
 	if err != nil || !strings.Contains(out, `"action": "stop"`) {
 		t.Fatalf("stop --json = %q, %v", out, err)
+	}
+}
+
+func TestCLI_WorkerWaitingForSlot(t *testing.T) {
+	srv, tok, _ := newWorkersTestServer(t)
+	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_wait")
+	if err != nil || !strings.Contains(out, "waiting_for_slot") || !strings.Contains(out, "host at its VM limit; 3 attempts") || strings.Contains(out, "exit 137") {
+		t.Fatalf("list err=%v output:\n%s", err, out)
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"waiting_for_slot", "2026-12-15T01:02:03Z", "2026-12-15T01:07:03Z", "vm count quota exceeded (17 > 16)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("inspect output lacks %q:\n%s", want, out)
+		}
 	}
 }

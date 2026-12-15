@@ -319,3 +319,13 @@ func (*minimalFakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTea
 	return nil
 }
 func (*minimalFakeStore) DeleteWorkerTeardown(context.Context, string, string) error { return nil }
+
+func (*minimalFakeStore) PutQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalFakeStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*minimalFakeStore) DeleteQueuedSpawn(context.Context, string) error              { return nil }

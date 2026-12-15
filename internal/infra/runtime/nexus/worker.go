@@ -45,7 +45,9 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 // VM (untagged, so the reaper may collect it), attaches both clones (secrets
 // read-only) and starts it. A worker that is already running is returned as-is; a stale stopped
 // worker or leftover clones are removed first so a re-entry (rework) starts
-// from fresh state. Partial progress is rolled back on failure.
+// from fresh state. Partial progress is rolled back on failure. When nodes refuse
+// because they are at their VM limit and no other node can host the worker, the
+// error is a *domain.WorkerCapacityError.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
@@ -90,11 +92,17 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 
-	var lastErr error
+	var lastErr, fullErr error
+	var full []string
 	for _, node := range candidates {
 		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName)
 		if err == nil {
 			return h, nil
+		}
+		if errors.Is(err, domain.ErrWorkerCapacity) {
+			full, fullErr = append(full, node), err
+			log.Debug("nexus worker placement: node at its vm limit", "node", node)
+			continue
 		}
 		// Skip nodes that are unreachable, have VMs disabled, or do not hold
 		// the master drive (404 on clone); anything else is a hard failure.
@@ -103,7 +111,14 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 			log.Debug("nexus worker placement skipped node", "node", node, "err", err)
 			continue
 		}
+		var te transportError
+		if errors.As(err, &te) {
+			err = fmt.Errorf("%w: %w", err, domain.ErrRuntimeUnavailable)
+		}
 		return domain.WorkerHandle{}, err
+	}
+	if len(full) > 0 {
+		return domain.WorkerHandle{}, &domain.WorkerCapacityError{Nodes: full, Err: fullErr}
 	}
 	return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s (%v): %w", vmName, lastErr, domain.ErrRuntimeUnavailable)
 }

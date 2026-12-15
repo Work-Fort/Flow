@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// RunWorkerSpawnQueue runs the WorkerSpawnQueueStore contract tests.
+func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	put := func(id, token string, queuedAt time.Time, nodes ...string) {
+		t.Helper()
+		if err := s.PutQueuedSpawn(ctx, &domain.QueuedSpawn{WorkItemID: id, InstanceID: "ins", Nodes: nodes, Token: token, QueuedAt: queuedAt, NextRetryAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("wi_new", "t1", now)
+	put("wi_old", "t2", now.Add(-time.Hour), "http://n1", "http://n2")
+
+	list, err := s.ListQueuedSpawns(ctx)
+	if err != nil || len(list) != 2 || list[0].WorkItemID != "wi_old" || list[1].WorkItemID != "wi_new" {
+		t.Fatalf("list = %v, %v; want oldest first", list, err)
+	}
+	q := list[0]
+	if !slices.Equal(q.Nodes, []string{"http://n1", "http://n2"}) || len(list[1].Nodes) != 0 || !q.QueuedAt.Equal(now.Add(-time.Hour)) {
+		t.Fatalf("round trip = %+v", q)
+	}
+
+	q.Attempts, q.LastError, q.Notified, q.NextRetryAt, q.Nodes = 3, "full", true, now.Add(time.Minute), []string{"http://n3"}
+	if err := s.UpdateQueuedSpawn(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	stale := *q
+	stale.Token, stale.Attempts = "other", 9
+	if err := s.UpdateQueuedSpawn(ctx, &stale); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetQueuedSpawn(ctx, "wi_old")
+	if err != nil || got.Attempts != 3 || got.LastError != "full" || !got.Notified || !got.NextRetryAt.Equal(now.Add(time.Minute)) || !slices.Equal(got.Nodes, q.Nodes) {
+		t.Fatalf("after update = %+v, %v", got, err)
+	}
+
+	put("wi_old", "t3", now)
+	if got, err := s.GetQueuedSpawn(ctx, "wi_old"); err != nil || got.Token != "t3" || got.Attempts != 0 || got.Notified {
+		t.Fatalf("after replace = %+v, %v", got, err)
+	}
+	for range 2 { // deleting a missing record is fine
+		if err := s.DeleteQueuedSpawn(ctx, "wi_old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UpdateQueuedSpawn(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetQueuedSpawn(ctx, "wi_old"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("after delete: err = %v, want ErrNotFound", err)
+	}
+}

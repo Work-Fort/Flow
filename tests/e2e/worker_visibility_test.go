@@ -3,6 +3,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ type vmNexus struct {
 	logs     string
 	deleted  []string
 	created  int
+	limit    int // max_vms; 0 means unlimited
 }
 
 func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +59,12 @@ func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/vms":
 		var b struct{ Name string }
 		_ = json.NewDecoder(r.Body).Decode(&b)
+		if n.limit > 0 && len(n.vms) >= n.limit {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"title":"Forbidden","status":403,"detail":"vm count quota exceeded (%d > %d)"}`, len(n.vms)+1, n.limit)
+			return
+		}
 		n.vms[b.Name] = "created"
 		n.created++
 		writeJSON(map[string]string{"id": b.Name})
@@ -182,4 +190,58 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {
 		t.Fatalf("vms created = %d, want 2", n)
 	}
+}
+
+// A start refused at the VM limit waits, also across a Flow restart, and goes
+// ahead once another worker is torn down.
+func TestWorkerQueue_WaitsForSlotAcrossRestart(t *testing.T) {
+	nexus := &vmNexus{vms: map[string]string{}, limit: 1}
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	env := harness.NewEnv(t, harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	client := func() *harness.Client {
+		return harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+	}
+	c := client()
+
+	var inst struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "queue",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "m", "secrets_drive": "s"}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	state := func(id string) string {
+		t.Helper()
+		var w workerView
+		if status, body, err := c.GetJSON("/v1/items/"+id+"/worker", &w); err != nil || status != http.StatusOK {
+			t.Fatalf("inspect: status=%d body=%s err=%v", status, body, err)
+		}
+		return w.State
+	}
+	var ids []string
+	for _, want := range []string{"running", "waiting_for_slot"} {
+		var item struct {
+			ID string `json:"id"`
+		}
+		if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": want}, &item); err != nil || status != http.StatusCreated {
+			t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+		}
+		moveItem(t, c, item.ID, "trn_df_start")
+		eventually(t, want, func() bool { return state(item.ID) == want })
+		ids = append(ids, item.ID)
+	}
+
+	env.Daemon.Restart(t)
+	c = client()
+	if got := state(ids[1]); got != "waiting_for_slot" {
+		t.Fatalf("after restart: state = %s", got)
+	}
+	moveItem(t, c, ids[0], "trn_df_review")
+	eventually(t, "queued worker running", func() bool { return state(ids[1]) == "running" })
 }
