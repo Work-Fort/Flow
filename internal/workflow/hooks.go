@@ -39,6 +39,9 @@ type forgeInstanceConfig struct {
 	// Events opts the instance into GitHub notices from Combine's upstream
 	// event feed (github config only; default off).
 	Events bool `json:"events"`
+	// NonBlockingChecks names the checks (jobs) that never block a merge,
+	// whatever their state (github config only; default none).
+	NonBlockingChecks []string `json:"non_blocking_checks"`
 }
 
 // MergeCapability is the Flow policy capability required (in addition to
@@ -78,6 +81,15 @@ func isBlockingForgeHook(h domain.IntegrationHook) bool {
 	return false
 }
 
+// hookOverrides are the checks a transition request skips.
+type hookOverrides struct {
+	// skipWorkCheck leaves out require_commits hooks (see
+	// authorizeWorkCheckOverride).
+	skipWorkCheck bool
+	// checks lets merge_pr merge although checks have not passed.
+	checks *checksOverride
+}
+
 // runPreCommitHooks runs the blocking forge hooks attached to transitionID, in
 // template order, BEFORE the caller persists the step change. The first
 // failure aborts: it records last_hook_error on the item (still at its
@@ -85,9 +97,8 @@ func isBlockingForgeHook(h domain.IntegrationHook) bool {
 // wrapping domain.ErrHookFailed so the caller leaves the item where it is and
 // the transition can simply be retried (open_pr is idempotent per item).
 // On success any stale last_hook_error is cleared. A require_commits refusal
-// returns its domain.ErrHandInRefused error as is. skipWorkCheck leaves out
-// require_commits hooks (see authorizeWorkCheckOverride).
-func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string, skipWorkCheck bool) error {
+// returns its domain.ErrHandInRefused error as is.
+func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string, ov hookOverrides) error {
 	if tmpl == nil || item == nil {
 		return nil
 	}
@@ -97,10 +108,10 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 			continue
 		}
 		ran = true
-		if skipWorkCheck && h.Action == actionRequireCommits {
+		if ov.skipWorkCheck && h.Action == actionRequireCommits {
 			continue
 		}
-		if err := s.fireForgeHook(ctx, inst, h, item); err != nil {
+		if err := s.fireForgeHook(ctx, inst, h, item, ov.checks); err != nil {
 			log.Warn("blocking forge hook failed; transition not committed",
 				"work_item", item.ID, "transition", transitionID, "adapter", h.AdapterType, "action", h.Action, "err", err)
 			s.recordHookError(ctx, item, err)
@@ -158,7 +169,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 			if forgeBlocked {
 				continue
 			}
-			if err := s.fireForgeHook(ctx, inst, h, item); err != nil {
+			if err := s.fireForgeHook(ctx, inst, h, item, nil); err != nil {
 				forgeBlocked = true
 				log.Warn("forge hook failed", "work_item", item.ID, "adapter", h.AdapterType, "action", h.Action, "err", err)
 				s.recordHookError(ctx, item, err)
@@ -189,7 +200,7 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	s.chat.PostMessage(ctx, channel, content, nil) //nolint:errcheck
 }
 
-func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem) error {
+func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, checks *checksOverride) error {
 	var cfg hookConfig
 	if len(h.Config) > 0 {
 		_ = json.Unmarshal(h.Config, &cfg)
@@ -334,7 +345,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if adapterName == "git-forge" {
 			adapterName = "github"
 		}
-		return s.mergePullRequest(ctx, inst, cfg, adapterName, item)
+		return s.mergePullRequest(ctx, inst, cfg, adapterName, item, checks)
 
 	case "comment_issue":
 		if adapterName == "git-forge" {

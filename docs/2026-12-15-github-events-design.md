@@ -25,6 +25,7 @@ Then opt in per instance, in its integration configs:
 | `combine` | `repo` | Repository whose feed is read |
 | `github` | `events: true` | Turns the feature on |
 | `github` | `default_base` | Trunk branch; without it `main` and `master` both count |
+| `github` | `non_blocking_checks` | Exact names of checks (jobs) that never block; default none |
 | `runtime` | `notify_channel` | Channel; see the fallback order in `workerNotifyChannel` |
 | `runtime` | `notify_mentions` | Handles to ping, e.g. `["flow-lead"]` |
 
@@ -47,8 +48,9 @@ those. Instances that have not opted in lose periodic sync, so move them first.
 
 | Event | Result |
 |---|---|
-| `ci` failed on the trunk, or on tracked work | Ping |
-| `ci` passed on a commit a work item waits for (open PR head, or merge commit) | Ping |
+| `ci`: a check did not pass, on the trunk or on tracked work | Ping |
+| `ci`: every blocking check passed, on a commit a work item waits for (open PR head, or merge commit) | Ping |
+| `workflow_run/completed` on a commit that already had a `ci` event | As `ci`, if the outcome changed |
 | `issue/opened` | Ping; team issues also get a linked triage item |
 | `pull_request/opened` from outside the team | Ping |
 | `review` requesting changes, by a team member | Ping |
@@ -62,8 +64,41 @@ association counts as outside.
 CI on a fork's branch never counts as the trunk or a tracked branch, even if it
 has the same name (`head_repo`); it only matches the head commit of a linked PR.
 
-Failed CI notices name the workflows, taken from the `workflow_run` records of
-the same commit.
+### CI results
+
+A `ci` event only triggers the notice. The result comes from the commit's checks
+on GitHub, read through `domain.CheckReader`, because neither the combined result
+nor a workflow's result says which job failed or was cancelled. The merge
+transition uses the same evaluation (`internal/workflow/checks.go`).
+
+- `success`, `skipped` and `neutral` pass. Every other state blocks, unless the
+  check is in `non_blocking_checks`. Those are named when they did not pass, and
+  so is a listed name that no check on the commit has.
+- The adapter reads every page of the check runs (latest attempt), the commit
+  statuses (older API) and the workflow runs. It leaves out runs that a newer run
+  of the same workflow for the same event replaced; push and pull request runs
+  of one commit both count. It adds the workflow itself when none of its
+  jobs explains its state: between two jobs, or cancelled before a job existed.
+- Combine sends `ci` again only when the combined result changes. A re-run can
+  fix the last blocking job without changing it, so completed workflow runs after
+  the first `ci` event are evaluated too. The outcome is stored in the event's
+  record (`ci_outcome`), and a notice is posted only when it changes. A re-run
+  that fails in the same way is not posted again.
+- Nothing is posted while a blocking check is unfinished. If the last one to
+  finish is not a GitHub Actions workflow, no event follows and no notice is
+  posted.
+- A commit whose blocking checks were only cancelled is reported if it is the
+  head of an open PR, a merge commit or on the trunk, but not when a newer commit
+  on the same branch already has a run.
+- If GitHub cannot be read, the event is retried for 10 minutes. After that, or
+  at once if the token is refused, the notice says that the results could not be
+  read. It never says "CI passed". If the event itself reports a failure, the
+  notice says "CI failed" and names the workflows from the `workflow_run` records
+  of the same commit.
+
+The GitHub token needs read access to Checks, Actions and Commit statuses.
+
+### Failed releases
 
 A failed release run on the trunk produces both `release/failed` and a failed
 `ci` event for the same commit, in either order. A channel that got a notice for

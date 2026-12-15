@@ -188,28 +188,31 @@ func (s *Service) auditFeed(ctx context.Context, inst *domain.WorkflowInstance, 
 // use these records to name the workflows that failed, and to report a failed
 // release only once.
 type githubEventRecord struct {
-	Repo              string               `json:"repo"`
-	Seq               int64                `json:"seq"`
-	EventID           string               `json:"event_id"`
-	UpstreamRepo      string               `json:"upstream_repo"`
-	Type              string               `json:"event_type"`
-	Action            string               `json:"action"`
-	Result            string               `json:"result,omitempty"`
-	OccurredAt        time.Time            `json:"occurred_at,omitzero"`
-	Actor             string               `json:"actor,omitempty"`
-	AuthorAssociation string               `json:"author_association,omitempty"`
-	URL               string               `json:"url,omitempty"`
-	Title             string               `json:"title,omitempty"`
-	CommitSHA         string               `json:"commit_sha,omitempty"`
-	Branch            string               `json:"branch,omitempty"`
-	HeadRepo          string               `json:"head_repo,omitempty"`
-	Number            int64                `json:"number,omitempty"`
-	RunID             int64                `json:"run_id,omitempty"`
-	RunAttempt        int64                `json:"run_attempt,omitempty"`
-	Tag               string               `json:"tag,omitempty"`
-	Silent            bool                 `json:"silent,omitempty"`
-	WorkItemIDs       []string             `json:"work_item_ids,omitempty"`
-	Deliveries        []githubEventDeliver `json:"deliveries,omitempty"`
+	Repo              string    `json:"repo"`
+	Seq               int64     `json:"seq"`
+	EventID           string    `json:"event_id"`
+	UpstreamRepo      string    `json:"upstream_repo"`
+	Type              string    `json:"event_type"`
+	Action            string    `json:"action"`
+	Result            string    `json:"result,omitempty"`
+	OccurredAt        time.Time `json:"occurred_at,omitzero"`
+	Actor             string    `json:"actor,omitempty"`
+	AuthorAssociation string    `json:"author_association,omitempty"`
+	URL               string    `json:"url,omitempty"`
+	Title             string    `json:"title,omitempty"`
+	CommitSHA         string    `json:"commit_sha,omitempty"`
+	Branch            string    `json:"branch,omitempty"`
+	HeadRepo          string    `json:"head_repo,omitempty"`
+	Number            int64     `json:"number,omitempty"`
+	RunID             int64     `json:"run_id,omitempty"`
+	RunAttempt        int64     `json:"run_attempt,omitempty"`
+	Tag               string    `json:"tag,omitempty"`
+	Silent            bool      `json:"silent,omitempty"`
+	// CIOutcome is the result of the commit's checks that this event's notice
+	// reported; see checkReport.outcome.
+	CIOutcome   string               `json:"ci_outcome,omitempty"`
+	WorkItemIDs []string             `json:"work_item_ids,omitempty"`
+	Deliveries  []githubEventDeliver `json:"deliveries,omitempty"`
 }
 
 // githubEventDeliver is the outcome of one notice. Error is set when the chat
@@ -241,6 +244,7 @@ func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowIn
 			return err
 		}
 		if n != nil {
+			rec.CIOutcome = n.ciOutcome
 			for _, it := range n.items {
 				rec.WorkItemIDs = append(rec.WorkItemIDs, it.ID)
 			}

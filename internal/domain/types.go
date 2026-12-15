@@ -250,6 +250,9 @@ const (
 	// AuditEventWorkCheckOverridden records a transition committed without
 	// its require_commits check, with the reason given.
 	AuditEventWorkCheckOverridden AuditEventType = "work_check_overridden"
+	// AuditEventForgeChecksOverridden records a merge made although checks had
+	// not passed or could not be read, with the reason given.
+	AuditEventForgeChecksOverridden AuditEventType = "forge_checks_overridden"
 	// AuditEventGitHubEventHandled records one event of Combine's upstream
 	// feed and what Flow did with it.
 	AuditEventGitHubEventHandled AuditEventType = "github_event_handled"

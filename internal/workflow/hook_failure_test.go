@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -91,6 +92,8 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"})
 		case r.Method == http.MethodPatch && r.URL.Path == "/repos/org/app/issues/10":
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 10, "state": "closed"})
+		case r.Method == http.MethodGet && (r.URL.Path == "/repos/org/app/actions/runs" || strings.HasPrefix(r.URL.Path, "/repos/org/app/commits/c0ffee/")):
+			_, _ = w.Write([]byte(`{}`)) // no checks
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
