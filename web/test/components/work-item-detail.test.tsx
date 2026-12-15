@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
-function routes(patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown }) {
+function routes(tmpl: unknown = template, patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown }) {
   let current = workItem();
   return mockFetch((c) => {
     if (c.url === '/v1/items/wi_1' && c.method === 'GET') return { body: current };
@@ -15,7 +15,7 @@ function routes(patch?: (body: Record<string, unknown>) => { status?: number; bo
       return { body: current };
     }
     if (c.url === '/v1/instances/ins_1') return { body: { ...instance, ui_config: { field_hints: { requirements: 'string_list' } } } };
-    if (c.url === '/v1/templates/tpl_1') return { body: template };
+    if (c.url === '/v1/templates/tpl_1') return { body: tmpl };
     if (c.url === '/v1/items/wi_1/history') return { body: [] };
     if (c.url === '/v1/items/wi_1/links') {
       return { body: [{ id: 'l1', work_item_id: 'wi_1', service_type: 'pull_request', adapter: 'combine', external_id: 'flow#12', url: 'https://example.test/pr/12' }] };
@@ -70,7 +70,7 @@ describe('WorkItemDetail', () => {
   });
 
   it('prompts a reload on 409 Conflict', async () => {
-    const calls = routes(() => ({ status: 409, body: { detail: 'stale write' } }));
+    const calls = routes(template, () => ({ status: 409, body: { detail: 'stale write' } }));
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
@@ -97,5 +97,30 @@ describe('WorkItemDetail', () => {
     expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_start' });
     expect(el.querySelector('[data-testid="current-step"]')!.textContent).toBe('Doing');
     expect(button(el, '[data-transition="trn_submit"]')).not.toBeNull();
+  });
+
+  it('needs a reason to close without publishing', async () => {
+    const calls = routes({
+      ...template,
+      transitions: [
+        ...template.transitions,
+        { id: 'trn_close', template_id: 'tpl_1', key: 'close_todo', name: 'Close Without Publishing', from_step_id: 'stp_todo', to_step_id: 'stp_doing' },
+      ],
+      integration_hooks: [{ transition_id: 'trn_close', adapter_type: 'flow', action: 'close_without_publishing' }],
+    });
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    const close = () => button(el, '[data-transition="trn_close"]') as HTMLElement & { disabled: boolean };
+    const reason = el.querySelector('.flow-comment') as HTMLInputElement;
+    expect(close().disabled).toBe(true);
+    expect((button(el, '[data-transition="trn_start"]') as HTMLElement & { disabled: boolean }).disabled).toBe(false);
+    input(reason, '  ');
+    expect(close().disabled).toBe(true);
+    input(reason, 'Superseded');
+    expect(close().disabled).toBe(false);
+    click(close());
+    await tick();
+    expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_close', reason: 'Superseded' });
   });
 });

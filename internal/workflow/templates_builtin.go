@@ -115,6 +115,10 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 			{ID: "trn_df_rework", TemplateID: id, Key: "rework", Name: "Send Back to Combine", FromStepID: "stp_df_publish_gate", ToStepID: "stp_df_in_progress"},
 			{ID: "trn_df_merge_close", TemplateID: id, Key: "merge_close", Name: "Close on GitHub PR Merge", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_done"},
 			{ID: "trn_df_merge", TemplateID: id, Key: "merge", Name: "Merge GitHub PR (Flow-held credentials)", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_done"},
+			{ID: "trn_df_triage_close", TemplateID: id, Key: "close_triage", Name: "Close Without Publishing", FromStepID: "stp_df_triage", ToStepID: "stp_df_done"},
+			{ID: "trn_df_review_close", TemplateID: id, Key: "close_local_review", Name: "Close Without Publishing", FromStepID: "stp_df_local_review", ToStepID: "stp_df_done"},
+			{ID: "trn_df_gate_close", TemplateID: id, Key: "close_publish_gate", Name: "Close Without Publishing", FromStepID: "stp_df_publish_gate", ToStepID: "stp_df_done"},
+			{ID: "trn_df_pr_close", TemplateID: id, Key: "close_github_pr_open", Name: "Close Without Publishing", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_done"},
 		},
 		IntegrationHooks: []domain.IntegrationHook{
 			{
@@ -145,6 +149,26 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 			{
 				ID: "ih_df_merge_close_issue", TemplateID: id, TransitionID: "trn_df_merge",
 				Event: "on_transition", AdapterType: "github", Action: "close_issue",
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_triage_close", TemplateID: id, TransitionID: "trn_df_triage_close",
+				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_review_close", TemplateID: id, TransitionID: "trn_df_review_close",
+				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_gate_close", TemplateID: id, TransitionID: "trn_df_gate_close",
+				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_pr_close", TemplateID: id, TransitionID: "trn_df_pr_close",
+				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
 				Config: json.RawMessage(`{}`),
 			},
 		},

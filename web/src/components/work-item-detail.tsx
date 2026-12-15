@@ -9,7 +9,7 @@ import { useBusy } from '../lib/busy';
 import { diffFields } from '../lib/fields';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
-import { fetchTemplate, outgoingTransitions, stepName } from '../stores/templates';
+import { fetchTemplate, outgoingTransitions, requiresReason, stepName } from '../stores/templates';
 import {
   createWorkItemHistoryStore,
   PRIORITIES,
@@ -340,7 +340,7 @@ export function WorkItemDetail(props: Props) {
                 <void-button
                   variant="outline"
                   attr:data-transition={tr.id}
-                  disabled={busy() || dirty()}
+                  disabled={busy() || dirty() || (requiresReason(template(), tr.id) && !comment().trim())}
                   on:click={() => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()))}
                 >
                   {tr.name || tr.key} → {sName(tr.to_step_id)}
@@ -348,6 +348,9 @@ export function WorkItemDetail(props: Props) {
               )}
             </For>
           </void-actions>
+          <Show when={transitions().some((tr) => requiresReason(template(), tr.id)) && !comment().trim()}>
+            <p class="flow-muted">Closing without publishing needs a reason.</p>
+          </Show>
           <Show when={template() && transitions().length === 0 && currentStep()?.type !== 'gate'}>
             <p class="flow-muted">No outgoing transitions from this step.</p>
           </Show>

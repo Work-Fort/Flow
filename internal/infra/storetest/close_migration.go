@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pressly/goose/v3"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// RunCloseMigration checks migration 016: an upgraded database ends up with the
+// same dual-forge-sdlc template as a fresh one, and approving its publish gate
+// still publishes. open opens the store, migrating it; db is the same database.
+func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	ctx := context.Background()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	template := func(s domain.Store) *domain.WorkflowTemplate {
+		t.Helper()
+		tmpl, err := s.GetTemplate(ctx, workflow.BuiltinDualForgeSDLCTemplateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl.CreatedAt, tmpl.UpdatedAt = time.Time{}, time.Time{}
+		slices.SortFunc(tmpl.IntegrationHooks, func(a, b domain.IntegrationHook) int { return cmp.Compare(a.ID, b.ID) })
+		return tmpl
+	}
+	marked := func(tmpl *domain.WorkflowTemplate) string {
+		var transitions, hooks []string
+		for _, tr := range tmpl.Transitions {
+			if tr.Name == "Close Without Publishing" {
+				transitions = append(transitions, tr.ID)
+			}
+		}
+		for _, h := range tmpl.IntegrationHooks {
+			if h.Action == "close_without_publishing" {
+				hooks = append(hooks, h.TransitionID)
+			}
+		}
+		slices.Sort(hooks)
+		if !slices.Equal(transitions, hooks) {
+			t.Errorf("transitions %v, but marked %v", transitions, hooks)
+		}
+		return strings.Join(transitions, " ")
+	}
+
+	fresh := open(t)
+	if tmpls, err := fresh.ListTemplates(ctx); err != nil || len(tmpls) != 0 {
+		t.Fatalf("migrating an empty database created templates: %v, %v", tmpls, err)
+	}
+	if err := workflow.SeedBuiltinTemplates(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	want := template(fresh)
+	const all = "trn_df_gate_close trn_df_pr_close trn_df_review_close trn_df_triage_close"
+	if got := marked(want); got != all {
+		t.Fatalf("fresh close transitions = %q", got)
+	}
+	if err := fresh.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins", TemplateID: want.ID, TemplateVersion: 1, TeamID: "t", Name: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	approveGatePublishes(t, fresh, "wi_fresh")
+
+	// A database seeded before the transitions existed.
+	exec(`DELETE FROM integration_hooks WHERE action = 'close_without_publishing'`)
+	exec(`DELETE FROM transitions WHERE name = 'Close Without Publishing'`)
+	exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
+	upgraded := open(t)
+	if got := template(upgraded); !reflect.DeepEqual(got, want) {
+		t.Errorf("upgraded template = %+v\nwant %+v", got, want)
+	}
+	approveGatePublishes(t, upgraded, "wi_upgraded")
+
+	exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
+	again := open(t)
+	if got := template(again); !reflect.DeepEqual(got, want) {
+		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)
+	}
+
+	// Going down keeps a transition that history refers to, with its mark.
+	if err := again.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_closed", InstanceID: "ins", Title: "x", CurrentStepID: "stp_df_publish_gate"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.New(again, nil).TransitionItem(ctx, workflow.TransitionRequest{
+		WorkItemID: "wi_closed", TransitionID: "trn_df_gate_close", ActorAgentID: "lead", CallerIDs: []string{"lead"}, Reason: "Superseded",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownTo(db, "migrations", 15); err != nil {
+		t.Fatal(err)
+	}
+	if got := marked(template(again)); got != "trn_df_gate_close" {
+		t.Errorf("close transitions after going down = %q", got)
+	}
+	if got := template(open(t)); !reflect.DeepEqual(got, want) {
+		t.Errorf("template after down and up = %+v\nwant %+v", got, want)
+	}
+}
+
+// approveGatePublishes approves the publish gate of a new item.
+func approveGatePublishes(t *testing.T, s domain.Store, itemID string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.CreateWorkItem(ctx, &domain.WorkItem{
+		ID: itemID, InstanceID: "ins", Title: "x", CurrentStepID: "stp_df_publish_gate",
+		Fields: json.RawMessage(`{"combine_repo":"app","combine_branch":"feat/x","github_repo":"org/app"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	combine, github := &gateForge{name: "combine"}, &gateForge{name: "github"}
+	reg := domain.NewForgeRegistry()
+	reg.Register(combine)
+	reg.Register(github)
+	w, err := workflow.New(s, nil).WithForges(reg).ApproveItem(ctx, workflow.ApproveRequest{WorkItemID: itemID, AgentID: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.CurrentStepID != "stp_df_github_pr_open" || combine.published != 1 || github.opened != 1 {
+		t.Errorf("%s after approval: step=%s published=%d opened=%d", itemID, w.CurrentStepID, combine.published, github.opened)
+	}
+}
+
+// gateForge records what approving the publish gate does. Any other call panics.
+type gateForge struct {
+	domain.GitForge
+	name              string
+	published, opened int
+}
+
+func (f *gateForge) Name() string { return f.name }
+
+func (f *gateForge) PublishBranch(_ context.Context, in domain.PublishBranchInput) (*domain.PublishBranchResult, error) {
+	f.published++
+	return &domain.PublishBranchResult{Branch: in.Branch, UpstreamBranch: in.UpstreamBranch, Commit: "c0ffee"}, nil
+}
+
+func (f *gateForge) CreatePullRequest(context.Context, domain.CreatePullRequestInput) (*domain.ForgePullRequest, error) {
+	f.opened++
+	return &domain.ForgePullRequest{Number: 5, State: "open"}, nil
+}

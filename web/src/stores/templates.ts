@@ -30,6 +30,12 @@ export interface Transition {
   required_role_id?: string;
 }
 
+export interface IntegrationHook {
+  transition_id: string;
+  adapter_type: string;
+  action: string;
+}
+
 export interface Template {
   id: string;
   name: string;
@@ -37,6 +43,7 @@ export interface Template {
   version: number;
   steps: Step[] | null;
   transitions: Transition[] | null;
+  integration_hooks?: IntegrationHook[] | null;
   ui_config?: unknown;
   created_at: string;
   updated_at: string;
@@ -56,4 +63,11 @@ export function stepName(t: Template | null | undefined, stepId: string): string
 
 export function outgoingTransitions(t: Template | null | undefined, stepId: string): Transition[] {
   return (t?.transitions ?? []).filter((tr) => tr.from_step_id === stepId);
+}
+
+/** Whether the server refuses this transition without a reason. */
+export function requiresReason(t: Template | null | undefined, transitionId: string): boolean {
+  return (t?.integration_hooks ?? []).some(
+    (h) => h.transition_id === transitionId && h.action === 'close_without_publishing'
+  );
 }
