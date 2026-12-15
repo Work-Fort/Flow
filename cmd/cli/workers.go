@@ -39,6 +39,7 @@ type workerVM struct {
 	LastEventAt       *time.Time      `json:"last_event_at,omitempty"`
 	SpawnedAt         *time.Time      `json:"spawned_at,omitempty"`
 	LastSpawnError    string          `json:"last_spawn_error,omitempty"`
+	SpawnQueue        *workerQueueVM  `json:"spawn_queue,omitempty"`
 	LastExitCode      *int            `json:"last_exit_code,omitempty"`
 	ExitReason        string          `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time      `json:"exited_at,omitempty"`
@@ -48,6 +49,14 @@ type workerVM struct {
 	PendingTeardown   bool            `json:"pending_teardown"`
 	TeardownWedged    bool            `json:"teardown_wedged,omitempty"`
 	TeardownError     string          `json:"teardown_error,omitempty"`
+}
+
+// workerQueueVM describes a worker start that waits for a free VM slot.
+type workerQueueVM struct {
+	QueuedAt    time.Time  `json:"queued_at"`
+	Attempts    int        `json:"attempts"`
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 type workerActionVM struct {
@@ -107,14 +116,24 @@ func (w workerVM) since() *time.Time {
 	if w.Live != nil && w.Live.StartedAt != nil && w.State == "running" {
 		return w.Live.StartedAt
 	}
+	if w.waiting() {
+		return &w.SpawnQueue.QueuedAt
+	}
 	return w.LastEventAt
 }
+
+// waiting reports whether the worker waits for a free VM slot.
+func (w workerVM) waiting() bool { return w.SpawnQueue != nil && w.State == "waiting_for_slot" }
 
 // detail summarizes why a worker is not running.
 func (w workerVM) detail() string {
 	var parts []string
 	if w.OperatorStopped {
 		parts = append(parts, "stopped by operator")
+	}
+	if w.waiting() {
+		parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
+		return strings.Join(parts, "; ") // the rest is about earlier workers
 	}
 	if w.State == "spawn_failed" && w.LastSpawnError != "" {
 		parts = append(parts, w.LastSpawnError)
@@ -208,6 +227,12 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			row("LAST_EVENT", strings.TrimSpace(w.LastEvent+" "+fmtTimeIf(w.LastEventAt)))
 			if w.SpawnedAt != nil {
 				row("SPAWNED", fmtTime(w.SpawnedAt))
+			}
+			if q := w.SpawnQueue; q != nil {
+				row("QUEUED", fmtTime(&q.QueuedAt))
+				row("QUEUE_ATTEMPTS", strconv.Itoa(q.Attempts))
+				row("NEXT_RETRY", fmtTimeIf(q.NextRetryAt))
+				row("QUEUE_ERROR", oneLine(q.LastError, 300))
 			}
 			row("SPAWN_ERROR", w.LastSpawnError)
 			if w.LastExitCode != nil {

@@ -291,6 +291,14 @@ func (*fakeStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerT
 func (*fakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
 func (*fakeStore) DeleteWorkerTeardown(context.Context, string, string) error         { return nil }
 
+func (*fakeStore) PutQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
+func (*fakeStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) { return nil, nil }
+func (*fakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error    { return nil }
+func (*fakeStore) DeleteQueuedSpawn(context.Context, string) error                 { return nil }
+
 func (*fakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
 	return nil, domain.ErrNotFound
 }

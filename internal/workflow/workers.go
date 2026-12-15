@@ -111,6 +111,12 @@ type workerState struct {
 	mu          sync.Mutex
 	tail        map[string]chan struct{} // work item ID -> done signal of its latest queued op
 
+	// Spawn queue passes, guarded by mu: draining while one runs, wake and
+	// wakePending for the next one.
+	draining    bool
+	wakePending bool
+	wake        spawnWake
+
 	// inspector and watcher are the launcher's optional extensions (nil
 	// when it does not implement them).
 	inspector domain.WorkerInspector
@@ -213,6 +219,8 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 // a restart.
 func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
 	rec := s.putTeardown(context.Background(), item, node)
+	// attemptTeardown does this too, for a spawn that is still running now.
+	s.dropQueuedSpawn(context.Background(), item.ID)
 	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
 }
 
@@ -233,7 +241,8 @@ func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node s
 
 // queueSpawn spawns a worker. If a teardown is still outstanding for the item,
 // the old worker is removed first, and nothing is spawned while that fails: a
-// running worker that is marked for teardown must never be reused.
+// running worker that is marked for teardown must never be reused. While other
+// items wait for a VM slot the new one joins the queue.
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
@@ -247,6 +256,14 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 		if err != nil {
 			s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("previous worker is still awaiting teardown: %w", err))
 			return
+		}
+		if s.mustWaitForSlot(ctx, spec) {
+			err := s.enqueueSpawn(ctx, inst, spec, transitionID, nil)
+			if err == nil {
+				s.retryQueuedSpawns(wakeNode(spec.NodeURL))
+				return
+			}
+			log.Warn("worker start not queued; trying it now", "work_item", spec.WorkItemID, "err", err)
 		}
 		s.spawnWorker(ctx, inst, spec, transitionID)
 	})
@@ -269,8 +286,10 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 }
 
 // attemptTeardown makes one attempt and records its outcome. transitionID is
-// empty for attempts made by the reconciler.
+// empty for attempts made by the reconciler. A start still queued for the item
+// is older than the teardown, so it is dropped.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
+	s.dropQueuedSpawn(ctx, rec.WorkItemID)
 	err := s.workers.launcher.TeardownWorker(ctx, rec.WorkItemID, rec.NodeURL)
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
@@ -289,6 +308,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 		}
 		log.Info("worker torn down", "work_item", rec.WorkItemID)
 		audit(domain.AuditEventWorkerTornDown)
+		s.retryQueuedSpawns(wakeNode(rec.NodeURL))
 		return nil
 	}
 
@@ -313,10 +333,11 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 	return err
 }
 
-// RunWorkerReconciler resumes outstanding teardowns until ctx ends. The first
-// pass ignores retry times, so a restart picks everything up at once. It also
-// runs the periodic worker liveness sweep and, when the launcher supports it,
-// checks a worker as soon as the runtime reports it exited or reaped.
+// RunWorkerReconciler resumes outstanding teardowns and queued worker starts
+// until ctx ends. The first pass ignores retry times, so a restart picks
+// everything up at once. It also runs the periodic worker liveness sweep and,
+// when the launcher supports it, checks a worker as soon as the runtime reports
+// it exited or reaped.
 func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duration) {
 	if s.workers == nil {
 		return
@@ -325,6 +346,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 		interval = DefaultTeardownReconcileInterval
 	}
 	s.ReconcileWorkerTeardowns(ctx, true)
+	s.retryQueuedSpawns(spawnWake{all: true})
 	t := time.NewTicker(interval)
 	defer t.Stop()
 
@@ -341,6 +363,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 			return
 		case <-t.C:
 			s.ReconcileWorkerTeardowns(ctx, false)
+			s.retryQueuedSpawns(spawnWake{})
 		case <-liveness:
 			s.SweepWorkerLiveness(ctx)
 		case ev, ok := <-events:
@@ -488,10 +511,22 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
+	if errors.Is(err, domain.ErrWorkerCapacity) {
+		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
+		if qerr == nil {
+			return
+		}
+		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
+	}
 	if err != nil {
 		s.spawnFailed(ctx, inst, spec, transitionID, err)
 		return
 	}
+	s.workerSpawned(ctx, inst, spec, transitionID, h)
+}
+
+// workerSpawned records a successful spawn.
+func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle) {
 	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node)
 	payload := map[string]any{
 		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
@@ -500,6 +535,7 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 
+// spawnFailed records and announces a spawn failure that needs a person.
 func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
 	log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
 	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID, "error": err.Error()}
@@ -510,8 +546,8 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
 		payload["notify_channel"] = channel
 	}
-	// Recorded once per spawn attempt; spawns are never retried
-	// automatically, so the notice below is posted once per attempt.
+	// These failures are never retried automatically (only a full node is,
+	// see worker_queue.go), so the notice below is posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
 		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))

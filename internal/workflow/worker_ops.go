@@ -65,6 +65,7 @@ func (s *Service) WithWorkerLiveness(interval, spawnGrace time.Duration) *Servic
 var workerLifecycle = map[domain.AuditEventType]bool{
 	domain.AuditEventWorkerSpawned:     true,
 	domain.AuditEventWorkerSpawnFailed: true,
+	domain.AuditEventWorkerSpawnQueued: true,
 	domain.AuditEventWorkerTornDown:    true,
 	domain.AuditEventWorkerExited:      true,
 	domain.AuditEventWorkerReaped:      true,
@@ -94,6 +95,8 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
 	case domain.AuditEventWorkerSpawnFailed:
 		h.spawnFailed, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
+	case domain.AuditEventWorkerSpawnQueued:
+		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
 	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
 		h.death, h.deadSinceSpawn = e, true
 	case domain.AuditEventWorkerStopped:
@@ -168,7 +171,7 @@ type WorkerInfo struct {
 	StepKey       string `json:"step_key,omitempty"`
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
-	// one of not_spawned, spawn_failed, exited, reaped, stopped, torn_down,
+	// one of not_spawned, waiting_for_slot, spawn_failed, exited, reaped, stopped, torn_down,
 	// missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
 	Live         *domain.WorkerStatus `json:"live,omitempty"`
@@ -181,6 +184,9 @@ type WorkerInfo struct {
 	LastSpawnError   string     `json:"last_spawn_error,omitempty"`
 	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
 
+	// SpawnQueue is set while the worker waits for a free VM slot.
+	SpawnQueue *WorkerQueueInfo `json:"spawn_queue,omitempty"`
+
 	LastExitCode      *int       `json:"last_exit_code,omitempty"`
 	ExitReason        string     `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time `json:"exited_at,omitempty"`
@@ -192,6 +198,16 @@ type WorkerInfo struct {
 	PendingTeardown bool   `json:"pending_teardown"`
 	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
 	TeardownError   string `json:"teardown_error,omitempty"`
+}
+
+// WorkerQueueInfo describes a worker start that waits for a free VM slot.
+type WorkerQueueInfo struct {
+	QueuedAt time.Time `json:"queued_at"`
+	Attempts int       `json:"attempts"`
+	// NextRetryAt is the next timed retry; a freed slot is used sooner.
+	// Unset when the item waits behind others.
+	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
 }
 
 // deathPayload is the payload of worker_exited / worker_reaped.
@@ -259,6 +275,13 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 		info.PendingTeardown, info.TeardownWedged, info.TeardownError = true, rec.Wedged, rec.LastError
 	}
 
+	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
+		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
+		if q.NextRetryAt.After(time.Now()) {
+			info.SpawnQueue.NextRetryAt = timePtr(q.NextRetryAt)
+		}
+	}
+
 	inspectErr := errors.New("worker inspection unsupported by launcher")
 	if s.workers != nil && s.workers.inspector != nil {
 		st, err := s.workers.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
@@ -280,7 +303,9 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 	}
 
 	switch {
-	case h.latest == nil:
+	case info.SpawnQueue != nil:
+		info.State = WorkerStateWaiting
+	case h.latest == nil, h.latest.Type == domain.AuditEventWorkerSpawnQueued:
 		info.State = "not_spawned"
 	case h.stoppedSinceSpawn:
 		info.State = "stopped"
@@ -793,15 +818,25 @@ func workerLogsHint(itemID string) string {
 // postWorkerNotice posts a worker failure notice with recovery hints, pinging
 // the configured handles; logs says where the logs are or that there are none.
 func (s *Service) postWorkerNotice(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, what, logs string) {
+	s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf("⚠️ Flow worker for %s %s.\nLogs: %s · Restart: `flow items worker restart %s`",
+		itemLabel(item), what, logs, item.ID))
+}
+
+// itemLabel names a work item in a notice: its ID and shortened title.
+func itemLabel(item *domain.WorkItem) string {
+	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
+	return fmt.Sprintf("%s (%s)", item.ID, truncate(title, 120))
+}
+
+// postWorkerMessage posts msg about a worker, if there is somewhere to post
+// it. Empty mentions ping nobody.
+func (s *Service) postWorkerMessage(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, mentions []string, msg string) {
 	if s.chat == nil || channel == "" {
 		log.Info("worker notice not posted (no chat provider or channel)", "work_item", item.ID, "channel", channel)
 		return
 	}
-	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
-	msg := fmt.Sprintf("⚠️ Flow worker for %s (%s) %s.\nLogs: %s · Restart: `flow items worker restart %s`",
-		item.ID, truncate(title, 120), what, logs, item.ID)
 	_, err := s.postNotice(context.WithoutCancel(ctx), inst,
-		domain.ChatNotice{Channel: channel, Content: msg, Mentions: notifyMentions(inst, item)},
+		domain.ChatNotice{Channel: channel, Content: msg, Mentions: mentions},
 		map[string]any{"work_item_id": item.ID})
 	if err != nil {
 		log.Warn("worker notice failed", "work_item", item.ID, "channel", channel, "err", err)

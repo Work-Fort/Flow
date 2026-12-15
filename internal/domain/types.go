@@ -224,8 +224,11 @@ const (
 	AuditEventAccessRequestRejected      AuditEventType = "access_request_rejected"
 	AuditEventWorkerSpawned              AuditEventType = "worker_spawned"
 	AuditEventWorkerSpawnFailed          AuditEventType = "worker_spawn_failed"
-	AuditEventWorkerTornDown             AuditEventType = "worker_torn_down"
-	AuditEventWorkerTeardownFailed       AuditEventType = "worker_teardown_failed"
+	// AuditEventWorkerSpawnQueued records a worker start that waits for a
+	// free VM slot. It is recorded once, not per attempt.
+	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"
+	AuditEventWorkerTornDown       AuditEventType = "worker_torn_down"
+	AuditEventWorkerTeardownFailed AuditEventType = "worker_teardown_failed"
 	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
 	// remove the worker's resources.
 	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
@@ -309,6 +312,25 @@ type WorkerTeardown struct {
 	NextRetryAt time.Time
 	// Wedged records are no longer retried by the reconciler.
 	Wedged bool
+}
+
+// QueuedSpawn is a worker start waiting for a free VM slot on a runtime node.
+// The record exists until the worker starts, fails permanently, or is no
+// longer wanted.
+type QueuedSpawn struct {
+	WorkItemID string
+	InstanceID string
+	// Nodes are the runtime nodes whose VM limit the item waits on; empty
+	// while that is unknown.
+	Nodes []string
+	// Token identifies this request; see WorkerTeardown.Token.
+	Token       string
+	QueuedAt    time.Time
+	Attempts    int
+	LastError   string
+	NextRetryAt time.Time
+	// Notified is set once the waiting notice has been handled.
+	Notified bool
 }
 
 // PolicyRevision is one immutable version of the runtime authorization policy.

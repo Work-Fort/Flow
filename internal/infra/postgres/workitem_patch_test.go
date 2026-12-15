@@ -10,3 +10,7 @@ import (
 func TestWorkItemPatchAndUIConfig(t *testing.T) {
 	storetest.RunWorkItemPatchAndUIConfig(t, openTestStore)
 }
+
+func TestWorkerSpawnQueue(t *testing.T) {
+	storetest.RunWorkerSpawnQueue(t, openTestStore)
+}

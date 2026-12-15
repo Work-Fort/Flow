@@ -117,6 +117,7 @@ type Store interface {
 	APIKeyStore
 	VocabularyStore
 	WorkerTeardownStore
+	WorkerSpawnQueueStore
 	GitHubEventCursorStore
 	PolicyStore
 	Ping(ctx context.Context) error
@@ -135,6 +136,21 @@ type WorkerTeardownStore interface {
 	// stored token matches.
 	UpdateWorkerTeardown(ctx context.Context, t *WorkerTeardown) error
 	DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error
+}
+
+// WorkerSpawnQueueStore persists worker starts that wait for a free VM slot.
+type WorkerSpawnQueueStore interface {
+	// PutQueuedSpawn inserts or replaces the record for a work item.
+	PutQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
+	// GetQueuedSpawn returns ErrNotFound when the item is not queued.
+	GetQueuedSpawn(ctx context.Context, workItemID string) (*QueuedSpawn, error)
+	// ListQueuedSpawns returns every record, oldest first.
+	ListQueuedSpawns(ctx context.Context) ([]*QueuedSpawn, error)
+	// UpdateQueuedSpawn does nothing unless the stored token matches, so a
+	// record deleted or replaced during an attempt is not brought back.
+	UpdateQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
+	// DeleteQueuedSpawn removes a work item's record, if any.
+	DeleteQueuedSpawn(ctx context.Context, workItemID string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

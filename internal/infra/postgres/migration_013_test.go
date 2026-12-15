@@ -24,6 +24,8 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 	defer db.Close()
 	for _, q := range []string{
 		`DELETE FROM integration_hooks WHERE id = 'ih_df_require_commits'`,
+		// Later migrations run again too, so undo what they created.
+		`DROP TABLE worker_spawn_queue`,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
 	} {
 		if _, err := db.Exec(q); err != nil {

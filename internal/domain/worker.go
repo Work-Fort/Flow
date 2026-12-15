@@ -37,6 +37,20 @@ const (
 	WorkerEventReaped = "reaped"
 )
 
+// ErrWorkerCapacity means a runtime node is at its VM limit. The spawn can
+// succeed later, once a VM on that node is removed.
+var ErrWorkerCapacity = errors.New("worker capacity exhausted")
+
+// WorkerCapacityError is an ErrWorkerCapacity that names the full nodes.
+type WorkerCapacityError struct {
+	Nodes []string
+	Err   error
+}
+
+func (e *WorkerCapacityError) Error() string        { return e.Err.Error() }
+func (e *WorkerCapacityError) Unwrap() error        { return e.Err }
+func (e *WorkerCapacityError) Is(target error) bool { return target == ErrWorkerCapacity }
+
 // ErrLogsUnavailable means the runtime cannot return a worker's logs: the
 // worker is gone, or the runtime does not support log retrieval.
 var ErrLogsUnavailable = errors.New("worker logs unavailable")
