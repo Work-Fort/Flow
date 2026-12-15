@@ -23,6 +23,7 @@ func NewCmd() *cobra.Command {
 	cmd.AddCommand(newSeedVocabulariesCmd())
 	cmd.AddCommand(newSeedTemplatesCmd())
 	cmd.AddCommand(newKeyCmd())
+	cmd.AddCommand(newPolicyCmd())
 	return cmd
 }
 

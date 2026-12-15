@@ -235,8 +235,11 @@ const (
 	AuditEventWorkerReaped AuditEventType = "worker_reaped"
 	// AuditEventWorkerRestarted and AuditEventWorkerStopped record operator
 	// actions; a stop suppresses silent-death notices until the next spawn.
-	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
-	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	AuditEventWorkerRestarted  AuditEventType = "worker_restarted"
+	AuditEventWorkerStopped    AuditEventType = "worker_stopped"
+	AuditEventPolicyUpdated    AuditEventType = "policy_updated"
+	AuditEventPolicyImported   AuditEventType = "policy_imported"
+	AuditEventPolicyRolledBack AuditEventType = "policy_rolled_back"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
@@ -289,4 +292,16 @@ type WorkerTeardown struct {
 	NextRetryAt time.Time
 	// Wedged records are no longer retried by the reconciler.
 	Wedged bool
+}
+
+// PolicyRevision is one immutable version of the runtime authorization policy.
+type PolicyRevision struct {
+	Revision   int64
+	GroupsJSON json.RawMessage
+	RulesJSON  json.RawMessage
+	Source     string // "import", "api", "rollback", or "admin_cli"
+	Actor      string
+	Comment    string
+	SHA256     string
+	CreatedAt  time.Time
 }

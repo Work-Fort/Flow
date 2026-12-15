@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -14,42 +15,69 @@ import (
 	"github.com/Work-Fort/Flow/internal/policy"
 )
 
-// AuthzService enforces HuJSON policy authorization across REST, webhook, and
-// MCP handlers. When policy is nil, authorization checks are skipped (local dev
-// fallback).
+// AuthzService enforces policy authorization across REST, webhook, and MCP
+// handlers. While no policy is active, checks are skipped (local dev fallback).
 type AuthzService struct {
-	store  domain.Store
-	policy *policy.Reloader
+	store     domain.Store
+	policy    policy.Provider
+	bootstrap []string
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
-func NewAuthzService(store domain.Store, pol *policy.Reloader) *AuthzService {
-	return &AuthzService{store: store, policy: pol}
+// bootstrapAdmins hold every capability whatever the policy says.
+func NewAuthzService(store domain.Store, pol policy.Provider, bootstrapAdmins ...string) *AuthzService {
+	return &AuthzService{store: store, policy: pol, bootstrap: bootstrapAdmins}
 }
 
-// PolicyActive reports whether a HuJSON policy file governs authorization.
+func (a *AuthzService) current() *policy.Policy {
+	if a == nil || a.policy == nil {
+		return nil
+	}
+	return a.policy.Current()
+}
+
+// PolicyActive reports whether a policy governs authorization.
 func (a *AuthzService) PolicyActive() bool {
-	return a != nil && a.policy != nil
+	return a.current() != nil
 }
 
 // Authorize checks whether the authenticated caller in ctx holds capability on
 // targetProject (empty for global operations). Returns nil immediately when no
-// policy file is configured.
+// policy is active.
 func (a *AuthzService) Authorize(ctx context.Context, capability, targetProject string) error {
-	if !a.PolicyActive() {
-		return nil
-	}
-	pol := a.policy.Current()
+	pol := a.current()
 	if pol == nil {
-		return fmt.Errorf("%w: no active policy loaded", domain.ErrPermissionDenied)
+		return nil
 	}
 	id, ok := flowauth.IdentityFromContext(ctx)
 	if !ok {
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
+	if policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) {
+		return nil
+	}
 	callerProject := a.resolveCallerProject(ctx, id)
 	if !pol.Can(id.Subject, id.Username, id.Groups, capability, targetProject, callerProject) {
 		return fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, id.CanonicalName(), capability)
+	}
+	return nil
+}
+
+// GuardKeyIdentity stops a caller without policy:super_admin from minting a
+// key that would act as an administrator, which would bypass the two tiers.
+func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project string, groups []string) error {
+	pol := a.current()
+	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, "") == nil {
+		return nil
+	}
+	privileged := policy.ProtectedPrincipals(pol, a.bootstrap)[principal] ||
+		pol.Can(principal, principal, groups, policy.CapPolicyOperate, "", project)
+	protected := policy.ProtectedGroups(pol)
+	for _, g := range groups {
+		privileged = privileged || protected[strings.TrimSpace(g)]
+	}
+	if privileged {
+		return fmt.Errorf("%w: a key for a protected principal or group requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
 	return nil
 }
