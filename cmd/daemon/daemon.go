@@ -86,6 +86,7 @@ func NewCmd() *cobra.Command {
 
 	// Policy flags
 	flags.String("policy-file", "", "Path to HuJSON authorization policy file")
+	flags.String("bootstrap-admin", "", "Comma-separated principals that always hold every capability (env FLOW_BOOTSTRAP_ADMIN)")
 
 	// Dedicated mTLS listener flags
 	flags.String("mtls-addr", "", "Dedicated mTLS listen address (e.g. :17443)")
@@ -130,7 +131,7 @@ func NewCmd() *cobra.Command {
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
-		"policy-file",
+		"policy-file", "bootstrap-admin",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
 		"audit-s3-endpoint", "audit-s3-bucket", "audit-s3-prefix", "audit-s3-region",
@@ -344,6 +345,10 @@ func run() error {
 		}
 		defer policyReloader.Close()
 	}
+	policyManager, err := policy.NewManager(rootCtx, activeStore, policyReloader, strings.Split(viper.GetString("bootstrap-admin"), ","))
+	if err != nil {
+		return fmt.Errorf("load policy: %w", err)
+	}
 
 	var mtlsCfg *flowauth.MTLSConfig
 	if mtlsAddr != "" {
@@ -370,7 +375,7 @@ func run() error {
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
 		MTLSConfig:    mtlsCfg,
-		Policy:        policyReloader,
+		Policy:        policyManager,
 		ServiceToken:  serviceToken,
 		PylonURL:      pylonURL,
 		PylonServices: flowDaemon.PylonServices{
@@ -459,12 +464,10 @@ func run() error {
 	for {
 		select {
 		case <-hupCh:
-			if policyReloader != nil {
-				if rErr := policyReloader.Reload(); rErr != nil {
-					log.Warn("SIGHUP policy reload failed; keeping previous policy", "err", rErr)
-				} else {
-					log.Info("policy reloaded via SIGHUP")
-				}
+			if rErr := policyManager.Refresh(rootCtx); rErr != nil {
+				log.Warn("SIGHUP policy reload failed; keeping previous policy", "err", rErr)
+			} else {
+				log.Info("policy reloaded via SIGHUP")
 			}
 		case sig := <-sigCh:
 			log.Info("received signal, shutting down", "signal", sig)

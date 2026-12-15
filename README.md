@@ -135,6 +135,37 @@ mise run build
 claude mcp add flow -- flow mcp-bridge
 ```
 
+## Authorization policy
+
+Policy (`groups` and `flow` capability rules) lives in Flow's database as
+immutable revisions. `--policy-file` still works while the database holds none,
+with hot reload and SIGHUP; the first import switches the running daemon to the
+database, and the flag can then be removed.
+
+- `--bootstrap-admin` / `FLOW_BOOTSTRAP_ADMIN`: comma-separated principals that
+  always hold every capability. Set it before cutover so no import can lock you
+  out.
+- `policy:read`: read the policy, its history, and dry-run checks.
+- `policy:operate`: delegated changes to unprotected groups and rules. It cannot
+  touch `admin`, any group granted `*`, `policy:super_admin` or
+  `policy:operate`, super-admin principals, or the rules that grant or name them.
+- `policy:super_admin`: any change, including import, replace and rollback.
+  `*` includes it.
+
+```sh
+flow policy import permissions.hujson      # live cutover
+flow policy groups add-member <group> <principal>
+flow policy eval work_item:write --username <name> --project <project>
+flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
+```
+
+The offline `flow admin policy import` writes to the database directly; send the
+running daemon SIGHUP (or restart it) afterwards. A single daemon per database is
+assumed.
+
+With no policy file, no revision and no bootstrap admin, policy is inactive:
+authenticated callers have full access, as before.
+
 ## Architecture
 
 See [docs/2026-04-03-flow-architecture-design.md](docs/2026-04-03-flow-architecture-design.md) for the full design document.
