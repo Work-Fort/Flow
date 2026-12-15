@@ -66,6 +66,25 @@ issues, requested changes, releases), read from Combine's upstream event feed.
 It is off by default and enabled per instance with `"events": true` in the
 `github` config. See [the design](docs/2026-12-15-github-events-design.md).
 
+### Hand-in notices
+
+When an item is handed in for review (any transition with the `require_commits`
+hook, whoever makes it), Flow posts one notice to the project's Sharkfin channel
+and pings the Lead:
+
+```
+@flow-lead 📥 wi_1a2b3c4d (Add retry to uploads) is ready for review. Branch: feat/x.
+```
+
+Set `notify_channel` and `notify_mentions` (a handle or a list) in the instance's
+`runtime` config, or as fields on a work item to override them there; `[]` pings
+nobody. Without `notify_channel`, Flow uses the `chat` config's channel, then the
+repository name, then the project name. Without `notify_mentions`, the notice is
+posted without a ping. GitHub events and workers do not have to be enabled.
+
+Posting never delays or fails the hand-in. Flow tries three times, then logs a
+warning and records `hand_in_notice_failed` in the audit log.
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:
