@@ -220,5 +220,5 @@ func newAccessGetCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newAccessDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
-	return newGateDecisionCmd(opts, approve)
+	return newGateDecisionCmd(opts, approve, false)
 }

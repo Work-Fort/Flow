@@ -23,7 +23,9 @@ func mapDomainErr(err error) error {
 		return nil
 	}
 	switch {
-	// Checked first: a blocking hook failure wraps the forge's own error
+	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged):
+		return huma.NewError(http.StatusConflict, err.Error())
+	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
 	// itself being missing or forbidden.
 	case errors.Is(err, domain.ErrHookFailed):
@@ -141,7 +143,7 @@ func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	return workItemResponse{
 		ID: w.ID, InstanceID: w.InstanceID, Title: w.Title, Description: w.Description,
 		CurrentStepID: w.CurrentStepID, AssignedAgentID: w.AssignedAgentID,
-		Priority: string(w.Priority), Fields: w.Fields, ExternalLinks: links,
+		Priority: string(w.Priority), Fields: w.Fields, ApprovedCommit: w.ApprovedCommit, ExternalLinks: links,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 	}
 }
@@ -855,11 +857,24 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		OperationID: "approve-work-item",
 		Method:      http.MethodPost,
 		Path:        "/v1/items/{id}/approve",
-		Summary:     "Approve a work item at a gate step",
+		Summary:     "Approve a work item at a gate step, or a new commit on its open GitHub PR",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *ApproveWorkItemInput) (*WorkItemOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
 			return nil, err
+		}
+		if input.Body.Commit != nil {
+			updated, err := svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
+				WorkItemID: input.ID,
+				Commit:     *input.Body.Commit,
+				AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
+				CallerIDs:  callerIDs(ctx),
+				Comment:    input.Body.Comment,
+			})
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
 		var callerID string
 		if id, ok := flowauth.IdentityFromContext(ctx); ok {

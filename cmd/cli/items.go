@@ -29,6 +29,7 @@ type workItemVM struct {
 	AssignedAgentID string           `json:"assigned_agent_id,omitempty"`
 	Priority        string           `json:"priority"`
 	Fields          json.RawMessage  `json:"fields,omitempty"`
+	ApprovedCommit  string           `json:"approved_commit,omitempty"`
 	ExternalLinks   []externalLinkVM `json:"external_links,omitempty"`
 	CreatedAt       time.Time        `json:"created_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
@@ -564,24 +565,26 @@ func newItemsClosePRCmd(opts *cliOptions) *cobra.Command {
 
 func newApproveCmd() *cobra.Command {
 	opts := &cliOptions{}
-	cmd := newGateDecisionCmd(opts, true)
+	cmd := newGateDecisionCmd(opts, true, true)
 	opts.bindPersistentFlags(cmd)
 	return cmd
 }
 
 func newRejectCmd() *cobra.Command {
 	opts := &cliOptions{}
-	cmd := newGateDecisionCmd(opts, false)
+	cmd := newGateDecisionCmd(opts, false, false)
 	opts.bindPersistentFlags(cmd)
 	return cmd
 }
 
-func newGateDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
+// newGateDecisionCmd builds an approve or reject command. withCommit adds
+// --commit, for approving a new commit on an open pull request.
+func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Command {
 	verb := "approve"
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile string
+	var agentID, comment, commentFile, commit string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -598,6 +601,12 @@ func newGateDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
 			if commentSet {
 				payload["comment"] = resolvedComment
 			}
+			// Sent even when empty: an unset shell variable must not turn this
+			// into a gate approval.
+			approveCommit := c.Flags().Changed("commit")
+			if approveCommit {
+				payload["commit"] = commit
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
@@ -610,6 +619,10 @@ func newGateDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
+			if approveCommit {
+				_, err = fmt.Fprintf(c.OutOrStdout(), "approved commit %s for %s (still at %s)\n", out.ApprovedCommit, out.ID, out.CurrentStepID)
+				return err
+			}
 			_, err = fmt.Fprintf(c.OutOrStdout(), "%sd %s -> %s\n", verb, out.ID, out.CurrentStepID)
 			return err
 		},
@@ -617,6 +630,16 @@ func newGateDecisionCmd(opts *cliOptions, approve bool) *cobra.Command {
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Reviewer/approver ID (defaults to caller identity)")
 	cmd.Flags().StringVar(&comment, "comment", "", "Decision comment")
 	cmd.Flags().StringVar(&commentFile, "comment-file", "", "Read comment from file (or - for stdin)")
+	if withCommit {
+		cmd.Short = "Approve a work item at its current gate step, or a new commit on its open GitHub pull request"
+		cmd.Long = `Approve a work item at its current gate step.
+
+With --commit, approve the current head of the item's open GitHub pull request
+instead. Flow only merges an approved commit, so commits pushed after the publish
+gate need this. The item keeps its step and nothing is pushed. It fails if
+--commit is not the pull request's current head, or for the item's own worker.`
+		cmd.Flags().StringVar(&commit, "commit", "", "Approve this full commit SHA, the current head of the item's open GitHub pull request")
+	}
 	return cmd
 }
 

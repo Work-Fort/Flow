@@ -131,9 +131,12 @@ type WorkItem struct {
 	AssignedAgentID string          `json:"assigned_agent_id,omitempty"`
 	Priority        Priority        `json:"priority"`
 	Fields          json.RawMessage `json:"fields,omitempty"`
-	ExternalLinks   []ExternalLink  `json:"external_links,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
+	// ApprovedCommit is the only pull request head Flow may merge. Only
+	// WorkItemPatch.ApprovedCommit writes it.
+	ApprovedCommit string         `json:"approved_commit,omitempty"`
+	ExternalLinks  []ExternalLink `json:"external_links,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 type ExternalLink struct {
@@ -217,6 +220,7 @@ const (
 	AuditEventForgePRMerged              AuditEventType = "forge_pr_merged"
 	AuditEventForgePRUpdated             AuditEventType = "forge_pr_updated"
 	AuditEventForgePRClosed              AuditEventType = "forge_pr_closed"
+	AuditEventForgeCommitApproved        AuditEventType = "forge_commit_approved"
 	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"
 	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"

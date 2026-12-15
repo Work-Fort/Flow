@@ -233,6 +233,12 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if err := s.saveItemFields(ctx, item, fields); err != nil {
 			return err
 		}
+		// Passing the publish gate approves exactly the published commit.
+		approved := normalizeSHA(res.Commit)
+		if _, err := s.store.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{ApprovedCommit: &approved}); err != nil {
+			return fmt.Errorf("record approved commit: %w", err)
+		}
+		item.ApprovedCommit = approved
 		_ = s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
 			WorkItemID:  item.ID,
 			ServiceType: "branch",
@@ -324,55 +330,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if adapterName == "git-forge" {
 			adapterName = "github"
 		}
-		merger, ok := s.forges.Merger(adapterName)
-		if !ok {
-			return fmt.Errorf("pull request merger %q not configured", adapterName)
-		}
-		// Only merge PRs Flow linked to this item (opened via open_pr or
-		// reconciled via webhook/sync).
-		repo, num, err := s.linkedPullRequest(ctx, item.ID, adapterName)
-		if err != nil {
-			return fmt.Errorf("merge_pr: %w", err)
-		}
-		sha := stringField(item.Fields, "github_pr_head_sha")
-		if sha == "" {
-			return fmt.Errorf("merge_pr: no recorded head sha for %s#%d (sync the PR first)", repo, num)
-		}
-		ic := instanceConfig(inst, adapterName)
-		method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), ic.MergeMethod)
-		res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
-			Repo:        repo,
-			Number:      num,
-			SHA:         sha,
-			Method:      method,
-			CommitTitle: fmt.Sprintf("%s (#%d)", publicPRTitle(item), num),
-		})
-		if err != nil {
-			return fmt.Errorf("merge pull request %s#%d: %w", repo, num, err)
-		}
-		fields := decodeFieldsMap(item.Fields)
-		fields["github_pr_merged"] = true
-		fields["github_pr_state"] = "closed"
-		if res.SHA != "" {
-			fields["github_pr_merge_sha"] = res.SHA
-		}
-		if err := s.saveItemFields(ctx, item, fields); err != nil {
-			return err
-		}
-		s.recordAudit(ctx, inst, domain.AuditEvent{
-			Type:       domain.AuditEventForgePRMerged,
-			WorkflowID: item.InstanceID,
-			Payload: mustMarshalJSON(map[string]any{
-				"work_item_id": item.ID,
-				"adapter":      adapterName,
-				"repo":         repo,
-				"pr_number":    num,
-				"head_sha":     sha,
-				"merge_sha":    res.SHA,
-				"method":       method,
-			}),
-		})
-		return nil
+		return s.mergePullRequest(ctx, inst, cfg, adapterName, item)
 
 	case "comment_issue":
 		if adapterName == "git-forge" {

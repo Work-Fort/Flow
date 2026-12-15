@@ -31,6 +31,8 @@ type InstanceStore interface {
 }
 
 type WorkItemStore interface {
+	// CreateWorkItem and UpdateWorkItem ignore w.ApprovedCommit, so that a
+	// writer holding a stale item cannot revert an approval.
 	CreateWorkItem(ctx context.Context, w *WorkItem) error
 	GetWorkItem(ctx context.Context, id string) (*WorkItem, error)
 	// ListWorkItems filters by instanceID (required), stepID, agentID, priority (all optional except instanceID).

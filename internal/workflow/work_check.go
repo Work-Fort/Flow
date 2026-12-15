@@ -68,26 +68,33 @@ func authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.Work
 	if strings.TrimSpace(req.Reason) == "" {
 		return fmt.Errorf("%w: overriding the work check requires a reason", domain.ErrValidation)
 	}
-	if len(req.CallerIDs) == 0 {
-		return fmt.Errorf("%w: overriding the work check requires an authenticated caller", domain.ErrPermissionDenied)
+	return refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "override the work check")
+}
+
+// refuseItemWorker returns domain.ErrPermissionDenied when the authenticated
+// caller, or the actor they name, is item's own worker, or when Flow cannot
+// tell. action completes "the item's own worker cannot ...".
+func refuseItemWorker(inst *domain.WorkflowInstance, item *domain.WorkItem, callerIDs []string, actorID, action string) error {
+	if len(callerIDs) == 0 {
+		return fmt.Errorf("%w: an authenticated caller is required to %s", domain.ErrPermissionDenied, action)
 	}
 	var workers []string
 	if cfg, ok := runtimeConfig(inst); ok {
 		if len(cfg.WorkerIdentity) == 0 {
-			return fmt.Errorf("%w: the work check cannot be overridden until worker_identity is set in the instance's runtime config, because Flow cannot tell you from the item's worker", domain.ErrPermissionDenied)
+			return fmt.Errorf("%w: nobody can %s until worker_identity is set in the instance's runtime config, because Flow cannot tell you from the item's worker", domain.ErrPermissionDenied, action)
 		}
 		workers = append(workers, cfg.WorkerIdentity...)
 	}
 	if a := strings.TrimSpace(item.AssignedAgentID); a != "" {
 		workers = append(workers, a)
 	}
-	for _, id := range append(slices.Clone(req.CallerIDs), req.ActorAgentID) {
+	for _, id := range append(slices.Clone(callerIDs), actorID) {
 		id = strings.TrimSpace(id)
 		// Local workers sign in under a name per work item, which
 		// worker_identity cannot list.
 		local := strings.HasPrefix(strings.ToLower(id), domain.LocalWorkerPrincipalPrefix)
 		if local || slices.ContainsFunc(workers, func(w string) bool { return strings.EqualFold(w, id) }) {
-			return fmt.Errorf("%w: the item's own worker cannot override the work check. Commit and push your work, or ask your Lead", domain.ErrPermissionDenied)
+			return fmt.Errorf("%w: the item's own worker cannot %s. Commit and push your work, and ask your Lead", domain.ErrPermissionDenied, action)
 		}
 	}
 	return nil

@@ -119,8 +119,9 @@ type BranchComparer interface {
 }
 
 // MergePullRequestInput supplies parameters to merge an open pull request.
-// SHA pins the merge to the head commit Flow last observed so commits pushed
-// after review cannot be merged unseen; the forge rejects a mismatch.
+// SHA pins the merge to the approved head commit so commits pushed after review
+// cannot be merged unseen; the forge rejects a mismatch with
+// ErrPullRequestChanged.
 type MergePullRequestInput struct {
 	Repo        string
 	Number      int64
@@ -141,6 +142,20 @@ type MergePullRequestResult struct {
 // credentials to land a reviewed change.
 type PullRequestMerger interface {
 	MergePullRequest(ctx context.Context, in MergePullRequestInput) (*MergePullRequestResult, error)
+}
+
+// ForgeCommit is one commit on a forge.
+type ForgeCommit struct {
+	SHA     string
+	Subject string
+}
+
+// CommitLister is an optional capability implemented by forges (GitHub) that
+// can list the commits head has beyond base, oldest first. It returns at most
+// limit commits and the total count, and ErrInvalidState when head does not
+// descend from base (for example after a force-push).
+type CommitLister interface {
+	ListCommitsBetween(ctx context.Context, repo, base, head string, limit int) (commits []ForgeCommit, total int, err error)
 }
 
 // ForgeRegistry holds named GitForge adapters (e.g. "combine" and "github")

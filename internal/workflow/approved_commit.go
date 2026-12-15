@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// maxListedCommits caps the unapproved commits named in a refused merge.
+const maxListedCommits = 10
+
+// mergeErrorPrefix starts every error of a merge_pr call to the forge, so that
+// a sync can tell a failed merge from other hook errors.
+const mergeErrorPrefix = "merge pull request "
+
+var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func normalizeSHA(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+func approveCommitCommand(itemID, commit string) string {
+	return fmt.Sprintf("flow approve %s --commit %s", itemID, commit)
+}
+
+// mergeHookError returns item's last_hook_error if a failed merge left it.
+func mergeHookError(item *domain.WorkItem) string {
+	msg := stringField(item.Fields, "last_hook_error")
+	// Older versions wrote some merge errors with a "merge_pr: " prefix.
+	if strings.HasPrefix(msg, mergeErrorPrefix) || strings.HasPrefix(msg, "merge_pr: ") {
+		return msg
+	}
+	return ""
+}
+
+// mergePullRequest merges the pull request linked to item, but only if its
+// live head is the approved commit. The merge is pinned to that commit, so the
+// forge rejects a push that lands after the check.
+func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem) error {
+	forge, ok := s.forges.Get(adapterName)
+	if !ok {
+		return fmt.Errorf("pull request merger %q not configured", adapterName)
+	}
+	merger, ok := forge.(domain.PullRequestMerger)
+	if !ok {
+		return fmt.Errorf("pull request merger %q not configured", adapterName)
+	}
+	// Only merge PRs Flow linked to this item (opened via open_pr or
+	// reconciled via webhook/sync).
+	repo, num, err := s.linkedPullRequest(ctx, item.ID, adapterName)
+	if err != nil {
+		return fmt.Errorf("merge_pr: %w", err)
+	}
+	ref := fmt.Sprintf("%s%s#%d", mergeErrorPrefix, repo, num)
+
+	live, err := forge.GetPullRequest(ctx, repo, num)
+	if err != nil {
+		return fmt.Errorf("%s refused: could not read its current head, so nothing was merged. Try again in a minute: %w", ref, err)
+	}
+	if live.Merged {
+		return fmt.Errorf("%s: %w: it is already merged. Run `flow items sync %s` to update the item", ref, domain.ErrInvalidState, item.ID)
+	}
+	head, approved := normalizeSHA(live.HeadSHA), normalizeSHA(item.ApprovedCommit)
+	if head == "" {
+		return fmt.Errorf("%s refused: %w: the forge did not report its current head, so nothing was merged", ref, domain.ErrInvalidState)
+	}
+	if head != approved {
+		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrCommitNotApproved, describeUnapproved(ctx, forge, repo, item.ID, approved, head))
+	}
+
+	method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), instanceConfig(inst, adapterName).MergeMethod)
+	res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
+		Repo:        repo,
+		Number:      num,
+		SHA:         approved,
+		Method:      method,
+		CommitTitle: fmt.Sprintf("%s (#%d)", publicPRTitle(item), num),
+	})
+	if errors.Is(err, domain.ErrPullRequestChanged) {
+		return fmt.Errorf("%s: the pull request changed during the merge, so nothing was merged. Run `flow items sync %s`, then retry the merge: %w", ref, item.ID, err)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", ref, err)
+	}
+	fields := decodeFieldsMap(item.Fields)
+	fields["github_pr_merged"] = true
+	fields["github_pr_state"] = "closed"
+	fields["github_pr_head_sha"] = approved
+	if res.SHA != "" {
+		fields["github_pr_merge_sha"] = res.SHA
+	}
+	if err := s.saveItemFields(ctx, item, fields); err != nil {
+		return err
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type:       domain.AuditEventForgePRMerged,
+		WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{
+			"work_item_id": item.ID,
+			"adapter":      adapterName,
+			"repo":         repo,
+			"pr_number":    num,
+			"head_sha":     approved,
+			"merge_sha":    res.SHA,
+			"method":       method,
+		}),
+	})
+	return nil
+}
+
+// describeUnapproved says which commits await approval and how to approve them.
+func describeUnapproved(ctx context.Context, forge domain.GitForge, repo, itemID, approved, head string) string {
+	var b strings.Builder
+	b.WriteString("nothing was merged.\n")
+	if approved == "" {
+		fmt.Fprintf(&b, "Approved commit: none recorded\nNew head: %s\n", head)
+	} else {
+		fmt.Fprintf(&b, "Approved commit: %s\nNew head: %s\n", approved, head)
+		commits, total, err := listUnapproved(ctx, forge, repo, approved, head)
+		if err != nil {
+			log.Warn("list unapproved commits", "work_item", itemID, "repo", repo, "err", err)
+			b.WriteString("The unapproved commits could not be listed. The branch may have been force-pushed, so review the whole pull request.\n")
+		} else {
+			b.WriteString("Unapproved commits:\n")
+			for _, c := range commits {
+				fmt.Fprintf(&b, "  %s %s\n", cleanSHA(c.SHA), cleanText(c.Subject, 100))
+			}
+			if more := total - len(commits); more > 0 {
+				fmt.Fprintf(&b, "  and %d more\n", more)
+			}
+		}
+	}
+	fmt.Fprintf(&b, "Review the new head. To approve it, someone who may approve the publish gate runs:\n  %s\nThen retry the merge.", approveCommitCommand(itemID, head))
+	return b.String()
+}
+
+func listUnapproved(ctx context.Context, forge domain.GitForge, repo, approved, head string) ([]domain.ForgeCommit, int, error) {
+	lister, ok := forge.(domain.CommitLister)
+	if !ok {
+		return nil, 0, fmt.Errorf("%s cannot list commits", forge.Name())
+	}
+	commits, total, err := lister.ListCommitsBetween(ctx, repo, approved, head, maxListedCommits)
+	if err == nil && len(commits) == 0 {
+		err = errors.New("no commits returned")
+	}
+	return commits, total, err
+}
+
+// ApproveCommitRequest approves the current head of a work item's open pull
+// request.
+type ApproveCommitRequest struct {
+	WorkItemID string
+	// Commit is the full SHA the approver reviewed.
+	Commit string
+	// AgentID is the approver the client names. It is only audited and checked
+	// against the item's worker; permission goes by CallerIDs.
+	AgentID string
+	// CallerIDs are the names of the authenticated caller, canonical name first.
+	CallerIDs []string
+	Comment   string
+}
+
+// ApproveCommit makes req.Commit the commit Flow may merge for an item whose
+// pull request is open. It only reads from the forge, and the item keeps its
+// step. Errors:
+//   - domain.ErrValidation if Commit is not a full SHA
+//   - domain.ErrPermissionDenied if the caller is the item's worker or may not
+//     approve the publish gate
+//   - domain.ErrInvalidState if the item's pull request is not open, or its
+//     head is not Commit
+func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (*domain.WorkItem, error) {
+	commit := normalizeSHA(req.Commit)
+	if !fullSHA.MatchString(commit) {
+		return nil, fmt.Errorf("%w: commit must be a full commit SHA", domain.ErrValidation)
+	}
+	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
+	if err != nil {
+		return nil, err
+	}
+	_, tmpl, inst, err := s.loadCurrentContext(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseItemWorker(inst, w, req.CallerIDs, req.AgentID, "approve a commit"); err != nil {
+		return nil, err
+	}
+	for _, gate := range publishGates(tmpl) {
+		if gate.Approval != nil && gate.Approval.NoSelfApproval {
+			if err := refuseSelfApproval(w, append([]string{req.AgentID}, req.CallerIDs...)...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if !atOpenPRStep(tmpl, w.CurrentStepID) {
+		return nil, fmt.Errorf("%w: a commit can only be approved while the item's GitHub pull request is open. At a gate step, approve without a commit", domain.ErrInvalidState)
+	}
+	caller := req.CallerIDs[0]
+	l, err := s.loadLinkedOpenPR(ctx, w.ID, caller)
+	if err != nil {
+		return nil, err
+	}
+	head := normalizeSHA(l.pr.HeadSHA)
+	if head != commit {
+		return nil, fmt.Errorf("%w: the head of pull request %s#%d is %q, not %s, so nothing was approved. Review the current head, then approve that commit", domain.ErrInvalidState, l.repo, l.num, head, commit)
+	}
+
+	patch := &domain.WorkItemPatch{
+		ApprovedCommit: &commit,
+		FieldsPatch:    map[string]json.RawMessage{"github_pr_head_sha": mustMarshalJSON(commit)},
+	}
+	if mergeHookError(l.item) != "" {
+		patch.FieldsPatch["last_hook_error"] = nil
+	}
+	updated, err := s.store.PatchWorkItem(ctx, w.ID, patch)
+	if err != nil {
+		return nil, err
+	}
+	s.auditPR(ctx, l, domain.AuditEventForgeCommitApproved, caller, nil, map[string]any{
+		"old_commit":     l.item.ApprovedCommit,
+		"new_commit":     commit,
+		"actor":          caller,
+		"actor_agent_id": req.AgentID,
+		"comment":        req.Comment,
+	})
+	return updated, nil
+}
+
+// atOpenPRStep reports whether stepID is where items wait for their pull
+// request to merge: a merge_pr transition leaves it or an open_pr one enters it.
+func atOpenPRStep(tmpl *domain.WorkflowTemplate, stepID string) bool {
+	for _, tr := range tmpl.Transitions {
+		if (tr.FromStepID == stepID && transitionHasAction(tmpl, tr.ID, "merge_pr")) ||
+			(tr.ToStepID == stepID && transitionHasAction(tmpl, tr.ID, "open_pr")) {
+			return true
+		}
+	}
+	return false
+}
+
+// publishGates returns the gate steps left by a transition that opens a PR.
+func publishGates(tmpl *domain.WorkflowTemplate) []domain.Step {
+	var gates []domain.Step
+	for _, st := range tmpl.Steps {
+		for _, tr := range tmpl.Transitions {
+			if st.Type == domain.StepTypeGate && tr.FromStepID == st.ID && transitionHasAction(tmpl, tr.ID, "open_pr") {
+				gates = append(gates, st)
+				break
+			}
+		}
+	}
+	return gates
+}

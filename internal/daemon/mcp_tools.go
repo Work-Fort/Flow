@@ -280,10 +280,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// approve_work_item
 	s.AddTool(
 		mcp.NewTool("approve_work_item",
-			mcp.WithDescription("Approve a work item at a gate step."),
+			mcp.WithDescription("Approve a work item at a gate step, or, with commit, approve the new head of its open GitHub pull request for merging."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("agent_id", mcp.Required(), mcp.Description("Agent ID")),
 			mcp.WithString("comment", mcp.Description("Approval comment")),
+			mcp.WithString("commit", mcp.Description("Full SHA of the linked GitHub pull request's current head. Approves that commit for merging; the item keeps its step. Refused for the item's own worker.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -292,6 +293,20 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			}
 			agentID := req.GetString("agent_id", "")
 			comment := req.GetString("comment", "")
+
+			if _, ok := req.GetArguments()["commit"]; ok {
+				updated, err := deps.Svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
+					WorkItemID: id,
+					Commit:     req.GetString("commit", ""),
+					AgentID:    agentID,
+					CallerIDs:  callerIDs(ctx),
+					Comment:    comment,
+				})
+				if err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+				return jsonResult(updated)
+			}
 
 			updated, err := deps.Svc.ApproveItem(ctx, workflow.ApproveRequest{
 				WorkItemID: id,

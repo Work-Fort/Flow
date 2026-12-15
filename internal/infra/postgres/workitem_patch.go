@@ -44,9 +44,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	var w domain.WorkItem
 	var fieldsStr string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, created_at, updated_at
+		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
 		FROM work_items WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}
@@ -67,9 +67,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		fields = json.RawMessage("{}")
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, updated_at = $7
-		WHERE id = $8`,
-		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields),
+		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, approved_commit = $7, updated_at = $8
+		WHERE id = $9`,
+		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
 		domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
 	}
