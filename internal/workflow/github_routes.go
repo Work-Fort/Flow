@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// githubNotice is a message about one GitHub event.
+type githubNotice struct {
+	key  string // idempotency key without the channel
+	text string
+	wake bool // ping the configured handles
+	// items select channel and mentions; instanceWide also notifies the
+	// instance's own channel.
+	items        []*domain.WorkItem
+	instanceWide bool
+}
+
+// issueBodyTimeout bounds fetching an issue body; the item is created without
+// it when GitHub does not answer in time.
+const issueBodyTimeout = 15 * time.Second
+
+// failedRunWindow is how far back workflow_run records are searched to name
+// the workflows behind a failed CI result.
+const failedRunWindow = 30 * 24 * time.Hour
+
+var (
+	workItemRef    = regexp.MustCompile(`\bwi_[0-9a-fA-F]{4,}\b`)
+	githubRepoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+)
+
+// trustedAuthor reports whether a GitHub author association belongs to the
+// team. A missing association counts as an outsider.
+func trustedAuthor(association string) bool {
+	switch strings.ToUpper(strings.TrimSpace(association)) {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+		return true
+	}
+	return false
+}
+
+// routeGitHubEvent applies the state changes of one event and returns the
+// notice to post; nil means the event is only recorded.
+func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, ev *domain.UpstreamEvent) (*githubNotice, error) {
+	gh := instanceConfig(inst, "github")
+	// Prefer the configured spelling: external links are matched by it.
+	repo := strings.TrimSpace(ev.UpstreamRepo)
+	if !githubRepoName.MatchString(repo) || strings.EqualFold(repo, gh.Repo) {
+		repo = strings.TrimSpace(gh.Repo)
+	}
+	if repo == "" {
+		return nil, nil
+	}
+	var n *githubNotice
+	var err error
+	switch ev.Type {
+	case "issue":
+		if ev.Action == "opened" && ev.Number > 0 {
+			n, err = s.onIssueOpened(ctx, inst, repo, ev)
+		}
+	case "pull_request":
+		if ev.Number > 0 {
+			n, err = s.onPullRequest(ctx, inst, repo, ev)
+		}
+	case "review":
+		if ev.Result == "changes_requested" && trustedAuthor(ev.AuthorAssociation) && ev.Number > 0 {
+			var items []*domain.WorkItem
+			items, err = s.linkedItems(ctx, inst.ID, "pull_request", repo, ev.Number)
+			n = &githubNotice{wake: true, items: items,
+				text: fmt.Sprintf("🔁 Changes requested on PR %s by %s.%s", numberLink(repo, "pull", ev), mdCode(ev.Actor, 60), itemRefs(items))}
+		}
+	case "ci":
+		n, err = s.onCI(ctx, inst, gh, repo, ev)
+	case "release":
+		label := "Release"
+		if ev.Tag != "" {
+			label += " " + mdCode(ev.Tag, 100)
+		}
+		link := fmt.Sprintf("[%s](%s)", repo, safeURL(ev.URL, "https://github.com/"+repo+"/releases"))
+		switch ev.Action {
+		case "ready":
+			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready and its container image is built.", label, link)}
+		case "failed":
+			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
+		}
+	}
+	if err != nil || n == nil {
+		return nil, err
+	}
+	if n.key == "" {
+		n.key = "github:" + ev.ID
+	}
+	return n, nil
+}
+
+// onIssueOpened creates a triage item for issues from the team. For anyone
+// else only the link and author are posted, never their text.
+func (s *Service) onIssueOpened(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent) (*githubNotice, error) {
+	link := numberLink(repo, "issues", ev)
+	if !trustedAuthor(ev.AuthorAssociation) {
+		return &githubNotice{wake: true, text: fmt.Sprintf("🆕 New issue from outside the team: %s by %s.", link, mdCode(ev.Actor, 60))}, nil
+	}
+	item, err := s.ensureIssueItem(ctx, inst, repo, ev)
+	if err != nil {
+		return nil, err
+	}
+	n := &githubNotice{wake: true, text: fmt.Sprintf("🆕 New issue %s by %s: %s.", link, mdCode(ev.Actor, 60), mdCode(ev.Title, 160))}
+	if item.InstanceID == inst.ID {
+		n.items = []*domain.WorkItem{item}
+	}
+	n.text += itemRefs([]*domain.WorkItem{item})
+	return n, nil
+}
+
+// ensureIssueItem returns the work item linked to an issue, creating it in the
+// template's first step if there is none. Creating an item never starts a
+// worker. The item ID derives from the issue, so a retry after a crash between
+// creating and linking finds the same item.
+func (s *Service) ensureIssueItem(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent) (*domain.WorkItem, error) {
+	linked, err := s.linkedItems(ctx, "", "issue", repo, ev.Number)
+	if err != nil {
+		return nil, err
+	}
+	if len(linked) > 0 {
+		return linked[0], nil
+	}
+	extID := fmt.Sprintf("%s#%d", repo, ev.Number)
+	issueURL := safeURL(ev.URL, fmt.Sprintf("https://github.com/%s/issues/%d", repo, ev.Number))
+	sum := sha256.Sum256([]byte(inst.ID + "\n" + strings.ToLower(extID)))
+	id := "wi_" + hex.EncodeToString(sum[:6])
+
+	item, err := s.store.GetWorkItem(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		tmpl, terr := s.store.GetTemplate(ctx, inst.TemplateID)
+		if terr != nil {
+			return nil, terr
+		}
+		if len(tmpl.Steps) == 0 {
+			return nil, fmt.Errorf("template %s has no steps", tmpl.ID)
+		}
+		first := slices.MinFunc(tmpl.Steps, func(a, b domain.Step) int { return cmp.Compare(a.Position, b.Position) })
+		item = &domain.WorkItem{
+			ID: id, InstanceID: inst.ID, CurrentStepID: first.ID, Priority: domain.PriorityNormal,
+			Title:       cmp.Or(cleanText(ev.Title, 200), "GitHub issue "+extID),
+			Description: "GitHub issue: " + issueURL,
+			Fields: mustMarshalJSON(map[string]any{
+				"github_repo": repo, "github_issue_number": ev.Number,
+				"github_issue_url": issueURL, "github_issue_state": "open",
+				"requester": "github:" + cleanText(ev.Actor, 60),
+			}),
+		}
+		if body := s.issueBody(ctx, repo, ev.Number); body != "" {
+			item.Description += "\n\n" + body
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // do not keep a bodyless item because of a shutdown
+		}
+		err = s.store.CreateWorkItem(ctx, item)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create work item for issue %s: %w", extID, err)
+	}
+	if err := s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
+		WorkItemID: item.ID, ServiceType: "issue", Adapter: "github", ExternalID: extID, URL: issueURL,
+	}); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+// issueBody fetches an issue's body from GitHub; empty when unavailable.
+func (s *Service) issueBody(ctx context.Context, repo string, number int64) string {
+	forge, ok := s.forges.Get("github")
+	if !ok {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, issueBodyTimeout)
+	defer cancel()
+	issue, err := forge.GetIssue(ctx, repo, number)
+	if err != nil {
+		log.Warn("github issue body unavailable; creating the work item without it", "repo", repo, "issue", number, "err", err)
+		return ""
+	}
+	body := strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, issue.Body)
+	return truncate(strings.TrimSpace(body), 64<<10)
+}
+
+// onPullRequest reconciles linked items through HandleGitHubPRState, then
+// reports merges and closes, and wakes the Lead for PRs from outside the team.
+func (s *Service) onPullRequest(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent) (*githubNotice, error) {
+	trusted := trustedAuthor(ev.AuthorAssociation)
+	items, err := s.linkedItems(ctx, inst.ID, "pull_request", repo, ev.Number)
+	if err != nil {
+		return nil, err
+	}
+	// Only the team may bind a PR to a work item by naming it in the title.
+	if ref := workItemRef.FindString(ev.Title); len(items) == 0 && trusted && ref != "" {
+		item, err := s.store.GetWorkItem(ctx, ref)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil && item.InstanceID == inst.ID {
+			items = append(items, item)
+		}
+	}
+
+	pr := &domain.ForgePullRequest{Number: ev.Number, State: "open", URL: safeURL(ev.URL, fmt.Sprintf("https://github.com/%s/pull/%d", repo, ev.Number))}
+	known := true
+	switch ev.Action {
+	case "opened", "updated", "reopened":
+		pr.HeadSHA = ev.CommitSHA
+	case "closed":
+		pr.State, pr.HeadSHA = "closed", ev.CommitSHA
+	case "merged":
+		// commit_sha is the merge commit here, never the PR head.
+		pr.State, pr.Merged, pr.MergeSHA = "closed", true, ev.CommitSHA
+	default:
+		known = false
+	}
+	if known {
+		for i, item := range items {
+			current := int64Field(item.Fields, "github_pr_number")
+			if current > ev.Number || (current == ev.Number && !pr.Merged && boolField(item.Fields, "github_pr_merged")) {
+				continue // a newer PR replaced this one, or Flow already saw the merge
+			}
+			updated, _, err := s.HandleGitHubPRState(ctx, item.ID, pr, githubEventsActor)
+			if err != nil {
+				return nil, fmt.Errorf("reconcile %s: %w", item.ID, err)
+			}
+			items[i] = updated
+		}
+	}
+
+	link := numberLink(repo, "pull", ev)
+	switch ev.Action {
+	case "opened":
+		if !trusted && len(items) == 0 {
+			return &githubNotice{wake: true, text: fmt.Sprintf("🆕 New PR from outside the team: %s by %s.", link, mdCode(ev.Actor, 60))}, nil
+		}
+	case "merged", "closed":
+		icon := map[string]string{"merged": "🔀", "closed": "🚫"}[ev.Action]
+		text := fmt.Sprintf("%s PR %s %s", icon, link, ev.Action)
+		if trusted && ev.Title != "" {
+			text += ": " + mdCode(ev.Title, 160)
+		}
+		return &githubNotice{text: text + "." + itemRefs(items), items: items}, nil
+	}
+	return nil, nil
+}
+
+// onCI reports the overall result of a commit: failures on the trunk or on
+// tracked work, and successes a work item is waiting for.
+func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh forgeInstanceConfig, repo string, ev *domain.UpstreamEvent) (*githubNotice, error) {
+	failed := failedConclusion(ev.Result)
+	if ev.CommitSHA == "" || (!failed && ev.Result != "success") {
+		return nil, nil
+	}
+	trunk := ev.Branch != "" && ev.Branch == gh.DefaultBase
+	if gh.DefaultBase == "" {
+		trunk = ev.Branch == "main" || ev.Branch == "master"
+	}
+	// A fork's branch may share the name of ours, but is neither our trunk
+	// nor a tracked branch.
+	fork := ev.HeadRepo != "" && !strings.EqualFold(ev.HeadRepo, ev.UpstreamRepo)
+	trunk = trunk && !fork
+	all, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	var items []*domain.WorkItem
+	for _, it := range all {
+		open := !boolField(it.Fields, "github_pr_merged") && stringField(it.Fields, "github_pr_state") != "closed"
+		published := stringField(it.Fields, "published_commit")
+		head := firstNonEmpty(stringField(it.Fields, "github_pr_head_sha"), published)
+		switch {
+		case stringField(it.Fields, "github_pr_merge_sha") == ev.CommitSHA, open && head == ev.CommitSHA:
+			items = append(items, it)
+		case failed && open && head != "" && !trunk && !fork && ev.Branch != "" &&
+			firstNonEmpty(stringField(it.Fields, "upstream_branch"), stringField(it.Fields, "combine_branch")) == ev.Branch:
+			items = append(items, it) // a commit on a tracked branch that Flow has not seen yet
+		}
+	}
+	if len(items) == 0 && (!failed || !trunk) {
+		return nil, nil
+	}
+
+	n := &githubNotice{wake: true, items: items, instanceWide: failed && trunk}
+	// Without an attempt number the event ID tells changed results apart.
+	attempt := ev.ID
+	if ev.RunAttempt > 0 {
+		attempt = fmt.Sprint(ev.RunAttempt)
+	}
+	// The same commit can run on its PR branch and then on the trunk.
+	n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s:%s:%s", repo, ev.HeadRepo, ev.Branch, ev.CommitSHA, attempt, ev.Result)
+
+	where := fmt.Sprintf("[%s@%s](%s)", repo, cleanSHA(ev.CommitSHA), safeURL(ev.URL, "https://github.com/"+repo+"/actions"))
+	if ev.Branch != "" {
+		branch := ev.Branch
+		if fork {
+			branch = ev.HeadRepo + ":" + branch
+		}
+		where += " on " + mdCode(branch, 100)
+	}
+	if !failed {
+		n.text = fmt.Sprintf("✅ CI passed for %s.%s", where, itemRefs(items))
+		return n, nil
+	}
+	names, err := s.failedWorkflows(ctx, inst.ID, ev)
+	if err != nil {
+		return nil, err
+	}
+	n.text = fmt.Sprintf("❌ CI failed for %s.", where)
+	if len(names) > 0 {
+		n.text += " Failed: " + strings.Join(names, ", ") + "."
+	}
+	n.text += itemRefs(items)
+	return n, nil
+}
+
+func failedConclusion(result string) bool {
+	switch result {
+	case "failure", "timed_out", "startup_failure":
+		return true
+	}
+	return false
+}
+
+// failedWorkflows names the workflows whose latest recorded run attempt for
+// the commit failed.
+func (s *Service) failedWorkflows(ctx context.Context, instanceID string, ev *domain.UpstreamEvent) ([]string, error) {
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{
+		WorkflowID: instanceID, EventType: string(domain.AuditEventGitHubEventHandled), Since: time.Now().Add(-failedRunWindow),
+	})
+	if err != nil {
+		return nil, err
+	}
+	runs := map[int64]githubEventRecord{}
+	for _, e := range events {
+		var r githubEventRecord
+		if json.Unmarshal(e.Payload, &r) != nil || r.Type != "workflow_run" || r.Action != "completed" ||
+			r.CommitSHA != ev.CommitSHA || r.Branch != ev.Branch || !strings.EqualFold(r.HeadRepo, ev.HeadRepo) || !strings.EqualFold(r.UpstreamRepo, ev.UpstreamRepo) {
+			continue
+		}
+		if prev, ok := runs[r.RunID]; !ok || r.RunAttempt >= prev.RunAttempt {
+			runs[r.RunID] = r
+		}
+	}
+	var names []string
+	for _, r := range runs {
+		if failedConclusion(r.Result) && r.Title != "" {
+			names = append(names, mdCode(r.Title, 80))
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if extra := len(names) - 5; extra > 0 {
+		names = append(names[:5], fmt.Sprintf("%d more", extra))
+	}
+	return names, nil
+}
+
+// linkedItems returns the work items linked to a GitHub issue or PR, in one
+// instance or, when instanceID is empty, in any.
+func (s *Service) linkedItems(ctx context.Context, instanceID, serviceType, repo string, number int64) ([]*domain.WorkItem, error) {
+	links, err := s.store.ListExternalLinksByAdapter(ctx, "github", serviceType)
+	if err != nil {
+		return nil, err
+	}
+	extID := fmt.Sprintf("%s#%d", repo, number)
+	var out []*domain.WorkItem
+	for _, l := range links {
+		if !strings.EqualFold(l.ExternalID, extID) {
+			continue
+		}
+		item, err := s.store.GetWorkItem(ctx, l.WorkItemID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if instanceID == "" || item.InstanceID == instanceID {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+// postIssueCloseFailed tells the Lead that a linked GitHub issue stayed open.
+func (s *Service) postIssueCloseFailed(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, ref issueRef, cause error) {
+	if s.chat == nil || !instanceConfig(inst, "github").Events {
+		return
+	}
+	cfg, _ := runtimeConfig(inst)
+	channel := s.workerNotifyChannel(ctx, inst, cfg, item)
+	if channel == "" {
+		return
+	}
+	text := fmt.Sprintf("⚠️ Flow could not close %s#%d for %s: %s. Close it by hand.", ref.Repo, ref.Number, item.ID, mdCode(cause.Error(), 200))
+	if _, err := s.postNotice(context.WithoutCancel(ctx), inst,
+		domain.ChatNotice{Channel: channel, Content: text, Mentions: notifyMentions(inst, item)},
+		map[string]any{"work_item_id": item.ID}); err != nil {
+		log.Warn("issue close notice failed", "work_item", item.ID, "channel", channel, "err", err)
+	}
+}
+
+// noticeKey scopes an idempotency key to a channel, within Sharkfin's limit.
+func noticeKey(key, channel string) string {
+	k := key + ":" + channel
+	if len(k) > 255 {
+		sum := sha256.Sum256([]byte(k))
+		k = "github:sha256:" + hex.EncodeToString(sum[:])
+	}
+	return k
+}
+
+func itemRefs(items []*domain.WorkItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	return " Work item: " + strings.Join(ids, ", ") + "."
+}
+
+func numberLink(repo, kind string, ev *domain.UpstreamEvent) string {
+	return fmt.Sprintf("[%s#%d](%s)", repo, ev.Number, safeURL(ev.URL, fmt.Sprintf("https://github.com/%s/%s/%d", repo, kind, ev.Number)))
+}
+
+// safeURL returns raw if it is a plain https URL that cannot break out of a
+// Markdown link, otherwise fallback.
+func safeURL(raw, fallback string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(raw) > 500 ||
+		strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("<>()[]`\\\"", r) }) {
+		return fallback
+	}
+	return raw
+}
+
+func cleanSHA(sha string) string {
+	sha = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.ASCII_Hex_Digit, r) {
+			return r
+		}
+		return -1
+	}, sha)
+	return sha[:min(len(sha), 7)]
+}
+
+// cleanText makes untrusted text a bounded single line without control or
+// invisible formatting characters.
+func cleanText(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == unicode.ReplacementChar:
+			return -1
+		}
+		return r
+	}, s)
+	return truncate(strings.Join(strings.Fields(s), " "), n)
+}
+
+// mdCode renders untrusted text as inline code, so that links, mentions and
+// other markup in it stay inert.
+func mdCode(s string, n int) string {
+	s = strings.ReplaceAll(cleanText(s, n), "`", "'")
+	if s == "" {
+		return "(unknown)"
+	}
+	return "`" + s + "`"
+}
