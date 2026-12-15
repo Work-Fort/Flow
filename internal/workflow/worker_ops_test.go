@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,8 +88,42 @@ func (l *inspectingLauncher) vanish(itemID string) {
 }
 
 type recordingChat struct {
-	mu   sync.Mutex
-	msgs []string // "<channel>: <content>"
+	mu      sync.Mutex
+	msgs    []string // "<channel>: <content>"
+	notices []domain.ChatNotice
+	keys    map[string]bool
+	// unknown handles come back unresolved; postErr, when set, decides the
+	// outcome of a notice before it is delivered.
+	unknown []string
+	postErr func(domain.ChatNotice) error
+}
+
+func (c *recordingChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.postErr != nil {
+		if err := c.postErr(n); err != nil {
+			return nil, err
+		}
+	}
+	res := &domain.ChatNoticeResult{}
+	for _, m := range n.Mentions {
+		if slices.Contains(c.unknown, m) {
+			res.UnresolvedMentions = append(res.UnresolvedMentions, m)
+		}
+	}
+	if n.IdempotencyKey != "" {
+		if c.keys[n.IdempotencyKey] {
+			return res, nil
+		}
+		if c.keys == nil {
+			c.keys = map[string]bool{}
+		}
+		c.keys[n.IdempotencyKey] = true
+	}
+	c.msgs = append(c.msgs, n.Channel+": "+n.Content)
+	c.notices = append(c.notices, n)
+	return res, nil
 }
 
 func (c *recordingChat) PostMessage(_ context.Context, channel, content string, _ json.RawMessage) (int64, error) {

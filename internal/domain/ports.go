@@ -104,6 +104,7 @@ type Store interface {
 	APIKeyStore
 	VocabularyStore
 	WorkerTeardownStore
+	GitHubEventCursorStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
@@ -129,11 +130,35 @@ type ChatProvider interface {
 	// metadata may be nil.
 	PostMessage(ctx context.Context, channel, content string, metadata json.RawMessage) (int64, error)
 
+	// PostNotice sends a message that pings exactly n.Mentions, whatever its
+	// text contains, at most once per idempotency key. A message the service
+	// will never accept returns ErrValidation, ErrNotFound or ErrInvalidState;
+	// any other error may be retried with the same key.
+	PostNotice(ctx context.Context, n ChatNotice) (*ChatNoticeResult, error)
+
 	// CreateChannel creates a channel with the given name and visibility.
 	CreateChannel(ctx context.Context, name string, public bool) error
 
 	// JoinChannel joins the named channel.
 	JoinChannel(ctx context.Context, channel string) error
+}
+
+// ChatNotice is a message whose text may be untrusted.
+type ChatNotice struct {
+	Channel string
+	Content string
+	// Mentions lists the handles to ping; empty pings nobody.
+	Mentions []string
+	// IdempotencyKey, when set, makes repeats of the same notice harmless.
+	IdempotencyKey string
+}
+
+// ChatNoticeResult describes a delivered notice.
+type ChatNoticeResult struct {
+	MessageID int64
+	// UnresolvedMentions are the handles the chat service does not know, so
+	// nobody was pinged for them.
+	UnresolvedMentions []string
 }
 
 // AuditFilter is the combined filter for ListAuditEventsFiltered.

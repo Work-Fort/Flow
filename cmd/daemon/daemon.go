@@ -117,6 +117,7 @@ func NewCmd() *cobra.Command {
 	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
+	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
@@ -136,6 +137,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
+		"github-events-interval",
 	}
 	for _, k := range bindKeys {
 		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
@@ -391,6 +393,7 @@ func run() error {
 	serverCfg.BackgroundCtx = rootCtx
 	serverCfg.TeardownReconcileInterval = viper.GetDuration("nexus-teardown-reconcile-interval")
 	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
+	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
 	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken); err != nil {
 		return err

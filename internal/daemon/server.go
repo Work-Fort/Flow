@@ -64,9 +64,12 @@ type ServerConfig struct {
 	TeardownReconcileInterval time.Duration
 	// WorkerLivenessInterval is the worker liveness sweep period (<= 0
 	// disables it); WorkerSpawnGrace is how long a fresh worker is left alone.
-	WorkerLivenessInterval  time.Duration
-	WorkerSpawnGrace        time.Duration
-	WorkerDefaults          workflow.WorkerDefaults
+	WorkerLivenessInterval time.Duration
+	WorkerSpawnGrace       time.Duration
+	WorkerDefaults         workflow.WorkerDefaults
+	// GitHubEventsInterval is how often opted-in instances read Combine's
+	// upstream event feed (<= 0 disables it). Requires BackgroundCtx.
+	GitHubEventsInterval    time.Duration
 	BotKeysDir              string
 	Dispatcher              domain.BotDispatcher
 	Chat                    domain.ChatProvider
@@ -175,6 +178,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
 		}
+	}
+
+	if cfg.BackgroundCtx != nil {
+		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {

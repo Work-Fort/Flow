@@ -237,6 +237,18 @@ const (
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
 	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	// AuditEventGitHubEventHandled records one event of Combine's upstream
+	// feed and what Flow did with it.
+	AuditEventGitHubEventHandled AuditEventType = "github_event_handled"
+	// AuditEventGitHubEventsLost means events expired from the feed before
+	// Flow read them.
+	AuditEventGitHubEventsLost AuditEventType = "github_events_lost"
+	// AuditEventGitHubFeedReset means the feed restarted below Flow's cursor
+	// and is read again from the beginning.
+	AuditEventGitHubFeedReset AuditEventType = "github_feed_reset"
+	// AuditEventChatMentionUnresolved means a notice was delivered but the
+	// listed handles are unknown to the chat service, so nobody was woken.
+	AuditEventChatMentionUnresolved AuditEventType = "chat_mention_unresolved"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

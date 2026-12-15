@@ -667,7 +667,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	if len(details) > 0 {
 		what += " (" + strings.Join(details, ", ") + ")"
 	}
-	s.postWorkerNotice(ctx, p.NotifyChannel, item, what)
+	s.postWorkerNotice(ctx, inst, p.NotifyChannel, item, what)
 }
 
 // snapshotWorkerLogs returns the bounded tail of a worker's logs. An
@@ -729,8 +729,9 @@ func (s *Service) workerNotifyChannel(ctx context.Context, inst *domain.Workflow
 	return ""
 }
 
-// postWorkerNotice posts a worker failure notice with recovery hints.
-func (s *Service) postWorkerNotice(ctx context.Context, channel string, item *domain.WorkItem, what string) {
+// postWorkerNotice posts a worker failure notice with recovery hints, pinging
+// the configured handles.
+func (s *Service) postWorkerNotice(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, what string) {
 	if s.chat == nil || channel == "" {
 		log.Info("worker notice not posted (no chat provider or channel)", "work_item", item.ID, "channel", channel)
 		return
@@ -738,9 +739,10 @@ func (s *Service) postWorkerNotice(ctx context.Context, channel string, item *do
 	title := strings.TrimSpace(strings.Split(item.Title, "\n")[0])
 	msg := fmt.Sprintf("⚠️ Flow worker for %s (%s) %s.\nLogs: `flow items worker logs %s` · Restart: `flow items worker restart %s`",
 		item.ID, truncate(title, 120), what, item.ID, item.ID)
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerNoticeTimeout)
-	defer cancel()
-	if _, err := s.chat.PostMessage(pctx, channel, msg, nil); err != nil {
+	_, err := s.postNotice(context.WithoutCancel(ctx), inst,
+		domain.ChatNotice{Channel: channel, Content: msg, Mentions: notifyMentions(inst, item)},
+		map[string]any{"work_item_id": item.ID})
+	if err != nil {
 		log.Warn("worker notice failed", "work_item", item.ID, "channel", channel, "err", err)
 	}
 }

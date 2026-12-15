@@ -89,6 +89,9 @@ type runtimeInstanceConfig struct {
 	NetworkID string `json:"network_id,omitempty"`
 	// NotifyChannel is the chat channel for worker failure notices.
 	NotifyChannel string `json:"notify_channel,omitempty"`
+	// NotifyMentions lists the chat handles pinged by worker and GitHub
+	// notices. The item field notify_mentions overrides it.
+	NotifyMentions handleList `json:"notify_mentions,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -508,6 +511,6 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 	// automatically, so the notice below is posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
-		s.postWorkerNotice(ctx, channel, item, "failed to start: "+truncate(err.Error(), 400))
+		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400))
 	}
 }

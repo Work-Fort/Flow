@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// DefaultGitHubEventsInterval is how often opted-in instances read their
+// repository's upstream event feed.
+const DefaultGitHubEventsInterval = 30 * time.Second
+
+const (
+	githubEventsActor = "system:github-events"
+
+	githubEventsPageSize = 100
+	// githubEventsMaxPages bounds one instance's share of a poll; the next
+	// poll continues from the cursor.
+	githubEventsMaxPages = 20
+	// githubEventsPollTimeout bounds one instance's poll, so an unresponsive
+	// service cannot starve the other instances.
+	githubEventsPollTimeout = 2 * time.Minute
+)
+
+// RunGitHubEvents reads the upstream event feeds of every opted-in instance
+// until ctx ends. An instance opts in with "events": true in its github config.
+func (s *Service) RunGitHubEvents(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failing := map[string]string{} // instance ID -> last logged error
+	for {
+		for id, err := range s.PollGitHubEvents(ctx) {
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err == nil:
+				if failing[id] != "" {
+					log.Info("github events recovered", "instance", id)
+					delete(failing, id)
+				}
+			case failing[id] != err.Error():
+				failing[id] = err.Error()
+				log.Warn("github events: poll stopped; will retry from the same event", "instance", id, "err", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// PollGitHubEvents reads each opted-in instance's feed once and returns the
+// outcome per instance ID. One failing instance does not affect the others.
+func (s *Service) PollGitHubEvents(ctx context.Context) map[string]error {
+	out := map[string]error{}
+	list, err := s.store.ListInstances(ctx, "")
+	if err != nil {
+		out[""] = fmt.Errorf("list instances: %w", err)
+		return out
+	}
+	out[""] = nil
+	for _, l := range list {
+		if l.Status != domain.InstanceStatusActive {
+			continue
+		}
+		inst, err := s.store.GetInstance(ctx, l.ID) // the list omits integration configs
+		if err != nil {
+			out[l.ID] = err
+			continue
+		}
+		if !instanceConfig(inst, "github").Events {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, githubEventsPollTimeout)
+		out[inst.ID] = s.readGitHubEvents(pctx, inst)
+		cancel()
+	}
+	return out
+}
+
+// readGitHubEvents handles the unread events of one instance in order. The
+// cursor moves past an event only after it was handled, so a failure or a
+// restart repeats at most that event, and handling an event twice is harmless.
+func (s *Service) readGitHubEvents(ctx context.Context, inst *domain.WorkflowInstance) error {
+	if s.chat == nil {
+		// Reading without chat would silently drop the notices.
+		return errors.New("no chat provider is configured")
+	}
+	feed, ok := s.forges.EventFeed("combine")
+	if !ok {
+		return errors.New("no Combine adapter is configured (set --combine-url)")
+	}
+	repo := strings.TrimSpace(instanceConfig(inst, "combine").Repo)
+	if repo == "" {
+		return errors.New("the instance has no combine repo")
+	}
+
+	cur, err := s.store.GetGitHubEventCursor(ctx, inst.ID, repo)
+	if errors.Is(err, domain.ErrNotFound) {
+		cur = &domain.GitHubEventCursor{InstanceID: inst.ID, Repo: repo}
+	} else if err != nil {
+		return err
+	}
+
+	for range githubEventsMaxPages {
+		page, err := feed.ListUpstreamEvents(ctx, repo, cur.After, githubEventsPageSize)
+		if err != nil {
+			return fmt.Errorf("read feed: %w", err)
+		}
+		newFeed := page.FeedID != "" && page.FeedID != cur.FeedID
+		if (newFeed && cur.FeedID != "") || (page.LatestSeq != nil && *page.LatestSeq < cur.After) {
+			log.Warn("github event feed was reset; reading it again from the start", "instance", inst.ID, "repo", repo, "cursor", cur.After)
+			s.auditFeed(ctx, inst, domain.AuditEventGitHubFeedReset, map[string]any{"repo": repo, "after": cur.After, "old_feed_id": cur.FeedID, "feed_id": page.FeedID})
+			cur.After, cur.FeedID = 0, page.FeedID
+			if err := s.store.PutGitHubEventCursor(ctx, cur); err != nil {
+				return err
+			}
+			continue
+		}
+		if newFeed {
+			cur.FeedID = page.FeedID // first contact; saved with the next write
+		}
+		if cur.After > 0 && page.OldestSeq > cur.After+1 {
+			log.Error("github events expired before Flow read them", "instance", inst.ID, "repo", repo, "from", cur.After+1, "to", page.OldestSeq-1)
+			s.auditFeed(ctx, inst, domain.AuditEventGitHubEventsLost, map[string]any{"repo": repo, "from_seq": cur.After + 1, "to_seq": page.OldestSeq - 1})
+			cur.After = page.OldestSeq - 1
+			if err := s.store.PutGitHubEventCursor(ctx, cur); err != nil {
+				return err
+			}
+		}
+
+		start := cur.After
+		for i := range page.Events {
+			ev := &page.Events[i]
+			if ev.Seq <= cur.After {
+				continue
+			}
+			recorded := domain.NormalizeTimestamp(ev.RecordedAt)
+			silent := ev.Backfill || !cur.Primed || (!ev.RecordedAt.IsZero() && !recorded.After(cur.BaselineAt))
+			if err := s.handleGitHubEvent(ctx, inst, repo, ev, silent); err != nil {
+				return fmt.Errorf("event %d (%s): %w", ev.Seq, cleanText(ev.ID, 100), err)
+			}
+			cur.After = ev.Seq
+			if !cur.Primed && !ev.RecordedAt.IsZero() && recorded.After(cur.BaselineAt) {
+				cur.BaselineAt = recorded
+			}
+			if err := s.store.PutGitHubEventCursor(ctx, cur); err != nil {
+				return err
+			}
+		}
+
+		caughtUp := !page.HasMore
+		if newFeed || page.NextAfter > cur.After || (caughtUp && !cur.Primed) {
+			cur.After = max(cur.After, page.NextAfter)
+			cur.Primed = cur.Primed || caughtUp
+			if err := s.store.PutGitHubEventCursor(ctx, cur); err != nil {
+				return err
+			}
+		}
+		if caughtUp {
+			return nil
+		}
+		if cur.After <= start {
+			return fmt.Errorf("feed reports more events after %d but returned none", cur.After)
+		}
+	}
+	return nil
+}
+
+func (s *Service) auditFeed(ctx context.Context, inst *domain.WorkflowInstance, typ domain.AuditEventType, payload map[string]any) {
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, AgentID: githubEventsActor, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
+}
+
+// githubEventRecord is the audit payload of one handled event. Later ci
+// events use the workflow_run records to name the workflows that failed.
+type githubEventRecord struct {
+	Repo              string               `json:"repo"`
+	Seq               int64                `json:"seq"`
+	EventID           string               `json:"event_id"`
+	UpstreamRepo      string               `json:"upstream_repo"`
+	Type              string               `json:"event_type"`
+	Action            string               `json:"action"`
+	Result            string               `json:"result,omitempty"`
+	OccurredAt        time.Time            `json:"occurred_at,omitzero"`
+	Actor             string               `json:"actor,omitempty"`
+	AuthorAssociation string               `json:"author_association,omitempty"`
+	URL               string               `json:"url,omitempty"`
+	Title             string               `json:"title,omitempty"`
+	CommitSHA         string               `json:"commit_sha,omitempty"`
+	Branch            string               `json:"branch,omitempty"`
+	HeadRepo          string               `json:"head_repo,omitempty"`
+	Number            int64                `json:"number,omitempty"`
+	RunID             int64                `json:"run_id,omitempty"`
+	RunAttempt        int64                `json:"run_attempt,omitempty"`
+	Tag               string               `json:"tag,omitempty"`
+	Silent            bool                 `json:"silent,omitempty"`
+	WorkItemIDs       []string             `json:"work_item_ids,omitempty"`
+	Deliveries        []githubEventDeliver `json:"deliveries,omitempty"`
+}
+
+// githubEventDeliver is the outcome of one notice. Error is set when the chat
+// service rejected it for good.
+type githubEventDeliver struct {
+	Channel            string   `json:"channel"`
+	Mentions           []string `json:"mentions"`
+	UnresolvedMentions []string `json:"unresolved_mentions,omitempty"`
+	Error              string   `json:"error,omitempty"`
+}
+
+// handleGitHubEvent applies one event and records it. A returned error means
+// the event must be retried. Silent events are only recorded.
+func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
+	rec := githubEventRecord{
+		Repo: repo, Seq: ev.Seq, EventID: ev.ID, UpstreamRepo: ev.UpstreamRepo,
+		Type: ev.Type, Action: ev.Action, Result: ev.Result, OccurredAt: ev.OccurredAt,
+		Actor: cleanText(ev.Actor, 100), AuthorAssociation: ev.AuthorAssociation, URL: ev.URL, Title: cleanText(ev.Title, 200),
+		CommitSHA: ev.CommitSHA, Branch: ev.Branch, HeadRepo: ev.HeadRepo, Number: ev.Number,
+		RunID: ev.RunID, RunAttempt: ev.RunAttempt, Tag: ev.Tag, Silent: silent,
+	}
+	if !silent {
+		n, err := s.routeGitHubEvent(ctx, inst, ev)
+		if err != nil {
+			return err
+		}
+		if n != nil {
+			for _, it := range n.items {
+				rec.WorkItemIDs = append(rec.WorkItemIDs, it.ID)
+			}
+			if rec.Deliveries, err = s.deliverGitHubNotice(ctx, inst, ev, n); err != nil {
+				return err
+			}
+		}
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type: domain.AuditEventGitHubEventHandled, AgentID: githubEventsActor, WorkflowID: inst.ID, Payload: mustMarshalJSON(rec),
+	})
+	return nil
+}
+
+// deliverGitHubNotice posts n once per channel. Rejected notices are recorded
+// and skipped, because retrying them would block the feed forever; any other
+// failure is returned so the event is retried.
+func (s *Service) deliverGitHubNotice(ctx context.Context, inst *domain.WorkflowInstance, ev *domain.UpstreamEvent, n *githubNotice) ([]githubEventDeliver, error) {
+	targets := s.noticeTargets(ctx, inst, n)
+	if len(targets) == 0 {
+		log.Warn("github notice not posted: no channel resolves for the instance", "instance", inst.ID, "event", ev.ID)
+	}
+	var out []githubEventDeliver
+	for _, t := range targets {
+		if n.wake && len(t.Mentions) == 0 {
+			log.Warn("github notice pings nobody: notify_mentions is empty", "instance", inst.ID, "channel", t.Channel, "event", ev.ID)
+		}
+		res, err := s.postNotice(ctx, inst, domain.ChatNotice{
+			Channel: t.Channel, Content: n.text, Mentions: t.Mentions,
+			IdempotencyKey: noticeKey(n.key, t.Channel),
+		}, map[string]any{"event_id": ev.ID})
+		d := t
+		switch {
+		case err == nil:
+			d.UnresolvedMentions = res.UnresolvedMentions
+		case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrInvalidState):
+			log.Error("github notice rejected; skipping it", "instance", inst.ID, "channel", t.Channel, "event", ev.ID, "err", err)
+			d.Error = truncate(err.Error(), 400)
+		default:
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// noticeTargets resolves the channels and mentions of n, merging work items
+// that share a channel into one notice.
+func (s *Service) noticeTargets(ctx context.Context, inst *domain.WorkflowInstance, n *githubNotice) []githubEventDeliver {
+	cfg, _ := runtimeConfig(inst)
+	items := n.items
+	if len(items) == 0 || n.instanceWide {
+		items = append([]*domain.WorkItem{{}}, items...)
+	}
+	var out []githubEventDeliver
+	for _, it := range items {
+		channel := s.workerNotifyChannel(ctx, inst, cfg, it)
+		if channel == "" {
+			continue
+		}
+		i := 0
+		for i < len(out) && out[i].Channel != channel {
+			i++
+		}
+		if i == len(out) {
+			out = append(out, githubEventDeliver{Channel: channel, Mentions: []string{}})
+		}
+		if n.wake {
+			all := make([]any, 0)
+			for _, h := range append(out[i].Mentions, notifyMentions(inst, it)...) {
+				all = append(all, h)
+			}
+			out[i].Mentions = toHandles(all)
+		}
+	}
+	return out
+}

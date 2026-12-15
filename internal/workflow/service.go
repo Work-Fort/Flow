@@ -513,6 +513,9 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	if pr.HeadSHA != "" {
 		fields["github_pr_head_sha"] = pr.HeadSHA
 	}
+	if pr.Merged && pr.MergeSHA != "" {
+		fields["github_pr_merge_sha"] = pr.MergeSHA
+	}
 	if err := s.saveItemFields(ctx, w, fields); err != nil {
 		return nil, false, err
 	}
