@@ -508,6 +508,6 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 	// automatically, so the notice below is posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
-		s.postWorkerNotice(ctx, channel, item, "failed to start: "+truncate(err.Error(), 400))
+		s.postWorkerNotice(ctx, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))
 	}
 }

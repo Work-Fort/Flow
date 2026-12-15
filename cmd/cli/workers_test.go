@@ -36,8 +36,14 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "snapshot")
 			_, _ = io.WriteString(w, "panic: boom\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_empty/worker/logs":
+			w.Header().Set("X-Flow-Log-Source", "live")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker":
+			worker["work_item_id"], worker["crash_log_available"] = "wi_none", false
+			worker["crash_log_error"] = "the runtime returned an empty log"
+			_ = json.NewEncoder(w).Encode(worker)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker/logs":
-			http.Error(w, `{"detail":"no live or snapshotted logs"}`, http.StatusNotFound)
+			http.Error(w, `{"detail":"no live or snapshotted logs (the runtime returned an empty log)"}`, http.StatusNotFound)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/items/wi_1/worker/"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"work_item_id": "wi_1", "action": strings.TrimPrefix(r.URL.Path, "/v1/items/wi_1/worker/"), "queued": true})
 		default:
@@ -107,8 +113,16 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	if last := (*seen)[len(*seen)-1]; last != "GET /v1/items/wi_1/worker/logs?follow=true&tail=50" {
 		t.Fatalf("logs request = %s", last)
 	}
-	if _, _, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_none"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, _, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_none"); err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "returned an empty log") {
 		t.Fatalf("missing logs err = %v", err)
+	}
+	out, errOut, err = runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_empty")
+	if err != nil || out != "" || !strings.Contains(errOut, "no logs were returned by the server") {
+		t.Fatalf("empty logs = %q / %q, %v", out, errOut, err)
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_none")
+	if err != nil || !strings.Contains(out, "none: the runtime returned an empty log") || strings.Contains(out, "flow items worker logs") {
+		t.Fatalf("inspect without crash log = %q, %v", out, err)
 	}
 
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "restart", "wi_1")
