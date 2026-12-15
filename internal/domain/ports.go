@@ -16,6 +16,10 @@ type TemplateStore interface {
 	ListTemplates(ctx context.Context) ([]*WorkflowTemplate, error)
 	UpdateTemplate(ctx context.Context, t *WorkflowTemplate) error
 	DeleteTemplate(ctx context.Context, id string) error
+	// GetStep and GetTransition look up a single row by ID, returning
+	// ErrNotFound when it does not exist.
+	GetStep(ctx context.Context, id string) (*Step, error)
+	GetTransition(ctx context.Context, id string) (*Transition, error)
 }
 
 type InstanceStore interface {
@@ -36,6 +40,11 @@ type WorkItemStore interface {
 	// ListWorkItemsByProject returns all work items for instances bound to the given project.
 	ListWorkItemsByProject(ctx context.Context, projectID string) ([]*WorkItem, error)
 	UpdateWorkItem(ctx context.Context, w *WorkItem) error
+	// PatchWorkItem applies p to the stored work item atomically
+	// (read, check ExpectedUpdatedAt, apply, write in one transaction)
+	// and returns the updated item. Returns ErrStaleWrite when
+	// p.ExpectedUpdatedAt is set and does not match the stored row.
+	PatchWorkItem(ctx context.Context, id string, p *WorkItemPatch) (*WorkItem, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

@@ -46,11 +46,14 @@ type ServerConfig struct {
 	MTLSConfig    *flowauth.MTLSConfig
 	// Policy is a *policy.Manager in the daemon, which also enables the
 	// /v1/policy routes.
-	Policy         policy.Provider
-	RequireAuth    bool
-	ServiceToken   string
-	PylonURL       string
-	PylonServices  PylonServices
+	Policy        policy.Provider
+	RequireAuth   bool
+	ServiceToken  string
+	PylonURL      string
+	PylonServices PylonServices
+	// Sharkfin, when its BaseURL is set, addresses Sharkfin directly
+	// instead of discovering it through Pylon.
+	Sharkfin       sharkfininfra.Config
 	WebhookBaseURL string
 	Health         *HealthService
 	Store          domain.Store
@@ -61,13 +64,17 @@ type ServerConfig struct {
 	// BackgroundCtx, when set, runs the worker teardown reconciler until it ends.
 	BackgroundCtx             context.Context
 	TeardownReconcileInterval time.Duration
-	WorkerDefaults            workflow.WorkerDefaults
-	BotKeysDir                string
-	Dispatcher                domain.BotDispatcher
-	Chat                      domain.ChatProvider
-	Forges                    *domain.ForgeRegistry
-	GitHubWebhookSecret       string
-	GitHubWebhookSecretFile   string
+	// WorkerLivenessInterval is the worker liveness sweep period (<= 0
+	// disables it); WorkerSpawnGrace is how long a fresh worker is left alone.
+	WorkerLivenessInterval  time.Duration
+	WorkerSpawnGrace        time.Duration
+	WorkerDefaults          workflow.WorkerDefaults
+	BotKeysDir              string
+	Dispatcher              domain.BotDispatcher
+	Chat                    domain.ChatProvider
+	Forges                  *domain.ForgeRegistry
+	GitHubWebhookSecret     string
+	GitHubWebhookSecretFile string
 }
 
 type storeKeyLookup struct {
@@ -141,21 +148,21 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
 		}
 
-		if sharkfinSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Sharkfin); err == nil {
-			a := sharkfininfra.New(sharkfinSvc.BaseURL, cfg.ServiceToken)
-			chatAdapter = a
-			if err := a.Register(startupCtx); err != nil {
-				log.Warn("sharkfin register failed", "err", err)
+		if cfg.Sharkfin.BaseURL == "" {
+			if sharkfinSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Sharkfin); err == nil {
+				chatAdapter = sharkfininfra.New(sharkfinSvc.BaseURL, cfg.ServiceToken)
+				registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
+			} else {
+				log.Warn("sharkfin not found in Pylon, chat disabled", "err", err)
 			}
-			if cfg.WebhookBaseURL != "" {
-				callbackURL := strings.TrimRight(cfg.WebhookBaseURL, "/") + "/v1/webhooks/sharkfin"
-				if _, err := a.RegisterWebhook(startupCtx, callbackURL); err != nil {
-					log.Warn("sharkfin register webhook failed", "err", err)
-				}
-			}
-		} else {
-			log.Warn("sharkfin not found in Pylon, chat disabled", "err", err)
 		}
+	}
+	if cfg.Sharkfin.BaseURL != "" {
+		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer startupCancel()
+		chatAdapter = sharkfininfra.NewWithConfig(cfg.Sharkfin)
+		registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
+		log.Info("sharkfin chat enabled", "mtls", cfg.Sharkfin.ClientCertFile != "", "api_key", cfg.Sharkfin.APIKey != "")
 	}
 
 	svc := workflow.New(cfg.Store, identityProvider)
@@ -166,7 +173,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithForges(cfg.Forges)
 	}
 	if cfg.Workers != nil {
-		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults)
+		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace)
 		// On this service, so reconciliation shares the per-item queue.
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
@@ -211,6 +218,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerKeyRoutes(api, cfg.Store, authz)
 	registerAgentRoutes(api, hiveAgentClient, authz)
 	registerAuditRoutes(api, cfg.Store, authz)
+	registerRefRoutes(api, cfg.Store, authz)
+	registerWorkerRoutes(api, svc, authz)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
@@ -237,6 +246,20 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	return mux, sch, authz
 }
 
+// registerSharkfin registers Flow as a Sharkfin service bot and, when Flow
+// is reachable, its webhook. Failures only disable inbound chat events.
+func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBaseURL string) {
+	if err := a.Register(ctx); err != nil {
+		log.Warn("sharkfin register failed", "err", err)
+	}
+	if webhookBaseURL != "" {
+		callbackURL := strings.TrimRight(webhookBaseURL, "/") + "/v1/webhooks/sharkfin"
+		if _, err := a.RegisterWebhook(ctx, callbackURL); err != nil {
+			log.Warn("sharkfin register webhook failed", "err", err)
+		}
+	}
+}
+
 // NewServer creates and configures the primary HTTP server.
 func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 	mainSrv, _, sch, _ := NewServers(ServerConfig{
@@ -249,6 +272,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		ServiceToken:            cfg.ServiceToken,
 		PylonURL:                cfg.PylonURL,
 		PylonServices:           cfg.PylonServices,
+		Sharkfin:                cfg.Sharkfin,
 		WebhookBaseURL:          cfg.WebhookBaseURL,
 		Health:                  cfg.Health,
 		Store:                   cfg.Store,

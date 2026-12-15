@@ -73,6 +73,7 @@ func newItemsCmd() *cobra.Command {
 		newItemsLinksCmd(opts),
 		newItemsLinkCmd(opts),
 		newItemsSyncCmd(opts),
+		newItemsWorkerCmd(opts),
 	)
 	return cmd
 }
@@ -207,10 +208,10 @@ func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
-	var title, desc, descFile, agentID, fieldsInline, fieldsFile string
+	var title, desc, descFile, agentID, fieldsInline, fieldsFile, priority, fieldsPatchInline, fieldsPatchFile, expectedUpdatedAt string
 	cmd := &cobra.Command{
 		Use:   "update <item-id>",
-		Short: "Update a work item's title, description, assignee, or fields",
+		Short: "Update a work item's title, description, assignee, priority, or fields",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
@@ -221,9 +222,22 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			fieldsPatchRaw, fieldsPatchSet, err := readJSONInput(fieldsPatchInline, fieldsPatchFile, c.Flags().Changed("fields-patch"), c.Flags().Changed("fields-patch-file"), c.InOrStdin())
+			if err != nil {
+				return err
+			}
 			payload := map[string]any{}
-			if title != "" {
+			if c.Flags().Changed("title") {
 				payload["title"] = title
+			}
+			if c.Flags().Changed("priority") {
+				payload["priority"] = priority
+			}
+			if fieldsPatchSet && len(fieldsPatchRaw) > 0 {
+				payload["fields_patch"] = fieldsPatchRaw
+			}
+			if expectedUpdatedAt != "" {
+				payload["expected_updated_at"] = expectedUpdatedAt
 			}
 			if descSet {
 				payload["description"] = resolvedDesc
@@ -256,6 +270,10 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Assigned agent ID (empty string unassigns)")
 	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of fields")
 	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	cmd.Flags().StringVar(&priority, "priority", "", "Priority (critical, high, normal, low)")
+	cmd.Flags().StringVar(&fieldsPatchInline, "fields-patch", "", "JSON object merged per key onto existing fields (null deletes a key)")
+	cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read fields-patch JSON from file (or - for stdin)")
+	cmd.Flags().StringVar(&expectedUpdatedAt, "expected-updated-at", "", "Refuse the update (409) unless the item's updated_at equals this RFC3339 timestamp")
 	return cmd
 }
 

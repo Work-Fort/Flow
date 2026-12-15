@@ -68,8 +68,25 @@ func NewMiddleware(opts MiddlewareOptions) func(http.Handler) http.Handler {
 				writeAuthError(w, http.StatusUnauthorized, "invalid token")
 				return
 			}
+			if !scopeAllows(id.RestrictedScope, r) {
+				writeAuthError(w, http.StatusForbidden, "token audience restricted to POST /v1/refs")
+				return
+			}
 			next.ServeHTTP(w, r.WithContext(ContextWithIdentity(r.Context(), id)))
 		})
+	}
+}
+
+// scopeAllows reports whether an identity with the given restricted scope may
+// make request r. Unknown scopes are denied.
+func scopeAllows(scope string, r *http.Request) bool {
+	switch scope {
+	case "":
+		return true
+	case RestrictedScopeRefs:
+		return r.Method == http.MethodPost && r.URL.Path == "/v1/refs"
+	default:
+		return false
 	}
 }
 

@@ -45,8 +45,11 @@ type WorkflowTemplate struct {
 	Transitions      []Transition      `json:"transitions"`
 	RoleMappings     []RoleMapping     `json:"role_mappings"`
 	IntegrationHooks []IntegrationHook `json:"integration_hooks"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
+	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
+	// stores and returns it verbatim and never interprets its contents.
+	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 type Step struct {
@@ -105,8 +108,11 @@ type WorkflowInstance struct {
 	Name               string              `json:"name"`
 	Status             InstanceStatus      `json:"status"`
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
+	// stores and returns it verbatim and never interprets its contents.
+	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 type IntegrationConfig struct {
@@ -221,9 +227,19 @@ const (
 	// AuditEventWorkerTeardownWedged means Flow gave up: an operator has to
 	// remove the worker's resources.
 	AuditEventWorkerTeardownWedged AuditEventType = "worker_teardown_wedged"
-	AuditEventPolicyUpdated        AuditEventType = "policy_updated"
-	AuditEventPolicyImported       AuditEventType = "policy_imported"
-	AuditEventPolicyRolledBack     AuditEventType = "policy_rolled_back"
+	// AuditEventWorkerExited records a worker found stopped while its work
+	// item still needed it, with a snapshot of its last log lines.
+	AuditEventWorkerExited AuditEventType = "worker_exited"
+	// AuditEventWorkerReaped records a worker that disappeared (reaped by the
+	// runtime or removed externally) while its work item still needed it.
+	AuditEventWorkerReaped AuditEventType = "worker_reaped"
+	// AuditEventWorkerRestarted and AuditEventWorkerStopped record operator
+	// actions; a stop suppresses silent-death notices until the next spawn.
+	AuditEventWorkerRestarted  AuditEventType = "worker_restarted"
+	AuditEventWorkerStopped    AuditEventType = "worker_stopped"
+	AuditEventPolicyUpdated    AuditEventType = "policy_updated"
+	AuditEventPolicyImported   AuditEventType = "policy_imported"
+	AuditEventPolicyRolledBack AuditEventType = "policy_rolled_back"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

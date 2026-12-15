@@ -27,6 +27,7 @@ func Commands() []*cobra.Command {
 		newTemplatesCmd(),
 		newInstancesCmd(),
 		newItemsCmd(),
+		newWorkersCmd(),
 		newApproveCmd(),
 		newRejectCmd(),
 		newAccessCmd(),
@@ -109,6 +110,26 @@ func readTextInput(inline, filePath string, inlineChanged, fileChanged bool, std
 		return inline, true, nil
 	}
 	return "", false, nil
+}
+
+// addUIConfigFlags registers --ui-config / --ui-config-file on cmd.
+func addUIConfigFlags(cmd *cobra.Command, inline, file *string) {
+	cmd.Flags().StringVar(inline, "ui-config", "", "Opaque UI config JSON object (or null to clear)")
+	cmd.Flags().StringVar(file, "ui-config-file", "", "Read UI config JSON from file (or - for stdin)")
+}
+
+// readUIConfig reads --ui-config / --ui-config-file. set is false when
+// neither flag was given. The value is passed through verbatim; the
+// server validates that it is a JSON object or null.
+func readUIConfig(c *cobra.Command, inline, file string) (json.RawMessage, bool, error) {
+	raw, set, err := readJSONInput(inline, file, c.Flags().Changed("ui-config"), c.Flags().Changed("ui-config-file"), c.InOrStdin())
+	if err != nil || !set {
+		return nil, set, err
+	}
+	if raw == nil {
+		return nil, false, errors.New("ui-config: empty value (use null to clear)")
+	}
+	return raw, true, nil
 }
 
 func readJSONInput(inline, filePath string, inlineChanged, fileChanged bool, stdin io.Reader) (json.RawMessage, bool, error) {

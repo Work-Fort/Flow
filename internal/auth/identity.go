@@ -17,6 +17,9 @@ var (
 	ErrInvalidToken = errors.New("invalid token")
 )
 
+// RestrictedScopeRefs marks an identity that may only call POST /v1/refs.
+const RestrictedScopeRefs = "refs"
+
 type contextKey int
 
 const identityContextKey contextKey = iota
@@ -29,6 +32,9 @@ type Identity struct {
 	Project    string   `json:"project,omitempty"`
 	Groups     []string `json:"groups,omitempty"`
 	AuthMethod string   `json:"auth_method"` // "oidc", "mtls", or "key"
+	// RestrictedScope is empty for full access. A non-empty value confines the
+	// caller to the routes of that scope (see RestrictedScopeRefs).
+	RestrictedScope string `json:"restricted_scope,omitempty"`
 }
 
 // CanonicalName returns the preferred canonical identifier for the caller

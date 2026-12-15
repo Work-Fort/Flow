@@ -1,5 +1,5 @@
 -- +goose Up
--- 010_policy_store.sql: immutable versioned runtime authorization policy.
+-- 011_policy_store.sql: immutable versioned runtime authorization policy.
 CREATE TABLE policy_revisions (
     revision    INTEGER PRIMARY KEY,
     groups_json TEXT NOT NULL,

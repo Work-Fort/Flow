@@ -27,9 +27,33 @@ type Adapter struct {
 // Pylon (e.g., "http://sharkfin:16000"). serviceToken is a Passport API key
 // (wf-svc_* format). No network I/O happens at construction time.
 func New(baseURL, serviceToken string) *Adapter {
-	return &Adapter{
-		client: sharkfinclient.NewRESTClient(baseURL, sharkfinclient.WithAPIKey(serviceToken)),
+	return NewWithConfig(Config{BaseURL: baseURL, APIKey: serviceToken})
+}
+
+// Config configures a directly addressed Sharkfin adapter.
+type Config struct {
+	// BaseURL is the Sharkfin server root, e.g. "https://sharkfin:16000".
+	BaseURL string
+	// APIKey authenticates with an API key; may be empty under mTLS.
+	APIKey string
+	// ClientCertFile and ClientKeyFile enable mutual TLS; CACertFile
+	// verifies the server against a custom CA bundle.
+	ClientCertFile string
+	ClientKeyFile  string
+	CACertFile     string
+}
+
+// NewWithConfig constructs an Adapter from cfg. Unreadable TLS files surface
+// as errors on the first call.
+func NewWithConfig(cfg Config) *Adapter {
+	var opts []sharkfinclient.Option
+	if cfg.APIKey != "" {
+		opts = append(opts, sharkfinclient.WithAPIKey(cfg.APIKey))
 	}
+	if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" || cfg.CACertFile != "" {
+		opts = append(opts, sharkfinclient.WithClientCert(cfg.ClientCertFile, cfg.ClientKeyFile, cfg.CACertFile))
+	}
+	return &Adapter{client: sharkfinclient.NewRESTClient(cfg.BaseURL, opts...)}
 }
 
 // PostMessage sends content to channel and returns the message ID.

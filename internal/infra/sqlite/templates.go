@@ -43,8 +43,8 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx,
-		"INSERT INTO workflow_templates (id, name, description, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-		t.ID, t.Name, t.Description, t.Version, t.CreatedAt.UTC(), t.UpdatedAt.UTC())
+		"INSERT INTO workflow_templates (id, name, description, version, ui_config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		t.ID, t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.CreatedAt.UTC(), t.UpdatedAt.UTC())
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: template %q", domain.ErrAlreadyExists, t.Name)
@@ -122,15 +122,17 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 
 func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTemplate, error) {
 	var t domain.WorkflowTemplate
+	var uiCfg sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, name, description, version, created_at, updated_at FROM workflow_templates WHERE id = ?", id,
-	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &t.CreatedAt, &t.UpdatedAt)
+		"SELECT id, name, description, version, ui_config, created_at, updated_at FROM workflow_templates WHERE id = ?", id,
+	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: template %q", domain.ErrNotFound, id)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get template: %w", err)
 	}
+	t.UIConfig = rawJSON(uiCfg)
 
 	// Steps
 	rows, err := s.db.QueryContext(ctx,
@@ -230,9 +232,53 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	return &t, nil
 }
 
+func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
+	var step domain.Step
+	var approvalMode, approverRoleID, rejectionStepID sql.NullString
+	var approvalRequired sql.NullInt64
+	var noSelfApproval bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, template_id, key, name, type, position,
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval
+		FROM steps WHERE id = ?`, id,
+	).Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
+		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: step %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get step: %w", err)
+	}
+	if approvalMode.Valid {
+		step.Approval = &domain.ApprovalConfig{
+			Mode:              domain.ApprovalMode(approvalMode.String),
+			RequiredApprovers: int(approvalRequired.Int64),
+			ApproverRoleID:    approverRoleID.String,
+			RejectionStepID:   rejectionStepID.String,
+			NoSelfApproval:    noSelfApproval,
+		}
+	}
+	return &step, nil
+}
+
+func (s *Store) GetTransition(ctx context.Context, id string) (*domain.Transition, error) {
+	var tr domain.Transition
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, template_id, key, name, from_step_id, to_step_id, guard, required_role_id
+		FROM transitions WHERE id = ?`, id,
+	).Scan(&tr.ID, &tr.TemplateID, &tr.Key, &tr.Name, &tr.FromStepID, &tr.ToStepID, &tr.Guard, &tr.RequiredRoleID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: transition %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get transition: %w", err)
+	}
+	return &tr, nil
+}
+
 func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, name, description, version, created_at, updated_at FROM workflow_templates ORDER BY name")
+		"SELECT id, name, description, version, ui_config, created_at, updated_at FROM workflow_templates ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("list templates: %w", err)
 	}
@@ -241,9 +287,11 @@ func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, 
 	var templates []*domain.WorkflowTemplate
 	for rows.Next() {
 		var t domain.WorkflowTemplate
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		var uiCfg sql.NullString
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan template: %w", err)
 		}
+		t.UIConfig = rawJSON(uiCfg)
 		templates = append(templates, &t)
 	}
 	return templates, rows.Err()
@@ -257,8 +305,8 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		"UPDATE workflow_templates SET name = ?, description = ?, version = ?, updated_at = datetime('now') WHERE id = ?",
-		t.Name, t.Description, t.Version, t.ID)
+		"UPDATE workflow_templates SET name = ?, description = ?, version = ?, ui_config = ?, updated_at = datetime('now') WHERE id = ?",
+		t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.ID)
 	if err != nil {
 		return fmt.Errorf("update template: %w", err)
 	}

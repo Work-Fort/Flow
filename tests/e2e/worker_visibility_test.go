@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+// vmNexus is a fake Nexus that tracks one worker VM's state and serves its
+// logs, but has no VM event stream (like a pre-Phase-1 node).
+type vmNexus struct {
+	mu       sync.Mutex
+	vms      map[string]string // name -> state
+	exitCode int
+	logs     string
+	deleted  []string
+	created  int
+}
+
+func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	writeJSON := func(v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	switch {
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "vms" && parts[2] != "events":
+		state, ok := n.vms[parts[2]]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		body := map[string]any{"id": parts[2], "name": parts[2], "state": state}
+		if state == "stopped" {
+			body["last_exit_code"], body["exit_reason"] = n.exitCode, "crashed"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	case r.Method == http.MethodGet && len(parts) == 4 && parts[3] == "logs":
+		if _, ok := n.vms[parts[2]]; !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, n.logs)
+	case r.Method == http.MethodGet:
+		http.Error(w, "not found", http.StatusNotFound) // incl. /v1/vms/events
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/vms":
+		var b struct{ Name string }
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		n.vms[b.Name] = "created"
+		n.created++
+		writeJSON(map[string]string{"id": b.Name})
+	case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "vms" && parts[3] == "start":
+		n.vms[parts[2]] = "running"
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "vms" && parts[3] == "stop":
+		n.vms[parts[2]] = "stopped"
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodDelete:
+		n.deleted = append(n.deleted, r.URL.Path)
+		if len(parts) == 3 && parts[1] == "vms" {
+			if _, ok := n.vms[parts[2]]; !ok {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			delete(n.vms, parts[2])
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default: // clones, attaches
+		writeJSON(map[string]string{"id": "x"})
+	}
+}
+
+func (n *vmNexus) with(f func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f()
+}
+
+type workerView struct {
+	WorkItemID        string `json:"work_item_id"`
+	State             string `json:"state"`
+	LastExitCode      *int   `json:"last_exit_code"`
+	ExitReason        string `json:"exit_reason"`
+	CrashLogAvailable bool   `json:"crash_log_available"`
+	OperatorStopped   bool   `json:"operator_stopped"`
+}
+
+func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
+	nexus := &vmNexus{vms: map[string]string{}}
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--worker-liveness-interval", "100ms", "--worker-spawn-grace", "0s"))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "visibility",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "visible"}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start")
+
+	inspect := func() workerView {
+		t.Helper()
+		var w workerView
+		if status, body, err := c.GetJSON("/v1/items/"+item.ID+"/worker", &w); err != nil || status != http.StatusOK {
+			t.Fatalf("inspect: status=%d body=%s err=%v", status, body, err)
+		}
+		return w
+	}
+	eventually(t, "worker running", func() bool { return inspect().State == "running" })
+
+	var list []workerView
+	if status, body, err := c.GetJSON("/v1/workers?instance_id="+inst.ID, &list); err != nil || status != http.StatusOK || len(list) != 1 || list[0].WorkItemID != item.ID {
+		t.Fatalf("list: status=%d body=%s err=%v", status, body, err)
+	}
+
+	// The worker dies silently: Flow snapshots its log and cleans up.
+	nexus.with(func() {
+		for name := range nexus.vms {
+			nexus.vms[name] = "stopped"
+		}
+		nexus.exitCode, nexus.logs = 3, "starting\npanic: lost\n"
+	})
+	eventually(t, "exit detected and cleaned up", func() bool {
+		w := inspect()
+		return w.State == "exited" && w.CrashLogAvailable && w.LastExitCode != nil && *w.LastExitCode == 3
+	})
+	nexus.with(func() {
+		if len(nexus.vms) != 0 {
+			t.Errorf("exited vm not removed: %v", nexus.vms)
+		}
+		var clones int
+		for _, p := range nexus.deleted {
+			if strings.Contains(p, "repo-state") || strings.Contains(p, "repo-secrets") {
+				t.Errorf("master drive deleted: %s", p)
+			}
+			if strings.HasPrefix(p, "/v1/drives/wrk-") || strings.HasPrefix(p, "/v1/drives/sec-") {
+				clones++
+			}
+		}
+		if clones < 2 {
+			t.Errorf("clones not removed: %v", nexus.deleted)
+		}
+	})
+	status, body, err := c.Do(http.MethodGet, "/v1/items/"+item.ID+"/worker/logs", nil, nil)
+	if err != nil || status != http.StatusOK || string(body) != "starting\npanic: lost\n" {
+		t.Fatalf("crash log: status=%d body=%q err=%v", status, body, err)
+	}
+
+	// Restart brings a fresh worker; stop removes it without a death record.
+	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/worker/restart", nil, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("restart: status=%d body=%s err=%v", status, body, err)
+	}
+	eventually(t, "worker restarted", func() bool { return inspect().State == "running" })
+	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/worker/stop", nil, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("stop: status=%d body=%s err=%v", status, body, err)
+	}
+	eventually(t, "worker stopped", func() bool { w := inspect(); return w.State == "stopped" && w.OperatorStopped })
+	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {
+		t.Fatalf("vms created = %d, want 2", n)
+	}
+}

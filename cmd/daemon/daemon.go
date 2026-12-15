@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra"
 	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
+	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -47,6 +48,13 @@ func NewCmd() *cobra.Command {
 	flags.String("db", "", "Database file path or DSN (empty = default location)")
 	flags.String("service-token-file", "", "Path to file containing outbound service token (or set FLOW_SERVICE_TOKEN)")
 	flags.String("pylon-url", "", "Pylon service registry URL")
+	flags.String("sharkfin-url", "", "Sharkfin base URL for chat notices (overrides Pylon discovery of Sharkfin)")
+	flags.String("sharkfin-token-file", "", "Path to file containing the Sharkfin API key (or set FLOW_SHARKFIN_TOKEN; default: the service token unless Sharkfin mTLS is configured)")
+	flags.String("sharkfin-client-cert", "", "Path to TLS client certificate PEM for Sharkfin mTLS")
+	flags.String("sharkfin-client-key", "", "Path to TLS client private key PEM for Sharkfin mTLS")
+	flags.String("sharkfin-ca-cert", "", "Path to PEM CA bundle for verifying Sharkfin")
+	flags.Duration("worker-liveness-interval", workflow.DefaultWorkerLivenessInterval, "How often to check that ephemeral workers are still alive (0 disables the periodic sweep)")
+	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
 	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
 	flags.String("nexus-urls", "", "Comma-separated Nexus daemon REST URLs for placement affinity and failover")
@@ -70,6 +78,7 @@ func NewCmd() *cobra.Command {
 	flags.String("oidc-issuer", "", "OIDC issuer URL (enables Bearer JWT validation)")
 	flags.String("oidc-client-id", "", "Primary OIDC audience / client ID")
 	flags.String("oidc-audiences", "", "Comma-separated extra allowed OIDC audiences")
+	flags.String("oidc-refs-audiences", "", "Comma-separated OIDC audiences accepted only for POST /v1/refs")
 	flags.String("oidc-groups-claim", "groups", "OIDC JWT claim name for groups")
 	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
@@ -113,12 +122,14 @@ func NewCmd() *cobra.Command {
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
 		"webhook-base-url",
+		"sharkfin-url", "sharkfin-token-file", "sharkfin-client-cert", "sharkfin-client-key", "sharkfin-ca-cert",
+		"worker-liveness-interval", "worker-spawn-grace",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
+		"oidc-issuer", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file", "bootstrap-admin",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
@@ -145,6 +156,49 @@ func resolveServiceToken() (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 	return strings.TrimSpace(viper.GetString("service-token")), nil
+}
+
+// resolveSharkfinConfig builds the direct Sharkfin chat config from the
+// --sharkfin-* flags; a zero BaseURL leaves Sharkfin to Pylon discovery. The
+// API key comes from --sharkfin-token-file or FLOW_SHARKFIN_TOKEN; otherwise
+// Flow's service token is reused, but never forwarded under mTLS.
+func resolveSharkfinConfig(serviceToken string) (sharkfininfra.Config, error) {
+	cfg := sharkfininfra.Config{
+		BaseURL:        strings.TrimSpace(viper.GetString("sharkfin-url")),
+		ClientCertFile: strings.TrimSpace(viper.GetString("sharkfin-client-cert")),
+		ClientKeyFile:  strings.TrimSpace(viper.GetString("sharkfin-client-key")),
+		CACertFile:     strings.TrimSpace(viper.GetString("sharkfin-ca-cert")),
+	}
+	if cfg.BaseURL == "" {
+		return sharkfininfra.Config{}, nil
+	}
+	if (cfg.ClientCertFile == "") != (cfg.ClientKeyFile == "") {
+		return sharkfininfra.Config{}, errors.New("--sharkfin-client-cert and --sharkfin-client-key must be set together")
+	}
+	token := strings.TrimSpace(viper.GetString("sharkfin-token"))
+	if f := strings.TrimSpace(viper.GetString("sharkfin-token-file")); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return sharkfininfra.Config{}, fmt.Errorf("read sharkfin-token-file %q: %w", f, err)
+		}
+		token = strings.TrimSpace(string(b))
+	}
+	if token == "" && cfg.ClientCertFile == "" {
+		token = serviceToken
+	}
+	cfg.APIKey = token
+	return cfg, nil
+}
+
+// splitList splits a comma-separated value, dropping empty entries.
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func buildForgeRegistry() (*domain.ForgeRegistry, error) {
@@ -204,6 +258,7 @@ func run() error {
 	oidcIssuer := strings.TrimSpace(viper.GetString("oidc-issuer"))
 	oidcClientID := strings.TrimSpace(viper.GetString("oidc-client-id"))
 	oidcAudiencesRaw := viper.GetString("oidc-audiences")
+	oidcRefsAudiencesRaw := viper.GetString("oidc-refs-audiences")
 	oidcGroupsClaim := viper.GetString("oidc-groups-claim")
 	oidcCACert := strings.TrimSpace(viper.GetString("oidc-ca-cert"))
 	jwksCacheFile := strings.TrimSpace(viper.GetString("jwks-cache-file"))
@@ -264,19 +319,14 @@ func run() error {
 
 	var oidcValidator flowauth.Validator
 	if oidcIssuer != "" {
-		var audiences []string
-		for _, part := range strings.Split(oidcAudiencesRaw, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				audiences = append(audiences, p)
-			}
-		}
 		prov, err := flowauth.NewOIDCProvider(rootCtx, flowauth.OIDCConfig{
-			Issuer:      oidcIssuer,
-			ClientID:    oidcClientID,
-			Audiences:   audiences,
-			GroupsClaim: oidcGroupsClaim,
-			CACertPath:  oidcCACert,
-			CacheFile:   jwksCacheFile,
+			Issuer:        oidcIssuer,
+			ClientID:      oidcClientID,
+			Audiences:     splitList(oidcAudiencesRaw),
+			RefsAudiences: splitList(oidcRefsAudiencesRaw),
+			GroupsClaim:   oidcGroupsClaim,
+			CACertPath:    oidcCACert,
+			CacheFile:     jwksCacheFile,
 		})
 		if err != nil {
 			return fmt.Errorf("init oidc provider: %w", err)
@@ -345,6 +395,11 @@ func run() error {
 
 	serverCfg.BackgroundCtx = rootCtx
 	serverCfg.TeardownReconcileInterval = viper.GetDuration("nexus-teardown-reconcile-interval")
+	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
+	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
+	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken); err != nil {
+		return err
+	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {
 		return err

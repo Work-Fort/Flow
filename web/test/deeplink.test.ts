@@ -13,6 +13,20 @@ describe('parseFlowRoute', () => {
     });
   });
 
+  it('parses canonical /v1/refs work item URLs and instance filters', () => {
+    expect(parseFlowRoute('/flow/work-items/wi_abc?project_id=prj_1')).toEqual({
+      screen: 'work-items',
+      projectId: 'prj_1',
+      workItemId: 'wi_abc',
+    });
+    expect(parseFlowRoute('/flow/work-items?project_id=prj_1&instance_id=ins_9')).toEqual({
+      screen: 'work-items',
+      projectId: 'prj_1',
+      workItemId: undefined,
+      instanceId: 'ins_9',
+    });
+  });
+
   it('parses work-items routes and query params', () => {
     expect(parseFlowRoute('/flow/work-items')).toEqual({
       screen: 'work-items',

@@ -6,6 +6,8 @@ github.com/Work-Fort/Pylon/client/go v0.1.0 h1:Ruc33PrIw58XbMbI5tymWgB8vckcif5Xg
 github.com/Work-Fort/Pylon/client/go v0.1.0/go.mod h1:o60ni1goETmVWHhW0FqyclU4gwTQtU5qxtpavq4O9BY=
 github.com/Work-Fort/sharkfin/client/go v0.3.0 h1:UIKxybiFRUWXQZrh8WSyJ6OsWVt2qDtiLtVTTpWJOiM=
 github.com/Work-Fort/sharkfin/client/go v0.3.0/go.mod h1:TvnTfucZPY3BlLKFnKigefyJWBEtrd9ScLlaRtZfwP4=
+github.com/Work-Fort/sharkfin/client/go v0.8.0 h1:irs+BeFqpz7a+OT1MfEIiyzVuljnyYx6mFC95yxjaeQ=
+github.com/Work-Fort/sharkfin/client/go v0.8.0/go.mod h1:TvnTfucZPY3BlLKFnKigefyJWBEtrd9ScLlaRtZfwP4=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/aymanbagabas/go-osc52/v2 v2.0.1 h1:HwpRHbFMcZLEVr42D4p7XBqjyuxQH5SMiErDT4WkJ2k=

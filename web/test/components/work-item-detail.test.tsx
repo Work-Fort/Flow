@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render } from 'solid-js/web';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WorkItemDetail } from '../../src/components/work-item-detail';
+import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
+
+function routes(patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown }) {
+  let current = workItem();
+  return mockFetch((c) => {
+    if (c.url === '/v1/items/wi_1' && c.method === 'GET') return { body: current };
+    if (c.url === '/v1/items/wi_1' && c.method === 'PATCH') {
+      const res = patch?.(c.body as Record<string, unknown>);
+      if (res) return res;
+      current = { ...current, ...(c.body as object), updated_at: '2026-01-03T00:00:00Z' };
+      return { body: current };
+    }
+    if (c.url === '/v1/instances/ins_1') return { body: { ...instance, ui_config: { field_hints: { requirements: 'string_list' } } } };
+    if (c.url === '/v1/templates/tpl_1') return { body: template };
+    if (c.url === '/v1/items/wi_1/history') return { body: [] };
+    if (c.url === '/v1/items/wi_1/links') {
+      return { body: [{ id: 'l1', work_item_id: 'wi_1', service_type: 'pull_request', adapter: 'combine', external_id: 'flow#12', url: 'https://example.test/pr/12' }] };
+    }
+    if (c.url === '/v1/items/wi_1/transition') {
+      current = { ...current, current_step_id: 'stp_doing', updated_at: '2026-01-04T00:00:00Z' };
+      return { body: current };
+    }
+    return undefined;
+  });
+}
+
+const button = (el: Element, sel: string) => el.querySelector(`void-button${sel}`);
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('WorkItemDetail', () => {
+  it('shows step name, outgoing transitions and links', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    expect(el.querySelector('[data-testid="current-step"]')!.textContent).toBe('To Do');
+    expect(button(el, '[data-transition="trn_start"]')!.textContent).toContain('Doing');
+    expect(button(el, '[data-transition="trn_submit"]')).toBeNull();
+    expect(el.querySelector('a[href="https://example.test/pr/12"]')).not.toBeNull();
+    expect(button(el, '[data-action="approve"]')).toBeNull();
+  });
+
+  it('saves only changed core fields plus a fields_patch with expected_updated_at', async () => {
+    const calls = routes();
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    expect((button(el, '[data-action="save"]') as HTMLElement & { disabled: boolean }).disabled).toBe(true);
+
+    input(el.querySelector('textarea[name="description"]') as HTMLTextAreaElement, '');
+    input(el.querySelector('select[name="priority"]') as HTMLSelectElement, 'critical');
+    input(el.querySelector('[data-field="requirements"] textarea') as HTMLTextAreaElement, 'a\nb\nc');
+    click(el.querySelector('[data-field="ad_hoc"] .field-editor-remove'));
+    click(button(el, '[data-action="save"]'));
+    await tick();
+
+    const patch = calls.find((c) => c.method === 'PATCH');
+    expect(patch!.body).toEqual({
+      description: '',
+      priority: 'critical',
+      fields_patch: { requirements: ['a', 'b', 'c'], ad_hoc: null },
+      expected_updated_at: '2026-01-02T00:00:00Z',
+    });
+    expect(el.textContent).toContain('Saved');
+  });
+
+  it('prompts a reload on 409 Conflict', async () => {
+    const calls = routes(() => ({ status: 409, body: { detail: 'stale write' } }));
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'Renamed');
+    click(button(el, '[data-action="save"]'));
+    await tick();
+    const banner = el.querySelector('[data-testid="conflict"]');
+    expect(banner).not.toBeNull();
+
+    click(banner!.querySelector('void-button'));
+    await tick();
+    expect(el.querySelector('[data-testid="conflict"]')).toBeNull();
+    expect((el.querySelector('input[name="title"]') as HTMLInputElement).value).toBe('Fix bug');
+    expect(calls.filter((c) => c.url === '/v1/items/wi_1' && c.method === 'GET').length).toBe(2);
+  });
+
+  it('transitions via POST /v1/items/{id}/transition', async () => {
+    const calls = routes();
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    click(button(el, '[data-transition="trn_start"]'));
+    await tick();
+    expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_start' });
+    expect(el.querySelector('[data-testid="current-step"]')!.textContent).toBe('Doing');
+    expect(button(el, '[data-transition="trn_submit"]')).not.toBeNull();
+  });
+});

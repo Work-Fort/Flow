@@ -34,3 +34,17 @@ flow policy groups add-member <group> <principal>   # policy:operate
 flow policy rules list
 flow policy import permissions.hujson  # policy:super_admin
 ```
+
+## Ephemeral Workers
+
+Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the last 200 lines of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
+
+```sh
+flow workers list [--instance <instance-id>] [--json]   # state, last exit, spawn errors
+flow items worker inspect <item-id> [--json]
+flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log
+flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
+flow items worker stop <item-id>                         # remove the worker; no failure notice
+```
+
+Reading needs `work_item:read` on the item's project; `restart` and `stop` need `instance:write`.

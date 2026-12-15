@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// nullableJSON maps an opaque JSON value to a nullable column: nil, empty
+// or the JSON literal null are stored as SQL NULL.
+func nullableJSON(raw json.RawMessage) sql.NullString {
+	if len(raw) == 0 || domain.IsJSONNull(raw) {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(raw), Valid: true}
+}
+
+// rawJSON is the inverse of nullableJSON.
+func rawJSON(ns sql.NullString) json.RawMessage {
+	if !ns.Valid || ns.String == "" {
+		return nil
+	}
+	return json.RawMessage(ns.String)
+}
+
+// PatchWorkItem reads, checks, patches and writes a work item in one
+// transaction so concurrent writers cannot interleave with the merge.
+func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItemPatch) (*domain.WorkItem, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	var w domain.WorkItem
+	var fieldsStr string
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, created_at, updated_at
+		FROM work_items WHERE id = ?`, id,
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.CreatedAt, &w.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get work_item: %w", err)
+	}
+	w.Fields = json.RawMessage(fieldsStr)
+
+	if p.ExpectedUpdatedAt != nil && !domain.SameTimestamp(*p.ExpectedUpdatedAt, w.UpdatedAt) {
+		return nil, fmt.Errorf("%w: work_item %q updated_at is %s, expected %s", domain.ErrStaleWrite, id,
+			w.UpdatedAt.UTC().Format(time.RFC3339Nano), p.ExpectedUpdatedAt.UTC().Format(time.RFC3339Nano))
+	}
+	if err := p.Apply(&w); err != nil {
+		return nil, err
+	}
+	fields := w.Fields
+	if fields == nil {
+		fields = json.RawMessage("{}")
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE work_items SET title = ?, description = ?, current_step_id = ?, assigned_agent_id = ?, priority = ?, fields = ?, updated_at = ?
+		WHERE id = ?`,
+		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields),
+		domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
+		return nil, fmt.Errorf("update work_item: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return s.GetWorkItem(ctx, id)
+}

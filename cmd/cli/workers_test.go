@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
+	t.Helper()
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer flk_cli_tok" {
+			http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		exit := 137
+		worker := map[string]any{
+			"work_item_id": "wi_1", "instance_id": "ins_1", "title": "Fix the thing", "step_key": "in_progress",
+			"in_worker_steps": true, "state": "exited", "last_event": "worker_torn_down",
+			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true,
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
+			_ = json.NewEncoder(w).Encode([]any{worker})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker":
+			_ = json.NewEncoder(w).Encode(worker)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker/logs":
+			w.Header().Set("X-Flow-Log-Source", "snapshot")
+			_, _ = io.WriteString(w, "panic: boom\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker/logs":
+			http.Error(w, `{"detail":"no live or snapshotted logs"}`, http.StatusNotFound)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/items/wi_1/worker/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"work_item_id": "wi_1", "action": strings.TrimPrefix(r.URL.Path, "/v1/items/wi_1/worker/"), "queued": true})
+		default:
+			http.Error(w, `{"detail":"not found"}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tokFile := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tokFile, []byte("flk_cli_tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return srv, tokFile, &seen
+}
+
+func runCLI(t *testing.T, srvURL, tokFile string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	root := newTestRoot(t, srvURL, tokFile)
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(args)
+	err = root.Execute()
+	return out.String(), errOut.String(), err
+}
+
+func TestCLI_WorkersList(t *testing.T) {
+	srv, tok, seen := newWorkersTestServer(t)
+	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (*seen)[0] != "GET /v1/workers?instance_id=ins_1" {
+		t.Fatalf("request = %v", *seen)
+	}
+	if !strings.Contains(out, "ITEM") || !strings.Contains(out, "wi_1") || !strings.Contains(out, "exited") || !strings.Contains(out, "exit 137; oom") {
+		t.Fatalf("output:\n%s", out)
+	}
+
+	out, _, err = runCLI(t, srv.URL, tok, "workers", "list", "--json")
+	var got []map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &got) != nil || len(got) != 1 || got[0]["state"] != "exited" {
+		t.Fatalf("json output %q err=%v", out, err)
+	}
+}
+
+func TestCLI_ItemsWorker(t *testing.T) {
+	srv, tok, seen := newWorkersTestServer(t)
+
+	out, _, err := runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "flow items worker logs wi_1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("inspect output missing %q:\n%s", want, out)
+		}
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_1", "--json")
+	if err != nil || !strings.Contains(out, `"crash_log_available": true`) {
+		t.Fatalf("inspect --json = %q, %v", out, err)
+	}
+
+	out, errOut, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_1", "--tail", "50", "--follow")
+	if err != nil || out != "panic: boom\n" || !strings.Contains(errOut, "crash log") {
+		t.Fatalf("logs = %q / %q, %v", out, errOut, err)
+	}
+	if last := (*seen)[len(*seen)-1]; last != "GET /v1/items/wi_1/worker/logs?follow=true&tail=50" {
+		t.Fatalf("logs request = %s", last)
+	}
+	if _, _, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_none"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("missing logs err = %v", err)
+	}
+
+	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "restart", "wi_1")
+	if err != nil || out != "worker restart queued for wi_1\n" {
+		t.Fatalf("restart = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "stop", "wi_1", "--json")
+	if err != nil || !strings.Contains(out, `"action": "stop"`) {
+		t.Fatalf("stop --json = %q, %v", out, err)
+	}
+}

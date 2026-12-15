@@ -51,10 +51,14 @@ func nodeURL(nodeBase, path string) string {
 }
 
 func (d *Driver) do(req *http.Request) (*http.Response, error) {
+	return d.doWith(d.http, req)
+}
+
+func (d *Driver) doWith(client *http.Client, req *http.Request) (*http.Response, error) {
 	if tok := d.bearerToken(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	return d.http.Do(req)
+	return client.Do(req)
 }
 
 // statusErr maps a non-2xx response to a domain-aware error.

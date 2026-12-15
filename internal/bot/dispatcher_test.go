@@ -50,6 +50,12 @@ func (f *fakeStore) UpdateTemplate(_ context.Context, _ *domain.WorkflowTemplate
 	panic("unimplemented")
 }
 func (f *fakeStore) DeleteTemplate(_ context.Context, _ string) error { panic("unimplemented") }
+func (f *fakeStore) GetStep(context.Context, string) (*domain.Step, error) {
+	panic("unimplemented")
+}
+func (f *fakeStore) GetTransition(context.Context, string) (*domain.Transition, error) {
+	panic("unimplemented")
+}
 func (f *fakeStore) CreateInstance(_ context.Context, _ *domain.WorkflowInstance) error {
 	panic("unimplemented")
 }
@@ -81,6 +87,9 @@ func (f *fakeStore) ListWorkItemsByProject(_ context.Context, _ string) ([]*doma
 	panic("unimplemented")
 }
 func (f *fakeStore) UpdateWorkItem(_ context.Context, _ *domain.WorkItem) error {
+	panic("unimplemented")
+}
+func (f *fakeStore) PatchWorkItem(_ context.Context, _ string, _ *domain.WorkItemPatch) (*domain.WorkItem, error) {
 	panic("unimplemented")
 }
 func (f *fakeStore) RecordTransition(_ context.Context, _ *domain.TransitionHistory) error {
