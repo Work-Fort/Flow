@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+package docker
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"time"
+)
+
+// secretsRoot holds every secret delivered to a worker; keysDir holds its
+// service keys, one file per service.
+const (
+	secretsRoot = "/run/workfort"
+	keysDir     = secretsRoot + "/keys"
+)
+
+// KeyMinter issues and revokes one service's keys for a worker identity.
+type KeyMinter interface {
+	// Service names the service; it is also the key's file name.
+	Service() string
+	// Mint creates a key for principal and returns its plaintext.
+	Mint(ctx context.Context, principal string) (string, error)
+	// Revoke revokes every key of principal. Having none is not an error.
+	Revoke(ctx context.Context, principal string) error
+}
+
+// workerPrincipal is the identity a work item's worker uses on every service.
+// Principals are hyphen-only: wi_ab12 becomes local-worker-wi-ab12.
+func workerPrincipal(workItemID string) string {
+	return "local-worker-" + strings.ReplaceAll(workItemID, "_", "-")
+}
+
+type secretFile struct {
+	path string // absolute, below secretsRoot
+	data []byte
+}
+
+func (d *Driver) mintKeys(ctx context.Context, workItemID string) ([]secretFile, error) {
+	principal := workerPrincipal(workItemID)
+	files := make([]secretFile, 0, len(d.cfg.Minters))
+	for _, m := range d.cfg.Minters {
+		key, err := m.Mint(ctx, principal)
+		if err != nil {
+			return nil, fmt.Errorf("mint %s key for %s: %w", m.Service(), principal, err)
+		}
+		files = append(files, secretFile{path: path.Join(keysDir, m.Service()), data: []byte(key)})
+	}
+	return files, nil
+}
+
+func (d *Driver) revokeKeys(ctx context.Context, workItemID string) error {
+	principal := workerPrincipal(workItemID)
+	var errs []error
+	for _, m := range d.cfg.Minters {
+		if err := m.Revoke(ctx, principal); err != nil {
+			errs = append(errs, fmt.Errorf("revoke %s keys of %s: %w", m.Service(), principal, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// secretArchive builds a tar, rooted at /, of the files (0400) and their
+// parent directories from secretsRoot down (0700), all owned by uid:gid.
+func secretArchive(files []secretFile, uid, gid int) ([]byte, error) {
+	dirs := map[string]bool{}
+	for _, f := range files {
+		for dir := path.Dir(f.path); strings.HasPrefix(dir, secretsRoot); dir = path.Dir(dir) {
+			dirs[dir] = true
+		}
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	now := time.Now()
+	// Sorted order puts each directory before its children.
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeDir, Name: strings.TrimPrefix(dir, "/") + "/",
+			Mode: 0o700, Uid: uid, Gid: gid, ModTime: now,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for _, f := range files {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: strings.TrimPrefix(f.path, "/"), Size: int64(len(f.data)),
+			Mode: 0o400, Uid: uid, Gid: gid, ModTime: now,
+		}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(f.data); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: Apache-2.0
+package docker
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const (
+	testItem      = "wi_be027755"
+	testContainer = "workfort-adjutant-wi_be027755"
+	testVolume    = "workfort-ws-wi_be027755"
+	testImage     = "ghcr.io/work-fort/adjutant-acp@sha256:abc"
+)
+
+type fakeContainer struct {
+	id      string
+	status  string
+	body    createContainerBody
+	raw     string
+	archive []byte
+}
+
+// fakeEngine is a stateful in-process Docker Engine API on a Unix socket.
+type fakeEngine struct {
+	mu         sync.Mutex
+	imageUser  string
+	containers map[string]*fakeContainer // by name
+	volumes    map[string]map[string]string
+	calls      []string
+	// fail maps "METHOD /path-prefix" to the status to answer with.
+	fail   map[string]int
+	nextID int
+	logs   []byte
+}
+
+func newFakeEngine(t *testing.T) (*fakeEngine, string) {
+	t.Helper()
+	// Not t.TempDir(): socket paths are limited to about 100 bytes.
+	dir, err := os.MkdirTemp("", "eng")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "e.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeEngine{imageUser: "1000:1001", containers: map[string]*fakeContainer{}, volumes: map[string]map[string]string{}, fail: map[string]int{}}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: f.handler()}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return f, sock
+}
+
+func (f *fakeEngine) find(ref string) (string, *fakeContainer) {
+	for name, c := range f.containers {
+		if name == ref || c.id == ref {
+			return name, c
+		}
+	}
+	return "", nil
+}
+
+func (f *fakeEngine) handler() http.Handler {
+	reply := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	notFound := func(w http.ResponseWriter) { reply(w, 404, map[string]string{"message": "no such object"}) }
+	withContainer := func(h func(w http.ResponseWriter, r *http.Request, name string, c *fakeContainer)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name, c := f.find(r.PathValue("ref"))
+			if c == nil {
+				notFound(w)
+				return
+			}
+			h(w, r, name, c)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "OK") })
+	mux.HandleFunc("GET /images/{ref...}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("ref") != testImage+"/json" {
+			notFound(w)
+			return
+		}
+		reply(w, 200, map[string]any{"Config": map[string]string{"User": f.imageUser}})
+	})
+	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
+		var b createVolumeBody
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		f.volumes[b.Name] = b.Labels
+		reply(w, 201, b)
+	})
+	mux.HandleFunc("DELETE /volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := f.volumes[r.PathValue("name")]; !ok {
+			notFound(w)
+			return
+		}
+		delete(f.volumes, r.PathValue("name"))
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
+		var filters struct{ Label []string }
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+		out := []map[string]any{}
+		for name, c := range f.containers {
+			match := c.status == "running"
+			for _, l := range filters.Label {
+				k, v, hasValue := strings.Cut(l, "=")
+				got, ok := c.body.Labels[k]
+				match = match && ok && (!hasValue || got == v)
+			}
+			if match {
+				out = append(out, map[string]any{"Id": c.id, "Names": []string{"/" + name}, "Labels": c.body.Labels})
+			}
+		}
+		reply(w, 200, out)
+	})
+	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		if f.containers[name] != nil {
+			reply(w, 409, map[string]string{"message": "name in use"})
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		f.nextID++
+		c := &fakeContainer{id: fmt.Sprintf("cid%d", f.nextID), status: "created", raw: string(raw)}
+		_ = json.Unmarshal(raw, &c.body)
+		f.containers[name] = c
+		reply(w, 201, map[string]string{"Id": c.id})
+	})
+	mux.HandleFunc("GET /containers/{ref}/json", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
+		reply(w, 200, map[string]any{"Id": c.id, "State": map[string]any{
+			"Status": c.status, "Running": c.status == "running", "ExitCode": 3,
+			"StartedAt": "2026-12-15T01:02:03.5Z", "FinishedAt": "0001-01-01T00:00:00Z",
+		}})
+	}))
+	mux.HandleFunc("PUT /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
+		if c.status != "created" || r.URL.Query().Get("path") != "/" {
+			reply(w, 400, map[string]string{"message": "bad archive request"})
+			return
+		}
+		c.archive, _ = io.ReadAll(r.Body)
+	}))
+	mux.HandleFunc("POST /containers/{ref}/start", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
+		c.status = "running"
+		w.WriteHeader(204)
+	}))
+	mux.HandleFunc("POST /containers/{ref}/stop", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
+		if c.status != "running" {
+			w.WriteHeader(304)
+			return
+		}
+		c.status = "exited"
+		w.WriteHeader(204)
+	}))
+	mux.HandleFunc("DELETE /containers/{ref}", withContainer(func(w http.ResponseWriter, _ *http.Request, name string, _ *fakeContainer) {
+		delete(f.containers, name)
+		w.WriteHeader(204)
+	}))
+	mux.HandleFunc("GET /containers/{ref}/logs", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, _ *fakeContainer) {
+		_, _ = w.Write(f.logs)
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		call := r.Method + " " + r.URL.Path
+		f.calls = append(f.calls, call)
+		for prefix, code := range f.fail {
+			if strings.HasPrefix(call, prefix) {
+				reply(w, code, map[string]string{"message": "injected failure"})
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// seed adds a container directly to the engine.
+func (f *fakeEngine) seed(name, status string, labels map[string]string) {
+	f.nextID++
+	f.containers[name] = &fakeContainer{id: fmt.Sprintf("cid%d", f.nextID), status: status, body: createContainerBody{Labels: labels}}
+}
+
+func (f *fakeEngine) called(prefix string) bool {
+	return slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
+}
+
+// fakeMinter tracks live keys per principal.
+type fakeMinter struct {
+	service   string
+	live      map[string]int
+	minted    int
+	mintErr   error
+	revokeErr error
+}
+
+func newFakeMinter(service string) *fakeMinter {
+	return &fakeMinter{service: service, live: map[string]int{}}
+}
+
+func (m *fakeMinter) Service() string { return m.service }
+func (m *fakeMinter) Mint(_ context.Context, principal string) (string, error) {
+	if m.mintErr != nil {
+		return "", m.mintErr
+	}
+	m.minted++
+	m.live[principal]++
+	return fmt.Sprintf("secret-%s-%d", m.service, m.minted), nil
+}
+func (m *fakeMinter) Revoke(_ context.Context, principal string) error {
+	if m.revokeErr != nil {
+		return m.revokeErr
+	}
+	delete(m.live, principal)
+	return nil
+}
+
+func newTestDriver(t *testing.T, sock string, mutate func(*Config)) *Driver {
+	t.Helper()
+	cfg := Config{SocketPath: sock, Image: testImage, ToolsVolume: DefaultToolsVolume, MaxWorkers: 2}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	d, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func testSpec() domain.WorkerSpec {
+	return domain.WorkerSpec{WorkItemID: testItem, Env: map[string]string{"FLOW_WORK_ITEM_ID": testItem, "FLOW_URL": "http://flow:17200"}}
+}
+
+func TestPing(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	if err := d.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.fail["GET /_ping"] = 500
+	if err := d.Ping(t.Context()); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("failing ping: %v", err)
+	}
+	gone := newTestDriver(t, sock+".absent", nil)
+	if err := gone.Ping(t.Context()); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("absent socket: %v", err)
+	}
+}
+
+func TestParseImageUser(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		uid, gid int
+		ok       bool
+	}{
+		{"", 0, 0, true}, {"1000", 1000, 0, true}, {"1000:1001", 1000, 1001, true},
+		{"agent", 0, 0, false}, {"agent:1000", 0, 0, false}, {"1000:staff", 1000, 0, false}, {"-1", 0, 0, false},
+	} {
+		uid, gid, ok := parseImageUser(tc.in)
+		if uid != tc.uid || gid != tc.gid || ok != tc.ok {
+			t.Errorf("parseImageUser(%q) = %d, %d, %v", tc.in, uid, gid, ok)
+		}
+	}
+}
+
+func TestSpawnFresh(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	creds := filepath.Join(t.TempDir(), "creds.json")
+	if err := os.WriteFile(creds, []byte("model-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := newTestDriver(t, sock, func(c *Config) {
+		c.Minters = []KeyMinter{newFakeMinter("flow"), newFakeMinter("hive")}
+		c.ModelCredentialsFile = creds
+	})
+	h, err := d.SpawnWorker(t.Context(), testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (domain.WorkerHandle{VMName: testContainer, VMID: "cid1", Node: "local", WorkDrive: testVolume}); h != want {
+		t.Errorf("handle = %+v", h)
+	}
+
+	wantLabels := map[string]string{"dev.workfort.local": "1", "dev.workfort.wi": testItem}
+	if got := f.volumes[testVolume]; fmt.Sprint(got) != fmt.Sprint(wantLabels) {
+		t.Errorf("volume labels = %v", got)
+	}
+	c := f.containers[testContainer]
+	if c.status != "running" {
+		t.Errorf("status = %s", c.status)
+	}
+	if fmt.Sprint(c.body.Labels) != fmt.Sprint(wantLabels) || c.body.Image != testImage {
+		t.Errorf("labels = %v, image = %s", c.body.Labels, c.body.Image)
+	}
+	if want := []string{"FLOW_URL=http://flow:17200", "FLOW_WORK_ITEM_ID=" + testItem}; !slices.Equal(c.body.Env, want) {
+		t.Errorf("env = %v", c.body.Env)
+	}
+	hc := c.body.HostConfig
+	if hc.NanoCpus != 2_000_000_000 || hc.Memory != 4*1024*1024*1024 || hc.NetworkMode != "workfort-local" {
+		t.Errorf("host config = %+v", hc)
+	}
+	wantMounts := []mount{
+		{Type: "volume", Source: testVolume, Target: "/workspace"},
+		{Type: "volume", Source: "workfort-tools", Target: "/opt/workfort/tools", ReadOnly: true},
+	}
+	if !slices.Equal(hc.Mounts, wantMounts) {
+		t.Errorf("mounts = %+v", hc.Mounts)
+	}
+	if strings.Contains(c.raw, "secret") {
+		t.Errorf("secret leaked into container config: %s", c.raw)
+	}
+
+	var got []string
+	tr := tar.NewReader(bytes.NewReader(c.archive))
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Uid != 1000 || hdr.Gid != 1001 {
+			t.Errorf("%s owned by %d:%d", hdr.Name, hdr.Uid, hdr.Gid)
+		}
+		data, _ := io.ReadAll(tr)
+		got = append(got, fmt.Sprintf("%s %04o %s", hdr.Name, hdr.Mode, data))
+	}
+	want := []string{
+		"run/workfort/ 0700 ", "run/workfort/keys/ 0700 ", "run/workfort/model/ 0700 ",
+		"run/workfort/keys/flow 0400 secret-flow-1", "run/workfort/keys/hive 0400 secret-hive-1",
+		"run/workfort/model/credentials 0400 model-secret",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("archive:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSpawnSpecOverridesDefaults(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, func(c *Config) { c.Image, c.ToolsVolume = "other", "" })
+	spec := testSpec()
+	spec.Image, spec.NetworkID, spec.Cores, spec.MemoryGiB = testImage, "custom", 3, 6
+	if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	b := f.containers[testContainer].body
+	_, attached := b.NetworkingConfig.EndpointsConfig["custom"]
+	if b.Image != testImage || b.HostConfig.NetworkMode != "custom" || !attached ||
+		b.HostConfig.NanoCpus != 3e9 || b.HostConfig.Memory != 6<<30 || len(b.HostConfig.Mounts) != 1 {
+		t.Errorf("body = %+v", b)
+	}
+}
+
+func TestSpawnReusesRunningWorker(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	m := newFakeMinter("flow")
+	d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+	first, err := d.SpawnWorker(t.Context(), testSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	second, err := d.SpawnWorker(t.Context(), testSpec())
+	if err != nil || second != first {
+		t.Errorf("second = %+v, %v", second, err)
+	}
+	if len(f.calls) != 1 || m.minted != 1 {
+		t.Errorf("respawn made calls %v, minted %d", f.calls, m.minted)
+	}
+}
+
+func TestSpawnReplacesStaleWorker(t *testing.T) {
+	for _, status := range []string{"created", "exited", "dead"} {
+		t.Run(status, func(t *testing.T) {
+			f, sock := newFakeEngine(t)
+			f.seed(testContainer, status, nil)
+			f.volumes[testVolume] = map[string]string{"stale": "1"}
+			m := newFakeMinter("flow")
+			m.live["local-worker-wi-be027755"] = 1
+			d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+			h, err := d.SpawnWorker(t.Context(), testSpec())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.VMID != "cid2" || f.volumes[testVolume]["stale"] != "" {
+				t.Errorf("stale worker reused: %+v, volume %v", h, f.volumes[testVolume])
+			}
+			if m.live["local-worker-wi-be027755"] != 1 {
+				t.Errorf("live keys = %v, want only the new one", m.live)
+			}
+		})
+	}
+}
+
+func TestSpawnRollsBack(t *testing.T) {
+	for _, failing := range []string{"GET /images/", "POST /volumes/create", "POST /containers/create", "PUT /containers/cid1/archive", "POST /containers/cid1/start", "mint"} {
+		t.Run(failing, func(t *testing.T) {
+			f, sock := newFakeEngine(t)
+			flow, hive := newFakeMinter("flow"), newFakeMinter("hive")
+			wantErr := domain.ErrRuntimeUnavailable
+			if failing == "mint" {
+				hive.mintErr = errors.New("mint refused")
+				wantErr = hive.mintErr
+			} else {
+				f.fail[failing] = 500
+			}
+			d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{flow, hive} })
+			if _, err := d.SpawnWorker(t.Context(), testSpec()); !errors.Is(err, wantErr) {
+				t.Fatalf("err = %v", err)
+			}
+			if len(f.containers) != 0 || len(f.volumes) != 0 || len(flow.live) != 0 || len(hive.live) != 0 {
+				t.Errorf("left behind: containers %v, volumes %v, keys %v %v", f.containers, f.volumes, flow.live, hive.live)
+			}
+		})
+	}
+}
+
+func TestSpawnCapacity(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	// Local WorkFort services share the dev.workfort.local label but are not workers.
+	for _, svc := range []string{"pylon", "flow", "hive"} {
+		f.seed(svc, "running", map[string]string{labelLocal: "1"})
+	}
+	f.seed("stopped", "exited", map[string]string{labelLocal: "1", labelWorkItem: "wi_0"})
+	f.seed("one", "running", map[string]string{labelLocal: "1", labelWorkItem: "wi_1"})
+	d := newTestDriver(t, sock, nil)
+	if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
+		t.Fatalf("below the limit: %v", err)
+	}
+	spec := testSpec()
+	spec.WorkItemID = "wi_3"
+	if _, err := d.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if f.containers["workfort-adjutant-wi_3"] != nil || f.volumes["workfort-ws-wi_3"] != nil {
+		t.Error("refused spawn created resources")
+	}
+}
+
+func TestConcurrentSpawnsRespectCapacity(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			spec := testSpec()
+			spec.WorkItemID = fmt.Sprintf("wi_%d", i)
+			_, _ = d.SpawnWorker(context.Background(), spec)
+		})
+	}
+	wg.Wait()
+	if len(f.containers) != 2 {
+		t.Errorf("%d workers running, want 2", len(f.containers))
+	}
+}
+
+func TestSpawnValidation(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, func(c *Config) { c.Image = "" })
+	for name, mutate := range map[string]func(*domain.WorkerSpec){
+		"empty id": func(s *domain.WorkerSpec) { s.WorkItemID = "" },
+		"path id":  func(s *domain.WorkerSpec) { s.WorkItemID = "../x" },
+		"no image": func(*domain.WorkerSpec) {},
+		"sizing":   func(s *domain.WorkerSpec) { s.Image, s.Cores = testImage, -1 },
+	} {
+		spec := testSpec()
+		mutate(&spec)
+		if _, err := d.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("engine called: %v", f.calls)
+	}
+}
+
+func TestNewValidation(t *testing.T) {
+	for name, cfg := range map[string]Config{
+		"no workers":       {},
+		"negative cores":   {MaxWorkers: 1, Cores: -1},
+		"relative tools":   {MaxWorkers: 1, ToolsMount: "tools"},
+		"creds outside":    {MaxWorkers: 1, ModelCredentialsPath: "/home/agent/.creds"},
+		"creds escape":     {MaxWorkers: 1, ModelCredentialsPath: "/run/workfort/../x"},
+		"creds over keys":  {MaxWorkers: 1, ModelCredentialsPath: "/run/workfort/keys/flow"},
+		"duplicate minter": {MaxWorkers: 1, Minters: []KeyMinter{newFakeMinter("a"), newFakeMinter("a")}},
+		"minter path":      {MaxWorkers: 1, Minters: []KeyMinter{newFakeMinter("../a")}},
+	} {
+		if _, err := New(cfg); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTeardown(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	m := newFakeMinter("flow")
+	d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+	if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
+		t.Fatal(err)
+	}
+	// The node pin of a Nexus-style instance config must not get in the way.
+	if err := d.TeardownWorker(t.Context(), testItem, "http://elsewhere:8377"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.containers) != 0 || len(f.volumes) != 0 || len(m.live) != 0 {
+		t.Errorf("left behind: %v %v %v", f.containers, f.volumes, m.live)
+	}
+	if !f.called("POST /containers/" + testContainer + "/stop") {
+		t.Error("worker was not stopped gracefully")
+	}
+	if err := d.TeardownWorker(t.Context(), testItem, ""); err != nil {
+		t.Errorf("repeated teardown: %v", err)
+	}
+}
+
+func TestTeardownErrors(t *testing.T) {
+	setup := func(t *testing.T) (*fakeEngine, *fakeMinter, *Driver) {
+		f, sock := newFakeEngine(t)
+		m := newFakeMinter("flow")
+		d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+		if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
+			t.Fatal(err)
+		}
+		return f, m, d
+	}
+	t.Run("stop failure is tolerated", func(t *testing.T) {
+		f, _, d := setup(t)
+		f.fail["POST /containers/"] = 500
+		if err := d.TeardownWorker(t.Context(), testItem, ""); err != nil || len(f.containers) != 0 {
+			t.Errorf("err = %v, containers = %v", err, f.containers)
+		}
+	})
+	for _, failing := range []string{"DELETE /containers/", "DELETE /volumes/"} {
+		t.Run(failing, func(t *testing.T) {
+			f, m, d := setup(t)
+			f.fail[failing] = 500
+			if err := d.TeardownWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+				t.Errorf("err = %v", err)
+			}
+			if len(m.live) != 0 {
+				t.Error("keys not revoked after a failed removal")
+			}
+			delete(f.fail, failing)
+			if err := d.TeardownWorker(t.Context(), testItem, ""); err != nil {
+				t.Errorf("retry: %v", err)
+			}
+		})
+	}
+	t.Run("revoke", func(t *testing.T) {
+		f, m, d := setup(t)
+		m.revokeErr = errors.New("service down")
+		if err := d.TeardownWorker(t.Context(), testItem, ""); !errors.Is(err, m.revokeErr) {
+			t.Errorf("err = %v", err)
+		}
+		if len(f.containers) != 0 {
+			t.Error("container kept")
+		}
+	})
+}
+
+func TestInspectAndLogs(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	if _, err := d.InspectWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing worker: %v", err)
+	}
+	if _, err := d.WorkerLogs(t.Context(), testItem, "", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing worker logs: %v", err)
+	}
+
+	f.seed(testContainer, "running", nil)
+	st, err := d.InspectWorker(t.Context(), testItem, "")
+	if err != nil || st.State != domain.WorkerStateRunning || st.LastExitCode != nil || st.StoppedAt != nil {
+		t.Errorf("running: %+v, %v", st, err)
+	}
+	if st.StartedAt == nil || !st.StartedAt.Equal(time.Date(2026, 12, 15, 1, 2, 3, 5e8, time.UTC)) {
+		t.Errorf("started at %v", st.StartedAt)
+	}
+	f.containers[testContainer].status = "exited"
+	st, err = d.InspectWorker(t.Context(), testItem, "")
+	if err != nil || !domain.WorkerStateDead(st.State) || st.LastExitCode == nil || *st.LastExitCode != 3 {
+		t.Errorf("exited: %+v, %v", st, err)
+	}
+
+	for i, chunk := range []string{"out line\n", "", "err line\n"} {
+		header := make([]byte, 8)
+		header[0] = byte(1 + i%2)
+		binary.BigEndian.PutUint32(header[4:], uint32(len(chunk)))
+		f.logs = append(append(f.logs, header...), chunk...)
+	}
+	rc, err := d.WorkerLogs(t.Context(), testItem, "", domain.WorkerLogsOpts{Tail: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, err := io.ReadAll(rc); err != nil || string(b) != "out line\nerr line\n" {
+		t.Errorf("logs = %q, %v", b, err)
+	}
+}

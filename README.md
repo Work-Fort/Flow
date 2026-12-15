@@ -35,6 +35,28 @@ Flow connects to external services through port interfaces with swappable adapte
 
 Sharkfin is the primary interaction surface. Flow operates a bot identity that receives structured commands and posts state changes to channels.
 
+### Worker runtimes
+
+Flow can run one ephemeral worker per work item. `--worker-runtime` (`FLOW_WORKER_RUNTIME`) picks where:
+
+- `nexus`: VMs on Nexus. This is also the default when a Nexus endpoint is configured.
+- `local`: containers on one Docker or Podman engine, reached over its Unix socket (`--local-engine-socket`).
+
+With `local`, each worker gets a container `workfort-adjutant-<work item>`, a workspace volume
+`workfort-ws-<work item>`, and its own service keys. Flow mints the keys at spawn, copies them to
+`/run/workfort/keys/<service>` (mode `0400`) before the container starts, and revokes them at teardown.
+
+| Setting | Purpose |
+|---------|---------|
+| `--local-flow-key-scopes` | Policy groups for each worker's Flow key. Required. |
+| `--local-<service>-url` | Base URL of `sharkfin`, `hive` or `combine`, also passed to workers as `<SERVICE>_URL`. |
+| `--local-<service>-admin-key-file` | Admin key that mints worker keys on that service. |
+| `--local-<service>-key-scopes` | Scopes for those keys. Required with an admin key. |
+| `--local-model-credentials-file` | Model credentials copied into each worker. |
+
+Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
+be present on the engine, because Flow does not pull it.
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:

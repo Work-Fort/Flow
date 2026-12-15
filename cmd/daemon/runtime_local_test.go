@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build !e2e
+
+package daemon
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+
+	"github.com/Work-Fort/Flow/internal/config"
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+)
+
+// inject runs injectWorkerRuntime with the daemon's real defaults and env.
+func inject(t *testing.T, env map[string]string) (flowDaemon.ServerConfig, error) {
+	t.Helper()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	config.InitViper()
+	NewCmd()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	cfg := flowDaemon.ServerConfig{Store: store, Health: flowDaemon.NewHealthService()}
+	err = injectWorkerRuntime(&cfg, "")
+	return cfg, err
+}
+
+func localEnv(t *testing.T, extra map[string]string) map[string]string {
+	env := map[string]string{
+		"FLOW_WORKER_RUNTIME":        "local",
+		"FLOW_LOCAL_ENGINE_SOCKET":   filepath.Join(t.TempDir(), "absent.sock"),
+		"FLOW_LOCAL_FLOW_KEY_SCOPES": "agent-operations",
+	}
+	maps.Copy(env, extra)
+	return env
+}
+
+func TestWorkerRuntimeSelection(t *testing.T) {
+	const nexusURL = "http://127.0.0.1:1"
+
+	if cfg, err := inject(t, nil); err != nil || cfg.Workers != nil {
+		t.Errorf("unconfigured: workers %T, %v", cfg.Workers, err)
+	}
+	for _, rt := range []string{"", "nexus"} {
+		cfg, err := inject(t, map[string]string{"FLOW_WORKER_RUNTIME": rt, "FLOW_NEXUS_URL": nexusURL})
+		if _, ok := cfg.Workers.(*nexus.Driver); err != nil || !ok {
+			t.Errorf("runtime %q with a nexus url: workers %T, %v", rt, cfg.Workers, err)
+		}
+	}
+}
+
+func TestWorkerRuntimeErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"unknown":             {map[string]string{"FLOW_WORKER_RUNTIME": "podman"}, "invalid --worker-runtime"},
+		"nexus without url":   {map[string]string{"FLOW_WORKER_RUNTIME": "nexus"}, "needs --nexus-url"},
+		"local and nexus":     {localEnv(t, map[string]string{"FLOW_NEXUS_URLS": "http://127.0.0.1:1"}), "conflicts"},
+		"no flow scopes":      {localEnv(t, map[string]string{"FLOW_LOCAL_FLOW_KEY_SCOPES": " "}), "without explicit scopes"},
+		"no hive scopes":      {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_ADMIN_KEY": "k"}), "without explicit scopes"},
+		"hive scopes, no key": {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_KEY_SCOPES": "s"}), "needs an admin key"},
+		"admin key, no url":   {localEnv(t, map[string]string{"FLOW_LOCAL_COMBINE_ADMIN_KEY": "k", "FLOW_LOCAL_COMBINE_KEY_SCOPES": "s"}), "base URL"},
+		"no workers allowed":  {localEnv(t, map[string]string{"FLOW_LOCAL_MAX_WORKERS": "0"}), "max workers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := inject(t, tc.env); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalRuntimeDefaults(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "admin")
+	if err := os.WriteFile(keyFile, []byte("sfk_admin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := inject(t, localEnv(t, map[string]string{
+		"FLOW_LOCAL_WORKER_IMAGE":            "adjutant",
+		"FLOW_LOCAL_FLOW_URL":                "http://flow:17200",
+		"FLOW_LOCAL_SHARKFIN_URL":            "http://sharkfin:16000",
+		"FLOW_LOCAL_SHARKFIN_ADMIN_KEY_FILE": keyFile,
+		"FLOW_LOCAL_SHARKFIN_KEY_SCOPES":     "agent-build",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Workers.(*docker.Driver); !ok || cfg.Runtime != nil {
+		t.Errorf("workers %T, runtime %T", cfg.Workers, cfg.Runtime)
+	}
+	d := cfg.WorkerDefaults
+	if d.Image != "adjutant" || d.NetworkID != "workfort-local" || d.WorkerSizing != (domain.WorkerSizing{Cores: 2, MemoryGiB: 4}) {
+		t.Errorf("defaults = %+v", d)
+	}
+	if want := map[string]string{"FLOW_URL": "http://flow:17200", "SHARKFIN_URL": "http://sharkfin:16000"}; !maps.Equal(d.Env, want) {
+		t.Errorf("env = %v", d.Env)
+	}
+}

@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: Apache-2.0
+package docker
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Compile-time check: Driver implements the ephemeral worker port.
+var _ domain.WorkerLauncher = (*Driver)(nil)
+
+// Defaults of the local-mode contract.
+const (
+	DefaultSocketPath           = "/run/workfort/engine.sock"
+	DefaultNetwork              = "workfort-local"
+	DefaultToolsVolume          = "workfort-tools"
+	DefaultToolsMount           = "/opt/workfort/tools"
+	DefaultMaxWorkers           = 2
+	DefaultCores                = 2
+	DefaultMemoryGiB            = 4
+	DefaultModelCredentialsPath = secretsRoot + "/model/credentials"
+)
+
+// Resource labels. Every Local WorkFort container carries labelLocal,
+// including the services themselves; only workers also carry labelWorkItem.
+const (
+	labelLocal    = "dev.workfort.local"
+	labelWorkItem = "dev.workfort.wi"
+)
+
+const (
+	workspaceMount  = "/workspace"
+	stopGraceSec    = 10
+	rollbackTimeout = time.Minute
+	// nodeName is reported as the worker's node: there is only one host.
+	nodeName = "local"
+)
+
+// workItemIDRe is the engine's own character set for names, so a valid ID can
+// neither break a container name nor escape a request path.
+var workItemIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+// Config configures a Driver.
+type Config struct {
+	// SocketPath is the engine's Unix socket.
+	SocketPath string
+	// Network is joined by workers whose spec names none.
+	Network string
+	// Image is used for workers whose spec names none.
+	Image string
+	// ToolsVolume is mounted read-only at ToolsMount; empty disables it.
+	ToolsVolume string
+	ToolsMount  string
+	// MaxWorkers caps concurrently running workers.
+	MaxWorkers int
+	// Cores and MemoryGiB size workers whose spec sets no limit.
+	Cores     int
+	MemoryGiB int
+	// Minters issue each worker's service keys.
+	Minters []KeyMinter
+	// ModelCredentialsFile, when set, is read at every spawn and delivered to
+	// the worker at ModelCredentialsPath.
+	ModelCredentialsFile string
+	ModelCredentialsPath string
+}
+
+// Driver launches ephemeral workers as containers on a local engine.
+type Driver struct {
+	cfg    Config
+	engine *engineClient
+	// spawning admits one spawn at a time: the concurrency cap is a count
+	// followed by a start, so parallel spawns could otherwise exceed it.
+	spawning chan struct{}
+}
+
+// New returns a Driver; unset optional settings take the contract's defaults.
+// It does not contact the engine: see Ping.
+func New(cfg Config) (*Driver, error) {
+	cfg.SocketPath = cmp.Or(cfg.SocketPath, DefaultSocketPath)
+	cfg.Network = cmp.Or(cfg.Network, DefaultNetwork)
+	cfg.ToolsMount = cmp.Or(cfg.ToolsMount, DefaultToolsMount)
+	cfg.Cores = cmp.Or(cfg.Cores, DefaultCores)
+	cfg.MemoryGiB = cmp.Or(cfg.MemoryGiB, DefaultMemoryGiB)
+	cfg.ModelCredentialsPath = cmp.Or(cfg.ModelCredentialsPath, DefaultModelCredentialsPath)
+
+	if cfg.MaxWorkers < 1 {
+		return nil, fmt.Errorf("max workers must be at least 1 (got %d): %w", cfg.MaxWorkers, domain.ErrValidation)
+	}
+	if err := (domain.WorkerSizing{Cores: cfg.Cores, MemoryGiB: cfg.MemoryGiB}).Validate(); err != nil {
+		return nil, err
+	}
+	if !path.IsAbs(cfg.ToolsMount) {
+		return nil, fmt.Errorf("tools mount %q must be an absolute path: %w", cfg.ToolsMount, domain.ErrValidation)
+	}
+	seen := map[string]bool{}
+	for _, m := range cfg.Minters {
+		if s := m.Service(); !workItemIDRe.MatchString(s) || seen[s] {
+			return nil, fmt.Errorf("invalid or duplicate key minter service %q: %w", s, domain.ErrValidation)
+		}
+		seen[m.Service()] = true
+	}
+	// Parent directories of secrets become 0700 and worker-owned, which must
+	// not happen to directories the image relies on.
+	if p := cfg.ModelCredentialsPath; path.Clean(p) != p || !strings.HasPrefix(p, secretsRoot+"/") || p == keysDir || strings.HasPrefix(p, keysDir+"/") {
+		return nil, fmt.Errorf("model credentials path %q must be a clean path below %s and outside %s: %w", p, secretsRoot, keysDir, domain.ErrValidation)
+	}
+	return &Driver{cfg: cfg, engine: newEngineClient(cfg.SocketPath), spawning: make(chan struct{}, 1)}, nil
+}
+
+// Ping checks that the engine answers on its socket.
+func (d *Driver) Ping(ctx context.Context) error {
+	return d.engine.get(ctx, "/_ping", nil, nil)
+}
+
+// resourceNames returns the container and workspace volume of a work item.
+func resourceNames(workItemID string) (container, workspace string) {
+	return "workfort-adjutant-" + workItemID, "workfort-ws-" + workItemID
+}
+
+func checkWorkItemID(id string) error {
+	if !workItemIDRe.MatchString(id) {
+		return fmt.Errorf("invalid work item id %q: %w", id, domain.ErrValidation)
+	}
+	return nil
+}
+
+type mount struct {
+	Type     string `json:"Type"`
+	Source   string `json:"Source"`
+	Target   string `json:"Target"`
+	ReadOnly bool   `json:"ReadOnly,omitempty"`
+}
+
+type hostConfig struct {
+	NetworkMode string  `json:"NetworkMode"`
+	Mounts      []mount `json:"Mounts"`
+	NanoCpus    int64   `json:"NanoCpus"`
+	Memory      int64   `json:"Memory"`
+}
+
+type networkingConfig struct {
+	EndpointsConfig map[string]struct{} `json:"EndpointsConfig"`
+}
+
+type createContainerBody struct {
+	Image            string            `json:"Image"`
+	Env              []string          `json:"Env"`
+	Labels           map[string]string `json:"Labels"`
+	HostConfig       hostConfig        `json:"HostConfig"`
+	NetworkingConfig networkingConfig  `json:"NetworkingConfig"`
+}
+
+type createVolumeBody struct {
+	Name   string            `json:"Name"`
+	Labels map[string]string `json:"Labels"`
+}
+
+// containerInfo is the subset of GET /containers/{ref}/json the driver reads.
+type containerInfo struct {
+	ID    string `json:"Id"`
+	State struct {
+		Status     string    `json:"Status"`
+		Running    bool      `json:"Running"`
+		OOMKilled  bool      `json:"OOMKilled"`
+		ExitCode   int       `json:"ExitCode"`
+		Error      string    `json:"Error"`
+		StartedAt  time.Time `json:"StartedAt"`
+		FinishedAt time.Time `json:"FinishedAt"`
+	} `json:"State"`
+}
+
+// SpawnWorker starts workfort-adjutant-<work item> with a fresh workspace
+// volume and freshly minted keys. A running worker is returned as-is; a
+// stopped one is removed first, so rework starts clean. Anything created is
+// rolled back on failure. The spec's drive, share and node settings belong to
+// multi-node runtimes and are ignored.
+func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	if err := checkWorkItemID(spec.WorkItemID); err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	if err := spec.WorkerSizing.Validate(); err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	image := cmp.Or(strings.TrimSpace(spec.Image), d.cfg.Image)
+	if image == "" {
+		return domain.WorkerHandle{}, fmt.Errorf("no worker image configured: %w", domain.ErrValidation)
+	}
+
+	select {
+	case d.spawning <- struct{}{}:
+		defer func() { <-d.spawning }()
+	case <-ctx.Done():
+		return domain.WorkerHandle{}, ctx.Err()
+	}
+
+	if spec.RootSize != "" || spec.IdleTimeoutSec > 0 || spec.MaxDurationSec > 0 {
+		log.Warn("local worker runtime does not enforce root_size, idle_timeout_sec or max_duration_sec", "work_item", spec.WorkItemID)
+	}
+
+	container, workspace := resourceNames(spec.WorkItemID)
+	handle := domain.WorkerHandle{VMName: container, Node: nodeName, WorkDrive: workspace}
+
+	existing, err := d.inspect(ctx, container)
+	switch {
+	case err == nil && existing.State.Running:
+		handle.VMID = existing.ID
+		return handle, nil
+	case err != nil && !errors.Is(err, domain.ErrNotFound):
+		return domain.WorkerHandle{}, fmt.Errorf("inspect worker container: %w", err)
+	}
+
+	if err := d.removeResources(ctx, spec.WorkItemID); err != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
+	}
+	if err := d.checkCapacity(ctx, spec.WorkItemID); err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	// Best effort: a service may refuse to list keys of an identity it has
+	// not seen yet, and teardown revokes every key of the identity anyway.
+	if err := d.revokeKeys(ctx, spec.WorkItemID); err != nil {
+		log.Debug("revoke stale worker keys before spawn", "work_item", spec.WorkItemID, "err", err)
+	}
+
+	id, err := d.launch(ctx, spec, image)
+	if err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	handle.VMID = id
+	return handle, nil
+}
+
+// launch creates and starts the worker, undoing its own steps on failure.
+func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image string) (_ string, err error) {
+	container, workspace := resourceNames(spec.WorkItemID)
+
+	var undo []func(context.Context) error
+	defer func() {
+		if err == nil {
+			return
+		}
+		// ctx may be what failed, so cleanup gets its own deadline.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		for _, fn := range slices.Backward(undo) {
+			if uerr := fn(cctx); uerr != nil {
+				err = fmt.Errorf("%w (rollback also failed: %v)", err, uerr)
+			}
+		}
+	}()
+
+	var modelCredentials []byte
+	if f := d.cfg.ModelCredentialsFile; f != "" {
+		if modelCredentials, err = os.ReadFile(f); err != nil {
+			return "", fmt.Errorf("read model credentials: %w", err)
+		}
+	}
+	uid, gid, err := d.imageUser(ctx, image)
+	if err != nil {
+		return "", err
+	}
+
+	labels := map[string]string{labelLocal: "1", labelWorkItem: spec.WorkItemID}
+
+	// Each undo is registered before its step: a call that timed out may
+	// still have taken effect, and removing what is absent succeeds.
+	undo = append(undo, func(ctx context.Context) error { return d.removeVolume(ctx, workspace) })
+	if err = d.engine.post(ctx, "/volumes/create", nil, createVolumeBody{Name: workspace, Labels: labels}, nil); err != nil {
+		return "", fmt.Errorf("create workspace volume: %w", err)
+	}
+
+	var created struct {
+		ID string `json:"Id"`
+	}
+	undo = append(undo, func(ctx context.Context) error { return d.removeContainer(ctx, container) })
+	if err = d.engine.post(ctx, "/containers/create", url.Values{"name": {container}}, d.containerBody(spec, image, workspace, labels), &created); err != nil {
+		return "", fmt.Errorf("create worker container from %s: %w", image, err)
+	}
+
+	undo = append(undo, func(ctx context.Context) error { return d.revokeKeys(ctx, spec.WorkItemID) })
+	secrets, err := d.mintKeys(ctx, spec.WorkItemID)
+	if err != nil {
+		return "", err
+	}
+	if modelCredentials != nil {
+		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
+	}
+	if len(secrets) > 0 {
+		archive, aerr := secretArchive(secrets, uid, gid)
+		if aerr != nil {
+			return "", fmt.Errorf("build secret archive: %w", aerr)
+		}
+		if err = d.engine.do(ctx, http.MethodPut, "/containers/"+created.ID+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
+			return "", fmt.Errorf("copy secrets into worker container: %w", err)
+		}
+	}
+	if err = d.engine.post(ctx, "/containers/"+created.ID+"/start", nil, nil, nil); err != nil {
+		return "", fmt.Errorf("start worker container: %w", err)
+	}
+	return created.ID, nil
+}
+
+func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string) createContainerBody {
+	env := make([]string, 0, len(spec.Env))
+	for _, k := range slices.Sorted(maps.Keys(spec.Env)) {
+		env = append(env, k+"="+spec.Env[k])
+	}
+	mounts := []mount{{Type: "volume", Source: workspace, Target: workspaceMount}}
+	if d.cfg.ToolsVolume != "" {
+		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
+	}
+	network := cmp.Or(strings.TrimSpace(spec.NetworkID), d.cfg.Network)
+	return createContainerBody{
+		Image:  image,
+		Env:    env,
+		Labels: labels,
+		HostConfig: hostConfig{
+			NetworkMode: network,
+			Mounts:      mounts,
+			NanoCpus:    int64(cmp.Or(spec.Cores, d.cfg.Cores)) * 1e9,
+			Memory:      int64(cmp.Or(spec.MemoryGiB, d.cfg.MemoryGiB)) << 30,
+		},
+		NetworkingConfig: networkingConfig{EndpointsConfig: map[string]struct{}{network: {}}},
+	}
+}
+
+// checkCapacity enforces the worker cap over other work items' workers.
+func (d *Driver) checkCapacity(ctx context.Context, workItemID string) error {
+	// Filtering on labelWorkItem too keeps the Local WorkFort service
+	// containers, which also carry labelLocal, out of the count.
+	filters, err := json.Marshal(map[string][]string{"label": {labelLocal + "=1", labelWorkItem}})
+	if err != nil {
+		return err
+	}
+	var running []struct {
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := d.engine.get(ctx, "/containers/json", url.Values{"filters": {string(filters)}}, &running); err != nil {
+		return fmt.Errorf("count running workers: %w", err)
+	}
+	others := 0
+	for _, c := range running {
+		if c.Labels[labelWorkItem] != workItemID {
+			others++
+		}
+	}
+	if others >= d.cfg.MaxWorkers {
+		return fmt.Errorf("%d local workers already running (limit %d): %w", others, d.cfg.MaxWorkers, domain.ErrRuntimeUnavailable)
+	}
+	return nil
+}
+
+// imageUser returns the numeric user the image runs as.
+func (d *Driver) imageUser(ctx context.Context, image string) (uid, gid int, err error) {
+	var info struct {
+		Config struct {
+			User string `json:"User"`
+		} `json:"Config"`
+	}
+	if err := d.engine.get(ctx, "/images/"+image+"/json", nil, &info); err != nil {
+		return 0, 0, fmt.Errorf("inspect worker image %s: %w", image, err)
+	}
+	uid, gid, ok := parseImageUser(info.Config.User)
+	if !ok {
+		log.Warn("worker image user is not numeric; its secret files will belong to root", "image", image, "user", info.Config.User)
+	}
+	return uid, gid, nil
+}
+
+// parseImageUser parses an image's "uid" or "uid:gid" user. Anything unset or
+// non-numeric is 0; ok is false when a name had to be dropped.
+func parseImageUser(user string) (uid, gid int, ok bool) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return 0, 0, true
+	}
+	u, g, hasGroup := strings.Cut(user, ":")
+	id, err := strconv.ParseUint(u, 10, 31)
+	if err != nil {
+		return 0, 0, false
+	}
+	if !hasGroup {
+		return int(id), 0, true
+	}
+	group, err := strconv.ParseUint(g, 10, 31)
+	return int(id), int(group), err == nil
+}
+
+// TeardownWorker removes a work item's container and workspace volume and
+// revokes its keys. Missing resources are not errors, so it is safe to repeat.
+// Every step is attempted even if an earlier one fails.
+func (d *Driver) TeardownWorker(ctx context.Context, workItemID, _ string) error {
+	if err := checkWorkItemID(workItemID); err != nil {
+		return err
+	}
+	return errors.Join(d.removeResources(ctx, workItemID), d.revokeKeys(ctx, workItemID))
+}
+
+func (d *Driver) removeResources(ctx context.Context, workItemID string) error {
+	container, workspace := resourceNames(workItemID)
+	return errors.Join(d.removeContainer(ctx, container), d.removeVolume(ctx, workspace))
+}
+
+func (d *Driver) removeContainer(ctx context.Context, name string) error {
+	err := d.engine.post(ctx, "/containers/"+name+"/stop", url.Values{"t": {strconv.Itoa(stopGraceSec)}}, nil, nil)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		log.Debug("graceful worker stop failed; removing it by force", "container", name, "err", err)
+	}
+	// v=1 also drops anonymous volumes declared by the image.
+	err = d.engine.delete(ctx, "/containers/"+name, url.Values{"force": {"1"}, "v": {"1"}})
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return fmt.Errorf("remove container %s: %w", name, err)
+	}
+	return nil
+}
+
+func (d *Driver) removeVolume(ctx context.Context, name string) error {
+	if err := d.engine.delete(ctx, "/volumes/"+name, nil); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return fmt.Errorf("remove volume %s: %w", name, err)
+	}
+	return nil
+}
+
+func (d *Driver) inspect(ctx context.Context, container string) (containerInfo, error) {
+	var info containerInfo
+	err := d.engine.get(ctx, "/containers/"+container+"/json", nil, &info)
+	return info, err
+}
