@@ -50,6 +50,9 @@ type WorkerActionOutput struct {
 // WorkerLogSourceHeader tells whether logs are live or Flow's crash snapshot.
 const WorkerLogSourceHeader = "X-Flow-Log-Source"
 
+// WorkerLogSavedAtHeader tells when Flow saved a snapshot (RFC 3339).
+const WorkerLogSavedAtHeader = "X-Flow-Log-Saved-At"
+
 func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-workers",
@@ -106,7 +109,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/worker/logs",
 		Summary:     "Read a work item's worker logs",
-		Description: "Live logs when the worker exists and the runtime serves them, otherwise the crash log tail Flow saved when the worker died (" + WorkerLogSourceHeader + ": snapshot). 404 when neither exists.",
+		Description: "Live logs when the worker exists and the runtime serves them, otherwise the crash log tail Flow saved when the worker died, or shortly before if it was removed with its logs (" + WorkerLogSourceHeader + ": snapshot, " + WorkerLogSavedAtHeader + ": time). 404 when neither exists.",
 		Tags:        []string{"Workers"},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Log text", Content: map[string]*huma.MediaType{"text/plain": {}}},
@@ -115,7 +118,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		rc, source, err := svc.ItemWorkerLogs(ctx, input.ID, domain.WorkerLogsOpts{Tail: input.Tail, Follow: input.Follow})
+		rc, source, savedAt, err := svc.ItemWorkerLogs(ctx, input.ID, domain.WorkerLogsOpts{Tail: input.Tail, Follow: input.Follow})
 		if errors.Is(err, domain.ErrLogsUnavailable) {
 			return nil, huma.NewError(http.StatusNotFound, err.Error())
 		}
@@ -126,6 +129,9 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 			defer rc.Close()
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetHeader(WorkerLogSourceHeader, source)
+			if savedAt != nil {
+				hctx.SetHeader(WorkerLogSavedAtHeader, savedAt.UTC().Format(time.RFC3339))
+			}
 			hctx.SetHeader("Cache-Control", "no-store")
 			w := hctx.BodyWriter()
 			if !input.Follow {

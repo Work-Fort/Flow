@@ -117,10 +117,14 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
-	// inspector and watcher are the launcher's optional extensions (nil
+	// inspector, watcher and heartbeater are the launcher's optional extensions (nil
 	// when it does not implement them).
-	inspector domain.WorkerInspector
-	watcher   domain.WorkerEventWatcher
+	inspector   domain.WorkerInspector
+	watcher     domain.WorkerEventWatcher
+	heartbeater domain.WorkerHeartbeater
+	// watches holds the running workers' in-memory state by work item ID,
+	// guarded by mu.
+	watches map[string]*workerWatch
 	// livenessInterval is the period of the liveness sweep (0 disables it);
 	// spawnGrace is how long after a spawn the sweep leaves a worker alone.
 	livenessInterval time.Duration
@@ -136,6 +140,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		return s
 	}
 	w := &workerState{launcher: launcher, defaults: defaults, tail: map[string]chan struct{}{},
+		watches:          map[string]*workerWatch{},
 		retryDelays:      teardownRetryDelays,
 		livenessInterval: DefaultWorkerLivenessInterval,
 		spawnGrace:       DefaultWorkerSpawnGrace,
@@ -143,6 +148,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	}
 	w.inspector, _ = launcher.(domain.WorkerInspector)
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
+	w.heartbeater, _ = launcher.(domain.WorkerHeartbeater)
 	s.workers = w
 	return s
 }
@@ -290,6 +296,7 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 // is older than the teardown, so it is dropped.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
 	s.dropQueuedSpawn(ctx, rec.WorkItemID)
+	s.workers.dropWatch(rec.WorkItemID)
 	err := s.workers.launcher.TeardownWorker(ctx, rec.WorkItemID, rec.NodeURL)
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}

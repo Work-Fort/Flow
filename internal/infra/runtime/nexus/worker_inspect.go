@@ -24,6 +24,7 @@ import (
 var (
 	_ domain.WorkerInspector    = (*Driver)(nil)
 	_ domain.WorkerEventWatcher = (*Driver)(nil)
+	_ domain.WorkerHeartbeater  = (*Driver)(nil)
 )
 
 // Event stream reconnect defaults.
@@ -155,7 +156,7 @@ func (d *Driver) streamingClient() *http.Client {
 }
 
 // logsUnsupported reports whether a status means the node has no logs (or
-// events) endpoint: older Nexus nodes answer 404/405/501.
+// events, or heartbeat) endpoint: older Nexus nodes answer 404/405/501.
 func logsUnsupported(code int) bool {
 	return code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented
 }
@@ -206,6 +207,40 @@ func (d *Driver) WorkerLogs(ctx context.Context, workItemID, pinnedNode string, 
 		return nil, fmt.Errorf("nexus node %s answered %d for worker logs: %w", node, resp.StatusCode, domain.ErrLogsUnavailable)
 	}
 	return nil, d.statusErr(resp)
+}
+
+// HeartbeatWorker resets the worker VM's idle timer on its node
+// (POST /v1/vms/{id}/heartbeat). A 404 also covers a VM that was removed since
+// it was inspected; the next liveness check finds that out.
+func (d *Driver) HeartbeatWorker(ctx context.Context, st domain.WorkerStatus) error {
+	candidates, err := d.workerCandidates(st.Node)
+	if err != nil {
+		return err
+	}
+	ref := st.VMID
+	if ref == "" {
+		ref = st.VMName
+	}
+	if ref == "" || st.Node == "" {
+		return fmt.Errorf("heartbeat needs a vm and its node: %w", domain.ErrValidation)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeURL(candidates[0], "/v1/vms/"+url.PathEscape(ref)+"/heartbeat"), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := d.do(req)
+	if err != nil {
+		return fmt.Errorf("nexus worker heartbeat: %w", transportError{err: err})
+	}
+	defer resp.Body.Close()
+	if logsUnsupported(resp.StatusCode) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("nexus node %s answered %d for a worker heartbeat: %w", st.Node, resp.StatusCode, domain.ErrWorkerHeartbeatUnsupported)
+	}
+	if resp.StatusCode/100 != 2 {
+		return d.statusErr(resp)
+	}
+	return nil
 }
 
 // WatchWorkerEvents follows the Nexus VM event stream (GET /v1/vms/events,
