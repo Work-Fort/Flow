@@ -215,6 +215,8 @@ const (
 	AuditEventForgeBranchPublished       AuditEventType = "forge_branch_published"
 	AuditEventForgePROpened              AuditEventType = "forge_pr_opened"
 	AuditEventForgePRMerged              AuditEventType = "forge_pr_merged"
+	AuditEventForgePRUpdated             AuditEventType = "forge_pr_updated"
+	AuditEventForgePRClosed              AuditEventType = "forge_pr_closed"
 	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"
 	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"

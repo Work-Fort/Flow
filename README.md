@@ -64,6 +64,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `transition_work_item` | Move a work item to the next step |
 | `approve_work_item` | Approve at a gate step |
 | `reject_work_item` | Reject at a gate step |
+| `update_work_item_pr` | Push the item's public title and body to its linked open GitHub PR |
+| `close_work_item_pr` | Comment on the linked GitHub PR and close it without merging |
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
 

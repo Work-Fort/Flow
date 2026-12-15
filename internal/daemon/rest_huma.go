@@ -789,6 +789,49 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		out.Body.Transitioned = transitioned
 		return out, nil
 	})
+
+	// Same capability as approving the publish gate.
+	huma.Register(api, huma.Operation{
+		OperationID: "update-work-item-pr",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/update-pr",
+		Summary:     "Push the work item's public title and body to its linked open GitHub PR",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, input *UpdateWorkItemPRInput) (*UpdateWorkItemPROutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		res, err := svc.UpdatePullRequest(ctx, workflow.UpdatePullRequestRequest{
+			WorkItemID:   input.ID,
+			ActorAgentID: resolveActorFromContext(ctx, ""),
+			DryRun:       input.Body.DryRun,
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &UpdateWorkItemPROutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "close-work-item-pr",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/close-pr",
+		Summary:     "Comment on the linked GitHub PR and close it without merging",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, input *CloseWorkItemPRInput) (*CloseWorkItemPROutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		res, err := svc.ClosePullRequest(ctx, workflow.ClosePullRequestRequest{
+			WorkItemID:   input.ID,
+			ActorAgentID: resolveActorFromContext(ctx, ""),
+			Comment:      input.Body.Comment,
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &CloseWorkItemPROutput{Body: res}, nil
+	})
 }
 
 // --- approval routes ---

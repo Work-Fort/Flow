@@ -27,6 +27,8 @@ flow instances list --team default
 flow items list <instance-id>
 flow items create <instance-id> --title "Fix race" --description-file - < notes.md
 flow items transition <item-id> --transition <transition-id>
+flow items update-pr <item-id> --dry-run  # push pr_title/pr_body to the linked open GitHub PR
+flow items close-pr <item-id> --comment "Superseded"  # close it without merging; the comment is public
 flow approve <item-id> --comment "Verified tests"
 flow reject <item-id> --comment "Needs rebase"
 flow policy show                       # policy:read
