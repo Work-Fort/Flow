@@ -15,6 +15,18 @@ The built-in `dual-forge-sdlc` template (`tpl_builtin_dual_forge_sdlc`) coordina
    - Hook 2 opens the GitHub pull request (`open_pr`), links `github/pull_request` on the work item, and advances to `github_pr_open`.
 5. When the upstream GitHub PR merges, either `POST /v1/webhooks/github` (HMAC-SHA256 verified, `system:github-webhook`) or outbound polling (`--github-sync-interval` / `flow items sync <item-id>`, `system:github-sync`) moves the work item to `done` and closes any linked issue. Unmerged closes stay open in `github_pr_open`.
 
+To close several GitHub issues with one work item, list them in the `github_issues` field: `[12, "#13", "owner/repo#14"]`.
+
+## GitHub events in Sharkfin
+
+Set `"events": true` in the instance's `"github"` config and `"notify_mentions": ["<lead-handle>"]` in its `"runtime"` config. Flow then reads Combine's upstream event feed for the `combine` repo and posts to the project channel:
+
+- Pings the handles for: CI failed on the trunk or tracked work, CI passed on a commit a work item waits for, a new issue, a PR from outside the team, requested changes, a failed release, and a release whose container image is built.
+- Posts one line without a ping when a PR is merged or closed. Everything else is only in the audit log (`github_event_handled`).
+- Creates a linked work item in triage for issues opened by owners, members and collaborators. It never starts a worker.
+
+Worker notices ping `notify_mentions` too. The item fields `notify_channel` and `notify_mentions` override the instance (`[]` pings nobody). The first sync posts nothing. Combine needs `upstream_events` enabled for the repo.
+
 ## Ephemeral worker VMs (`runtime` integration config)
 
 Add a `"runtime"` integration config to an instance to give each work item its own short-lived worker VM on Nexus while it is in progress (the daemon needs `--nexus-urls`):

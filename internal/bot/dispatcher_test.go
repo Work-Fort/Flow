@@ -290,3 +290,12 @@ func (*fakeStore) ListPendingWorkerTeardowns(context.Context) ([]*domain.WorkerT
 }
 func (*fakeStore) UpdateWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
 func (*fakeStore) DeleteWorkerTeardown(context.Context, string, string) error         { return nil }
+
+func (*fakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error { return nil }
+
+func (*stubChat) PostNotice(context.Context, domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	return &domain.ChatNoticeResult{}, nil
+}

@@ -44,6 +44,7 @@ type ForgePullRequest struct {
 	State        string `json:"state"`
 	Merged       bool   `json:"merged"`
 	HeadSHA      string `json:"head_sha,omitempty"`
+	MergeSHA     string `json:"merge_sha,omitempty"` // set once merged, when known
 	URL          string `json:"url,omitempty"`
 }
 
