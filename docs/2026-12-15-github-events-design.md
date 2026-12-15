@@ -72,8 +72,11 @@ nor a workflow's result says which job failed or was cancelled. The merge
 transition uses the same evaluation (`internal/workflow/checks.go`).
 
 - `success`, `skipped` and `neutral` pass. Every other state blocks, unless the
-  check is in `non_blocking_checks`. Those are named when they did not pass, and
-  so is a listed name that no check on the commit has.
+  check is in `non_blocking_checks`. Those are named when they did not pass.
+- A listed name that no check on the commit has is mentioned only when a blocking
+  check did not pass, as it may explain why a renamed job blocks. "CI passed"
+  leaves it out: the job may simply not have run, for example because of a path
+  filter. A refused merge lists such names too.
 - The adapter reads every page of the check runs (latest attempt), the commit
   statuses (older API) and the workflow runs. It leaves out runs that a newer run
   of the same workflow for the same event replaced; push and pull request runs

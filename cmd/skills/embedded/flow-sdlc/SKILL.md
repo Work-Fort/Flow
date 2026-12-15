@@ -101,7 +101,7 @@ Checks that should never block go into `non_blocking_checks` in the instance's `
 {"repo":"org/app","non_blocking_checks":["NVDA (Windows Server 2025, Chromium)"]}
 ```
 
-A listed check does not block in any state, unfinished included. If no check on the commit has a listed name, the CI notice and a refused merge say so; a renamed job blocks until the list is updated.
+A listed check does not block in any state, unfinished included. A renamed job blocks until the list is updated. To help spot that, a "CI did not pass" notice and a refused merge also name the listed checks that the commit does not have. "CI passed" does not mention them, because a job may simply not have run.
 
 To merge although a check is known to be broken, give a reason:
 

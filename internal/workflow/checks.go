@@ -108,12 +108,14 @@ func (r checkReport) outcome() string {
 }
 
 // notes tells the Lead about non_blocking_checks, as text to append to a notice.
+// Listed names without a check are mentioned only next to a blocking check: they
+// may explain why a renamed job blocks, but a job may also just not have run.
 func (r checkReport) notes() string {
 	var b strings.Builder
 	if len(r.ignored) > 0 {
 		fmt.Fprintf(&b, " Did not pass, but does not block: %s.", checkList(r.ignored))
 	}
-	if len(r.unmatched) > 0 {
+	if len(r.blocking) > 0 && len(r.unmatched) > 0 {
 		names := make([]string, len(r.unmatched))
 		for i, n := range r.unmatched {
 			names[i] = mdCode(n, 100)
