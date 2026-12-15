@@ -341,7 +341,8 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 	}
 }
 
-// checkCapacity enforces the worker cap over other work items' workers.
+// checkCapacity enforces the worker cap over other work items' workers. Its
+// *domain.WorkerCapacityError makes Flow queue the start instead of failing it.
 func (d *Driver) checkCapacity(ctx context.Context, workItemID string) error {
 	// Filtering on labelWorkItem too keeps the Local WorkFort service
 	// containers, which also carry labelLocal, out of the count.
@@ -362,7 +363,10 @@ func (d *Driver) checkCapacity(ctx context.Context, workItemID string) error {
 		}
 	}
 	if others >= d.cfg.MaxWorkers {
-		return fmt.Errorf("%d local workers already running (limit %d): %w", others, d.cfg.MaxWorkers, domain.ErrRuntimeUnavailable)
+		return &domain.WorkerCapacityError{
+			Nodes: []string{nodeName},
+			Err:   fmt.Errorf("%d local workers already running (limit %d): %w", others, d.cfg.MaxWorkers, domain.ErrRuntimeUnavailable),
+		}
 	}
 	return nil
 }

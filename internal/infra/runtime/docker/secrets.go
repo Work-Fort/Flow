@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // secretsRoot holds every secret delivered to a worker; keysDir holds its
@@ -34,7 +36,7 @@ type KeyMinter interface {
 // workerPrincipal is the identity a work item's worker uses on every service.
 // Principals are hyphen-only: wi_ab12 becomes local-worker-wi-ab12.
 func workerPrincipal(workItemID string) string {
-	return "local-worker-" + strings.ReplaceAll(workItemID, "_", "-")
+	return domain.LocalWorkerPrincipalPrefix + strings.ReplaceAll(workItemID, "_", "-")
 }
 
 type secretFile struct {

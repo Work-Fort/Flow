@@ -454,11 +454,20 @@ func TestSpawnCapacity(t *testing.T) {
 	}
 	spec := testSpec()
 	spec.WorkItemID = "wi_3"
-	if _, err := d.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+	_, err := d.SpawnWorker(t.Context(), spec)
+	var full *domain.WorkerCapacityError
+	if !errors.As(err, &full) || !slices.Equal(full.Nodes, []string{nodeName}) || !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Fatalf("at the limit: %v", err)
 	}
 	if f.containers["workfort-adjutant-wi_3"] != nil || f.volumes["workfort-ws-wi_3"] != nil {
 		t.Error("refused spawn created resources")
+	}
+	// The queued start succeeds once a slot is free.
+	if err := d.TeardownWorker(t.Context(), testSpec().WorkItemID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
+		t.Fatalf("after a slot was freed: %v", err)
 	}
 }
 

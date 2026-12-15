@@ -83,7 +83,10 @@ func authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.Work
 	}
 	for _, id := range append(slices.Clone(req.CallerIDs), req.ActorAgentID) {
 		id = strings.TrimSpace(id)
-		if slices.ContainsFunc(workers, func(w string) bool { return strings.EqualFold(w, id) }) {
+		// Local workers sign in under a name per work item, which
+		// worker_identity cannot list.
+		local := strings.HasPrefix(strings.ToLower(id), domain.LocalWorkerPrincipalPrefix)
+		if local || slices.ContainsFunc(workers, func(w string) bool { return strings.EqualFold(w, id) }) {
 			return fmt.Errorf("%w: the item's own worker cannot override the work check. Commit and push your work, or ask your Lead", domain.ErrPermissionDenied)
 		}
 	}
