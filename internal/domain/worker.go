@@ -37,6 +37,10 @@ const (
 	WorkerEventReaped = "reaped"
 )
 
+// LocalWorkerPrincipalPrefix starts the identity of every worker on the local
+// Docker/Podman runtime. The rest names its work item.
+const LocalWorkerPrincipalPrefix = "local-worker-"
+
 // ErrWorkerCapacity means a runtime node is at its VM limit. The spawn can
 // succeed later, once a VM on that node is removed.
 var ErrWorkerCapacity = errors.New("worker capacity exhausted")

@@ -183,7 +183,7 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 		return
 	}
 	if s.workers == nil {
-		log.Warn("instance has runtime config but no worker launcher is configured (set --nexus-urls)", "instance", inst.ID)
+		log.Warn("instance has runtime config but no worker launcher is configured (set --nexus-urls or --worker-runtime=local)", "instance", inst.ID)
 		return
 	}
 	var tr *domain.Transition

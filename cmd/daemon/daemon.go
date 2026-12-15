@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra"
 	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
@@ -72,6 +73,28 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-vm-root-size", "", "Root filesystem size limit for ephemeral worker VMs, e.g. 10G (empty uses the Nexus default)")
 	flags.Int("nexus-vm-idle-timeout-sec", 0, "Reap a worker VM this many seconds after its last Nexus start or exec, even if busy inside (0 uses the Nexus default)")
 	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
+
+	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
+	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus, local (Docker/Podman), or empty to use Nexus when it is configured")
+	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
+	flags.String("local-network", docker.DefaultNetwork, "Container network local workers join")
+	flags.String("local-worker-image", "", "OCI image for local workers (an instance's runtime config may override it)")
+	flags.String("local-tools-volume", docker.DefaultToolsVolume, "Volume with agent tool binaries, mounted read-only into local workers (empty disables it)")
+	flags.String("local-tools-mount", docker.DefaultToolsMount, "Where --local-tools-volume is mounted in local workers")
+	flags.Int("local-max-workers", docker.DefaultMaxWorkers, "Maximum number of concurrently running local workers")
+	flags.Int("local-worker-cores", docker.DefaultCores, "CPU cores per local worker")
+	flags.Int("local-worker-memory-gib", docker.DefaultMemoryGiB, "Memory in GiB per local worker")
+	flags.String("local-model-credentials-file", "", "File with model credentials to copy into every local worker (re-read at each spawn)")
+	flags.String("local-model-credentials-path", docker.DefaultModelCredentialsPath, "Where the model credentials are placed in local workers (below /run/workfort)")
+	flags.String("local-flow-url", "", "Flow base URL given to local workers as FLOW_URL")
+	flags.String("local-flow-key-scopes", "", "Comma-separated policy groups for the Flow key minted per local worker (required with --worker-runtime=local)")
+	for _, svc := range localKeyServices {
+		env := strings.ToUpper(svc.name)
+		flags.String("local-"+svc.name+"-url", "", fmt.Sprintf("%s base URL, used to mint per-worker keys and given to local workers as %s_URL", svc.name, env))
+		flags.String("local-"+svc.name+"-admin-key-file", "", fmt.Sprintf("Path to the %s admin key that mints per-worker keys (or set FLOW_LOCAL_%s_ADMIN_KEY)", svc.name, env))
+		flags.String("local-"+svc.name+"-key-scopes", "", fmt.Sprintf("Comma-separated scopes for the %s key minted per local worker (required with an admin key)", svc.name))
+	}
+
 	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
 
 	// OIDC flags
@@ -131,6 +154,9 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
+		"worker-runtime", "local-engine-socket", "local-network", "local-worker-image", "local-tools-volume", "local-tools-mount",
+		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
+		"local-model-credentials-file", "local-model-credentials-path", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file", "bootstrap-admin",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
@@ -140,6 +166,10 @@ func NewCmd() *cobra.Command {
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
 		"github-events-interval",
+	}
+	for _, svc := range localKeyServices {
+		prefix := "local-" + svc.name
+		bindKeys = append(bindKeys, prefix+"-url", prefix+"-admin-key-file", prefix+"-key-scopes")
 	}
 	for _, k := range bindKeys {
 		viper.BindPFlag(k, flags.Lookup(k)) //nolint:errcheck
@@ -393,7 +423,7 @@ func run() error {
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 	}
 	injectStubRuntime(&serverCfg)
-	if err := injectNexusRuntime(&serverCfg, serviceToken); err != nil {
+	if err := injectWorkerRuntime(&serverCfg, serviceToken); err != nil {
 		return err
 	}
 

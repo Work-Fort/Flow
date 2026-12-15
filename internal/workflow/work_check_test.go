@@ -164,6 +164,7 @@ func TestWorkCheck_Override(t *testing.T) {
 		{"worker", workCheckRuntime, "", TransitionRequest{Reason: "done", CallerIDs: []string{"Flow-Dev"}}, domain.ErrPermissionDenied},
 		{"worker by subject", workCheckRuntime, "", TransitionRequest{Reason: "done", CallerIDs: []string{"nick", "flow-dev"}}, domain.ErrPermissionDenied},
 		{"worker posing as lead", workCheckRuntime, "", TransitionRequest{Reason: "done", ActorAgentID: "flow-lead", CallerIDs: []string{"flow-dev"}}, domain.ErrPermissionDenied},
+		{"local worker", workCheckRuntime, "", TransitionRequest{Reason: "done", CallerIDs: []string{"Local-Worker-wi-wk"}}, domain.ErrPermissionDenied},
 		{"assigned agent", "", "flow-lead", TransitionRequest{Reason: "done", CallerIDs: lead}, domain.ErrPermissionDenied},
 		{"unauthenticated", workCheckRuntime, "", TransitionRequest{Reason: "done", ActorAgentID: "flow-lead"}, domain.ErrPermissionDenied},
 		{"worker identity unknown", `{}`, "", TransitionRequest{Reason: "done", CallerIDs: lead}, domain.ErrPermissionDenied},
