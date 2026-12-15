@@ -403,7 +403,7 @@ func TestGitHubEvents_CIOncePerCommitUnlessResultChanges(t *testing.T) {
 	run("Build", "failure", 2, 1)
 	run("E2E", "timed_out", 3, 1)
 	ci("failure", 1)
-	ci("failure", 1) // the same result on another branch
+	ci("failure", 1) // a repeat of the same result
 	f.poll(t)
 	if len(f.chat.notices) != 1 || !strings.Contains(f.chat.notices[0].Content, "Failed: `Build`, `E2E`.") {
 		t.Fatalf("notices = %v", f.chat.all())
@@ -414,7 +414,7 @@ func TestGitHubEvents_CIOncePerCommitUnlessResultChanges(t *testing.T) {
 	if len(f.chat.notices) != 2 || !strings.Contains(f.chat.notices[1].Content, "Failed: `E2E`.") {
 		t.Fatalf("notices = %v", f.chat.all())
 	}
-	if want := "github:ci:org/pub:c1:1:failure:pub"; f.chat.notices[0].IdempotencyKey != want {
+	if want := "github:ci:org/pub::master:c1:1:failure:pub"; f.chat.notices[0].IdempotencyKey != want {
 		t.Fatalf("key = %q, want %q", f.chat.notices[0].IdempotencyKey, want)
 	}
 	// Results without an attempt number stay distinguishable.
@@ -423,6 +423,22 @@ func TestGitHubEvents_CIOncePerCommitUnlessResultChanges(t *testing.T) {
 	f.poll(t)
 	if len(f.chat.notices) != 4 {
 		t.Fatalf("notices = %v", f.chat.all())
+	}
+}
+
+// A commit published straight to the trunk can fail on its PR branch and again
+// on the trunk: the second notice must not look like a repeat of the first.
+func TestGitHubEvents_CIKeyDiffersPerBranch(t *testing.T) {
+	f := newEventsFixture(t, eventsGitHubConfig, `{"github_pr_head_sha":"c1","github_pr_number":7}`)
+	for _, branch := range []string{"feat/x", "master"} {
+		f.feed.add(domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", CommitSHA: "c1", Branch: branch, HeadRepo: "Org/Pub", RunAttempt: 1})
+	}
+	f.poll(t)
+	if len(f.chat.notices) != 2 {
+		t.Fatalf("got %d notices, want 2", len(f.chat.notices))
+	}
+	if a, b := f.chat.notices[0].IdempotencyKey, f.chat.notices[1].IdempotencyKey; a == b {
+		t.Fatalf("both branches share the idempotency key %q", a)
 	}
 }
 

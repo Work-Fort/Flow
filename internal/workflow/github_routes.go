@@ -311,7 +311,8 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 	if ev.RunAttempt > 0 {
 		attempt = fmt.Sprint(ev.RunAttempt)
 	}
-	n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s", repo, ev.CommitSHA, attempt, ev.Result)
+	// The same commit can run on its PR branch and then on the trunk.
+	n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s:%s:%s", repo, ev.HeadRepo, ev.Branch, ev.CommitSHA, attempt, ev.Result)
 
 	where := fmt.Sprintf("[%s@%s](%s)", repo, cleanSHA(ev.CommitSHA), safeURL(ev.URL, "https://github.com/"+repo+"/actions"))
 	if ev.Branch != "" {
