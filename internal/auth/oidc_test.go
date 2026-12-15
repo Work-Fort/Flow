@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,4 +227,76 @@ func TestOIDCProvider_RejectsOverlappingAudiences(t *testing.T) {
 			t.Fatalf("%s: expected overlap error", name)
 		}
 	}
+}
+
+func TestOIDCProvider_ExplicitJWKSURL(t *testing.T) {
+	const issuer = "http://127.0.0.1:16180"
+	backend, priv, kid := startTestOIDCServer(t)
+
+	// Front the test IdP so every request path is recorded.
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		backend.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	now := time.Now()
+	sign := func(iss, aud string) string {
+		return signTestJWT(t, priv, kid, map[string]any{
+			"iss": iss, "sub": "u1", "aud": aud,
+			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		})
+	}
+
+	cfg := OIDCConfig{
+		Issuer:    issuer,
+		JWKSURL:   " " + srv.URL + "/jwks ",
+		Audiences: []string{"workfort-local"},
+		CacheFile: filepath.Join(t.TempDir(), "oidc-cache.json"),
+	}
+	check := func(t *testing.T, prov *OIDCProvider) {
+		t.Helper()
+		if _, err := prov.Validate(ctx, sign(issuer, "workfort-local")); err != nil {
+			t.Errorf("valid token rejected: %v", err)
+		}
+		if _, err := prov.Validate(ctx, sign(srv.URL, "workfort-local")); err == nil {
+			t.Error("token with wrong iss accepted")
+		}
+		if _, err := prov.Validate(ctx, sign(issuer, "other")); err == nil {
+			t.Error("token with wrong aud accepted")
+		}
+	}
+
+	prov, err := NewOIDCProvider(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewOIDCProvider: %v", err)
+	}
+	defer prov.Close()
+	check(t, prov)
+
+	// Only the JWKS is fetched: a discovery attempt would hit the issuer and
+	// fail, or show up here if it were aimed at the JWKS host.
+	mu.Lock()
+	got := slices.Clone(paths)
+	mu.Unlock()
+	if !slices.Equal(got, []string{"/jwks"}) {
+		t.Errorf("requested paths = %v, want [/jwks]", got)
+	}
+
+	// With the JWKS host down, a new provider validates from the disk cache.
+	srv.Close()
+	cached, err := NewOIDCProvider(ctx, cfg)
+	if err != nil {
+		t.Fatalf("NewOIDCProvider from disk cache: %v", err)
+	}
+	defer cached.Close()
+	if want := (DiscoveryDoc{Issuer: issuer, JWKSURI: srv.URL + "/jwks"}); cached.discovery == nil || *cached.discovery != want {
+		t.Errorf("cached discovery = %+v, want %+v", cached.discovery, want)
+	}
+	check(t, cached)
 }
