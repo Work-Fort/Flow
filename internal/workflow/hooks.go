@@ -128,16 +128,20 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 	return nil
 }
 
-// fireTransitionHooks reconciles the ephemeral worker runtime (see workers.go)
-// and fires the non-blocking integration hooks for a transition
-// that has already been committed (chat notifications, comment_issue,
-// close_issue). Blocking forge hooks are skipped here; they already ran in
-// runPreCommitHooks. Errors are recorded/logged but never fail the committed
-// transition; if one forge hook fails, later forge hooks on the same
-// transition are skipped.
-func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) {
+// fireTransitionHooks reconciles the ephemeral worker runtime (see workers.go),
+// announces hand-ins (see handin_notice.go) and fires the non-blocking
+// integration hooks for the already committed transition rec (chat
+// notifications, comment_issue, close_issue). Blocking forge hooks are skipped
+// here; they already ran in runPreCommitHooks. Errors are recorded/logged but
+// never fail the committed transition; if one forge hook fails, later forge
+// hooks on the same transition are skipped.
+func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, rec *domain.TransitionHistory) {
 	if tmpl == nil || item == nil {
 		return
+	}
+	transitionID := rec.TransitionID
+	if transitionHasAction(tmpl, transitionID, actionRequireCommits) {
+		s.announceHandIn(ctx, inst, item, rec)
 	}
 	s.reconcileWorker(tmpl, inst, item, transitionID)
 	forgeBlocked := false

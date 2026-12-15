@@ -24,12 +24,13 @@ type Service struct {
 	chat     domain.ChatProvider
 	forges   *domain.ForgeRegistry
 	workers  *workerState
+	handIns  handInNotices
 }
 
 // New creates a new Service. identity and chat may each be nil — if so,
 // role checks and chat notifications are skipped respectively.
 func New(store domain.Store, identity domain.IdentityProvider) *Service {
-	return &Service{store: store, identity: identity}
+	return &Service{store: store, identity: identity, handIns: handInNotices{retryDelays: handInRetryDelays}}
 }
 
 // WithChat sets the optional ChatProvider. Returns s for chaining.
@@ -221,7 +222,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		s.auditWorkCheckOverride(ctx, inst, w, tr.ID, req)
 	}
 
-	s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
+	s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 
 	return s.store.GetWorkItem(ctx, w.ID)
 }
@@ -377,7 +378,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := s.store.RecordTransition(ctx, h); err != nil {
 					return nil, err
 				}
-				s.fireTransitionHooks(ctx, tmpl, inst, w, chosen.ID)
+				s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 			}
 		}
 	}
@@ -483,7 +484,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 			if err := s.store.RecordTransition(ctx, h); err != nil {
 				return nil, err
 			}
-			s.fireTransitionHooks(ctx, tmpl, inst, w, rejTr.ID)
+			s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 		}
 	}
 
@@ -594,7 +595,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 			if err := s.store.RecordTransition(ctx, h); err != nil {
 				return nil, false, err
 			}
-			s.fireTransitionHooks(ctx, tmpl, inst, w, tr.ID)
+			s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 			transitioned = true
 		}
 	}

@@ -262,9 +262,12 @@ const (
 	// AuditEventChatMentionUnresolved means a notice was delivered but the
 	// listed handles are unknown to the chat service, so nobody was woken.
 	AuditEventChatMentionUnresolved AuditEventType = "chat_mention_unresolved"
-	AuditEventPolicyUpdated         AuditEventType = "policy_updated"
-	AuditEventPolicyImported        AuditEventType = "policy_imported"
-	AuditEventPolicyRolledBack      AuditEventType = "policy_rolled_back"
+	// AuditEventHandInNoticeFailed means an item was handed in for review but
+	// the chat notice about it could not be delivered.
+	AuditEventHandInNoticeFailed AuditEventType = "hand_in_notice_failed"
+	AuditEventPolicyUpdated      AuditEventType = "policy_updated"
+	AuditEventPolicyImported     AuditEventType = "policy_imported"
+	AuditEventPolicyRolledBack   AuditEventType = "policy_rolled_back"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
