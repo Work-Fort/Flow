@@ -2,6 +2,7 @@
 import { render } from 'solid-js/web';
 import { setAPIBase } from './client';
 import { AppShell } from './components/app-shell';
+import { BusyContext, createBusyTracker } from './lib/busy';
 
 export interface MountProps {
   fort?: string;
@@ -14,7 +15,15 @@ const roots = new WeakMap<HTMLElement, () => void>();
 
 export function mount(el: HTMLElement, props: MountProps) {
   setAPIBase(props.apiBase ?? '');
-  const dispose = render(() => <AppShell connected={props.connected} route={props.route} />, el);
+  const busy = createBusyTracker(el);
+  const dispose = render(
+    () => (
+      <BusyContext.Provider value={busy}>
+        <AppShell connected={props.connected} route={props.route} />
+      </BusyContext.Provider>
+    ),
+    el
+  );
   roots.set(el, dispose);
 }
 

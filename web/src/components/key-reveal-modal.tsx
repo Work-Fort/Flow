@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal } from 'solid-js';
+import { useBusy } from '../lib/busy';
 
 interface Props {
   plaintext: string;
@@ -8,6 +9,9 @@ interface Props {
 
 export function KeyRevealModal(props: Props) {
   const [acknowledged, setAcknowledged] = createSignal(false);
+
+  // The key cannot be shown again, so stay busy until it is dismissed.
+  useBusy(() => true);
 
   function copyToClipboard() {
     navigator.clipboard?.writeText(props.plaintext).catch(() => {});

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, Show } from 'solid-js';
 import { flowAPI } from '../client';
+import { useBusy } from '../lib/busy';
 import type { PatchProjectBody, Project } from '../stores/projects';
 import { BotPanel } from './bot-panel';
 import { RetentionControls } from './retention-controls';
@@ -27,6 +28,8 @@ export function ProjectDetail(props: Props) {
   const [retentionDays, setRetentionDays] = createSignal(
     props.project.retention_days != null ? String(props.project.retention_days) : ''
   );
+
+  useBusy(editing);
 
   function openEdit() {
     setName(props.project.name);

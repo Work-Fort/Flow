@@ -5,6 +5,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
 import { FlowAPIError } from '../client';
+import { useBusy } from '../lib/busy';
 import { diffFields } from '../lib/fields';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
@@ -111,6 +112,8 @@ export function WorkItemDetail(props: Props) {
   const [conflict, setConflict] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
   const [comment, setComment] = createSignal('');
+  // Unparseable field text is not part of the draft yet, so `dirty` misses it.
+  useBusy(() => dirty() || !fieldsValid() || busy() || comment().trim() !== '');
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setSaved(false);
