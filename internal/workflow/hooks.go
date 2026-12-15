@@ -260,10 +260,11 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if repo == "" || head == "" {
 			return fmt.Errorf("open_pr missing repo (%q) or head branch (%q)", repo, head)
 		}
+		title, body := publicPRText(item)
 		pr, err := forge.CreatePullRequest(ctx, domain.CreatePullRequestInput{
 			Repo:         repo,
-			Title:        item.Title,
-			Body:         item.Description,
+			Title:        title,
+			Body:         body,
 			SourceBranch: head,
 			TargetBranch: base,
 		})
@@ -311,21 +312,10 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 			return fmt.Errorf("pull request merger %q not configured", adapterName)
 		}
 		// Only merge PRs Flow linked to this item (opened via open_pr or
-		// reconciled via webhook/sync); never fall back to free-form fields.
-		var repo string
-		var num int64
-		if links, err := s.store.ListExternalLinks(ctx, item.ID); err == nil {
-			for _, l := range links {
-				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
-					if r, n, ok := ParseRepoRef(l.ExternalID); ok {
-						repo, num = r, n
-						break
-					}
-				}
-			}
-		}
-		if repo == "" || num <= 0 {
-			return fmt.Errorf("merge_pr: work item has no linked %s pull request", adapterName)
+		// reconciled via webhook/sync).
+		repo, num, err := s.linkedPullRequest(ctx, item.ID, adapterName)
+		if err != nil {
+			return fmt.Errorf("merge_pr: %w", err)
 		}
 		sha := stringField(item.Fields, "github_pr_head_sha")
 		if sha == "" {
@@ -338,7 +328,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 			Number:      num,
 			SHA:         sha,
 			Method:      method,
-			CommitTitle: fmt.Sprintf("%s (#%d)", item.Title, num),
+			CommitTitle: fmt.Sprintf("%s (#%d)", publicPRTitle(item), num),
 		})
 		if err != nil {
 			return fmt.Errorf("merge pull request %s#%d: %w", repo, num, err)

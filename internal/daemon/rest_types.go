@@ -4,6 +4,8 @@ package daemon
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // --- shared input ---
@@ -329,6 +331,28 @@ type UpsertExternalLinkInput struct {
 		ExternalID  string `json:"external_id" doc:"External identifier (e.g. owner/repo#42)" minLength:"1"`
 		URL         string `json:"url,omitempty" doc:"Canonical web URL"`
 	}
+}
+
+type UpdateWorkItemPRInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		DryRun bool `json:"dry_run,omitempty" doc:"Return the old and new text without changing the pull request"`
+	}
+}
+
+type UpdateWorkItemPROutput struct {
+	Body *workflow.PullRequestUpdate
+}
+
+type CloseWorkItemPRInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		Comment string `json:"comment" doc:"Comment posted publicly on the pull request before closing it" minLength:"1"`
+	}
+}
+
+type CloseWorkItemPROutput struct {
+	Body *workflow.PullRequestClose
 }
 
 type SyncWorkItemOutput struct {
