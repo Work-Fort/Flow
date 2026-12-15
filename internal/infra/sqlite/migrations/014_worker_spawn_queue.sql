@@ -1,5 +1,5 @@
 -- +goose Up
--- 012_worker_spawn_queue.sql: worker starts waiting for a free VM slot.
+-- 014_worker_spawn_queue.sql: worker starts waiting for a free VM slot.
 CREATE TABLE worker_spawn_queue (
     work_item_id  TEXT PRIMARY KEY,
     instance_id   TEXT NOT NULL,

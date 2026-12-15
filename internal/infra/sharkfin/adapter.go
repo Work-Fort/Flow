@@ -21,6 +21,7 @@ import (
 // reconnection state, and pending-request machinery.
 type Adapter struct {
 	client *sharkfinclient.RESTClient
+	notice noticeClient
 }
 
 // New constructs an Adapter. baseURL is the HTTP base URL returned by
@@ -53,7 +54,7 @@ func NewWithConfig(cfg Config) *Adapter {
 	if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" || cfg.CACertFile != "" {
 		opts = append(opts, sharkfinclient.WithClientCert(cfg.ClientCertFile, cfg.ClientKeyFile, cfg.CACertFile))
 	}
-	return &Adapter{client: sharkfinclient.NewRESTClient(cfg.BaseURL, opts...)}
+	return &Adapter{client: sharkfinclient.NewRESTClient(cfg.BaseURL, opts...), notice: newNoticeClient(cfg)}
 }
 
 // PostMessage sends content to channel and returns the message ID.

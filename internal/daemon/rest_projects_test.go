@@ -329,3 +329,14 @@ func (*minimalFakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpaw
 }
 func (*minimalFakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
 func (*minimalFakeStore) DeleteQueuedSpawn(context.Context, string) error              { return nil }
+
+func (*minimalFakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error {
+	return nil
+}
+
+func (*fakeChat) PostNotice(context.Context, domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	return &domain.ChatNoticeResult{}, nil
+}

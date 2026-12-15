@@ -151,7 +151,7 @@ func (s *Service) postWaitingNotice(ctx context.Context, itemID string) {
 	if err != nil {
 		return
 	}
-	s.postNotice(ctx, s.workerNotifyChannel(ctx, inst, cfg, item), item, fmt.Sprintf(
+	s.postWorkerMessage(ctx, inst, s.workerNotifyChannel(ctx, inst, cfg, item), item, nil, fmt.Sprintf(
 		"⏳ Flow worker for %s is waiting for a free worker slot. Flow starts it automatically; no action is needed.\nStatus: `flow items worker inspect %s`",
 		itemLabel(item), item.ID))
 }

@@ -744,7 +744,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		// The reason can name runtime nodes, so it stays out of chat.
 		logs = fmt.Sprintf("no logs were returned by the server (details: `flow items worker inspect %s`)", itemID)
 	}
-	s.postWorkerNotice(ctx, p.NotifyChannel, item, what, logs)
+	s.postWorkerNotice(ctx, inst, p.NotifyChannel, item, what, logs)
 }
 
 // snapshotWorkerLogs returns the bounded tail of a worker's logs, or the
@@ -815,10 +815,10 @@ func workerLogsHint(itemID string) string {
 	return fmt.Sprintf("`flow items worker logs %s`", itemID)
 }
 
-// postWorkerNotice posts a worker failure notice with recovery hints; logs
-// says where the logs are or that there are none.
-func (s *Service) postWorkerNotice(ctx context.Context, channel string, item *domain.WorkItem, what, logs string) {
-	s.postNotice(ctx, channel, item, fmt.Sprintf("⚠️ Flow worker for %s %s.\nLogs: %s · Restart: `flow items worker restart %s`",
+// postWorkerNotice posts a worker failure notice with recovery hints, pinging
+// the configured handles; logs says where the logs are or that there are none.
+func (s *Service) postWorkerNotice(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, what, logs string) {
+	s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf("⚠️ Flow worker for %s %s.\nLogs: %s · Restart: `flow items worker restart %s`",
 		itemLabel(item), what, logs, item.ID))
 }
 
@@ -828,15 +828,17 @@ func itemLabel(item *domain.WorkItem) string {
 	return fmt.Sprintf("%s (%s)", item.ID, truncate(title, 120))
 }
 
-// postNotice posts a worker notice, if there is somewhere to post it.
-func (s *Service) postNotice(ctx context.Context, channel string, item *domain.WorkItem, msg string) {
+// postWorkerMessage posts msg about a worker, if there is somewhere to post
+// it. Empty mentions ping nobody.
+func (s *Service) postWorkerMessage(ctx context.Context, inst *domain.WorkflowInstance, channel string, item *domain.WorkItem, mentions []string, msg string) {
 	if s.chat == nil || channel == "" {
 		log.Info("worker notice not posted (no chat provider or channel)", "work_item", item.ID, "channel", channel)
 		return
 	}
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerNoticeTimeout)
-	defer cancel()
-	if _, err := s.chat.PostMessage(pctx, channel, msg, nil); err != nil {
+	_, err := s.postNotice(context.WithoutCancel(ctx), inst,
+		domain.ChatNotice{Channel: channel, Content: msg, Mentions: mentions},
+		map[string]any{"work_item_id": item.ID})
+	if err != nil {
 		log.Warn("worker notice failed", "work_item", item.ID, "channel", channel, "err", err)
 	}
 }

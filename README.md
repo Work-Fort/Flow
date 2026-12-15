@@ -35,6 +35,13 @@ Flow connects to external services through port interfaces with swappable adapte
 
 Sharkfin is the primary interaction surface. Flow operates a bot identity that receives structured commands and posts state changes to channels.
 
+### GitHub events
+
+Flow can wake a project's Lead in Sharkfin on GitHub events (failed CI, new
+issues, requested changes, releases), read from Combine's upstream event feed.
+It is off by default and enabled per instance with `"events": true` in the
+`github` config. See [the design](docs/2026-12-15-github-events-design.md).
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:

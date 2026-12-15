@@ -18,7 +18,21 @@ type SharkfinMessage struct {
 	Channel  string
 	Body     string
 	Metadata map[string]any
+	// Mentions is the explicit mention list; nil when the field was omitted.
+	Mentions       []string
+	IdempotencyKey string
 }
+
+// NoticeFault is how the fake mishandles a message.
+type NoticeFault int
+
+const (
+	// NoticeRefused answers 503 without storing the message.
+	NoticeRefused NoticeFault = iota + 1
+	// NoticeReplyLost stores the message but answers 503, like a connection
+	// that breaks before the reply arrives.
+	NoticeReplyLost
+)
 
 // SharkfinChannelCreate records a CreateChannel call.
 type SharkfinChannelCreate struct {
@@ -38,6 +52,7 @@ type FakeSharkfin struct {
 	webhooks       []string
 	nextMessageID  int64
 	nextWebhookSeq atomic.Int64
+	fault          func(body string) NoticeFault
 }
 
 func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{} }
@@ -65,6 +80,13 @@ func (s *FakeSharkfin) Messages() []SharkfinMessage {
 	out := make([]SharkfinMessage, len(s.messages))
 	copy(out, s.messages)
 	return out
+}
+
+// SetFault installs a hook deciding which messages fail; nil removes it.
+func (s *FakeSharkfin) SetFault(f func(body string) NoticeFault) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fault = f
 }
 
 // Webhooks returns the URLs Flow registered.
@@ -117,21 +139,64 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			w.WriteHeader(http.StatusNoContent)
 		case "messages":
 			var req struct {
-				Body     string         `json:"body"`
-				Metadata map[string]any `json:"metadata,omitempty"`
+				Body           string         `json:"body"`
+				Metadata       map[string]any `json:"metadata,omitempty"`
+				Mentions       []string       `json:"mentions"`
+				IdempotencyKey *string        `json:"idempotency_key"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			unresolved := []string{}
+			for _, m := range req.Mentions {
+				switch name := strings.TrimPrefix(m, "@"); {
+				case name == "all":
+					http.Error(w, "all is not allowed in mentions", http.StatusBadRequest)
+					return
+				case strings.HasPrefix(name, "unknown"):
+					unresolved = append(unresolved, name)
+				}
+			}
 			s.mu.Lock()
-			s.nextMessageID++
-			id := s.nextMessageID
-			s.messages = append(s.messages, SharkfinMessage{
-				ID: id, Channel: channel, Body: req.Body, Metadata: req.Metadata,
-			})
-			s.mu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]any{"id": id})
+			defer s.mu.Unlock()
+			var fault NoticeFault
+			if s.fault != nil {
+				fault = s.fault(req.Body)
+			}
+			if fault == NoticeRefused {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			msg := SharkfinMessage{Channel: channel, Body: req.Body, Metadata: req.Metadata, Mentions: req.Mentions}
+			status := http.StatusCreated
+			if req.IdempotencyKey != nil {
+				msg.IdempotencyKey = *req.IdempotencyKey
+				if msg.IdempotencyKey == "" || len(msg.IdempotencyKey) > 255 {
+					http.Error(w, "bad idempotency_key", http.StatusBadRequest)
+					return
+				}
+				for _, old := range s.messages {
+					if old.IdempotencyKey != msg.IdempotencyKey {
+						continue
+					}
+					if old.Channel != channel {
+						http.Error(w, "idempotency_key used in another channel", http.StatusConflict)
+						return
+					}
+					msg.ID, status = old.ID, http.StatusOK
+				}
+			}
+			if status == http.StatusCreated {
+				s.nextMessageID++
+				msg.ID = s.nextMessageID
+				s.messages = append(s.messages, msg)
+			}
+			if fault == NoticeReplyLost {
+				http.Error(w, "reply lost", http.StatusServiceUnavailable)
+				return
+			}
+			writeJSON(w, status, map[string]any{"id": msg.ID, "unresolved_mentions": unresolved})
 		default:
 			http.NotFound(w, r)
 		}

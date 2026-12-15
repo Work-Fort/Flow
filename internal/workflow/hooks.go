@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -34,6 +36,9 @@ type forgeInstanceConfig struct {
 	AutoCloseOnPRMerge bool   `json:"auto_close_on_pr_merge"`
 	CloseTransitionKey string `json:"close_transition_key"`
 	MergeMethod        string `json:"merge_method"`
+	// Events opts the instance into GitHub notices from Combine's upstream
+	// event feed (github config only; default off).
+	Events bool `json:"events"`
 }
 
 // MergeCapability is the Flow policy capability required (in addition to
@@ -395,15 +400,20 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if !ok {
 			return nil
 		}
-		repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, item, adapterName, "issue")
-		if !ok {
-			return nil
+		// Close every linked issue even if one of them fails.
+		var errs []error
+		for _, ref := range linkedIssues(ctx, s.store, inst, item, adapterName) {
+			closed := "closed"
+			if _, err := forge.UpdateIssue(ctx, domain.UpdateIssueInput{
+				Repo: ref.Repo, Number: ref.Number, State: &closed,
+			}); err != nil {
+				errs = append(errs, fmt.Errorf("close issue %s#%d: %w", ref.Repo, ref.Number, err))
+				if adapterName == "github" {
+					s.postIssueCloseFailed(ctx, inst, item, ref, err)
+				}
+			}
 		}
-		closed := "closed"
-		_, err := forge.UpdateIssue(ctx, domain.UpdateIssueInput{
-			Repo: repo, Number: num, State: &closed,
-		})
-		return err
+		return errors.Join(errs...)
 	}
 	return nil
 }
@@ -476,6 +486,58 @@ func resolveLinkedNumber(ctx context.Context, store domain.Store, inst *domain.W
 		return repo, num, true
 	}
 	return "", 0, false
+}
+
+type issueRef struct {
+	Repo   string
+	Number int64
+}
+
+// linkedIssues returns every issue on adapter linked to item: its external
+// links, its <adapter>_issue_number field and, for GitHub, its github_issues
+// field, a list of numbers or "owner/name#42" references.
+func linkedIssues(ctx context.Context, store domain.Store, inst *domain.WorkflowInstance, item *domain.WorkItem, adapter string) []issueRef {
+	var out []issueRef
+	add := func(repo string, num int64) {
+		if repo == "" || num <= 0 || slices.ContainsFunc(out, func(r issueRef) bool {
+			return r.Number == num && strings.EqualFold(r.Repo, repo)
+		}) {
+			return
+		}
+		out = append(out, issueRef{Repo: repo, Number: num})
+	}
+	if links, err := store.ListExternalLinks(ctx, item.ID); err == nil {
+		for _, l := range links {
+			if l.Adapter == adapter && l.ServiceType == "issue" {
+				if r, n, ok := ParseRepoRef(l.ExternalID); ok {
+					add(r, n)
+				}
+			}
+		}
+	}
+	repo := firstNonEmpty(stringField(item.Fields, adapter+"_repo"), instanceConfig(inst, adapter).Repo)
+	add(repo, int64Field(item.Fields, adapter+"_issue_number"))
+	if adapter != "github" {
+		return out
+	}
+	v := decodeFieldsMap(item.Fields)["github_issues"]
+	list, ok := v.([]any)
+	if !ok {
+		list = []any{v}
+	}
+	for _, e := range list {
+		switch x := e.(type) {
+		case float64:
+			add(repo, int64(x))
+		case string:
+			if r, n, ok := ParseRepoRef(x); ok {
+				add(r, n)
+			} else if n, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(x), "#"), 10, 64); err == nil {
+				add(repo, n)
+			}
+		}
+	}
+	return out
 }
 
 // ParseRepoRef splits "owner/name#42" into ("owner/name", 42, true).
