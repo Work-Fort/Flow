@@ -30,14 +30,17 @@ type githubNotice struct {
 	// instance's own channel.
 	items        []*domain.WorkItem
 	instanceWide bool
+	// noticed lists channels that already have a notice about the same
+	// failure; they are skipped.
+	noticed []string
 }
 
 // issueBodyTimeout bounds fetching an issue body; the item is created without
 // it when GitHub does not answer in time.
 const issueBodyTimeout = 15 * time.Second
 
-// failedRunWindow is how far back workflow_run records are searched to name
-// the workflows behind a failed CI result.
+// failedRunWindow is how far back event records are searched to name the
+// workflows behind a failed CI result, and to find earlier notices about it.
 const failedRunWindow = 30 * 24 * time.Hour
 
 var (
@@ -95,9 +98,13 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		link := fmt.Sprintf("[%s](%s)", repo, safeURL(ev.URL, "https://github.com/"+repo+"/releases"))
 		switch ev.Action {
 		case "ready":
-			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready and its container image is built.", label, link)}
+			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready: its release workflow finished.", label, link)}
 		case "failed":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
+			var records []githubEventRecord
+			if records, err = s.handledGitHubEvents(ctx, inst.ID); err == nil {
+				n.noticed = releaseFailureNoticed(records, newGitHubEventRecord("", ev, false))
+			}
 		}
 	}
 	if err != nil || n == nil {
@@ -326,10 +333,13 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 		n.text = fmt.Sprintf("✅ CI passed for %s.%s", where, itemRefs(items))
 		return n, nil
 	}
-	names, err := s.failedWorkflows(ctx, inst.ID, ev)
+	records, err := s.handledGitHubEvents(ctx, inst.ID)
 	if err != nil {
 		return nil, err
 	}
+	rec := newGitHubEventRecord("", ev, false)
+	n.noticed = releaseFailureNoticed(records, rec)
+	names := failedWorkflows(records, rec)
 	n.text = fmt.Sprintf("❌ CI failed for %s.", where)
 	if len(names) > 0 {
 		n.text += " Failed: " + strings.Join(names, ", ") + "."
@@ -346,29 +356,56 @@ func failedConclusion(result string) bool {
 	return false
 }
 
-// failedWorkflows names the workflows whose latest recorded run attempt for
-// the commit failed.
-func (s *Service) failedWorkflows(ctx context.Context, instanceID string, ev *domain.UpstreamEvent) ([]string, error) {
+// handledGitHubEvents returns the recent event records of an instance, oldest
+// first.
+func (s *Service) handledGitHubEvents(ctx context.Context, instanceID string) ([]githubEventRecord, error) {
 	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{
 		WorkflowID: instanceID, EventType: string(domain.AuditEventGitHubEventHandled), Since: time.Now().Add(-failedRunWindow),
 	})
 	if err != nil {
 		return nil, err
 	}
-	runs := map[int64]githubEventRecord{}
+	out := make([]githubEventRecord, 0, len(events))
 	for _, e := range events {
 		var r githubEventRecord
-		if json.Unmarshal(e.Payload, &r) != nil || r.Type != "workflow_run" || r.Action != "completed" ||
-			r.CommitSHA != ev.CommitSHA || r.Branch != ev.Branch || !strings.EqualFold(r.HeadRepo, ev.HeadRepo) || !strings.EqualFold(r.UpstreamRepo, ev.UpstreamRepo) {
+		if json.Unmarshal(e.Payload, &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// failedRuns returns the workflow runs behind a ci event whose latest recorded
+// attempt failed.
+func failedRuns(records []githubEventRecord, ci githubEventRecord) []githubEventRecord {
+	runs := map[int64]githubEventRecord{}
+	for _, r := range records {
+		if r.Type != "workflow_run" || r.Action != "completed" || !sameCommit(r, ci) ||
+			r.Branch != ci.Branch || !strings.EqualFold(r.HeadRepo, ci.HeadRepo) {
 			continue
 		}
 		if prev, ok := runs[r.RunID]; !ok || r.RunAttempt >= prev.RunAttempt {
 			runs[r.RunID] = r
 		}
 	}
-	var names []string
+	var out []githubEventRecord
 	for _, r := range runs {
-		if failedConclusion(r.Result) && r.Title != "" {
+		if failedConclusion(r.Result) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func sameCommit(a, b githubEventRecord) bool {
+	return a.CommitSHA != "" && a.CommitSHA == b.CommitSHA && strings.EqualFold(a.UpstreamRepo, b.UpstreamRepo)
+}
+
+// failedWorkflows names the workflows that failed behind a ci event.
+func failedWorkflows(records []githubEventRecord, ci githubEventRecord) []string {
+	var names []string
+	for _, r := range failedRuns(records, ci) {
+		if r.Title != "" {
 			names = append(names, mdCode(r.Title, 80))
 		}
 	}
@@ -377,7 +414,52 @@ func (s *Service) failedWorkflows(ctx context.Context, instanceID string, ev *do
 	if extra := len(names) - 5; extra > 0 {
 		names = append(names[:5], fmt.Sprintf("%d more", extra))
 	}
-	return names, nil
+	return names
+}
+
+// releaseFailureNoticed returns the channels that already have a notice about
+// the failure in ev. A failed release run produces both release/failed and a
+// failed ci event for its commit, in either order; the first one posted covers
+// the second, unless ci also failed because of another workflow.
+func releaseFailureNoticed(records []githubEventRecord, ev githubEventRecord) []string {
+	isRelease := func(r githubEventRecord) bool { return r.Type == "release" && r.Action == "failed" }
+	isCI := func(r githubEventRecord) bool { return r.Type == "ci" && failedConclusion(r.Result) }
+	var noticed []string
+	for _, r := range records {
+		if !sameCommit(r, ev) || r.EventID == ev.EventID {
+			continue
+		}
+		switch {
+		case isRelease(ev) && isRelease(r):
+			// The ci notice covered that failure. This is another one, such as
+			// a failed re-run, for which no new ci event may follow.
+			noticed = nil
+		case isRelease(ev) && isCI(r) && onlyReleaseFailed(records, r, ev),
+			isCI(ev) && isRelease(r) && onlyReleaseFailed(records, ev, r):
+			noticed = nil
+			for _, d := range r.Deliveries {
+				if d.Error == "" {
+					noticed = append(noticed, d.Channel)
+				}
+			}
+		}
+	}
+	return noticed
+}
+
+// onlyReleaseFailed reports whether a failed ci event names no workflow other
+// than the one of the failed release. Both the event's title, which lists the
+// failed workflows, and the recorded runs are checked.
+func onlyReleaseFailed(records []githubEventRecord, ci, release githubEventRecord) bool {
+	if ci.HeadRepo != "" && !strings.EqualFold(ci.HeadRepo, ci.UpstreamRepo) {
+		return false // a fork's run of the same commit
+	}
+	if ci.Title != "" && ci.Title != release.Title {
+		return false
+	}
+	return !slices.ContainsFunc(failedRuns(records, ci), func(r githubEventRecord) bool {
+		return r.RunID != release.RunID && r.Title != release.Title
+	})
 }
 
 // linkedItems returns the work items linked to a GitHub issue or PR, in one

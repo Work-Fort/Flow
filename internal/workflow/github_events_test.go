@@ -212,7 +212,7 @@ func TestGitHubEvents_Routing(t *testing.T) {
 		{"changes requested by outsider", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "changes_requested", Number: 8, AuthorAssociation: "NONE"}, "", false},
 		{"approved", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "approved", Number: 8, AuthorAssociation: "MEMBER"}, "", false},
 		{"release failed", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Tag: "v1.2.0"}, "`v1.2.0`", true},
-		{"release ready", `{}`, domain.UpstreamEvent{Type: "release", Action: "ready", Tag: "v1.2.0"}, "container image is built", true},
+		{"release ready", `{}`, domain.UpstreamEvent{Type: "release", Action: "ready", Tag: "v1.2.0"}, "`v1.2.0` of [org/pub](https://github.com/org/pub/releases) is ready: its release workflow finished.", true},
 		{"release published", `{}`, domain.UpstreamEvent{Type: "release", Action: "published", Tag: "v1.2.0"}, "", false},
 		{"unknown type", `{}`, domain.UpstreamEvent{Type: "push", Action: "pushed"}, "", false},
 	}
@@ -423,6 +423,91 @@ func TestGitHubEvents_CIOncePerCommitUnlessResultChanges(t *testing.T) {
 	f.poll(t)
 	if len(f.chat.notices) != 4 {
 		t.Fatalf("notices = %v", f.chat.all())
+	}
+}
+
+// A failed release run on the trunk produces release/failed and a failed ci
+// event for the same commit, in either order.
+func TestGitHubEvents_FailedReleaseIsPostedOnce(t *testing.T) {
+	run := func(name string, id, attempt int64) domain.UpstreamEvent {
+		return domain.UpstreamEvent{Type: "workflow_run", Action: "completed", Title: name, Result: "failure", CommitSHA: "c1", Branch: "master", RunID: id, RunAttempt: attempt}
+	}
+	release := func(attempt int64) domain.UpstreamEvent {
+		return domain.UpstreamEvent{Type: "release", Action: "failed", Title: "Release", CommitSHA: "c1", RunID: 1, RunAttempt: attempt}
+	}
+	ci := func(title string) domain.UpstreamEvent {
+		return domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", Title: title, CommitSHA: "c1", Branch: "master"}
+	}
+	with := func(e domain.UpstreamEvent, f func(*domain.UpstreamEvent)) domain.UpstreamEvent { f(&e); return e }
+	const releaseMsg, ciMsg = "Release of [org/pub]", "CI failed"
+	cases := []struct {
+		name   string
+		events []domain.UpstreamEvent
+		want   []string
+	}{
+		{"release first", []domain.UpstreamEvent{run("Release", 1, 1), release(1), ci("Release")}, []string{releaseMsg}},
+		{"ci first", []domain.UpstreamEvent{run("Release", 1, 1), ci("Release"), release(1)}, []string{ciMsg}},
+		{"release first, tagged", []domain.UpstreamEvent{with(release(1), func(e *domain.UpstreamEvent) { e.Tag = "v1" }), ci("Release")}, []string{"Release `v1` of"}},
+		{"release first, ci without names", []domain.UpstreamEvent{run("Release", 1, 1), release(1), ci("")}, []string{releaseMsg}},
+		{"ci without names first", []domain.UpstreamEvent{run("Release", 1, 1), ci(""), release(1)}, []string{ciMsg}},
+		{"release first, another workflow failed", []domain.UpstreamEvent{run("Release", 1, 1), release(1), run("Build", 2, 1), ci("Release, Build")}, []string{releaseMsg, "Failed: `Build`, `Release`."}},
+		{"ci first, another workflow failed", []domain.UpstreamEvent{run("Release", 1, 1), run("Build", 2, 1), ci("Release, Build"), release(1)}, []string{"Failed: `Build`, `Release`.", releaseMsg}},
+		{"another workflow only in the records", []domain.UpstreamEvent{run("Release", 1, 1), release(1), run("Build", 2, 1), ci("")}, []string{releaseMsg, ciMsg}},
+		{"another workflow only in the title", []domain.UpstreamEvent{release(1), ci("Release, Build")}, []string{releaseMsg, ciMsg}},
+		{"another commit", []domain.UpstreamEvent{with(release(1), func(e *domain.UpstreamEvent) { e.CommitSHA = "c0" }), ci("Release")}, []string{releaseMsg, ciMsg}},
+		{"no commit", []domain.UpstreamEvent{ci("Release"), with(release(1), func(e *domain.UpstreamEvent) { e.CommitSHA = "" })}, []string{ciMsg, releaseMsg}},
+		{"first was never posted", []domain.UpstreamEvent{with(release(1), func(e *domain.UpstreamEvent) { e.Backfill = true }), ci("Release")}, []string{ciMsg}},
+		{"failed re-run after ci", []domain.UpstreamEvent{run("Release", 1, 1), ci("Release"), release(1), run("Release", 1, 2), release(2)}, []string{ciMsg, releaseMsg}},
+		{"failed re-run after release", []domain.UpstreamEvent{run("Release", 1, 1), release(1), ci("Release"), run("Release", 1, 2), release(2)}, []string{releaseMsg, releaseMsg}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newEventsFixture(t, eventsGitHubConfig, `{}`)
+			for _, e := range c.events {
+				f.feed.add(e)
+			}
+			f.poll(t)
+			got := f.chat.all()
+			if len(got) != len(c.want) {
+				t.Fatalf("posted %q, want %q", got, c.want)
+			}
+			for i, w := range c.want {
+				if !strings.Contains(got[i], w) {
+					t.Errorf("message %d = %q, want %q", i, got[i], w)
+				}
+			}
+			if n := len(f.audits(t, domain.AuditEventGitHubEventHandled)); n != len(c.events) {
+				t.Errorf("recorded %d events, want %d", n, len(c.events))
+			}
+		})
+	}
+}
+
+// Only channels that got the first notice skip the second one.
+func TestGitHubEvents_FailedReleaseReachesEveryChannel(t *testing.T) {
+	release := domain.UpstreamEvent{Type: "release", Action: "failed", Title: "Release", CommitSHA: mergeSHA, RunID: 1, RunAttempt: 1}
+	ci := domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", Title: "Release", CommitSHA: mergeSHA, Branch: "master"}
+
+	f := newEventsFixture(t, eventsGitHubConfig, `{"github_pr_merged":true,"github_pr_merge_sha":"`+mergeSHA+`","notify_channel":"mine"}`)
+	f.feed.add(release)
+	f.feed.add(ci)
+	f.poll(t)
+	if n := f.chat.notices; len(n) != 2 || n[0].Channel != "pub" || n[1].Channel != "mine" {
+		t.Fatalf("notices = %+v, want the release in pub and ci only in mine", n)
+	}
+
+	f = newEventsFixture(t, eventsGitHubConfig, `{}`)
+	f.chat.postErr = func(n domain.ChatNotice) error {
+		if strings.Contains(n.Content, "Release of") {
+			return fmt.Errorf("%w: rejected", domain.ErrValidation)
+		}
+		return nil
+	}
+	f.feed.add(release)
+	f.feed.add(ci)
+	f.poll(t)
+	if len(f.chat.notices) != 1 || !strings.Contains(f.chat.notices[0].Content, "CI failed") {
+		t.Fatalf("notices = %v, want ci because the release notice was rejected", f.chat.all())
 	}
 }
 

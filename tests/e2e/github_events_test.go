@@ -106,7 +106,7 @@ func TestGitHubEvents_FeedToSharkfin(t *testing.T) {
 		{"from outside the team", true},
 		{"Failed: `Build`", true},
 		{"merged: `Add @demo-lead`", false},
-		{"container image is built", true},
+		{"is ready: its release workflow finished.", true},
 	}
 	if len(msgs) != len(want) {
 		t.Fatalf("messages = %+v, want %d", msgs, len(want))
