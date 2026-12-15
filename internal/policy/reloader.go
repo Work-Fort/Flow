@@ -102,6 +102,7 @@ func (r *Reloader) reloadChecked() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("parse policy %s: %w", r.path, err)
 	}
+	pol.warnIgnored(r.path)
 	r.current.Store(pol)
 	r.lastHash = sum
 	return true, nil

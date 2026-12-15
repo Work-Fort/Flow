@@ -64,13 +64,15 @@ func (a *AuthzService) Authorize(ctx context.Context, capability, targetProject 
 }
 
 // GuardKeyIdentity stops a caller without policy:super_admin from minting a
-// key that would act as an administrator, which would bypass the two tiers.
+// key that would act as an administrator, which would bypass the two tiers. A
+// name that gains rights through a prefix rule also needs policy:operate: such
+// a key creates a new principal with those rights, as adding a rule would.
 func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project string, groups []string) error {
 	pol := a.current()
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, "") == nil {
 		return nil
 	}
-	privileged := policy.ProtectedPrincipals(pol, a.bootstrap)[principal] ||
+	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
 		pol.Can(principal, principal, groups, policy.CapPolicyOperate, "", project)
 	protected := policy.ProtectedGroups(pol)
 	for _, g := range groups {
@@ -78,6 +80,9 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project 
 	}
 	if privileged {
 		return fmt.Errorf("%w: a key for a protected principal or group requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	}
+	if pol.MatchesPrefixRule(principal) && a.Authorize(ctx, policy.CapPolicyOperate, "") != nil {
+		return fmt.Errorf("%w: a key for a name matched by a prefix rule requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
 	}
 	return nil
 }

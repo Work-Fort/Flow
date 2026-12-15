@@ -60,7 +60,9 @@ type Policy struct {
 	Flow   []Rule              `json:"flow"`
 }
 
-// Rule grants capabilities on matching projects to matching principals.
+// Rule grants capabilities on matching projects to matching principals. A
+// principal is a subject or username, "group:<name>", "*" for every caller, or
+// "<prefix>*" for every subject (never username) starting with prefix.
 type Rule struct {
 	ID           string   `json:"id,omitempty"`
 	Description  string   `json:"description,omitempty"`
@@ -291,17 +293,22 @@ func matchCapability(caps []string, want string) bool {
 
 func matchesPrincipal(principals []string, subject, username string, groupSet map[string]struct{}) bool {
 	for _, entry := range principals {
-		if entry == "*" {
+		switch kind, name := classify(entry); kind {
+		case entryAny:
 			return true
-		}
-		if strings.HasPrefix(entry, "group:") {
-			if _, ok := groupSet[strings.TrimPrefix(entry, "group:")]; ok {
+		case entryGroup:
+			if _, ok := groupSet[name]; ok {
 				return true
 			}
-			continue
-		}
-		if (subject != "" && entry == subject) || (username != "" && entry == username) {
-			return true
+		case entryPrefix:
+			// Subject only: people may choose their own username.
+			if strings.HasPrefix(subject, name) {
+				return true
+			}
+		case entryExact:
+			if (subject != "" && name == subject) || (username != "" && name == username) {
+				return true
+			}
 		}
 	}
 	return false

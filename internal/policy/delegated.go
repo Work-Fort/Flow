@@ -19,7 +19,7 @@ const wildcardPrincipal = "*"
 // privilegedCapabilities make a rule immutable for delegated operators.
 var privilegedCapabilities = []string{"*", CapPolicySuperAdmin, CapPolicyOperate}
 
-// wildcardForbidden may not be granted to the "*" principal by a delegated
+// wildcardForbidden may not be granted to "*" or a prefix by a delegated
 // operator: each one lets any caller gain or exercise administrative power.
 var wildcardForbidden = []string{"*", CapPolicySuperAdmin, CapPolicyOperate, CapPolicyRead, "bot:manage", "forge:merge"}
 
@@ -44,7 +44,9 @@ func ProtectedGroups(p *Policy) map[string]bool {
 }
 
 // ProtectedPrincipals returns the bootstrap admins, every principal a rule
-// names with "*" or policy:super_admin, and every member of a protected group.
+// names with "*" or policy:super_admin, every prefix a rule grants a privileged
+// capability, and every member of a protected group. A prefix ("ops-*")
+// protects all names it matches; test names with IsProtectedPrincipal.
 func ProtectedPrincipals(p *Policy, bootstrapAdmins []string) map[string]bool {
 	out := make(map[string]bool)
 	for _, a := range bootstrapAdmins {
@@ -54,12 +56,18 @@ func ProtectedPrincipals(p *Policy, bootstrapAdmins []string) map[string]bool {
 		return out
 	}
 	for _, r := range p.Flow {
-		if !hasAny(r.Capabilities, []string{"*", CapPolicySuperAdmin}) {
+		if !hasAny(r.Capabilities, privilegedCapabilities) {
 			continue
 		}
+		super := hasAny(r.Capabilities, []string{"*", CapPolicySuperAdmin})
 		for _, pr := range r.Principals {
-			if !strings.HasPrefix(pr, "group:") {
+			switch kind, _ := classify(pr); kind {
+			case entryPrefix:
 				out[pr] = true
+			case entryExact, entryAny:
+				if super {
+					out[pr] = true
+				}
 			}
 		}
 	}
@@ -82,7 +90,7 @@ func Protected(rule Rule, principals, groups map[string]bool) bool {
 			if groups[g] {
 				return true
 			}
-		} else if principals[pr] {
+		} else if entryProtected(principals, pr) {
 			return true
 		}
 	}
@@ -108,8 +116,8 @@ func ValidateDelegatedChange(before, after *Policy, bootstrapAdmins []string) er
 			return fmt.Errorf("%w: group %q is protected", domain.ErrPermissionDenied, g)
 		}
 	}
-	for _, pr := range sortedKeys(principals) {
-		if !slices.Equal(groupsOf(before, pr), groupsOf(after, pr)) {
+	for _, pr := range membersOf(before, after) {
+		if nameProtected(principals, pr) && !slices.Equal(groupsOf(before, pr), groupsOf(after, pr)) {
 			return fmt.Errorf("%w: group memberships of protected principal %q cannot change", domain.ErrPermissionDenied, pr)
 		}
 	}
@@ -136,8 +144,8 @@ func ValidateDelegatedChange(before, after *Policy, bootstrapAdmins []string) er
 		if Protected(r, principals, groups) {
 			return fmt.Errorf("%w: rule %q grants a privileged capability or names a protected principal or group", domain.ErrPermissionDenied, r.ID)
 		}
-		if slices.Contains(r.Principals, wildcardPrincipal) && hasAny(r.Capabilities, wildcardForbidden) {
-			return fmt.Errorf("%w: rule %q grants an administrative capability to every principal", domain.ErrPermissionDenied, r.ID)
+		if slices.ContainsFunc(r.Principals, openEnded) && hasAny(r.Capabilities, wildcardForbidden) {
+			return fmt.Errorf("%w: rule %q grants an administrative capability to an open-ended set of principals", domain.ErrPermissionDenied, r.ID)
 		}
 	}
 	return nil
@@ -145,6 +153,26 @@ func ValidateDelegatedChange(before, after *Policy, bootstrapAdmins []string) er
 
 func hasAny(have, want []string) bool {
 	return slices.ContainsFunc(have, func(c string) bool { return slices.Contains(want, c) })
+}
+
+// openEnded reports whether a rule principal can match callers that do not
+// exist yet.
+func openEnded(principal string) bool {
+	kind, _ := classify(principal)
+	return kind == entryAny || kind == entryPrefix
+}
+
+// membersOf returns every group member named in the given policies.
+func membersOf(policies ...*Policy) []string {
+	set := map[string]bool{}
+	for _, p := range policies {
+		for _, members := range p.Groups {
+			for _, m := range members {
+				set[m] = true
+			}
+		}
+	}
+	return sortedKeys(set)
 }
 
 func groupsOf(p *Policy, principal string) []string {
@@ -169,7 +197,7 @@ func uniqueSorted(in []string) []string {
 	return slices.Compact(out)
 }
 
-func sortedKeys(m map[string]bool) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
