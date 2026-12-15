@@ -62,7 +62,7 @@ func newQueueFixture(t *testing.T, async bool) *queueFixture {
 
 // restartFlow replaces the service, keeping the store and the runtime.
 func (f *queueFixture) restartFlow(async bool) {
-	f.svc = New(f.store, nil).WithChat(f.chat).WithWorkers(f.ll, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	f.svc = New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.ll, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	f.svc.workers.sync = !async
 	if !async { // the fake clock is not safe for concurrent use
 		f.svc.workers.now = func() time.Time { return f.clock }
@@ -81,7 +81,7 @@ func (f *queueFixture) start(t *testing.T, id string, p domain.Priority) {
 	t.Helper()
 	f.clock = f.clock.Add(time.Second) // distinct queue times
 	if err := f.store.CreateWorkItem(context.Background(), &domain.WorkItem{ID: id, InstanceID: "ins_wk", Title: "T " + id,
-		CurrentStepID: "stp_df_triage", Priority: p, Fields: json.RawMessage(`{"combine_repo":"flow"}`)}); err != nil {
+		CurrentStepID: "stp_df_triage", Priority: p, Fields: withBranch(t, `{"combine_repo":"flow"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	f.move(t, id, "trn_df_start")
