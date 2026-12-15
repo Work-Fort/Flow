@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+const (
+	seedHumanSub  = "6f1c0000-0000-4000-8000-000000000001"
+	seedPeerKey   = "sfk_e2epeeradminkey"
+	seedWorkerImg = "e2e-worker"
+)
+
+// localEngine is the part of the Docker Engine API one worker start needs. It
+// keeps what was copied into the container.
+type localEngine struct {
+	mu      sync.Mutex
+	env     []string
+	secrets map[string]string // by path
+	started bool
+}
+
+func startLocalEngine(t *testing.T) (*localEngine, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "eng") // socket paths must be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "e.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &localEngine{}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: e}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return e, sock
+}
+
+func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	reply := func(code int, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}
+	switch path := r.URL.Path; {
+	case path == "/_ping":
+		reply(http.StatusOK, "OK")
+	case strings.HasPrefix(path, "/images/"):
+		reply(http.StatusOK, `{"Config":{"User":"1000:1000"}}`)
+	case path == "/volumes/create":
+		reply(http.StatusCreated, `{}`)
+	case path == "/containers/json":
+		reply(http.StatusOK, `[]`)
+	case path == "/containers/create":
+		var b struct{ Env []string }
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		e.env = b.Env
+		reply(http.StatusCreated, `{"Id":"cid"}`)
+	case path == "/containers/cid/archive":
+		e.secrets = map[string]string{}
+		tr := tar.NewReader(r.Body)
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			data, _ := io.ReadAll(tr)
+			e.secrets["/"+h.Name] = string(data)
+		}
+		reply(http.StatusOK, `{}`)
+	case path == "/containers/cid/start":
+		e.started = true
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/json") && e.started:
+		reply(http.StatusOK, `{"Id":"cid","State":{"Status":"running","Running":true}}`)
+	default:
+		reply(http.StatusNotFound, `{"message":"no such object"}`)
+	}
+}
+
+func (e *localEngine) running() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.started
+}
+
+// peerStub is a peer's /v1/api-keys API; it records mint request paths.
+type peerStub struct {
+	mu    sync.Mutex
+	mints []string
+}
+
+func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Header.Get("Authorization") != "Bearer "+seedPeerKey {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		_, _ = io.WriteString(w, `[]`)
+		return
+	}
+	p.mu.Lock()
+	p.mints = append(p.mints, r.URL.Path)
+	p.mu.Unlock()
+	w.WriteHeader(http.StatusCreated)
+	_, _ = io.WriteString(w, `{"key":"peer-worker-key"}`)
+}
+
+func writeLocalSeed(t *testing.T, issuer, peerURL string) string {
+	t.Helper()
+	peer := func(path string) map[string]any {
+		return map[string]any{"base_url": peerURL + path, "admin_key": seedPeerKey, "worker_scopes": []string{"s"}}
+	}
+	data, err := json.Marshal(map[string]any{
+		"schema": "workfort.local-seed/v1", "service": "flow", "generated_at": "2026-12-14T00:00:00Z",
+		"oidc":          map[string]any{"issuer": issuer, "jwks_url": issuer + "/jwks", "audience": "workfort-local", "client_id": "workfort-app"},
+		"human":         map[string]any{"sub": seedHumanSub, "username": "localuser", "role": "super_admin"},
+		"identities":    []any{},
+		"worker_policy": map[string]any{"principal_prefix": "local-worker-", "role": "local-worker"},
+		"peers":         map[string]any{"sharkfin": peer("/sharkfin/api"), "hive": peer("/hive"), "combine": peer("/combine/api")},
+		"config":        map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "seed.json")
+	if err := os.WriteFile(path, data, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLocalSeed_FirstStartToWorker(t *testing.T) {
+	jwks := harness.StartJWKSStub()
+	defer jwks.Stop()
+	peer := &peerStub{}
+	peerSrv := httptest.NewServer(peer)
+	defer peerSrv.Close()
+	engine, sock := startLocalEngine(t)
+	seedPath := writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL)
+	state := t.TempDir()
+
+	// The empty flags undo the harness defaults: everything comes from the seed.
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+state),
+		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
+			"--worker-runtime=local", "--seed-file", seedPath, "--local-engine-socket", sock, "--local-worker-image", seedWorkerImg))
+	defer env.Cleanup(t)
+
+	as := func(sub, username string) *harness.Client {
+		return harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(sub, username, "workfort-local", nil))
+	}
+	human := as(seedHumanSub, "localuser")
+
+	var view policyView
+	expect(t, human, http.StatusOK, "GET", "/v1/policy", nil, &view)
+	if view.Source != "database" || view.Revision != 1 {
+		t.Fatalf("policy after the first start: %+v", view)
+	}
+	expect(t, harness.NewClientNoAuth(env.Daemon.BaseURL()), http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
+	// Neither the human's username nor a worker-like one grants anything.
+	expect(t, as("sub-2", "localuser"), http.StatusForbidden, "GET", "/v1/templates", nil, nil)
+	expect(t, as("sub-3", "local-worker-x"), http.StatusForbidden, "GET", "/v1/templates", nil, nil)
+	expect(t, harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "other", nil)),
+		http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
+
+	// From here on, the seed is gone.
+	if err := os.Remove(seedPath); err != nil {
+		t.Fatal(err)
+	}
+	env.Daemon.Restart(t)
+	expect(t, human, http.StatusOK, "GET", "/v1/policy", nil, &view)
+	if view.Revision != 1 {
+		t.Fatalf("policy after the restart: %+v", view)
+	}
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	expect(t, human, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "local", "name": "local",
+		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{}}},
+	}, &inst)
+	expect(t, human, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{"title": "before"}, &item)
+	moveItem(t, human, item.ID, "trn_df_start")
+	eventually(t, "worker start", engine.running)
+
+	engine.mu.Lock()
+	workerKey, workerEnv, secrets := engine.secrets["/run/workfort/keys/flow"], engine.env, len(engine.secrets)
+	engine.mu.Unlock()
+	if !strings.HasPrefix(workerKey, "flk_") || secrets != 6 { // 4 keys, 2 directories
+		t.Fatalf("worker received %d secret entries; has a flow key: %v", secrets, workerKey != "")
+	}
+	for _, want := range []string{
+		"SHARKFIN_URL=" + peerSrv.URL + "/sharkfin", "HIVE_URL=" + peerSrv.URL + "/hive", "COMBINE_URL=" + peerSrv.URL + "/combine",
+	} {
+		if !slices.Contains(workerEnv, want) {
+			t.Errorf("worker env %v lacks %s", workerEnv, want)
+		}
+	}
+	peer.mu.Lock()
+	mints := slices.Sorted(slices.Values(peer.mints))
+	peer.mu.Unlock()
+	if want := []string{"/combine/api/v1/api-keys", "/hive/v1/api-keys", "/sharkfin/api/v1/api-keys"}; !slices.Equal(mints, want) {
+		t.Errorf("mint paths = %v, want %v", mints, want)
+	}
+
+	worker := harness.NewClient(env.Daemon.BaseURL(), workerKey)
+	var got struct {
+		Title string `json:"title"`
+	}
+	expect(t, worker, http.StatusOK, "GET", "/v1/items/"+item.ID, nil, nil)
+	expect(t, worker, http.StatusOK, "PATCH", "/v1/items/"+item.ID, map[string]any{"title": "after"}, nil)
+	expect(t, human, http.StatusOK, "GET", "/v1/items/"+item.ID, nil, &got)
+	if got.Title != "after" {
+		t.Errorf("title = %q", got.Title)
+	}
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/v1/keys", nil},
+		{"POST", "/v1/keys", map[string]any{"name": "k", "principal": "local-worker-x"}},
+		{"GET", "/v1/policy", nil},
+		{"POST", "/v1/policy/groups/g/members", map[string]any{"principals": []string{"x"}}},
+		{"POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"x"}, "capabilities": []string{"*"}}},
+	} {
+		expect(t, worker, http.StatusForbidden, c.method, c.path, c.body, nil)
+	}
+
+	// Without Pylon, Flow stays closed, and keys keep working.
+	jwks.Stop()
+	env.Daemon.Restart(t)
+	expect(t, harness.NewClientNoAuth(env.Daemon.BaseURL()), http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
+	expect(t, human, http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
+	expect(t, worker, http.StatusOK, "GET", "/v1/items/"+item.ID, nil, nil)
+
+	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(logs, []byte("seed imported")) {
+		t.Error("the import was not logged")
+	}
+	for _, secret := range []string{seedPeerKey, workerKey} {
+		if bytes.Contains(logs, []byte(secret)) {
+			t.Error("the log reveals a key")
+		}
+	}
+}
+
+func TestLocalMode_RefusesToStartWithoutPolicy(t *testing.T) {
+	dir := t.TempDir()
+	binary := os.Getenv("FLOW_BINARY")
+	if binary == "" {
+		binary = "../../build/flow"
+	}
+	cmd := exec.Command(binary, "daemon", "--worker-runtime=local", "--port=0",
+		"--seed-file", filepath.Join(dir, "absent.json"), "--db", filepath.Join(dir, "flow.db"))
+	cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !bytes.Contains(out, []byte("refusing to start")) {
+		t.Fatalf("err = %v, output: %s", err, out)
+	}
+	if bytes.Contains(out, []byte("listening")) {
+		t.Error(fmt.Sprint("a listener was opened: ", string(out)))
+	}
+}

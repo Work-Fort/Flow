@@ -37,7 +37,7 @@ func inject(t *testing.T, env map[string]string) (flowDaemon.ServerConfig, error
 	}
 	t.Cleanup(func() { store.Close() })
 	cfg := flowDaemon.ServerConfig{Store: store, Health: flowDaemon.NewHealthService()}
-	err = injectWorkerRuntime(&cfg, "")
+	err = injectWorkerRuntime(&cfg, "", nil)
 	return cfg, err
 }
 

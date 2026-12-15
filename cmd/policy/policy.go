@@ -25,6 +25,10 @@ func NewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Files with such entries still load, but cannot be imported.
+			if err := pol.ValidateForWrite(); err != nil {
+				return err
+			}
 			fmt.Printf("policy OK: %s (%d groups, %d flow rules)\n", args[0], len(pol.Groups), len(pol.Flow))
 
 			if len(args) == 2 {

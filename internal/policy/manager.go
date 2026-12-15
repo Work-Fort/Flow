@@ -43,6 +43,7 @@ const (
 	RevisionAPI      = "api"
 	RevisionRollback = "rollback"
 	RevisionAdminCLI = "admin_cli"
+	RevisionSeed     = "seed"
 )
 
 // Store is the persistence Manager needs.
@@ -123,6 +124,9 @@ func (m *Manager) load(ctx context.Context) error {
 	pol, err := FromRevision(rev)
 	if err != nil {
 		return err
+	}
+	if cur := m.db.Load(); cur == nil || cur.revision != rev.Revision {
+		pol.warnIgnored(fmt.Sprintf("policy revision %d", rev.Revision))
 	}
 	m.db.Store(&dbState{policy: pol, revision: rev.Revision, sha: rev.SHA256})
 	return nil
@@ -248,7 +252,7 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 		return nil, err
 	}
 	next.normalize()
-	if err := next.Validate(); err != nil {
+	if err := next.ValidateForWrite(); err != nil {
 		return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
 	}
 	if !super {
@@ -285,9 +289,39 @@ func IsBootstrapAdmin(admins []string, subject, username string) bool {
 }
 
 func (m *Manager) audit(ctx context.Context, rev *domain.PolicyRevision, previous int64) {
+	e, err := revisionEvent(rev, previous)
+	if err == nil {
+		err = m.store.RecordAuditEvent(ctx, e)
+	}
+	if err != nil {
+		log.Error("record policy audit event", "revision", rev.Revision, "err", err)
+	}
+}
+
+// FirstRevision builds policy revision 1 and its audit event, for stores that
+// write both together with other data.
+func FirstRevision(p *Policy, source, actor, comment string) (*domain.PolicyRevision, *domain.AuditEvent, error) {
+	next := p.Clone()
+	next.normalize()
+	if err := next.ValidateForWrite(); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	groupsJSON, rulesJSON, sum, err := encode(next)
+	if err != nil {
+		return nil, nil, err
+	}
+	rev := &domain.PolicyRevision{
+		Revision: 1, GroupsJSON: groupsJSON, RulesJSON: rulesJSON,
+		Source: source, Actor: actor, Comment: comment, SHA256: sum,
+	}
+	e, err := revisionEvent(rev, 0)
+	return rev, e, err
+}
+
+func revisionEvent(rev *domain.PolicyRevision, previous int64) (*domain.AuditEvent, error) {
 	typ := domain.AuditEventPolicyUpdated
 	switch rev.Source {
-	case RevisionImport, RevisionAdminCLI:
+	case RevisionImport, RevisionAdminCLI, RevisionSeed:
 		typ = domain.AuditEventPolicyImported
 	case RevisionRollback:
 		typ = domain.AuditEventPolicyRolledBack
@@ -296,12 +330,10 @@ func (m *Manager) audit(ctx context.Context, rev *domain.PolicyRevision, previou
 		"actor": rev.Actor, "source": rev.Source, "previous_revision": previous,
 		"revision": rev.Revision, "sha256": rev.SHA256,
 	})
-	if err == nil {
-		err = m.store.RecordAuditEvent(ctx, &domain.AuditEvent{Type: typ, AgentName: rev.Actor, Payload: payload})
-	}
 	if err != nil {
-		log.Error("record policy audit event", "revision", rev.Revision, "err", err)
+		return nil, fmt.Errorf("encode policy audit event: %w", err)
 	}
+	return &domain.AuditEvent{Type: typ, AgentName: rev.Actor, Payload: payload}, nil
 }
 
 // Clone returns a deep copy.

@@ -18,6 +18,8 @@ const (
 	ConfigType     = "yaml"
 	DefaultBind    = "127.0.0.1"
 	DefaultPort    = 17200
+	// DefaultSeedFile is where the local-mode seed volume is mounted.
+	DefaultSeedFile = "/seed/seed.json"
 )
 
 // Paths holds XDG-compliant directory paths.
@@ -108,6 +110,7 @@ func InitViper() {
 	viper.SetDefault("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0")
 	viper.SetDefault("nexus-worker-shares", "workfort-auth-claude")
 	viper.SetDefault("worker-runtime", "")
+	viper.SetDefault("seed-file", DefaultSeedFile)
 	viper.SetDefault("local-engine-socket", "/run/workfort/engine.sock")
 	viper.SetDefault("local-network", "workfort-local")
 	viper.SetDefault("local-worker-image", "")

@@ -15,6 +15,10 @@ import (
 const apiKeyCols = "id, name, principal, project, groups, key_hash, expires_at, revoked_at, created_at"
 
 func (s *Store) CreateAPIKey(ctx context.Context, k *domain.APIKey) error {
+	return insertAPIKey(ctx, s.db, k)
+}
+
+func insertAPIKey(ctx context.Context, q execer, k *domain.APIKey) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = time.Now().UTC()
 	}
@@ -32,7 +36,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, k *domain.APIKey) error {
 		revoked = sql.NullTime{Time: k.RevokedAt.UTC(), Valid: true}
 	}
 
-	_, err := s.db.ExecContext(ctx,
+	_, err := q.ExecContext(ctx,
 		`INSERT INTO api_keys (`+apiKeyCols+`) VALUES (?,?,?,?,?,?,?,?,?)`,
 		k.ID, k.Name, k.Principal, k.Project, string(groupsJSON), k.KeyHash, expires, revoked, k.CreatedAt.UTC())
 	if err != nil {

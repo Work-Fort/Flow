@@ -23,6 +23,10 @@ func newAuditID() string {
 // RecordAuditEvent inserts a new audit event. Populates ID and
 // OccurredAt on the caller's struct when either is zero-valued.
 func (s *Store) RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error {
+	return insertAuditEvent(ctx, s.db, e)
+}
+
+func insertAuditEvent(ctx context.Context, q execer, e *domain.AuditEvent) error {
 	if e.ID == "" {
 		e.ID = newAuditID()
 	}
@@ -39,7 +43,7 @@ func (s *Store) RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) erro
 		lease = sql.NullTime{Time: e.LeaseExpiresAt.UTC(), Valid: true}
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err := q.ExecContext(ctx, `
 		INSERT INTO audit_events (`+auditCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, e.OccurredAt.UTC(), string(e.Type),

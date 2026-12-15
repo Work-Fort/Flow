@@ -48,7 +48,9 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 
 | Setting | Purpose |
 |---------|---------|
-| `--local-flow-key-scopes` | Policy groups for each worker's Flow key. Required. |
+| `--seed-file` | Seed for the first start (`FLOW_SEED_FILE`, default `/seed/seed.json`). See below. |
+| `--local-flow-url` | Flow's URL for workers (`FLOW_URL`). With a seed, defaults to `http://flow:<port>`. |
+| `--local-flow-key-scopes` | Policy groups for each worker's Flow key. Required without a seed; with one, defaults to `local-worker`. |
 | `--local-<service>-url` | Base URL of `sharkfin`, `hive` or `combine`, also passed to workers as `<SERVICE>_URL`. |
 | `--local-<service>-admin-key-file` | Admin key that mints worker keys on that service. |
 | `--local-<service>-key-scopes` | Scopes for those keys. Required with an admin key. |
@@ -58,6 +60,27 @@ Run `flow daemon --help` for the network, image, sizing and concurrency settings
 be present on the engine, because Flow does not pull it.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
+
+#### First start from a seed
+
+With `--worker-runtime=local`, Flow sets itself up from a `workfort.local-seed/v1` file when its database has no
+policy yet. One transaction stores the first policy revision, the sign-in (OIDC) settings, and the URL, admin key
+and worker scopes of Sharkfin, Hive and Combine. The file can be deleted after that; later starts ignore it. Flow
+never reads it in other modes.
+
+- The file must be a regular file that group and others cannot access (for example mode `0400`). An invalid file
+  stops startup and stores nothing.
+- The seed's `human.sub` becomes super admin. Workers (`local-worker-*`) may read projects, templates, instances
+  and vocabularies, and read and write work items.
+- Flags win over stored settings: `--oidc-issuer` replaces all stored sign-in settings, and any
+  `--local-<service>-admin-key-file` or `--local-<service>-key-scopes` (or the admin key's environment variable)
+  replaces that service's stored peer.
+- The peers' admin keys are stored in plaintext, because Flow sends them. SQLite database files are set to mode
+  `0600`. Protect a PostgreSQL database and all backups accordingly.
+- Flow still listens on `127.0.0.1` by default. In a container, set `--bind 0.0.0.0` so that workers can reach it.
+
+In local mode, Flow refuses to start without a policy: it needs a seed, a policy in the database, `--policy-file`
+or `--bootstrap-admin`.
 
 ### GitHub events
 
@@ -251,6 +274,12 @@ flow policy groups add-member <group> <principal>
 flow policy eval work_item:write --username <name> --project <project>
 flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
 ```
+
+A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or a prefix such as `local-worker-*`.
+A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
+of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
+load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs
+`policy:operate`.
 
 The offline `flow admin policy import` writes to the database directly; send the
 running daemon SIGHUP (or restart it) afterwards. A single daemon per database is

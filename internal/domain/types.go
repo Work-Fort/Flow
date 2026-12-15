@@ -349,7 +349,7 @@ type PolicyRevision struct {
 	Revision   int64
 	GroupsJSON json.RawMessage
 	RulesJSON  json.RawMessage
-	Source     string // "import", "api", "rollback", or "admin_cli"
+	Source     string // "import", "api", "rollback", "admin_cli", or "seed"
 	Actor      string
 	Comment    string
 	SHA256     string

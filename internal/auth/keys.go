@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -38,10 +39,21 @@ func GenerateKey() (plaintext, keyID, keyHash string, err error) {
 		return "", "", "", fmt.Errorf("generate scoped key: %w", err)
 	}
 	plaintext = KeyPrefix + hex.EncodeToString(buf)
-	keyHash = HashKey(plaintext)
-	keyID = KeyPrefix + keyHash[:12]
+	keyID, keyHash = IdentifyKey(plaintext)
 	return plaintext, keyID, keyHash, nil
 }
+
+// IdentifyKey returns the ID and the stored hash of a plaintext key.
+func IdentifyKey(plaintext string) (keyID, keyHash string) {
+	keyHash = HashKey(plaintext)
+	return KeyPrefix + keyHash[:12], keyHash
+}
+
+var generatedKeyRe = regexp.MustCompile(`^` + KeyPrefix + `[0-9a-f]{64}$`)
+
+// IsGeneratedKeyFormat reports whether key has the exact form GenerateKey
+// produces.
+func IsGeneratedKeyFormat(key string) bool { return generatedKeyRe.MatchString(key) }
 
 // HashKey returns the lowercase SHA-256 hex digest of a raw key.
 func HashKey(plaintext string) string {
