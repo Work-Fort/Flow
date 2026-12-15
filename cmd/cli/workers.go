@@ -43,6 +43,7 @@ type workerVM struct {
 	ExitReason        string          `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time      `json:"exited_at,omitempty"`
 	CrashLogAvailable bool            `json:"crash_log_available"`
+	CrashLogError     string          `json:"crash_log_error,omitempty"`
 	OperatorStopped   bool            `json:"operator_stopped"`
 	PendingTeardown   bool            `json:"pending_teardown"`
 	TeardownWedged    bool            `json:"teardown_wedged,omitempty"`
@@ -216,7 +217,11 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			if w.ExitedAt != nil {
 				row("EXITED", fmtTime(w.ExitedAt))
 			}
-			row("CRASH_LOG", map[bool]string{true: "saved (flow items worker logs " + w.WorkItemID + ")"}[w.CrashLogAvailable])
+			if w.CrashLogAvailable {
+				row("CRASH_LOG", "saved (flow items worker logs "+w.WorkItemID+")")
+			} else if w.CrashLogError != "" {
+				row("CRASH_LOG", "none: "+oneLine(w.CrashLogError, 300))
+			}
 			row("OPERATOR_STOPPED", map[bool]string{true: "true"}[w.OperatorStopped])
 			if w.PendingTeardown {
 				row("TEARDOWN", map[bool]string{true: "wedged", false: "pending"}[w.TeardownWedged])
@@ -260,7 +265,10 @@ func newItemsWorkerLogsCmd(opts *cliOptions) *cobra.Command {
 			if src := resp.Header.Get("X-Flow-Log-Source"); src == "snapshot" {
 				_, _ = fmt.Fprintln(c.ErrOrStderr(), "# worker is gone; showing the crash log Flow saved when it exited")
 			}
-			_, err = io.Copy(c.OutOrStdout(), resp.Body)
+			n, err := io.Copy(c.OutOrStdout(), resp.Body)
+			if err == nil && n == 0 {
+				_, _ = fmt.Fprintln(c.ErrOrStderr(), "# no logs were returned by the server")
+			}
 			return err
 		},
 	}
