@@ -399,7 +399,8 @@ func TestSpawnQueue_ConcurrentStartsNeverExceedLimitOrGetLost(t *testing.T) {
 	if slices.Sort(f.ll.started); !slices.Equal(f.ll.started, ids) {
 		t.Fatalf("started = %v, want each of %v once", f.ll.started, ids)
 	}
-	if msgs := f.chat.all(); len(msgs) > len(ids) {
+	msgs := slices.DeleteFunc(f.chat.all(), func(m string) bool { return !strings.Contains(m, "waiting for a free worker slot") })
+	if len(msgs) > len(ids) {
 		t.Fatalf("%d notices for %d items: %v", len(msgs), len(ids), msgs)
 	}
 }

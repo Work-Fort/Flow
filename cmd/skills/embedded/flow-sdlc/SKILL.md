@@ -35,6 +35,15 @@ Flow refuses this for the item's assigned agent and its worker. If the instance 
 
 Other templates opt in with an integration hook on the transition: adapter `combine`, action `require_commits`.
 
+### Hand-in notice
+
+After a hand-in, including one that skipped the check, Flow posts `@<lead> 📥 <item-id> (<title>) is ready for review. Branch: <combine_branch>.` to the project channel. Workers do not need to announce it themselves. Each hand-in after rework is announced again; a refused one is not.
+
+- Who is pinged: `notify_mentions` in the instance's `runtime` config (a handle or a list). Unset: the notice is posted without a ping.
+- Where: `notify_channel` in the `runtime` config, then the `chat` config's channel, the repository name, the project name.
+- The item fields `notify_channel` and `notify_mentions` override both for one item; `"notify_mentions": []` pings nobody.
+- No ping arrived? Look for `hand_in_notice_failed` (not delivered after three attempts) or `chat_mention_unresolved` (unknown handle) in the audit log. The item has moved either way.
+
 To close several GitHub issues with one work item, list them in the `github_issues` field: `[12, "#13", "owner/repo#14"]`.
 
 ## Public pull request text
