@@ -30,6 +30,7 @@ flow items transition <item-id> --transition <transition-id>
 flow items update-pr <item-id> --dry-run  # push pr_title/pr_body to the linked open GitHub PR
 flow items close-pr <item-id> --comment "Superseded"  # close it without merging; the comment is public
 flow approve <item-id> --comment "Verified tests"
+flow approve <item-id> --commit <full-sha>  # approve the new head of the open GitHub PR after pushes; the item keeps its step
 flow reject <item-id> --comment "Needs rebase"
 flow policy show                       # policy:read
 flow policy groups add-member <group> <principal>   # policy:operate

@@ -138,6 +138,37 @@ func TestWorkItemPR_RESTAndMCP(t *testing.T) {
 		t.Fatalf("GitHub writes = %d, want 0", writes)
 	}
 
+	// Approving a commit goes by the authenticated caller, over REST and MCP.
+	head := strings.Repeat("a", 40)
+	pr["head"] = map[string]any{"sha": head}
+	body := `{"commit":"` + head + `"}`
+	if rr := post("reader", "approve", body); rr.Code != http.StatusForbidden {
+		t.Errorf("reader approve commit = %d, want 403", rr.Code)
+	}
+	if rr := post("lead", "approve", `{"commit":""}`); rr.Code != http.StatusBadRequest {
+		t.Errorf("approve empty commit = %d, want 400", rr.Code)
+	}
+	if rr := post("lead", "approve", `{"commit":"`+strings.Repeat("b", 40)+`"}`); rr.Code != http.StatusConflict {
+		t.Errorf("approve stale commit = %d, want 409", rr.Code)
+	}
+	if rr := post("lead", "approve", body); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"approved_commit":"`+head+`"`) {
+		t.Errorf("approve commit = %d %s", rr.Code, rr.Body)
+	}
+	head = strings.Repeat("c", 40)
+	pr["head"] = map[string]any{"sha": head}
+	if !call("reader", "approve_work_item", map[string]any{"id": "wi_pr", "agent_id": "lead", "commit": head}).IsError {
+		t.Error("reader approved a commit over MCP")
+	}
+	if res := call("lead", "approve_work_item", map[string]any{"id": "wi_pr", "agent_id": "lead", "commit": head}); res.IsError {
+		t.Errorf("MCP approve commit: %+v", res.Content)
+	}
+	if w, err := store.GetWorkItem(ctx, "wi_pr"); err != nil || w.ApprovedCommit != head {
+		t.Errorf("approved = %+v, err=%v", w, err)
+	}
+	if writes != 0 {
+		t.Fatalf("approving a commit wrote to GitHub %d times", writes)
+	}
+
 	if res := call("lead", "update_work_item_pr", map[string]any{"id": "wi_pr", "dry_run": true}); res.IsError || writes != 0 {
 		t.Fatalf("MCP dry run: %+v writes=%d", res.Content, writes)
 	}

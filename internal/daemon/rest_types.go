@@ -219,6 +219,7 @@ type workItemResponse struct {
 	AssignedAgentID string                 `json:"assigned_agent_id,omitempty"`
 	Priority        string                 `json:"priority"`
 	Fields          json.RawMessage        `json:"fields,omitempty"`
+	ApprovedCommit  string                 `json:"approved_commit,omitempty" doc:"The only pull request head Flow may merge (read-only; set by approval)"`
 	ExternalLinks   []externalLinkResponse `json:"external_links,omitempty"`
 	CreatedAt       time.Time              `json:"created_at"`
 	UpdatedAt       time.Time              `json:"updated_at"`
@@ -304,8 +305,9 @@ type TransitionWorkItemInput struct {
 type ApproveWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		AgentID string `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
-		Comment string `json:"comment,omitempty" doc:"Approval comment"`
+		AgentID string  `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
+		Comment string  `json:"comment,omitempty" doc:"Approval comment"`
+		Commit  *string `json:"commit,omitempty" doc:"Full SHA of the linked GitHub PR's current head. Approves that commit for merging while the PR is open, instead of approving a gate step; the item keeps its step. Refused for the item's own worker."`
 	}
 }
 

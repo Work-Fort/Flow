@@ -247,11 +247,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 	// Enforce no self-approval on gates requiring independent review (such as access-request).
 	if currentStep.Approval != nil && currentStep.Approval.NoSelfApproval {
-		if requester := stringField(w.Fields, "requester"); requester != "" {
-			if strings.EqualFold(requester, strings.TrimSpace(req.AgentID)) ||
-				(strings.TrimSpace(req.CallerID) != "" && strings.EqualFold(requester, strings.TrimSpace(req.CallerID))) {
-				return nil, fmt.Errorf("%w: self-approval is not permitted", domain.ErrPermissionDenied)
-			}
+		if err := refuseSelfApproval(w, req.AgentID, req.CallerID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -404,6 +401,17 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	return s.store.GetWorkItem(ctx, w.ID)
 }
 
+// refuseSelfApproval refuses when any of ids is the item's requester.
+func refuseSelfApproval(w *domain.WorkItem, ids ...string) error {
+	requester := stringField(w.Fields, "requester")
+	for _, id := range ids {
+		if requester != "" && strings.EqualFold(requester, strings.TrimSpace(id)) {
+			return fmt.Errorf("%w: self-approval is not permitted", domain.ErrPermissionDenied)
+		}
+	}
+	return nil
+}
+
 // RejectItem records a rejection for a work item at a gate step and routes
 // the item to the configured rejection step (if any). Returns the updated
 // work item. Errors:
@@ -518,6 +526,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 
 	ghCfg := instanceConfig(inst, "github")
 	fields := decodeFieldsMap(w.Fields)
+	newlyMerged := pr.Merged && !boolField(w.Fields, "github_pr_merged")
 	if pr.Number > 0 {
 		fields["github_pr_number"] = pr.Number
 	}
@@ -536,6 +545,10 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	}
 	if err := s.saveItemFields(ctx, w, fields); err != nil {
 		return nil, false, err
+	}
+
+	if newlyMerged {
+		s.flagUnapprovedMerge(ctx, inst, w, pr, triggeredBy)
 	}
 
 	if pr.Number > 0 {
@@ -607,7 +620,8 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 }
 
 // SyncGitHubPullRequest queries the configured GitHub adapter for the work item's
-// linked pull request and reconciles its state via HandleGitHubPRState.
+// linked pull request and reconciles its state via HandleGitHubPRState. Success
+// clears a last_hook_error left by a failed merge.
 func (s *Service) SyncGitHubPullRequest(ctx context.Context, workItemID, triggeredBy string) (*domain.WorkItem, bool, error) {
 	if s.forges == nil {
 		return nil, false, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
@@ -632,7 +646,15 @@ func (s *Service) SyncGitHubPullRequest(ctx context.Context, workItemID, trigger
 	if err != nil {
 		return nil, false, err
 	}
-	return s.HandleGitHubPRState(ctx, workItemID, pr, triggeredBy)
+	mergeErr := mergeHookError(w)
+	updated, transitioned, err := s.HandleGitHubPRState(ctx, workItemID, pr, triggeredBy)
+	if err != nil || mergeErr == "" || stringField(updated.Fields, "last_hook_error") != mergeErr {
+		return updated, transitioned, err
+	}
+	updated, err = s.store.PatchWorkItem(ctx, workItemID, &domain.WorkItemPatch{
+		FieldsPatch: map[string]json.RawMessage{"last_hook_error": nil},
+	})
+	return updated, transitioned, err
 }
 
 func findCloseTransition(tmpl *domain.WorkflowTemplate, currentStepID, configuredKey string) *domain.Transition {

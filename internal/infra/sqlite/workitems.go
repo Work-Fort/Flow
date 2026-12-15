@@ -48,9 +48,9 @@ func (s *Store) GetWorkItem(ctx context.Context, id string) (*domain.WorkItem, e
 	var w domain.WorkItem
 	var fieldsStr string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, created_at, updated_at
+		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
 		FROM work_items WHERE id = ?`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}
@@ -81,7 +81,7 @@ func (s *Store) GetWorkItem(ctx context.Context, id string) (*domain.WorkItem, e
 }
 
 func (s *Store) ListWorkItems(ctx context.Context, instanceID, stepID, agentID string, priority domain.Priority) ([]*domain.WorkItem, error) {
-	query := `SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, created_at, updated_at
+	query := `SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
 		FROM work_items WHERE instance_id = ?`
 	args := []any{instanceID}
 
@@ -109,7 +109,7 @@ func (s *Store) ListWorkItems(ctx context.Context, instanceID, stepID, agentID s
 	for rows.Next() {
 		var w domain.WorkItem
 		var fieldsStr string
-		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan work_item: %w", err)
 		}
 		w.Fields = json.RawMessage(fieldsStr)
@@ -120,7 +120,7 @@ func (s *Store) ListWorkItems(ctx context.Context, instanceID, stepID, agentID s
 
 func (s *Store) ListWorkItemsByAgent(ctx context.Context, agentID string) ([]*domain.WorkItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, created_at, updated_at
+		SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
 		FROM work_items
 		WHERE assigned_agent_id = ?
 		ORDER BY updated_at DESC, id ASC`, agentID)
@@ -133,7 +133,7 @@ func (s *Store) ListWorkItemsByAgent(ctx context.Context, agentID string) ([]*do
 
 func (s *Store) ListWorkItemsByProject(ctx context.Context, projectID string) ([]*domain.WorkItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT w.id, w.instance_id, w.title, w.description, w.current_step_id, w.assigned_agent_id, w.priority, w.fields, w.created_at, w.updated_at
+		SELECT w.id, w.instance_id, w.title, w.description, w.current_step_id, w.assigned_agent_id, w.priority, w.fields, w.approved_commit, w.created_at, w.updated_at
 		FROM work_items w
 		JOIN workflow_instances i ON i.id = w.instance_id
 		WHERE i.project_id = ?
@@ -150,7 +150,7 @@ func scanWorkItems(rows *sql.Rows) ([]*domain.WorkItem, error) {
 	for rows.Next() {
 		var w domain.WorkItem
 		var fieldsStr string
-		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan work_item: %w", err)
 		}
 		w.Fields = json.RawMessage(fieldsStr)

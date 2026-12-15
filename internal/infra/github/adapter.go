@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -219,13 +220,10 @@ func (a *Adapter) UpdatePullRequest(ctx context.Context, in domain.UpdatePullReq
 	return resp.toDomain(), nil
 }
 
-// readToken returns the Bearer token for owner. A configured per-owner token
-// file takes precedence and fails closed when unreadable (never silently
-// falling back to another org's credential); otherwise the default token.
 // MergePullRequest merges a PR via PUT /repos/{owner}/{repo}/pulls/{n}/merge.
 // GitHub enforces branch protection (required checks/reviews): a PR that is
 // not mergeable returns 405 and a head SHA mismatch returns 409, both mapped
-// to domain.ErrInvalidState.
+// to domain.ErrInvalidState; a mismatch is also domain.ErrPullRequestChanged.
 func (a *Adapter) MergePullRequest(ctx context.Context, in domain.MergePullRequestInput) (*domain.MergePullRequestResult, error) {
 	rp, err := repoPath(in.Repo)
 	if err != nil {
@@ -250,11 +248,49 @@ func (a *Adapter) MergePullRequest(ctx context.Context, in domain.MergePullReque
 	}
 	var resp domain.MergePullRequestResult
 	if err := a.doJSON(ctx, http.MethodPut, fmt.Sprintf("%s/pulls/%d/merge", rp, in.Number), req, &resp); err != nil {
+		if errors.Is(err, domain.ErrInvalidState) && strings.Contains(err.Error(), "Head branch was modified") {
+			return nil, fmt.Errorf("%w: %w", domain.ErrPullRequestChanged, err)
+		}
 		return nil, err
 	}
 	return &resp, nil
 }
 
+// ListCommitsBetween implements domain.CommitLister via
+// GET /repos/{owner}/{repo}/compare/{base}...{head}.
+func (a *Adapter) ListCommitsBetween(ctx context.Context, repo, base, head string, limit int) ([]domain.ForgeCommit, int, error) {
+	rp, err := repoPath(repo)
+	if err != nil {
+		return nil, 0, err
+	}
+	var resp struct {
+		Status       string `json:"status"`
+		TotalCommits int    `json:"total_commits"`
+		Commits      []struct {
+			SHA    string `json:"sha"`
+			Commit struct {
+				Message string `json:"message"`
+			} `json:"commit"`
+		} `json:"commits"`
+	}
+	path := fmt.Sprintf("%s/compare/%s...%s?per_page=%d", rp, url.PathEscape(base), url.PathEscape(head), limit)
+	if err := a.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, 0, err
+	}
+	if resp.Status != "ahead" {
+		return nil, 0, fmt.Errorf("%w: %s does not descend from %s (%s)", domain.ErrInvalidState, head, base, resp.Status)
+	}
+	commits := make([]domain.ForgeCommit, 0, limit)
+	for _, c := range resp.Commits[:min(len(resp.Commits), limit)] {
+		subject, _, _ := strings.Cut(c.Commit.Message, "\n")
+		commits = append(commits, domain.ForgeCommit{SHA: c.SHA, Subject: subject})
+	}
+	return commits, resp.TotalCommits, nil
+}
+
+// readToken returns the Bearer token for owner. A configured per-owner token
+// file takes precedence and fails closed when unreadable (never silently
+// falling back to another org's credential); otherwise the default token.
 func (a *Adapter) readToken(owner string) (string, error) {
 	if f, ok := a.orgTokens[strings.ToLower(strings.TrimSpace(owner))]; ok && owner != "" {
 		b, err := os.ReadFile(f)

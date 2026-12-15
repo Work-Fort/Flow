@@ -73,6 +73,9 @@ type WorkItemPatch struct {
 	// fields; a JSON null value deletes the key. Mutually exclusive
 	// with Fields.
 	FieldsPatch map[string]json.RawMessage
+	// ApprovedCommit sets the commit Flow may merge. Never fill it from a
+	// client's item update: that would let a worker approve its own commit.
+	ApprovedCommit *string
 	// ExpectedUpdatedAt, when set, must equal the stored updated_at or
 	// the patch fails with ErrStaleWrite.
 	ExpectedUpdatedAt *time.Time
@@ -119,6 +122,9 @@ func (p *WorkItemPatch) Apply(w *WorkItem) error {
 			return err
 		}
 		w.Fields = merged
+	}
+	if p.ApprovedCommit != nil {
+		w.ApprovedCommit = *p.ApprovedCommit
 	}
 	return nil
 }

@@ -86,12 +86,32 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `list_work_items` | List work items with filters |
 | `get_work_item` | Get work item details and history |
 | `transition_work_item` | Move a work item to the next step |
-| `approve_work_item` | Approve at a gate step |
+| `approve_work_item` | Approve at a gate step, or with `commit` a new commit on the open GitHub PR |
 | `reject_work_item` | Reject at a gate step |
 | `update_work_item_pr` | Push the item's public title and body to its linked open GitHub PR |
 | `close_work_item_pr` | Comment on the linked GitHub PR and close it without merging |
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
+
+## Approved commits
+
+Flow only merges the commit a Lead approved. Approving the publish gate approves
+the published commit. If commits are pushed to the PR after that, the merge
+transition is refused and the error lists them with the command to run. Review
+the new head, then approve it and retry the merge:
+
+```sh
+flow approve <item-id> --commit <full-sha>
+```
+
+The command fails if `<full-sha>` is not the PR's current head, and is refused
+for the item's own worker. The item keeps its step and nothing is pushed. The
+item's `approved_commit` shows what is approved; item updates cannot change it.
+REST: `POST /v1/items/{id}/approve` with `{"commit":"<full-sha>"}`.
+
+A PR merged outside Flow still closes its item. If its head was not the approved
+commit, Flow records `forge_unapproved_merge` in the audit log and, for instances
+with GitHub events on, warns the Lead once in the project channel.
 
 ## Reference lookup
 
