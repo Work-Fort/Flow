@@ -23,7 +23,8 @@ func mapDomainErr(err error) error {
 		return nil
 	}
 	switch {
-	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged):
+	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
+		errors.Is(err, domain.ErrChecksNotPassed):
 		return huma.NewError(http.StatusConflict, err.Error())
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
@@ -775,6 +776,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			Reason:       input.Body.Reason,
 
 			OverrideWorkCheck: input.Body.OverrideWorkCheck,
+			OverrideChecks:    input.Body.OverrideChecks,
 			CallerIDs:         callerIDs(ctx),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProjectName(ctx, input.ID))

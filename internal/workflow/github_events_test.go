@@ -76,6 +76,15 @@ type fakeGitHub struct {
 	closeErr map[int64]error
 	closed   []int64
 	pr       *domain.ForgePullRequest // nil: GetPullRequest fails
+
+	checks    []domain.CommitCheck
+	checksErr error
+	checkRead int
+}
+
+func (g *fakeGitHub) ListCommitChecks(context.Context, string, string) ([]domain.CommitCheck, error) {
+	g.checkRead++
+	return g.checks, g.checksErr
 }
 
 func (g *fakeGitHub) Name() string { return "github" }
@@ -748,7 +757,7 @@ func TestCloseIssue_ClosesEveryLinkedIssue(t *testing.T) {
 	}
 	f.gh.closeErr = map[int64]error{3: errors.New("403 Resource not accessible")}
 	inst, _ := f.store.GetInstance(ctx, "ins_wk")
-	err := f.svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "close_issue"}, f.item(t, "wi_wk"))
+	err := f.svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "close_issue"}, f.item(t, "wi_wk"), nil)
 	if err == nil || !strings.Contains(err.Error(), "#3") {
 		t.Fatalf("err = %v", err)
 	}

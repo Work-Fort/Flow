@@ -45,9 +45,10 @@ func mergeHookError(item *domain.WorkItem) string {
 }
 
 // mergePullRequest merges the pull request linked to item, but only if its
-// live head is the approved commit. The merge is pinned to that commit, so the
+// live head is the approved commit and its checks have passed; override skips
+// only the checks. The merge is pinned to that commit, so the
 // forge rejects a push that lands after the check.
-func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem) error {
+func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem, override *checksOverride) error {
 	forge, ok := s.forges.Get(adapterName)
 	if !ok {
 		return fmt.Errorf("pull request merger %q not configured", adapterName)
@@ -79,6 +80,16 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrCommitNotApproved, describeUnapproved(ctx, forge, repo, item.ID, approved, head))
 	}
 
+	// Read the checks of exactly the commit that gets merged.
+	report, checksErr := readChecks(ctx, forge, repo, approved, instanceConfig(inst, adapterName).NonBlockingChecks)
+	overridden := checksErr != nil || len(report.blocking) > 0
+	if overridden && override == nil {
+		if checksErr != nil {
+			return fmt.Errorf("%s refused: %s: %w", ref, describeUnreadableChecks(item.ID, approved), checksErr)
+		}
+		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrChecksNotPassed, report.describeRefusal(item.ID, approved))
+	}
+
 	method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), instanceConfig(inst, adapterName).MergeMethod)
 	res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
 		Repo:        repo,
@@ -92,6 +103,9 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", ref, err)
+	}
+	if overridden {
+		s.auditChecksOverride(ctx, inst, item, override, repo, num, approved, report, checksErr)
 	}
 	fields := decodeFieldsMap(item.Fields)
 	fields["github_pr_merged"] = true

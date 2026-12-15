@@ -191,7 +191,7 @@ func TestDualForgeSDLC_PublishOpenPRIdempotencyAndSync(t *testing.T) {
 	// Re-firing open_pr hook directly must be idempotent because external_link already exists.
 	tmpl, _ := store.GetTemplate(ctx, BuiltinDualForgeSDLCTemplateID)
 	sLoadedInst, _ := store.GetInstance(ctx, "ins_df")
-	if err := svc.fireForgeHook(ctx, sLoadedInst, tmpl.IntegrationHooks[1], afterApprove); err != nil {
+	if err := svc.fireForgeHook(ctx, sLoadedInst, tmpl.IntegrationHooks[1], afterApprove, nil); err != nil {
 		t.Fatal(err)
 	}
 	if createPRCalls.Load() != 1 {

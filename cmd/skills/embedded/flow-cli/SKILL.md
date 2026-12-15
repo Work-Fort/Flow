@@ -28,6 +28,7 @@ flow items list <instance-id>
 flow items create <instance-id> --title "Fix race" --description-file - < notes.md
 flow items transition <item-id> --transition <transition-id>
 flow items transition <item-id> --transition trn_df_review_close --reason "Superseded"  # close without publishing; see flow-sdlc for each step's transition
+flow items transition <item-id> --transition trn_df_merge --override-checks "<reason>"  # merge although a check has not passed; see flow-sdlc
 flow items update-pr <item-id> --dry-run  # push pr_title/pr_body to the linked open GitHub PR
 flow items close-pr <item-id> --comment "Superseded"  # close it without merging; the comment is public
 flow approve <item-id> --comment "Verified tests"

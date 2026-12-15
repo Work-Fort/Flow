@@ -30,6 +30,8 @@ type githubNotice struct {
 	// instance's own channel.
 	items        []*domain.WorkItem
 	instanceWide bool
+	// ciOutcome is the result of the commit's checks that the notice reports.
+	ciOutcome string
 	// noticed lists channels that already have a notice about the same
 	// failure; they are skipped.
 	noticed []string
@@ -42,6 +44,9 @@ const issueBodyTimeout = 15 * time.Second
 // failedRunWindow is how far back event records are searched to name the
 // workflows behind a failed CI result, and to find earlier notices about it.
 const failedRunWindow = 30 * 24 * time.Hour
+
+// checksTimeout bounds reading the checks of a commit for a notice.
+const checksTimeout = 60 * time.Second
 
 var (
 	workItemRef    = regexp.MustCompile(`\bwi_[0-9a-fA-F]{4,}\b`)
@@ -88,7 +93,7 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 			n = &githubNotice{wake: true, items: items,
 				text: fmt.Sprintf("🔁 Changes requested on PR %s by %s.%s", numberLink(repo, "pull", ev), mdCode(ev.Actor, 60), itemRefs(items))}
 		}
-	case "ci":
+	case "ci", "workflow_run":
 		n, err = s.onCI(ctx, inst, gh, repo, ev)
 	case "release":
 		label := "Release"
@@ -276,11 +281,34 @@ func (s *Service) onPullRequest(ctx context.Context, inst *domain.WorkflowInstan
 	return nil, nil
 }
 
-// onCI reports the overall result of a commit: failures on the trunk or on
-// tracked work, and successes a work item is waiting for.
+// Outcomes of a commit's checks besides checkReport.outcome's "not_passed:...".
+const (
+	ciPassed     = "passed"
+	ciFailed     = "failed" // reported by the event; the checks could not be read
+	ciUnreadable = "unreadable"
+)
+
+// checksRetryWindow is how long an event is retried while GitHub does not
+// answer. After that the notice says that the results could not be read, so
+// that an outage does not hold up the feed for good.
+const checksRetryWindow = 10 * time.Minute
+
+// onCI reports the result of a commit's checks: failures on the trunk or on
+// tracked work, and successes a work item is waiting for. The event only
+// triggers the report; the result comes from the check runs on GitHub, because
+// a workflow's result does not say which of its jobs block.
+//
+// The combined ci event is sent again only when its own result changes, which
+// can miss a re-run that fixed the last blocking job. So later workflow runs
+// on a commit that had a ci event are evaluated too, and each distinct outcome
+// is posted once.
 func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh forgeInstanceConfig, repo string, ev *domain.UpstreamEvent) (*githubNotice, error) {
-	failed := failedConclusion(ev.Result)
-	if ev.CommitSHA == "" || (!failed && ev.Result != "success") {
+	ciEvent := ev.Type == "ci"
+	if ev.CommitSHA == "" || (!ciEvent && ev.Action != "completed") {
+		return nil, nil
+	}
+	evFailed := ciEvent && failedConclusion(ev.Result)
+	if ciEvent && !evFailed && ev.Result != "success" && ev.Result != "cancelled" {
 		return nil, nil
 	}
 	trunk := ev.Branch != "" && ev.Branch == gh.DefaultBase
@@ -295,31 +323,39 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 	if err != nil {
 		return nil, err
 	}
-	var items []*domain.WorkItem
+	// waiting items have this commit; tracking ones have its branch, but Flow
+	// has not seen the commit on it yet.
+	var waiting, withTracking []*domain.WorkItem
 	for _, it := range all {
 		open := !boolField(it.Fields, "github_pr_merged") && stringField(it.Fields, "github_pr_state") != "closed"
 		published := stringField(it.Fields, "published_commit")
 		head := firstNonEmpty(stringField(it.Fields, "github_pr_head_sha"), published)
 		switch {
 		case stringField(it.Fields, "github_pr_merge_sha") == ev.CommitSHA, open && head == ev.CommitSHA:
-			items = append(items, it)
-		case failed && open && head != "" && !trunk && !fork && ev.Branch != "" &&
+			waiting = append(waiting, it)
+			withTracking = append(withTracking, it)
+		case open && head != "" && !trunk && !fork && ev.Branch != "" &&
 			firstNonEmpty(stringField(it.Fields, "upstream_branch"), stringField(it.Fields, "combine_branch")) == ev.Branch:
-			items = append(items, it) // a commit on a tracked branch that Flow has not seen yet
+			withTracking = append(withTracking, it)
 		}
 	}
-	if len(items) == 0 && (!failed || !trunk) {
+	if len(withTracking) == 0 && !trunk {
 		return nil, nil
 	}
-
-	n := &githubNotice{wake: true, items: items, instanceWide: failed && trunk}
-	// Without an attempt number the event ID tells changed results apart.
-	attempt := ev.ID
-	if ev.RunAttempt > 0 {
-		attempt = fmt.Sprint(ev.RunAttempt)
+	records, err := s.handledGitHubEvents(ctx, inst.ID)
+	if err != nil {
+		return nil, err
 	}
-	// The same commit can run on its PR branch and then on the trunk.
-	n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s:%s:%s", repo, ev.HeadRepo, ev.Branch, ev.CommitSHA, attempt, ev.Result)
+	rec := newGitHubEventRecord("", ev, false)
+	last, hadCI := lastCIOutcome(records, rec)
+	if !ciEvent && !hadCI {
+		return nil, nil // the first ci event is still to come
+	}
+
+	report, checksErr := s.commitChecks(ctx, gh, repo, ev)
+	if checksErr != nil && !checksErrorIsFinal(checksErr) && time.Since(ev.RecordedAt) < checksRetryWindow {
+		return nil, fmt.Errorf("read checks of %s: %w", cleanSHA(ev.CommitSHA), checksErr)
+	}
 
 	where := fmt.Sprintf("[%s@%s](%s)", repo, cleanSHA(ev.CommitSHA), safeURL(ev.URL, "https://github.com/"+repo+"/actions"))
 	if ev.Branch != "" {
@@ -329,23 +365,114 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 		}
 		where += " on " + mdCode(branch, 100)
 	}
-	if !failed {
-		n.text = fmt.Sprintf("✅ CI passed for %s.%s", where, itemRefs(items))
-		return n, nil
+	n := &githubNotice{wake: true, items: waiting}
+	failed := false
+	switch {
+	case checksErr != nil && evFailed:
+		failed, n.ciOutcome = true, ciFailed
+		n.text = fmt.Sprintf("❌ CI failed for %s.", where)
+		if names := failedWorkflows(records, rec); len(names) > 0 {
+			n.text += " Failed: " + strings.Join(names, ", ") + "."
+		}
+		n.text += " The results of the single checks could not be read from GitHub."
+	case checksErr != nil:
+		n.ciOutcome = ciUnreadable
+		n.text = fmt.Sprintf("⚠️ CI finished for %s, but its results could not be read from GitHub, so Flow cannot tell whether it passed. Cause: %s.", where, mdCode(checksErr.Error(), 300))
+	case report.unfinished():
+		return nil, nil // the run that finishes last brings another event
+	case len(report.blocking) > 0:
+		failed, n.ciOutcome = true, report.outcome()
+		n.text = fmt.Sprintf("❌ CI did not pass for %s. Not passed: %s.%s", where, checkList(report.blocking), report.notes())
+	default:
+		n.ciOutcome = report.outcome()
+		n.text = fmt.Sprintf("✅ CI passed for %s.%s", where, report.notes())
 	}
-	records, err := s.handledGitHubEvents(ctx, inst.ID)
-	if err != nil {
-		return nil, err
+
+	// A push cancels the runs of the commit it replaces; that is no news.
+	cancelled := (checksErr == nil && report.onlyCancelled()) || (checksErr != nil && ev.Result == "cancelled")
+	if cancelled && replacedByNewerCommit(records, rec) {
+		return nil, nil
 	}
-	rec := newGitHubEventRecord("", ev, false)
-	n.noticed = releaseFailureNoticed(records, rec)
-	names := failedWorkflows(records, rec)
-	n.text = fmt.Sprintf("❌ CI failed for %s.", where)
-	if len(names) > 0 {
-		n.text += " Failed: " + strings.Join(names, ", ") + "."
+	if failed {
+		n.instanceWide = trunk
+		if !cancelled {
+			n.items = withTracking
+		}
 	}
-	n.text += itemRefs(items)
+	if len(n.items) == 0 && !n.instanceWide {
+		return nil, nil
+	}
+	n.text += itemRefs(n.items)
+
+	if n.ciOutcome == ciFailed {
+		// Without an attempt number the event ID tells changed results apart.
+		attempt := ev.ID
+		if ev.RunAttempt > 0 {
+			attempt = fmt.Sprint(ev.RunAttempt)
+		}
+		// The same commit can run on its PR branch and then on the trunk.
+		n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s:%s:%s", repo, ev.HeadRepo, ev.Branch, ev.CommitSHA, attempt, ev.Result)
+	} else {
+		if n.ciOutcome == last {
+			return nil, nil
+		}
+		// The event ID lets an outcome that comes back be posted again.
+		n.key = fmt.Sprintf("github:ci:%s:%s:%s:%s", repo, ev.CommitSHA, ev.ID, n.ciOutcome)
+	}
+	if failed {
+		rec.CIOutcome = n.ciOutcome
+		n.noticed = releaseFailureNoticed(records, rec)
+	}
 	return n, nil
+}
+
+// commitChecks evaluates the checks of the commit in ev.
+func (s *Service) commitChecks(ctx context.Context, gh forgeInstanceConfig, repo string, ev *domain.UpstreamEvent) (checkReport, error) {
+	forge, ok := s.forges.Get("github")
+	if !ok {
+		return checkReport{}, fmt.Errorf("%w: no GitHub adapter is configured", domain.ErrInvalidState)
+	}
+	ctx, cancel := context.WithTimeout(ctx, checksTimeout)
+	defer cancel()
+	r, err := readChecks(ctx, forge, repo, ev.CommitSHA, gh.NonBlockingChecks)
+	if err == nil && r.total == 0 && ev.Result != "success" {
+		// Something ran, so an empty list is not a pass.
+		err = fmt.Errorf("%w: GitHub lists no checks for the commit", domain.ErrInvalidState)
+	}
+	return r, err
+}
+
+// lastCIOutcome returns the outcome last reported for the commit and branch of
+// ev, and whether a ci event for them was handled before.
+func lastCIOutcome(records []githubEventRecord, ev githubEventRecord) (outcome string, hadCI bool) {
+	for _, r := range records {
+		if !sameCommit(r, ev) || !sameBranch(r, ev) {
+			continue
+		}
+		hadCI = hadCI || r.Type == "ci"
+		outcome = cmp.Or(r.CIOutcome, outcome)
+	}
+	return outcome, hadCI
+}
+
+// replacedByNewerCommit reports whether another commit on the branch of ev had
+// a workflow run that is newer than every run of ev's commit. Run IDs increase.
+func replacedByNewerCommit(records []githubEventRecord, ev githubEventRecord) bool {
+	if ev.Branch == "" {
+		return false
+	}
+	own, other := ev.RunID, int64(0)
+	for _, r := range records {
+		if r.Type != "workflow_run" || !strings.EqualFold(r.UpstreamRepo, ev.UpstreamRepo) || !sameBranch(r, ev) {
+			continue
+		}
+		if r.CommitSHA == ev.CommitSHA {
+			own = max(own, r.RunID)
+		} else {
+			other = max(other, r.RunID)
+		}
+	}
+	return own > 0 && other > own
 }
 
 func failedConclusion(result string) bool {
@@ -381,7 +508,7 @@ func failedRuns(records []githubEventRecord, ci githubEventRecord) []githubEvent
 	runs := map[int64]githubEventRecord{}
 	for _, r := range records {
 		if r.Type != "workflow_run" || r.Action != "completed" || !sameCommit(r, ci) ||
-			r.Branch != ci.Branch || !strings.EqualFold(r.HeadRepo, ci.HeadRepo) {
+			!sameBranch(r, ci) {
 			continue
 		}
 		if prev, ok := runs[r.RunID]; !ok || r.RunAttempt >= prev.RunAttempt {
@@ -399,6 +526,10 @@ func failedRuns(records []githubEventRecord, ci githubEventRecord) []githubEvent
 
 func sameCommit(a, b githubEventRecord) bool {
 	return a.CommitSHA != "" && a.CommitSHA == b.CommitSHA && strings.EqualFold(a.UpstreamRepo, b.UpstreamRepo)
+}
+
+func sameBranch(a, b githubEventRecord) bool {
+	return a.Branch == b.Branch && strings.EqualFold(a.HeadRepo, b.HeadRepo)
 }
 
 // failedWorkflows names the workflows that failed behind a ci event.
@@ -423,11 +554,18 @@ func failedWorkflows(records []githubEventRecord, ci githubEventRecord) []string
 // the second, unless ci also failed because of another workflow.
 func releaseFailureNoticed(records []githubEventRecord, ev githubEventRecord) []string {
 	isRelease := func(r githubEventRecord) bool { return r.Type == "release" && r.Action == "failed" }
-	isCI := func(r githubEventRecord) bool { return r.Type == "ci" && failedConclusion(r.Result) }
+	isCI := func(r githubEventRecord) bool {
+		// A ci notice can also come from a workflow run or a cancelled ci event.
+		return (r.Type == "ci" && failedConclusion(r.Result)) ||
+			r.CIOutcome == ciFailed || strings.HasPrefix(r.CIOutcome, "not_passed:")
+	}
 	var noticed []string
 	for _, r := range records {
 		if !sameCommit(r, ev) || r.EventID == ev.EventID {
 			continue
+		}
+		if isRelease(ev) && isCI(r) && len(r.Deliveries) == 0 {
+			continue // repeated an outcome that was already posted
 		}
 		switch {
 		case isRelease(ev) && isRelease(r):

@@ -15,7 +15,8 @@ import (
 )
 
 // TestApproveCommit_AfterPublishGate pushes a commit to an open PR and checks,
-// through the real CLI, that Flow merges it only once a Lead approved it.
+// through the real CLI, that Flow merges it only once a Lead approved it and its
+// checks passed or were overridden.
 func TestApproveCommit_AfterPublishGate(t *testing.T) {
 	published, pushed := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	var mu sync.Mutex
@@ -46,6 +47,11 @@ func TestApproveCommit_AfterPublishGate(t *testing.T) {
 		case "GET /repos/acme/app/compare/" + published + "..." + pushed:
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "total_commits": 1,
 				"commits": []map[string]any{{"sha": pushed, "commit": map[string]any{"message": "Fix CI\n\nDetails"}}}})
+		case "GET /repos/acme/app/actions/runs", "GET /repos/acme/app/commits/" + pushed + "/status":
+			_, _ = w.Write([]byte(`{}`))
+		case "GET /repos/acme/app/commits/" + pushed + "/check-runs":
+			_, _ = w.Write([]byte(`{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"},
+				{"name":"visual","status":"completed","conclusion":"cancelled"},{"name":"NVDA","status":"completed","conclusion":"failure"}]}`))
 		case "PUT /repos/acme/app/pulls/7/merge":
 			var body struct {
 				SHA string `json:"sha"`
@@ -90,7 +96,7 @@ func TestApproveCommit_AfterPublishGate(t *testing.T) {
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "t", "name": "approve-commit",
 		"integration_configs": []map[string]any{
 			{"adapter_type": "combine", "config": map[string]any{"repo": "acme/app"}},
-			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master"}},
+			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master", "non_blocking_checks": []string{"NVDA"}}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: %d %s %v", status, body, err)
@@ -149,10 +155,28 @@ func TestApproveCommit_AfterPublishGate(t *testing.T) {
 		t.Errorf("wrote to a forge before the merge: %v", writes)
 	}
 	mu.Unlock()
-	must("items", "transition", item.ID, "--transition", "trn_df_merge")
+
+	merge := []string{"items", "transition", item.ID, "--transition", "trn_df_merge"}
+	code, _, errOut = lead(append(merge, "--reason", "visual is broken")...)
+	if code == 0 || !strings.Contains(errOut, "visual: cancelled") || strings.Contains(errOut, "NVDA") {
+		t.Fatalf("merge with a cancelled check: code=%d %s", code, errOut)
+	}
+	if code, _, errOut = lead(append(merge, "--override-checks", "")...); code == 0 || !strings.Contains(errOut, "requires its own reason") {
+		t.Fatalf("override without a reason: code=%d %s", code, errOut)
+	}
+	must(append(merge, "--override-checks", "visual is broken")...)
 	mu.Lock()
 	defer mu.Unlock()
 	if merged != pushed {
 		t.Fatalf("merged %q, want %q", merged, pushed)
+	}
+	var audit struct {
+		Events []struct {
+			AgentID string `json:"agent_id"`
+		} `json:"events"`
+	}
+	if status, body, err := c.GetJSON("/v1/audit?workflow_id="+inst.ID+"&event_type=forge_checks_overridden", &audit); err != nil || status != http.StatusOK ||
+		len(audit.Events) != 1 || audit.Events[0].AgentID != "lead" {
+		t.Fatalf("override audit: %d %s %v", status, body, err)
 	}
 }

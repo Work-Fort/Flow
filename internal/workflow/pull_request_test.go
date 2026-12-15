@@ -21,6 +21,14 @@ type fakePRForge struct {
 	updates    int
 	mergeTitle string
 	failUpdate error
+	checks     []domain.CommitCheck
+	checksErr  error
+	checkedSHA string
+}
+
+func (f *fakePRForge) ListCommitChecks(_ context.Context, _, sha string) ([]domain.CommitCheck, error) {
+	f.checkedSHA = sha
+	return f.checks, f.checksErr
 }
 
 func (f *fakePRForge) Name() string { return "github" }
@@ -125,7 +133,7 @@ func openPR(t *testing.T, store domain.Store, svc *Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "open_pr"}, item); err != nil {
+	if err := svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "open_pr"}, item, nil); err != nil {
 		t.Fatalf("open_pr: %v", err)
 	}
 }

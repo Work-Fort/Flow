@@ -34,6 +34,7 @@ func TestMapDomainErr(t *testing.T) {
 		{"ErrHookFailed", domain.ErrHookFailed, http.StatusBadGateway, false},
 		{"ErrHookFailed wrapping forge 404", fmt.Errorf("%w: github open_pr: %w", domain.ErrHookFailed, domain.ErrNotFound), http.StatusBadGateway, false},
 		{"ErrHookFailed wrapping forge 403", fmt.Errorf("%w: github merge_pr: %w", domain.ErrHookFailed, domain.ErrPermissionDenied), http.StatusBadGateway, false},
+		{"ErrHookFailed wrapping ErrChecksNotPassed", fmt.Errorf("%w: github merge_pr: %w", domain.ErrHookFailed, domain.ErrChecksNotPassed), http.StatusConflict, false},
 		{"ErrHandInRefused", domain.ErrHandInRefused, http.StatusUnprocessableEntity, false},
 		{"unknown", errOther, http.StatusInternalServerError, false},
 	}

@@ -83,7 +83,36 @@ combine repos sync <repo>   # bring the merge back into Combine
 
 - This merges the GitHub PR and moves the item to `done`. It replaces merging in Combine and publishing the trunk: do not do either for the same change.
 - The caller needs the `forge:merge` permission, and the PR's head must be the approved commit (see below).
-- If GitHub refuses (for example, required checks have not passed), the item stays in `github_pr_open` and the error says why.
+- Every check on the approved commit must have passed (see below).
+- If GitHub refuses (for example, because of its branch protection), the item stays in `github_pr_open` and the error says why.
+
+### Checks
+
+Before merging, Flow reads the results of the approved commit's single checks (jobs) and commit statuses from GitHub. `success`, `skipped` and `neutral` pass. Anything else blocks, including checks that are unfinished, cancelled or timed out; a job that reaches its time limit shows as cancelled. The refusal names them.
+
+- Only the latest attempt of a check counts, and only the latest run of each workflow. A run that a newer run of the same workflow replaced is ignored.
+- A commit without any checks can be merged.
+- If GitHub cannot be read, nothing is merged. Try again.
+- The GitHub token needs read access to Checks, Actions and Commit statuses. A classic token with the `repo` scope has it. GitHub documents no Checks permission for fine-grained personal access tokens, so test one on a private repository first.
+
+Checks that should never block go into `non_blocking_checks` in the instance's `github` config, by exact check (job) name. The default is none:
+
+```json
+{"repo":"org/app","non_blocking_checks":["NVDA (Windows Server 2025, Chromium)"]}
+```
+
+A listed check does not block in any state, unfinished included. If no check on the commit has a listed name, the CI notice and a refused merge say so; a renamed job blocks until the list is updated.
+
+To merge although a check is known to be broken, give a reason:
+
+```sh
+flow items transition <item-id> --transition trn_df_merge --override-checks "visual is broken on master, fix in <item-id>"
+```
+
+- It needs the same `forge:merge` permission. `--reason` is only a comment and overrides nothing.
+- It also works when the checks cannot be read. It never skips the approved commit or GitHub's branch protection.
+- It is audited as `forge_checks_overridden` with the reason, caller, commit and checks.
+- REST: `"override_checks":"<reason>"` on `POST /v1/items/{id}/transition`. MCP: `override_checks` on `transition_work_item`.
 
 ## Closing without publishing
 
@@ -132,6 +161,7 @@ flow items transition <item-id> --transition trn_df_merge
 Set `"events": true` in the instance's `"github"` config and `"notify_mentions": ["<lead-handle>"]` in its `"runtime"` config. Flow then reads Combine's upstream event feed for the `combine` repo and posts to the project channel:
 
 - Pings the handles for: CI failed on the trunk or tracked work, CI passed on a commit a work item waits for, a new issue, a PR from outside the team, requested changes, a failed release, and a release whose release workflow finished. A failed release run is posted once, not also as a CI failure, unless another workflow failed too.
+- "CI passed" means that every check passed, except those in `non_blocking_checks`. Those are named if they did not pass. Otherwise the notice says "CI did not pass" and names the checks and their results. It uses the same rules as the merge (see "Checks"). Nothing is posted while blocking checks are unfinished, and each changed outcome is posted once. If GitHub cannot be read, the notice says so.
 - Posts one line without a ping when a PR is merged or closed. Everything else is only in the audit log (`github_event_handled`).
 - Creates a linked work item in triage for issues opened by owners, members and collaborators. It never starts a worker.
 

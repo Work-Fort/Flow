@@ -158,6 +158,22 @@ type CommitLister interface {
 	ListCommitsBetween(ctx context.Context, repo, base, head string, limit int) (commits []ForgeCommit, total int, err error)
 }
 
+// CommitCheck is the latest result of one check on a commit. State is the
+// forge's word for it: a conclusion such as "success" or "cancelled" once the
+// check has finished, otherwise a status such as "queued" or "in_progress".
+type CommitCheck struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// CheckReader is an optional capability implemented by forges (GitHub) that can
+// list the checks of a commit. It returns every check, each once with its
+// latest attempt, and leaves out workflow runs that a newer run of the same
+// workflow replaced. A commit without checks gives an empty list.
+type CheckReader interface {
+	ListCommitChecks(ctx context.Context, repo, sha string) ([]CommitCheck, error)
+}
+
 // ForgeRegistry holds named GitForge adapters (e.g. "combine" and "github")
 // so a single workflow instance can span multiple forges simultaneously.
 type ForgeRegistry struct {
