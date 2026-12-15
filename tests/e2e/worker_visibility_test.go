@@ -198,7 +198,13 @@ func TestWorkerQueue_WaitsForSlotAcrossRestart(t *testing.T) {
 	nexus := &vmNexus{vms: map[string]string{}, limit: 1}
 	srv := httptest.NewServer(nexus)
 	t.Cleanup(srv.Close)
-	env := harness.NewEnv(t, harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL))
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/x", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--combine-url", combine.URL))
 	t.Cleanup(func() { env.Cleanup(t) })
 	client := func() *harness.Client {
 		return harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
@@ -229,7 +235,9 @@ func TestWorkerQueue_WaitsForSlotAcrossRestart(t *testing.T) {
 		var item struct {
 			ID string `json:"id"`
 		}
-		if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": want}, &item); err != nil || status != http.StatusCreated {
+		if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+			"title": want, "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/x", "base_branch": "master"},
+		}, &item); err != nil || status != http.StatusCreated {
 			t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
 		}
 		moveItem(t, c, item.ID, "trn_df_start")
