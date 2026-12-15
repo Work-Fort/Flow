@@ -15,6 +15,26 @@ The built-in `dual-forge-sdlc` template (`tpl_builtin_dual_forge_sdlc`) coordina
    - Hook 2 opens the GitHub pull request (`open_pr`), links `github/pull_request` on the work item, and advances to `github_pr_open`.
 5. When the upstream GitHub PR merges, either `POST /v1/webhooks/github` (HMAC-SHA256 verified, `system:github-webhook`) or outbound polling (`--github-sync-interval` / `flow items sync <item-id>`, `system:github-sync`) moves the work item to `done` and closes any linked issue. Unmerged closes stay open in `github_pr_open`.
 
+## Hand-in check (`request_local_review`)
+
+An item only moves from `in_progress` to `local_review` if its branch holds work. Flow asks Combine first, and refuses, leaving the item and its worker as they are, when:
+
+- `combine_branch` is not set, or that branch does not exist in `combine_repo` (default: the instance's `combine` repo).
+- The branch has no commits beyond `base_branch` (default: `default_base` of the instance's `github` config, then `main`).
+- Combine cannot be reached. Try again.
+
+The error says what to do. For a worker that is: commit, push, set `combine_branch`, try again.
+
+To move an item that has no work (for example to park it), a Lead can skip the check. It needs a reason and is recorded in the audit log as `work_check_overridden`:
+
+```sh
+flow items transition <item-id> --transition trn_df_review --override-work-check --reason "Parked: superseded by ..."
+```
+
+Flow refuses this for the item's assigned agent and its worker. If the instance has a `runtime` config, set `worker_identity` in it to the name (or list of names) its workers authenticate to Flow with; until then nobody can override.
+
+Other templates opt in with an integration hook on the transition: adapter `combine`, action `require_commits`.
+
 To close several GitHub issues with one work item, list them in the `github_issues` field: `[12, "#13", "owner/repo#14"]`.
 
 ## GitHub events in Sharkfin

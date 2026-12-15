@@ -245,6 +245,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("actor_agent_id", mcp.Required(), mcp.Description("Actor agent ID")),
 			mcp.WithString("actor_role_id", mcp.Required(), mcp.Description("Actor role ID")),
 			mcp.WithString("reason", mcp.Description("Reason for transition")),
+			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits. Requires a reason; refused for the item's own worker.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -262,6 +263,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				ActorAgentID: actorAgentID,
 				ActorRoleID:  actorRoleID,
 				Reason:       reason,
+
+				OverrideWorkCheck: req.GetBool("override_work_check", false),
+				CallerIDs:         callerIDs(ctx),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProjectName(ctx, id))
 				},

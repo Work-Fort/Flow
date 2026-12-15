@@ -279,6 +279,7 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 
 func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	var transitionID, agentID, roleID, reason string
+	var overrideWorkCheck bool
 	cmd := &cobra.Command{
 		Use:   "transition <item-id>",
 		Short: "Transition a work item along an explicit transition ID",
@@ -293,6 +294,9 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 			}
 			if reason != "" {
 				payload["reason"] = reason
+			}
+			if overrideWorkCheck {
+				payload["override_work_check"] = true
 			}
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -314,6 +318,7 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor agent ID (defaults to caller identity)")
 	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition")
+	cmd.Flags().BoolVar(&overrideWorkCheck, "override-work-check", false, "Skip the check that the item's branch has commits (requires --reason; refused for the item's own worker)")
 	_ = cmd.MarkFlagRequired("transition")
 	return cmd
 }

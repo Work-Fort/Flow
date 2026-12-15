@@ -237,6 +237,9 @@ const (
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
 	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	// AuditEventWorkCheckOverridden records a transition committed without
+	// its require_commits check, with the reason given.
+	AuditEventWorkCheckOverridden AuditEventType = "work_check_overridden"
 	// AuditEventGitHubEventHandled records one event of Combine's upstream
 	// feed and what Flow did with it.
 	AuditEventGitHubEventHandled AuditEventType = "github_event_handled"

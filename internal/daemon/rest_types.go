@@ -294,6 +294,8 @@ type TransitionWorkItemInput struct {
 		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Actor agent ID (defaults to authenticated caller)"`
 		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Actor role ID"`
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition"`
+
+		OverrideWorkCheck bool `json:"override_work_check,omitempty" doc:"Skip the check that the item's branch has commits. Requires a reason; refused for the item's own worker."`
 	}
 }
 
