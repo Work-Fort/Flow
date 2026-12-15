@@ -102,6 +102,22 @@ type BranchPublisher interface {
 	PublishBranch(ctx context.Context, in PublishBranchInput) (*PublishBranchResult, error)
 }
 
+// BranchComparison says whether a branch carries work that its base does not.
+type BranchComparison struct {
+	BranchExists bool
+	BaseExists   bool
+	// HasNewCommits is true when the branch has commits its base lacks. It is
+	// only meaningful when both branches exist.
+	HasNewCommits bool
+}
+
+// BranchComparer is an optional capability implemented by forges (Combine)
+// that can compare two branches. A missing repository is ErrNotFound; a missing
+// branch is reported in the result.
+type BranchComparer interface {
+	CompareBranch(ctx context.Context, repo, branch, base string) (*BranchComparison, error)
+}
+
 // MergePullRequestInput supplies parameters to merge an open pull request.
 // SHA pins the merge to the head commit Flow last observed so commits pushed
 // after review cannot be merged unseen; the forge rejects a mismatch.
@@ -172,6 +188,16 @@ func (r *ForgeRegistry) Publisher(name string) (BranchPublisher, bool) {
 	}
 	pub, ok := f.(BranchPublisher)
 	return pub, ok
+}
+
+// Comparer retrieves the named adapter if it implements BranchComparer.
+func (r *ForgeRegistry) Comparer(name string) (BranchComparer, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	c, ok := f.(BranchComparer)
+	return c, ok
 }
 
 // Merger retrieves the named adapter if it implements PullRequestMerger.

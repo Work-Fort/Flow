@@ -9,13 +9,59 @@ The built-in `dual-forge-sdlc` template (`tpl_builtin_dual_forge_sdlc`) coordina
 
 1. Bind an instance to both `"combine"` (`{"repo":"org/app"}`) and `"github"` (`{"repo":"org/app","default_base":"main","auto_close_on_pr_merge":true}`) integration configs.
 2. Track work through `triage` -> `in_progress` -> `local_review` -> `publish_gate`.
-3. Attach branch metadata on the work item (`combine_branch`, optional `upstream_branch`, `base_branch`, `github_issue_number`).
+3. Attach branch metadata on the work item (`combine_branch`, optional `upstream_branch`, `base_branch`, `github_issue_number`, and the public PR text `pr_title` and `pr_body`).
 4. When a reviewer approves `publish_gate`:
    - Hook 1 calls Combine `POST /api/v1/repos/{repo}/upstream/publish` to push only the vetted feature branch to upstream.
    - Hook 2 opens the GitHub pull request (`open_pr`), links `github/pull_request` on the work item, and advances to `github_pr_open`.
 5. When the upstream GitHub PR merges, either `POST /v1/webhooks/github` (HMAC-SHA256 verified, `system:github-webhook`) or outbound polling (`--github-sync-interval` / `flow items sync <item-id>`, `system:github-sync`) moves the work item to `done` and closes any linked issue. Unmerged closes stay open in `github_pr_open`.
 
+## Hand-in check (`request_local_review`)
+
+An item only moves from `in_progress` to `local_review` if its branch holds work. Flow asks Combine first, and refuses, leaving the item and its worker as they are, when:
+
+- `combine_branch` is not set, or that branch does not exist in `combine_repo` (default: the instance's `combine` repo).
+- The branch has no commits beyond `base_branch` (default: `default_base` of the instance's `github` config, then `main`).
+- Combine cannot be reached. Try again.
+
+The error says what to do. For a worker that is: commit, push, set `combine_branch`, try again.
+
+To move an item that has no work (for example to park it), a Lead can skip the check. It needs a reason and is recorded in the audit log as `work_check_overridden`:
+
+```sh
+flow items transition <item-id> --transition trn_df_review --override-work-check --reason "Parked: superseded by ..."
+```
+
+Flow refuses this for the item's assigned agent and its worker. If the instance has a `runtime` config, set `worker_identity` in it to the name (or list of names) its workers authenticate to Flow with; until then nobody can override.
+
+Other templates opt in with an integration hook on the transition: adapter `combine`, action `require_commits`.
+
 To close several GitHub issues with one work item, list them in the `github_issues` field: `[12, "#13", "owner/repo#14"]`.
+
+## Public pull request text
+
+The GitHub PR is public; the work item description is internal and is never published. Set the public text with two optional item fields before approving `publish_gate`:
+
+```sh
+flow items update <item-id> --fields-patch '{"pr_title":"Add retry to uploads","pr_body":"Retries failed uploads up to three times."}'
+```
+
+- `pr_title`: the PR title, also used for the merge commit. **Unset: the work item title is published**, so keep the title free of internal text or set this field.
+- `pr_body`: the PR body. Unset: the body is only the published title and the work item ID.
+
+Correct or close the PR linked to an item without a GitHub login:
+
+```sh
+flow items update-pr <item-id> --dry-run   # show old and new text
+flow items update-pr <item-id>             # push pr_title / pr_body to the open PR
+flow items close-pr <item-id> --comment "Superseded by a newer change."
+```
+
+- REST: `POST /v1/items/{id}/update-pr` (`{"dry_run":true}`) and `POST /v1/items/{id}/close-pr` (`{"comment":"..."}`). MCP: `update_work_item_pr` and `close_work_item_pr`.
+- Both need what publishing needs: `work_item:write` on the item's project, plus the publish gate's approver role if the template sets one.
+- Both act only on the GitHub PR linked to the item, and refuse a PR that is already merged or closed. The `close-pr` comment is required and public.
+- Closing a PR does not move the work item; it stays in `github_pr_open`.
+- Calls that reach an open PR, dry runs included, are audited as `forge_pr_updated` or `forge_pr_closed` with the old and new text.
+- Editing a PR does not remove its old text: GitHub keeps earlier revisions in the edit history, and only a repository admin can delete them, on the GitHub web page.
 
 ## GitHub events in Sharkfin
 

@@ -73,6 +73,8 @@ func newItemsCmd() *cobra.Command {
 		newItemsLinksCmd(opts),
 		newItemsLinkCmd(opts),
 		newItemsSyncCmd(opts),
+		newItemsUpdatePRCmd(opts),
+		newItemsClosePRCmd(opts),
 		newItemsWorkerCmd(opts),
 	)
 	return cmd
@@ -279,6 +281,7 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 
 func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	var transitionID, agentID, roleID, reason string
+	var overrideWorkCheck bool
 	cmd := &cobra.Command{
 		Use:   "transition <item-id>",
 		Short: "Transition a work item along an explicit transition ID",
@@ -293,6 +296,9 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 			}
 			if reason != "" {
 				payload["reason"] = reason
+			}
+			if overrideWorkCheck {
+				payload["override_work_check"] = true
 			}
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -314,6 +320,7 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor agent ID (defaults to caller identity)")
 	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition")
+	cmd.Flags().BoolVar(&overrideWorkCheck, "override-work-check", false, "Skip the check that the item's branch has commits (requires --reason; refused for the item's own worker)")
 	_ = cmd.MarkFlagRequired("transition")
 	return cmd
 }
@@ -467,6 +474,92 @@ func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
 			return err
 		},
 	}
+}
+
+func newItemsUpdatePRCmd(opts *cliOptions) *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "update-pr <item-id>",
+		Short: "Push the item's public title and body to its linked open GitHub pull request",
+		Long: `Push the item's public title and body to its linked open GitHub pull request.
+
+The text comes from the item's pr_title and pr_body fields. Without pr_title the
+item title is used; without pr_body the body is the title and work item ID. The
+item description is never published.
+
+GitHub keeps the old text in the pull request's edit history; removing it needs
+a repository admin on the GitHub web page.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			type prText struct {
+				Title string `json:"title"`
+				Body  string `json:"body"`
+			}
+			var res struct {
+				Repo    string `json:"repo"`
+				Number  int64  `json:"number"`
+				Changed bool   `json:"changed"`
+				Old     prText `json:"old"`
+				New     prText `json:"new"`
+			}
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/update-pr", map[string]bool{"dry_run": dryRun}, &res)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			out := c.OutOrStdout()
+			if !res.Changed {
+				_, err = fmt.Fprintf(out, "%s#%d already up to date\n", res.Repo, res.Number)
+				return err
+			}
+			if dryRun {
+				_, err = fmt.Fprintf(out, "would update %s#%d\n\n--- old\n%s\n\n%s\n\n+++ new\n%s\n\n%s\n",
+					res.Repo, res.Number, res.Old.Title, res.Old.Body, res.New.Title, res.New.Body)
+				return err
+			}
+			_, err = fmt.Fprintf(out, "updated %s#%d\n", res.Repo, res.Number)
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show the old and new text without changing the pull request")
+	return cmd
+}
+
+func newItemsClosePRCmd(opts *cliOptions) *cobra.Command {
+	var comment string
+	cmd := &cobra.Command{
+		Use:   "close-pr <item-id>",
+		Short: "Comment on the linked GitHub pull request and close it without merging",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var res struct {
+				Repo   string `json:"repo"`
+				Number int64  `json:"number"`
+			}
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/close-pr", map[string]string{"comment": comment}, &res)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "closed %s#%d\n", res.Repo, res.Number)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&comment, "comment", "", "Comment posted publicly on the pull request (required)")
+	_ = cmd.MarkFlagRequired("comment")
+	return cmd
 }
 
 func newApproveCmd() *cobra.Command {

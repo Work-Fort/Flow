@@ -63,7 +63,8 @@ func transitionHasAction(tmpl *domain.WorkflowTemplate, transitionID, action str
 // commits. publish_branch, open_pr and merge_pr move the item into a step whose
 // meaning depends on the external side effect (a published branch, an open or
 // merged PR); committing the step without it strands the item in a dead end
-// with no retry path. These run pre-commit via runPreCommitHooks.
+// with no retry path. require_commits has no side effect: it refuses to move an
+// item whose branch holds no work. These run pre-commit via runPreCommitHooks.
 func isBlockingForgeHook(h domain.IntegrationHook) bool {
 	switch h.AdapterType {
 	case "combine", "github", "git-forge":
@@ -71,7 +72,7 @@ func isBlockingForgeHook(h domain.IntegrationHook) bool {
 		return false
 	}
 	switch h.Action {
-	case "publish_branch", "open_pr", "merge_pr":
+	case actionRequireCommits, "publish_branch", "open_pr", "merge_pr":
 		return true
 	}
 	return false
@@ -83,8 +84,10 @@ func isBlockingForgeHook(h domain.IntegrationHook) bool {
 // from-step), emits a forge_hook_failed audit event and returns an error
 // wrapping domain.ErrHookFailed so the caller leaves the item where it is and
 // the transition can simply be retried (open_pr is idempotent per item).
-// On success any stale last_hook_error is cleared.
-func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) error {
+// On success any stale last_hook_error is cleared. A require_commits refusal
+// returns its domain.ErrHandInRefused error as is. skipWorkCheck leaves out
+// require_commits hooks (see authorizeWorkCheckOverride).
+func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string, skipWorkCheck bool) error {
 	if tmpl == nil || item == nil {
 		return nil
 	}
@@ -94,6 +97,9 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 			continue
 		}
 		ran = true
+		if skipWorkCheck && h.Action == actionRequireCommits {
+			continue
+		}
 		if err := s.fireForgeHook(ctx, inst, h, item); err != nil {
 			log.Warn("blocking forge hook failed; transition not committed",
 				"work_item", item.ID, "transition", transitionID, "adapter", h.AdapterType, "action", h.Action, "err", err)
@@ -110,6 +116,9 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 					"error":         err.Error(),
 				}),
 			})
+			if errors.Is(err, domain.ErrHandInRefused) {
+				return err
+			}
 			return fmt.Errorf("%w: %s %s: %w", domain.ErrHookFailed, h.AdapterType, h.Action, err)
 		}
 	}
@@ -177,12 +186,15 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 }
 
 func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem) error {
-	if s.forges == nil {
-		return nil
-	}
 	var cfg hookConfig
 	if len(h.Config) > 0 {
 		_ = json.Unmarshal(h.Config, &cfg)
+	}
+	if h.Action == actionRequireCommits {
+		return s.requireCommits(ctx, inst, cfg, item)
+	}
+	if s.forges == nil {
+		return nil
 	}
 	adapterName := h.AdapterType
 	if adapterName == "git-forge" && strings.TrimSpace(cfg.Adapter) != "" {
@@ -265,10 +277,11 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if repo == "" || head == "" {
 			return fmt.Errorf("open_pr missing repo (%q) or head branch (%q)", repo, head)
 		}
+		title, body := publicPRText(item)
 		pr, err := forge.CreatePullRequest(ctx, domain.CreatePullRequestInput{
 			Repo:         repo,
-			Title:        item.Title,
-			Body:         item.Description,
+			Title:        title,
+			Body:         body,
 			SourceBranch: head,
 			TargetBranch: base,
 		})
@@ -316,21 +329,10 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 			return fmt.Errorf("pull request merger %q not configured", adapterName)
 		}
 		// Only merge PRs Flow linked to this item (opened via open_pr or
-		// reconciled via webhook/sync); never fall back to free-form fields.
-		var repo string
-		var num int64
-		if links, err := s.store.ListExternalLinks(ctx, item.ID); err == nil {
-			for _, l := range links {
-				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
-					if r, n, ok := ParseRepoRef(l.ExternalID); ok {
-						repo, num = r, n
-						break
-					}
-				}
-			}
-		}
-		if repo == "" || num <= 0 {
-			return fmt.Errorf("merge_pr: work item has no linked %s pull request", adapterName)
+		// reconciled via webhook/sync).
+		repo, num, err := s.linkedPullRequest(ctx, item.ID, adapterName)
+		if err != nil {
+			return fmt.Errorf("merge_pr: %w", err)
 		}
 		sha := stringField(item.Fields, "github_pr_head_sha")
 		if sha == "" {
@@ -343,7 +345,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 			Number:      num,
 			SHA:         sha,
 			Method:      method,
-			CommitTitle: fmt.Sprintf("%s (#%d)", item.Title, num),
+			CommitTitle: fmt.Sprintf("%s (#%d)", publicPRTitle(item), num),
 		})
 		if err != nil {
 			return fmt.Errorf("merge pull request %s#%d: %w", repo, num, err)

@@ -49,8 +49,30 @@ type workerFixture struct {
 	store    domain.Store
 	svc      *Service
 	launcher *fakeLauncher
+	combine  *fakeComparer
+	forges   *domain.ForgeRegistry
 }
 
+// fakeComparer is a Combine that only compares branches.
+type fakeComparer struct {
+	domain.GitForge
+	res   domain.BranchComparison
+	err   error
+	calls []string // "<repo>:<base>...<branch>"
+}
+
+func (f *fakeComparer) Name() string { return "combine" }
+
+func (f *fakeComparer) CompareBranch(_ context.Context, repo, branch, base string) (*domain.BranchComparison, error) {
+	f.calls = append(f.calls, repo+":"+base+"..."+branch)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &f.res, nil
+}
+
+// newWorkerFixture has an item whose branch has commits in Combine, unless
+// fields or the returned combine fake say otherwise.
 func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool) *workerFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -76,12 +98,15 @@ func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool
 	if err := store.CreateInstance(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
-	wi := &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk", Title: "X", CurrentStepID: "stp_df_triage", Fields: json.RawMessage(fields)}
+	wi := &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk", Title: "X", CurrentStepID: "stp_df_triage", Fields: withBranch(t, fields)}
 	if err := store.CreateWorkItem(ctx, wi); err != nil {
 		t.Fatal(err)
 	}
 	l := &fakeLauncher{}
-	svc := New(store, nil).WithWorkers(l, WorkerDefaults{
+	comb := &fakeComparer{res: domain.BranchComparison{BranchExists: true, BaseExists: true, HasNewCommits: true}}
+	forges := domain.NewForgeRegistry()
+	forges.Register(comb)
+	svc := New(store, nil).WithForges(forges).WithWorkers(l, WorkerDefaults{
 		Image:  "localhost/adjutant-acp-dev:v0.9.0",
 		Shares: []string{"workfort-auth-claude"},
 		Env:    map[string]string{"DAEMON_DEFAULT": "1"},
@@ -89,7 +114,16 @@ func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool
 		WorkerSizing: domain.WorkerSizing{Cores: 2, MemoryGiB: 4, MaxDurationSec: 7200},
 	})
 	svc.workers.sync = !async
-	return &workerFixture{store: store, svc: svc, launcher: l}
+	return &workerFixture{store: store, svc: svc, launcher: l, combine: comb, forges: forges}
+}
+
+func withBranch(t *testing.T, fields string) json.RawMessage {
+	t.Helper()
+	m := map[string]any{"combine_branch": "feat/x"}
+	if err := json.Unmarshal([]byte(fields), &m); err != nil {
+		t.Fatal(err)
+	}
+	return mustMarshalJSON(m)
 }
 
 func (f *workerFixture) transition(t *testing.T, trID string) {

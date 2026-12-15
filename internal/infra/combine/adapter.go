@@ -205,6 +205,21 @@ func (a *Adapter) readToken() (string, error) {
 	return a.token, nil
 }
 
+// authorize adds the Bearer token unless the client certificate authenticates.
+func (a *Adapter) authorize(req *http.Request) error {
+	if a.clientCert != "" {
+		return nil
+	}
+	tok, err := a.readToken()
+	if err != nil {
+		return err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return nil
+}
+
 func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any) error {
 	var bodyReader io.Reader
 	if body != nil {
@@ -222,14 +237,8 @@ func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if a.clientCert == "" {
-		tok, err := a.readToken()
-		if err != nil {
-			return err
-		}
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
+	if err := a.authorize(req); err != nil {
+		return err
 	}
 
 	resp, err := a.httpClient.Do(req)
