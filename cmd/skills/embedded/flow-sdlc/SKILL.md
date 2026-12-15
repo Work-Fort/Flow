@@ -59,7 +59,7 @@ flow items close-pr <item-id> --comment "Superseded by a newer change."
 - REST: `POST /v1/items/{id}/update-pr` (`{"dry_run":true}`) and `POST /v1/items/{id}/close-pr` (`{"comment":"..."}`). MCP: `update_work_item_pr` and `close_work_item_pr`.
 - Both need what publishing needs: `work_item:write` on the item's project, plus the publish gate's approver role if the template sets one.
 - Both act only on the GitHub PR linked to the item, and refuse a PR that is already merged or closed. The `close-pr` comment is required and public.
-- Closing a PR does not move the work item; it stays in `github_pr_open`.
+- Closing a PR does not move the work item; it stays in `github_pr_open`. To close the item too, see "Closing without publishing".
 - Calls that reach an open PR, dry runs included, are audited as `forge_pr_updated` or `forge_pr_closed` with the old and new text.
 - Editing a PR does not remove its old text: GitHub keeps earlier revisions in the edit history, and only a repository admin can delete them, on the GitHub web page.
 
@@ -75,6 +75,30 @@ combine repos sync <repo>   # bring the merge back into Combine
 - This merges the GitHub PR and moves the item to `done`. It replaces merging in Combine and publishing the trunk: do not do either for the same change.
 - The caller needs the `forge:merge` permission, and the PR's head must be the approved commit (see below).
 - If GitHub refuses (for example, required checks have not passed), the item stays in `github_pr_open` and the error says why.
+
+## Closing without publishing
+
+Close an item that has nothing left to publish (superseded, or its commits reached the trunk through another item) with the transition for its step:
+
+| Step | Transition |
+|------|------------|
+| `triage` | `trn_df_triage_close` |
+| `local_review` | `trn_df_review_close` |
+| `publish_gate` | `trn_df_gate_close` |
+| `github_pr_open` | `trn_df_pr_close` |
+
+```sh
+flow items transition <item-id> --transition trn_df_review_close --reason "Superseded by <item-id>"
+```
+
+- The item moves to `done`. Flow publishes nothing, opens or closes no PR, and closes no GitHub issue.
+- The reason is required and kept in the item's history.
+- The item's assigned agent and its worker are refused. If the instance has a `runtime` config, set `worker_identity` in it; until then nobody can close this way.
+- At `publish_gate` and `github_pr_open` the authenticated caller also needs the role that approving `publish_gate` needs. No approval is recorded.
+- At `github_pr_open` Flow reads the live PR first. If it is open, run `flow items close-pr` and try again. If it is merged, run `flow items sync` instead. If GitHub cannot be read, nothing moves.
+- There is no such transition from `in_progress`: hand the item in first, with `--override-work-check` if it has no commits.
+
+Other templates mark such a transition with an integration hook on it: adapter `flow`, action `close_without_publishing`. Approving or rejecting a gate, and a PR merge, never take a marked transition. It is the only kind that can leave a gate without a decision.
 
 ## Commits pushed after the publish gate
 

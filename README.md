@@ -113,6 +113,22 @@ A PR merged outside Flow still closes its item. If its head was not the approved
 commit, Flow records `forge_unapproved_merge` in the audit log and, for instances
 with GitHub events on, warns the Lead once in the project channel.
 
+## Closing without publishing
+
+In `dual-forge-sdlc`, an item with nothing left to publish can be closed from
+triage (`trn_df_triage_close`), local review (`trn_df_review_close`), the publish
+gate (`trn_df_gate_close`) and GitHub PR Open (`trn_df_pr_close`):
+
+```sh
+flow items transition <item-id> --transition trn_df_review_close --reason "Superseded by <item-id>"
+```
+
+This publishes nothing and leaves PRs and GitHub issues alone. A reason is
+required, and the item's own worker and assigned agent are refused. At the gate
+and at GitHub PR Open, the caller needs the role that approving the gate needs.
+An open PR must be closed first with `flow items close-pr`. Existing databases
+get the transitions from a migration.
+
 ## Reference lookup
 
 `POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and
