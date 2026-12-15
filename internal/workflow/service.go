@@ -526,6 +526,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 
 	ghCfg := instanceConfig(inst, "github")
 	fields := decodeFieldsMap(w.Fields)
+	newlyMerged := pr.Merged && !boolField(w.Fields, "github_pr_merged")
 	if pr.Number > 0 {
 		fields["github_pr_number"] = pr.Number
 	}
@@ -544,6 +545,10 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	}
 	if err := s.saveItemFields(ctx, w, fields); err != nil {
 		return nil, false, err
+	}
+
+	if newlyMerged {
+		s.flagUnapprovedMerge(ctx, inst, w, pr, triggeredBy)
 	}
 
 	if pr.Number > 0 {

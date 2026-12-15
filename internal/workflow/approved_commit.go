@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/log"
 
@@ -20,6 +21,10 @@ const maxListedCommits = 10
 // mergeErrorPrefix starts every error of a merge_pr call to the forge, so that
 // a sync can tell a failed merge from other hook errors.
 const mergeErrorPrefix = "merge pull request "
+
+// mergedHeadTimeout bounds reading a merged pull request's head, so that a slow
+// forge does not hold up closing the item.
+const mergedHeadTimeout = 15 * time.Second
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -255,4 +260,77 @@ func publishGates(tmpl *domain.WorkflowTemplate) []domain.Step {
 		}
 	}
 	return gates
+}
+
+// flagUnapprovedMerge audits a merge made outside Flow whose head is not the
+// approved commit, and warns the Lead. The merge has already happened, so
+// nothing here may stop the item from closing. Flow's own merges are pinned to
+// the approved commit and never match.
+func (s *Service) flagUnapprovedMerge(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, pr *domain.ForgePullRequest, triggeredBy string) {
+	approved := normalizeSHA(item.ApprovedCommit)
+	repo := firstNonEmpty(stringField(item.Fields, "github_repo"), instanceConfig(inst, "github").Repo)
+	if approved == "" || repo == "" || pr.Number <= 0 {
+		return
+	}
+	head := normalizeSHA(s.mergedHead(ctx, repo, item, pr))
+	if head == "" {
+		log.Warn("pull request merged, but its head is unknown; cannot tell whether it was approved", "work_item", item.ID, "repo", repo, "pr", pr.Number)
+		return
+	}
+	if head == approved {
+		return
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type:       domain.AuditEventForgeUnapprovedMerge,
+		AgentID:    triggeredBy,
+		WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{
+			"work_item_id":    item.ID,
+			"repo":            repo,
+			"pr_number":       pr.Number,
+			"approved_commit": approved,
+			"merged_commit":   head,
+		}),
+	})
+
+	if s.chat == nil || !instanceConfig(inst, "github").Events {
+		return
+	}
+	cfg, _ := runtimeConfig(inst)
+	channel := s.workerNotifyChannel(ctx, inst, cfg, item)
+	if channel == "" {
+		return
+	}
+	link := fmt.Sprintf("[%s#%d](%s)", repo, pr.Number, safeURL(pr.URL, fmt.Sprintf("https://github.com/%s/pull/%d", repo, pr.Number)))
+	text := fmt.Sprintf("⚠️ PR %s was merged outside Flow with commits nobody approved. Approved: `%s`. Merged: `%s`. Please review what was added.%s",
+		link, cleanSHA(approved), cleanSHA(head), itemRefs([]*domain.WorkItem{item}))
+	// The key keeps a webhook and a sync that see the merge at the same time
+	// from posting twice.
+	key := fmt.Sprintf("github:unapproved-merge:%s#%d:%s", strings.ToLower(repo), pr.Number, item.ID)
+	if _, err := s.postNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
+		Channel: channel, Content: text, Mentions: notifyMentions(inst, item), IdempotencyKey: noticeKey(key, channel),
+	}, map[string]any{"work_item_id": item.ID}); err != nil {
+		log.Warn("unapproved merge notice failed", "work_item", item.ID, "channel", channel, "err", err)
+	}
+}
+
+// mergedHead returns the head commit of the merged pull request pr. Combine's
+// merge events carry only the merge commit, so the forge is asked; if it does
+// not answer, the last head Flow saw is used.
+func (s *Service) mergedHead(ctx context.Context, repo string, item *domain.WorkItem, pr *domain.ForgePullRequest) string {
+	if pr.HeadSHA != "" {
+		return pr.HeadSHA
+	}
+	if s.forges != nil {
+		if forge, ok := s.forges.Get("github"); ok {
+			ctx, cancel := context.WithTimeout(ctx, mergedHeadTimeout)
+			defer cancel()
+			live, err := forge.GetPullRequest(ctx, repo, pr.Number)
+			if err == nil && live.HeadSHA != "" {
+				return live.HeadSHA
+			}
+			log.Warn("could not read the head of a merged pull request; using the last one seen", "work_item", item.ID, "repo", repo, "pr", pr.Number, "err", err)
+		}
+	}
+	return stringField(item.Fields, "github_pr_head_sha")
 }

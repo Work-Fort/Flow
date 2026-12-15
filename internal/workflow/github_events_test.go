@@ -75,9 +75,17 @@ type fakeGitHub struct {
 	issueErr error
 	closeErr map[int64]error
 	closed   []int64
+	pr       *domain.ForgePullRequest // nil: GetPullRequest fails
 }
 
 func (g *fakeGitHub) Name() string { return "github" }
+func (g *fakeGitHub) GetPullRequest(context.Context, string, int64) (*domain.ForgePullRequest, error) {
+	if g.pr == nil {
+		return nil, errors.New("github down")
+	}
+	pr := *g.pr
+	return &pr, nil
+}
 func (g *fakeGitHub) GetIssue(context.Context, string, int64) (*domain.ForgeIssue, error) {
 	return &domain.ForgeIssue{Body: g.body}, g.issueErr
 }
@@ -575,6 +583,95 @@ func TestGitHubEvents_PullRequestState(t *testing.T) {
 	f.poll(t)
 	if n := int64Field(f.item(t, "wi_abcd1234").Fields, "github_pr_number"); n != 9 {
 		t.Fatalf("team PR not bound: %d", n)
+	}
+}
+
+// TestUnapprovedMergeWarnsOnce reports one merge through the event feed, a sync
+// and a webhook snapshot, in both orders.
+func TestUnapprovedMergeWarnsOnce(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]struct {
+		approved, live, seen string // live "" means GitHub cannot be read
+		fields               string
+		warn                 bool
+	}{
+		"unapproved head":                  {approved: sha1Approved, live: sha2Pushed, seen: sha1Approved, warn: true},
+		"approved head":                    {approved: sha1Approved, live: sha1Approved, seen: sha2Pushed},
+		"github down, last head differs":   {approved: sha1Approved, seen: sha2Pushed, warn: true},
+		"github down, last head approved":  {approved: sha1Approved, seen: sha1Approved},
+		"nothing approved":                 {live: sha2Pushed, seen: sha2Pushed},
+		"merge already recorded (by Flow)": {approved: sha1Approved, live: sha2Pushed, seen: sha1Approved, fields: `,"github_pr_merged":true`},
+	}
+	for name, tc := range cases {
+		for _, feedFirst := range []bool{true, false} {
+			if !feedFirst && tc.live == "" {
+				continue // a sync cannot succeed
+			}
+			t.Run(fmt.Sprintf("%s/feed first %v", name, feedFirst), func(t *testing.T) {
+				f := newEventsFixture(t, eventsGitHubConfig, `{}`)
+				f.setFields(t, fmt.Sprintf(`{"github_pr_number":7,"github_pr_head_sha":%q%s}`, tc.seen, tc.fields))
+				it := f.item(t, "wi_wk")
+				it.CurrentStepID = "stp_df_github_pr_open"
+				if err := f.store.UpdateWorkItem(ctx, it); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.store.PatchWorkItem(ctx, "wi_wk", &domain.WorkItemPatch{ApprovedCommit: &tc.approved}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.store.UpsertExternalLink(ctx, &domain.ExternalLink{WorkItemID: "wi_wk", ServiceType: "pull_request", Adapter: "github", ExternalID: "org/pub#7"}); err != nil {
+					t.Fatal(err)
+				}
+				if tc.live != "" {
+					f.gh.pr = &domain.ForgePullRequest{Number: 7, State: "closed", Merged: true, HeadSHA: tc.live, MergeSHA: mergeSHA}
+				}
+				feed := func() {
+					f.feed.add(domain.UpstreamEvent{Type: "pull_request", Action: "merged", Number: 7, CommitSHA: mergeSHA, AuthorAssociation: "OWNER"})
+					f.poll(t)
+				}
+				if feedFirst {
+					feed()
+				}
+				if f.gh.pr != nil {
+					if _, _, err := f.svc.SyncGitHubPullRequest(ctx, "wi_wk", "system:github-sync"); err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := f.svc.HandleGitHubPRState(ctx, "wi_wk", f.gh.pr, "system:github-webhook"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !feedFirst {
+					feed()
+				}
+
+				if got := f.item(t, "wi_wk").CurrentStepID; got != "stp_df_done" {
+					t.Errorf("step = %s, want done", got)
+				}
+				var warnings []domain.ChatNotice
+				for _, n := range f.chat.notices {
+					if strings.Contains(n.Content, "merged outside Flow") {
+						warnings = append(warnings, n)
+					}
+				}
+				audits := f.audits(t, domain.AuditEventForgeUnapprovedMerge)
+				if !tc.warn {
+					if len(warnings) != 0 || len(audits) != 0 {
+						t.Fatalf("unexpected warning: %+v audits=%v", warnings, audits)
+					}
+					return
+				}
+				if len(warnings) != 1 || len(audits) != 1 {
+					t.Fatalf("warnings = %+v, audits = %v, want one of each", warnings, audits)
+				}
+				n := warnings[0]
+				if len(n.Mentions) != 1 || n.Mentions[0] != "pub-lead" || n.IdempotencyKey == "" ||
+					!strings.Contains(n.Content, "`aaaaaaa`") || !strings.Contains(n.Content, "`bbbbbbb`") || !strings.Contains(n.Content, "wi_wk") {
+					t.Errorf("warning = %+v", n)
+				}
+				if audits[0]["approved_commit"] != sha1Approved || audits[0]["merged_commit"] != sha2Pushed {
+					t.Errorf("audit = %v", audits[0])
+				}
+			})
+		}
 	}
 }
 

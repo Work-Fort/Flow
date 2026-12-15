@@ -109,6 +109,10 @@ for the item's own worker. The item keeps its step and nothing is pushed. The
 item's `approved_commit` shows what is approved; item updates cannot change it.
 REST: `POST /v1/items/{id}/approve` with `{"commit":"<full-sha>"}`.
 
+A PR merged outside Flow still closes its item. If its head was not the approved
+commit, Flow records `forge_unapproved_merge` in the audit log and, for instances
+with GitHub events on, warns the Lead once in the project channel.
+
 ## Reference lookup
 
 `POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and

@@ -63,6 +63,19 @@ flow items close-pr <item-id> --comment "Superseded by a newer change."
 - Calls that reach an open PR, dry runs included, are audited as `forge_pr_updated` or `forge_pr_closed` with the old and new text.
 - Editing a PR does not remove its old text: GitHub keeps earlier revisions in the edit history, and only a repository admin can delete them, on the GitHub web page.
 
+## Merging
+
+Merge through Flow once the PR's checks pass:
+
+```sh
+flow items transition <item-id> --transition trn_df_merge
+combine repos sync <repo>   # bring the merge back into Combine
+```
+
+- This merges the GitHub PR and moves the item to `done`. It replaces merging in Combine and publishing the trunk: do not do either for the same change.
+- The caller needs the `forge:merge` permission, and the PR's head must be the approved commit (see below).
+- If GitHub refuses (for example, required checks have not passed), the item stays in `github_pr_open` and the error says why.
+
 ## Commits pushed after the publish gate
 
 Flow only merges the commit a Lead approved. Approving `publish_gate` approves the published commit. Any later push to the PR (a CI fix, an update from `master`) needs a new approval, or the merge transition (`trn_df_merge`) is refused. The error shows the approved commit, the new head, the unapproved commits and the command to run. Review the new head, then:
@@ -79,7 +92,7 @@ flow items transition <item-id> --transition trn_df_merge
 - Approvals are audited as `forge_commit_approved` with the old commit, new commit and actor.
 - REST: `POST /v1/items/{id}/approve` with `{"commit":"<full-sha>"}`. MCP: `approve_work_item` with `commit`.
 - If the merge fails because the PR changed during the merge, run `flow items sync <item-id>` and retry. A successful sync also clears the `last_hook_error` of a failed merge.
-- A PR merged directly on GitHub still closes its item, approved or not.
+- A PR merged outside Flow still closes its item (with `auto_close_on_pr_merge`), approved or not. If its head was not the approved commit, Flow audits `forge_unapproved_merge` and, when `"events": true` is set, posts one warning that pings `notify_mentions`.
 
 ## GitHub events in Sharkfin
 
