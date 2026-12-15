@@ -169,7 +169,7 @@ type CommitCheck struct {
 // CheckReader is an optional capability implemented by forges (GitHub) that can
 // list the checks of a commit. It returns every check, each once with its
 // latest attempt, and leaves out workflow runs that a newer run of the same
-// workflow replaced. A commit without checks gives an empty list.
+// workflow for the same event replaced. A commit without checks gives an empty list.
 type CheckReader interface {
 	ListCommitChecks(ctx context.Context, repo, sha string) ([]CommitCheck, error)
 }

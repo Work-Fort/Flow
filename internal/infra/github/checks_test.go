@@ -22,6 +22,11 @@ func wfRun(id, workflow, suite int, name, status, conclusion, started string) ob
 	return obj{"id": id, "workflow_id": workflow, "check_suite_id": suite, "name": name, "status": status, "conclusion": conclusion, "run_started_at": "2026-12-15T" + started + ":00Z"}
 }
 
+func forEvent(event string, run obj) obj {
+	run["event"] = event
+	return run
+}
+
 func job(suite int, name, status string, conclusion any) obj {
 	return obj{"name": name, "status": status, "conclusion": conclusion, "check_suite": obj{"id": suite}}
 }
@@ -86,6 +91,10 @@ func TestListCommitChecks(t *testing.T) {
 			[]obj{wfRun(2, 1, 20, "CI", "completed", "success", "11:00"), wfRun(1, 1, 10, "CI", "completed", "failure", "12:00")},
 			[]obj{job(10, "visual", "completed", "failure"), job(20, "visual", "completed", "success")}, nil,
 			[]string{"visual=failure"}},
+		{"push and pull request runs of one workflow both count",
+			[]obj{forEvent("pull_request", wfRun(1, 1, 10, "CI", "completed", "failure", "10:00")), forEvent("push", wfRun(2, 1, 20, "CI", "completed", "success", "11:00"))},
+			[]obj{job(10, "build", "completed", "failure"), job(20, "build", "completed", "success")}, nil,
+			[]string{"build=failure", "build=success"}},
 		{"same job name in another workflow is kept",
 			[]obj{wfRun(1, 1, 10, "CI", "completed", "cancelled", "10:00"), wfRun(2, 2, 20, "Docs", "completed", "success", "11:00")},
 			[]obj{job(10, "build", "completed", "cancelled"), job(20, "build", "completed", "success")}, nil,

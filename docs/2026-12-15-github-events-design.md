@@ -76,7 +76,8 @@ transition uses the same evaluation (`internal/workflow/checks.go`).
   so is a listed name that no check on the commit has.
 - The adapter reads every page of the check runs (latest attempt), the commit
   statuses (older API) and the workflow runs. It leaves out runs that a newer run
-  of the same workflow replaced. It adds the workflow itself when none of its
+  of the same workflow for the same event replaced; push and pull request runs
+  of one commit both count. It adds the workflow itself when none of its
   jobs explains its state: between two jobs, or cancelled before a job existed.
 - Combine sends `ci` again only when the combined result changes. A re-run can
   fix the last blocking job without changing it, so completed workflow runs after

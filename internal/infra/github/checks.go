@@ -24,11 +24,22 @@ type ghWorkflowRun struct {
 	ID           int64     `json:"id"`
 	Name         string    `json:"name"`
 	WorkflowID   int64     `json:"workflow_id"`
+	Event        string    `json:"event"`
 	CheckSuiteID int64     `json:"check_suite_id"`
 	Status       string    `json:"status"`
 	Conclusion   string    `json:"conclusion"`
 	RunStartedAt time.Time `json:"run_started_at"` // of the latest attempt
 }
+
+// runKind is what a newer run must share with an older one to replace it. The
+// event counts: a workflow can run for both the push and the pull request of one
+// commit, and neither result may hide the other.
+type runKind struct {
+	workflowID int64
+	event      string
+}
+
+func (r ghWorkflowRun) kind() runKind { return runKind{r.WorkflowID, r.Event} }
 
 // newer reports whether r started after o.
 func (r ghWorkflowRun) newer(o ghWorkflowRun) bool {
@@ -102,15 +113,15 @@ func (a *Adapter) ListCommitChecks(ctx context.Context, repo, sha string) ([]dom
 		return nil, checksError(err, "Commit statuses")
 	}
 
-	latest := map[int64]ghWorkflowRun{} // by workflow
+	latest := map[runKind]ghWorkflowRun{}
 	for _, r := range runs {
-		if prev, ok := latest[r.WorkflowID]; !ok || r.newer(prev) {
-			latest[r.WorkflowID] = r
+		if prev, ok := latest[r.kind()]; !ok || r.newer(prev) {
+			latest[r.kind()] = r
 		}
 	}
 	replaced := map[int64]bool{} // by check suite
 	for _, r := range runs {
-		if r.ID != latest[r.WorkflowID].ID {
+		if r.ID != latest[r.kind()].ID {
 			replaced[r.CheckSuiteID] = true
 		}
 	}
