@@ -95,6 +95,8 @@ func newID(prefix string) string {
 //   - domain.ErrInvalidGuard if the guard expression is malformed
 //   - domain.ErrHandInRefused if the transition requires commits and the item's
 //     branch has none
+//   - domain.ErrGateRequiresApproval if the item is at a gate and the transition
+//     is not marked close_without_publishing (see authorizeClose for those)
 func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*domain.WorkItem, error) {
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
@@ -132,10 +134,17 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 
 	// Refuse to directly transition out of a gate step. Callers must use
-	// ApproveItem/RejectItem to satisfy the approval threshold first.
-	for i := range tmpl.Steps {
-		if tmpl.Steps[i].ID == w.CurrentStepID && tmpl.Steps[i].Type == domain.StepTypeGate {
-			return nil, domain.ErrGateRequiresApproval
+	// ApproveItem/RejectItem to satisfy the approval threshold first. Closing
+	// without publishing is the exception, with its own checks.
+	if closesWithoutPublishing(tmpl, tr.ID) {
+		if err := s.authorizeClose(ctx, tmpl, inst, w, req); err != nil {
+			return nil, err
+		}
+	} else {
+		for i := range tmpl.Steps {
+			if tmpl.Steps[i].ID == w.CurrentStepID && tmpl.Steps[i].Type == domain.StepTypeGate {
+				return nil, domain.ErrGateRequiresApproval
+			}
 		}
 	}
 
@@ -331,7 +340,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			var chosen *domain.Transition
 			for i := range tmpl.Transitions {
 				tr := &tmpl.Transitions[i]
-				if tr.FromStepID != w.CurrentStepID {
+				if tr.FromStepID != w.CurrentStepID || closesWithoutPublishing(tmpl, tr.ID) {
 					continue
 				}
 				if rejectionStepID != "" && tr.ToStepID == rejectionStepID {
@@ -456,7 +465,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		var rejTr *domain.Transition
 		for i := range tmpl.Transitions {
 			tr := &tmpl.Transitions[i]
-			if tr.FromStepID == fromStepID && tr.ToStepID == currentStep.Approval.RejectionStepID {
+			if tr.FromStepID == fromStepID && tr.ToStepID == currentStep.Approval.RejectionStepID && !closesWithoutPublishing(tmpl, tr.ID) {
 				rejTr = tr
 				break
 			}
@@ -671,7 +680,7 @@ func findCloseTransition(tmpl *domain.WorkflowTemplate, currentStepID, configure
 	}
 	for i := range tmpl.Transitions {
 		tr := &tmpl.Transitions[i]
-		if tr.FromStepID != currentStepID {
+		if tr.FromStepID != currentStepID || closesWithoutPublishing(tmpl, tr.ID) {
 			continue
 		}
 		if tr.Key == wantKey {
@@ -681,7 +690,7 @@ func findCloseTransition(tmpl *domain.WorkflowTemplate, currentStepID, configure
 	if strings.TrimSpace(configuredKey) == "" {
 		for i := range tmpl.Transitions {
 			tr := &tmpl.Transitions[i]
-			if tr.FromStepID == currentStepID && stepKeys[tr.ToStepID] == "done" {
+			if tr.FromStepID == currentStepID && stepKeys[tr.ToStepID] == "done" && !closesWithoutPublishing(tmpl, tr.ID) {
 				return tr
 			}
 		}
