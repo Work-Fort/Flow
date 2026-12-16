@@ -26,7 +26,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		worker := map[string]any{
 			"work_item_id": "wi_1", "instance_id": "ins_1", "title": "Fix the thing", "step_key": "in_progress",
 			"in_worker_steps": true, "state": "exited", "last_event": "worker_torn_down",
-			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true, "crash_log_saved_at": "2026-12-15T10:25:00Z",
+			"last_exit_code": exit, "exit_reason": "oom", "saved_log": map[string]any{"available": true, "worker_ended": "crashed", "saved_at": "2026-12-15T10:25:00Z"},
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait" && r.URL.Query().Get("instance_id") != "ins_noprov":
@@ -37,6 +37,11 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			w.Header().Set("X-Flow-Log-Source", "snapshot")
 			w.Header().Set("X-Flow-Log-Saved-At", "2026-12-15T10:25:00Z")
 			_, _ = io.WriteString(w, "panic: boom\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_ok/worker/logs":
+			w.Header().Set("X-Flow-Log-Source", "snapshot")
+			w.Header().Set("X-Flow-Log-Saved-At", "2026-12-15T10:25:00Z")
+			w.Header().Set("X-Flow-Log-Worker-Ended", "normal")
+			_, _ = io.WriteString(w, "pushed\n")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_empty/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "live")
 		case r.Method == http.MethodGet && (r.URL.RequestURI() == "/v1/workers?instance_id=ins_wait" || r.URL.Path == "/v1/items/wi_wait/worker"):
@@ -53,8 +58,8 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"work_item_id": "wi_p", "state": "waiting_for_provider",
 				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "last_error": "no agent provider is set up"}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker":
-			worker["work_item_id"], worker["crash_log_available"] = "wi_none", false
-			worker["crash_log_error"] = "the runtime returned an empty log"
+			worker["work_item_id"] = "wi_none"
+			worker["saved_log"] = map[string]any{"available": false, "worker_ended": "normal", "error": "the runtime returned an empty log"}
 			_ = json.NewEncoder(w).Encode(worker)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker/logs":
 			http.Error(w, `{"detail":"no live or snapshotted logs (the runtime returned an empty log)"}`, http.StatusNotFound)
@@ -110,22 +115,26 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "saved 2026-12-15", "flow items worker logs wi_1"} {
+	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "saved 2026-12-15", "SAVED_LOG_WORKER  crashed", "flow items worker logs wi_1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("inspect output missing %q:\n%s", want, out)
 		}
 	}
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_1", "--json")
-	if err != nil || !strings.Contains(out, `"crash_log_available": true`) {
+	if err != nil || !strings.Contains(out, `"worker_ended": "crashed"`) {
 		t.Fatalf("inspect --json = %q, %v", out, err)
 	}
 
 	out, errOut, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_1", "--tail", "50", "--follow")
-	if err != nil || out != "panic: boom\n" || !strings.Contains(errOut, "crash log Flow saved at 2026-12-15T10:25:00Z") {
+	if err != nil || out != "panic: boom\n" || !strings.Contains(errOut, "worker crashed; showing the end of its log, saved by Flow at 2026-12-15T10:25:00Z") {
 		t.Fatalf("logs = %q / %q, %v", out, errOut, err)
 	}
 	if last := (*seen)[len(*seen)-1]; last != "GET /v1/items/wi_1/worker/logs?follow=true&tail=50" {
 		t.Fatalf("logs request = %s", last)
+	}
+	out, errOut, err = runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_ok")
+	if err != nil || out != "pushed\n" || !strings.Contains(errOut, "worker ended normally;") {
+		t.Fatalf("logs of a finished worker = %q / %q, %v", out, errOut, err)
 	}
 	if _, _, err := runCLI(t, srv.URL, tok, "items", "worker", "logs", "wi_none"); err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "returned an empty log") {
 		t.Fatalf("missing logs err = %v", err)
@@ -135,7 +144,7 @@ func TestCLI_ItemsWorker(t *testing.T) {
 		t.Fatalf("empty logs = %q / %q, %v", out, errOut, err)
 	}
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_none")
-	if err != nil || !strings.Contains(out, "none: the runtime returned an empty log") || strings.Contains(out, "flow items worker logs") {
+	if err != nil || !strings.Contains(out, "none: the runtime returned an empty log") || !strings.Contains(out, "ended normally") || strings.Contains(out, "flow items worker logs") {
 		t.Fatalf("inspect without crash log = %q, %v", out, err)
 	}
 

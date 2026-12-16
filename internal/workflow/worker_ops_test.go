@@ -241,11 +241,10 @@ func TestWorkerLiveness_ExitSnapshotsCleansUpAndNotifiesOnce(t *testing.T) {
 	}
 
 	// The crash log outlives the VM.
-	rc, source, _, err := restarted.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{Tail: 2})
+	b, source, err := readItemLogs(restarted, domain.WorkerLogsOpts{Tail: 2})
 	if err != nil || source != WorkerLogSourceSnapshot {
 		t.Fatalf("logs = %q, %v", source, err)
 	}
-	b, _ := io.ReadAll(rc)
 	if string(b) != "line 299\nline 300\n" {
 		t.Fatalf("snapshot tail = %q", b)
 	}
@@ -587,19 +586,18 @@ func TestItemWorkerLogs_LiveAndUnavailable(t *testing.T) {
 	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
 	ctx := context.Background()
 	f.transition(t, "trn_df_start")
-	if _, _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) {
+	if _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) {
 		t.Fatalf("no logs: err = %v", err)
 	}
 	f.l.logs["wi_wk"] = "hello\n"
-	rc, source, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+	b, source, err := readItemLogs(f.svc, domain.WorkerLogsOpts{})
 	if err != nil || source != WorkerLogSourceLive {
 		t.Fatalf("logs = %q, %v", source, err)
 	}
-	b, _ := io.ReadAll(rc)
 	if string(b) != "hello\n" {
 		t.Fatalf("logs = %q", b)
 	}
-	if _, _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_nope", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := f.svc.ItemWorkerLogs(ctx, "wi_nope", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing item: err = %v", err)
 	}
 }
@@ -656,7 +654,7 @@ func TestWorkerLiveness_RecordsWhyLogsAreMissing(t *testing.T) {
 			if none != (c.reason != "") || cmd != (c.reason == "") {
 				t.Fatalf("notice = %q", msgs[0])
 			}
-			_, source, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+			_, source, err := readItemLogs(f.svc, domain.WorkerLogsOpts{})
 			if c.reason == "" {
 				if err != nil || source != WorkerLogSourceSnapshot {
 					t.Fatalf("logs = %q, %v", source, err)
@@ -675,24 +673,27 @@ func TestItemWorkerLogs_EmptyLiveLog(t *testing.T) {
 	ctx := context.Background()
 	f.transition(t, "trn_df_start")
 	f.l.logs["wi_wk"] = ""
-	rc, source, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{})
+	b, source, err := readItemLogs(f.svc, domain.WorkerLogsOpts{})
 	if err != nil || source != WorkerLogSourceLive {
 		t.Fatalf("running: logs = %q, %v", source, err)
 	}
-	if b, err := io.ReadAll(rc); err != nil || len(b) != 0 {
-		t.Fatalf("running: body = %q, %v", b, err)
+	if len(b) != 0 {
+		t.Fatalf("running: body = %q", b)
 	}
 
 	f.l.kill("wi_wk", 1, "")
 	dead := f.l.status["wi_wk"]
 	f.svc.SweepWorkerLiveness(ctx)
 	f.l.status["wi_wk"], f.l.logs["wi_wk"] = dead, "" // the VM is still there
-	if _, _, _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) || !strings.Contains(err.Error(), logReasonEmpty) {
+	if _, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) || !strings.Contains(err.Error(), logReasonEmpty) {
 		t.Fatalf("dead: err = %v", err)
 	}
 }
 
 func TestBoundTail(t *testing.T) {
+	if got := boundTail([]byte("a\x00b\xff\n"), 2, 1<<10); got != "ab\uFFFD\n" {
+		t.Fatalf("invalid text = %q", got)
+	}
 	big := strings.Repeat("x", 100) + "\n" + strings.Repeat("y", 10) + "\n"
 	if got := boundTail([]byte(big), 200, 50); got != strings.Repeat("y", 10)+"\n" {
 		t.Fatalf("byte bound = %q", got)

@@ -332,11 +332,11 @@ func TestWorkerReaped_UsesSavedLogTail(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	rc, source, at, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{Tail: 1})
-	if err != nil || source != WorkerLogSourceSnapshot || at == nil || !at.Equal(savedAt) {
-		t.Fatalf("logs = %q, %v, %v", source, at, err)
+	saved, err := f.svc.ItemWorkerLogs(ctx, "wi_wk", domain.WorkerLogsOpts{Tail: 1})
+	if err != nil || saved.Source != WorkerLogSourceSnapshot || saved.WorkerEnded != WorkerEndedCrashed || saved.SavedAt == nil || !saved.SavedAt.Equal(savedAt) {
+		t.Fatalf("logs = %+v, %v", saved, err)
 	}
-	if b, _ := io.ReadAll(rc); !strings.HasPrefix(string(b), "line 1000 ") {
+	if b, _ := io.ReadAll(saved); !strings.HasPrefix(string(b), "line 1000 ") {
 		t.Fatalf("body = %q", b)
 	}
 	info, err := f.svc.InspectItemWorker(ctx, "wi_wk")

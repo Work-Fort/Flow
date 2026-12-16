@@ -47,11 +47,15 @@ type WorkerActionOutput struct {
 	Body *workflow.WorkerActionResult
 }
 
-// WorkerLogSourceHeader tells whether logs are live or Flow's crash snapshot.
+// WorkerLogSourceHeader tells whether logs are live or a snapshot Flow saved.
 const WorkerLogSourceHeader = "X-Flow-Log-Source"
 
 // WorkerLogSavedAtHeader tells when Flow saved a snapshot (RFC 3339).
 const WorkerLogSavedAtHeader = "X-Flow-Log-Saved-At"
+
+// WorkerLogEndedHeader tells how the worker of a snapshot ended: crashed or
+// normal.
+const WorkerLogEndedHeader = "X-Flow-Log-Worker-Ended"
 
 func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
@@ -109,7 +113,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/worker/logs",
 		Summary:     "Read a work item's worker logs",
-		Description: "Live logs when the worker exists and the runtime serves them, otherwise the crash log tail Flow saved when the worker died, or shortly before if it was removed with its logs (" + WorkerLogSourceHeader + ": snapshot, " + WorkerLogSavedAtHeader + ": time). 404 when neither exists.",
+		Description: "Live logs when the worker exists and the runtime serves them, otherwise the log tail Flow saved of the latest worker when it died or was removed, or shortly before if its logs were gone by then (" + WorkerLogSourceHeader + ": snapshot, " + WorkerLogSavedAtHeader + ": time, " + WorkerLogEndedHeader + ": crashed or normal). The log of a worker that ended normally is deleted 7 days after its item is closed. 404 when there is no log.",
 		Tags:        []string{"Workers"},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Log text", Content: map[string]*huma.MediaType{"text/plain": {}}},
@@ -118,7 +122,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		rc, source, savedAt, err := svc.ItemWorkerLogs(ctx, input.ID, domain.WorkerLogsOpts{Tail: input.Tail, Follow: input.Follow})
+		logs, err := svc.ItemWorkerLogs(ctx, input.ID, domain.WorkerLogsOpts{Tail: input.Tail, Follow: input.Follow})
 		if errors.Is(err, domain.ErrLogsUnavailable) {
 			return nil, huma.NewError(http.StatusNotFound, err.Error())
 		}
@@ -126,21 +130,24 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 			return nil, mapDomainErr(err)
 		}
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			defer rc.Close()
+			defer logs.Close()
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
-			hctx.SetHeader(WorkerLogSourceHeader, source)
-			if savedAt != nil {
-				hctx.SetHeader(WorkerLogSavedAtHeader, savedAt.UTC().Format(time.RFC3339))
+			hctx.SetHeader(WorkerLogSourceHeader, logs.Source)
+			if logs.SavedAt != nil {
+				hctx.SetHeader(WorkerLogSavedAtHeader, logs.SavedAt.UTC().Format(time.RFC3339))
+			}
+			if logs.WorkerEnded != "" {
+				hctx.SetHeader(WorkerLogEndedHeader, logs.WorkerEnded)
 			}
 			hctx.SetHeader("Cache-Control", "no-store")
 			w := hctx.BodyWriter()
 			if !input.Follow {
-				if _, err := io.Copy(w, rc); err != nil {
+				if _, err := io.Copy(w, logs); err != nil {
 					log.Debug("worker logs copy", "work_item", input.ID, "err", err)
 				}
 				return
 			}
-			copyFlushing(w, rc)
+			copyFlushing(w, logs)
 		}}, nil
 	})
 

@@ -174,6 +174,7 @@ type Store interface {
 	APIKeyStore
 	VocabularyStore
 	WorkerTeardownStore
+	WorkerLogStore
 	WorkerSpawnQueueStore
 	GitHubEventCursorStore
 	PolicyStore
@@ -196,6 +197,20 @@ type WorkerTeardownStore interface {
 	// stored token matches.
 	UpdateWorkerTeardown(ctx context.Context, t *WorkerTeardown) error
 	DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error
+}
+
+// WorkerLogStore keeps at most one log per work item, and deletes it with the
+// item.
+type WorkerLogStore interface {
+	// PutWorkerLog inserts or replaces the log of l.WorkItemID.
+	PutWorkerLog(ctx context.Context, l *WorkerLog) error
+	// GetWorkerLog returns ErrNotFound when none is saved.
+	GetWorkerLog(ctx context.Context, workItemID string) (*WorkerLog, error)
+	// DeleteWorkerLog does nothing when none is saved.
+	DeleteWorkerLog(ctx context.Context, workItemID string) error
+	// PruneWorkerLogs deletes the logs of items that reached a step without
+	// outgoing transitions before closedBefore. It returns how many.
+	PruneWorkerLogs(ctx context.Context, closedBefore time.Time) (int64, error)
 }
 
 // WorkerSpawnQueueStore persists worker starts that wait for a free VM slot or

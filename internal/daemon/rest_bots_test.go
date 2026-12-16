@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -216,4 +217,10 @@ func (*minimalBotStore) SetSentBackCommit(context.Context, *domain.SentBackCommi
 func (*minimalBotStore) GetSentBackCommit(context.Context, string) (*domain.SentBackCommit, error) {
 	return nil, domain.ErrNotFound
 }
-func (*minimalBotStore) DeleteSentBackCommit(context.Context, string) error { return nil }
+func (*minimalBotStore) DeleteSentBackCommit(context.Context, string) error    { return nil }
+func (*minimalBotStore) PutWorkerLog(context.Context, *domain.WorkerLog) error { return nil }
+func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
+func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }

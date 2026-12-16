@@ -86,19 +86,22 @@ type workerHistory struct {
 	// deadSinceSpawn and stoppedSinceSpawn describe the current generation.
 	deadSinceSpawn    bool
 	stoppedSinceSpawn bool
+	// crashed means that death is about the latest spawned worker, also when a
+	// restart was requested since.
+	crashed bool
 }
 
 func (h *workerHistory) add(e *domain.AuditEvent) {
 	h.latest = e
 	switch e.Type {
 	case domain.AuditEventWorkerSpawned:
-		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
+		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn, h.crashed = e, false, false, false
 	case domain.AuditEventWorkerSpawnFailed:
 		h.spawnFailed, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
 	case domain.AuditEventWorkerSpawnQueued:
 		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
 	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
-		h.death, h.deadSinceSpawn = e, true
+		h.death, h.deadSinceSpawn, h.crashed = e, true, true
 	case domain.AuditEventWorkerStopped:
 		h.stoppedSinceSpawn = true
 	case domain.AuditEventWorkerRestarted:
@@ -191,6 +194,11 @@ type WorkerInfo struct {
 	// AgentProvider is the provider of the running worker, or else the one the
 	// next worker would use.
 	AgentProvider *WorkerProviderInfo `json:"agent_provider,omitempty"`
+
+	// SavedLog is the saved log of the latest worker, crashed or not. It is
+	// unset while that worker runs. The crash_log fields are about the latest
+	// crash, even if another worker ended normally since.
+	SavedLog *SavedLogInfo `json:"saved_log,omitempty"`
 
 	LastExitCode      *int       `json:"last_exit_code,omitempty"`
 	ExitReason        string     `json:"exit_reason,omitempty"`
@@ -324,6 +332,11 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		info.CrashLogSavedAt = p.LogSavedAt
 	}
 	info.OperatorStopped = h.stoppedSinceSpawn
+	if saved, err := s.latestSavedLog(ctx, item.ID, h); err != nil {
+		log.Warn("saved worker log not read", "work_item", item.ID, "err", err)
+	} else {
+		info.SavedLog = saved
+	}
 
 	if rec, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
 		info.PendingTeardown, info.TeardownWedged, info.TeardownError = true, rec.Wedged, rec.LastError
@@ -487,14 +500,25 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 	return &info, nil
 }
 
+// WorkerLogs is what ItemWorkerLogs returns. The caller closes it.
+type WorkerLogs struct {
+	io.ReadCloser
+	// Source is live or snapshot. The rest is only set for snapshots.
+	Source string
+	// SavedAt is when the snapshot was taken, if known.
+	SavedAt *time.Time
+	// WorkerEnded is crashed or normal.
+	WorkerEnded string
+}
+
 // ItemWorkerLogs returns the worker's live logs or, when the worker is gone
-// or the runtime cannot serve logs, the crash log tail Flow saved. source
-// tells which one it is, and savedAt when a snapshot was taken (if known). A dead worker whose
-// runtime answers with an empty log counts as having no live logs.
-func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (rc io.ReadCloser, source string, savedAt *time.Time, err error) {
+// or the runtime cannot serve logs, the log tail Flow saved of the latest
+// worker. A dead worker whose runtime answers with an empty log counts as
+// having no live logs.
+func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (*WorkerLogs, error) {
 	_, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
 	liveErr := domain.ErrLogsUnavailable
 	var emptyLive io.ReadCloser
@@ -502,11 +526,11 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, cfg.NodeURL, opts)
 		if err == nil {
 			if opts.Follow { // peeking would block until the first output
-				return rc, WorkerLogSourceLive, nil, nil
+				return &WorkerLogs{ReadCloser: rc, Source: WorkerLogSourceLive}, nil
 			}
 			var empty bool
 			if rc, empty = peekEmpty(rc); !empty {
-				return rc, WorkerLogSourceLive, nil, nil
+				return &WorkerLogs{ReadCloser: rc, Source: WorkerLogSourceLive}, nil
 			}
 			emptyLive = rc
 		} else {
@@ -518,31 +542,33 @@ func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts do
 		if emptyLive != nil {
 			_ = emptyLive.Close()
 		}
-		return nil, "", nil, err
+		return nil, err
 	}
 	h := hist[workItemID]
 	if emptyLive != nil {
 		if h == nil || !h.deadSinceSpawn {
-			return emptyLive, WorkerLogSourceLive, nil, nil // no output yet
+			return &WorkerLogs{ReadCloser: emptyLive, Source: WorkerLogSourceLive}, nil // no output yet
 		}
 		_ = emptyLive.Close()
 	}
+	saved, err := s.latestSavedLog(ctx, workItemID, h)
+	if err != nil {
+		return nil, err
+	}
 	var reason string
-	if h != nil && h.death != nil {
-		var p deathPayload
-		if json.Unmarshal(h.death.Payload, &p) == nil {
-			if p.LogTail != "" {
-				return io.NopCloser(strings.NewReader(tailLines(p.LogTail, opts.Tail))), WorkerLogSourceSnapshot, p.LogSavedAt, nil
-			}
-			if h.deadSinceSpawn && p.LogError != "" {
-				reason = " (" + p.LogError + ")"
-			}
+	if saved != nil {
+		if saved.Available {
+			return &WorkerLogs{ReadCloser: io.NopCloser(strings.NewReader(tailLines(saved.tail, opts.Tail))),
+				Source: WorkerLogSourceSnapshot, SavedAt: saved.SavedAt, WorkerEnded: saved.WorkerEnded}, nil
+		}
+		if saved.Error != "" {
+			reason = " (" + saved.Error + ")"
 		}
 	}
 	if errors.Is(liveErr, domain.ErrNotFound) || errors.Is(liveErr, domain.ErrLogsUnavailable) {
-		return nil, "", nil, fmt.Errorf("no live or snapshotted logs for %s%s: %w", workItemID, reason, domain.ErrLogsUnavailable)
+		return nil, fmt.Errorf("no live or snapshotted logs for %s%s: %w", workItemID, reason, domain.ErrLogsUnavailable)
 	}
-	return nil, "", nil, liveErr
+	return nil, liveErr
 }
 
 // peekEmpty reports whether rc ends without any output. The returned reader
@@ -795,7 +821,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		p.VMName, p.VMID, p.Node, p.State = st.VMName, st.VMID, st.Node, st.State
 		p.ExitCode, p.ExitReason, p.StoppedAt = st.LastExitCode, st.ExitReason, st.StoppedAt
 		// Snapshot before the VM (and its logs) are deleted.
-		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, cfg.NodeURL)
+		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, cfg.NodeURL, crashLogTailLines, crashLogMaxBytes)
 		if p.LogTail != "" {
 			p.LogSavedAt = timePtr(s.workers.now())
 		}
@@ -866,11 +892,12 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	s.postWorkerNotice(ctx, inst, p.NotifyChannel, item, what, logs)
 }
 
-// snapshotWorkerLogs returns the bounded tail of a worker's logs, or the
-// reason there is none. Some runtimes answer with an empty log when they did
-// not capture the output, so an empty log needs a reason too.
-func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (tail, reason string) {
-	rc, err := s.workers.inspector.WorkerLogs(ctx, itemID, node, domain.WorkerLogsOpts{Tail: crashLogTailLines})
+// snapshotWorkerLogs returns the tail of a worker's logs, at most maxLines lines
+// and maxBytes bytes, or the reason there is none. Some runtimes answer with an
+// empty log when they did not capture the output, so an empty log needs a reason
+// too.
+func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string, maxLines, maxBytes int) (tail, reason string) {
+	rc, err := s.workers.inspector.WorkerLogs(ctx, itemID, node, domain.WorkerLogsOpts{Tail: maxLines})
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return "", logReasonNotFound
@@ -886,11 +913,12 @@ func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string) (
 	if len(bytes.TrimSpace(b)) == 0 {
 		return "", logReasonEmpty
 	}
-	return boundTail(b, crashLogTailLines, crashLogMaxBytes), ""
+	return boundTail(b, maxLines, maxBytes), ""
 }
 
 // boundTail keeps at most maxLines trailing lines and maxBytes bytes of b,
-// cutting at a line boundary where possible.
+// cutting at a line boundary where possible. Postgres cannot store NUL bytes, so
+// they are dropped.
 func boundTail(b []byte, maxLines, maxBytes int) string {
 	if len(b) > maxBytes {
 		b = b[len(b)-maxBytes:]
@@ -898,7 +926,7 @@ func boundTail(b []byte, maxLines, maxBytes int) string {
 			b = b[i+1:]
 		}
 	}
-	return strings.ToValidUTF8(tailLines(string(b), maxLines), "�")
+	return strings.ReplaceAll(strings.ToValidUTF8(tailLines(string(b), maxLines), "�"), "\x00", "")
 }
 
 // workerNotifyChannel picks the chat channel for worker notices: the item's
