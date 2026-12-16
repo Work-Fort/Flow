@@ -241,6 +241,22 @@ issues, requested changes, releases), read from Combine's upstream event feed.
 It is off by default and enabled per instance with `"events": true` in the
 `github` config. See [the design](docs/2026-12-15-github-events-design.md).
 
+### Hand-in check
+
+A transition with the `require_commits` hook (`trn_df_review` in `dual-forge-sdlc`)
+only moves an item whose Combine branch has commits beyond its base branch. When an
+item is sent back for rework, by `flow reject` or by a transition, Flow records the
+branch's tip and refuses the next hand-in while the tip is still that commit:
+
+- Any other tip passes, also after a rebase or force-push. Flow does not judge
+  whether the new commits do the rework.
+- Item updates cannot change the record. A successful hand-in clears it.
+- If Combine cannot be reached while the item is sent back, the item still goes back.
+  Flow logs a warning, and the next hand-in is only checked for commits beyond the
+  base branch.
+- If no new commit is needed, a Lead hands the item in with
+  `--override-work-check --reason "..."`. Flow refuses this for the item's own worker.
+
 ### Hand-in notices
 
 When an item is handed in for review (any transition with the `require_commits`

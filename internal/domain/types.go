@@ -139,6 +139,15 @@ type WorkItem struct {
 	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
+// SentBackCommit is the tip a work item's Combine branch had when the item was
+// sent back for rework. The next hand-in must bring another commit.
+type SentBackCommit struct {
+	WorkItemID string
+	Repo       string
+	Branch     string
+	Commit     string
+}
+
 type ExternalLink struct {
 	ID          string `json:"id"`
 	WorkItemID  string `json:"work_item_id"`

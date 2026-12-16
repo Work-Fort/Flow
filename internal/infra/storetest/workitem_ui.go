@@ -23,6 +23,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("PatchWorkItem", func(t *testing.T) { testPatchWorkItem(t, open(t)) })
 	t.Run("PatchWorkItemStale", func(t *testing.T) { testPatchWorkItemStale(t, open(t)) })
 	t.Run("ApprovedCommit", func(t *testing.T) { testApprovedCommit(t, open(t)) })
+	t.Run("SentBackCommit", func(t *testing.T) { testSentBackCommit(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {
@@ -262,6 +263,42 @@ func testApprovedCommit(t *testing.T, s domain.Store) {
 	if _, err := s.ListWorkItemsByProject(ctx, "none"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// testSentBackCommit checks that the newest commit wins, that item writes leave
+// it alone, and that items start without one.
+func testSentBackCommit(t *testing.T, s domain.Store) {
+	ctx := context.Background()
+	item := seedWorkItem(t, s)
+	none := func(when string) {
+		t.Helper()
+		if c, err := s.GetSentBackCommit(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("%s: got %+v, %v, want ErrNotFound", when, c, err)
+		}
+	}
+	none("new item")
+	if err := s.DeleteSentBackCommit(ctx, item.ID); err != nil {
+		t.Fatalf("delete without a record: %v", err)
+	}
+	want := domain.SentBackCommit{WorkItemID: item.ID, Repo: "app", Branch: "feat/y", Commit: "bbb"}
+	for _, c := range []domain.SentBackCommit{{WorkItemID: item.ID, Repo: "old", Branch: "feat/x", Commit: "aaa"}, want} {
+		if err := s.SetSentBackCommit(ctx, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{Fields: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateWorkItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetSentBackCommit(ctx, item.ID); err != nil || *got != want {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
+	}
+	if err := s.DeleteSentBackCommit(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	none("after delete")
 }
 
 func testPatchWorkItemStale(t *testing.T, s domain.Store) {

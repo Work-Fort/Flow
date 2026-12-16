@@ -43,6 +43,7 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 	defer db.Close()
 	for _, q := range []string{
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
+		`DROP TABLE sent_back_commits`,
 		`DROP TABLE local_settings`,
 		`DROP TABLE agent_providers`,
 		`DROP TABLE agent_network`,

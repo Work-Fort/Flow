@@ -57,6 +57,17 @@ type WorkItemStore interface {
 	ListExternalLinksByAdapter(ctx context.Context, adapter, serviceType string) ([]ExternalLink, error)
 }
 
+// SentBackCommitStore keeps at most one commit per work item. Never write it
+// from a client's item update: that would let a worker skip the check.
+type SentBackCommitStore interface {
+	// SetSentBackCommit replaces the commit recorded for c.WorkItemID.
+	SetSentBackCommit(ctx context.Context, c *SentBackCommit) error
+	// GetSentBackCommit returns ErrNotFound when none is recorded.
+	GetSentBackCommit(ctx context.Context, workItemID string) (*SentBackCommit, error)
+	// DeleteSentBackCommit does nothing when none is recorded.
+	DeleteSentBackCommit(ctx context.Context, workItemID string) error
+}
+
 type ApprovalStore interface {
 	RecordApproval(ctx context.Context, a *Approval) error
 	ListApprovals(ctx context.Context, workItemID, stepID string) ([]*Approval, error)
@@ -155,6 +166,7 @@ type Store interface {
 	TemplateStore
 	InstanceStore
 	WorkItemStore
+	SentBackCommitStore
 	ApprovalStore
 	AuditEventStore
 	ProjectStore

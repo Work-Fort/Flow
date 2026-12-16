@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,4 +139,85 @@ func TestWorkCheck_HandIn(t *testing.T) {
 	combine.Close()
 	status, body = handIn(worker, down, nil)
 	refused(down, status, body, http.StatusBadGateway, "try again")
+}
+
+// TestWorkCheck_SentBack: after a rejection the same tip is refused, for a
+// worker that also rewrites the item's fields, and any other tip passes.
+func TestWorkCheck_SentBack(t *testing.T) {
+	repo := harness.NewGitRepo(t, "app")
+	var down atomic.Bool
+	git := repo.Handler(t)
+	combine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		git.ServeHTTP(w, r)
+	}))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs("--combine-url", combine.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "app-lead", "Lead", "user"))
+
+	post := func(path string, req map[string]any, want int) string {
+		t.Helper()
+		status, body, err := c.PostJSON(path, req, nil)
+		if status != want {
+			t.Fatalf("POST %s: status=%d body=%s err=%v, want %d", path, status, body, err, want)
+		}
+		return string(body)
+	}
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "rework",
+		"integration_configs": []map[string]any{{"adapter_type": "combine", "config": map[string]any{"repo": "app"}}},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	fields := map[string]any{"combine_branch": "feat/r", "base_branch": "master"}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "r", "fields": fields}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	handIn := func(want int) string {
+		t.Helper()
+		return post("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "trn_df_review"}, want)
+	}
+	reject := func() {
+		t.Helper()
+		moveItem(t, c, item.ID, "trn_df_gate")
+		post("/v1/items/"+item.ID+"/reject", map[string]any{"agent_id": "app-lead", "comment": "rework"}, http.StatusOK)
+	}
+	refused := func(tip string) {
+		t.Helper()
+		if body := handIn(http.StatusUnprocessableEntity); !strings.Contains(body, tip) || !strings.Contains(body, "sent back") {
+			t.Fatalf("refusal %s does not name the sent-back commit %s", body, tip)
+		}
+	}
+
+	moveItem(t, c, item.ID, "trn_df_start")
+	first := repo.Commit(t, "feat/r", "master", "first")
+	handIn(http.StatusOK)
+	reject()
+	refused(first)
+	if status, body, err := c.PatchJSON("/v1/items/"+item.ID, map[string]any{"fields": fields}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("replace fields: status=%d body=%s err=%v", status, body, err)
+	}
+	refused(first)
+
+	second := repo.Commit(t, "feat/r", first, "second")
+	handIn(http.StatusOK)
+	reject()
+	refused(second)
+
+	repo.Commit(t, "feat/r", "master", "rebased") // force-push
+	handIn(http.StatusOK)
+
+	// Combine is down during the rejection: it goes through, and the next
+	// hand-in only gets the check against the base branch.
+	down.Store(true)
+	reject()
+	down.Store(false)
+	handIn(http.StatusOK)
 }

@@ -67,7 +67,8 @@ func transitionHasAction(tmpl *domain.WorkflowTemplate, transitionID, action str
 // meaning depends on the external side effect (a published branch, an open or
 // merged PR); committing the step without it strands the item in a dead end
 // with no retry path. require_commits has no side effect: it refuses to move an
-// item whose branch holds no work. These run pre-commit via runPreCommitHooks.
+// item whose branch holds no work, or none since it was sent back. These run
+// pre-commit via runPreCommitHooks.
 func isBlockingForgeHook(h domain.IntegrationHook) bool {
 	switch h.AdapterType {
 	case "combine", "github", "git-forge":
@@ -152,6 +153,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 	}
 	transitionID := rec.TransitionID
 	if transitionHasAction(tmpl, transitionID, actionRequireCommits) {
+		s.forgetSentBackCommit(ctx, item.ID)
 		s.announceHandIn(ctx, inst, item, rec)
 	}
 	s.reconcileWorker(tmpl, inst, item, transitionID)

@@ -65,21 +65,22 @@ func TestHandInNotice_PingsLead(t *testing.T) {
 		t.Fatalf("messages = %+v, want one in app: %q", msgs, want)
 	}
 
-	rework := func() {
+	rework := func(commit string) {
 		t.Helper()
 		moveItem(t, c, item.ID, "trn_df_gate")
 		if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/reject", map[string]any{"agent_id": "lead", "comment": "rework"}, nil); err != nil || status != http.StatusOK {
 			t.Fatalf("reject: status=%d body=%s err=%v", status, body, err)
 		}
+		repo.Commit(t, "feat/w", "feat/w", commit)
 	}
-	rework()
+	rework("rework 1")
 	moveItem(t, c, item.ID, "trn_df_review")
 	eventually(t, "second notice", func() bool { return len(env.Sharkfin.Messages()) == 2 })
 	if msgs = env.Sharkfin.Messages(); msgs[1].Body != want || msgs[0].IdempotencyKey == msgs[1].IdempotencyKey {
 		t.Fatalf("messages = %+v, want a second notice with its own key", msgs)
 	}
 
-	rework()
+	rework("rework 2")
 	env.Sharkfin.SetFault(func(string) harness.NoticeFault { return harness.NoticeRefused })
 	moveItem(t, c, item.ID, "trn_df_review") // still succeeds
 	eventually(t, "failure audit", func() bool {

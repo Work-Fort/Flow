@@ -32,6 +32,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	// forget makes the next open run migration 016 and everything after it.
 	forget := func() {
 		t.Helper()
+		exec(`DROP TABLE sent_back_commits`)
 		exec(`DROP TABLE local_settings`)
 		exec(`DROP TABLE agent_providers`)
 		exec(`DROP TABLE agent_network`)

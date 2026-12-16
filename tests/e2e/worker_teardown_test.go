@@ -79,7 +79,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 // startWorkerItem creates a work item with worker VMs enabled, moves it into
 // and out of the worker step, and waits for the first (failing) teardown.
-func startWorkerItem(t *testing.T) (*harness.Env, *harness.Client, *workerNexus, string) {
+func startWorkerItem(t *testing.T) (*harness.Env, *harness.Client, *workerNexus, string, *harness.GitRepo) {
 	t.Helper()
 	nexus := &workerNexus{stuck: true}
 	srv := httptest.NewServer(nexus)
@@ -115,7 +115,7 @@ func startWorkerItem(t *testing.T) (*harness.Env, *harness.Client, *workerNexus,
 	before := nexus.get(func() int { return nexus.workAttempts })
 	moveItem(t, c, item.ID, "trn_df_review")
 	eventually(t, "failed teardown", func() bool { return nexus.get(func() int { return nexus.workAttempts }) > before })
-	return env, c, nexus, item.ID
+	return env, c, nexus, item.ID, repo
 }
 
 func moveItem(t *testing.T, c *harness.Client, itemID, transitionID string) {
@@ -127,14 +127,14 @@ func moveItem(t *testing.T, c *harness.Client, itemID, transitionID string) {
 }
 
 func TestWorkerTeardown_ResumesAfterRestart(t *testing.T) {
-	env, _, nexus, _ := startWorkerItem(t)
+	env, _, nexus, _, _ := startWorkerItem(t)
 	nexus.get(func() int { nexus.stuck = false; return 0 })
 	env.Daemon.Restart(t)
 	eventually(t, "teardown after restart", func() bool { return nexus.get(func() int { return nexus.workDeleted }) > 0 })
 }
 
 func TestWorkerTeardown_ReworkDoesNotReuseWorker(t *testing.T) {
-	env, c, nexus, itemID := startWorkerItem(t)
+	env, c, nexus, itemID, repo := startWorkerItem(t)
 	rework := func() {
 		moveItem(t, c, itemID, "trn_df_gate")
 		reviewer := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-rev", "reviewer", "Reviewer", "user"))
@@ -155,6 +155,7 @@ func TestWorkerTeardown_ReworkDoesNotReuseWorker(t *testing.T) {
 
 	// Once the old worker can be removed, the next rework gets a fresh one.
 	nexus.get(func() int { nexus.stuck = false; return 0 })
+	repo.Commit(t, "feat/w", "feat/w", "rework")
 	moveItem(t, c, itemID, "trn_df_review")
 	rework()
 	eventually(t, "respawn", func() bool { return nexus.get(func() int { return nexus.vmsCreated }) == 2 })

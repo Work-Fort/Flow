@@ -27,6 +27,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		// Later migrations run again too, so undo what they created.
 		`DROP TABLE worker_spawn_queue`,
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
+		`DROP TABLE sent_back_commits`,
 		`DROP TABLE local_settings`,
 		`DROP TABLE agent_providers`,
 		`DROP TABLE agent_network`,

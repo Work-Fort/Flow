@@ -21,11 +21,14 @@ An item only moves from `in_progress` to `local_review` if its branch holds work
 
 - `combine_branch` is not set, or that branch does not exist in `combine_repo` (default: the instance's `combine` repo).
 - The branch has no commits beyond `base_branch` (default: `default_base` of the instance's `github` config, then `main`).
+- The item was sent back for rework and the branch still points at the commit it had then. The error names that commit.
 - Combine cannot be reached. Try again.
 
 The error says what to do. For a worker that is: commit, push, set `combine_branch`, try again.
 
-To move an item that has no work (for example to park it), a Lead can skip the check. It needs a reason and is recorded in the audit log as `work_check_overridden`:
+When an item comes back to `in_progress` after a hand-in (`flow reject`, or a transition such as `trn_df_rework`), Flow records the tip of its branch. Any other tip passes, also after a rebase or force-push; the same commit under a new `combine_branch` does not. Item updates cannot change the record, and a successful hand-in clears it. A new tip does not prove that the rework was done, so review it. If Flow cannot read the branch while sending the item back, the item still goes back, Flow logs a warning, and the next hand-in is only checked for commits beyond `base_branch`.
+
+To move an item that has no work (for example to park it), or rework that needs no new commit (such as a change to the item's text only), a Lead can skip the check. It needs a reason and is recorded in the audit log as `work_check_overridden`:
 
 ```sh
 flow items transition <item-id> --transition trn_df_review --override-work-check --reason "Parked: superseded by ..."
@@ -134,7 +137,7 @@ flow items transition <item-id> --transition trn_df_review_close --reason "Super
 - The item's assigned agent and its worker are refused. If the instance has a `runtime` config, set `worker_identity` in it; until then nobody can close this way.
 - At `publish_gate` and `github_pr_open` the authenticated caller also needs the role that approving `publish_gate` needs. No approval is recorded.
 - At `github_pr_open` Flow reads the live PR first. If it is open, run `flow items close-pr` and try again. If it is merged, run `flow items sync` instead. If GitHub cannot be read, nothing moves.
-- There is no such transition from `in_progress`: hand the item in first, with `--override-work-check` if it has no commits.
+- There is no such transition from `in_progress`: hand the item in first, with `--override-work-check` if it has no commits, or no new ones since it was sent back.
 
 Other templates mark such a transition with an integration hook on it: adapter `flow`, action `close_without_publishing`. Approving or rejecting a gate, and a PR merge, never take a marked transition. It is the only kind that can leave a gate without a decision.
 

@@ -84,12 +84,22 @@ func TestAdapter_CompareBranch(t *testing.T) {
 		got, err := ad.CompareBranch(ctx, "org/app", tc.branch, tc.base)
 		if err != nil {
 			t.Errorf("%s vs %s: %v", tc.branch, tc.base, err)
-		} else if *got != tc.want {
+			continue
+		}
+		tip, err := ad.BranchTip(ctx, "org/app", tc.branch)
+		if got.Tip != tip || (tip == "") == tc.want.BranchExists || errors.Is(err, domain.ErrNotFound) == tc.want.BranchExists {
+			t.Errorf("%s: compared tip %q, BranchTip = %q, %v", tc.branch, got.Tip, tip, err)
+		}
+		got.Tip = ""
+		if *got != tc.want {
 			t.Errorf("%s vs %s = %+v, want %+v", tc.branch, tc.base, *got, tc.want)
 		}
 	}
 	if _, err := ad.CompareBranch(ctx, "org/nope", "ahead", "master"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing repo: err = %v, want ErrNotFound", err)
+	}
+	if _, err := ad.BranchTip(ctx, "org/nope", "ahead"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing repo: tip err = %v, want ErrNotFound", err)
 	}
 }
 
