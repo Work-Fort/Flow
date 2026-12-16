@@ -13,6 +13,7 @@ func publicPathSkip(protected http.Handler, unprotected http.Handler) http.Handl
 		switch {
 		case r.URL.Path == "/v1/health",
 			r.URL.Path == "/v1/webhooks/github",
+			r.URL.Path == "/v1/webhooks/nexus",
 			strings.HasPrefix(r.URL.Path, "/ui/"),
 			r.URL.Path == "/openapi",
 			strings.HasPrefix(r.URL.Path, "/docs"):

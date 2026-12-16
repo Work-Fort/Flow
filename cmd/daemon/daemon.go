@@ -30,6 +30,7 @@ import (
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
+	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -76,6 +77,11 @@ func NewCmd() *cobra.Command {
 	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
+	flags.String("nexus-jobs-url", "", "Nexus job API (scheduler) base URL; enables \"nexus\" submit_job hooks")
+	flags.String("nexus-jobs-token-file", "", "Path to the Nexus API key Flow submits jobs with, needing build:submit (or set FLOW_NEXUS_JOBS_TOKEN; default: the --nexus-token-file key)")
+	flags.String("nexus-webhook-id", "", "Flow's Nexus webhook subscription ID (wh_...), owned by Flow's Nexus identity; Flow asks it for a replay at start")
+	flags.String("nexus-webhook-secret-file", "", "Path to the whsec_ secret of the Nexus webhook subscription (or set FLOW_NEXUS_WEBHOOK_SECRET)")
+	flags.Duration("nexus-webhook-tolerance", stdwebhook.DefaultTolerance, "How far a Nexus webhook-timestamp may be from Flow's clock")
 	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus, local (Docker/Podman), or empty to use Nexus when it is configured")
 	flags.String("seed-file", config.DefaultSeedFile, "Local-mode seed (workfort.local-seed/v1), imported on the first start with --worker-runtime=local")
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
@@ -170,6 +176,7 @@ func NewCmd() *cobra.Command {
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
 		"github-events-interval",
 	}
+	bindKeys = append(bindKeys, nexusJobsKeys...)
 	for _, svc := range localKeyServices {
 		prefix := "local-" + svc.name
 		bindKeys = append(bindKeys, prefix+"-url", prefix+"-admin-key-file", prefix+"-key-scopes")
@@ -456,6 +463,9 @@ func run() error {
 		Forges:                  forges,
 		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
+	}
+	if err := injectNexusJobs(&serverCfg, serviceToken); err != nil {
+		return err
 	}
 	injectStubRuntime(&serverCfg)
 	if err := injectWorkerRuntime(&serverCfg, serviceToken, localSettings); err != nil {

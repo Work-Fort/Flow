@@ -235,3 +235,24 @@ func (*minimalBotStore) FinishReleaseHookDelivery(context.Context, *domain.Relea
 func (*minimalBotStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
 	return nil, domain.ErrNotFound
 }
+func (*minimalBotStore) CreateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*minimalBotStore) GetNexusJob(context.Context, string) (*domain.NexusJob, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) UpdateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*minimalBotStore) ListNexusJobsByWorkItem(context.Context, string) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*minimalBotStore) ListUnsettledNexusJobs(context.Context) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*minimalBotStore) CountNexusJobs(context.Context) (int, error) { return 0, nil }
+func (*minimalBotStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {
+	return nil
+}
+func (*minimalBotStore) HasNexusWebhookEvent(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (*minimalBotStore) LastNexusWebhookEvent(context.Context, string) (string, error) {
+	return "", nil
+}

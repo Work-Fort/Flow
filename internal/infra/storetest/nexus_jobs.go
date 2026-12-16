@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// RunNexusJobs runs the NexusStore contract tests.
+func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.CreateTemplate(ctx, &domain.WorkflowTemplate{
+		ID: "tpl", Name: "t", Version: 1,
+		Steps: []domain.Step{{ID: "stp_build", TemplateID: "tpl", Key: "build", Name: "B", Type: domain.StepTypeTask}},
+	}))
+	must(s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins", TemplateID: "tpl", TemplateVersion: 1, TeamID: "t", Name: "i"}))
+	must(s.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_1", InstanceID: "ins", Title: "x", CurrentStepID: "stp_build", Priority: domain.PriorityNormal}))
+
+	j := &domain.NexusJob{
+		JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1, WaitStepID: "stp_build",
+		OnSuccess: "ok", OnFailure: "bad", Build: true, Spec: json.RawMessage(`{"id":"flow-wi_1-1"}`),
+		State: domain.NexusJobSubmitting,
+	}
+	must(s.CreateNexusJob(ctx, j))
+	if err := s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 2, WaitStepID: "s", State: "x"}); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Fatalf("duplicate job id: %v, want ErrAlreadyExists", err)
+	}
+	if err := s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_2-1", WorkItemID: "wi_2", InstanceID: "ins", Seq: 1, WaitStepID: "s", State: "x"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("job of a missing item: %v, want ErrNotFound", err)
+	}
+
+	got, err := s.GetNexusJob(ctx, "flow-wi_1-1")
+	must(err)
+	if got.ArtifactsKnown || got.Artifacts != nil || string(got.Spec) != `{"id":"flow-wi_1-1"}` || !got.Build || got.OnSuccess != "ok" {
+		t.Fatalf("stored job = %+v", got)
+	}
+
+	got.State, got.WebURL, got.ArtifactsKnown = domain.NexusJobDone, "https://nexus.example/#/job/flow-wi_1-1", true
+	got.Artifacts = []domain.NexusArtifact{{Name: "bin/tool", Bytes: 42, SHA256: "ab"}}
+	got.Transitioned = true
+	must(s.UpdateNexusJob(ctx, got))
+	again, err := s.GetNexusJob(ctx, "flow-wi_1-1")
+	must(err)
+	if again.State != domain.NexusJobDone || !reflect.DeepEqual(again.Artifacts, got.Artifacts) || !again.Transitioned || again.Settled {
+		t.Fatalf("updated job = %+v", again)
+	}
+
+	// A known empty list stays known.
+	must(s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-2", WorkItemID: "wi_1", InstanceID: "ins", Seq: 2, WaitStepID: "stp_build",
+		State: domain.NexusJobDone, ArtifactsKnown: true, Settled: true}))
+	empty, err := s.GetNexusJob(ctx, "flow-wi_1-2")
+	must(err)
+	if !empty.ArtifactsKnown || len(empty.Artifacts) != 0 {
+		t.Fatalf("empty artifact list = %+v", empty)
+	}
+
+	list, err := s.ListNexusJobsByWorkItem(ctx, "wi_1")
+	must(err)
+	if len(list) != 2 || list[0].Seq != 1 || list[1].Seq != 2 {
+		t.Fatalf("jobs of wi_1 = %+v", list)
+	}
+	open1, err := s.ListUnsettledNexusJobs(ctx)
+	must(err)
+	if len(open1) != 1 || open1[0].JobID != "flow-wi_1-1" {
+		t.Fatalf("unsettled = %+v", open1)
+	}
+	if n, err := s.CountNexusJobs(ctx); err != nil || n != 2 {
+		t.Fatalf("count = %d, %v", n, err)
+	}
+	if err := s.UpdateNexusJob(ctx, &domain.NexusJob{JobID: "nope"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("update missing: %v", err)
+	}
+	if _, err := s.GetNexusJob(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("get missing: %v", err)
+	}
+
+	last, err := s.LastNexusWebhookEvent(ctx, "wh_a")
+	must(err)
+	if last != "" {
+		t.Fatalf("last of empty = %q", last)
+	}
+	for _, id := range []string{"msg_a_000000000009", "msg_a_000000000010", "msg_a_000000000002"} {
+		must(s.RecordNexusWebhookEvent(ctx, "wh_a", id, "job.started"))
+	}
+	must(s.RecordNexusWebhookEvent(ctx, "wh_a", "msg_a_000000000010", "job.started"))
+	must(s.RecordNexusWebhookEvent(ctx, "wh_b", "msg_b_000000000099", "job.finished"))
+	if last, err = s.LastNexusWebhookEvent(ctx, "wh_a"); err != nil || last != "msg_a_000000000010" {
+		t.Fatalf("last of wh_a = %q, %v", last, err)
+	}
+	for id, want := range map[string]bool{"msg_a_000000000009": true, "msg_a_000000000011": false, "msg_b_000000000099": false} {
+		if has, err := s.HasNexusWebhookEvent(ctx, "wh_a", id); err != nil || has != want {
+			t.Fatalf("has %s = %v, %v", id, has, err)
+		}
+	}
+
+}

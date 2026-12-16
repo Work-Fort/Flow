@@ -28,3 +28,7 @@ func TestAgentProvidersOneDefault(t *testing.T) {
 		t.Error("the database allowed two defaults")
 	}
 }
+
+func TestNexusJobs(t *testing.T) {
+	storetest.RunNexusJobs(t, openTestStore)
+}

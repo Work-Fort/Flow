@@ -27,6 +27,7 @@ type Service struct {
 	handIns  handInNotices
 	// releaseHooks runs release hook deliveries (see release_hook.go).
 	releaseHooks releaseHooks
+	nexus        *nexusState
 	// defaultNotifyChannel: see WithDefaultNotifyChannel.
 	defaultNotifyChannel string
 }

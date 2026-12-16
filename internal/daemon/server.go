@@ -25,6 +25,7 @@ import (
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
+	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowweb "github.com/Work-Fort/Flow/web"
 )
@@ -81,6 +82,11 @@ type ServerConfig struct {
 	Forges                  *domain.ForgeRegistry
 	GitHubWebhookSecret     string
 	GitHubWebhookSecretFile string
+	// Nexus, when set, runs Nexus jobs from "nexus" hooks. NexusWebhook and
+	// NexusSubscriptionID configure the receiver of its job events.
+	Nexus               domain.NexusJobs
+	NexusWebhook        *stdwebhook.Verifier
+	NexusSubscriptionID string
 }
 
 type storeKeyLookup struct {
@@ -187,8 +193,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 
+	if cfg.Nexus != nil {
+		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID)
+	}
+
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
+	}
+	if cfg.BackgroundCtx != nil {
+		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {
@@ -249,6 +262,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		Service:    svc,
 	}))
 
+	mux.Handle("POST /v1/webhooks/nexus", HandleNexusWebhook(NexusWebhookConfig{
+		Verifier:       cfg.NexusWebhook,
+		SubscriptionID: cfg.NexusSubscriptionID,
+		Store:          cfg.Store,
+		Service:        nexusService(svc, cfg.Nexus),
+	}))
+
 	mcpHandler := NewMCPHandler(MCPDeps{
 		Store: cfg.Store,
 		Svc:   svc,
@@ -257,6 +277,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	mux.Handle("/mcp", mcpHandler)
 
 	return mux, sch, authz
+}
+
+// nexusService is svc when Nexus is configured, else nil (the receiver then
+// answers 503).
+func nexusService(svc *workflow.Service, nexus domain.NexusJobs) *workflow.Service {
+	if nexus == nil {
+		return nil
+	}
+	return svc
 }
 
 // registerSharkfin registers Flow as a Sharkfin service bot and, when Flow
@@ -297,6 +326,9 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Forges:                  cfg.Forges,
 		GitHubWebhookSecret:     cfg.GitHubWebhookSecret,
 		GitHubWebhookSecretFile: cfg.GitHubWebhookSecretFile,
+		Nexus:                   cfg.Nexus,
+		NexusWebhook:            cfg.NexusWebhook,
+		NexusSubscriptionID:     cfg.NexusSubscriptionID,
 	})
 	return mainSrv, sch
 }

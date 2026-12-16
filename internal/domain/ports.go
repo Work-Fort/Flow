@@ -175,6 +175,7 @@ type Store interface {
 	InstanceStore
 	WorkItemStore
 	SentBackCommitStore
+	NexusStore
 	ApprovalStore
 	AuditEventStore
 	ProjectStore
@@ -270,6 +271,9 @@ type ChatNotice struct {
 	Mentions []string
 	// IdempotencyKey, when set, makes repeats of the same notice harmless.
 	IdempotencyKey string
+	// AttachmentIDs are pending uploads (see ChatAttachments) to send with
+	// the notice.
+	AttachmentIDs []string
 }
 
 // ChatNoticeResult describes a delivered notice.

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package nexusjobs is a client of the Nexus job API (the scheduler's
+// /v1/jobs and the owner's part of /v1/admin/webhooks): submit a job, read
+// it, stream its artifacts and ask for a webhook replay.
+package nexusjobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
+)
+
+// Config addresses the Nexus job API.
+type Config struct {
+	// BaseURL is the scheduler's listener, e.g. https://nexus.example:7070.
+	BaseURL string
+	// Token is a bearer API key; TokenFile, when set, is read on every
+	// request instead, so a rotated key is picked up.
+	Token     string
+	TokenFile string
+	// TLS enables mTLS and a custom CA bundle.
+	TLS nexus.TLSConfig
+}
+
+// Client implements domain.NexusJobs.
+type Client struct {
+	cfg  Config
+	base string
+	http *http.Client
+}
+
+var _ domain.NexusJobs = (*Client)(nil)
+
+// apiTimeout bounds one API call; artifact downloads are bounded by the
+// caller's context instead.
+const apiTimeout = 30 * time.Second
+
+// New returns a client; no network I/O happens here.
+func New(cfg Config) (*Client, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		return nil, errors.New("nexus jobs: base URL is empty")
+	}
+	if _, err := url.Parse(base); err != nil {
+		return nil, fmt.Errorf("nexus jobs: base URL: %w", err)
+	}
+	c := &Client{cfg: cfg, base: base}
+	if cfg.TLS.ClientCertFile != "" || cfg.TLS.ClientKeyFile != "" || cfg.TLS.CACertFile != "" {
+		hc, err := nexus.NewTLSHTTPClient(cfg.TLS, 24*time.Hour)
+		if err != nil {
+			return nil, fmt.Errorf("nexus jobs: %w", err)
+		}
+		c.http = hc
+	} else {
+		c.http = &http.Client{}
+	}
+	return c, nil
+}
+
+func (c *Client) token() string {
+	if f := strings.TrimSpace(c.cfg.TokenFile); f != "" {
+		if b, err := os.ReadFile(f); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return strings.TrimSpace(c.cfg.Token)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if tok := c.token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return c.http.Do(req)
+}
+
+// statusError maps a failed answer to a domain error; the body is shortened
+// and never carries the request.
+func statusError(resp *http.Response, what string) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	msg := strings.Join(strings.Fields(string(b)), " ")
+	if len(msg) > 400 {
+		msg = msg[:400] + "…"
+	}
+	err := fmt.Errorf("nexus %s: HTTP %d: %s", what, resp.StatusCode, msg)
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %w", domain.ErrAlreadyExists, err)
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: %w", domain.ErrValidation, err)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: %w", domain.ErrPermissionDenied, err)
+	}
+	return err
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, ok int, what string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+	defer cancel()
+	resp, err := c.request(ctx, method, path, body)
+	if err != nil {
+		return fmt.Errorf("nexus %s: %w", what, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != ok && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		return statusError(resp, what)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+		return fmt.Errorf("nexus %s: decode answer: %w", what, err)
+	}
+	return nil
+}
+
+// job is the part of Nexus's job record (GET /v1/jobs/{id}) Flow reads.
+type job struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	Error string `json:"error"`
+	Spec  struct {
+		Build json.RawMessage `json:"build"`
+	} `json:"spec"`
+	Run struct {
+		ErrorDetail string `json:"error_detail"`
+		Build       *struct {
+			Artifacts        []domain.NexusArtifact `json:"artifacts"`
+			Collected        bool                   `json:"collected"`
+			ArtifactsRemoved bool                   `json:"artifacts_removed"`
+		} `json:"build"`
+	} `json:"run"`
+}
+
+func (j *job) status() *domain.NexusJobStatus {
+	st := &domain.NexusJobStatus{
+		ID: j.ID, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail,
+		Build: len(j.Spec.Build) > 0 && string(j.Spec.Build) != "null",
+	}
+	if b := j.Run.Build; b != nil {
+		st.Build = true
+		st.Artifacts = b.Artifacts
+		st.ArtifactsCollected = b.Collected || len(b.Artifacts) > 0
+		st.ArtifactsRemoved = b.ArtifactsRemoved
+	}
+	return st
+}
+
+// SubmitJob implements domain.NexusJobs.
+func (c *Client) SubmitJob(ctx context.Context, spec json.RawMessage) (*domain.NexusJobStatus, error) {
+	var j job
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/jobs", spec, http.StatusCreated, "submit job", &j); err != nil {
+		return nil, err
+	}
+	return j.status(), nil
+}
+
+// GetJob implements domain.NexusJobs.
+func (c *Client) GetJob(ctx context.Context, jobID string) (*domain.NexusJobStatus, error) {
+	var j job
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID), nil, http.StatusOK, "get job", &j); err != nil {
+		return nil, err
+	}
+	return j.status(), nil
+}
+
+// OpenArtifact implements domain.NexusJobs.
+func (c *Client) OpenArtifact(ctx context.Context, jobID, name string) (io.ReadCloser, error) {
+	resp, err := c.request(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID)+"/artifacts/content?name="+url.QueryEscape(name), nil)
+	if err != nil {
+		return nil, fmt.Errorf("nexus get artifact: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, statusError(resp, "get artifact")
+	}
+	return resp.Body, nil
+}
+
+// ReplayWebhook implements domain.NexusJobs.
+func (c *Client) ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error) {
+	path := "/v1/admin/webhooks/" + url.PathEscape(subscriptionID) + "/replay"
+	if after != "" {
+		path += "?after=" + url.QueryEscape(after)
+	}
+	var out struct {
+		Queued int `json:"queued"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, http.StatusAccepted, "replay webhook", &out); err != nil {
+		return 0, err
+	}
+	return out.Queued, nil
+}

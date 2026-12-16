@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+// nexusJobsFake is a hand-rolled fake of the Nexus job API Flow uses.
+type nexusJobsFake struct {
+	mu        sync.Mutex
+	submitted []map[string]any
+	states    map[string]string
+	artifacts map[string][]map[string]any
+	files     map[string][]byte
+	replays   []string
+}
+
+func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
+	f := &nexusJobsFake{states: map[string]string{}, artifacts: map[string][]map[string]any{}, files: map[string][]byte{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/jobs", func(w http.ResponseWriter, r *http.Request) {
+		var doc map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		id, _ := doc["id"].(string)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if _, ok := f.states[id]; ok {
+			http.Error(w, `{"title":"a job with this id already exists; ids are never reused"}`, http.StatusConflict)
+			return
+		}
+		f.submitted = append(f.submitted, doc)
+		f.states[id] = "pending"
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": "pending", "spec": doc, "run": map[string]any{}})
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.PathValue("id")
+		st, ok := f.states[id]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		run := map[string]any{}
+		if arts, ok := f.artifacts[id]; ok {
+			run["build"] = map[string]any{"collected": true, "artifacts": arts}
+		}
+		if st == "failed" {
+			run["error_detail"] = "02-compile exited 2"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": st, "error": map[bool]string{true: "step_failed"}[st == "failed"],
+			"spec": map[string]any{"build": map[string]any{"profile": "go"}}, "run": run})
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		b, ok := f.files[r.PathValue("id")+"/"+r.URL.Query().Get("name")]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(b)
+	})
+	mux.HandleFunc("POST /v1/admin/webhooks/{id}/replay", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.replays = append(f.replays, r.PathValue("id")+"@"+r.URL.Query().Get("after"))
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"queued":0}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return f, srv.URL
+}
+
+func (f *nexusJobsFake) with(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+// addArtifact stores a file of a job and returns its event record.
+func (f *nexusJobsFake) addArtifact(job, name string, content []byte) map[string]any {
+	sum := sha256.Sum256(content)
+	a := map[string]any{"name": name, "bytes": len(content), "sha256": hex.EncodeToString(sum[:])}
+	f.with(func() {
+		f.files[job+"/"+name] = content
+		f.artifacts[job] = append(f.artifacts[job], a)
+	})
+	return a
+}
+
+// nexusSecret is a whsec_ secret of 24 bytes.
+var nexusSecret = "whsec_" + base64.StdEncoding.EncodeToString([]byte("flow-e2e-nexus-secret-24"))
+
+// deliverNexusEvent signs and posts a Nexus job event as Nexus does.
+func deliverNexusEvent(t *testing.T, flowURL, secret, id, typ string, data map[string]any) int {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"type": typ, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "data": data})
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	key, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(id + "." + ts + "."))
+	mac.Write(body)
+	req, _ := http.NewRequest(http.MethodPost, flowURL+"/v1/webhooks/nexus", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("webhook-id", id)
+	req.Header.Set("webhook-timestamp", ts)
+	req.Header.Set("webhook-signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("deliver %s: %v", typ, err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// setupNexusInstance creates a template dev -> build (submits a Nexus job)
+// -> ok | bad, an instance and an item at dev.
+func setupNexusInstance(t *testing.T, c *harness.Client, name string) (instID string) {
+	t.Helper()
+	var tpl struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/templates", map[string]any{"name": name}, &tpl); err != nil || status != http.StatusCreated {
+		t.Fatalf("create template: %d %s %v", status, body, err)
+	}
+	p := func(id string) string { return id + "_" + tpl.ID }
+	patch := map[string]any{
+		"steps": []map[string]any{
+			{"id": p("dev"), "key": "dev", "name": "Dev", "type": "task", "position": 0},
+			{"id": p("build"), "key": "build", "name": "Build", "type": "task", "position": 1},
+			{"id": p("ok"), "key": "ok", "name": "OK", "type": "task", "position": 2},
+			{"id": p("bad"), "key": "bad", "name": "Bad", "type": "task", "position": 3},
+		},
+		"transitions": []map[string]any{
+			{"id": p("start"), "key": "start_build", "name": "Build", "from_step_id": p("dev"), "to_step_id": p("build")},
+			{"id": p("pass"), "key": "build_ok", "name": "Pass", "from_step_id": p("build"), "to_step_id": p("ok")},
+			{"id": p("fail"), "key": "build_failed", "name": "Fail", "from_step_id": p("build"), "to_step_id": p("bad")},
+		},
+		"integration_hooks": []map[string]any{{
+			"id": p("hook"), "transition_id": p("start"), "event": "transition", "adapter_type": "nexus", "action": "submit_job",
+			"config": map[string]any{
+				"job":        map[string]any{"build": map[string]any{"profile": "go", "repo": "app", "ref": "{{field.combine_branch}}"}},
+				"on_success": "build_ok", "on_failure": "build_failed",
+			},
+		}},
+	}
+	if status, body, err := c.PatchJSON("/v1/templates/"+tpl.ID, patch, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("patch template: %d %s %v", status, body, err)
+	}
+	var inst struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": tpl.ID, "team_id": "team-eng", "name": name,
+		"integration_configs": []map[string]any{
+			{"adapter_type": "nexus", "config": map[string]any{"owner": "flow"}},
+			{"adapter_type": "runtime", "config": map[string]any{"notify_mentions": []string{"app-lead"}}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: %d %s %v", status, body, err)
+	}
+	return inst.ID
+}
+
+func createNexusItem(t *testing.T, c *harness.Client, instID string) string {
+	t.Helper()
+	var item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+instID+"/items", map[string]any{
+		"title": "Release build", "fields": map[string]any{"notify_channel": "builds", "combine_branch": "feat/x"},
+	}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: %d %s %v", status, body, err)
+	}
+	return item.ID
+}
+
+func itemStepKey(t *testing.T, c *harness.Client, id string) (step string, fields map[string]any) {
+	t.Helper()
+	var w struct {
+		CurrentStepID string         `json:"current_step_id"`
+		Fields        map[string]any `json:"fields"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+id, &w); err != nil || status != http.StatusOK {
+		t.Fatalf("get item: %d %s %v", status, body, err)
+	}
+	return strings.SplitN(w.CurrentStepID, "_", 2)[0], w.Fields
+}
+
+func TestNexusJobs_RunAndDeliver(t *testing.T) {
+	nexus, nexusURL := newNexusJobsFake(t)
+	secretFile := filepath.Join(t.TempDir(), "nexus-webhook-secret")
+	if err := os.WriteFile(secretFile, []byte(nexusSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs(
+		"--nexus-jobs-url", nexusURL, "--nexus-webhook-id", "wh_flow", "--nexus-webhook-secret-file", secretFile))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user"))
+	flow := env.Daemon.BaseURL()
+
+	instID := setupNexusInstance(t, c, "nexus-e2e")
+	itemID := createNexusItem(t, c, instID)
+	var tpl struct {
+		TemplateID string `json:"template_id"`
+	}
+	c.GetJSON("/v1/instances/"+instID, &tpl)
+	moveItem(t, c, itemID, "start_"+tpl.TemplateID)
+
+	job := "flow-" + itemID + "-1"
+	var doc map[string]any
+	nexus.with(func() {
+		if len(nexus.submitted) == 1 {
+			doc = nexus.submitted[0]
+		}
+	})
+	labels, _ := doc["labels"].(map[string]any)
+	build, _ := doc["build"].(map[string]any)
+	if doc["id"] != job || doc["owner"] != "flow" || labels["flow.item"] != itemID || labels["flow.instance"] != instID || build["ref"] != "feat/x" {
+		t.Fatalf("submitted job = %v", doc)
+	}
+
+	// Unsigned and unknown deliveries are refused; the receiver is public.
+	if status := deliverNexusEvent(t, flow, "whsec_"+base64.StdEncoding.EncodeToString([]byte("not-the-secret-not-the-secret")),
+		"msg_flow_000000000001", "job.started", map[string]any{"job_id": job, "state": "running"}); status != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", status)
+	}
+
+	if status := deliverNexusEvent(t, flow, nexusSecret, "msg_flow_000000000001", "job.started", map[string]any{"job_id": job, "state": "running"}); status != http.StatusNoContent {
+		t.Fatalf("started: %d", status)
+	}
+	if status := deliverNexusEvent(t, flow, nexusSecret, "msg_flow_000000000001", "job.started", map[string]any{"job_id": job, "state": "running"}); status != http.StatusOK {
+		t.Fatalf("repeated started: %d, want 200", status)
+	}
+	if _, fields := itemStepKey(t, c, itemID); fields["nexus_job_state"] != "running" || fields["nexus_job_id"] != job {
+		t.Fatalf("item fields = %v", fields)
+	}
+
+	report := nexus.addArtifact(job, "report.txt", []byte("12 tests passed\n"))
+	binary := nexus.addArtifact(job, "bin/app", append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 100)...))
+	links := map[string]any{"api": "https://nexus.example/v1/jobs/" + job, "web": "https://nexus.example/#/job/" + job}
+	if status := deliverNexusEvent(t, flow, nexusSecret, "msg_flow_000000000002", "job.artifacts_ready",
+		map[string]any{"job_id": job, "state": "collecting", "links": links, "artifacts": []any{report, binary}}); status != http.StatusNoContent {
+		t.Fatalf("artifacts_ready: %d", status)
+	}
+	nexus.with(func() { nexus.states[job] = "done" })
+	if status := deliverNexusEvent(t, flow, nexusSecret, "msg_flow_000000000003", "job.finished",
+		map[string]any{"job_id": job, "state": "done", "links": links, "error": "", "error_detail": ""}); status != http.StatusNoContent {
+		t.Fatalf("finished: %d", status)
+	}
+	eventually(t, "the item to move on", func() bool { step, _ := itemStepKey(t, c, itemID); return step == "ok" })
+
+	msgs := env.Sharkfin.Messages()
+	ups := env.Sharkfin.Uploads()
+	if len(msgs) != 2 || len(ups) != 1 || ups[0].Channel != "builds" || ups[0].Filename != "report.txt" || string(ups[0].Body) != "12 tests passed\n" {
+		t.Fatalf("messages = %+v, uploads = %+v", msgs, ups)
+	}
+	if m := msgs[0]; m.Channel != "builds" || !slices.Equal(m.AttachmentIDs, []string{ups[0].ID}) ||
+		!strings.Contains(m.Body, fmt.Sprintf("`bin/app`: 104 bytes, sha256 %s", binary["sha256"])) ||
+		!strings.Contains(m.Body, "`nexus artifacts "+job+" -o DIR`") || strings.Contains(m.Body, "/media/") {
+		t.Fatalf("artifacts message = %+v", m)
+	}
+	if m := msgs[1]; m.Channel != "builds" || !slices.Equal(m.Mentions, []string{"app-lead"}) ||
+		!strings.Contains(m.Body, "✅ Nexus job "+job+" (https://nexus.example/#/job/"+job+") for "+itemID) {
+		t.Fatalf("result message = %+v", m)
+	}
+
+	// After a restart Flow asks for what it missed after the last event.
+	env.Daemon.Restart(t)
+	eventually(t, "the replay", func() bool {
+		var r []string
+		nexus.with(func() { r = slices.Clone(nexus.replays) })
+		return slices.Equal(r, []string{"wh_flow@msg_flow_000000000003"})
+	})
+
+	// A job whose end Flow never heard of is repaired with sync.
+	item2 := createNexusItem(t, c, instID)
+	moveItem(t, c, item2, "start_"+tpl.TemplateID)
+	nexus.with(func() { nexus.states["flow-"+item2+"-1"] = "failed" })
+	var res struct {
+		Transitioned bool `json:"transitioned"`
+		NexusJobs    []struct {
+			JobID string `json:"job_id"`
+			State string `json:"state"`
+			Error string `json:"error"`
+		} `json:"nexus_jobs"`
+	}
+	if status, body, err := c.PostJSON("/v1/items/"+item2+"/sync", nil, &res); err != nil || status != http.StatusOK {
+		t.Fatalf("sync: %d %s %v", status, body, err)
+	}
+	if !res.Transitioned || len(res.NexusJobs) != 1 || res.NexusJobs[0].State != "failed" || res.NexusJobs[0].Error != "step_failed: 02-compile exited 2" {
+		t.Fatalf("sync = %+v", res)
+	}
+	if step, _ := itemStepKey(t, c, item2); step != "bad" {
+		t.Fatalf("item2 at %s, want bad", step)
+	}
+}
+
+func TestNexusJobs_ReceiverNotConfigured(t *testing.T) {
+	env := harness.NewEnv(t)
+	t.Cleanup(func() { env.Cleanup(t) })
+	if status := deliverNexusEvent(t, env.Daemon.BaseURL(), nexusSecret, "msg_flow_000000000001", "job.started",
+		map[string]any{"job_id": "x", "state": "running"}); status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", status)
+	}
+}

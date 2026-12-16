@@ -17,6 +17,9 @@ func (a *Adapter) PostNotice(ctx context.Context, n domain.ChatNotice) (*domain.
 	if n.IdempotencyKey != "" {
 		body["idempotency_key"] = n.IdempotencyKey
 	}
+	if len(n.AttachmentIDs) > 0 {
+		body["attachment_ids"] = n.AttachmentIDs
+	}
 	var out struct {
 		ID         int64    `json:"id"`
 		Unresolved []string `json:"unresolved_mentions"`

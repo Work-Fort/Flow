@@ -3,6 +3,7 @@ package harness
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -21,6 +22,17 @@ type SharkfinMessage struct {
 	// Mentions is the explicit mention list; nil when the field was omitted.
 	Mentions       []string
 	IdempotencyKey string
+	// AttachmentIDs are the uploads sent with the message.
+	AttachmentIDs []string
+}
+
+// SharkfinUpload records an attachment upload.
+type SharkfinUpload struct {
+	ID          string
+	Channel     string
+	Filename    string
+	ContentType string
+	Body        []byte
 }
 
 // NoticeFault is how the fake mishandles a message.
@@ -53,9 +65,21 @@ type FakeSharkfin struct {
 	nextMessageID  int64
 	nextWebhookSeq atomic.Int64
 	fault          func(body string) NoticeFault
+	uploads        []SharkfinUpload
+	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
+	MaxUploadBytes int64
 }
 
 func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{} }
+
+// Uploads returns the attachment uploads in order.
+func (s *FakeSharkfin) Uploads() []SharkfinUpload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SharkfinUpload, len(s.uploads))
+	copy(out, s.uploads)
+	return out
+}
 
 // Registered reports whether Flow's startup register call was made.
 func (s *FakeSharkfin) Registered() bool {
@@ -135,6 +159,18 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		channel := parts[0]
 		action := parts[1]
 		switch action {
+		case "attachments":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.mu.Lock()
+			up := SharkfinUpload{ID: "att_" + formatInt(int64(len(s.uploads)+1)), Channel: channel,
+				Filename: r.URL.Query().Get("filename"), ContentType: r.Header.Get("Content-Type"), Body: body}
+			s.uploads = append(s.uploads, up)
+			s.mu.Unlock()
+			writeJSON(w, http.StatusCreated, map[string]any{"attachment": map[string]any{"id": up.ID, "filename": up.Filename}})
 		case "join":
 			w.WriteHeader(http.StatusNoContent)
 		case "messages":
@@ -143,6 +179,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				Metadata       map[string]any `json:"metadata,omitempty"`
 				Mentions       []string       `json:"mentions"`
 				IdempotencyKey *string        `json:"idempotency_key"`
+				AttachmentIDs  []string       `json:"attachment_ids"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -168,7 +205,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			msg := SharkfinMessage{Channel: channel, Body: req.Body, Metadata: req.Metadata, Mentions: req.Mentions}
+			msg := SharkfinMessage{Channel: channel, Body: req.Body, Metadata: req.Metadata, Mentions: req.Mentions, AttachmentIDs: req.AttachmentIDs}
 			status := http.StatusCreated
 			if req.IdempotencyKey != nil {
 				msg.IdempotencyKey = *req.IdempotencyKey
@@ -200,6 +237,16 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		default:
 			http.NotFound(w, r)
 		}
+	})
+
+	mux.HandleFunc("GET /api/v1/media/config", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		limit := s.MaxUploadBytes
+		s.mu.Unlock()
+		if limit == 0 {
+			limit = 1 << 20
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "max_upload_bytes": limit, "max_attachments": 10})
 	})
 
 	mux.HandleFunc("POST /api/v1/webhooks", func(w http.ResponseWriter, r *http.Request) {

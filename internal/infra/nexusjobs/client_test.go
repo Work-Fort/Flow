@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+package nexusjobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+func TestClient(t *testing.T) {
+	var seen []string
+	mux := http.NewServeMux()
+	auth := func(r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
+	}
+	mux.HandleFunc("POST /v1/jobs", func(w http.ResponseWriter, r *http.Request) {
+		auth(r)
+		var doc map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&doc)
+		if doc["id"] == "taken" {
+			http.Error(w, `{"title":"a job with this id already exists; ids are never reused"}`, http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"j1","state":"pending","spec":{"build":{"profile":"go"}},"run":{},"spans":[]}`))
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		auth(r)
+		if r.PathValue("id") != "j1" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"j1","state":"failed","error":"step_failed","spec":{"build":{}},
+			"run":{"error_detail":"exit 2","build":{"commit":"abc","collected":true,
+			"artifacts":[{"name":"bin/a","bytes":3,"sha256":"ff"}]}}}`))
+	})
+	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
+		auth(r)
+		if r.URL.Query().Get("name") != "bin/a b" {
+			http.Error(w, "unknown", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte("abc"))
+	})
+	mux.HandleFunc("POST /v1/admin/webhooks/{id}/replay", func(w http.ResponseWriter, r *http.Request) {
+		auth(r)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"webhook":"` + r.PathValue("id") + `","queued":4}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("nxk_one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{BaseURL: srv.URL + "/", TokenFile: tokenFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	st, err := c.SubmitJob(ctx, json.RawMessage(`{"id":"j1"}`))
+	if err != nil || st.ID != "j1" || st.State != "pending" || !st.Build {
+		t.Fatalf("submit = %+v, %v", st, err)
+	}
+	if _, err := c.SubmitJob(ctx, json.RawMessage(`{"id":"taken"}`)); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Fatalf("submit taken: %v", err)
+	}
+	st, err = c.GetJob(ctx, "j1")
+	if err != nil || st.State != "failed" || st.Error != "step_failed" || st.ErrorDetail != "exit 2" ||
+		!st.ArtifactsCollected || len(st.Artifacts) != 1 || st.Artifacts[0].Name != "bin/a" {
+		t.Fatalf("get = %+v, %v", st, err)
+	}
+	if _, err := c.GetJob(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("get missing: %v", err)
+	}
+	rc, err := c.OpenArtifact(ctx, "j1", "bin/a b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(b) != "abc" {
+		t.Fatalf("artifact = %q", b)
+	}
+	if _, err := c.OpenArtifact(ctx, "j1", "gone"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing artifact: %v", err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("nxk_two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := c.ReplayWebhook(ctx, "wh_1", "msg_1_000000000009")
+	if err != nil || n != 4 {
+		t.Fatalf("replay = %d, %v", n, err)
+	}
+	if last := seen[len(seen)-1]; last != "POST /v1/admin/webhooks/wh_1/replay?after=msg_1_000000000009 Bearer nxk_two" {
+		t.Fatalf("replay request = %q", last)
+	}
+	if seen[0] != "POST /v1/jobs Bearer nxk_one" {
+		t.Fatalf("submit request = %q", seen[0])
+	}
+}

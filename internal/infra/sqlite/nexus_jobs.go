@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
+	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
+	result_posted, transitioned, settled, created_at, updated_at`
+
+func nexusArtifactsText(j *domain.NexusJob) (string, error) {
+	if !j.ArtifactsKnown {
+		return "", nil
+	}
+	list := j.Artifacts
+	if list == nil {
+		list = []domain.NexusArtifact{}
+	}
+	b, err := json.Marshal(list)
+	return string(b), err
+}
+
+func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
+	now := domain.NormalizeTimestamp(time.Now())
+	if j.CreatedAt.IsZero() {
+		j.CreatedAt = now
+	}
+	j.UpdatedAt = now
+	arts, err := nexusArtifactsText(j)
+	if err != nil {
+		return fmt.Errorf("create nexus job: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
+		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
+		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt)
+	if isUniqueViolation(err) {
+		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
+	}
+	if isFKViolation(err) {
+		return fmt.Errorf("%w: work_item %q", domain.ErrNotFound, j.WorkItemID)
+	}
+	if err != nil {
+		return fmt.Errorf("create nexus job: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
+	j.UpdatedAt = domain.NormalizeTimestamp(time.Now())
+	arts, err := nexusArtifactsText(j)
+	if err != nil {
+		return fmt.Errorf("update nexus job: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE nexus_jobs SET
+		on_success = ?, on_failure = ?, build = ?, spec = ?, state = ?, error = ?, web_url = ?,
+		artifacts = ?, artifacts_known = ?, artifacts_posted = ?, result_posted = ?,
+		transitioned = ?, settled = ?, updated_at = ?
+		WHERE job_id = ?`,
+		j.OnSuccess, j.OnFailure, j.Build, string(j.Spec), j.State, j.Error, j.WebURL,
+		arts, j.ArtifactsKnown, j.ArtifactsPosted, j.ResultPosted,
+		j.Transitioned, j.Settled, j.UpdatedAt, j.JobID)
+	if err != nil {
+		return fmt.Errorf("update nexus job: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: nexus job %q", domain.ErrNotFound, j.JobID)
+	}
+	return nil
+}
+
+func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
+	var j domain.NexusJob
+	var spec, arts string
+	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
+		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
+		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if spec != "" {
+		j.Spec = json.RawMessage(spec)
+	}
+	if arts != "" {
+		if err := json.Unmarshal([]byte(arts), &j.Artifacts); err != nil {
+			return nil, fmt.Errorf("decode artifacts of nexus job %q: %w", j.JobID, err)
+		}
+	}
+	return &j, nil
+}
+
+func (s *Store) GetNexusJob(ctx context.Context, jobID string) (*domain.NexusJob, error) {
+	j, err := scanNexusJob(s.db.QueryRowContext(ctx, `SELECT `+nexusJobColumns+` FROM nexus_jobs WHERE job_id = ?`, jobID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: nexus job %q", domain.ErrNotFound, jobID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get nexus job: %w", err)
+	}
+	return j, nil
+}
+
+func (s *Store) listNexusJobs(ctx context.Context, where string, args ...any) ([]*domain.NexusJob, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+nexusJobColumns+` FROM nexus_jobs WHERE `+where+` ORDER BY created_at, seq`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list nexus jobs: %w", err)
+	}
+	defer rows.Close()
+	var out []*domain.NexusJob
+	for rows.Next() {
+		j, err := scanNexusJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list nexus jobs: %w", err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListNexusJobsByWorkItem(ctx context.Context, workItemID string) ([]*domain.NexusJob, error) {
+	return s.listNexusJobs(ctx, `work_item_id = ?`, workItemID)
+}
+
+func (s *Store) ListUnsettledNexusJobs(ctx context.Context) ([]*domain.NexusJob, error) {
+	return s.listNexusJobs(ctx, `settled = FALSE`)
+}
+
+func (s *Store) CountNexusJobs(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM nexus_jobs`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count nexus jobs: %w", err)
+	}
+	return n, nil
+}
+
+func (s *Store) RecordNexusWebhookEvent(ctx context.Context, subscriptionID, webhookID, eventType string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO nexus_webhook_events (subscription_id, webhook_id, event_type, received_at)
+		VALUES (?, ?, ?, ?) ON CONFLICT (subscription_id, webhook_id) DO NOTHING`,
+		subscriptionID, webhookID, eventType, domain.NormalizeTimestamp(time.Now()))
+	if err != nil {
+		return fmt.Errorf("record nexus webhook event: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) HasNexusWebhookEvent(ctx context.Context, subscriptionID, webhookID string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM nexus_webhook_events WHERE subscription_id = ? AND webhook_id = ?`,
+		subscriptionID, webhookID).Scan(&n); err != nil {
+		return false, fmt.Errorf("read nexus webhook event: %w", err)
+	}
+	return n > 0, nil
+}
+
+func (s *Store) LastNexusWebhookEvent(ctx context.Context, subscriptionID string) (string, error) {
+	var id sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(webhook_id) FROM nexus_webhook_events WHERE subscription_id = ?`, subscriptionID).Scan(&id); err != nil {
+		return "", fmt.Errorf("read last nexus webhook event: %w", err)
+	}
+	return id.String, nil
+}

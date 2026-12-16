@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// The Nexus integration: a "nexus" hook with the action "submit_job" submits
+// a job when its transition commits. Nexus pushes the job's events to
+// POST /v1/webhooks/nexus (see HandleNexusEvent); when the job ends, Flow
+// copies its artifacts to chat, posts the result and takes the hook's
+// on_success or on_failure transition. Nothing polls: what a restart missed
+// comes back through a replay (StartNexus) or `flow items sync`.
+
+// nexusActor is who takes the success and failure transitions.
+const nexusActor = "system:nexus"
+
+// Nexus event types (Standard Webhooks "type").
+const (
+	NexusEventSubmitted      = "job.submitted"
+	NexusEventStarted        = "job.started"
+	NexusEventStepFinished   = "job.step_finished"
+	NexusEventArtifactsReady = "job.artifacts_ready"
+	NexusEventFinished       = "job.finished"
+)
+
+// nexusRetryDelays are the waits between the attempts to settle a job whose
+// outcome could not be handled (Nexus or chat unreachable). After the last
+// one, the job is settled at the next start of Flow or by `flow items sync`.
+var nexusRetryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second}
+
+// nexusArtifactTimeout bounds the copy of one artifact.
+const nexusArtifactTimeout = 10 * time.Minute
+
+// nexusSubmitTimeout bounds a job submit.
+const nexusSubmitTimeout = 30 * time.Second
+
+// nexusState is the Service's Nexus connection and the jobs it is settling.
+type nexusState struct {
+	client         domain.NexusJobs
+	subscriptionID string
+	retryDelays    []time.Duration
+
+	mu       sync.Mutex
+	rowLocks map[string]*sync.Mutex
+	settling map[string]*settleRun
+	wg       sync.WaitGroup
+}
+
+type settleRun struct {
+	again bool
+}
+
+// WithNexus connects the Nexus job API. subscriptionID is Flow's webhook
+// subscription in Nexus (for the replay at start); it may be empty.
+func (s *Service) WithNexus(client domain.NexusJobs, subscriptionID string) *Service {
+	if client == nil {
+		return s
+	}
+	s.nexus = &nexusState{
+		client: client, subscriptionID: subscriptionID, retryDelays: nexusRetryDelays,
+		rowLocks: map[string]*sync.Mutex{}, settling: map[string]*settleRun{},
+	}
+	return s
+}
+
+// NexusSubscriptionID returns the configured subscription, or "".
+func (s *Service) NexusSubscriptionID() string {
+	if s.nexus == nil {
+		return ""
+	}
+	return s.nexus.subscriptionID
+}
+
+// waitNexus waits for the background settles (tests).
+func (s *Service) waitNexus() {
+	if s.nexus != nil {
+		s.nexus.wg.Wait()
+	}
+}
+
+// --- configuration ---
+
+// nexusHookConfig is the config of a "nexus" "submit_job" hook.
+type nexusHookConfig struct {
+	// Job is the Nexus job document. Flow sets its id and its flow.item and
+	// flow.instance labels. String values may hold {{item.id}},
+	// {{item.instance_id}} and {{field.NAME}} (a string field of the item).
+	Job json.RawMessage `json:"job"`
+	// OnSuccess and OnFailure are the keys of the transitions to take when
+	// the job ends done, or failed or cancelled. Empty takes none.
+	OnSuccess string `json:"on_success"`
+	OnFailure string `json:"on_failure"`
+}
+
+// nexusInstanceConfig is an instance's "nexus" integration config.
+type nexusInstanceConfig struct {
+	// Owner is the job owner when the job document has none.
+	Owner string `json:"owner"`
+	// Job holds defaults for every job of the instance; a hook's job
+	// document overrides them key by key.
+	Job json.RawMessage `json:"job"`
+}
+
+func nexusInstance(inst *domain.WorkflowInstance) nexusInstanceConfig {
+	var cfg nexusInstanceConfig
+	if inst == nil {
+		return cfg
+	}
+	for _, ic := range inst.IntegrationConfigs {
+		if strings.EqualFold(ic.AdapterType, "nexus") && len(ic.Config) > 0 {
+			_ = json.Unmarshal(ic.Config, &cfg)
+		}
+	}
+	return cfg
+}
+
+var nexusPlaceholder = regexp.MustCompile(`\{\{\s*(item\.id|item\.instance_id|field\.[A-Za-z0-9_]+)\s*\}\}`)
+
+// expandNexusValue replaces the placeholders in every string of v.
+func expandNexusValue(v any, item *domain.WorkItem) (any, error) {
+	switch x := v.(type) {
+	case string:
+		var err error
+		out := nexusPlaceholder.ReplaceAllStringFunc(x, func(m string) string {
+			name := strings.TrimSpace(strings.Trim(m, "{}"))
+			switch {
+			case name == "item.id":
+				return item.ID
+			case name == "item.instance_id":
+				return item.InstanceID
+			default:
+				field := strings.TrimPrefix(name, "field.")
+				val := stringField(item.Fields, field)
+				if val == "" && err == nil {
+					err = fmt.Errorf("job: {{field.%s}}: the item has no string field %q", field, field)
+				}
+				return val
+			}
+		})
+		return out, err
+	case map[string]any:
+		for k, e := range x {
+			ev, err := expandNexusValue(e, item)
+			if err != nil {
+				return nil, err
+			}
+			x[k] = ev
+		}
+		return x, nil
+	case []any:
+		for i, e := range x {
+			ev, err := expandNexusValue(e, item)
+			if err != nil {
+				return nil, err
+			}
+			x[i] = ev
+		}
+		return x, nil
+	}
+	return v, nil
+}
+
+// buildNexusJobSpec merges the instance's defaults and the hook's job
+// document and sets the job's ID and labels.
+func buildNexusJobSpec(inst *domain.WorkflowInstance, cfg nexusHookConfig, item *domain.WorkItem, jobID string) (json.RawMessage, bool, error) {
+	ic := nexusInstance(inst)
+	doc := map[string]any{}
+	for _, raw := range []json.RawMessage{ic.Job, cfg.Job} {
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, false, fmt.Errorf("job: not a JSON object: %w", err)
+		}
+		for k, v := range m {
+			doc[k] = v
+		}
+	}
+	if len(doc) == 0 {
+		return nil, false, errors.New("job: the hook has no job document")
+	}
+	if _, ok := doc["owner"]; !ok && strings.TrimSpace(ic.Owner) != "" {
+		doc["owner"] = strings.TrimSpace(ic.Owner)
+	}
+	expanded, err := expandNexusValue(doc, item)
+	if err != nil {
+		return nil, false, err
+	}
+	doc = expanded.(map[string]any)
+	doc["id"] = jobID
+	labels := map[string]any{}
+	if l, ok := doc["labels"].(map[string]any); ok {
+		labels = l
+	}
+	labels[domain.NexusLabelItem] = item.ID
+	labels[domain.NexusLabelInstance] = item.InstanceID
+	doc["labels"] = labels
+	_, build := doc["build"]
+	raw, err := json.Marshal(doc)
+	return raw, build && doc["build"] != nil, err
+}
+
+// nexusJobID names the seq-th job of an item.
+func nexusJobID(itemID string, seq int) string {
+	return fmt.Sprintf("flow-%s-%d", itemID, seq)
+}
+
+// --- submit ---
+
+// submitNexusJob runs a "nexus" "submit_job" hook: the transition rec has
+// committed and the item waits in rec.ToStepID for the job. A failure is
+// recorded on the item (last_hook_error) and in the audit log; `flow items
+// sync` submits a job that failed to submit again.
+func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, rec *domain.TransitionHistory) {
+	if s.nexus == nil {
+		err := errors.New("nexus submit_job: Nexus is not configured (--nexus-jobs-url)")
+		log.Warn("nexus hook skipped", "work_item", item.ID, "err", err)
+		s.recordHookError(ctx, item, err)
+		return
+	}
+	var cfg nexusHookConfig
+	if len(h.Config) > 0 {
+		if err := json.Unmarshal(h.Config, &cfg); err != nil {
+			s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: bad hook config: %w", err))
+			return
+		}
+	}
+	existing, err := s.store.ListNexusJobsByWorkItem(ctx, item.ID)
+	if err != nil {
+		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: %w", err))
+		return
+	}
+	seq := 1
+	for _, j := range existing {
+		seq = max(seq, j.Seq+1)
+	}
+	var job *domain.NexusJob
+	for range 3 {
+		jobID := nexusJobID(item.ID, seq)
+		spec, build, specErr := buildNexusJobSpec(inst, cfg, item, jobID)
+		job = &domain.NexusJob{
+			JobID: jobID, WorkItemID: item.ID, InstanceID: item.InstanceID, Seq: seq,
+			WaitStepID: rec.ToStepID, OnSuccess: strings.TrimSpace(cfg.OnSuccess), OnFailure: strings.TrimSpace(cfg.OnFailure),
+			Build: build, Spec: spec, State: domain.NexusJobSubmitting,
+		}
+		if specErr != nil {
+			job.State, job.Error = domain.NexusJobSubmitFailed, specErr.Error()
+		}
+		err = s.store.CreateNexusJob(ctx, job)
+		if !errors.Is(err, domain.ErrAlreadyExists) {
+			break
+		}
+		seq++
+	}
+	if err != nil {
+		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: record job: %w", err))
+		return
+	}
+	if job.State == domain.NexusJobSubmitFailed {
+		s.nexusSubmitFailed(ctx, inst, item, job, errors.New(job.Error))
+		return
+	}
+	s.sendNexusJob(ctx, inst, item, job)
+}
+
+// sendNexusJob submits a recorded job. Nexus answers 409 for a job ID it
+// has: the earlier submit did arrive, so the job is read instead.
+func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob) {
+	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
+	defer cancel()
+	st, err := s.nexus.client.SubmitJob(sctx, job.Spec)
+	if errors.Is(err, domain.ErrAlreadyExists) {
+		st, err = s.nexus.client.GetJob(sctx, job.JobID)
+	}
+	if err != nil {
+		s.nexusSubmitFailed(ctx, inst, item, job, err)
+		return
+	}
+	updated, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
+		if j.State == domain.NexusJobSubmitting || j.State == domain.NexusJobSubmitFailed {
+			j.State, j.Error = st.State, ""
+		}
+		j.Build = j.Build || st.Build
+	})
+	if uerr != nil {
+		log.Warn("nexus job submitted but not recorded", "job", job.JobID, "err", uerr)
+		return
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type: domain.AuditEventNexusJobSubmitted, WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "state": st.State}),
+	})
+	s.clearHookError(ctx, item)
+	s.recordNexusOnItem(ctx, item, updated)
+	if domain.NexusJobTerminal(updated.State) {
+		// A job that had already ended (a submit repeated after its end).
+		s.settleNexusJobAsync(ctx, job.JobID)
+	}
+}
+
+func (s *Service) nexusSubmitFailed(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob, err error) {
+	msg := truncate(err.Error(), 600)
+	log.Warn("nexus job not submitted", "work_item", item.ID, "job", job.JobID, "err", msg)
+	if updated, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
+		j.State, j.Error = domain.NexusJobSubmitFailed, msg
+	}); uerr == nil {
+		s.recordNexusOnItem(ctx, item, updated)
+	}
+	hint := "retry: flow items sync " + item.ID
+	if len(job.Spec) == 0 {
+		hint = "fix the hook or the item's fields and take the transition again"
+	}
+	s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job %s: %s (%s)", job.JobID, msg, hint))
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type: domain.AuditEventNexusJobSubmitFailed, WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "error": msg}),
+	})
+}
+
+// --- job records ---
+
+func (s *Service) rowLock(jobID string) *sync.Mutex {
+	s.nexus.mu.Lock()
+	defer s.nexus.mu.Unlock()
+	m, ok := s.nexus.rowLocks[jobID]
+	if !ok {
+		m = &sync.Mutex{}
+		s.nexus.rowLocks[jobID] = m
+	}
+	return m
+}
+
+// updateNexusJob changes a stored job under its lock and returns it.
+func (s *Service) updateNexusJob(ctx context.Context, jobID string, change func(*domain.NexusJob)) (*domain.NexusJob, error) {
+	if s.nexus != nil {
+		m := s.rowLock(jobID)
+		m.Lock()
+		defer m.Unlock()
+	}
+	j, err := s.store.GetNexusJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	change(j)
+	if err := s.store.UpdateNexusJob(ctx, j); err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
+// recordNexusOnItem copies the job's state and artifacts into the item's
+// fields (nexus_job_*) and links the job.
+func (s *Service) recordNexusOnItem(ctx context.Context, item *domain.WorkItem, j *domain.NexusJob) {
+	if j == nil {
+		return
+	}
+	raw := func(v any) json.RawMessage {
+		if v == nil || v == "" {
+			return nil
+		}
+		return mustMarshalJSON(v)
+	}
+	patch := map[string]json.RawMessage{
+		"nexus_job_id":    raw(j.JobID),
+		"nexus_job_state": raw(j.State),
+		"nexus_job_error": raw(j.Error),
+		"nexus_job_url":   raw(j.WebURL),
+	}
+	if j.ArtifactsKnown {
+		arts := j.Artifacts
+		if arts == nil {
+			arts = []domain.NexusArtifact{}
+		}
+		patch["nexus_artifacts"] = mustMarshalJSON(arts)
+	} else {
+		patch["nexus_artifacts"] = nil
+	}
+	updated, err := s.store.PatchWorkItem(ctx, j.WorkItemID, &domain.WorkItemPatch{FieldsPatch: patch})
+	if err != nil {
+		log.Warn("nexus job state not recorded on the item", "work_item", j.WorkItemID, "job", j.JobID, "err", err)
+		return
+	}
+	if item != nil {
+		item.Fields, item.UpdatedAt = updated.Fields, updated.UpdatedAt
+	}
+	_ = s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
+		WorkItemID: j.WorkItemID, ServiceType: "nexus_job", Adapter: "nexus", ExternalID: j.JobID, URL: j.WebURL,
+	})
+}
+
+// --- events ---
+
+// NexusEventData is the data object of a Nexus job event.
+type NexusEventData struct {
+	JobID       string                 `json:"job_id"`
+	State       string                 `json:"state"`
+	Labels      map[string]string      `json:"labels"`
+	Error       string                 `json:"error"`
+	ErrorDetail string                 `json:"error_detail"`
+	Links       map[string]string      `json:"links"`
+	Artifacts   []domain.NexusArtifact `json:"artifacts"`
+}
+
+// NexusEvent is one delivered Nexus job event.
+type NexusEvent struct {
+	WebhookID string
+	Type      string
+	Data      NexusEventData
+}
+
+// nexusWebURL returns the job's web link when it is absolute: Nexus has a
+// public URL. A relative link names no host Flow could give out.
+func nexusWebURL(links map[string]string) string {
+	w := strings.TrimSpace(links["web"])
+	if strings.HasPrefix(w, "https://") || strings.HasPrefix(w, "http://") {
+		return w
+	}
+	return ""
+}
+
+func nexusErrorText(code, detail string) string {
+	code, detail = strings.TrimSpace(code), strings.TrimSpace(detail)
+	switch {
+	case code != "" && detail != "":
+		return truncate(code+": "+detail, 600)
+	default:
+		return truncate(code+detail, 600)
+	}
+}
+
+// HandleNexusEvent records a Nexus job event on the job and its item. It
+// returns only when that is stored (or the event is not about a job of
+// Flow's); what follows (artifacts, result, transition) runs in the
+// background. An error means nothing reliable was stored: Nexus should send
+// the event again.
+func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
+	if s.nexus == nil {
+		return errors.New("nexus is not configured")
+	}
+	jobID := strings.TrimSpace(ev.Data.JobID)
+	if jobID == "" {
+		return nil
+	}
+	if _, err := s.store.GetNexusJob(ctx, jobID); errors.Is(err, domain.ErrNotFound) {
+		log.Info("nexus event about a job Flow did not submit; ignored", "job", jobID, "type", ev.Type, "webhook_id", ev.WebhookID)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev) })
+	if err != nil {
+		return err
+	}
+	item, err := s.store.GetWorkItem(ctx, updated.WorkItemID)
+	if err == nil {
+		s.recordNexusOnItem(ctx, item, updated)
+	}
+	if updated.ArtifactsKnown || domain.NexusJobTerminal(updated.State) {
+		s.settleNexusJobAsync(ctx, jobID)
+	}
+	return nil
+}
+
+// applyNexusEvent changes the job record by an event. Events may come out of
+// order and more than once: an ended job's state stays.
+func applyNexusEvent(j *domain.NexusJob, ev NexusEvent) {
+	if w := nexusWebURL(ev.Data.Links); w != "" {
+		j.WebURL = w
+	}
+	terminal := domain.NexusJobTerminal(j.State)
+	switch ev.Type {
+	case NexusEventFinished:
+		if !terminal && domain.NexusJobTerminal(ev.Data.State) {
+			j.State = ev.Data.State
+			j.Error = nexusErrorText(ev.Data.Error, ev.Data.ErrorDetail)
+		}
+	case NexusEventArtifactsReady:
+		j.Build = true
+		if !j.ArtifactsKnown {
+			j.Artifacts, j.ArtifactsKnown = ev.Data.Artifacts, true
+		}
+		if !terminal && ev.Data.State != "" && !domain.NexusJobTerminal(ev.Data.State) {
+			j.State = ev.Data.State
+		}
+	default:
+		if !terminal && ev.Data.State != "" && !domain.NexusJobTerminal(ev.Data.State) {
+			j.State = ev.Data.State
+		}
+	}
+}
+
+// applyNexusStatus changes the job record by what Nexus says about the job
+// (sync).
+func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus) {
+	j.Build = j.Build || st.Build
+	if !domain.NexusJobTerminal(j.State) || j.State == st.State {
+		j.State = st.State
+		if domain.NexusJobTerminal(st.State) {
+			j.Error = nexusErrorText(st.Error, st.ErrorDetail)
+		}
+	}
+	if !j.ArtifactsKnown && st.ArtifactsCollected {
+		j.Artifacts, j.ArtifactsKnown = st.Artifacts, true
+	}
+}
+
+// --- settling an ended job ---
+
+func (s *Service) settleNexusJobAsync(ctx context.Context, jobID string) {
+	ctx = context.WithoutCancel(ctx)
+	s.nexus.wg.Add(1)
+	go func() {
+		defer s.nexus.wg.Done()
+		s.runSettle(ctx, jobID, true)
+	}()
+}
+
+// runSettle settles the job, one run at a time per job: a call during a run
+// makes that run go once more. With retry, a failure is tried again after
+// each of the retry delays.
+func (s *Service) runSettle(ctx context.Context, jobID string, retry bool) error {
+	s.nexus.mu.Lock()
+	if r, ok := s.nexus.settling[jobID]; ok {
+		r.again = true
+		s.nexus.mu.Unlock()
+		return nil
+	}
+	run := &settleRun{}
+	s.nexus.settling[jobID] = run
+	s.nexus.mu.Unlock()
+	defer func() {
+		s.nexus.mu.Lock()
+		delete(s.nexus.settling, jobID)
+		s.nexus.mu.Unlock()
+	}()
+
+	var err error
+	attempt := 0
+	for {
+		s.nexus.mu.Lock()
+		run.again = false
+		s.nexus.mu.Unlock()
+		err = s.settleNexusJob(ctx, jobID)
+		if err != nil && retry && attempt < len(s.nexus.retryDelays) {
+			log.Warn("nexus job outcome not handled yet; trying again", "job", jobID, "err", err)
+			time.Sleep(s.nexus.retryDelays[attempt])
+			attempt++
+			continue
+		}
+		s.nexus.mu.Lock()
+		again := run.again
+		s.nexus.mu.Unlock()
+		if !again {
+			break
+		}
+	}
+	if err != nil {
+		log.Warn("nexus job outcome not handled; Flow tries again at its next start, or run flow items sync",
+			"job", jobID, "err", err)
+	}
+	return err
+}
+
+// settleNexusJob copies the artifacts, posts the result and takes the
+// success or failure transition of a job, each at most once. An error leaves
+// the rest for a later run.
+func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
+	j, err := s.store.GetNexusJob(ctx, jobID)
+	if err != nil || j.Settled {
+		return err
+	}
+	item, err := s.store.GetWorkItem(ctx, j.WorkItemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		_, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Settled = true })
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return err
+	}
+	terminal := domain.NexusJobTerminal(j.State)
+
+	// A build that ended without job.artifacts_ready (or before it came):
+	// read the list from the job.
+	if terminal && j.Build && j.State == domain.NexusJobDone && !j.ArtifactsKnown {
+		st, err := s.nexus.client.GetJob(ctx, jobID)
+		if err != nil {
+			return fmt.Errorf("read artifacts of %s: %w", jobID, err)
+		}
+		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) {
+			if !j.ArtifactsKnown {
+				j.Artifacts, j.ArtifactsKnown = st.Artifacts, true
+			}
+		}); err != nil {
+			return err
+		}
+		s.recordNexusOnItem(ctx, item, j)
+	}
+
+	if j.ArtifactsKnown && !j.ArtifactsPosted {
+		if len(j.Artifacts) > 0 {
+			if err := s.postNexusArtifacts(ctx, inst, item, j); err != nil {
+				return err
+			}
+		}
+		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.ArtifactsPosted = true }); err != nil {
+			return err
+		}
+	}
+	if !terminal {
+		return nil
+	}
+	if !j.ResultPosted {
+		if err := s.postNexusResult(ctx, inst, item, j); err != nil {
+			return err
+		}
+		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.ResultPosted = true }); err != nil {
+			return err
+		}
+	}
+	if !j.Transitioned {
+		if err := s.takeNexusTransition(ctx, inst, item, j); err != nil {
+			return err
+		}
+		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Transitioned = true }); err != nil {
+			return err
+		}
+	}
+	if !j.Settled && (!j.Build || j.State != domain.NexusJobDone || j.ArtifactsKnown) {
+		if _, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Settled = true }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nexusPermanent reports whether a transition error will not go away by
+// trying again: it is recorded instead.
+func nexusPermanent(err error) bool {
+	for _, e := range []error{
+		domain.ErrInvalidTransition, domain.ErrGuardDenied, domain.ErrInvalidGuard, domain.ErrGateRequiresApproval,
+		domain.ErrHookFailed, domain.ErrHandInRefused, domain.ErrChecksNotPassed, domain.ErrCommitNotApproved,
+		domain.ErrPermissionDenied, domain.ErrNotFound, domain.ErrValidation, domain.ErrInvalidState,
+	} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// takeNexusTransition takes the job's success or failure transition, if the
+// item still waits for the job. A transition that is refused is recorded on
+// the item; only an error worth retrying is returned.
+func (s *Service) takeNexusTransition(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob) error {
+	key := j.OnFailure
+	if j.State == domain.NexusJobDone {
+		key = j.OnSuccess
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type: domain.AuditEventNexusJobFinished, WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": j.JobID, "state": j.State, "transition_key": key}),
+	})
+	if key == "" {
+		return nil
+	}
+	skip := func(why string) {
+		log.Info("nexus job transition not taken", "work_item", item.ID, "job", j.JobID, "transition", key, "why", why)
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type: domain.AuditEventNexusTransitionSkipped, WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": j.JobID, "transition_key": key, "reason": why}),
+		})
+	}
+	if item.CurrentStepID != j.WaitStepID {
+		skip("the item no longer waits for the job")
+		return nil
+	}
+	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+	if err != nil {
+		return err
+	}
+	var trID string
+	for _, tr := range tmpl.Transitions {
+		if tr.Key == key && tr.FromStepID == j.WaitStepID {
+			trID = tr.ID
+			break
+		}
+	}
+	if trID == "" {
+		skip("no transition with this key leaves the step")
+		s.recordHookError(ctx, item, fmt.Errorf("nexus job %s %s: no transition %q leaves the item's step", j.JobID, j.State, key))
+		return nil
+	}
+	_, err = s.TransitionItem(ctx, TransitionRequest{
+		WorkItemID: item.ID, TransitionID: trID, ActorAgentID: nexusActor,
+		Reason: fmt.Sprintf("Nexus job %s %s", j.JobID, j.State),
+	})
+	if err == nil {
+		return nil
+	}
+	if !nexusPermanent(err) {
+		return err
+	}
+	skip(err.Error())
+	if latest, gerr := s.store.GetWorkItem(ctx, item.ID); gerr == nil {
+		item = latest
+	}
+	s.recordHookError(ctx, item, fmt.Errorf("nexus job %s %s: transition %q: %w", j.JobID, j.State, key, err))
+	return nil
+}
+
+// --- chat ---
+
+// nexusChannel is where the job's results go: the item's notify channel or
+// its Lead's (project) channel; never the worker.
+func (s *Service) nexusChannel(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem) string {
+	cfg, _ := runtimeConfig(inst)
+	return s.workerNotifyChannel(ctx, inst, cfg, item)
+}
+
+func nexusJobRef(j *domain.NexusJob) string {
+	if j.WebURL != "" {
+		return fmt.Sprintf("Nexus job %s (%s)", j.JobID, j.WebURL)
+	}
+	return "Nexus job " + j.JobID
+}
+
+func (s *Service) postNexusResult(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob) error {
+	channel := s.nexusChannel(ctx, inst, item)
+	if s.chat == nil || channel == "" {
+		log.Info("nexus job result not posted (no chat provider or channel)", "work_item", item.ID, "job", j.JobID)
+		return nil
+	}
+	var text string
+	switch j.State {
+	case domain.NexusJobDone:
+		text = fmt.Sprintf("✅ %s for %s is done.", nexusJobRef(j), itemLabel(item))
+	case domain.NexusJobCancelled:
+		text = fmt.Sprintf("⛔ %s for %s was cancelled.", nexusJobRef(j), itemLabel(item))
+	default:
+		text = fmt.Sprintf("❌ %s for %s failed", nexusJobRef(j), itemLabel(item))
+		if e := cleanText(j.Error, 400); e != "" {
+			text += ": " + e
+		}
+		text += "."
+	}
+	_, err := s.postNotice(ctx, inst, domain.ChatNotice{
+		Channel: channel, Content: text, Mentions: notifyMentions(inst, item),
+		IdempotencyKey: noticeKey("nexus:"+j.JobID+":result", channel),
+	}, map[string]any{"work_item_id": item.ID, "job_id": j.JobID})
+	return err
+}
+
+// attachableType reports whether a sniffed content type is worth attaching:
+// text, images, JSON and PDF. Other files (binaries) get a reference.
+func attachableType(ct string) bool {
+	ct = strings.ToLower(ct)
+	return strings.HasPrefix(ct, "text/") || strings.HasPrefix(ct, "image/") ||
+		strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "application/pdf")
+}
+
+// artifactName is an artifact's name as it can be shown in chat.
+func artifactName(name string) string {
+	return strings.ReplaceAll(cleanText(name, 200), "`", "'")
+}
+
+// postNexusArtifacts copies the job's artifacts into chat: each one the chat
+// service takes (within its size limit, not a binary) as an attachment, the
+// others as a reference for `nexus artifacts`. Only a failure to post
+// returns an error.
+func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob) error {
+	channel := s.nexusChannel(ctx, inst, item)
+	if s.chat == nil || channel == "" {
+		log.Info("nexus artifacts not posted (no chat provider or channel)", "work_item", item.ID, "job", j.JobID)
+		return nil
+	}
+	var limit int64
+	maxN := 0
+	att, ok := s.chat.(domain.ChatAttachments)
+	if ok {
+		if mc, err := att.MediaConfig(ctx); err != nil {
+			log.Warn("chat media config not read; artifacts are posted as references", "err", err)
+		} else if mc.Enabled {
+			limit, maxN = mc.MaxUploadBytes, mc.MaxAttachments
+			if maxN <= 0 || maxN > 10 {
+				maxN = 10
+			}
+		}
+	}
+	var ids, lines []string
+	refs := 0
+	for _, a := range j.Artifacts {
+		line := fmt.Sprintf("- `%s`: %d bytes, sha256 %s", artifactName(a.Name), a.Bytes, cleanText(a.SHA256, 64))
+		if limit > 0 && len(ids) < maxN && a.Bytes <= limit {
+			id, why := s.copyNexusArtifact(ctx, att, channel, j.JobID, a, limit)
+			if id != "" {
+				ids = append(ids, id)
+				lines = append(lines, line+" (attached)")
+				continue
+			}
+			if why != "" {
+				line += " (" + why + ")"
+			}
+		}
+		refs++
+		lines = append(lines, line)
+	}
+	text := fmt.Sprintf("📦 Artifacts of %s for %s:\n%s", nexusJobRef(j), itemLabel(item), strings.Join(lines, "\n"))
+	if refs > 0 {
+		text += fmt.Sprintf("\nDownload: `nexus artifacts %s -o DIR`", j.JobID)
+	}
+	_, err := s.postNotice(ctx, inst, domain.ChatNotice{
+		Channel: channel, Content: text, AttachmentIDs: ids,
+		IdempotencyKey: noticeKey("nexus:"+j.JobID+":artifacts", channel),
+	}, map[string]any{"work_item_id": item.ID, "job_id": j.JobID})
+	return err
+}
+
+// copyNexusArtifact streams one artifact from Nexus to a temporary file,
+// checking its size and sha256, and uploads it to chat unless it is a
+// binary. It returns the attachment ID, or why it was not attached.
+func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachments, channel, jobID string, a domain.NexusArtifact, limit int64) (string, string) {
+	ctx, cancel := context.WithTimeout(ctx, nexusArtifactTimeout)
+	defer cancel()
+	rc, err := s.nexus.client.OpenArtifact(ctx, jobID, a.Name)
+	if err != nil {
+		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
+		if errors.Is(err, domain.ErrNotFound) {
+			return "", "no longer in Nexus"
+		}
+		return "", "copy failed"
+	}
+	defer rc.Close()
+	f, err := os.CreateTemp("", "flow-nexus-artifact-*")
+	if err != nil {
+		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
+		return "", "copy failed"
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(rc, limit+1))
+	if err != nil {
+		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
+		return "", "copy failed"
+	}
+	if n != a.Bytes || !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), a.SHA256) {
+		log.Warn("nexus artifact does not match its size or sha256; not attached", "job", jobID, "artifact", a.Name, "bytes", n)
+		return "", "copy did not match its sha256"
+	}
+	head := make([]byte, 512)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", "copy failed"
+	}
+	hn, _ := io.ReadFull(f, head)
+	ct := http.DetectContentType(head[:hn])
+	if !attachableType(ct) {
+		return "", ""
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", "copy failed"
+	}
+	id, err := att.UploadAttachment(ctx, channel, path.Base(a.Name), ct, f, n)
+	if err != nil {
+		log.Warn("nexus artifact not uploaded to chat", "job", jobID, "artifact", a.Name, "err", err)
+		return "", "upload failed"
+	}
+	return id, ""
+}
+
+// --- start and sync ---
+
+// StartNexus runs once when Flow starts: it asks Nexus to send again what
+// Flow missed after the last stored event, and settles the jobs whose
+// outcome was not handled. Failures are logged; Flow runs on.
+func (s *Service) StartNexus(ctx context.Context) {
+	if s.nexus == nil {
+		return
+	}
+	s.nexus.wg.Add(1)
+	go func() {
+		defer s.nexus.wg.Done()
+		if sub := s.nexus.subscriptionID; sub != "" {
+			if n, err := s.store.CountNexusJobs(ctx); err != nil {
+				log.Warn("nexus replay not asked", "err", err)
+			} else if n > 0 {
+				after, err := s.store.LastNexusWebhookEvent(ctx, sub)
+				if err == nil {
+					var queued int
+					queued, err = s.nexus.client.ReplayWebhook(ctx, sub, after)
+					if err == nil {
+						log.Info("nexus replay asked", "subscription", sub, "after", after, "queued", queued)
+					}
+				}
+				if err != nil {
+					log.Warn("nexus replay failed; missed events come with flow items sync", "subscription", sub, "err", err)
+				}
+			}
+		}
+		jobs, err := s.store.ListUnsettledNexusJobs(ctx)
+		if err != nil {
+			log.Warn("nexus jobs not settled at start", "err", err)
+			return
+		}
+		for _, j := range jobs {
+			if domain.NexusJobTerminal(j.State) || j.ArtifactsKnown {
+				s.settleNexusJobAsync(ctx, j.JobID)
+			}
+		}
+	}()
+}
+
+// HasNexusJobs reports whether Flow submitted a Nexus job for the item.
+func (s *Service) HasNexusJobs(ctx context.Context, workItemID string) (bool, error) {
+	jobs, err := s.store.ListNexusJobsByWorkItem(ctx, workItemID)
+	return len(jobs) > 0, err
+}
+
+// SyncNexusJobs repairs an item's Nexus jobs by hand: it submits again a job
+// that failed to submit, reads every unsettled job once from Nexus and
+// handles the outcome of the ended ones. It returns the item, whether it
+// moved, and its jobs.
+func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain.WorkItem, bool, []*domain.NexusJob, error) {
+	if s.nexus == nil {
+		return nil, false, nil, fmt.Errorf("%w: nexus is not configured", domain.ErrRuntimeUnavailable)
+	}
+	item, err := s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	step := item.CurrentStepID
+	jobs, err := s.store.ListNexusJobsByWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	var errs []error
+	for _, j := range jobs {
+		if j.Settled {
+			continue
+		}
+		if j.State == domain.NexusJobSubmitFailed || j.State == domain.NexusJobSubmitting {
+			if len(j.Spec) == 0 {
+				errs = append(errs, fmt.Errorf("%s: %s", j.JobID, j.Error))
+				continue
+			}
+			s.sendNexusJob(ctx, inst, item, j)
+			continue
+		}
+		st, err := s.nexus.client.GetJob(ctx, j.JobID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
+			continue
+		}
+		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st) })
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		s.recordNexusOnItem(ctx, item, updated)
+		if updated.ArtifactsKnown || domain.NexusJobTerminal(updated.State) {
+			if err := s.runSettle(ctx, j.JobID, false); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
+			}
+		}
+	}
+	item, err = s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	jobs, err = s.store.ListNexusJobsByWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	return item, item.CurrentStepID != step, jobs, errors.Join(errs...)
+}

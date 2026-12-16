@@ -848,11 +848,27 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		OperationID: "sync-work-item",
 		Method:      http.MethodPost,
 		Path:        "/v1/items/{id}/sync",
-		Summary:     "Poll linked GitHub PR status and reconcile work item state",
+		Summary:     "Read the item's Nexus jobs once (submitting again a job that failed to submit) or its linked GitHub PR, and reconcile work item state",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*SyncWorkItemOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
+		}
+		if hasJobs, err := svc.HasNexusJobs(ctx, input.ID); err != nil {
+			return nil, mapDomainErr(err)
+		} else if hasJobs {
+			updated, transitioned, jobs, err := svc.SyncNexusJobs(ctx, input.ID)
+			if updated == nil {
+				return nil, mapDomainErr(err)
+			}
+			out := &SyncWorkItemOutput{}
+			out.Body.WorkItem = workItemToResponse(updated)
+			out.Body.Transitioned = transitioned
+			out.Body.NexusJobs = jobs
+			if err != nil {
+				out.Body.NexusErrors = err.Error()
+			}
+			return out, nil
 		}
 		updated, transitioned, err := svc.SyncGitHubPullRequest(ctx, input.ID, "system:github-sync")
 		if err != nil {

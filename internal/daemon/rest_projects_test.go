@@ -407,3 +407,24 @@ func (s *minimalFakeStore) GetTemplateByKey(context.Context, string) (*domain.Wo
 func (s *minimalFakeStore) GetInstanceByKey(context.Context, string) (*domain.WorkflowInstance, error) {
 	return nil, domain.ErrNotFound
 }
+func (*minimalFakeStore) CreateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*minimalFakeStore) GetNexusJob(context.Context, string) (*domain.NexusJob, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) UpdateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*minimalFakeStore) ListNexusJobsByWorkItem(context.Context, string) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) ListUnsettledNexusJobs(context.Context) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) CountNexusJobs(context.Context) (int, error) { return 0, nil }
+func (*minimalFakeStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {
+	return nil
+}
+func (*minimalFakeStore) HasNexusWebhookEvent(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (*minimalFakeStore) LastNexusWebhookEvent(context.Context, string) (string, error) {
+	return "", nil
+}

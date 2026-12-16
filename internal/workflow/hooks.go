@@ -167,6 +167,10 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 			if h.Action == "post_message" {
 				s.fireChatPostMessage(ctx, inst, h, item)
 			}
+		case "nexus":
+			if h.Action == "submit_job" {
+				s.submitNexusJob(ctx, inst, h, item, rec)
+			}
 		case "combine", "github", "git-forge":
 			if forgeBlocked {
 				continue

@@ -457,8 +457,16 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "sync <item-id>",
-		Short: "Poll the linked GitHub pull request and reconcile Flow work item state",
-		Args:  cobra.ExactArgs(1),
+		Short: "Read the item's Nexus jobs or linked GitHub pull request once and reconcile Flow work item state",
+		Long: `Read the item's Nexus jobs or linked GitHub pull request once and reconcile
+Flow work item state.
+
+An item with Nexus jobs is synced with Nexus: a job that failed to submit is
+submitted again under the same ID, every unsettled job is read once, and an
+ended job's artifacts and result are posted and its success or failure
+transition taken, as its webhook events would have done. Otherwise the linked
+GitHub pull request is read.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -467,6 +475,12 @@ func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
 			var res struct {
 				WorkItem     workItemVM `json:"work_item"`
 				Transitioned bool       `json:"transitioned"`
+				NexusJobs    []struct {
+					JobID string `json:"job_id"`
+					State string `json:"state"`
+					Error string `json:"error"`
+				} `json:"nexus_jobs"`
+				NexusErrors string `json:"nexus_errors"`
 			}
 			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/items/"+url.PathEscape(args[0])+"/sync", nil, &res)
 			if err != nil {
@@ -475,7 +489,22 @@ func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "synced %s step=%s transitioned=%t\n", res.WorkItem.ID, res.WorkItem.CurrentStepID, res.Transitioned)
+			out := c.OutOrStdout()
+			if _, err := fmt.Fprintf(out, "synced %s step=%s transitioned=%t\n", res.WorkItem.ID, res.WorkItem.CurrentStepID, res.Transitioned); err != nil {
+				return err
+			}
+			for _, j := range res.NexusJobs {
+				line := fmt.Sprintf("nexus job %s state=%s", j.JobID, j.State)
+				if j.Error != "" {
+					line += " error=" + oneLine(j.Error, 300)
+				}
+				if _, err := fmt.Fprintln(out, line); err != nil {
+					return err
+				}
+			}
+			if res.NexusErrors != "" {
+				_, err = fmt.Fprintln(c.ErrOrStderr(), "not synced: "+oneLine(res.NexusErrors, 600))
+			}
 			return err
 		},
 	}

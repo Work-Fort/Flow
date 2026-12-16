@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/stdwebhook"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+const testWebhookSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+type idleNexus struct{}
+
+func (idleNexus) SubmitJob(context.Context, json.RawMessage) (*domain.NexusJobStatus, error) {
+	return &domain.NexusJobStatus{State: "pending"}, nil
+}
+func (idleNexus) GetJob(context.Context, string) (*domain.NexusJobStatus, error) {
+	return nil, domain.ErrNotFound
+}
+func (idleNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
+	return nil, domain.ErrNotFound
+}
+func (idleNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
+
+func nexusWebhookServer(t *testing.T, configured bool) (*httptest.Server, domain.Store, *stdwebhook.Verifier) {
+	t.Helper()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	v, err := stdwebhook.NewVerifier(testWebhookSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := daemon.NexusWebhookConfig{Store: store}
+	if configured {
+		cfg.Verifier, cfg.SubscriptionID = v, "wh_flow"
+		cfg.Service = workflow.New(store, nil).WithNexus(idleNexus{}, "wh_flow")
+	}
+	srv := httptest.NewServer(daemon.HandleNexusWebhook(cfg))
+	t.Cleanup(srv.Close)
+	return srv, store, v
+}
+
+func postNexusEvent(t *testing.T, url string, v *stdwebhook.Verifier, id string, body []byte, at time.Time) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	req.Header.Set(stdwebhook.HeaderID, id)
+	req.Header.Set(stdwebhook.HeaderTimestamp, strconv.FormatInt(at.Unix(), 10))
+	req.Header.Set(stdwebhook.HeaderSignature, v.Sign(id, at, body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestNexusWebhook_NotConfigured(t *testing.T) {
+	srv, _, v := nexusWebhookServer(t, false)
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000001", []byte(`{}`), time.Now()); got != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", got)
+	}
+}
+
+func TestNexusWebhook_VerifiesAndDropsRepeats(t *testing.T) {
+	srv, store, v := nexusWebhookServer(t, true)
+	body := []byte(`{"type":"job.started","timestamp":"2026-12-16T18:00:00Z","data":{"job_id":"someone-elses","state":"running"}}`)
+	now := time.Now()
+
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000001", body, now); got != http.StatusNoContent {
+		t.Fatalf("first delivery: %d", got)
+	}
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000001", body, now.Add(time.Second)); got != http.StatusOK {
+		t.Fatalf("repeat: %d, want 200", got)
+	}
+	if last, _ := store.LastNexusWebhookEvent(context.Background(), "wh_flow"); last != "msg_flow_000000000001" {
+		t.Fatalf("last stored = %q", last)
+	}
+
+	other, _ := stdwebhook.NewVerifier("whsec_" + "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0")
+	for name, c := range map[string]struct {
+		id   string
+		v    *stdwebhook.Verifier
+		at   time.Time
+		want int
+	}{
+		"wrong secret":       {"msg_flow_000000000002", other, now, http.StatusUnauthorized},
+		"stale timestamp":    {"msg_flow_000000000002", v, now.Add(-time.Hour), http.StatusUnauthorized},
+		"other subscription": {"msg_other_000000000002", v, now, http.StatusUnprocessableEntity},
+	} {
+		if got := postNexusEvent(t, srv.URL, c.v, c.id, body, c.at); got != c.want {
+			t.Errorf("%s: status %d, want %d", name, got, c.want)
+		}
+	}
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000003", []byte(`not json`), now); got != http.StatusBadRequest {
+		t.Errorf("bad body: %d", got)
+	}
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000004", []byte(`{"type":"job.later"}`), now); got != http.StatusNoContent {
+		t.Errorf("unknown type: %d", got)
+	}
+}
