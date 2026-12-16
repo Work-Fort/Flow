@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+package sharkfin
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// keyPrefix starts Sharkfin's own API keys.
+const keyPrefix = "sfk_"
+
+// restClient calls Sharkfin's REST API. The released Sharkfin Go client cannot
+// send Sharkfin's own keys, nor the idempotency_key and mentions fields.
+type restClient struct {
+	baseURL string
+	apiKey  string
+	http    *http.Client
+	initErr error
+}
+
+func newRESTClient(cfg Config) restClient {
+	const timeout = 30 * time.Second
+	c := restClient{baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), apiKey: cfg.APIKey}
+	if cfg.ClientCertFile == "" && cfg.ClientKeyFile == "" {
+		c.http, c.initErr = flowauth.NewHTTPClient(cfg.CACertFile, timeout)
+		return c
+	}
+	tlsCfg, err := flowauth.ClientTLSConfig(cfg.ClientCertFile, cfg.ClientKeyFile, cfg.CACertFile)
+	if err != nil {
+		c.initErr = err
+		return c
+	}
+	tlsCfg.MinVersion = tls.VersionTLS12
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsCfg
+	c.http = &http.Client{Timeout: timeout, Transport: tr}
+	return c
+}
+
+// do sends body as JSON, unless it is nil, and decodes the response into out,
+// unless that is nil.
+func (c *restClient) do(ctx context.Context, method, path string, body, out any) error {
+	if c.initErr != nil {
+		return fmt.Errorf("sharkfin client: %w", c.initErr)
+	}
+	var payload io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("marshal sharkfin request: %w", err)
+		}
+		payload = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
+	if err != nil {
+		return fmt.Errorf("create sharkfin request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.apiKey != "" {
+		// Sharkfin takes its own keys only as bearer tokens, and keys of an
+		// outside identity service only as ApiKey-v1.
+		scheme := "ApiKey-v1 "
+		if strings.HasPrefix(c.apiKey, keyPrefix) {
+			scheme = "Bearer "
+		}
+		req.Header.Set("Authorization", scheme+c.apiKey)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read sharkfin response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		err := fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		switch resp.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %w", domain.ErrValidation, err)
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+		case http.StatusConflict:
+			return fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
+		}
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(respBody, out); err != nil {
+		return fmt.Errorf("decode sharkfin response: %w", err)
+	}
+	return nil
+}

@@ -129,8 +129,8 @@ type peerStub struct {
 }
 
 func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	_, key, _ := strings.Cut(r.Header.Get("Authorization"), " ") // Bearer or ApiKey-v1
-	if key != seedPeerKey {
+	// Like the real services, which take their own keys only as bearer tokens.
+	if r.Header.Get("Authorization") != "Bearer "+seedPeerKey {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
