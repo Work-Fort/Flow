@@ -121,7 +121,7 @@ func TestLoadValid(t *testing.T) {
 		{"helper", "helper", "work_item:write", true},
 		{"helper", "helper", "bot:manage", false},
 	} {
-		if got := p.Can(c.subject, c.username, nil, c.capability, "any", ""); got != c.want {
+		if got := p.Can(c.subject, c.username, nil, c.capability, policy.ProjectRef{ID: "prj_any", Name: "any"}, policy.ProjectRef{}); got != c.want {
 			t.Errorf("Can(%s/%s, %s) = %v, want %v", c.subject, c.username, c.capability, got, c.want)
 		}
 	}

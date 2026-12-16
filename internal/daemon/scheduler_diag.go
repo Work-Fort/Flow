@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 )
 
@@ -48,14 +49,18 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Scheduler/_diag"},
 	}, func(ctx context.Context, in *claimInput) (*claimOutput, error) {
-		if err := requireAuthz(ctx, authz, "agent:schedule", in.Body.Project); err != nil {
+		project, err := authz.ProjectFromRequest(ctx, in.Body.Project)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "agent:schedule", project); err != nil {
 			return nil, err
 		}
 		if sch == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "scheduler not configured")
 		}
 		ttl := time.Duration(in.Body.LeaseTTLSeconds) * time.Second
-		claim, err := sch.AcquireAgent(ctx, in.Body.Role, in.Body.Project, in.Body.WorkflowID, ttl)
+		claim, err := sch.AcquireAgent(ctx, in.Body.Role, project.Name, in.Body.WorkflowID, ttl)
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, err.Error())
 		}
@@ -81,7 +86,7 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Scheduler/_diag"},
 	}, func(ctx context.Context, in *releaseInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "agent:schedule", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "agent:schedule", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		if sch == nil {
@@ -121,7 +126,7 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		Summary:     "Internal: list audit events by workflow ID",
 		Tags:        []string{"Audit/_diag"},
 	}, func(ctx context.Context, in *listInput) (*listOutput, error) {
-		if err := requireAuthz(ctx, authz, "audit:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "audit:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		events, err := audit.ListAuditEventsByWorkflow(ctx, in.ID)

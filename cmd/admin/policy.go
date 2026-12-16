@@ -32,6 +32,9 @@ func newPolicyCmd() *cobra.Command {
 				}
 				failed := 0
 				for _, r := range results {
+					if r.Warning != "" {
+						fmt.Fprintf(c.ErrOrStderr(), "WARNING: %s: %s\n", r.Name, r.Warning)
+					}
 					if !r.Passed {
 						fmt.Fprintf(c.OutOrStdout(), "FAIL: %s (got %s, want %s)\n", r.Name, r.Got, r.Want)
 						failed++
@@ -57,6 +60,14 @@ func newPolicyCmd() *cobra.Command {
 			}, pol)
 			if err != nil {
 				return err
+			}
+			// The log goes to a file, so tell the person importing here too.
+			warnings, err := mgr.UnknownProjects(c.Context(), mgr.Current())
+			if err != nil {
+				fmt.Fprintf(c.ErrOrStderr(), "WARNING: could not check the project IDs in the policy: %v\n", err)
+			}
+			for _, w := range warnings {
+				fmt.Fprintf(c.ErrOrStderr(), "WARNING: %s\n", w)
 			}
 			fmt.Fprintf(c.OutOrStdout(), "imported policy revision %d (sha256 %s)\n", rev.Revision, rev.SHA256)
 			return nil

@@ -11,6 +11,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 type apiKeyResponse struct {
@@ -28,7 +29,7 @@ type CreateAPIKeyInput struct {
 	Body struct {
 		Name      string   `json:"name" doc:"Human-readable key label" minLength:"1"`
 		Principal string   `json:"principal" doc:"Principal name bound to the key" minLength:"1"`
-		Project   string   `json:"project,omitempty" doc:"Optional project name scope"`
+		Project   string   `json:"project,omitempty" doc:"Optional project scope (ID or name; stored as the name)"`
 		Groups    []string `json:"groups,omitempty" doc:"Optional policy groups"`
 		TTLHours  int      `json:"ttl_hours,omitempty" doc:"Optional lifetime in hours (0 = non-expiring)" minimum:"0"`
 	}
@@ -54,10 +55,15 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Keys"},
 	}, func(ctx context.Context, input *CreateAPIKeyInput) (*CreateAPIKeyOutput, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", input.Body.Project); err != nil {
+		// The key stores the project's name, which "self" rules look up.
+		project, err := authz.ProjectFromRequest(ctx, strings.TrimSpace(input.Body.Project))
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "bot:manage", project); err != nil {
 			return nil, err
 		}
-		if err := authz.GuardKeyIdentity(ctx, strings.TrimSpace(input.Body.Principal), strings.TrimSpace(input.Body.Project), input.Body.Groups); err != nil {
+		if err := authz.GuardKeyIdentity(ctx, strings.TrimSpace(input.Body.Principal), project, input.Body.Groups); err != nil {
 			return nil, mapDomainErr(err)
 		}
 		plaintext, keyID, keyHash, err := flowauth.GenerateKey()
@@ -77,7 +83,7 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 			ID:        keyID,
 			Name:      strings.TrimSpace(input.Body.Name),
 			Principal: strings.TrimSpace(input.Body.Principal),
-			Project:   strings.TrimSpace(input.Body.Project),
+			Project:   project.Name,
 			Groups:    groups,
 			KeyHash:   keyHash,
 			ExpiresAt: expiresAt,
@@ -99,7 +105,7 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 		Summary:     "List scoped Flow API keys",
 		Tags:        []string{"Keys"},
 	}, func(ctx context.Context, _ *struct{}) (*APIKeyListOutput, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "bot:manage", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		keys, err := store.ListAPIKeys(ctx)
@@ -121,7 +127,7 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Keys"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "bot:manage", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		if err := store.RevokeAPIKey(ctx, input.ID, time.Now().UTC()); err != nil {

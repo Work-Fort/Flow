@@ -46,7 +46,7 @@ func TestGuardKeyIdentityPrefixes(t *testing.T) {
 		{"human-sub", "ops-new", true},
 	} {
 		ctx := flowauth.ContextWithIdentity(context.Background(), flowauth.Identity{Subject: c.caller, Username: c.caller})
-		err := authz.GuardKeyIdentity(ctx, c.principal, "", nil)
+		err := authz.GuardKeyIdentity(ctx, c.principal, policy.ProjectRef{}, nil)
 		if c.ok && err != nil || !c.ok && !errors.Is(err, domain.ErrPermissionDenied) {
 			t.Errorf("%s minting %s: err = %v, want ok=%v", c.caller, c.principal, err, c.ok)
 		}

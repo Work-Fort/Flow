@@ -133,3 +133,140 @@ func TestDaemon_PolicyAndScopedKeyAuthz(t *testing.T) {
 		t.Fatalf("revoked key status = %d, want 401", rr.Code)
 	}
 }
+
+// A project created before ID-like names were refused may be named like the ID
+// of another one. It must not gain that project's rules.
+func TestPolicyProjectNamedLikeAnID(t *testing.T) {
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc_sdlc", Name: "sdlc"}); err != nil {
+		t.Fatal(err)
+	}
+	for id, name := range map[string]string{"prj_aaaaaaaa": "flow", "prj_bbbbbbbb": "prj_aaaaaaaa"} {
+		if err := store.CreateProject(ctx, &domain.Project{ID: id, Name: name, ChannelName: "#" + id, VocabularyID: "voc_sdlc"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	caps := []string{"project:read", "project:write", "audit:read", "bot:manage"}
+	offline := policy.Change{Caller: policy.Caller{Name: "cli", Offline: true}, Source: policy.RevisionImport}
+	mgr, err := policy.NewManager(ctx, store, nil, []string{"root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Replace(ctx, offline, &policy.Policy{Flow: []policy.Rule{
+		{Project: "prj_aaaaaaaa", Principals: []string{"rule-a"}, Capabilities: caps},
+		{Project: "prj_bbbbbbbb", Principals: []string{"rule-b"}, Capabilities: caps},
+		{Project: "self", Principals: []string{"own"}, Capabilities: caps},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := NewServer(ServerConfig{Store: store, Policy: mgr, Health: NewHealthService()})
+
+	tokens := map[string]string{}
+	// "own" holds a key scoped to the second project by its ID-like name.
+	for user, project := range map[string]string{"root": "", "rule-a": "", "rule-b": "", "own": "prj_aaaaaaaa"} {
+		plain, id, hash, err := flowauth.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateAPIKey(ctx, &domain.APIKey{ID: id, Name: user, Principal: user, Project: project, KeyHash: hash}); err != nil {
+			t.Fatal(err)
+		}
+		tokens[user] = plain
+	}
+	do := func(user, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tokens[user])
+		rr := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	for _, c := range []struct {
+		user, target, caller string
+		want                 bool
+	}{
+		{"rule-a", "prj_aaaaaaaa", "", true},
+		{"rule-a", "prj_bbbbbbbb", "", false},
+		{"rule-b", "prj_aaaaaaaa", "", false},
+		{"rule-b", "prj_bbbbbbbb", "", true},
+		{"own", "prj_aaaaaaaa", "prj_bbbbbbbb", false},
+		{"own", "prj_bbbbbbbb", "prj_bbbbbbbb", true},
+	} {
+		want := http.StatusForbidden
+		if c.want {
+			want = http.StatusOK
+		}
+		if rr := do(c.user, http.MethodGet, "/v1/projects/"+c.target, nil); rr.Code != want {
+			t.Errorf("%s GET %s = %d, want %d", c.user, c.target, rr.Code, want)
+		}
+		rr := do("root", http.MethodPost, "/v1/policy/check", map[string]any{
+			"username": c.user, "capability": "project:read", "target_project": c.target, "caller_project": c.caller,
+		})
+		var out struct {
+			Allowed bool `json:"allowed"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || rr.Code != http.StatusOK || out.Allowed != c.want {
+			t.Errorf("eval %+v = %d %s", c, rr.Code, rr.Body)
+		}
+	}
+
+	// Requests that take an ID or a name check the project that they then use:
+	// the value is an ID first, and audit events are stored under the name.
+	for project, name := range map[string]string{"prj_aaaaaaaa": "flow", "prj_bbbbbbbb": "prj_aaaaaaaa"} {
+		if err := store.RecordAuditEvent(ctx, &domain.AuditEvent{Type: domain.AuditEventAgentClaimed, AgentID: "ag_" + project, Project: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ user, project, name string }{
+		{"rule-a", "prj_aaaaaaaa", "flow"},
+		{"rule-a", "flow", "flow"},
+		{"rule-a", "prj_bbbbbbbb", ""},
+		{"rule-b", "prj_bbbbbbbb", "prj_aaaaaaaa"},
+		{"rule-b", "prj_aaaaaaaa", ""},
+	} {
+		audit := do(c.user, http.MethodGet, "/v1/audit?project_id="+c.project, nil)
+		mint := do(c.user, http.MethodPost, "/v1/keys", map[string]any{"name": "k", "principal": "agent-1", "project": " " + c.project})
+		if c.name == "" {
+			if audit.Code != http.StatusForbidden || mint.Code != http.StatusForbidden {
+				t.Errorf("%+v: audit = %d, mint = %d, want 403", c, audit.Code, mint.Code)
+			}
+			continue
+		}
+		var events struct {
+			Events []struct {
+				Project string `json:"project"`
+			} `json:"events"`
+		}
+		var key struct {
+			Key struct {
+				Project string `json:"project"`
+			} `json:"key"`
+		}
+		if err := json.Unmarshal(audit.Body.Bytes(), &events); err != nil || len(events.Events) != 1 || events.Events[0].Project != c.name {
+			t.Errorf("%+v: audit = %d %s", c, audit.Code, audit.Body)
+		}
+		if err := json.Unmarshal(mint.Body.Bytes(), &key); err != nil || key.Key.Project != c.name {
+			t.Errorf("%+v: mint = %d %s", c, mint.Code, mint.Body)
+		}
+	}
+
+	// Such a project can still be edited while it keeps its name.
+	if rr := do("rule-b", http.MethodPatch, "/v1/projects/prj_bbbbbbbb", map[string]any{"name": "prj_aaaaaaaa", "description": "x"}); rr.Code != http.StatusOK {
+		t.Errorf("edit without a rename = %d %s", rr.Code, rr.Body)
+	}
+	// A deleted or unknown project stays denied, except by "*".
+	if rr := do("rule-a", http.MethodGet, "/v1/projects/prj_cccccccc", nil); rr.Code != http.StatusForbidden {
+		t.Errorf("unknown project = %d, want 403", rr.Code)
+	}
+}

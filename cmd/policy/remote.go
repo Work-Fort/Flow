@@ -121,8 +121,8 @@ func newEvalCmd(do call) *cobra.Command {
 	cmd.Flags().StringVar(&subject, "subject", "", "Caller subject")
 	cmd.Flags().StringVar(&username, "username", "", "Caller username")
 	cmd.Flags().StringSliceVar(&groups, "group", nil, "Caller token group (repeatable)")
-	cmd.Flags().StringVar(&project, "project", "", "Target project")
-	cmd.Flags().StringVar(&callerProject, "caller-project", "", "Caller's own project")
+	cmd.Flags().StringVar(&project, "project", "", "Target project (ID or name)")
+	cmd.Flags().StringVar(&callerProject, "caller-project", "", "Caller's own project (ID or name)")
 	return cmd
 }
 
@@ -226,7 +226,7 @@ type ruleFlags struct {
 }
 
 func (r *ruleFlags) register(c *cobra.Command) {
-	c.Flags().StringVar(&r.project, "project", "", "Project pattern")
+	c.Flags().StringVar(&r.project, "project", "", "Project name or name pattern, project ID (exact), \"self\" or \"*\"")
 	c.Flags().StringSliceVar(&r.principals, "principal", nil, "Principal or group:<name> (repeatable)")
 	c.Flags().StringSliceVar(&r.capabilities, "capability", nil, "Capability (repeatable)")
 	c.Flags().StringVar(&r.description, "description", "", "Rule description")

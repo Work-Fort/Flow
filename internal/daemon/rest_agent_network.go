@@ -64,7 +64,7 @@ func registerAgentNetworkRoutes(api huma.API, svc *workflow.Service, authz *Auth
 	huma.Register(api, op("get-agent-network", http.MethodGet, "Get the proxy and extra certificates",
 		"Proxy user names and passwords are left out, so do not send the result back with PUT."),
 		func(ctx context.Context, _ *struct{}) (*agentNetworkOutput, error) {
-			if err := requireAuthz(ctx, authz, policy.CapProviderRead, ""); err != nil {
+			if err := requireAuthz(ctx, authz, policy.CapProviderRead, policy.ProjectRef{}); err != nil {
 				return nil, err
 			}
 			return respond(svc.GetAgentNetwork(ctx))
@@ -75,7 +75,7 @@ func registerAgentNetworkRoutes(api huma.API, svc *workflow.Service, authz *Auth
 	put.SkipValidateBody = true
 	put.MaxBodyBytes = maxNetworkBody + 1 // Huma refuses a body of exactly the limit
 	huma.Register(api, put, func(ctx context.Context, in *agentNetworkInput) (*agentNetworkOutput, error) {
-		if err := requireAuthz(ctx, authz, policy.CapProviderManage, ""); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapProviderManage, policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		b, err := decodeSecretBody[agentNetworkBody](in.RawBody, "the body must be a JSON object with no fields other than the strings http_proxy, https_proxy, no_proxy and ca_bundle")

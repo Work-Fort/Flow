@@ -228,6 +228,9 @@ func TestPolicyStore_CLI(t *testing.T) {
 	contains(run(true, "policy", "rules", "add", "--id", "r1", "--project", "flow",
 		"--principal", "group:team", "--capability", "work_item:write"), `"rule_id": "r1"`)
 	contains(run(true, "policy", "rules", "update", "r1", "--capability", "work_item:read"), `"revision": 5`)
+	run(false, "policy", "eval", "work_item:read", "--username", "agent-1", "--project", "flow")
+	expect(t, harness.NewClient(env.Daemon.BaseURL(), token), http.StatusCreated, "POST", "/v1/projects",
+		map[string]any{"name": "flow", "channel_name": "#flow"}, nil)
 	contains(run(true, "policy", "eval", "work_item:read", "--username", "agent-1", "--project", "flow"), `"allowed": true`)
 	run(false, "policy", "rules", "delete", "r1", "--expected-revision", "1")
 	contains(run(true, "policy", "rules", "delete", "r1"), `"revision": 6`)

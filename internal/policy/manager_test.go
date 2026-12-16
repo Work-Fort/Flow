@@ -2,11 +2,15 @@
 package policy_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
@@ -161,4 +165,71 @@ func TestManagerInactiveWithoutConfiguration(t *testing.T) {
 	if boot.Current() == nil || boot.Snapshot().Source != policy.SourceEmpty {
 		t.Fatal("bootstrap admin must activate an empty, default-deny policy")
 	}
+}
+
+func TestManagerWarnsAboutUnknownProjectIDs(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logged := func(when string, want bool) {
+		t.Helper()
+		if got := strings.Contains(logs.String(), "prj_gone"); got != want {
+			t.Errorf("%s: warning logged = %v, want %v: %s", when, got, want, logs.String())
+		}
+		if strings.Contains(logs.String(), "prj_here") {
+			t.Errorf("%s: warned about an existing project: %s", when, logs.String())
+		}
+		logs.Reset()
+	}
+
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := sqlite.Open(filepath.Join(dir, "flow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc_x", Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateProject(ctx, &domain.Project{ID: "prj_here", Name: "here", ChannelName: "#here", VocabularyID: "voc_x"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "permissions.hujson")
+	doc := `{"flow": [
+		{"project": "prj_here", "principals": ["a"], "capabilities": ["project:read"]},
+		{"project": "prj_gone", "principals": ["a"], "capabilities": ["project:read"]},
+		{"project": "no-such-name", "principals": ["a"], "capabilities": ["project:read"]}
+	]}`
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := policy.NewReloader(ctx, path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	m, err := policy.NewManager(ctx, store, file, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged("start with a file", true)
+
+	offline := policy.Change{Caller: policy.Caller{Name: "cli", Offline: true}, Source: policy.RevisionImport}
+	if _, err := m.Replace(ctx, offline, file.Current()); err != nil {
+		t.Fatal(err)
+	}
+	logged("import", true)
+	if w, err := m.UnknownProjects(ctx, m.Current()); err != nil || len(w) != 1 {
+		t.Errorf("UnknownProjects = %v, %v; want one", w, err)
+	}
+	if _, err := policy.NewManager(ctx, store, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	logged("start with a database policy", true)
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	logged("refresh without a new revision", false)
 }

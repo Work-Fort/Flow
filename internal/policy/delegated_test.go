@@ -118,7 +118,7 @@ func TestPolicyCapabilityImplication(t *testing.T) {
 		{"alice", CapPolicySuperAdmin, true},
 		{"lead-1", CapPolicyRead, false},
 	} {
-		if got := p.Can(c.user, c.user, nil, c.capability, "", ""); got != c.want {
+		if got := p.Can(c.user, c.user, nil, c.capability, ProjectRef{}, ProjectRef{}); got != c.want {
 			t.Errorf("Can(%s, %s) = %v, want %v", c.user, c.capability, got, c.want)
 		}
 	}

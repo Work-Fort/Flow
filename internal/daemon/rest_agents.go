@@ -21,7 +21,11 @@ func registerAgentRoutes(api huma.API, hive domain.HiveAgentClient, authz *Authz
 		Summary:     "List Hive pool agents (proxied)",
 		Tags:        []string{"Agents"},
 	}, func(ctx context.Context, in *AgentFilterInput) (*AgentListOutput, error) {
-		if err := requireAuthz(ctx, authz, "agent:read", in.Project); err != nil {
+		project, err := authz.ProjectFromRequest(ctx, in.Project)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "agent:read", project); err != nil {
 			return nil, err
 		}
 		records, err := hive.ListAgents(ctx, domain.HiveAgentFilter{
@@ -29,7 +33,7 @@ func registerAgentRoutes(api huma.API, hive domain.HiveAgentClient, authz *Authz
 			Assigned:   in.Assigned,
 			WorkflowID: in.WorkflowID,
 			Role:       in.Role,
-			Project:    in.Project,
+			Project:    project.Name,
 		})
 		if err != nil {
 			return nil, huma.NewError(http.StatusBadGateway, "hive: "+err.Error())

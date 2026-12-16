@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 // registerRuntimeDiagRoutes installs an internal-only diagnostic
@@ -50,7 +51,7 @@ func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver, authz *Aut
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Runtime/_diag"},
 	}, func(ctx context.Context, input *startInput) (*startOutput, error) {
-		if err := requireAuthz(ctx, authz, "agent:schedule", authz.ResolveProjectName(ctx, input.Body.ProjectID)); err != nil {
+		if err := requireAuthz(ctx, authz, "agent:schedule", authz.ResolveProject(ctx, input.Body.ProjectID)); err != nil {
 			return nil, err
 		}
 		if rt == nil {
@@ -106,7 +107,7 @@ func registerRuntimeDiagRoutes(api huma.API, rt domain.RuntimeDriver, authz *Aut
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Runtime/_diag"},
 	}, func(ctx context.Context, input *stopInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "agent:schedule", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "agent:schedule", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		if rt == nil {

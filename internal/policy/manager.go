@@ -49,6 +49,7 @@ const (
 // Store is the persistence Manager needs.
 type Store interface {
 	domain.PolicyStore
+	GetProject(ctx context.Context, id string) (*domain.Project, error)
 	RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 }
 
@@ -107,6 +108,9 @@ func NewManager(ctx context.Context, store Store, file *Reloader, bootstrapAdmin
 	if err := m.load(ctx); err != nil {
 		return nil, err
 	}
+	if m.db.Load() == nil && file.Current() != nil {
+		m.logUnknownProjects(ctx, file.Current(), file.path)
+	}
 	if m.db.Load() != nil && file != nil {
 		log.Info("database policy is active; --policy-file is ignored and can be removed", "path", file.path)
 	}
@@ -126,7 +130,9 @@ func (m *Manager) load(ctx context.Context) error {
 		return err
 	}
 	if cur := m.db.Load(); cur == nil || cur.revision != rev.Revision {
-		pol.warnIgnored(fmt.Sprintf("policy revision %d", rev.Revision))
+		source := fmt.Sprintf("policy revision %d", rev.Revision)
+		pol.warnIgnored(source)
+		m.logUnknownProjects(ctx, pol, source)
 	}
 	m.db.Store(&dbState{policy: pol, revision: rev.Revision, sha: rev.SHA256})
 	return nil
@@ -140,9 +146,50 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		return err
 	}
 	if m.db.Load() == nil && m.file != nil {
-		return m.file.Reload()
+		if err := m.file.Reload(); err != nil {
+			return err
+		}
+		m.logUnknownProjects(ctx, m.file.Current(), m.file.path)
 	}
 	return nil
+}
+
+// UnknownProjects describes every rule of p that names the ID of no existing
+// project. Such a rule grants nothing.
+func (m *Manager) UnknownProjects(ctx context.Context, p *Policy) ([]string, error) {
+	if p == nil {
+		return nil, nil
+	}
+	var out []string
+	missing := map[string]bool{}
+	for i, r := range p.Flow {
+		if !domain.LooksLikeProjectID(r.Project) {
+			continue
+		}
+		gone, checked := missing[r.Project]
+		if !checked {
+			_, err := m.store.GetProject(ctx, r.Project)
+			if err != nil && !errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("look up project %s: %w", r.Project, err)
+			}
+			gone = err != nil
+			missing[r.Project] = gone
+		}
+		if gone {
+			out = append(out, fmt.Sprintf("flow[%d] (id %q): no project has the ID %q; a rule by ID must give it exactly, without a pattern", i, r.ID, r.Project))
+		}
+	}
+	return out, nil
+}
+
+func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source string) {
+	warnings, err := m.UnknownProjects(ctx, p)
+	if err != nil {
+		log.Warn("could not check the project IDs in the policy", "source", source, "err", err)
+	}
+	for _, w := range warnings {
+		log.Warn("policy rule grants nothing", "source", source, "rule", w)
+	}
 }
 
 // BootstrapAdmins returns the principals that always hold every capability.
@@ -274,12 +321,13 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	}
 	m.db.Store(&dbState{policy: next, revision: rev.Revision, sha: rev.SHA256})
 	m.audit(ctx, rev, snap.Revision)
+	m.logUnknownProjects(ctx, next, fmt.Sprintf("policy revision %d", rev.Revision))
 	return rev, nil
 }
 
 func (m *Manager) can(p *Policy, c Caller, capability string) bool {
 	return IsBootstrapAdmin(m.bootstrap, c.Subject, c.Username) ||
-		p.Can(c.Subject, c.Username, c.Groups, capability, "", "")
+		p.Can(c.Subject, c.Username, c.Groups, capability, ProjectRef{}, ProjectRef{})
 }
 
 // IsBootstrapAdmin reports whether subject or username is a bootstrap admin.

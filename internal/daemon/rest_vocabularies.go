@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 func registerVocabularyRoutes(api huma.API, store domain.VocabularyStore, authz *AuthzService) {
@@ -18,7 +19,7 @@ func registerVocabularyRoutes(api huma.API, store domain.VocabularyStore, authz 
 		Summary:     "List vocabularies",
 		Tags:        []string{"Vocabularies"},
 	}, func(ctx context.Context, input *struct{}) (*VocabularyListOutput, error) {
-		if err := requireAuthz(ctx, authz, "vocabulary:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "vocabulary:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		vocs, err := store.ListVocabularies(ctx)
@@ -39,7 +40,7 @@ func registerVocabularyRoutes(api huma.API, store domain.VocabularyStore, authz 
 		Summary:     "Get a vocabulary by ID",
 		Tags:        []string{"Vocabularies"},
 	}, func(ctx context.Context, input *IDPathInput) (*VocabularyOutput, error) {
-		if err := requireAuthz(ctx, authz, "vocabulary:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "vocabulary:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		v, err := store.GetVocabulary(ctx, input.ID)
