@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/charmbracelet/log"
@@ -66,7 +67,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		}
 		// Auto-provision Sharkfin channel after the project row commits.
 		if chat != nil && !input.Body.ChannelAlreadyExists {
-			if err := chat.CreateChannel(ctx, input.Body.ChannelName, true); err != nil {
+			if err := chat.CreateChannel(ctx, input.Body.ChannelName, true); err != nil && !errors.Is(err, domain.ErrAlreadyExists) {
 				log.Warn("sharkfin channel create failed; project committed, channel skipped",
 					"project", p.ID, "channel", input.Body.ChannelName, "err", err)
 				_ = store.RecordAuditEvent(ctx, &domain.AuditEvent{

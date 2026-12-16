@@ -72,9 +72,13 @@ func messagesPath(channel string) string {
 	return "/api/v1/channels/" + url.PathEscape(channel) + "/messages"
 }
 
-// CreateChannel creates a channel in Sharkfin.
+// CreateChannel creates a channel in Sharkfin. It returns ErrAlreadyExists
+// when Sharkfin answers 409.
 func (a *Adapter) CreateChannel(ctx context.Context, name string, public bool) error {
 	if err := a.client.do(ctx, http.MethodPost, "/api/v1/channels", map[string]any{"name": name, "public": public}, nil); err != nil {
+		if errors.Is(err, domain.ErrInvalidState) {
+			err = fmt.Errorf("%w: %w", domain.ErrAlreadyExists, err)
+		}
 		return fmt.Errorf("sharkfin create channel %s: %w", name, err)
 	}
 	return nil
