@@ -350,6 +350,17 @@ type WorkerTeardown struct {
 	KeepWorkspace bool
 }
 
+// WorkerLog is the end of the log of a worker that ended normally.
+type WorkerLog struct {
+	WorkItemID string
+	// SpawnEventID is the worker_spawned event of the worker.
+	SpawnEventID string
+	Tail         string
+	// Error says why Tail is empty.
+	Error   string
+	SavedAt time.Time
+}
+
 // SpawnWait is what a queued worker start waits for.
 type SpawnWait string
 

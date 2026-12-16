@@ -134,6 +134,10 @@ type workerView struct {
 	CrashLogAvailable bool   `json:"crash_log_available"`
 	CrashLogSavedAt   string `json:"crash_log_saved_at"`
 	OperatorStopped   bool   `json:"operator_stopped"`
+	SavedLog          *struct {
+		Available   bool   `json:"available"`
+		WorkerEnded string `json:"worker_ended"`
+	} `json:"saved_log"`
 }
 
 func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
@@ -215,10 +219,21 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 		t.Fatalf("restart: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker restarted", func() bool { return inspect().State == "running" })
+	nexus.with(func() { nexus.logs = "working\n" })
 	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/worker/stop", nil, nil); err != nil || status != http.StatusOK {
 		t.Fatalf("stop: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker stopped", func() bool { w := inspect(); return w.State == "stopped" && w.OperatorStopped })
+	// The stopped worker's log replaced the crash log, also across a restart.
+	env.Daemon.Restart(t)
+	c = harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+	if w := inspect(); w.SavedLog == nil || !w.SavedLog.Available || w.SavedLog.WorkerEnded != "normal" {
+		t.Fatalf("saved log = %+v", w.SavedLog)
+	}
+	status, body, err = c.Do(http.MethodGet, "/v1/items/"+item.ID+"/worker/logs", nil, nil)
+	if err != nil || status != http.StatusOK || string(body) != "working\n" {
+		t.Fatalf("log of the stopped worker: status=%d body=%q err=%v", status, body, err)
+	}
 	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {
 		t.Fatalf("vms created = %d, want 2", n)
 	}

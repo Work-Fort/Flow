@@ -27,31 +27,37 @@ type workerStatusVM struct {
 
 // workerVM mirrors GET /v1/workers and GET /v1/items/{id}/worker.
 type workerVM struct {
-	WorkItemID        string          `json:"work_item_id"`
-	InstanceID        string          `json:"instance_id"`
-	Title             string          `json:"title"`
-	StepKey           string          `json:"step_key,omitempty"`
-	InWorkerSteps     bool            `json:"in_worker_steps"`
-	State             string          `json:"state"`
-	Live              *workerStatusVM `json:"live,omitempty"`
-	InspectError      string          `json:"inspect_error,omitempty"`
-	LastEvent         string          `json:"last_event,omitempty"`
-	LastEventAt       *time.Time      `json:"last_event_at,omitempty"`
-	SpawnedAt         *time.Time      `json:"spawned_at,omitempty"`
-	LastSpawnError    string          `json:"last_spawn_error,omitempty"`
-	SpawnQueue        *workerQueueVM  `json:"spawn_queue,omitempty"`
-	LastExitCode      *int            `json:"last_exit_code,omitempty"`
-	ExitReason        string          `json:"exit_reason,omitempty"`
-	ExitedAt          *time.Time      `json:"exited_at,omitempty"`
-	CrashLogAvailable bool            `json:"crash_log_available"`
-	CrashLogSavedAt   *time.Time      `json:"crash_log_saved_at,omitempty"`
-	CrashLogError     string          `json:"crash_log_error,omitempty"`
-	OperatorStopped   bool            `json:"operator_stopped"`
-	PendingTeardown   bool            `json:"pending_teardown"`
-	TeardownWedged    bool            `json:"teardown_wedged,omitempty"`
-	TeardownError     string          `json:"teardown_error,omitempty"`
+	WorkItemID      string          `json:"work_item_id"`
+	InstanceID      string          `json:"instance_id"`
+	Title           string          `json:"title"`
+	StepKey         string          `json:"step_key,omitempty"`
+	InWorkerSteps   bool            `json:"in_worker_steps"`
+	State           string          `json:"state"`
+	Live            *workerStatusVM `json:"live,omitempty"`
+	InspectError    string          `json:"inspect_error,omitempty"`
+	LastEvent       string          `json:"last_event,omitempty"`
+	LastEventAt     *time.Time      `json:"last_event_at,omitempty"`
+	SpawnedAt       *time.Time      `json:"spawned_at,omitempty"`
+	LastSpawnError  string          `json:"last_spawn_error,omitempty"`
+	SpawnQueue      *workerQueueVM  `json:"spawn_queue,omitempty"`
+	LastExitCode    *int            `json:"last_exit_code,omitempty"`
+	ExitReason      string          `json:"exit_reason,omitempty"`
+	ExitedAt        *time.Time      `json:"exited_at,omitempty"`
+	SavedLog        *workerLogVM    `json:"saved_log,omitempty"`
+	OperatorStopped bool            `json:"operator_stopped"`
+	PendingTeardown bool            `json:"pending_teardown"`
+	TeardownWedged  bool            `json:"teardown_wedged,omitempty"`
+	TeardownError   string          `json:"teardown_error,omitempty"`
 
 	AgentProvider *workerProviderVM `json:"agent_provider,omitempty"`
+}
+
+// workerLogVM describes the saved log of the latest worker.
+type workerLogVM struct {
+	Available   bool       `json:"available"`
+	WorkerEnded string     `json:"worker_ended"`
+	SavedAt     *time.Time `json:"saved_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 // workerProviderVM is the agent provider of a local worker.
@@ -202,7 +208,7 @@ func newItemsWorkerCmd(opts *cliOptions) *cobra.Command {
 func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect <item-id>",
-		Short: "Show a work item's worker state, last exit and spawn error",
+		Short: "Show a work item's worker state, last exit, saved log and spawn error",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
@@ -259,14 +265,13 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			if w.ExitedAt != nil {
 				row("EXITED", fmtTime(w.ExitedAt))
 			}
-			if w.CrashLogAvailable {
-				at := ""
-				if w.CrashLogSavedAt != nil {
-					at = " " + fmtTime(w.CrashLogSavedAt)
+			if l := w.SavedLog; l != nil {
+				what := strings.TrimSuffix("none: "+oneLine(l.Error, 300), ": ")
+				if l.Available {
+					what = strings.TrimSpace("saved "+fmtTimeIf(l.SavedAt)) + " (flow items worker logs " + w.WorkItemID + ")"
 				}
-				row("CRASH_LOG", "saved"+at+" (flow items worker logs "+w.WorkItemID+")")
-			} else if w.CrashLogError != "" {
-				row("CRASH_LOG", "none: "+oneLine(w.CrashLogError, 300))
+				row("SAVED_LOG", what)
+				row("SAVED_LOG_WORKER", map[string]string{"crashed": "crashed", "normal": "ended normally"}[l.WorkerEnded])
 			}
 			row("OPERATOR_STOPPED", map[bool]string{true: "true"}[w.OperatorStopped])
 			if w.PendingTeardown {
@@ -291,8 +296,20 @@ func newItemsWorkerLogsCmd(opts *cliOptions) *cobra.Command {
 	var follow bool
 	cmd := &cobra.Command{
 		Use:   "logs <item-id>",
-		Short: "Print a work item's worker logs (live, or the saved crash log once the worker is gone)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Print a work item's worker logs (live, or the saved end of the log once the worker is gone)",
+		Long: `Print the logs of a work item's worker.
+
+Once the worker is gone, this prints the end of its log as Flow saved it, with
+the time on stderr. Only the log of the latest worker is available:
+
+  crashed         the last 200 lines, at most 16 KiB
+  ended normally  the last 1000 lines, at most 64 KiB; use --tail to see more
+                  than 200. Flow reads it while the worker is being removed, so
+                  the very last lines can be missing. It is deleted 7 days after
+                  the item is closed.
+
+If no log was saved, the error says why.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			q := url.Values{}
 			q.Set("tail", strconv.Itoa(tail))
@@ -313,7 +330,11 @@ func newItemsWorkerLogsCmd(opts *cliOptions) *cobra.Command {
 				if v := resp.Header.Get("X-Flow-Log-Saved-At"); v != "" {
 					at = " at " + v
 				}
-				_, _ = fmt.Fprintf(c.ErrOrStderr(), "# worker is gone; showing the crash log Flow saved%s\n", at)
+				what := "worker crashed"
+				if resp.Header.Get("X-Flow-Log-Worker-Ended") == "normal" {
+					what = "worker ended normally"
+				}
+				_, _ = fmt.Fprintf(c.ErrOrStderr(), "# %s; showing the end of its log, saved by Flow%s\n", what, at)
 			}
 			n, err := io.Copy(c.OutOrStdout(), resp.Body)
 			if err == nil && n == 0 {

@@ -145,6 +145,9 @@ type workerState struct {
 	livenessInterval time.Duration
 	spawnGrace       time.Duration
 	now              func() time.Time
+
+	lastLogTimeout time.Duration
+	lastLogsPruned time.Time // only used by the reconciler
 }
 
 // WithWorkers enables ephemeral worker VMs for instances that carry a
@@ -162,6 +165,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		livenessInterval: DefaultWorkerLivenessInterval,
 		spawnGrace:       DefaultWorkerSpawnGrace,
 		now:              time.Now,
+		lastLogTimeout:   lastLogTimeout,
 	}
 	w.inspector, _ = launcher.(domain.WorkerInspector)
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
@@ -315,16 +319,19 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 	return s.attemptTeardown(ctx, inst, rec, transitionID)
 }
 
-// attemptTeardown makes one attempt and records its outcome. transitionID is
-// empty for attempts made by the reconciler. A start still queued for the item
-// is older than the teardown, so it is dropped, unless it is the reason to keep
-// the workspace.
+// attemptTeardown makes one attempt and records its outcome. The first attempt
+// saves the worker's log. transitionID is empty for attempts made by the
+// reconciler. A start still queued for the item is older than the teardown, so
+// it is dropped, unless it is the reason to keep the workspace.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
 	remove := s.workers.launcher.TeardownWorker
 	if !rec.KeepWorkspace {
 		s.dropQueuedSpawn(ctx, rec.WorkItemID)
 	} else if s.workers.releaser != nil {
 		remove = s.workers.releaser.ReleaseWorker
+	}
+	if rec.Attempts == 0 {
+		s.saveLastLog(ctx, rec)
 	}
 	s.workers.dropWatch(rec.WorkItemID)
 	err := remove(ctx, rec.WorkItemID, rec.NodeURL)
@@ -377,7 +384,8 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 // until ctx ends. The first pass ignores retry times, so a restart picks
 // everything up at once. It also runs the periodic worker liveness sweep and,
 // when the launcher supports it, checks a worker as soon as the runtime reports
-// it exited or reaped. What provider tests left behind is removed here, too.
+// it exited or reaped. What provider tests left behind and old worker logs are
+// removed here, too.
 func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duration) {
 	if s.workers == nil {
 		return
@@ -386,6 +394,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 		interval = DefaultTeardownReconcileInterval
 	}
 	s.sweepProviderTests(ctx)
+	s.pruneLastLogs(ctx)
 	s.ReconcileWorkerTeardowns(ctx, true)
 	s.retryQueuedSpawns(spawnWake{all: true})
 	t := time.NewTicker(interval)
@@ -404,6 +413,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 			return
 		case <-t.C:
 			s.sweepProviderTests(ctx)
+			s.pruneLastLogs(ctx)
 			s.ReconcileWorkerTeardowns(ctx, false)
 			s.retryQueuedSpawns(spawnWake{})
 		case <-liveness:

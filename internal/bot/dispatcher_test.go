@@ -315,4 +315,10 @@ func (*fakeStore) SetSentBackCommit(context.Context, *domain.SentBackCommit) err
 func (*fakeStore) GetSentBackCommit(context.Context, string) (*domain.SentBackCommit, error) {
 	return nil, domain.ErrNotFound
 }
-func (*fakeStore) DeleteSentBackCommit(context.Context, string) error { return nil }
+func (*fakeStore) DeleteSentBackCommit(context.Context, string) error    { return nil }
+func (*fakeStore) PutWorkerLog(context.Context, *domain.WorkerLog) error { return nil }
+func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
+func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }

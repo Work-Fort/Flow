@@ -82,6 +82,24 @@ not start.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
+#### Worker logs
+
+`flow items worker logs <item>` prints the live log of an item's worker. This and the following apply to both
+runtimes. Before Flow removes a worker, it saves the end of its log, and the command prints that once the worker is
+gone. `flow items worker inspect <item>` shows whether there is a saved log and whether its worker crashed or ended
+normally.
+
+| Worker | Saved | Kept |
+|---|---|---|
+| Crashed | Last 200 lines, at most 16 KiB | With the audit events |
+| Ended normally (hand-in, stop, restart) | Last 1000 lines, at most 64 KiB | Until 7 days after the item is closed |
+
+- Only the log of an item's latest worker is available.
+- Flow reads the log while it removes the worker, so the very last lines can be missing. If the runtime does not answer
+  within 10 seconds, the worker is removed without a saved log and the command says why.
+- Saved logs are stored unfiltered in Flow's database, including any secret the worker printed. Reading them needs
+  `work_item:read`, as for live logs.
+
 #### Agent providers
 
 An agent provider is a model service and the API key workers use for it. Flow stores providers in its database and

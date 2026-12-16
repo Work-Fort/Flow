@@ -204,7 +204,7 @@ func (s *Service) sendHeartbeat(ctx context.Context, st domain.WorkerStatus, ite
 func (s *Service) heartbeatTail(ctx context.Context, itemID, node string) string {
 	ctx, cancel := context.WithTimeout(ctx, workerHeartbeatTimeout)
 	defer cancel()
-	tail, reason := s.snapshotWorkerLogs(ctx, itemID, node)
+	tail, reason := s.snapshotWorkerLogs(ctx, itemID, node, crashLogTailLines, crashLogMaxBytes)
 	if tail == "" {
 		log.Debug("worker log tail not saved", "work_item", itemID, "reason", reason)
 	}

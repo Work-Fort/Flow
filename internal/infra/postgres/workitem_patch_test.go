@@ -15,3 +15,7 @@ func TestWorkerSpawnQueue(t *testing.T) {
 	storetest.RunWorkerSpawnQueue(t, openTestStore)
 	storetest.RunKeepWorkspace(t, openTestStore)
 }
+
+func TestWorkerLogs(t *testing.T) {
+	storetest.RunWorkerLogs(t, openTestStore)
+}

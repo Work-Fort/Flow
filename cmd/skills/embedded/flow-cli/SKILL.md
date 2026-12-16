@@ -44,15 +44,22 @@ flow policy import permissions.hujson  # policy:super_admin
 
 ## Ephemeral Workers
 
-Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the last 200 lines of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
+Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
 flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key), last exit, spawn errors
 flow items worker inspect <item-id> [--json]
-flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log, or says why there is none
+flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
 flow items worker stop <item-id>                         # remove the worker; no failure notice
 ```
+
+Once a worker is gone, `logs` prints the end of its log as Flow saved it, with the time on stderr. `inspect` shows as `SAVED_LOG` whether there is one, and as `SAVED_LOG_WORKER` whether that worker crashed or ended normally. Only the latest worker's log is available:
+
+- **Crashed:** the last 200 lines, at most 16 KiB.
+- **Ended normally** (hand-in, item moved out of the worker step, `stop`, `restart`): the last 1000 lines, at most 64 KiB; pass `--tail 1000` to see all of them. Flow reads the log while it removes the worker, so the very last lines can be missing. Flow deletes it 7 days after the item is closed.
+
+Logs contain whatever the worker printed, unfiltered.
 
 Reading needs `work_item:read` on the item's project; `restart` and `stop` need `instance:write`.
 
