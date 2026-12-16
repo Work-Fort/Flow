@@ -28,9 +28,11 @@ const RuntimeAdapterType = "runtime"
 // worker runtime alive when the instance config does not override it.
 var DefaultWorkerSteps = []string{"in_progress"}
 
-// DefaultWorkerEnv is the base environment for every worker VM: an unattached
-// Sharkfin identity (the worker reports through Flow, not chat) running the
-// Claude ACP agent.
+// DefaultWorkerEnv is the base environment for every worker VM running the
+// Claude ACP agent. The empty ADJUTANT_SHARKFIN_HANDLE means the worker claims
+// no role handle (such as @combine) at boot; it is still reachable on Sharkfin
+// under its own identity (ADJUTANT_AGENT_NAME), which follows its mentions and
+// DMs while it runs.
 func DefaultWorkerEnv() map[string]string {
 	return map[string]string{
 		"ADJUTANT_SHARKFIN_HANDLE": "",
