@@ -127,12 +127,13 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
-	// inspector, watcher, heartbeater, releaser and tester are the launcher's
+	// inspector, watcher, heartbeater, releaser, stopper and tester are the launcher's
 	// optional extensions (nil when it does not implement them).
 	inspector   domain.WorkerInspector
 	watcher     domain.WorkerEventWatcher
 	heartbeater domain.WorkerHeartbeater
 	releaser    domain.WorkerReleaser
+	stopper     domain.WorkerStopper
 	tester      domain.ProviderTester
 
 	testLimits providerTestLimits
@@ -150,6 +151,8 @@ type workerState struct {
 	now              func() time.Time
 
 	lastLogTimeout time.Duration
+	lastLogSettle  time.Duration
+	stopTimeout    time.Duration
 	lastLogsPruned time.Time // only used by the reconciler
 }
 
@@ -169,11 +172,14 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		spawnGrace:       DefaultWorkerSpawnGrace,
 		now:              time.Now,
 		lastLogTimeout:   lastLogTimeout,
+		lastLogSettle:    lastLogSettle,
+		stopTimeout:      workerStopTimeout,
 	}
 	w.inspector, _ = launcher.(domain.WorkerInspector)
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
 	w.heartbeater, _ = launcher.(domain.WorkerHeartbeater)
 	w.releaser, _ = launcher.(domain.WorkerReleaser)
+	w.stopper, _ = launcher.(domain.WorkerStopper)
 	w.tester, _ = launcher.(domain.ProviderTester)
 	s.workers = w
 	return s
@@ -323,7 +329,7 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 }
 
 // attemptTeardown makes one attempt and records its outcome. The first attempt
-// saves the worker's log. transitionID is empty for attempts made by the
+// stops the worker and saves its log. transitionID is empty for attempts made by the
 // reconciler. A start still queued for the item is older than the teardown, so
 // it is dropped, unless it is the reason to keep the workspace.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
@@ -334,7 +340,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 		remove = s.workers.releaser.ReleaseWorker
 	}
 	if rec.Attempts == 0 {
-		s.saveLastLog(ctx, rec)
+		s.stopAndSaveLog(ctx, rec)
 	}
 	s.workers.dropWatch(rec.WorkItemID)
 	err := remove(ctx, rec.WorkItemID, rec.NodeURL)

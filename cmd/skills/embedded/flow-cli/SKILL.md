@@ -61,7 +61,7 @@ flow items worker stop <item-id>                         # remove the worker; no
 Once a worker is gone, `logs` prints the end of its log as Flow saved it, with the time on stderr. `inspect` shows as `SAVED_LOG` whether there is one, and as `SAVED_LOG_WORKER` whether that worker crashed or ended normally. Only the latest worker's log is available:
 
 - **Crashed:** the last 200 lines, at most 16 KiB.
-- **Ended normally** (hand-in, item moved out of the worker step, `stop`, `restart`): the last 1000 lines, at most 64 KiB; pass `--tail 1000` to see all of them. Flow reads the log while it removes the worker, so the very last lines can be missing. Flow deletes it 7 days after the item is closed.
+- **Ended normally** (hand-in, item moved out of the worker step, `stop`, `restart`): the last 1000 lines, at most 64 KiB; pass `--tail 1000` to see all of them. It includes what the worker printed while it was being stopped (it gets 10 seconds), unless the runtime failed to stop it or to return the log afterwards. Flow deletes it 7 days after the item is closed.
 
 Logs contain whatever the worker printed, unfiltered.
 

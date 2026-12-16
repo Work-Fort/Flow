@@ -897,23 +897,42 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 // empty log when they did not capture the output, so an empty log needs a reason
 // too.
 func (s *Service) snapshotWorkerLogs(ctx context.Context, itemID, node string, maxLines, maxBytes int) (tail, reason string) {
+	r := s.readWorkerLogs(ctx, itemID, node, maxLines, maxBytes)
+	if r.tail != "" {
+		return r.tail, ""
+	}
+	return "", r.problem
+}
+
+// logRead is the result of reading a worker's log. problem says why tail is
+// empty, or that reading broke off after it.
+type logRead struct{ tail, problem string }
+
+func (r logRead) complete() bool { return r.tail != "" && r.problem == "" }
+
+func (s *Service) readWorkerLogs(ctx context.Context, itemID, node string, maxLines, maxBytes int) logRead {
 	rc, err := s.workers.inspector.WorkerLogs(ctx, itemID, node, domain.WorkerLogsOpts{Tail: maxLines})
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
-			return "", logReasonNotFound
+			return logRead{problem: logReasonNotFound}
 		}
-		return "", err.Error()
+		return logRead{problem: err.Error()}
 	}
 	defer rc.Close()
 	// Read more than we keep, in case the runtime ignores tail.
 	b, err := io.ReadAll(io.LimitReader(rc, 4<<20))
-	if err != nil && len(b) == 0 {
-		return "", err.Error()
+	var r logRead
+	if err != nil {
+		r.problem = err.Error()
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
-		return "", logReasonEmpty
+		if r.problem == "" {
+			r.problem = logReasonEmpty
+		}
+		return r
 	}
-	return boundTail(b, maxLines, maxBytes), ""
+	r.tail = boundTail(b, maxLines, maxBytes)
+	return r
 }
 
 // boundTail keeps at most maxLines trailing lines and maxBytes bytes of b,

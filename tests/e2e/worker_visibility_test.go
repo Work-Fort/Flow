@@ -23,6 +23,7 @@ type vmNexus struct {
 	vms      map[string]string // name -> state
 	exitCode int
 	logs     string
+	stopLog  []string // printed on stop: at once, and after the stop was answered
 	deleted  []string
 	created  int
 	limit    int // max_vms; 0 means unlimited
@@ -103,6 +104,10 @@ func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.vms[parts[2]] = "running"
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[1] == "vms" && parts[3] == "stop":
+		if n.vms[parts[2]] == "running" && len(n.stopLog) == 2 {
+			n.logs += n.stopLog[0]
+			time.AfterFunc(300*time.Millisecond, func() { n.with(func() { n.logs += n.stopLog[1] }) })
+		}
 		n.vms[parts[2]] = "stopped"
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodDelete:
@@ -219,19 +224,24 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 		t.Fatalf("restart: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker restarted", func() bool { return inspect().State == "running" })
-	nexus.with(func() { nexus.logs = "working\n" })
+	nexus.with(func() { nexus.logs, nexus.stopLog = "working\n", []string{"stopping\n", "summary\n"} })
 	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/worker/stop", nil, nil); err != nil || status != http.StatusOK {
 		t.Fatalf("stop: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker stopped", func() bool { w := inspect(); return w.State == "stopped" && w.OperatorStopped })
-	// The stopped worker's log replaced the crash log, also across a restart.
+	// The stopped worker's log replaced the crash log, with what it printed while
+	// it was stopping, although Flow restarts before it removes the worker.
 	env.Daemon.Restart(t)
 	c = harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+	eventually(t, "stopped worker removed", func() (gone bool) {
+		nexus.with(func() { gone = len(nexus.vms) == 0 })
+		return gone
+	})
 	if w := inspect(); w.SavedLog == nil || !w.SavedLog.Available || w.SavedLog.WorkerEnded != "normal" {
 		t.Fatalf("saved log = %+v", w.SavedLog)
 	}
 	status, body, err = c.Do(http.MethodGet, "/v1/items/"+item.ID+"/worker/logs", nil, nil)
-	if err != nil || status != http.StatusOK || string(body) != "working\n" {
+	if err != nil || status != http.StatusOK || string(body) != "working\nstopping\nsummary\n" {
 		t.Fatalf("log of the stopped worker: status=%d body=%q err=%v", status, body, err)
 	}
 	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {

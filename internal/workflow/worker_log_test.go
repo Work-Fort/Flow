@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -269,5 +270,178 @@ func TestLastLog_Retention(t *testing.T) {
 	f.svc.pruneLastLogs(ctx)
 	if _, _, err := readItemLogs(f.svc, domain.WorkerLogsOpts{}); !errors.Is(err, domain.ErrLogsUnavailable) {
 		t.Fatalf("after the retention time: err = %v", err)
+	}
+}
+
+// What a worker prints while it is being stopped is in its saved log, and
+// trouble with the stop or the log neither loses the earlier log nor keeps the
+// worker.
+func TestLastLog_AroundTheStop(t *testing.T) {
+	const early, full = "working\n", "working\nfinal summary\n"
+	for _, tc := range []struct {
+		name  string
+		setup func(f *livenessFixture)
+		want  string
+	}{
+		{"printed on stop", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) { f.l.set(func() { f.l.logs["wi_wk"] = full }) }
+		}, full},
+		{"printed on stop, arrives late", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) {
+				reads := 0
+				f.l.set(func() {
+					f.l.readLog = func(string) (io.Reader, bool) {
+						reads++
+						return strings.NewReader(full[:min(len(early)+6*(reads-1), len(full))]), true
+					}
+				})
+			}
+		}, full},
+		{"nothing printed on stop", func(*livenessFixture) {}, early},
+		{"stop fails", func(f *livenessFixture) { f.l.stopErr = errors.New("no answer") }, early},
+		{"stop fails after it took effect", func(f *livenessFixture) {
+			f.l.stopErr = errors.New("no answer")
+			f.l.onStop = func(context.Context) { f.l.set(func() { f.l.logs["wi_wk"] = full }) }
+		}, full},
+		{"stop times out", func(f *livenessFixture) {
+			f.svc.workers.stopTimeout = 20 * time.Millisecond
+			f.l.onStop = func(ctx context.Context) { <-ctx.Done() }
+		}, early},
+		{"log unreadable after the stop", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) { f.l.set(func() { f.l.logsErr = errors.New("boom") }) }
+		}, early},
+		{"log empty after the stop", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) { f.l.set(func() { f.l.logs["wi_wk"] = "" }) }
+		}, early},
+		{"log breaks off after the stop", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) {
+				f.l.set(func() {
+					f.l.readLog = func(string) (io.Reader, bool) {
+						return io.MultiReader(strings.NewReader("wor"), iotest.ErrReader(errors.New("reset"))), true
+					}
+				})
+			}
+		}, early},
+		{"one failed read after the stop", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) {
+				reads := 0
+				f.l.set(func() {
+					f.l.logs["wi_wk"] = full
+					f.l.readLog = func(string) (io.Reader, bool) {
+						reads++
+						return iotest.ErrReader(errors.New("reset")), reads == 1
+					}
+				})
+			}
+		}, full},
+		{"worker removed while it stops", func(f *livenessFixture) {
+			f.l.onStop = func(context.Context) { f.l.vanish("wi_wk") }
+		}, early},
+		{"log never settles", func(f *livenessFixture) {
+			f.svc.workers.lastLogTimeout = 100 * time.Millisecond
+			f.l.onStop = func(context.Context) {
+				reads := 0
+				f.l.set(func() {
+					f.l.readLog = func(string) (io.Reader, bool) {
+						reads++
+						return strings.NewReader(full + strings.Repeat("\n", reads)), true
+					}
+				})
+			}
+		}, ""},
+	} {
+		for _, keep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, keep workspace %v", tc.name, keep), func(t *testing.T) {
+				f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+				ctx := context.Background()
+				f.transition(t, "trn_df_start")
+				f.l.logs["wi_wk"] = early
+				tc.setup(f)
+				removed := "wi_wk@"
+				if keep {
+					removed = "keep:wi_wk@"
+					item, inst, _, _, _, err := f.svc.itemWorkerContext(ctx, "wi_wk")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := f.svc.attemptTeardown(ctx, inst, f.svc.putTeardown(ctx, item, "", true), ""); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					f.transition(t, "trn_df_review")
+				}
+				if f.l.stops != 1 || len(f.l.teardowns) != 1 || f.l.teardowns[0] != removed {
+					t.Fatalf("stops = %d, teardowns = %v; want one %s", f.l.stops, f.l.teardowns, removed)
+				}
+				if tc.want != "" {
+					f.wantSaved(t, tc.want, WorkerEndedNormally)
+				} else if b, _, err := readItemLogs(f.svc, domain.WorkerLogsOpts{}); err != nil || !strings.HasPrefix(b, full) {
+					t.Fatalf("logs = %q, %v", b, err)
+				}
+			})
+		}
+	}
+}
+
+// Flow restarts between the stop and the removal. The item is still in its
+// worker step, so only the teardown on record tells the stop from a crash.
+func TestLastLog_RestartBetweenStopAndRemoval(t *testing.T) {
+	f := newWatchFixture(t)
+	ctx := context.Background()
+	f.l.logs["wi_wk"] = "working\n"
+	item, inst, _, _, _, err := f.svc.itemWorkerContext(ctx, "wi_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	f.l.onStop = func(context.Context) {
+		stopped = true
+		f.l.set(func() { f.l.logs["wi_wk"] = "working\nsummary\n" })
+		restarted := f.newWatchedService()
+		code := 143
+		restarted.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventExited, WorkItemID: "wi_wk", VMName: "worker-wi_wk", VMID: "vm-1", ExitCode: &code})
+		restarted.SweepWorkerLiveness(ctx)
+		if len(f.l.teardowns) != 0 {
+			t.Errorf("the stop was handled as a crash: teardowns = %v", f.l.teardowns)
+		}
+		restarted.ReconcileWorkerTeardowns(ctx, true) // removes the worker
+		f.wantSaved(t, "working\nsummary\n", WorkerEndedNormally)
+	}
+	f.svc.queueTeardown(inst, item, "", "") // its removal finds nothing left
+
+	if !stopped || f.l.stops != 2 {
+		t.Fatalf("stops = %d", f.l.stops)
+	}
+	f.wantSaved(t, "working\nsummary\n", WorkerEndedNormally)
+	f.sweepAfter(time.Hour)
+	for _, typ := range []domain.AuditEventType{domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped} {
+		if evs, err := f.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: "ins_wk", EventType: string(typ)}); err != nil || len(evs) != 0 {
+			t.Errorf("%s events = %v, %v", typ, evs, err)
+		}
+	}
+	if len(f.l.spawns) != 1 {
+		t.Errorf("spawns = %d, want 1", len(f.l.spawns))
+	}
+	f.wantNotices(t, 0)
+}
+
+// A crashed worker is not stopped again, and a retried removal leaves the stop
+// to the runtime.
+func TestLastLog_StopsOnce(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	f.transition(t, "trn_df_start")
+	f.l.kill("wi_wk", 1, "")
+	f.svc.SweepWorkerLiveness(context.Background())
+	if f.l.stops != 0 || len(f.l.teardowns) != 1 {
+		t.Fatalf("crash: stops = %d, teardowns = %v", f.l.stops, f.l.teardowns)
+	}
+
+	f = newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	f.l.teardownErrs = []error{errors.New("busy")}
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	f.svc.ReconcileWorkerTeardowns(context.Background(), true)
+	if f.l.stops != 1 || len(f.l.teardowns) != 2 {
+		t.Fatalf("retry: stops = %d, teardowns = %v", f.l.stops, f.l.teardowns)
 	}
 }

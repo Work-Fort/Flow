@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,6 +30,10 @@ type statefulNexus struct {
 	// refuseVM, when set, is the 403 detail that answers POST /v1/vms.
 	refuseVM string
 	lastVM   map[string]any // last POST /v1/vms body
+	// stopBodies are the bodies of the stop requests; stopLog is what a VM
+	// prints when it is asked to stop.
+	stopBodies []string
+	stopLog    string
 	// lookups and cloned are the drive references looked up and cloned.
 	lookups, cloned []string
 	srv             *httptest.Server
@@ -41,6 +46,7 @@ type fakeDrive struct {
 
 type fakeVM struct {
 	ID, Name, State string
+	Logs            string
 }
 
 func newStatefulNexus(t *testing.T, drives ...string) *statefulNexus {
@@ -196,6 +202,13 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(http.StatusOK, map[string]string{"id": v.ID, "name": v.Name, "state": v.State})
+	case len(parts) == 4 && parts[1] == "vms" && parts[3] == "logs" && r.Method == http.MethodGet:
+		v := n.vm(parts[2])
+		if v == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, v.Logs)
 	case len(parts) == 4 && parts[1] == "vms" && r.Method == http.MethodPost:
 		v := n.vm(parts[2])
 		if v == nil {
@@ -210,11 +223,14 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			v.State = "running"
 		case "stop":
+			b, _ := io.ReadAll(r.Body)
+			n.stopBodies = append(n.stopBodies, string(b))
 			if v.State != "running" {
 				http.Error(w, "invalid state transition", http.StatusConflict)
 				return
 			}
 			v.State = "stopped"
+			v.Logs += n.stopLog
 		}
 		w.WriteHeader(http.StatusOK)
 	case len(parts) == 3 && parts[1] == "vms" && r.Method == http.MethodDelete:
@@ -614,5 +630,58 @@ func TestWorker_SpawnOnUnreachableNodeIsUnavailable(t *testing.T) {
 	d := New(Config{BaseURLs: []string{n.srv.URL}})
 	if _, err := d.SpawnWorker(context.Background(), workerSpec("")); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Fatalf("err = %v, want ErrRuntimeUnavailable", err)
+	}
+}
+
+func TestWorker_StopKeepsLogUntilTeardown(t *testing.T) {
+	const item, stop = "wi_6a4d6f5f", "POST /v1/vms/worker-wi-6a4d6f5f/stop"
+	empty := newStatefulNexus(t)
+	n := newStatefulNexus(t, "flow-state", "flow-secrets")
+	d := New(Config{BaseURLs: []string{empty.srv.URL, n.srv.URL}})
+	ctx := context.Background()
+	if err := d.StopWorker(ctx, item, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("no worker: err = %v", err)
+	}
+	if err := d.StopWorker(ctx, " ", ""); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("no item: err = %v", err)
+	}
+	if _, err := d.SpawnWorker(ctx, workerSpec(n.srv.URL)); err != nil {
+		t.Fatal(err)
+	}
+	vm := n.vms["worker-wi-6a4d6f5f"]
+	vm.Logs, n.stopLog = "working\n", "summary\n"
+
+	n.failures = map[string]bool{stop: true}
+	if err := d.StopWorker(ctx, item, ""); err == nil || vm.State != "running" {
+		t.Fatalf("failed stop: err = %v, state = %s", err, vm.State)
+	}
+	n.failures = nil
+	for range 2 { // the second time it has stopped already
+		if err := d.StopWorker(ctx, item, ""); err != nil || vm.State != "stopped" {
+			t.Fatalf("err = %v, state = %s", err, vm.State)
+		}
+	}
+	rc, err := d.WorkerLogs(ctx, item, "", domain.WorkerLogsOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, _ := io.ReadAll(rc); string(b) != "working\nsummary\n" {
+		t.Errorf("log = %q", b)
+	}
+	if n.drives["wrk-wi-6a4d6f5f"] == nil {
+		t.Error("the stop removed the workspace")
+	}
+
+	if err := d.TeardownWorker(ctx, item, n.srv.URL); err != nil || len(n.vms) != 0 {
+		t.Fatalf("teardown: %v, vms = %v", err, n.vms)
+	}
+	for _, b := range n.stopBodies {
+		if b != `{"grace_sec":10}` {
+			t.Errorf("stop body = %q", b)
+		}
+	}
+	if len(n.stopBodies) != 3 {
+		t.Errorf("stops = %d, want 3", len(n.stopBodies))
 	}
 }
