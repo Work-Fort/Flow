@@ -32,6 +32,9 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	// forget makes the next open run migration 016 and everything after it.
 	forget := func() {
 		t.Helper()
+		for _, q := range ForgetObjectKeys {
+			exec(q)
+		}
 		exec(`DROP TABLE sent_back_commits`)
 		exec(`DROP TABLE worker_logs`)
 		exec(`DROP TABLE release_hook_deliveries`)
@@ -117,12 +120,46 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	if err := goose.DownTo(db, "migrations", 15); err != nil {
 		t.Fatal(err)
 	}
-	if got := marked(template(again)); got != "trn_df_gate_close" {
+	// The store reads columns of later migrations (such as 023's keys), so
+	// read the downgraded database directly.
+	if got := markedInDB(t, db); got != "trn_df_gate_close" {
 		t.Errorf("close transitions after going down = %q", got)
 	}
 	if got := template(open(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("template after down and up = %+v\nwant %+v", got, want)
 	}
+}
+
+// markedInDB is marked for the dual-forge-sdlc template as stored in db.
+func markedInDB(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	list := func(query string) []string {
+		t.Helper()
+		rows, err := db.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const tpl = "'" + workflow.BuiltinDualForgeSDLCTemplateID + "'"
+	transitions := list(`SELECT id FROM transitions WHERE template_id = ` + tpl + ` AND name = 'Close Without Publishing' ORDER BY id`)
+	hooks := list(`SELECT transition_id FROM integration_hooks WHERE template_id = ` + tpl + ` AND action = 'close_without_publishing' ORDER BY transition_id`)
+	if !slices.Equal(transitions, hooks) {
+		t.Errorf("transitions %v, but marked %v", transitions, hooks)
+	}
+	return strings.Join(transitions, " ")
 }
 
 // approveGatePublishes approves the publish gate of a new item.

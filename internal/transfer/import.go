@@ -19,14 +19,16 @@ type RoleIndex map[string]string
 
 // TemplateFile mirrors the JSON schema for workflow templates.
 type TemplateFile struct {
-	SchemaVersion string            `json:"schema_version"`
-	Name          string            `json:"name"`
-	Description   string            `json:"description"`
-	Version       string            `json:"version"`
-	Steps         []StepFile        `json:"steps"`
-	Transitions   []TransitionFile  `json:"transitions"`
-	RoleMappings  []RoleMappingFile `json:"role_mappings"`
-	Hooks         []HookFile        `json:"integration_hooks"`
+	SchemaVersion string `json:"schema_version"`
+	// Key is the template's stable key; derived from Name when empty.
+	Key          string            `json:"key,omitempty"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description"`
+	Version      string            `json:"version"`
+	Steps        []StepFile        `json:"steps"`
+	Transitions  []TransitionFile  `json:"transitions"`
+	RoleMappings []RoleMappingFile `json:"role_mappings"`
+	Hooks        []HookFile        `json:"integration_hooks"`
 }
 
 type StepFile struct {
@@ -228,6 +230,7 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 
 	t := &domain.WorkflowTemplate{
 		ID:               templateID,
+		Key:              tf.Key,
 		Name:             tf.Name,
 		Description:      tf.Description,
 		Version:          version,

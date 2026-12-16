@@ -13,6 +13,8 @@ import (
 type TemplateStore interface {
 	CreateTemplate(ctx context.Context, t *WorkflowTemplate) error
 	GetTemplate(ctx context.Context, id string) (*WorkflowTemplate, error)
+	// GetTemplateByKey returns the template whose key is key, or ErrNotFound.
+	GetTemplateByKey(ctx context.Context, key string) (*WorkflowTemplate, error)
 	ListTemplates(ctx context.Context) ([]*WorkflowTemplate, error)
 	UpdateTemplate(ctx context.Context, t *WorkflowTemplate) error
 	DeleteTemplate(ctx context.Context, id string) error
@@ -25,6 +27,8 @@ type TemplateStore interface {
 type InstanceStore interface {
 	CreateInstance(ctx context.Context, i *WorkflowInstance) error
 	GetInstance(ctx context.Context, id string) (*WorkflowInstance, error)
+	// GetInstanceByKey returns the instance whose key is key, or ErrNotFound.
+	GetInstanceByKey(ctx context.Context, key string) (*WorkflowInstance, error)
 	ListInstances(ctx context.Context, teamID string) ([]*WorkflowInstance, error)
 	ListInstancesByProject(ctx context.Context, projectID string) ([]*WorkflowInstance, error)
 	UpdateInstance(ctx context.Context, i *WorkflowInstance) error
@@ -77,6 +81,8 @@ type ProjectStore interface {
 	CreateProject(ctx context.Context, p *Project) error
 	GetProject(ctx context.Context, id string) (*Project, error)
 	GetProjectByName(ctx context.Context, name string) (*Project, error)
+	// GetProjectByKey returns the project whose key is key, or ErrNotFound.
+	GetProjectByKey(ctx context.Context, key string) (*Project, error)
 	ListProjects(ctx context.Context) ([]*Project, error)
 	UpdateProject(ctx context.Context, p *Project) error
 	DeleteProject(ctx context.Context, id string) error
@@ -102,6 +108,8 @@ type VocabularyStore interface {
 	CreateVocabulary(ctx context.Context, v *Vocabulary) error
 	GetVocabulary(ctx context.Context, id string) (*Vocabulary, error)
 	GetVocabularyByName(ctx context.Context, name string) (*Vocabulary, error)
+	// GetVocabularyByKey returns the vocabulary whose key is key, or ErrNotFound.
+	GetVocabularyByKey(ctx context.Context, key string) (*Vocabulary, error)
 	ListVocabularies(ctx context.Context) ([]*Vocabulary, error)
 }
 

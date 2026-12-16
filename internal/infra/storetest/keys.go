@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// RunObjectKeys checks the keys of projects, vocabularies, templates and
+// instances: derived from names when not given, unique per kind, looked up by
+// key, and changed only when an update names a new one.
+func RunObjectKeys(t *testing.T, open func(t *testing.T) domain.Store) {
+	ctx := context.Background()
+	s := open(t)
+
+	mustOK := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmpl := func(id, name, key string) *domain.WorkflowTemplate {
+		return &domain.WorkflowTemplate{ID: id, Key: key, Name: name, Version: 1,
+			Steps: []domain.Step{{ID: id + "_s", TemplateID: id, Key: "start", Name: "Start", Type: domain.StepTypeTask}}}
+	}
+
+	// Templates: names are not unique, so keys get suffixes.
+	a, b, c := tmpl("tpl_a", "Flow SDLC", ""), tmpl("tpl_b", "flow sdlc", ""), tmpl("tpl_c", "Flow-SDLC!", "")
+	for _, x := range []*domain.WorkflowTemplate{a, b, c} {
+		mustOK(s.CreateTemplate(ctx, x))
+	}
+	for x, want := range map[*domain.WorkflowTemplate]string{a: "flow-sdlc", b: "flow-sdlc-2", c: "flow-sdlc-3"} {
+		if x.Key != want {
+			t.Errorf("template %s key = %q, want %q", x.ID, x.Key, want)
+		}
+		got, err := s.GetTemplateByKey(ctx, want)
+		if err != nil || got.ID != x.ID {
+			t.Errorf("GetTemplateByKey(%q) = %v, %v; want %s", want, got, err, x.ID)
+		}
+	}
+	if got, err := s.GetTemplate(ctx, "tpl_b"); err != nil || got.Key != "flow-sdlc-2" {
+		t.Errorf("GetTemplate key = %v, %v", got, err)
+	}
+	if err := s.CreateTemplate(ctx, tmpl("tpl_d", "Other", "flow-sdlc")); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("duplicate template key: err = %v, want ErrAlreadyExists", err)
+	}
+	if err := s.CreateTemplate(ctx, tmpl("tpl_d", "Other", "Not A Key")); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("invalid template key: err = %v, want ErrValidation", err)
+	}
+	if _, err := s.GetTemplateByKey(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown template key: err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetTemplateByKey(ctx, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("empty template key: err = %v, want ErrNotFound", err)
+	}
+	// An update without a key keeps it; one with a key changes it.
+	b.Key = ""
+	b.Name = "Renamed"
+	mustOK(s.UpdateTemplate(ctx, b))
+	if got, _ := s.GetTemplate(ctx, "tpl_b"); got.Key != "flow-sdlc-2" {
+		t.Errorf("update without key changed it to %q", got.Key)
+	}
+	b.Key = "renamed"
+	mustOK(s.UpdateTemplate(ctx, b))
+	if got, err := s.GetTemplateByKey(ctx, "renamed"); err != nil || got.ID != "tpl_b" {
+		t.Errorf("GetTemplateByKey(renamed) = %v, %v", got, err)
+	}
+	b.Key = "flow-sdlc"
+	if err := s.UpdateTemplate(ctx, b); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("update to a taken key: err = %v, want ErrAlreadyExists", err)
+	}
+	b.Key = "Bad Key"
+	if err := s.UpdateTemplate(ctx, b); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("update to an invalid key: err = %v, want ErrValidation", err)
+	}
+	if list, err := s.ListTemplates(ctx); err != nil || len(list) != 3 || list[0].Key == "" {
+		t.Errorf("ListTemplates = %v, %v; want 3 with keys", list, err)
+	}
+
+	// Vocabularies.
+	voc := &domain.Vocabulary{ID: "voc_a", Name: "SDLC"}
+	mustOK(s.CreateVocabulary(ctx, voc))
+	if voc.Key != "sdlc" {
+		t.Errorf("vocabulary key = %q", voc.Key)
+	}
+	if got, err := s.GetVocabularyByKey(ctx, "sdlc"); err != nil || got.ID != "voc_a" || got.Key != "sdlc" {
+		t.Errorf("GetVocabularyByKey = %v, %v", got, err)
+	}
+	if list, err := s.ListVocabularies(ctx); err != nil || len(list) != 1 || list[0].Key != "sdlc" {
+		t.Errorf("ListVocabularies = %v, %v", list, err)
+	}
+
+	// Projects.
+	p := &domain.Project{ID: "prj_a", Name: "Flow", ChannelName: "flow", VocabularyID: "voc_a"}
+	mustOK(s.CreateProject(ctx, p))
+	if p.Key != "flow" {
+		t.Errorf("project key = %q", p.Key)
+	}
+	q := &domain.Project{ID: "prj_b", Name: "Other", Key: "flow", ChannelName: "o", VocabularyID: "voc_a"}
+	if err := s.CreateProject(ctx, q); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("duplicate project key: err = %v", err)
+	}
+	q.Key = "other-project"
+	mustOK(s.CreateProject(ctx, q))
+	if got, err := s.GetProjectByKey(ctx, "other-project"); err != nil || got.ID != "prj_b" {
+		t.Errorf("GetProjectByKey = %v, %v", got, err)
+	}
+	q.Key = ""
+	mustOK(s.UpdateProject(ctx, q))
+	if got, _ := s.GetProject(ctx, "prj_b"); got.Key != "other-project" {
+		t.Errorf("project update without key changed it to %q", got.Key)
+	}
+	q.Key = "flow"
+	if err := s.UpdateProject(ctx, q); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("project update to a taken key: err = %v", err)
+	}
+
+	// Instances.
+	i1 := &domain.WorkflowInstance{ID: "ins_a", TemplateID: "tpl_a", TemplateVersion: 1, TeamID: "t", Name: "Infra queue", ProjectID: "prj_a"}
+	i2 := &domain.WorkflowInstance{ID: "ins_b", TemplateID: "tpl_a", TemplateVersion: 1, TeamID: "t", Name: "Infra queue"}
+	mustOK(s.CreateInstance(ctx, i1))
+	mustOK(s.CreateInstance(ctx, i2))
+	if i1.Key != "infra-queue" || i2.Key != "infra-queue-2" {
+		t.Errorf("instance keys = %q, %q", i1.Key, i2.Key)
+	}
+	if got, err := s.GetInstanceByKey(ctx, "infra-queue-2"); err != nil || got.ID != "ins_b" {
+		t.Errorf("GetInstanceByKey = %v, %v", got, err)
+	}
+	all, err := s.ListInstances(ctx, "")
+	mustOK(err)
+	byProject, err := s.ListInstancesByProject(ctx, "prj_a")
+	mustOK(err)
+	for _, inst := range append(all, byProject...) {
+		if inst.Key == "" {
+			t.Errorf("listed instance %s has no key", inst.ID)
+		}
+	}
+	i2.Key = "queue"
+	mustOK(s.UpdateInstance(ctx, i2))
+	if got, _ := s.GetInstance(ctx, "ins_b"); got.Key != "queue" {
+		t.Errorf("instance key after update = %q", got.Key)
+	}
+	i2.Key = "infra-queue"
+	if err := s.UpdateInstance(ctx, i2); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("instance update to a taken key: err = %v", err)
+	}
+
+	// Same-named objects created at once all get their own key.
+	const burst = 8
+	var wg sync.WaitGroup
+	errs := make([]error, burst)
+	keys := make([]string, burst)
+	for n := range burst {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			inst := &domain.WorkflowInstance{ID: fmt.Sprintf("ins_burst_%d", n), TemplateID: "tpl_a", TemplateVersion: 1, TeamID: "t", Name: "Burst"}
+			errs[n] = s.CreateInstance(ctx, inst)
+			keys[n] = inst.Key
+		}()
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for n := range burst {
+		if errs[n] != nil {
+			t.Errorf("concurrent create %d: %v", n, errs[n])
+		}
+		if seen[keys[n]] {
+			t.Errorf("concurrent creates share key %q", keys[n])
+		}
+		seen[keys[n]] = true
+	}
+}
+
+// RunKeyBackfill checks that upgrading to migration 023 gives every existing
+// project, vocabulary, template and instance a key from its name, with numeric
+// suffixes for names that collide (the oldest row keeps the plain key), and
+// that it never fails on existing data. db is the store's database; open opens
+// (and migrates) the store. forget undoes migration 023 so the next open runs
+// it again.
+func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store, forget func(t *testing.T)) {
+	ctx := context.Background()
+	s := open(t)
+	mustOK := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(n int) time.Time { return base.Add(time.Duration(n) * time.Hour) }
+
+	mustOK(s.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc_1", Name: "SDLC", CreatedAt: at(0)}))
+	// Created newest first, so the order of creation is not what decides.
+	for i, name := range []string{"Queue", "queue!", "QUEUE", "???", "Queue 2"} {
+		id := []string{"tpl_e", "tpl_d", "tpl_c", "tpl_b", "tpl_a"}[i]
+		mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: id, Name: name, Version: 1, CreatedAt: at(10 - i), UpdatedAt: at(10 - i)}))
+	}
+	mustOK(s.CreateProject(ctx, &domain.Project{ID: "prj_1", Name: "Flow", ChannelName: "flow", VocabularyID: "voc_1", CreatedAt: at(1)}))
+	mustOK(s.CreateProject(ctx, &domain.Project{ID: "prj_2", Name: "flow!", ChannelName: "flow2", VocabularyID: "voc_1", CreatedAt: at(2)}))
+	for i, id := range []string{"ins_1", "ins_2", "ins_3"} {
+		mustOK(s.CreateInstance(ctx, &domain.WorkflowInstance{ID: id, TemplateID: "tpl_a", TemplateVersion: 1, TeamID: "t", Name: "Infra", CreatedAt: at(i), UpdatedAt: at(i)}))
+	}
+
+	forget(t)
+	upgraded := open(t)
+
+	want := map[string]string{
+		// tpl_a "Queue 2" is the oldest; "queue-2" is then taken when tpl_d
+		// ("queue!", third oldest) would get it, so it goes on to -3.
+		"tpl_a": "queue-2", "tpl_b": "template", "tpl_c": "queue", "tpl_d": "queue-3", "tpl_e": "queue-4",
+	}
+	for id, key := range want {
+		got, err := upgraded.GetTemplate(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Key != key {
+			t.Errorf("template %s (%q) key = %q, want %q", id, got.Name, got.Key, key)
+		}
+	}
+	for id, key := range map[string]string{"prj_1": "flow", "prj_2": "flow-2"} {
+		if got, err := upgraded.GetProject(ctx, id); err != nil || got.Key != key {
+			t.Errorf("project %s key = %v, %v; want %q", id, got, err, key)
+		}
+	}
+	for id, key := range map[string]string{"ins_1": "infra", "ins_2": "infra-2", "ins_3": "infra-3"} {
+		if got, err := upgraded.GetInstance(ctx, id); err != nil || got.Key != key {
+			t.Errorf("instance %s key = %v, %v; want %q", id, got, err, key)
+		}
+	}
+	if got, err := upgraded.GetVocabularyByKey(ctx, "sdlc"); err != nil || got.ID != "voc_1" {
+		t.Errorf("vocabulary by key = %v, %v", got, err)
+	}
+	// New objects keep getting free keys next to the backfilled ones.
+	n := &domain.WorkflowTemplate{ID: "tpl_new", Name: "queue", Version: 1}
+	mustOK(upgraded.CreateTemplate(ctx, n))
+	if n.Key != "queue-5" {
+		t.Errorf("new template key = %q, want queue-5", n.Key)
+	}
+	// Opening again changes nothing.
+	again := open(t)
+	if got, _ := again.GetTemplate(ctx, "tpl_a"); got.Key != "queue-2" {
+		t.Errorf("reopen changed key to %q", got.Key)
+	}
+	var empty int
+	for _, table := range []string{"projects", "vocabularies", "workflow_templates", "workflow_instances"} {
+		mustOK(db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE key = ''`).Scan(&empty))
+		if empty != 0 {
+			t.Errorf("%s: %d rows without a key", table, empty)
+		}
+	}
+}
+
+// ForgetObjectKeys lists the statements that undo migration 023 (object
+// keys), for tests that rerun migrations from before it.
+var ForgetObjectKeys = []string{
+	`DROP INDEX workflow_instances_key_idx`,
+	`DROP INDEX workflow_templates_key_idx`,
+	`DROP INDEX vocabularies_key_idx`,
+	`DROP INDEX projects_key_idx`,
+	`ALTER TABLE workflow_instances DROP COLUMN key`,
+	`ALTER TABLE workflow_templates DROP COLUMN key`,
+	`ALTER TABLE vocabularies DROP COLUMN key`,
+	`ALTER TABLE projects DROP COLUMN key`,
+}

@@ -11,13 +11,14 @@ import (
 // --- shared input ---
 
 type IDPathInput struct {
-	ID string `path:"id" doc:"Resource ID"`
+	ID string `path:"id" doc:"Resource ID (projects, vocabularies, templates and instances also take their key)"`
 }
 
 // --- templates ---
 
 type templateResponse struct {
 	ID          string          `json:"id"`
+	Key         string          `json:"key"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Version     int             `json:"version"`
@@ -83,6 +84,7 @@ type externalLinkResponse struct {
 
 type templateDetailResponse struct {
 	ID               string               `json:"id"`
+	Key              string               `json:"key"`
 	Name             string               `json:"name"`
 	Description      string               `json:"description"`
 	Version          int                  `json:"version"`
@@ -105,6 +107,7 @@ type TemplateListOutput struct {
 type CreateTemplateInput struct {
 	Body struct {
 		Name        string          `json:"name" doc:"Template name" minLength:"1"`
+		Key         string          `json:"key,omitempty" doc:"Stable key, unique among templates: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
 		Description string          `json:"description,omitempty" doc:"Template description"`
 		UIConfig    json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
 	}
@@ -114,6 +117,7 @@ type PatchTemplateInput struct {
 	ID   string `path:"id"`
 	Body struct {
 		Name        string `json:"name,omitempty" doc:"Template name"`
+		Key         string `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
 		Description string `json:"description,omitempty" doc:"Template description"`
 		// Steps, when non-nil, REPLACES the template's step set.
 		// Each Step's TemplateID is overwritten with the URL path's id.
@@ -163,6 +167,7 @@ type transitionInput struct {
 
 type instanceResponse struct {
 	ID                 string                `json:"id"`
+	Key                string                `json:"key"`
 	TemplateID         string                `json:"template_id"`
 	TemplateVersion    int                   `json:"template_version"`
 	TeamID             string                `json:"team_id"`
@@ -189,10 +194,11 @@ type ListInstancesInput struct {
 
 type CreateInstanceInput struct {
 	Body struct {
-		TemplateID         string                `json:"template_id" doc:"Template ID" minLength:"1"`
+		TemplateID         string                `json:"template_id" doc:"Template ID or key" minLength:"1"`
 		TeamID             string                `json:"team_id" doc:"Team ID" minLength:"1"`
-		ProjectID          string                `json:"project_id,omitempty" doc:"Project ID (optional — links instance to a project)"`
+		ProjectID          string                `json:"project_id,omitempty" doc:"Project ID or key (optional — links instance to a project)"`
 		Name               string                `json:"name" doc:"Instance name" minLength:"1"`
+		Key                string                `json:"key,omitempty" doc:"Stable key, unique among instances: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Adapter integration configs"`
 		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
 	}
@@ -202,6 +208,7 @@ type PatchInstanceInput struct {
 	ID   string `path:"id"`
 	Body struct {
 		Name               string                `json:"name,omitempty" doc:"Instance name"`
+		Key                string                `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
 		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
 		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
@@ -293,7 +300,7 @@ type PatchWorkItemInput struct {
 type TransitionWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		TransitionID string `json:"transition_id" doc:"Transition ID" minLength:"1"`
+		TransitionID string `json:"transition_id" doc:"Transition ID, or the transition's key within the item's template" minLength:"1"`
 		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Actor agent ID (defaults to authenticated caller)"`
 		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Actor role ID"`
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition. Required to close an item without publishing."`
@@ -371,6 +378,7 @@ type SyncWorkItemOutput struct {
 
 type projectResponse struct {
 	ID            string    `json:"id"`
+	Key           string    `json:"key"`
 	Name          string    `json:"name"`
 	Description   string    `json:"description,omitempty"`
 	TemplateID    string    `json:"template_id,omitempty"`
@@ -392,10 +400,11 @@ type ProjectListOutput struct {
 type CreateProjectInput struct {
 	Body struct {
 		Name                 string `json:"name" doc:"Project name" minLength:"1"`
+		Key                  string `json:"key,omitempty" doc:"Stable key, unique among projects: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
 		Description          string `json:"description,omitempty" doc:"Project description"`
-		TemplateID           string `json:"template_id,omitempty" doc:"Workflow template ID"`
+		TemplateID           string `json:"template_id,omitempty" doc:"Workflow template ID or key"`
 		ChannelName          string `json:"channel_name" doc:"Sharkfin channel name" minLength:"1"`
-		VocabularyID         string `json:"vocabulary_id,omitempty" doc:"Vocabulary ID (defaults to SDLC)"`
+		VocabularyID         string `json:"vocabulary_id,omitempty" doc:"Vocabulary ID or key (defaults to SDLC)"`
 		RetentionDays        *int   `json:"retention_days,omitempty" doc:"Audit log retention in days (nil = permanent)"`
 		ChannelAlreadyExists bool   `json:"channel_already_exists,omitempty" doc:"Skip CreateChannel call (use when channel was already created)"`
 	}
@@ -405,10 +414,11 @@ type PatchProjectInput struct {
 	ID   string `path:"id"`
 	Body struct {
 		Name          string `json:"name,omitempty" doc:"Project name"`
+		Key           string `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
 		Description   string `json:"description,omitempty" doc:"Project description"`
-		TemplateID    string `json:"template_id,omitempty" doc:"Workflow template ID"`
+		TemplateID    string `json:"template_id,omitempty" doc:"Workflow template ID or key"`
 		ChannelName   string `json:"channel_name,omitempty" doc:"Sharkfin channel name"`
-		VocabularyID  string `json:"vocabulary_id,omitempty" doc:"Vocabulary ID"`
+		VocabularyID  string `json:"vocabulary_id,omitempty" doc:"Vocabulary ID or key"`
 		RetentionDays *int   `json:"retention_days,omitempty" doc:"Audit log retention in days (nil = permanent)"`
 		// ClearRetentionDays when true resets retention_days to NULL (permanent).
 		ClearRetentionDays bool `json:"clear_retention_days,omitempty" doc:"Set to true to remove the retention window"`
@@ -462,6 +472,7 @@ type vocabularyEventResponse struct {
 
 type vocabularyResponse struct {
 	ID           string                    `json:"id"`
+	Key          string                    `json:"key"`
 	Name         string                    `json:"name"`
 	Description  string                    `json:"description,omitempty"`
 	ReleaseEvent string                    `json:"release_event,omitempty"`

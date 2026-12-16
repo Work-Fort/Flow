@@ -17,6 +17,10 @@ Flags and configuration resolve in strict order:
 
 Token and credentials files are re-read dynamically on each command and accept raw tokens (`flk_...` or OIDC JWT) or JSON (`{"token":"..."}` / `{"api_key":"..."}`).
 
+## IDs and keys
+
+Projects, vocabularies, templates and instances have a stable `key` (lowercase letters, digits, `-`, `_`; unique per kind) next to their ID. Every command that takes one of them takes its ID or its key (an ID wins), and `--transition` takes a transition's ID or its key in the item's template. `create` derives a key from the name unless you pass `--key`.
+
 ## Common Verbs
 
 ```sh

@@ -53,6 +53,7 @@ func newHealthCmd() *cobra.Command {
 
 type templateItem struct {
 	ID          string    `json:"id"`
+	Key         string    `json:"key"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Version     int       `json:"version"`
@@ -114,9 +115,9 @@ func newTemplatesListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tNAME\tVERSION\tDESCRIPTION")
+			_, _ = fmt.Fprintln(tw, "ID\tKEY\tNAME\tVERSION\tDESCRIPTION")
 			for _, t := range items {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", t.ID, t.Name, t.Version, oneLine(t.Description, 60))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", t.ID, t.Key, t.Name, t.Version, oneLine(t.Description, 60))
 			}
 			return tw.Flush()
 		},
@@ -125,7 +126,7 @@ func newTemplatesListCmd(opts *cliOptions) *cobra.Command {
 
 func newTemplatesGetCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "get <template-id>",
+		Use:   "get <template-id-or-key>",
 		Short: "Show workflow template details",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -142,15 +143,15 @@ func newTemplatesGetCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintf(tw, "ID\t%s\nNAME\t%s\nVERSION\t%d\nSTEPS\t%d\nTRANSITIONS\t%d\n",
-				item.ID, item.Name, item.Version, len(item.Steps), len(item.Transitions))
+			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nVERSION\t%d\nSTEPS\t%d\nTRANSITIONS\t%d\n",
+				item.ID, item.Key, item.Name, item.Version, len(item.Steps), len(item.Transitions))
 			return tw.Flush()
 		},
 	}
 }
 
 func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
-	var name, desc, uiInline, uiFile string
+	var name, key, desc, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create an empty workflow template",
@@ -159,6 +160,9 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 			payload := map[string]any{
 				"name":        name,
 				"description": desc,
+			}
+			if key != "" {
+				payload["key"] = key
 			}
 			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
 			if err != nil {
@@ -184,6 +188,7 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Template name (required)")
+	cmd.Flags().StringVar(&key, "key", "", "Stable template key (derived from the name if omitted)")
 	cmd.Flags().StringVar(&desc, "description", "", "Template description")
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("name")
@@ -193,7 +198,7 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 	var bodyInline, bodyFile, uiInline, uiFile string
 	cmd := &cobra.Command{
-		Use:   "update <template-id>",
+		Use:   "update <template-id-or-key>",
 		Short: "Patch a workflow template using JSON payload (--body or --body-file -) and/or --ui-config",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -241,7 +246,7 @@ func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 
 func newTemplatesDeleteCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "delete <template-id>",
+		Use:   "delete <template-id-or-key>",
 		Short: "Delete a workflow template",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {

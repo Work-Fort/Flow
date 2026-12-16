@@ -40,6 +40,7 @@ func registerVocabularyRoutes(api huma.API, store domain.VocabularyStore, authz 
 		Summary:     "Get a vocabulary by ID",
 		Tags:        []string{"Vocabularies"},
 	}, func(ctx context.Context, input *IDPathInput) (*VocabularyOutput, error) {
+		input.ID = vocabularyIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "vocabulary:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
@@ -64,6 +65,7 @@ func vocToResponse(v *domain.Vocabulary) vocabularyResponse {
 	}
 	return vocabularyResponse{
 		ID:           v.ID,
+		Key:          v.Key,
 		Name:         v.Name,
 		Description:  v.Description,
 		ReleaseEvent: v.ReleaseEvent,

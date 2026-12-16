@@ -13,6 +13,7 @@ import (
 
 type instanceItem struct {
 	ID                 string                `json:"id"`
+	Key                string                `json:"key"`
 	TemplateID         string                `json:"template_id"`
 	TemplateVersion    int                   `json:"template_version"`
 	TeamID             string                `json:"team_id"`
@@ -73,10 +74,10 @@ func newInstancesListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tNAME\tTEMPLATE\tTEAM\tPROJECT\tSTATUS")
+			_, _ = fmt.Fprintln(tw, "ID\tKEY\tNAME\tTEMPLATE\tTEAM\tPROJECT\tSTATUS")
 			for _, inst := range items {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-					inst.ID, inst.Name, inst.TemplateID, inst.TeamID, inst.ProjectID, inst.Status)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					inst.ID, inst.Key, inst.Name, inst.TemplateID, inst.TeamID, inst.ProjectID, inst.Status)
 			}
 			return tw.Flush()
 		},
@@ -87,7 +88,7 @@ func newInstancesListCmd(opts *cliOptions) *cobra.Command {
 
 func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "get <instance-id>",
+		Use:   "get <instance-id-or-key>",
 		Short: "Show workflow instance details",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -104,15 +105,15 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintf(tw, "ID\t%s\nNAME\t%s\nTEMPLATE\t%s\nTEAM\t%s\nPROJECT\t%s\nSTATUS\t%s\nCONFIGS\t%d\n",
-				inst.ID, inst.Name, inst.TemplateID, inst.TeamID, inst.ProjectID, inst.Status, len(inst.IntegrationConfigs))
+			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nTEAM\t%s\nPROJECT\t%s\nSTATUS\t%s\nCONFIGS\t%d\n",
+				inst.ID, inst.Key, inst.Name, inst.TemplateID, inst.TeamID, inst.ProjectID, inst.Status, len(inst.IntegrationConfigs))
 			return tw.Flush()
 		},
 	}
 }
 
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
-	var templateID, teamID, projectID, name, cfgInline, cfgFile, uiInline, uiFile string
+	var templateID, teamID, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workflow instance",
@@ -125,6 +126,9 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 			}
 			if projectID != "" {
 				payload["project_id"] = projectID
+			}
+			if key != "" {
+				payload["key"] = key
 			}
 			cfgsRaw, set, err := readJSONInput(cfgInline, cfgFile, c.Flags().Changed("configs"), c.Flags().Changed("configs-file"), c.InOrStdin())
 			if err != nil {
@@ -160,10 +164,11 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&templateID, "template", "", "Template ID (required)")
+	cmd.Flags().StringVar(&templateID, "template", "", "Template ID or key (required)")
 	cmd.Flags().StringVar(&teamID, "team", "", "Team ID (required)")
-	cmd.Flags().StringVar(&projectID, "project", "", "Project ID (optional)")
+	cmd.Flags().StringVar(&projectID, "project", "", "Project ID or key (optional)")
 	cmd.Flags().StringVar(&name, "name", "", "Instance name (required)")
+	cmd.Flags().StringVar(&key, "key", "", "Stable instance key (derived from the name if omitted)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of integration_configs")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
@@ -174,9 +179,9 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var name, status, cfgInline, cfgFile, uiInline, uiFile string
+	var name, key, status, cfgInline, cfgFile, uiInline, uiFile string
 	cmd := &cobra.Command{
-		Use:   "update <instance-id>",
+		Use:   "update <instance-id-or-key>",
 		Short: "Update a workflow instance",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -186,6 +191,9 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 			}
 			if status != "" {
 				payload["status"] = status
+			}
+			if key != "" {
+				payload["key"] = key
 			}
 			cfgsRaw, set, err := readJSONInput(cfgInline, cfgFile, c.Flags().Changed("configs"), c.Flags().Changed("configs-file"), c.InOrStdin())
 			if err != nil {
@@ -222,6 +230,7 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Instance name")
+	cmd.Flags().StringVar(&key, "key", "", "New stable instance key")
 	cmd.Flags().StringVar(&status, "status", "", "Status (active, paused, completed, archived)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of replacement integration_configs")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")

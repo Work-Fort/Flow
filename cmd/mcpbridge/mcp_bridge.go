@@ -13,12 +13,12 @@ import (
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
 
-	"github.com/Work-Fort/Flow/internal/cliclient"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 // NewCmd returns the mcp-bridge cobra command.
 func NewCmd() *cobra.Command {
-	var opts cliclient.Options
+	var opts flowclient.Options
 
 	cmd := &cobra.Command{
 		Use:   "mcp-bridge",
@@ -29,11 +29,11 @@ func NewCmd() *cobra.Command {
 		},
 	}
 
-	cliclient.RegisterFlags(cmd, &opts)
+	flowclient.RegisterFlags(cmd, &opts)
 	return cmd
 }
 
-func run(opts cliclient.Options) error {
+func run(opts flowclient.Options) error {
 	tok, err := opts.ReadToken()
 	if err != nil {
 		return err

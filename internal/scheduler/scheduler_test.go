@@ -375,3 +375,10 @@ func TestScheduler_ReleaseFiresVocabReleaseEvent(t *testing.T) {
 		t.Errorf("release event type = %q, want bug_resolved (not task_completed)", disp.calls[1].eventType)
 	}
 }
+
+func (f *fakeProjectStore) GetProjectByKey(context.Context, string) (*domain.Project, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeVocabStore) GetVocabularyByKey(context.Context, string) (*domain.Vocabulary, error) {
+	return nil, domain.ErrNotFound
+}

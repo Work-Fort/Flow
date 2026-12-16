@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-package cliclient
+package client
 
 import (
 	"fmt"

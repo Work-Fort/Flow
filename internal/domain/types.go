@@ -37,7 +37,10 @@ const (
 )
 
 type WorkflowTemplate struct {
-	ID               string            `json:"id"`
+	ID string `json:"id"`
+	// Key is the template's stable identity in config files: unique
+	// among templates. Flow derives one from Name when none is given.
+	Key              string            `json:"key"`
 	Name             string            `json:"name"`
 	Description      string            `json:"description"`
 	Version          int               `json:"version"`
@@ -100,7 +103,10 @@ type IntegrationHook struct {
 }
 
 type WorkflowInstance struct {
-	ID                 string              `json:"id"`
+	ID string `json:"id"`
+	// Key is the instance's stable identity in config files: unique
+	// among instances. Flow derives one from Name when none is given.
+	Key                string              `json:"key"`
 	TemplateID         string              `json:"template_id"`
 	TemplateVersion    int                 `json:"template_version"`
 	TeamID             string              `json:"team_id"`

@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Work-Fort/Flow/internal/cliclient"
 	"github.com/Work-Fort/Flow/internal/workflow"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 func newAccessCmd() *cobra.Command {
@@ -133,7 +133,7 @@ func newAccessRequestCmd(opts *cliOptions) *cobra.Command {
 	return cmd
 }
 
-func ensureAccessRequestInstance(c *cobra.Command, client *cliclient.APIClient, teamID, projectID string) (string, error) {
+func ensureAccessRequestInstance(c *cobra.Command, client *flowclient.APIClient, teamID, projectID string) (string, error) {
 	var instances []instanceItem
 	if _, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/instances", nil, &instances); err != nil {
 		return "", err

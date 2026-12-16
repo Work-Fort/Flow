@@ -47,14 +47,14 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// get_template
 	s.AddTool(
 		mcp.NewTool("get_template",
-			mcp.WithDescription("Get a workflow template by ID."),
-			mcp.WithString("id", mcp.Required(), mcp.Description("Template ID")),
+			mcp.WithDescription("Get a workflow template by ID or key."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Template ID or key")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := deps.Authz.Authorize(ctx, "template:read", policy.ProjectRef{}); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			id := req.GetString("id", "")
+			id := templateIDOf(ctx, deps.Store, req.GetString("id", ""))
 			tmpl, err := deps.Store.GetTemplate(ctx, id)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get template failed: %v", err)), nil
@@ -67,15 +67,20 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("create_instance",
 			mcp.WithDescription("Create a workflow instance from a template."),
-			mcp.WithString("template_id", mcp.Required(), mcp.Description("Template ID")),
+			mcp.WithString("template_id", mcp.Required(), mcp.Description("Template ID or key")),
 			mcp.WithString("team_id", mcp.Required(), mcp.Description("Team ID")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Instance name")),
+			mcp.WithString("key", mcp.Description("Stable instance key, unique among instances (derived from the name if omitted)")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := deps.Authz.Authorize(ctx, "instance:write", policy.ProjectRef{}); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			templateID := req.GetString("template_id", "")
+			templateID := templateIDOf(ctx, deps.Store, req.GetString("template_id", ""))
+			key := req.GetString("key", "")
+			if err := validKeyOrEmpty(key); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			teamID := req.GetString("team_id", "")
 			name := req.GetString("name", "")
 
@@ -85,6 +90,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			}
 			inst := &domain.WorkflowInstance{
 				ID:              NewID("ins"),
+				Key:             key,
 				TemplateID:      templateID,
 				TemplateVersion: tmpl.Version,
 				TeamID:          teamID,
@@ -128,14 +134,14 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("create_work_item",
 			mcp.WithDescription("Create a work item in a workflow instance."),
-			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Instance ID")),
+			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Instance ID or key")),
 			mcp.WithString("title", mcp.Required(), mcp.Description("Work item title")),
 			mcp.WithString("description", mcp.Description("Work item description")),
 			mcp.WithString("assigned_agent_id", mcp.Description("Assigned agent ID")),
 			mcp.WithString("priority", mcp.Description("Priority: critical, high, normal, low")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			instanceID := req.GetString("instance_id", "")
+			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
 			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveInstanceProject(ctx, instanceID)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -191,13 +197,13 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("list_work_items",
 			mcp.WithDescription("List work items for an instance."),
-			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Instance ID")),
+			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Instance ID or key")),
 			mcp.WithString("step_id", mcp.Description("Filter by step ID")),
 			mcp.WithString("agent_id", mcp.Description("Filter by agent ID")),
 			mcp.WithString("priority", mcp.Description("Filter by priority")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			instanceID := req.GetString("instance_id", "")
+			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
 			if err := deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveInstanceProject(ctx, instanceID)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -245,7 +251,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		mcp.NewTool("transition_work_item",
 			mcp.WithDescription("Transition a work item to a new step."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
-			mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID")),
+			mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, or the transition's key within the item's template")),
 			mcp.WithString("actor_agent_id", mcp.Required(), mcp.Description("Actor agent ID")),
 			mcp.WithString("actor_role_id", mcp.Required(), mcp.Description("Actor role ID")),
 			mcp.WithString("reason", mcp.Description("Reason for transition. Required to close an item without publishing.")),
@@ -442,10 +448,10 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("get_instance_status",
 			mcp.WithDescription("Get instance status with work items grouped by step."),
-			mcp.WithString("id", mcp.Required(), mcp.Description("Instance ID")),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Instance ID or key")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			id := req.GetString("id", "")
+			id := instanceIDOf(ctx, deps.Store, req.GetString("id", ""))
 			if err := deps.Authz.Authorize(ctx, "instance:read", deps.Authz.ResolveInstanceProject(ctx, id)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -545,14 +551,14 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// get_vocabulary
 	s.AddTool(
 		mcp.NewTool("get_vocabulary",
-			mcp.WithDescription("Get a vocabulary by ID, including its event catalogue."),
-			mcp.WithString("id", mcp.Required(), mcp.Description("Vocabulary ID")),
+			mcp.WithDescription("Get a vocabulary by ID or key, including its event catalogue."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Vocabulary ID or key")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := deps.Authz.Authorize(ctx, "vocabulary:read", policy.ProjectRef{}); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			id := req.GetString("id", "")
+			id := vocabularyIDOf(ctx, deps.Store, req.GetString("id", ""))
 			v, err := deps.Store.GetVocabulary(ctx, id)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
