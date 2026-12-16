@@ -52,6 +52,9 @@ type Config struct {
 	HTTPClient *http.Client
 	// VMImage is the OCI image used when StartAgentRuntime creates a fresh VM.
 	VMImage string
+	// Resources limits which shares and drives a project's workers may use. Nil
+	// means no limits.
+	Resources *domain.WorkerResources
 }
 
 // Driver implements domain.RuntimeDriver against one or more Nexus daemons.

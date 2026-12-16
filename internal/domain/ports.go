@@ -389,8 +389,12 @@ type RuntimeDriver interface {
 // VM booted from Image with a private clone of the warm repo state drive
 // (MasterDrive) and a private clone of the repo secrets drive (SecretsDrive).
 type WorkerSpec struct {
-	WorkItemID   string
-	InstanceID   string
+	WorkItemID string
+	InstanceID string
+	// ProjectID is the project the worker is for. The Nexus launcher checks it
+	// against its WorkerResources.
+	ProjectID string
+	// MasterDrive and SecretsDrive each are a drive's name or ID.
 	MasterDrive  string
 	SecretsDrive string
 	// AllowLiveMaster permits cloning MasterDrive while a running VM holds
@@ -402,7 +406,9 @@ type WorkerSpec struct {
 	NodeURL string
 	Image   string
 	Env     map[string]string
-	// Shares names runtime-node host shares to attach (read-only).
+	// Shares names the Nexus host shares to attach. They come from the instance's
+	// runtime config, which replaces the daemon's default list. Whether a share
+	// is read-only or writable is set on the share in Nexus.
 	Shares []string
 	// NetworkID names the runtime network (ID or name) the worker joins;
 	// empty leaves it on the runtime's default network.
@@ -491,6 +497,13 @@ type WorkerHandle struct {
 type WorkerLauncher interface {
 	SpawnWorker(ctx context.Context, spec WorkerSpec) (WorkerHandle, error)
 	TeardownWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
+// WorkerDriveResolver is an optional WorkerLauncher extension for runtimes whose
+// drives can be given by name or ID. WorkerDriveName returns the name of the
+// drive on nodeURL or, if that is empty, on the first node that has it.
+type WorkerDriveResolver interface {
+	WorkerDriveName(ctx context.Context, ref, nodeURL string) (string, error)
 }
 
 // WorkerReleaser is an optional WorkerLauncher extension for runtimes that can

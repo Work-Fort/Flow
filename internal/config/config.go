@@ -109,6 +109,7 @@ func InitViper() {
 	viper.SetDefault("nexus-ca-cert", "")
 	viper.SetDefault("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0")
 	viper.SetDefault("nexus-worker-shares", "workfort-auth-claude")
+	viper.SetDefault("worker-resource-projects", "")
 	viper.SetDefault("worker-runtime", "")
 	viper.SetDefault("seed-file", DefaultSeedFile)
 	viper.SetDefault("local-engine-socket", "/run/workfort/engine.sock")

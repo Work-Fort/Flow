@@ -89,6 +89,9 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 		return fmt.Errorf("--nexus-vm-* flags: %w", err)
 	}
 
+	if ncfg.Resources, err = workerResources(); err != nil {
+		return err
+	}
 	drv, err := nexus.NewStrict(ncfg)
 	if err != nil {
 		return err
@@ -99,11 +102,12 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 		Image:  ncfg.VMImage,
 		Shares: splitCSV(viper.GetString("nexus-worker-shares")),
 
+		Resources:    ncfg.Resources,
 		NetworkID:    strings.TrimSpace(viper.GetString("nexus-network")),
 		WorkerSizing: sizing,
 	}
 	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "",
 		"worker_image", ncfg.VMImage, "worker_shares", cfg.WorkerDefaults.Shares,
-		"worker_network", cfg.WorkerDefaults.NetworkID)
+		"worker_network", cfg.WorkerDefaults.NetworkID, "worker_resources_limited", ncfg.Resources != nil)
 	return nil
 }

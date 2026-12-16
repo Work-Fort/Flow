@@ -29,7 +29,9 @@ type statefulNexus struct {
 	// refuseVM, when set, is the 403 detail that answers POST /v1/vms.
 	refuseVM string
 	lastVM   map[string]any // last POST /v1/vms body
-	srv      *httptest.Server
+	// lookups and cloned are the drive references looked up and cloned.
+	lookups, cloned []string
+	srv             *httptest.Server
 }
 
 type fakeDrive struct {
@@ -117,6 +119,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			AllowLive       bool   `json:"allow_live"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
+		n.cloned = append(n.cloned, b.SourceVolumeRef)
 		src := n.drive(b.SourceVolumeRef)
 		switch {
 		case src == nil:
@@ -146,6 +149,14 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			d.VMID, d.ReadOnly = v.ID, b.ReadOnly
 			w.WriteHeader(http.StatusOK)
 		}
+	case len(parts) == 3 && parts[1] == "drives" && r.Method == http.MethodGet:
+		n.lookups = append(n.lookups, parts[2])
+		d := n.drive(parts[2])
+		if d == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(http.StatusOK, map[string]string{"id": d.ID, "name": d.Name})
 	case len(parts) == 3 && parts[1] == "drives" && r.Method == http.MethodDelete:
 		d := n.drive(parts[2])
 		switch {

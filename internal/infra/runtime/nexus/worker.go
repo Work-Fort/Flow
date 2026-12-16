@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -12,8 +13,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// Compile-time check: Driver implements the ephemeral worker port.
-var _ domain.WorkerLauncher = (*Driver)(nil)
+// Compile-time checks: Driver implements the ephemeral worker ports.
+var (
+	_ domain.WorkerLauncher      = (*Driver)(nil)
+	_ domain.WorkerDriveResolver = (*Driver)(nil)
+)
 
 // workerNames returns the deterministic Nexus names for a work item's worker
 // VM and its two private drive clones. Determinism lets teardown address the
@@ -40,6 +44,57 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 	return d.nodes, nil
 }
 
+type driveInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// lookupDrive finds a drive on a node by name or ID.
+func (d *Driver) lookupDrive(ctx context.Context, node, ref string) (driveInfo, error) {
+	var drive driveInfo
+	if err := d.getJSONOn(ctx, node, "/v1/drives/"+url.PathEscape(ref), &drive); err != nil {
+		return driveInfo{}, fmt.Errorf("look up drive %q: %w", ref, err)
+	}
+	if drive.ID == "" || drive.Name == "" {
+		return driveInfo{}, fmt.Errorf("look up drive %q: nexus returned no id or name", ref)
+	}
+	return drive, nil
+}
+
+// WorkerDriveName implements domain.WorkerDriveResolver.
+func (d *Driver) WorkerDriveName(ctx context.Context, ref, nodeURL string) (string, error) {
+	candidates, err := d.workerCandidates(nodeURL)
+	if err != nil {
+		return "", err
+	}
+	var errs []error
+	for _, node := range candidates {
+		drive, err := d.lookupDrive(ctx, node, ref)
+		if err == nil {
+			return drive.Name, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", errors.Join(errs...)
+}
+
+// cloneSource returns what to pass to Nexus to clone the drive ref for a
+// project's worker. Where drives are limited, that is the ID of the drive whose
+// name was checked: ref itself could be another drive's ID.
+func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (string, error) {
+	if !d.cfg.Resources.LimitsDrives() {
+		return ref, nil
+	}
+	drive, err := d.lookupDrive(ctx, node, ref)
+	if err != nil {
+		return "", err
+	}
+	if err := d.cfg.Resources.CheckDrive(projectID, drive.Name, ref); err != nil {
+		return "", err
+	}
+	return drive.ID, nil
+}
+
 // SpawnWorker boots worker-<work item> on a Nexus node: it clones the warm
 // MasterDrive and the SecretsDrive into private per-item drives, creates the
 // VM (untagged, so the reaper may collect it), attaches both clones (secrets
@@ -47,7 +102,8 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 // worker or leftover clones are removed first so a re-entry (rework) starts
 // from fresh state. Partial progress is rolled back on failure. When nodes refuse
 // because they are at their VM limit and no other node can host the worker, the
-// error is a *domain.WorkerCapacityError.
+// error is a *domain.WorkerCapacityError. A share or drive that the project may
+// not use is refused with ErrPermissionDenied before anything is created.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
@@ -86,6 +142,11 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
 		}
 		break
+	}
+	for _, share := range spec.Shares {
+		if err := d.cfg.Resources.CheckShare(spec.ProjectID, share); err != nil {
+			return domain.WorkerHandle{}, err
+		}
 	}
 	// Clear any stale (stopped) worker or orphaned clones before re-creating.
 	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, false); err != nil {
@@ -129,6 +190,14 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		Name            string `json:"name"`
 		AllowLive       bool   `json:"allow_live,omitempty"`
 	}
+	masterSource, err := d.cloneSource(ctx, node, spec.ProjectID, spec.MasterDrive)
+	if err != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("master drive: %w", err)
+	}
+	secretsSource, err := d.cloneSource(ctx, node, spec.ProjectID, spec.SecretsDrive)
+	if err != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("secrets drive: %w", err)
+	}
 	var created []string // cleanup paths, newest last
 	rollback := func(origErr error) error {
 		for i := len(created) - 1; i >= 0; i-- {
@@ -142,7 +211,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	var work struct {
 		ID string `json:"id"`
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.MasterDrive, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: masterSource, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
 	}
 	created = append(created, "/v1/drives/"+workName)
@@ -150,7 +219,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	var sec struct {
 		ID string `json:"id"`
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: spec.SecretsDrive, Name: secName}, &sec); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: secretsSource, Name: secName}, &sec); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: %w", spec.SecretsDrive, err))
 	}
 	created = append(created, "/v1/drives/"+secName)

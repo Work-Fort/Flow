@@ -60,6 +60,9 @@ type WorkerDefaults struct {
 	Env    map[string]string
 	// NetworkID is the network (ID or name) workers join.
 	NetworkID string
+	// Resources limits the shares and drives of each project (nil: no limits).
+	// The launcher must have the same limits: its check is the one that counts.
+	Resources *domain.WorkerResources
 	// AgentProviders is nil except in local mode.
 	AgentProviders *AgentProviderConfig
 	domain.WorkerSizing
@@ -515,11 +518,16 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	if cfg.Shares != nil {
 		shares = cfg.Shares
 	}
+	shares = slices.Clone(shares)
+	for i := range shares {
+		shares[i] = strings.TrimSpace(shares[i])
+	}
 	image = cmp.Or(strings.TrimSpace(cfg.Image), image)
 	allowLiveMaster := cfg.AllowLiveMaster == nil || *cfg.AllowLiveMaster
 	spec := domain.WorkerSpec{
 		WorkItemID:      item.ID,
 		InstanceID:      item.InstanceID,
+		ProjectID:       inst.ProjectID,
 		MasterDrive:     master,
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
@@ -528,7 +536,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
 		Image:           image,
 		Env:             env,
-		Shares:          slices.Clone(shares),
+		Shares:          shares,
 		Secrets:         files,
 		HostGateway:     provider != nil,
 	}

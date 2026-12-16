@@ -183,6 +183,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		// On this service, so reconciliation shares the per-item queue.
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
+			go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
 		}
 	}
 
