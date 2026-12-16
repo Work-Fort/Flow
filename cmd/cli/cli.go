@@ -48,8 +48,12 @@ func (o *cliOptions) bindPersistentFlags(cmd *cobra.Command) {
 }
 
 func (o *cliOptions) apiClient(cmd *cobra.Command) (*cliclient.APIClient, error) {
+	return o.apiClientTimeout(cmd, 30*time.Second)
+}
+
+func (o *cliOptions) apiClientTimeout(cmd *cobra.Command, timeout time.Duration) (*cliclient.APIClient, error) {
 	o.Client.Resolve(cmd)
-	return o.Client.NewAPIClient(30 * time.Second)
+	return o.Client.NewAPIClient(timeout)
 }
 
 func writeJSONBytes(w io.Writer, raw []byte) error {

@@ -72,4 +72,6 @@ var (
 	ErrEventNotInVocabulary = errors.New("event not in vocabulary")
 	ErrProjectHasBot        = errors.New("project still has a bound bot")
 	ErrBotKeyMissing        = errors.New("bot key file missing")
+	// ErrProviderTestTimeout means that a provider test took too long.
+	ErrProviderTestTimeout = errors.New("provider test took too long")
 )

@@ -64,11 +64,14 @@ flow providers add <name> --kind anthropic --model <model> --secret-file <file>
 flow providers add <name> --kind anthropic --model <model> --base-url <url> --auth bearer [--secret-file <file>]  # Anthropic-compatible server
 flow providers add <name> --kind openai_compatible --model <model> --base-url http://localhost:11434/v1 [--secret-file -] [--ca-cert-file ca.pem]
 flow providers update <name-or-id> [--name n] [--model m] [--base-url u] [--auth api_key|bearer] [--secret-file <file>]  # applies to the next worker
+flow providers test <name-or-id> [--model <model>] [--json]   # one tiny request; up to 100 s; exits 0 only for ok
 flow providers set-default <name-or-id>
 flow providers delete <name-or-id>   # refused for the default while others exist, and while an instance or open item names it
 ```
 
 After `key_rejected`, save a new key with `flow providers update <name-or-id> --secret-file <file>`. The waiting work then starts by itself, so do not restart it: `restart` discards the saved workspace. A changed base URL, auth or CA certificate also clears the status; a new name, model or default does not.
+
+`test` prints `ok`, `sign_in_rejected`, `model_not_found`, `unreachable`, `limit_reached`, `tool_missing`, `timeout` or `failed`, with a hint. It runs the worker image with the provider's key, URL and model and the company network settings, without using a worker slot. `ok` sets the status to `ready` and starts waiting work; `sign_in_rejected` sets `key_rejected`; other results change nothing. It needs `provider:manage` and a worker image with Adjutant `v0.35.0` or later. The image is never downloaded: if it is missing, the result is `failed`.
 
 Claude subscription sign-ins are refused. To choose a provider per item or instance, see flow-sdlc.
 

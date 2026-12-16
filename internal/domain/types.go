@@ -279,6 +279,9 @@ const (
 	// AuditEventAgentProviderKeyRejected means a worker found out that the
 	// provider refuses its API key.
 	AuditEventAgentProviderKeyRejected AuditEventType = "agent_provider_key_rejected"
+	// AuditEventAgentProviderTested names the provider, its kind, the model, the
+	// actor and the result.
+	AuditEventAgentProviderTested AuditEventType = "agent_provider_tested"
 	// AuditEventAgentNetworkUpdated names the changed network settings and the
 	// actor, never the values.
 	AuditEventAgentNetworkUpdated AuditEventType = "agent_network_updated"

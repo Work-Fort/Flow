@@ -50,6 +50,17 @@ type fakeEngine struct {
 	fail   map[string]int
 	nextID int
 	logs   []byte
+	// hang is the prefix of the calls that get no answer until release closes.
+	hang    string
+	release chan struct{}
+	// wait is the answer to a wait for a container; empty leaves it running.
+	wait string
+}
+
+func (f *fakeEngine) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
 }
 
 func newFakeEngine(t *testing.T) (*fakeEngine, string) {
@@ -65,10 +76,11 @@ func newFakeEngine(t *testing.T) (*fakeEngine, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeEngine{imageUser: "1000:1001", containers: map[string]*fakeContainer{}, volumes: map[string]map[string]string{}, fail: map[string]int{}}
+	f := &fakeEngine{imageUser: "1000:1001", containers: map[string]*fakeContainer{}, volumes: map[string]map[string]string{}, fail: map[string]int{}, release: make(chan struct{})}
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: f.handler()}}
 	srv.Start()
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(f.release) }) // first, or Close waits for hanging calls
 	return f, sock
 }
 
@@ -126,7 +138,7 @@ func (f *fakeEngine) handler() http.Handler {
 		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
 		out := []map[string]any{}
 		for name, c := range f.containers {
-			match := c.status == "running"
+			match := c.status == "running" || r.URL.Query().Get("all") == "1"
 			for _, l := range filters.Label {
 				k, v, hasValue := strings.Cut(l, "=")
 				got, ok := c.body.Labels[k]
@@ -188,11 +200,27 @@ func (f *fakeEngine) handler() http.Handler {
 		defer f.mu.Unlock()
 		call := r.Method + " " + r.URL.Path
 		f.calls = append(f.calls, call)
+		waiting := strings.HasSuffix(call, "/wait")
+		if (f.hang != "" && strings.HasPrefix(call, f.hang)) || (waiting && f.wait == "") {
+			release := f.release
+			f.mu.Unlock()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			f.mu.Lock()
+			return
+		}
 		for prefix, code := range f.fail {
 			if strings.HasPrefix(call, prefix) {
 				reply(w, code, map[string]string{"message": "injected failure"})
 				return
 			}
+		}
+		if waiting {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, f.wait)
+			return
 		}
 		mux.ServeHTTP(w, r)
 	})

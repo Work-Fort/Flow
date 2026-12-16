@@ -131,10 +131,10 @@ type AgentProviderStore interface {
 	ListAgentProviders(ctx context.Context) ([]*AgentProvider, error)
 	// UpdateAgentProvider applies patch atomically and returns the result.
 	UpdateAgentProvider(ctx context.Context, id string, patch *AgentProviderPatch) (*AgentProvider, error)
-	// MarkAgentProviderRejected records that the provider refuses the key of
-	// this generation, and reports whether that is news. It does nothing if the
+	// SetAgentProviderStatus records what is known about the settings of this
+	// generation, and reports whether that is news. It does nothing if the
 	// provider is gone or has a newer generation.
-	MarkAgentProviderRejected(ctx context.Context, id string, generation int64) (bool, error)
+	SetAgentProviderStatus(ctx context.Context, id string, generation int64, status AgentProviderStatus) (bool, error)
 	// DeleteAgentProvider returns ErrHasDependencies for the default while
 	// there are others.
 	DeleteAgentProvider(ctx context.Context, id string) error
@@ -470,6 +470,21 @@ type WorkerLauncher interface {
 // remove a worker without its workspace. ReleaseWorker is idempotent.
 type WorkerReleaser interface {
 	ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
+// ProviderTester is an optional WorkerLauncher extension for runtimes that can
+// test an agent provider with a worker image. Test containers are not workers:
+// they take no worker slot and no WorkerLauncher method touches them.
+type ProviderTester interface {
+	// TestProvider runs the image's provider test and returns its exit code. It
+	// uses only the spec's Image, Env, Secrets, NetworkID, HostGateway and
+	// sizing. The error is ErrProviderTestTimeout if the test runs longer than
+	// limit or ctx reaches its deadline. Whatever is left when it returns is
+	// removed in the background.
+	TestProvider(ctx context.Context, spec WorkerSpec, limit time.Duration) (exitCode int, err error)
+	// SweepProviderTests removes what earlier tests left behind, for example
+	// because Flow was stopped. It leaves running tests alone.
+	SweepProviderTests(ctx context.Context) error
 }
 
 // WorkerExitSignInRejected is the exit code of a worker whose model provider

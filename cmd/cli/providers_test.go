@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCLI_Providers(t *testing.T) {
@@ -74,5 +75,45 @@ func TestCLI_Providers(t *testing.T) {
 	out, _, err := runCLI(t, srv.URL, tok, "providers", "list")
 	if err != nil || !strings.Contains(out, "prv_1") || !strings.Contains(out, "key_rejected  2026-12-16T01:02:03Z") {
 		t.Errorf("list = %q, %v", out, err)
+	}
+}
+
+func TestCLI_ProvidersTest(t *testing.T) {
+	var last, result string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": "prv_1", "name": "work"}})
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		last = r.Method + " " + r.URL.Path + " " + strings.TrimSpace(string(body))
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "model": "claude", "tested_at": "2026-12-16T01:02:03Z", "duration_ms": 2140})
+	}))
+	defer srv.Close()
+	tok := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tok, []byte("flk_x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for res, hint := range providerTestHints {
+		result = res
+		out, _, err := runCLI(t, srv.URL, tok, "providers", "test", "work")
+		if want := res + " (model claude, 2.1s)\n" + hint + "\n"; out != want || (err == nil) != (res == "ok") {
+			t.Errorf("output = %q, want %q (err %v)", out, want, err)
+		}
+		if last != "POST /v1/agent-providers/prv_1/test {}" {
+			t.Errorf("request = %q", last)
+		}
+	}
+	result = "timeout"
+	out, _, err := runCLI(t, srv.URL, tok, "providers", "test", "prv_1", "--model", "m2", "--json")
+	var got map[string]any
+	if json.Unmarshal([]byte(out), &got) != nil || got["result"] != "timeout" || err == nil || last != `POST /v1/agent-providers/prv_1/test {"model":"m2"}` {
+		t.Errorf("--json = %q, %v; request %q", out, err, last)
+	}
+	if _, _, err := runCLI(t, srv.URL, tok, "providers", "test", "gone"); err == nil {
+		t.Error("an unknown provider was accepted")
+	}
+	if providerTestTimeout <= 100*time.Second {
+		t.Errorf("the client gives up after %s", providerTestTimeout)
 	}
 }
