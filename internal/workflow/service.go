@@ -109,7 +109,7 @@ func newID(prefix string) string {
 //   - domain.ErrGuardDenied if the transition guard expression evaluates false
 //   - domain.ErrInvalidGuard if the guard expression is malformed
 //   - domain.ErrHandInRefused if the transition requires commits and the item's
-//     branch has none
+//     branch has none, or none since it was sent back
 //   - domain.ErrChecksNotPassed if the transition merges a pull request whose
 //     checks have not passed (see TransitionRequest.OverrideChecks)
 //   - domain.ErrGateRequiresApproval if the item is at a gate and the transition
@@ -229,8 +229,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	w.CurrentStepID = tr.ToStepID
-	if err := s.store.UpdateWorkItem(ctx, w); err != nil {
+	if err := s.moveItem(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
 		return nil, err
 	}
 
@@ -391,8 +390,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
 				}
 				fromStepID := w.CurrentStepID
-				w.CurrentStepID = chosen.ToStepID
-				if err := s.store.UpdateWorkItem(ctx, w); err != nil {
+				if err := s.moveItem(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
 					return nil, err
 				}
 				h := &domain.TransitionHistory{
@@ -496,8 +494,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				return nil, fmt.Errorf("rejection recorded but routing blocked: %w", err)
 			}
 		}
-		w.CurrentStepID = currentStep.Approval.RejectionStepID
-		if err := s.store.UpdateWorkItem(ctx, w); err != nil {
+		if err := s.moveItem(ctx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
 			return nil, err
 		}
 		if rejTr != nil {
@@ -604,8 +601,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 		}
 		if tr != nil {
 			fromStep := w.CurrentStepID
-			w.CurrentStepID = tr.ToStepID
-			if err := s.store.UpdateWorkItem(ctx, w); err != nil {
+			if err := s.moveItem(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
 				return nil, false, err
 			}
 			actor := strings.TrimSpace(triggeredBy)

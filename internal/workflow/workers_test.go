@@ -58,7 +58,8 @@ type fakeComparer struct {
 	domain.GitForge
 	res   domain.BranchComparison
 	err   error
-	calls []string // "<repo>:<base>...<branch>"
+	calls []string          // "<repo>:<base>...<branch>"
+	tips  map[string]string // "<repo>:<branch>" -> commit
 }
 
 func (f *fakeComparer) Name() string { return "combine" }
@@ -68,7 +69,20 @@ func (f *fakeComparer) CompareBranch(_ context.Context, repo, branch, base strin
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &f.res, nil
+	res := f.res
+	res.Tip = f.tips[repo+":"+branch]
+	return &res, nil
+}
+
+func (f *fakeComparer) BranchTip(_ context.Context, repo, branch string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	tip, ok := f.tips[repo+":"+branch]
+	if !ok {
+		return "", domain.ErrNotFound
+	}
+	return tip, nil
 }
 
 // newWorkerFixture has an item whose branch has commits in Combine, unless

@@ -211,3 +211,9 @@ func (*minimalBotStore) GetGitHubEventCursor(context.Context, string, string) (*
 func (*minimalBotStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCursor) error {
 	return nil
 }
+
+func (*minimalBotStore) SetSentBackCommit(context.Context, *domain.SentBackCommit) error { return nil }
+func (*minimalBotStore) GetSentBackCommit(context.Context, string) (*domain.SentBackCommit, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) DeleteSentBackCommit(context.Context, string) error { return nil }

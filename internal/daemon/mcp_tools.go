@@ -245,7 +245,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("actor_agent_id", mcp.Required(), mcp.Description("Actor agent ID")),
 			mcp.WithString("actor_role_id", mcp.Required(), mcp.Description("Actor role ID")),
 			mcp.WithString("reason", mcp.Description("Reason for transition. Required to close an item without publishing.")),
-			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits. Requires a reason; refused for the item's own worker.")),
+			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits, and new ones if it was sent back. Requires a reason; refused for the item's own worker.")),
 			mcp.WithString("override_checks", mcp.Description("Merge although checks on the approved commit have not passed, do not exist yet or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

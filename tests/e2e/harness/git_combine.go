@@ -33,6 +33,15 @@ func NewGitRepo(t testing.TB, name string) *GitRepo {
 	return r
 }
 
+// Commit points branch at a new commit on parent and returns it. A parent other
+// than the branch's tip makes it a force-push.
+func (r *GitRepo) Commit(t testing.TB, branch, parent, subject string) string {
+	t.Helper()
+	tip := r.git(t, "commit-tree", r.tree, "-p", parent, "-m", subject)
+	r.git(t, "update-ref", "refs/heads/"+branch, tip)
+	return tip
+}
+
 // Branch points branch at master, plus one commit of its own if withCommit.
 func (r *GitRepo) Branch(t testing.TB, branch string, withCommit bool) {
 	t.Helper()

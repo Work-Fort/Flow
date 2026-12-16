@@ -110,6 +110,8 @@ type BranchComparison struct {
 	// HasNewCommits is true when the branch has commits its base lacks. It is
 	// only meaningful when both branches exist.
 	HasNewCommits bool
+	// Tip is the commit the branch points at, empty if it does not exist.
+	Tip string
 }
 
 // BranchComparer is an optional capability implemented by forges (Combine)
@@ -117,6 +119,9 @@ type BranchComparison struct {
 // branch is reported in the result.
 type BranchComparer interface {
 	CompareBranch(ctx context.Context, repo, branch, base string) (*BranchComparison, error)
+	// BranchTip returns the commit branch points at. A missing repository or
+	// branch is ErrNotFound.
+	BranchTip(ctx context.Context, repo, branch string) (string, error)
 }
 
 // MergePullRequestInput supplies parameters to merge an open pull request.

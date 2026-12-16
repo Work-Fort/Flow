@@ -310,3 +310,9 @@ func (*fakeStore) PutGitHubEventCursor(context.Context, *domain.GitHubEventCurso
 func (*stubChat) PostNotice(context.Context, domain.ChatNotice) (*domain.ChatNoticeResult, error) {
 	return &domain.ChatNoticeResult{}, nil
 }
+
+func (*fakeStore) SetSentBackCommit(context.Context, *domain.SentBackCommit) error { return nil }
+func (*fakeStore) GetSentBackCommit(context.Context, string) (*domain.SentBackCommit, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) DeleteSentBackCommit(context.Context, string) error { return nil }

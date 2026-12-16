@@ -31,7 +31,7 @@ func (a *Adapter) CompareBranch(ctx context.Context, repo, branch, base string) 
 	}
 	tip, branchOK := refs["refs/heads/"+branch]
 	baseTip, baseOK := refs["refs/heads/"+base]
-	res := &domain.BranchComparison{BranchExists: branchOK, BaseExists: baseOK}
+	res := &domain.BranchComparison{BranchExists: branchOK, BaseExists: baseOK, Tip: tip}
 	if !branchOK || !baseOK || tip == baseTip {
 		return res, nil
 	}
@@ -43,6 +43,19 @@ func (a *Adapter) CompareBranch(ctx context.Context, repo, branch, base string) 
 		return nil, err
 	}
 	return res, nil
+}
+
+// BranchTip returns the commit branch points at.
+func (a *Adapter) BranchTip(ctx context.Context, repo, branch string) (string, error) {
+	refs, _, err := a.listRefs(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	tip, ok := refs["refs/heads/"+branch]
+	if !ok {
+		return "", fmt.Errorf("%w: branch %q of combine repository %q", domain.ErrNotFound, branch, repo)
+	}
+	return tip, nil
 }
 
 // listRefs reads the Git protocol v0 ref advertisement.
