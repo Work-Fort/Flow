@@ -35,6 +35,9 @@ type githubNotice struct {
 	// noticed lists channels that already have a notice about the same
 	// failure; they are skipped.
 	noticed []string
+	// releaseRepo is set for a ready release: the instance's release hook,
+	// if any, is called for this GitHub repository.
+	releaseRepo string
 }
 
 // issueBodyTimeout bounds fetching an issue body; the item is created without
@@ -104,6 +107,9 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		switch ev.Action {
 		case "ready":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready: its release workflow finished.", label, link)}
+			if !ev.Backfill {
+				n.releaseRepo = repo
+			}
 		case "failed":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
 			var records []githubEventRecord

@@ -317,6 +317,57 @@ issues, requested changes, releases), read from Combine's upstream event feed.
 It is off by default and enabled per instance with `"events": true` in the
 `github` config. See [the design](docs/2026-12-15-github-events-design.md).
 
+### Release hook
+
+An instance with GitHub events on can also queue an update in another
+instance (for example the infrastructure queue) when a release of its
+repository is ready (`release`/`ready`), so that the new version of a tool gets
+installed. It is off by default and enabled with a `release_hook` integration
+config on the tool's instance:
+
+```json
+{"adapter_type": "release_hook", "config": {"tool": "sharkfin", "tag_pattern": "v*", "strip_prefix": "", "target_instance": "ins_7c57e0b5", "notify_channel": "infrastructure", "notify_mentions": ["infrastructure"]}}
+```
+
+- `tool` and `target_instance` are required; if either is missing, or the
+  config is not valid, Flow does nothing.
+- `tag_pattern` (default `v*`) filters tags with Go's `path.Match`, so `*`
+  never matches `/`: with `v*`, `client/go/v1.2.0` and `client/v1.0.0` are
+  skipped. `strip_prefix` (default empty) is removed from the tag before it is
+  used: `tag_pattern: "cli-v*"` with `strip_prefix: "cli-"` turns `cli-v1.2.0`
+  into `v1.2.0`.
+- Flow creates a work item in the first step of `target_instance`, titled
+  `Update <tool> to <tag>`, with these fields:
+
+  | Field | Value |
+  |---|---|
+  | `tool` | the configured tool |
+  | `repo` | the GitHub repository |
+  | `tag` | the tag without `strip_prefix` |
+  | `source_tag` | the tag as released |
+  | `commit` | the released commit |
+  | `release_url` | the GitHub release page |
+  | `event_id` | the ID of Combine's event |
+  | `source_instance` | the tool's instance |
+
+- Then it posts one message to `notify_channel`, mentioning `notify_mentions`,
+  with the tool, the tag and the new item's ID. Without `notify_channel` it uses
+  the target instance's channel, and without `notify_mentions` the target
+  instance's `notify_mentions`. If only this message fails, the item still
+  counts as queued. The usual release notice in the project channel is posted
+  as before.
+- Only new ready releases queue an item: never failed releases, backfilled
+  events, or history read before the instance caught up with the feed the
+  first time.
+- Queueing runs in the background after the event is recorded. Flow records
+  each run per instance and event ID first, and derives the item's ID from
+  them, so a replay, a restart or a second reader never queues a second item
+  for the same release. A run cut off by a restart is not retried.
+- Creating the item is tried at most 3 times. When it still fails, Flow posts
+  one notice to the tool instance's channel:
+  "⚠️ Couldn't queue the `<tool>` `<tag>` update: <reason>." Outcomes are
+  audited as `release_hook_queued` and `release_hook_failed`.
+
 ### Hand-in check
 
 A transition with the `require_commits` hook (`trn_df_review` in `dual-forge-sdlc`)

@@ -225,3 +225,13 @@ func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog
 }
 func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (*minimalBotStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
+	return false, nil
+}
+func (*minimalBotStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
+	return nil
+}
+func (*minimalBotStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+	return nil, domain.ErrNotFound
+}

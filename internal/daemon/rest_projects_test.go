@@ -380,3 +380,13 @@ func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLo
 }
 func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalFakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (*minimalFakeStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
+	return false, nil
+}
+func (*minimalFakeStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
+	return nil
+}
+func (*minimalFakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+	return nil, domain.ErrNotFound
+}

@@ -323,3 +323,13 @@ func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, erro
 }
 func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (*fakeStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
+	return false, nil
+}
+func (*fakeStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
+	return nil
+}
+func (*fakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+	return nil, domain.ErrNotFound
+}

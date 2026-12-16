@@ -238,6 +238,9 @@ func newGitHubEventRecord(repo string, ev *domain.UpstreamEvent, silent bool) gi
 // the event must be retried. Silent events are only recorded.
 func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
 	rec := newGitHubEventRecord(repo, ev, silent)
+	// Silent events (backfill, history read before priming) never reach
+	// routing, so old releases never call the release hook.
+	var releaseHook func()
 	if !silent {
 		n, err := s.routeGitHubEvent(ctx, inst, ev)
 		if err != nil {
@@ -251,11 +254,19 @@ func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowIn
 			if rec.Deliveries, err = s.deliverGitHubNotice(ctx, inst, ev, n); err != nil {
 				return err
 			}
+			if n.releaseRepo != "" {
+				if releaseHook, err = s.startReleaseHook(ctx, inst, n.releaseRepo, ev); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type: domain.AuditEventGitHubEventHandled, AgentID: githubEventsActor, WorkflowID: inst.ID, Payload: mustMarshalJSON(rec),
 	})
+	if releaseHook != nil {
+		releaseHook()
+	}
 	return nil
 }
 

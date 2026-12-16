@@ -265,6 +265,10 @@ const (
 	// AuditEventGitHubEventHandled records one event of Combine's upstream
 	// feed and what Flow did with it.
 	AuditEventGitHubEventHandled AuditEventType = "github_event_handled"
+	// AuditEventReleaseHookQueued and AuditEventReleaseHookFailed record the
+	// outcome of an instance's release hook for one release.
+	AuditEventReleaseHookQueued AuditEventType = "release_hook_queued"
+	AuditEventReleaseHookFailed AuditEventType = "release_hook_failed"
 	// AuditEventGitHubEventsLost means events expired from the feed before
 	// Flow read them.
 	AuditEventGitHubEventsLost AuditEventType = "github_events_lost"
