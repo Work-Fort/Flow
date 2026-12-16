@@ -98,6 +98,16 @@ transition uses the same evaluation (`internal/workflow/checks.go`).
   read. It never says "CI passed". If the event itself reports a failure, the
   notice says "CI failed" and names the workflows from the `workflow_run` records
   of the same commit.
+- A ❌ notice carries the log excerpts of the commit's failed checks, read from
+  Combine (`GET /api/v1/repos/{repo}/ci/checks?sha=` and
+  `GET .../ci/jobs/{job_id}/log`, using `excerpt` only). At most 3 checks with a
+  job are shown, sorted by name, with the last 40 lines of each in a fenced code
+  block; the rest are counted ("And N more failed checks."). Checks listed in
+  `non_blocking_checks` are left out. All Combine calls share a 5-second
+  timeout. Any error, a timeout or an empty excerpt sends the notice without
+  excerpts. Combine's 424 (its upstream token lacks Actions access) is logged at
+  info, other errors as warnings. Flow never re-runs a job; Leads use
+  `combine ci rerun`.
 
 A merge is also refused while the approved commit has no checks at all but the
 repository has CI, because GitHub creates the checks only seconds after a push.

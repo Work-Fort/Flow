@@ -262,6 +262,8 @@ func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any
 			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrInvalidState, method, path, strings.TrimSpace(string(respBody)))
 		case http.StatusBadRequest:
 			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrValidation, method, path, strings.TrimSpace(string(respBody)))
+		case http.StatusFailedDependency:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrUpstreamPermission, method, path, strings.TrimSpace(string(respBody)))
 		default:
 			return fmt.Errorf("combine HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}
