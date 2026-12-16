@@ -66,6 +66,9 @@ func TestClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := c.WebBaseURL(); got != srv.URL {
+		t.Fatalf("WebBaseURL = %q, want %q", got, srv.URL)
+	}
 	ctx := context.Background()
 
 	st, err := c.SubmitJob(ctx, json.RawMessage(`{"id":"j1"}`))

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -56,7 +57,9 @@ const nexusSubmitTimeout = 30 * time.Second
 type nexusState struct {
 	client         domain.NexusJobs
 	subscriptionID string
-	retryDelays    []time.Duration
+	// webBase resolves relative job links (domain.NexusWebBase).
+	webBase     string
+	retryDelays []time.Duration
 
 	mu       sync.Mutex
 	rowLocks map[string]*sync.Mutex
@@ -77,6 +80,9 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionID string) *Ser
 	s.nexus = &nexusState{
 		client: client, subscriptionID: subscriptionID, retryDelays: nexusRetryDelays,
 		rowLocks: map[string]*sync.Mutex{}, settling: map[string]*settleRun{},
+	}
+	if wb, ok := client.(domain.NexusWebBase); ok {
+		s.nexus.webBase = wb.WebBaseURL()
 	}
 	return s
 }
@@ -427,14 +433,30 @@ type NexusEvent struct {
 	Data      NexusEventData
 }
 
-// nexusWebURL returns the job's web link when it is absolute: Nexus has a
-// public URL. A relative link names no host Flow could give out.
-func nexusWebURL(links map[string]string) string {
+// nexusWebURL returns the job's web link. An absolute link (Nexus has a
+// public URL) is kept as it is; a relative one (no public URL set in Nexus)
+// is resolved against base, the Nexus URL Flow calls. A relative link with
+// no base to resolve it against gives "".
+func nexusWebURL(links map[string]string, base string) string {
 	w := strings.TrimSpace(links["web"])
-	if strings.HasPrefix(w, "https://") || strings.HasPrefix(w, "http://") {
-		return w
+	if w == "" {
+		return ""
 	}
-	return ""
+	ref, err := url.Parse(w)
+	if err != nil {
+		return ""
+	}
+	if ref.IsAbs() {
+		if ref.Scheme == "https" || ref.Scheme == "http" {
+			return w
+		}
+		return ""
+	}
+	b, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || !b.IsAbs() || (b.Scheme != "https" && b.Scheme != "http") || b.Host == "" {
+		return ""
+	}
+	return b.ResolveReference(ref).String()
 }
 
 func nexusErrorText(code, detail string) string {
@@ -466,7 +488,7 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 	} else if err != nil {
 		return err
 	}
-	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev) })
+	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev, s.nexus.webBase) })
 	if err != nil {
 		return err
 	}
@@ -482,8 +504,8 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 
 // applyNexusEvent changes the job record by an event. Events may come out of
 // order and more than once: an ended job's state stays.
-func applyNexusEvent(j *domain.NexusJob, ev NexusEvent) {
-	if w := nexusWebURL(ev.Data.Links); w != "" {
+func applyNexusEvent(j *domain.NexusJob, ev NexusEvent, base string) {
+	if w := nexusWebURL(ev.Data.Links, base); w != "" {
 		j.WebURL = w
 	}
 	terminal := domain.NexusJobTerminal(j.State)

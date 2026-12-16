@@ -138,6 +138,13 @@ type NexusJobs interface {
 	ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error)
 }
 
+// NexusWebBase is implemented by a NexusJobs client that knows the Nexus URL
+// it calls. Job links in Nexus events are relative when Nexus has no public
+// URL set; Flow resolves them against this URL.
+type NexusWebBase interface {
+	WebBaseURL() string
+}
+
 // ChatMediaConfig is what the chat service accepts as attachments.
 type ChatMediaConfig struct {
 	Enabled        bool

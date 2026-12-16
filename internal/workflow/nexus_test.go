@@ -55,6 +55,9 @@ func (f *fakeNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.
 	return f.jobs[id], nil
 }
 
+// WebBaseURL is the Nexus URL relative job links resolve against.
+func (f *fakeNexus) WebBaseURL() string { return "https://nexus.example:7070" }
+
 func (f *fakeNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -342,6 +345,39 @@ func TestNexus_BuildDoneCopiesArtifactsAndMovesOn(t *testing.T) {
 	}
 	if list, _ := fields["nexus_artifacts"].([]any); len(list) != 3 {
 		t.Fatalf("nexus_artifacts = %v", fields["nexus_artifacts"])
+	}
+}
+
+func TestNexusWebURL(t *testing.T) {
+	const base = "https://nexus.example:7070"
+	for _, tc := range []struct{ web, base, want string }{
+		{"https://public.example/#/job/j1", base, "https://public.example/#/job/j1"},
+		{"http://public.example/#/job/j1", "", "http://public.example/#/job/j1"},
+		{"/#/job/j1", base, "https://nexus.example:7070/#/job/j1"},
+		{"/#/job/j1", base + "/", "https://nexus.example:7070/#/job/j1"},
+		{"/#/job/j1", "", ""},
+		{"", base, ""},
+		{"javascript:alert(1)", base, ""},
+	} {
+		if got := nexusWebURL(map[string]string{"web": tc.web}, tc.base); got != tc.want {
+			t.Errorf("nexusWebURL(%q, %q) = %q, want %q", tc.web, tc.base, got, tc.want)
+		}
+	}
+}
+
+func TestNexus_RelativeJobLinkResolvesAgainstNexusURL(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	f.event(t, NexusEventStarted, job, "running", NexusEventData{Links: map[string]string{"web": "/#/job/" + job}})
+	want := "https://nexus.example:7070/#/job/" + job
+	if got := f.job(t, job).WebURL; got != want {
+		t.Fatalf("job web URL = %q, want %q", got, want)
+	}
+	f.event(t, NexusEventFinished, job, "done", NexusEventData{})
+	notices := f.chat.all()
+	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1].Content, want) {
+		t.Fatalf("result notice has no Nexus link: %+v", notices)
 	}
 }
 

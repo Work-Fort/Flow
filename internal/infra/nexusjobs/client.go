@@ -41,7 +41,14 @@ type Client struct {
 	http *http.Client
 }
 
-var _ domain.NexusJobs = (*Client)(nil)
+var (
+	_ domain.NexusJobs    = (*Client)(nil)
+	_ domain.NexusWebBase = (*Client)(nil)
+)
+
+// WebBaseURL returns the Nexus URL the client calls; relative job links in
+// Nexus events resolve against it.
+func (c *Client) WebBaseURL() string { return c.base }
 
 // apiTimeout bounds one API call; artifact downloads are bounded by the
 // caller's context instead.
