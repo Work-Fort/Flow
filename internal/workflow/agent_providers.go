@@ -50,15 +50,15 @@ func (s *Service) workersNeedProvider() bool {
 	return c != nil && !c.CredentialsFile
 }
 
-func (s *Service) requireLocalMode() error {
+func (s *Service) requireLocalMode(what string) error {
 	if s.agentProviderConfig() == nil {
-		return fmt.Errorf("%w: agent providers are only available in local mode", domain.ErrInvalidState)
+		return fmt.Errorf("%w: %s are only available in local mode", domain.ErrInvalidState, what)
 	}
 	return nil
 }
 
 func (s *Service) requireProviderChanges() error {
-	if err := s.requireLocalMode(); err != nil {
+	if err := s.requireLocalMode("agent providers"); err != nil {
 		return err
 	}
 	if !s.workersNeedProvider() {
@@ -69,7 +69,7 @@ func (s *Service) requireProviderChanges() error {
 
 // ListAgentProviders returns every provider, sorted by name.
 func (s *Service) ListAgentProviders(ctx context.Context) ([]*domain.AgentProvider, error) {
-	if err := s.requireLocalMode(); err != nil {
+	if err := s.requireLocalMode("agent providers"); err != nil {
 		return nil, err
 	}
 	return s.store.ListAgentProviders(ctx)
@@ -77,7 +77,7 @@ func (s *Service) ListAgentProviders(ctx context.Context) ([]*domain.AgentProvid
 
 // GetAgentProvider returns one provider.
 func (s *Service) GetAgentProvider(ctx context.Context, id string) (*domain.AgentProvider, error) {
-	if err := s.requireLocalMode(); err != nil {
+	if err := s.requireLocalMode("agent providers"); err != nil {
 		return nil, err
 	}
 	return s.store.GetAgentProvider(ctx, id)
@@ -146,7 +146,7 @@ func (s *Service) SetDefaultAgentProvider(ctx context.Context, id, actor string)
 // RemoveAgentProvider deletes a provider that nothing refers to. It also works
 // while --local-model-credentials-file is set, to get rid of a stored secret.
 func (s *Service) RemoveAgentProvider(ctx context.Context, id, actor string) error {
-	if err := s.requireLocalMode(); err != nil {
+	if err := s.requireLocalMode("agent providers"); err != nil {
 		return err
 	}
 	p, err := s.store.GetAgentProvider(ctx, id)
@@ -327,8 +327,11 @@ func (s *Service) chooseAgentProvider(ctx context.Context, cfg runtimeInstanceCo
 // currentSpec returns the spec to start a work item's worker with now. Outside
 // local mode that is spec itself.
 func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, error) {
-	if !s.workersNeedProvider() {
+	if s.agentProviderConfig() == nil {
 		return spec, nil
+	}
+	if !s.workersNeedProvider() {
+		return s.withNetwork(ctx, spec)
 	}
 	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, spec.WorkItemID)
 	if err != nil {
@@ -342,7 +345,7 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 	if spec.Image == "" {
 		return spec, fmt.Errorf("%w: no worker image for %s providers; set --local-openai-worker-image", domain.ErrValidation, p.Kind)
 	}
-	return spec, nil
+	return s.withNetwork(ctx, spec)
 }
 
 // providerEnv returns the settings of adjutant-openai for a provider. Secrets

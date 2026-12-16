@@ -69,3 +69,15 @@ flow providers delete <name-or-id>   # refused for the default while others exis
 ```
 
 Claude subscription sign-ins are refused. To choose a provider per item or instance, see flow-sdlc.
+
+## Company Proxy and Certificates (local mode)
+
+For local workers started from then on and Flow's next GitHub request, without a restart. Same capabilities as agent providers. Give proxy addresses as a file or on stdin (`-`), never as an argument: they may contain a password, which must be URL-encoded.
+
+```sh
+flow network get [--json]   # without user names and passwords
+flow network set [--http-proxy-file <file>] [--https-proxy-file <file>] [--no-proxy <host,host>] [--ca-bundle-file company.pem]
+flow network set --clear    # remove all settings
+```
+
+`set` replaces everything: a setting whose flag is left out is cleared. Flow itself keeps this machine and the WorkFort services off the proxy. Certificates are added to the normal ones; checks cannot be turned off.

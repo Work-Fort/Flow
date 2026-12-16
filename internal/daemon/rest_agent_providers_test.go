@@ -65,6 +65,7 @@ func newProvidersEnv(t *testing.T, providers *workflow.AgentProviderConfig) *pro
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	authz := NewAuthzService(store, pol)
 	registerAgentProviderRoutes(api, svc, authz)
+	registerAgentNetworkRoutes(api, svc, authz)
 	registerInstanceRoutes(api, store, svc, authz)
 	registerWorkItemRoutes(api, store, svc, authz)
 	return &providersEnv{t: t, mux: mux, store: store}

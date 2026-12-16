@@ -36,6 +36,9 @@ type Config struct {
 	OrgTokenFiles map[string]string
 	CACert        string
 	Timeout       time.Duration
+	// Network, when set, is asked before every request for the proxy and extra
+	// certificates to use. An empty result means those of the environment.
+	Network func(context.Context) (domain.AgentNetwork, error)
 }
 
 // Adapter calls GitHub's REST v3 API for issues and pull requests.
@@ -60,6 +63,17 @@ func New(cfg Config) (*Adapter, error) {
 	hc, err := flowauth.NewHTTPClient(strings.TrimSpace(cfg.CACert), timeout)
 	if err != nil {
 		return nil, fmt.Errorf("github HTTP client: %w", err)
+	}
+	if cfg.Network != nil {
+		roots, err := flowauth.LoadCertPool(strings.TrimSpace(cfg.CACert))
+		if err != nil {
+			return nil, fmt.Errorf("github HTTP client: %w", err)
+		}
+		env := hc.Transport
+		if env == nil {
+			env = http.DefaultTransport
+		}
+		hc.Transport = &networkTransport{settings: cfg.Network, env: env, roots: roots}
 	}
 	orgTokens := make(map[string]string, len(cfg.OrgTokenFiles))
 	for owner, file := range cfg.OrgTokenFiles {

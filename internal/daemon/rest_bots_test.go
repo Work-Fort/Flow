@@ -22,6 +22,7 @@ type minimalBotStore struct {
 	domain.PolicyStore        // unused
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
+	domain.AgentNetworkStore
 
 	minimalFakeStore
 	bots []*domain.Bot

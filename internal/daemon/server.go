@@ -231,6 +231,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerRefRoutes(api, cfg.Store, authz)
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
+	registerAgentNetworkRoutes(api, svc, authz)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {

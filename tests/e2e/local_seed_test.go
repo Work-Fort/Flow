@@ -30,6 +30,7 @@ const (
 	seedPeerKey   = "sfk_e2epeeradminkey"
 	seedWorkerImg = "e2e-openai-worker"
 	seedModelKey  = "sk-e2e-model-key"
+	seedProxyPass = "e2e-proxy-password"
 )
 
 // localEngine is the part of the Docker Engine API one worker start needs. It
@@ -40,6 +41,7 @@ type localEngine struct {
 	env     []string
 	hosts   []string
 	secrets map[string]string // by path
+	owners  map[string]int    // user IDs by path
 	started bool
 }
 
@@ -89,7 +91,7 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.image, e.env, e.hosts = b.Image, b.Env, b.HostConfig.ExtraHosts
 		reply(http.StatusCreated, `{"Id":"cid"}`)
 	case path == "/containers/cid/archive":
-		e.secrets = map[string]string{}
+		e.secrets, e.owners = map[string]string{}, map[string]int{}
 		tr := tar.NewReader(r.Body)
 		for {
 			h, err := tr.Next()
@@ -97,7 +99,7 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			data, _ := io.ReadAll(tr)
-			e.secrets["/"+h.Name] = string(data)
+			e.secrets["/"+h.Name], e.owners["/"+h.Name] = string(data), h.Uid
 		}
 		reply(http.StatusOK, `{}`)
 	case path == "/containers/cid/start":
@@ -265,6 +267,21 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		}
 	}
 	inGeneral(1, "is waiting")
+	// The proxy does not exist: everything that still works goes around it.
+	_, _, caPath := writeE2ETestCA(t, t.TempDir(), "company")
+	ca, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyURL, extraCA := "http://e2e:"+seedProxyPass+"@proxy.invalid:3128", string(ca)
+	var network map[string]any
+	expect(t, human, http.StatusOK, "PUT", "/v1/agent-network", map[string]any{
+		"https_proxy": proxyURL, "no_proxy": "intranet.example", "ca_bundle": extraCA,
+	}, &network)
+	expect(t, human, http.StatusOK, "GET", "/v1/agent-network", nil, &network)
+	if network["https_proxy"] != "http://proxy.invalid:3128" || network["https_proxy_has_credentials"] != true || network["http_proxy"] != "" || network["ca_bundle"] != extraCA {
+		t.Errorf("network settings = %v", network)
+	}
 	var provider map[string]any
 	expect(t, human, http.StatusCreated, "POST", "/v1/agent-providers", map[string]any{
 		"name": "e2e", "kind": "openai_compatible", "model": "qwen", "base_url": "http://localhost:11434/v1", "secret": seedModelKey,
@@ -277,14 +294,22 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	engine.mu.Lock()
 	workerKey, workerEnv, secrets := engine.secrets["/run/workfort/keys/flow"], engine.env, len(engine.secrets)
 	modelKey, image, hosts := engine.secrets["/run/workfort/provider/api-key"], engine.image, engine.hosts
+	proxyFile, caFile := engine.secrets["/run/workfort/network/proxy.env"], engine.secrets["/run/workfort/network/extra-ca.pem"]
+	proxyOwner, caOwner := engine.owners["/run/workfort/network/proxy.env"], engine.owners["/run/workfort/network/extra-ca.pem"]
 	engine.mu.Unlock()
-	if !strings.HasPrefix(workerKey, "flk_") || secrets != 8 { // 5 keys, 3 directories
+	if want := "HTTPS_PROXY=" + proxyURL + "\nNO_PROXY=intranet.example,localhost,127.0.0.1,::1,host.docker.internal,host.containers.internal,flow\n"; proxyFile != want {
+		t.Errorf("proxy.env = %q, want %q", proxyFile, want)
+	}
+	if caFile != extraCA || proxyOwner != 1000 || caOwner != 1000 {
+		t.Errorf("extra-ca.pem = %q; owners %d and %d", caFile, proxyOwner, caOwner)
+	}
+	if !strings.HasPrefix(workerKey, "flk_") || secrets != 11 { // 5 keys, 2 network files, 4 directories
 		t.Fatalf("worker received %d secret entries; has a flow key: %v", secrets, workerKey != "")
 	}
 	if modelKey != seedModelKey || image != seedWorkerImg || !slices.Equal(hosts, []string{"host.docker.internal:host-gateway"}) {
 		t.Errorf("image = %q, hosts = %v, received the model key: %v", image, hosts, modelKey == seedModelKey)
 	}
-	for _, key := range []string{seedModelKey, seedPeerKey, workerKey, "peer-worker-key"} {
+	for _, key := range []string{seedModelKey, seedPeerKey, seedProxyPass, "proxy.invalid", workerKey, "peer-worker-key"} {
 		if strings.Contains(strings.Join(workerEnv, "\n"), key) {
 			t.Error("the worker's environment reveals a key")
 		}
@@ -292,6 +317,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	for _, want := range []string{
 		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_OPENAI_BASE_URL=http://localhost:11434/v1", "ADJUTANT_OPENAI_MODEL=qwen",
 		"ADJUTANT_OPENAI_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
+		"ADJUTANT_PROXY_FILE=/run/workfort/network/proxy.env", "ADJUTANT_EXTRA_CA_FILE=/run/workfort/network/extra-ca.pem",
 		"SHARKFIN_URL=" + peerSrv.URL + "/sharkfin", "HIVE_URL=" + peerSrv.URL + "/hive", "COMBINE_URL=" + peerSrv.URL + "/combine",
 		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "SHARKFIN_TOKEN_FILE=/run/workfort/keys/sharkfin",
 		"HIVE_TOKEN_FILE=/run/workfort/keys/hive", "COMBINE_TOKEN_FILE=/run/workfort/keys/combine",
@@ -327,6 +353,8 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		{"GET", "/v1/policy", nil},
 		{"GET", "/v1/agent-providers", nil},
 		{"POST", "/v1/agent-providers", map[string]any{"name": "x"}},
+		{"GET", "/v1/agent-network", nil},
+		{"PUT", "/v1/agent-network", map[string]any{}},
 		{"POST", "/v1/policy/groups/g/members", map[string]any{"principals": []string{"x"}}},
 		{"POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"x"}, "capabilities": []string{"*"}}},
 	} {
@@ -353,7 +381,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	if !bytes.Contains(logs, []byte("seed imported")) {
 		t.Error("the import was not logged")
 	}
-	for _, secret := range []string{seedPeerKey, workerKey, seedModelKey} {
+	for _, secret := range []string{seedPeerKey, workerKey, seedModelKey, seedProxyPass, "proxy.invalid"} {
 		if bytes.Contains(logs, []byte(secret)) {
 			t.Error("the log reveals a key")
 		}

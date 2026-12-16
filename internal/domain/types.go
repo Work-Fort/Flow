@@ -276,6 +276,9 @@ const (
 	AuditEventAgentProviderUpdated        AuditEventType = "agent_provider_updated"
 	AuditEventAgentProviderRemoved        AuditEventType = "agent_provider_removed"
 	AuditEventAgentProviderDefaultChanged AuditEventType = "agent_provider_default_changed"
+	// AuditEventAgentNetworkUpdated names the changed network settings and the
+	// actor, never the values.
+	AuditEventAgentNetworkUpdated AuditEventType = "agent_network_updated"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

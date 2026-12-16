@@ -363,7 +363,7 @@ func TestSeededConnections(t *testing.T) {
 	// combine returns the request Flow's Combine adapter makes, or "" without one.
 	combine := func(stored *domain.LocalSettings) string {
 		t.Helper()
-		forges, err := buildForgeRegistry(stored)
+		forges, err := buildForgeRegistry(nil, stored)
 		if err != nil {
 			t.Fatal(err)
 		}

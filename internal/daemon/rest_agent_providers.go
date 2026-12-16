@@ -80,7 +80,13 @@ type (
 )
 
 func decodeAgentProvider(raw []byte) (*agentProviderBody, error) {
-	var b *agentProviderBody
+	return decodeSecretBody[agentProviderBody](raw, "the body must be a JSON object with no fields other than name, kind, secret, model, base_url, auth and ca_cert, all strings")
+}
+
+// decodeSecretBody decodes a JSON object. Its only error is message, which must
+// not depend on the body.
+func decodeSecretBody[T any](raw []byte, message string) (*T, error) {
+	var b *T
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&b)
@@ -90,7 +96,7 @@ func decodeAgentProvider(raw []byte) (*agentProviderBody, error) {
 		}
 	}
 	if err != nil || b == nil {
-		return nil, huma.Error422UnprocessableEntity("the body must be a JSON object with no fields other than name, kind, secret, model, base_url, auth and ca_cert, all strings")
+		return nil, huma.Error422UnprocessableEntity(message)
 	}
 	return b, nil
 }
