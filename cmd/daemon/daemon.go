@@ -55,7 +55,7 @@ func NewCmd() *cobra.Command {
 	flags.String("sharkfin-client-key", "", "Path to TLS client private key PEM for Sharkfin mTLS")
 	flags.String("sharkfin-ca-cert", "", "Path to PEM CA bundle for verifying Sharkfin")
 	flags.Duration("worker-liveness-interval", workflow.DefaultWorkerLivenessInterval, "How often to check that ephemeral workers are still alive (0 disables the periodic sweep and the heartbeats that keep quiet workers from being reaped as idle)")
-	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone")
+	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone, unless it is a local worker that exited")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
 	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
 	flags.String("nexus-urls", "", "Comma-separated Nexus daemon REST URLs for placement affinity and failover")

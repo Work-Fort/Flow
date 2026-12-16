@@ -708,10 +708,10 @@ func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) 
 // is dead or missing, queues the exit handling on the item's op queue.
 // Workers with an operation in flight, a pending teardown, an operator stop
 // or a recorded death are left alone; so is a fresh spawn during the grace
-// window unless the runtime reported an event. An event is remembered for the
-// worker generation it is about, so it counts whether it arrives before or
-// after Flow notices the death by itself. A worker found running gets a
-// heartbeat when one is due.
+// window, unless the runtime reported an event or sparedByGrace says otherwise.
+// An event is remembered for the worker generation it is about, so it counts
+// whether it arrives before or after Flow notices the death by itself. A
+// worker found running gets a heartbeat when one is due.
 func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, h *workerHistory, ev *domain.WorkerEvent) {
 	w := s.workers
 	if !h.awaitingLiveness() {
@@ -724,8 +724,8 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 	if w.busy(item.ID) {
 		return
 	}
-	if w.knownEvent(item.ID, spawnID) == nil && w.now().Sub(h.spawned.OccurredAt) < w.spawnGrace {
-		return
+	if w.watcher != nil && w.inSpawnGrace(item.ID, h.spawned) {
+		return // the runtime reports an early exit by itself
 	}
 	if _, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
 		return
@@ -733,7 +733,7 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 	st, err := w.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
-		if w.awaitReason(item.ID, spawnID) {
+		if w.sparedByGrace(item.ID, h.spawned, st) || w.awaitReason(item.ID, spawnID) {
 			return
 		}
 	case err != nil:
@@ -741,6 +741,8 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 		return
 	case !domain.WorkerStateDead(st.State):
 		s.heartbeatWorker(ctx, st, item.ID, spawnID)
+		return
+	case w.sparedByGrace(item.ID, h.spawned, st):
 		return
 	}
 	s.runWorkerOp(item.ID, func(ctx context.Context) { s.handleWorkerDeath(ctx, inst, cfg, item.ID, spawnID) })
@@ -773,6 +775,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	missing := errors.Is(err, domain.ErrNotFound)
 	if (err != nil && !missing) || (err == nil && !domain.WorkerStateDead(st.State)) {
 		return
+	}
+	if s.workers.sparedByGrace(itemID, h.spawned, st) {
+		return // removed since it was found dead; the sweep comes back
 	}
 	if missing && s.workers.awaitReason(itemID, spawnID) {
 		return // stopped a moment ago and removed since; the sweep comes back

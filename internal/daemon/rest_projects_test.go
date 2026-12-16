@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sharkfin"
 )
 
 // minimalFakeStore satisfies domain.Store for project tests.
@@ -29,6 +31,7 @@ type minimalFakeStore struct {
 	projects  []*domain.Project
 	bots      []*domain.Bot
 	vocabs    []*domain.Vocabulary
+	audit     []domain.AuditEventType
 	createErr error
 }
 
@@ -189,7 +192,10 @@ func (s *minimalFakeStore) RecordApproval(context.Context, *domain.Approval) err
 func (s *minimalFakeStore) ListApprovals(context.Context, string, string) ([]*domain.Approval, error) {
 	panic("unimplemented")
 }
-func (s *minimalFakeStore) RecordAuditEvent(context.Context, *domain.AuditEvent) error { return nil }
+func (s *minimalFakeStore) RecordAuditEvent(_ context.Context, ev *domain.AuditEvent) error {
+	s.audit = append(s.audit, ev.Type)
+	return nil
+}
 func (s *minimalFakeStore) ListAuditEventsByWorkflow(context.Context, string) ([]*domain.AuditEvent, error) {
 	return nil, nil
 }
@@ -288,6 +294,24 @@ func TestCreateProject_ChannelAlreadyExists_SkipsCreate(t *testing.T) {
 	}
 	if len(fc.created) > 0 {
 		t.Errorf("expected no channel create call, got %v", fc.created)
+	}
+}
+
+// A channel that is already there is what the project needs; any other answer
+// is a failure.
+func TestCreateProject_SharkfinAnswer(t *testing.T) {
+	for status, want := range map[int][]domain.AuditEventType{
+		http.StatusConflict:  nil,
+		http.StatusForbidden: {domain.AuditEventProjectChannelCreateFailed},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		defer srv.Close()
+		store := &minimalFakeStore{vocabs: []*domain.Vocabulary{{ID: "voc_sdlc", Name: "sdlc"}}}
+		rr := postProjectJSON(newProjectTestMux(t, store, sharkfin.New(srv.URL, "")), "/v1/projects",
+			map[string]any{"name": "flow", "channel_name": "flow"})
+		if rr.Code != http.StatusCreated || !slices.Equal(store.audit, want) {
+			t.Errorf("Sharkfin answers %d: status %d, audit events %v; want 201 and %v", status, rr.Code, store.audit, want)
+		}
 	}
 }
 

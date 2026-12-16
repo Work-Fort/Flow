@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
 
 // TestLocalWorker_RejectedKey checks that work waits for a new key when its
-// provider rejects the old one, and then continues in the same workspace.
+// provider rejects the old one, and then continues in the same workspace. The
+// next worker crashes. Both exits are reported during the spawn grace.
 func TestLocalWorker_RejectedKey(t *testing.T) {
 	const badKey, goodKey = "sk-e2e-rejected-key", "sk-e2e-replaced-key"
 	jwks := harness.StartJWKSStub()
@@ -38,7 +40,7 @@ func TestLocalWorker_RejectedKey(t *testing.T) {
 		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
 			"--worker-runtime=local", "--seed-file", writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL),
 			"--local-engine-socket", sock, "--local-openai-worker-image", seedWorkerImg,
-			"--worker-liveness-interval=200ms", "--worker-spawn-grace=0s"))
+			"--worker-liveness-interval=200ms")) // and the default spawn grace
 	defer env.Cleanup(t)
 	human := harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "workfort-local", nil))
 
@@ -100,6 +102,17 @@ func TestLocalWorker_RejectedKey(t *testing.T) {
 	}
 	if m := chat.Messages(); len(m) != 1 || !strings.Contains(m[0].Body, `"e2e" rejected its API key`) {
 		t.Errorf("messages = %+v, want one about the key", m)
+	}
+
+	engine.exit(1)
+	eventually(t, "the crash", func() bool { return workerState() == "exited ready" })
+	eventually(t, "the crash notice", func() bool { return len(chat.Messages()) > 1 })
+	time.Sleep(time.Second) // a few more sweeps
+	if m := chat.Messages(); len(m) != 2 || !strings.Contains(m[1].Body, "exit code 1)") {
+		t.Errorf("messages = %+v, want one more about the crash", m)
+	}
+	if starts, _, _ := engine.state(); starts != 2 {
+		t.Errorf("%d starts after the crash, want 2", starts)
 	}
 
 	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))

@@ -24,6 +24,9 @@ type inspectingLauncher struct {
 	status  map[string]domain.WorkerStatus
 	logs    map[string]string
 	logsErr error // returned by WorkerLogs for existing workers
+
+	inspectErr   error  // returned by InspectWorker
+	afterInspect func() // runs after each inspection, with mu held
 }
 
 func newInspectingLauncher() *inspectingLauncher {
@@ -63,6 +66,12 @@ func (l *inspectingLauncher) ReleaseWorker(ctx context.Context, itemID, node str
 func (l *inspectingLauncher) InspectWorker(_ context.Context, itemID, _ string) (domain.WorkerStatus, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.afterInspect != nil {
+		defer l.afterInspect()
+	}
+	if l.inspectErr != nil {
+		return domain.WorkerStatus{}, l.inspectErr
+	}
 	st, ok := l.status[itemID]
 	if !ok {
 		return domain.WorkerStatus{}, domain.ErrNotFound
@@ -274,6 +283,7 @@ func TestWorkerLiveness_SpawnGraceAndUnattributedEvents(t *testing.T) {
 	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
 	ctx := context.Background()
 	f.svc.WithWorkerLiveness(time.Second, time.Hour)
+	f.svc.workers.watcher = silentWatcher{} // like Nexus
 	f.transition(t, "trn_df_start")
 	f.l.kill("wi_wk", 1, "")
 
@@ -290,6 +300,68 @@ func TestWorkerLiveness_SpawnGraceAndUnattributedEvents(t *testing.T) {
 	f.svc.HandleWorkerEvent(ctx, domain.WorkerEvent{Type: domain.WorkerEventExited, WorkItemID: "wi_wk"})
 	if msgs := f.chat.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "exit code 1") {
 		t.Fatalf("notices = %v", msgs)
+	}
+}
+
+// silentWatcher is the event source of a runtime that has one.
+type silentWatcher struct{}
+
+func (silentWatcher) WatchWorkerEvents(context.Context, string) (<-chan domain.WorkerEvent, error) {
+	return nil, nil
+}
+
+// Without runtime events, only the sweep can notice an early exit.
+func TestWorkerLiveness_EarlyExitWithoutEvents(t *testing.T) {
+	code := 1
+	for name, tc := range map[string]struct {
+		status  *domain.WorkerStatus // nil: missing
+		err     error
+		notices int
+	}{
+		"exited":              {status: &domain.WorkerStatus{State: domain.WorkerStateExited, LastExitCode: &code}, notices: 1},
+		"exited without code": {status: &domain.WorkerStatus{State: domain.WorkerStateExited}},
+		"missing":             {},
+		"created":             {status: &domain.WorkerStatus{State: "created"}},
+		"starting":            {status: &domain.WorkerStatus{State: "starting"}},
+		"running":             {status: &domain.WorkerStatus{State: domain.WorkerStateRunning}},
+		"inspect error":       {status: &domain.WorkerStatus{State: domain.WorkerStateExited, LastExitCode: &code}, err: errors.New("engine down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+			f.svc.WithWorkerLiveness(time.Second, time.Hour)
+			f.transition(t, "trn_df_start")
+			f.l.vanish("wi_wk")
+			if tc.status != nil {
+				f.l.status["wi_wk"] = *tc.status
+			}
+			f.l.inspectErr = tc.err
+			for range 2 {
+				f.svc.SweepWorkerLiveness(context.Background())
+			}
+			if msgs := f.chat.all(); len(msgs) != tc.notices || len(f.l.teardowns) != tc.notices {
+				t.Errorf("notices = %v, teardowns = %v; want %d of each", msgs, f.l.teardowns, tc.notices)
+			}
+		})
+	}
+}
+
+// A worker that is removed between the sweep and the handling of its exit is
+// missing, so the grace applies again.
+func TestWorkerLiveness_EarlyExitRemovedMeanwhile(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	ctx := context.Background()
+	f.svc.WithWorkerLiveness(time.Second, time.Hour)
+	f.transition(t, "trn_df_start")
+	f.l.kill("wi_wk", 1, "")
+	f.l.afterInspect = func() { delete(f.l.status, "wi_wk") }
+	f.svc.SweepWorkerLiveness(ctx)
+	if msgs := f.chat.all(); len(msgs) != 0 {
+		t.Fatalf("notices during the grace = %v", msgs)
+	}
+	f.svc.WithWorkerLiveness(time.Second, 0)
+	f.svc.SweepWorkerLiveness(ctx)
+	if msgs := f.chat.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "disappeared") {
+		t.Fatalf("notices after the grace = %v", msgs)
 	}
 }
 

@@ -215,7 +215,8 @@ type ChatProvider interface {
 	// any other error may be retried with the same key.
 	PostNotice(ctx context.Context, n ChatNotice) (*ChatNoticeResult, error)
 
-	// CreateChannel creates a channel with the given name and visibility.
+	// CreateChannel creates a channel with the given name and visibility. It
+	// returns ErrAlreadyExists when there is one with that name.
 	CreateChannel(ctx context.Context, name string, public bool) error
 
 	// JoinChannel joins the named channel.
