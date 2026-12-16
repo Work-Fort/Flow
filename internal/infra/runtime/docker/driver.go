@@ -162,6 +162,9 @@ type hostConfig struct {
 	ExtraHosts  []string `json:"ExtraHosts,omitempty"`
 	NanoCpus    int64    `json:"NanoCpus"`
 	Memory      int64    `json:"Memory"`
+	// CapDrop and SecurityOpt are set by createContainer alone.
+	CapDrop     []string `json:"CapDrop"`
+	SecurityOpt []string `json:"SecurityOpt"`
 }
 
 type networkingConfig struct {
@@ -299,11 +302,9 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 		return "", fmt.Errorf("create workspace volume: %w", err)
 	}
 
-	var created struct {
-		ID string `json:"Id"`
-	}
 	undo = append(undo, func(ctx context.Context) error { return d.removeContainer(ctx, container) })
-	if err = d.engine.post(ctx, "/containers/create", url.Values{"name": {container}}, d.containerBody(spec, image, workspace, labels), &created); err != nil {
+	id, err := d.createContainer(ctx, container, d.containerBody(spec, image, workspace, labels))
+	if err != nil {
 		return "", fmt.Errorf("create worker container from %s: %w", image, err)
 	}
 
@@ -323,14 +324,31 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 		if aerr != nil {
 			return "", fmt.Errorf("build secret archive: %w", aerr)
 		}
-		if err = d.engine.do(ctx, http.MethodPut, "/containers/"+created.ID+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
+		if err = d.engine.do(ctx, http.MethodPut, "/containers/"+id+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
 			return "", fmt.Errorf("copy secrets into worker container: %w", err)
 		}
 	}
-	if err = d.engine.post(ctx, "/containers/"+created.ID+"/start", nil, nil, nil); err != nil {
+	if err = d.engine.post(ctx, "/containers/"+id+"/start", nil, nil, nil); err != nil {
 		return "", fmt.Errorf("start worker container: %w", err)
 	}
-	return created.ID, nil
+	return id, nil
+}
+
+// createContainer creates a container and returns its ID. Every container Flow
+// creates must go through here, because this is where its rights are limited,
+// whatever the body says:
+//   - without NET_RAW and NET_ADMIN it cannot intercept other traffic on the
+//     container network, which carries secrets over plain HTTP;
+//   - no-new-privileges keeps setuid programs and file capabilities from
+//     giving rights back.
+func (d *Driver) createContainer(ctx context.Context, name string, body createContainerBody) (string, error) {
+	body.HostConfig.CapDrop = []string{"NET_RAW", "NET_ADMIN"}
+	body.HostConfig.SecurityOpt = []string{"no-new-privileges"}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	err := d.engine.post(ctx, "/containers/create", url.Values{"name": {name}}, body, &created)
+	return created.ID, err
 }
 
 func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string) createContainerBody {
