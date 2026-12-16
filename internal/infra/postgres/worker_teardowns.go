@@ -10,19 +10,19 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const teardownCols = "work_item_id, instance_id, node_url, token, attempts, last_error, next_retry_at, wedged"
+const teardownCols = "work_item_id, instance_id, node_url, token, attempts, last_error, next_retry_at, wedged, keep_workspace"
 
 // PutWorkerTeardown inserts or replaces the record for a work item.
 func (s *Store) PutWorkerTeardown(ctx context.Context, t *domain.WorkerTeardown) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO worker_teardowns (`+teardownCols+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (work_item_id) DO UPDATE SET
 			instance_id = excluded.instance_id, node_url = excluded.node_url,
 			token = excluded.token, attempts = excluded.attempts,
 			last_error = excluded.last_error, next_retry_at = excluded.next_retry_at,
-			wedged = excluded.wedged`,
-		t.WorkItemID, t.InstanceID, t.NodeURL, t.Token, t.Attempts, t.LastError, t.NextRetryAt.UTC(), t.Wedged)
+			wedged = excluded.wedged, keep_workspace = excluded.keep_workspace`,
+		t.WorkItemID, t.InstanceID, t.NodeURL, t.Token, t.Attempts, t.LastError, t.NextRetryAt.UTC(), t.Wedged, t.KeepWorkspace)
 	if err != nil {
 		return fmt.Errorf("put worker teardown: %w", err)
 	}
@@ -31,7 +31,7 @@ func (s *Store) PutWorkerTeardown(ctx context.Context, t *domain.WorkerTeardown)
 
 func scanWorkerTeardown(row interface{ Scan(...any) error }) (*domain.WorkerTeardown, error) {
 	var t domain.WorkerTeardown
-	err := row.Scan(&t.WorkItemID, &t.InstanceID, &t.NodeURL, &t.Token, &t.Attempts, &t.LastError, &t.NextRetryAt, &t.Wedged)
+	err := row.Scan(&t.WorkItemID, &t.InstanceID, &t.NodeURL, &t.Token, &t.Attempts, &t.LastError, &t.NextRetryAt, &t.Wedged, &t.KeepWorkspace)
 	if err != nil {
 		return nil, err
 	}

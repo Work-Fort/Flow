@@ -47,6 +47,8 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 		`DROP TABLE agent_providers`,
 		`DROP TABLE agent_network`,
 		`ALTER TABLE worker_spawn_queue DROP COLUMN waiting_for`,
+		`ALTER TABLE worker_spawn_queue DROP COLUMN keep_workspace`,
+		`ALTER TABLE worker_teardowns DROP COLUMN keep_workspace`,
 		`DELETE FROM goose_db_version WHERE version_id >= 15`,
 	} {
 		if _, err := db.Exec(q); err != nil {

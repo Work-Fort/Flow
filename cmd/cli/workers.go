@@ -50,6 +50,14 @@ type workerVM struct {
 	PendingTeardown   bool            `json:"pending_teardown"`
 	TeardownWedged    bool            `json:"teardown_wedged,omitempty"`
 	TeardownError     string          `json:"teardown_error,omitempty"`
+
+	AgentProvider *workerProviderVM `json:"agent_provider,omitempty"`
+}
+
+// workerProviderVM is the agent provider of a local worker.
+type workerProviderVM struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // workerQueueVM describes a worker start that waits for a free VM slot.
@@ -239,6 +247,9 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				row("QUEUE_ATTEMPTS", strconv.Itoa(q.Attempts))
 				row("NEXT_RETRY", fmtTimeIf(q.NextRetryAt))
 				row("QUEUE_ERROR", oneLine(q.LastError, 300))
+			}
+			if p := w.AgentProvider; p != nil {
+				row("AGENT_PROVIDER", p.Name+" ("+p.Status+")")
 			}
 			row("SPAWN_ERROR", w.LastSpawnError)
 			if w.LastExitCode != nil {

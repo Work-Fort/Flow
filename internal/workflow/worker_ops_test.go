@@ -51,6 +51,15 @@ func (l *inspectingLauncher) TeardownWorker(ctx context.Context, itemID, node st
 	return err
 }
 
+// ReleaseWorker is recorded like a teardown of "keep:<item>".
+func (l *inspectingLauncher) ReleaseWorker(ctx context.Context, itemID, node string) error {
+	err := l.fakeLauncher.TeardownWorker(ctx, "keep:"+itemID, node)
+	if err == nil {
+		l.vanish(itemID)
+	}
+	return err
+}
+
 func (l *inspectingLauncher) InspectWorker(_ context.Context, itemID, _ string) (domain.WorkerStatus, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

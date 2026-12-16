@@ -24,8 +24,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// Compile-time check: Driver implements the ephemeral worker port.
-var _ domain.WorkerLauncher = (*Driver)(nil)
+// Compile-time check: Driver implements the ephemeral worker ports.
+var (
+	_ domain.WorkerLauncher = (*Driver)(nil)
+	_ domain.WorkerReleaser = (*Driver)(nil)
+)
 
 // Defaults of the local-mode contract.
 const (
@@ -200,7 +203,8 @@ type containerInfo struct {
 
 // SpawnWorker starts workfort-adjutant-<work item> with a fresh workspace
 // volume and freshly minted keys. A running worker is returned as-is; a
-// stopped one is removed first, so rework starts clean. Anything created is
+// stopped one is removed first, so rework starts clean. With KeepWorkspace the
+// volume is reused instead, and survives a failed start. Anything created is
 // rolled back on failure. The spec's drive, share and node settings belong to
 // multi-node runtimes and are ignored.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
@@ -243,7 +247,12 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		return domain.WorkerHandle{}, fmt.Errorf("inspect worker container: %w", err)
 	}
 
-	if err := d.removeResources(ctx, spec.WorkItemID); err != nil {
+	if spec.KeepWorkspace {
+		err = d.removeContainer(ctx, container)
+	} else {
+		err = d.removeResources(ctx, spec.WorkItemID)
+	}
+	if err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 	if err := d.checkCapacity(ctx, spec.WorkItemID); err != nil {
@@ -297,7 +306,10 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 
 	// Each undo is registered before its step: a call that timed out may
 	// still have taken effect, and removing what is absent succeeds.
-	undo = append(undo, func(ctx context.Context) error { return d.removeVolume(ctx, workspace) })
+	if !spec.KeepWorkspace {
+		undo = append(undo, func(ctx context.Context) error { return d.removeVolume(ctx, workspace) })
+	}
+	// Creating a volume that exists returns it as it is.
 	if err = d.engine.post(ctx, "/volumes/create", nil, createVolumeBody{Name: workspace, Labels: labels}, nil); err != nil {
 		return "", fmt.Errorf("create workspace volume: %w", err)
 	}
@@ -457,6 +469,15 @@ func (d *Driver) TeardownWorker(ctx context.Context, workItemID, _ string) error
 		return err
 	}
 	return errors.Join(d.removeResources(ctx, workItemID), d.revokeKeys(ctx, workItemID))
+}
+
+// ReleaseWorker is TeardownWorker without removing the workspace volume.
+func (d *Driver) ReleaseWorker(ctx context.Context, workItemID, _ string) error {
+	if err := checkWorkItemID(workItemID); err != nil {
+		return err
+	}
+	container, _ := resourceNames(workItemID)
+	return errors.Join(d.removeContainer(ctx, container), d.revokeKeys(ctx, workItemID))
 }
 
 func (d *Driver) removeResources(ctx context.Context, workItemID string) error {

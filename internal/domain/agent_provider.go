@@ -44,6 +44,16 @@ const (
 	AgentProviderAuthBearer AgentProviderAuth = "bearer"  // Authorization header, as many gateways expect
 )
 
+// AgentProviderStatus says whether workers can use a provider.
+type AgentProviderStatus string
+
+const (
+	// AgentProviderReady does not mean that the provider accepts the key, only
+	// that it has not rejected it yet.
+	AgentProviderReady       AgentProviderStatus = "ready"
+	AgentProviderKeyRejected AgentProviderStatus = "key_rejected"
+)
+
 // anthropicHost serves Anthropic's own API, which always needs a key.
 const anthropicHost = "api.anthropic.com"
 
@@ -69,11 +79,16 @@ type AgentProvider struct {
 	Auth    AgentProviderAuth
 	CACert  string // PEM, or empty
 	Secret  Secret // API key, or empty for a server that needs none
-	// Generation increases whenever Secret is replaced.
+	// Generation increases whenever Secret is replaced, and whenever another
+	// setting changes that can decide whether the provider accepts it: BaseURL,
+	// Auth or CACert.
 	Generation int64
-	IsDefault  bool
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Status is about the settings of the current Generation.
+	Status          AgentProviderStatus
+	StatusChangedAt time.Time
+	IsDefault       bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // AgentProviderPatch changes the settings that are not nil. No error it causes
@@ -87,7 +102,8 @@ type AgentProviderPatch struct {
 	Secret  *Secret
 }
 
-// Apply changes a, or leaves it alone if the result would be invalid.
+// Apply changes a, or leaves it alone if the result would be invalid. A new
+// Generation is ready again. The caller sets the timestamps.
 func (p *AgentProviderPatch) Apply(a *AgentProvider) error {
 	next := *a
 	if p.Name != nil {
@@ -114,7 +130,11 @@ func (p *AgentProviderPatch) Apply(a *AgentProvider) error {
 	}
 	if p.Secret != nil {
 		next.Secret = *p.Secret
+	}
+	// The same key counts as new: the account behind it may work again.
+	if p.Secret != nil || next.BaseURL != a.BaseURL || next.Auth != a.Auth || next.CACert != a.CACert {
 		next.Generation++
+		next.Status = AgentProviderReady
 	}
 	if err := next.validate(); err != nil {
 		return err

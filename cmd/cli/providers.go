@@ -29,6 +29,8 @@ type providerVM struct {
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Status    string    `json:"status"`
+
+	StatusChangedAt time.Time `json:"status_changed_at"`
 }
 
 func newProvidersCmd() *cobra.Command {
@@ -62,10 +64,10 @@ func newProvidersListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tMODEL\tBASE_URL\tDEFAULT\tSECRET\tSTATUS")
+			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tMODEL\tBASE_URL\tDEFAULT\tSECRET\tSTATUS\tSTATUS_SINCE")
 			for _, p := range list {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					p.ID, p.Name, p.Kind, p.Model, p.BaseURL, strconv.FormatBool(p.IsDefault), strconv.FormatBool(p.HasSecret), p.Status)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					p.ID, p.Name, p.Kind, p.Model, p.BaseURL, strconv.FormatBool(p.IsDefault), strconv.FormatBool(p.HasSecret), p.Status, fmtTime(&p.StatusChangedAt))
 			}
 			return tw.Flush()
 		},

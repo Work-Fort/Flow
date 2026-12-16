@@ -188,6 +188,10 @@ type WorkerInfo struct {
 	// agent provider.
 	SpawnQueue *WorkerQueueInfo `json:"spawn_queue,omitempty"`
 
+	// AgentProvider is the provider of the running worker, or else the one the
+	// next worker would use.
+	AgentProvider *WorkerProviderInfo `json:"agent_provider,omitempty"`
+
 	LastExitCode      *int       `json:"last_exit_code,omitempty"`
 	ExitReason        string     `json:"exit_reason,omitempty"`
 	ExitedAt          *time.Time `json:"exited_at,omitempty"`
@@ -201,6 +205,38 @@ type WorkerInfo struct {
 	PendingTeardown bool   `json:"pending_teardown"`
 	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
 	TeardownError   string `json:"teardown_error,omitempty"`
+}
+
+// WorkerProviderInfo describes a worker's agent provider.
+type WorkerProviderInfo struct {
+	ID              string                     `json:"id"`
+	Name            string                     `json:"name"`
+	Status          domain.AgentProviderStatus `json:"status"`
+	StatusChangedAt time.Time                  `json:"status_changed_at"`
+}
+
+// workerProviderInfo returns nil if the worker has no agent provider.
+func (s *Service) workerProviderInfo(ctx context.Context, cfg runtimeInstanceConfig, item *domain.WorkItem, live *domain.WorkerStatus, spawned *domain.AuditEvent) *WorkerProviderInfo {
+	if s.agentProviderConfig() == nil {
+		return nil
+	}
+	var p *domain.AgentProvider
+	var err error
+	switch id, _ := spawnedProvider(spawned); {
+	case live != nil && !domain.WorkerStateDead(live.State):
+		if id == "" {
+			return nil
+		}
+		p, err = s.store.GetAgentProvider(ctx, id)
+	case s.workersNeedProvider():
+		p, err = s.chooseAgentProvider(ctx, cfg, item)
+	default:
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	return &WorkerProviderInfo{ID: p.ID, Name: p.Name, Status: p.Status, StatusChangedAt: p.StatusChangedAt.UTC()}
 }
 
 // WorkerQueueInfo describes a worker start that waits for a free VM slot or an
@@ -247,6 +283,16 @@ func timePtr(t time.Time) *time.Time {
 // buildWorkerInfo assembles a WorkerInfo, inspecting the live worker when
 // the launcher supports it.
 func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig, steps map[string]string, item *domain.WorkItem, h *workerHistory) WorkerInfo {
+	info := s.buildWorkerState(ctx, cfg, steps, item, h)
+	var spawned *domain.AuditEvent
+	if h != nil {
+		spawned = h.spawned
+	}
+	info.AgentProvider = s.workerProviderInfo(ctx, cfg, item, info.Live, spawned)
+	return info
+}
+
+func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfig, steps map[string]string, item *domain.WorkItem, h *workerHistory) WorkerInfo {
 	info := WorkerInfo{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, Title: item.Title,
 		StepID: item.CurrentStepID, StepKey: steps[item.CurrentStepID],
@@ -285,7 +331,7 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 
 	waiting := WorkerStateWaiting
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
-		if q.WaitingFor == domain.SpawnWaitProvider {
+		if q.WaitingFor.ForProvider() {
 			waiting = WorkerStateWaitingProvider
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
@@ -307,9 +353,11 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 			if st.ExitReason != "" {
 				info.ExitReason = st.ExitReason
 			}
-			return info
-		}
-		if !errors.Is(err, domain.ErrNotFound) {
+			if info.SpawnQueue == nil || !domain.WorkerStateDead(st.State) {
+				return info
+			}
+			// Only the remains of the last worker: the next one is queued.
+		} else if !errors.Is(err, domain.ErrNotFound) {
 			info.InspectError = err.Error()
 		}
 	}
@@ -701,7 +749,8 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 // handleWorkerDeath runs on the item's op queue. It re-checks that the
 // worker generation that was found dead is still current, snapshots the
 // crash log, records worker_exited/worker_reaped, removes the VM and clones
-// (never the master drives) and posts one notice.
+// (never the master drives) and posts one notice. A worker whose provider
+// rejected its key is handled by requeueRejectedWorker instead.
 func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID, spawnID string) {
 	item, err := s.store.GetWorkItem(ctx, itemID)
 	if err != nil {
@@ -727,6 +776,11 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	}
 	if missing && s.workers.awaitReason(itemID, spawnID) {
 		return // stopped a moment ago and removed since; the sweep comes back
+	}
+	if missing {
+		if _, err := s.store.GetQueuedSpawn(ctx, itemID); err == nil {
+			return // Flow stopped while it requeued the worker, which starts again
+		}
 	}
 
 	p := deathPayload{WorkItemID: itemID, SpawnEventID: spawnID, LogError: logReasonNotFound}
@@ -761,9 +815,15 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	}
 	p.NotifyChannel = s.workerNotifyChannel(ctx, inst, cfg, item)
 
+	signInRejected := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitSignInRejected
+	if id, generation := spawnedProvider(h.spawned); signInRejected && !missing && id != "" && s.workers.releaser != nil {
+		s.requeueRejectedWorker(ctx, inst, cfg, item, p, id, generation)
+		return
+	}
+
 	// Persist the teardown first so a crash from here on still removes the
 	// VM and clones; then record the death, which is the dedup marker.
-	rec := s.putTeardown(ctx, item, cfg.NodeURL)
+	rec := s.putTeardown(ctx, item, cfg.NodeURL, false)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
 	var exitCode any
 	if p.ExitCode != nil {
@@ -778,7 +838,11 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	}
 	var details []string
 	if p.ExitCode != nil {
-		details = append(details, fmt.Sprintf("exit code %d", *p.ExitCode))
+		detail := fmt.Sprintf("exit code %d", *p.ExitCode)
+		if signInRejected {
+			detail += ": the model sign-in was rejected or is missing"
+		}
+		details = append(details, detail)
 	}
 	if p.ExitReason != "" {
 		details = append(details, "reason: "+chatReason(p.ExitReason, p.Node))

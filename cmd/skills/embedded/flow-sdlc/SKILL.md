@@ -196,5 +196,7 @@ With `--worker-runtime=local`, each worker uses one agent provider (`flow provid
 - `agent_model` is optional, works on its own too, and replaces the provider's model. An instance's `agent_model` does not apply to an item that names its own provider.
 - Saving an item or instance that names an unknown provider is refused.
 - Without a usable provider the item waits as `waiting_for_provider` (one chat notice) and starts when a provider it can use is saved. It does not hold up other items.
+- If a worker exits with code 77, its provider rejected the API key. The provider gets the status `key_rejected`, and every item that would start with it waits as `waiting_for_provider` (one chat notice each, no crash notice). Replace the key in the app or with `flow providers update <name> --secret-file <file>`: the items then start by themselves, and those that already had a worker continue in their old workspace. Do not use `flow items worker restart` or `stop` on them meanwhile, since both discard that workspace.
+- Exit code 77 without an agent provider is reported as a crash, with a note that the model sign-in was rejected or is missing.
 - Changes to a provider apply to the next worker; use `flow items worker restart <item-id>` to apply them now.
 - If the daemon has `--local-model-credentials-file`, that file is used and providers are ignored.

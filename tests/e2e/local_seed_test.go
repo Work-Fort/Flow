@@ -33,8 +33,8 @@ const (
 	seedProxyPass = "e2e-proxy-password"
 )
 
-// localEngine is the part of the Docker Engine API one worker start needs. It
-// keeps what was copied into the container.
+// localEngine is the part of the Docker Engine API that one worker at a time
+// needs. It keeps what was copied into the container.
 type localEngine struct {
 	mu      sync.Mutex
 	image   string
@@ -43,6 +43,26 @@ type localEngine struct {
 	secrets map[string]string // by path
 	owners  map[string]int    // user IDs by path
 	started bool
+
+	starts   int
+	exitCode *int           // set once the worker has exited
+	volumes  map[string]int // number of the creation, by name
+	created  int            // volumes created so far
+}
+
+// exit ends the running worker.
+func (e *localEngine) exit(code int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.exitCode = &code
+}
+
+// state returns the number of starts so far, the model key of the last one and
+// the volumes.
+func (e *localEngine) state() (starts int, modelKey string, volumes map[string]int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.starts, e.secrets["/run/workfort/provider/api-key"], maps.Clone(e.volumes)
 }
 
 func startLocalEngine(t *testing.T) (*localEngine, string) {
@@ -57,7 +77,7 @@ func startLocalEngine(t *testing.T) (*localEngine, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &localEngine{}
+	e := &localEngine{volumes: map[string]int{}}
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: e}}
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -78,6 +98,12 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/images/"):
 		reply(http.StatusOK, `{"Config":{"User":"1000:1000"}}`)
 	case path == "/volumes/create":
+		var b struct{ Name string }
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if e.volumes[b.Name] == 0 {
+			e.created++
+			e.volumes[b.Name] = e.created
+		}
 		reply(http.StatusCreated, `{}`)
 	case path == "/containers/json":
 		reply(http.StatusOK, `[]`)
@@ -103,8 +129,19 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusOK, `{}`)
 	case path == "/containers/cid/start":
-		e.started = true
+		e.started, e.exitCode = true, nil
+		e.starts++
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/volumes/"):
+		delete(e.volumes, strings.TrimPrefix(path, "/volumes/"))
+		w.WriteHeader(http.StatusNoContent)
+	case strings.HasSuffix(path, "/stop") && e.started:
+		w.WriteHeader(http.StatusNotModified)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/") && e.started:
+		e.started = false
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/json") && e.started && e.exitCode != nil:
+		reply(http.StatusOK, fmt.Sprintf(`{"Id":"cid","State":{"Status":"exited","ExitCode":%d}}`, *e.exitCode))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/json") && e.started:
 		reply(http.StatusOK, `{"Id":"cid","State":{"Status":"running","Running":true}}`)
 	default:

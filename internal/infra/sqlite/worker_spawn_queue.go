@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for"
+const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for, keep_workspace"
 
 // PutQueuedSpawn inserts or replaces the record for a work item.
 func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error {
@@ -21,14 +21,14 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO worker_spawn_queue (`+queuedSpawnCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (work_item_id) DO UPDATE SET
 			instance_id = excluded.instance_id, nodes = excluded.nodes,
 			token = excluded.token, queued_at = excluded.queued_at,
 			attempts = excluded.attempts, last_error = excluded.last_error,
 			next_retry_at = excluded.next_retry_at, notified = excluded.notified,
-			waiting_for = excluded.waiting_for`,
-		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor))
+			waiting_for = excluded.waiting_for, keep_workspace = excluded.keep_workspace`,
+		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace)
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -38,7 +38,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 func scanQueuedSpawn(row interface{ Scan(...any) error }) (*domain.QueuedSpawn, error) {
 	var q domain.QueuedSpawn
 	var nodes string
-	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor)
+	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor, &q.KeepWorkspace)
 	if err != nil {
 		return nil, err
 	}

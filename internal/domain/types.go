@@ -276,6 +276,9 @@ const (
 	AuditEventAgentProviderUpdated        AuditEventType = "agent_provider_updated"
 	AuditEventAgentProviderRemoved        AuditEventType = "agent_provider_removed"
 	AuditEventAgentProviderDefaultChanged AuditEventType = "agent_provider_default_changed"
+	// AuditEventAgentProviderKeyRejected means a worker found out that the
+	// provider refuses its API key.
+	AuditEventAgentProviderKeyRejected AuditEventType = "agent_provider_key_rejected"
 	// AuditEventAgentNetworkUpdated names the changed network settings and the
 	// actor, never the values.
 	AuditEventAgentNetworkUpdated AuditEventType = "agent_network_updated"
@@ -331,15 +334,21 @@ type WorkerTeardown struct {
 	NextRetryAt time.Time
 	// Wedged records are no longer retried by the reconciler.
 	Wedged bool
+	// KeepWorkspace leaves the item's workspace for its next worker.
+	KeepWorkspace bool
 }
 
 // SpawnWait is what a queued worker start waits for.
 type SpawnWait string
 
 const (
-	SpawnWaitSlot     SpawnWait = "" // a free VM slot
-	SpawnWaitProvider SpawnWait = "provider"
+	SpawnWaitSlot        SpawnWait = ""             // a free VM slot
+	SpawnWaitProvider    SpawnWait = "provider"     // an agent provider that does not exist yet
+	SpawnWaitProviderKey SpawnWait = "provider_key" // a new key for a provider that rejected its own
 )
+
+// ForProvider reports whether w is a wait for a usable agent provider.
+func (w SpawnWait) ForProvider() bool { return w == SpawnWaitProvider || w == SpawnWaitProviderKey }
 
 // QueuedSpawn is a worker start waiting for a free VM slot on a runtime node,
 // or for an agent provider.
@@ -360,6 +369,8 @@ type QueuedSpawn struct {
 	NextRetryAt time.Time
 	// Notified is set once the waiting notice has been handled.
 	Notified bool
+	// KeepWorkspace makes the worker continue in the item's old workspace.
+	KeepWorkspace bool
 }
 
 // PolicyRevision is one immutable version of the runtime authorization policy.

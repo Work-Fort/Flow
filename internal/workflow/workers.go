@@ -124,11 +124,12 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
-	// inspector, watcher and heartbeater are the launcher's optional
+	// inspector, watcher, heartbeater and releaser are the launcher's optional
 	// extensions (nil when it does not implement them).
 	inspector   domain.WorkerInspector
 	watcher     domain.WorkerEventWatcher
 	heartbeater domain.WorkerHeartbeater
+	releaser    domain.WorkerReleaser
 	// watches holds the running workers' in-memory state by work item ID,
 	// guarded by mu.
 	watches map[string]*workerWatch
@@ -156,6 +157,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	w.inspector, _ = launcher.(domain.WorkerInspector)
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
 	w.heartbeater, _ = launcher.(domain.WorkerHeartbeater)
+	w.releaser, _ = launcher.(domain.WorkerReleaser)
 	s.workers = w
 	return s
 }
@@ -231,7 +233,7 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 // queueTeardown persists the teardown before running it, so that it survives
 // a restart.
 func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
-	rec := s.putTeardown(context.Background(), item, node)
+	rec := s.putTeardown(context.Background(), item, node, false)
 	// attemptTeardown does this too, for a spawn that is still running now.
 	s.dropQueuedSpawn(context.Background(), item.ID)
 	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
@@ -239,10 +241,10 @@ func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.Work
 
 // putTeardown persists a teardown request whose first attempt the caller
 // makes itself.
-func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node string) *domain.WorkerTeardown {
+func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node string, keepWorkspace bool) *domain.WorkerTeardown {
 	rec := &domain.WorkerTeardown{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node,
-		Token: rand.Text(),
+		Token: rand.Text(), KeepWorkspace: keepWorkspace,
 		// Not due yet, so the reconciler leaves the first attempt to us.
 		NextRetryAt: time.Now().UTC().Add(teardownRetryDelays[0]),
 	}
@@ -305,13 +307,22 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 
 // attemptTeardown makes one attempt and records its outcome. transitionID is
 // empty for attempts made by the reconciler. A start still queued for the item
-// is older than the teardown, so it is dropped.
+// is older than the teardown, so it is dropped, unless it is the reason to keep
+// the workspace.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
-	s.dropQueuedSpawn(ctx, rec.WorkItemID)
+	remove := s.workers.launcher.TeardownWorker
+	if !rec.KeepWorkspace {
+		s.dropQueuedSpawn(ctx, rec.WorkItemID)
+	} else if s.workers.releaser != nil {
+		remove = s.workers.releaser.ReleaseWorker
+	}
 	s.workers.dropWatch(rec.WorkItemID)
-	err := s.workers.launcher.TeardownWorker(ctx, rec.WorkItemID, rec.NodeURL)
+	err := remove(ctx, rec.WorkItemID, rec.NodeURL)
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
+	if rec.KeepWorkspace {
+		payload["workspace_kept"] = true
+	}
 	if transitionID != "" {
 		payload["transition_id"] = transitionID
 	}
@@ -465,12 +476,12 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	d := s.workers.defaults
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
-	image, providerName := d.Image, ""
+	image := d.Image
 	var files []domain.WorkerSecret
 	if provider != nil {
 		var settings map[string]string
 		settings, files = providerEnv(provider)
-		image, providerName = d.AgentProviders.APIImage, provider.Name
+		image = d.AgentProviders.APIImage
 		delete(env, "ADJUTANT_ACP_MODE")
 		maps.Copy(env, settings)
 	}
@@ -484,7 +495,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	}
 	image = cmp.Or(strings.TrimSpace(cfg.Image), image)
 	allowLiveMaster := cfg.AllowLiveMaster == nil || *cfg.AllowLiveMaster
-	return domain.WorkerSpec{
+	spec := domain.WorkerSpec{
 		WorkItemID:      item.ID,
 		InstanceID:      item.InstanceID,
 		MasterDrive:     master,
@@ -496,10 +507,13 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		Image:           image,
 		Env:             env,
 		Shares:          slices.Clone(shares),
-		AgentProvider:   providerName,
 		Secrets:         files,
 		HostGateway:     provider != nil,
 	}
+	if provider != nil {
+		spec.AgentProvider, spec.AgentProviderID, spec.AgentProviderGeneration = provider.Name, provider.ID, provider.Generation
+	}
+	return spec
 }
 
 // runWorkerOp runs op for a work item strictly after every op previously
@@ -563,18 +577,19 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	}
 	if spec.AgentProvider != "" {
 		payload["agent_provider"] = spec.AgentProvider
+		payload["agent_provider_id"], payload["agent_provider_generation"] = spec.AgentProviderID, spec.AgentProviderGeneration
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 
-// spawnNotPossible handles an error from currentSpec: a start without an agent
-// provider waits for one, and any other start has failed.
+// spawnNotPossible handles an error from currentSpec: a start without a usable
+// agent provider waits for one, and any other start has failed.
 func (s *Service) spawnNotPossible(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
-	var missing *missingProviderError
-	if errors.As(err, &missing) {
+	var unusable unusableProviderError
+	if errors.As(err, &unusable) {
 		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
 		if qerr == nil {
-			s.retryQueuedSpawns(spawnWake{}) // one may have been added meanwhile
+			s.retryQueuedSpawns(spawnWake{}) // the providers may have changed meanwhile
 			return
 		}
 		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
@@ -593,8 +608,8 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
 		payload["notify_channel"] = channel
 	}
-	// These failures are never retried automatically (only a full node and a
-	// missing agent provider are, see worker_queue.go), so the notice below is
+	// These failures are never retried automatically (only a full node and an
+	// unusable agent provider are, see worker_queue.go), so the notice below is
 	// posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {

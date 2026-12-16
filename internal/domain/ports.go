@@ -131,6 +131,10 @@ type AgentProviderStore interface {
 	ListAgentProviders(ctx context.Context) ([]*AgentProvider, error)
 	// UpdateAgentProvider applies patch atomically and returns the result.
 	UpdateAgentProvider(ctx context.Context, id string, patch *AgentProviderPatch) (*AgentProvider, error)
+	// MarkAgentProviderRejected records that the provider refuses the key of
+	// this generation, and reports whether that is news. It does nothing if the
+	// provider is gone or has a newer generation.
+	MarkAgentProviderRejected(ctx context.Context, id string, generation int64) (bool, error)
 	// DeleteAgentProvider returns ErrHasDependencies for the default while
 	// there are others.
 	DeleteAgentProvider(ctx context.Context, id string) error
@@ -377,6 +381,13 @@ type WorkerSpec struct {
 	NetworkID string
 	// AgentProvider names the agent provider the worker uses, if any.
 	AgentProvider string
+	// AgentProviderID and AgentProviderGeneration say whose key, and which one,
+	// the worker gets.
+	AgentProviderID         string
+	AgentProviderGeneration int64
+	// KeepWorkspace starts the worker in the workspace that an earlier worker of
+	// the item left. Only a WorkerReleaser supports it.
+	KeepWorkspace bool
 	// Secrets are files only the worker can read. Only the local runtime
 	// supports them.
 	Secrets []WorkerSecret
@@ -453,6 +464,16 @@ type WorkerLauncher interface {
 	SpawnWorker(ctx context.Context, spec WorkerSpec) (WorkerHandle, error)
 	TeardownWorker(ctx context.Context, workItemID, nodeURL string) error
 }
+
+// WorkerReleaser is an optional WorkerLauncher extension for runtimes that can
+// remove a worker without its workspace. ReleaseWorker is idempotent.
+type WorkerReleaser interface {
+	ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
+// WorkerExitSignInRejected is the exit code of a worker whose model provider
+// refused its API key or sign-in.
+const WorkerExitSignInRejected = 77
 
 // IdentityProvider resolves agents and roles from an external identity service.
 // It is an optional dependency — if nil, role checks are skipped.

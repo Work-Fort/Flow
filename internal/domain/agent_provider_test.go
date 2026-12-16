@@ -104,7 +104,7 @@ func TestAgentProviderPatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.BaseURL != tc.f["url"] || p.Secret.Reveal() != tc.f["secret"] || (p.Secret != "") != (p.Generation == 1) {
+			if p.BaseURL != tc.f["url"] || p.Secret.Reveal() != tc.f["secret"] || p.Generation != 1 || p.Status != AgentProviderReady {
 				t.Errorf("provider = %+v", p)
 			}
 			wantAuth := tc.f["auth"]
@@ -121,5 +121,31 @@ func TestAgentProviderPatch(t *testing.T) {
 				t.Error("formatting reveals the secret")
 			}
 		})
+	}
+}
+
+func TestAgentProviderPatch_ClearsRejection(t *testing.T) {
+	str := func(s string) *string { return &s }
+	secret, bearer, same := Secret("k"), AgentProviderAuthBearer, AgentProviderAuthAPIKey
+	for name, tc := range map[string]struct {
+		patch AgentProviderPatch
+		clear bool
+	}{
+		"new key":       {AgentProviderPatch{Secret: &secret}, true},
+		"base url":      {AgentProviderPatch{BaseURL: str("http://other")}, true},
+		"auth":          {AgentProviderPatch{Auth: &bearer}, true},
+		"ca":            {AgentProviderPatch{CACert: str("")}, true},
+		"name":          {AgentProviderPatch{Name: str("n2")}, false},
+		"model":         {AgentProviderPatch{Model: str("m2")}, false},
+		"same settings": {AgentProviderPatch{BaseURL: str("http://h"), Auth: &same}, false},
+	} {
+		p := AgentProvider{Name: "n", Kind: AgentProviderAnthropic, Model: "m", BaseURL: "http://h", Auth: AgentProviderAuthAPIKey,
+			CACert: "pem", Secret: "k", Generation: 4, Status: AgentProviderKeyRejected}
+		if err := tc.patch.Apply(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cleared := p.Status == AgentProviderReady; cleared != tc.clear || (p.Generation == 5) != tc.clear {
+			t.Errorf("%s: status %s, generation %d", name, p.Status, p.Generation)
+		}
 	}
 }

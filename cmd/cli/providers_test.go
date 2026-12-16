@@ -15,7 +15,7 @@ import (
 func TestCLI_Providers(t *testing.T) {
 	var last string // latest request that is not the list
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := map[string]any{"id": "prv_1", "name": "work", "kind": "anthropic", "model": "claude", "is_default": true, "has_secret": true, "status": "ready"}
+		p := map[string]any{"id": "prv_1", "name": "work", "kind": "anthropic", "model": "claude", "is_default": true, "has_secret": true, "status": "key_rejected", "status_changed_at": "2026-12-16T01:02:03Z"}
 		if r.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode([]any{p})
 			return
@@ -72,7 +72,7 @@ func TestCLI_Providers(t *testing.T) {
 		}
 	}
 	out, _, err := runCLI(t, srv.URL, tok, "providers", "list")
-	if err != nil || !strings.Contains(out, "prv_1") || !strings.Contains(out, "ready") {
+	if err != nil || !strings.Contains(out, "prv_1") || !strings.Contains(out, "key_rejected  2026-12-16T01:02:03Z") {
 		t.Errorf("list = %q, %v", out, err)
 	}
 }
