@@ -82,6 +82,41 @@ not start.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
+#### Nexus shares and drives
+
+A Nexus worker gets clones of two drives, `<repo>-state` and `<repo>-secrets` unless the instance's `runtime` config
+says otherwise, and the host shares named in `--nexus-worker-shares`. `shares` in the `runtime` config replaces that
+list:
+
+```json
+{"shares": ["workfort-auth-claude", "media-work"]}
+```
+
+- The daemon's list is not added to it, so Claude workers must repeat `workfort-auth-claude`. `[]` means no shares.
+- Whether a share is read-only or writable is set on the share in Nexus, not in Flow.
+
+Nexus sees the same identity for every worker, so it cannot keep projects apart. `--worker-resource-projects`
+(`FLOW_WORKER_RESOURCE_PROJECTS`) does. **Until it is set, nothing is protected:** any project can use any share and
+drive, including another project's secrets.
+
+```sh
+--worker-resource-projects "share:media-work=prj_a,drive:pylon-state=prj_b,drive:pylon-secrets=prj_b"
+```
+
+- Entries are `share:<name>=<project ID>` or `drive:<name>=<project ID>`. Repeat an entry to allow several projects.
+  Use the drive's name, not its ID, and the project's ID (`flow projects list`), not its name. Flow does not start with
+  a malformed entry.
+- It is an allowlist. Once any drive is listed, every project may only use the drives listed for it, so list the
+  `-state` and `-secrets` drives of **every** project with workers. The same goes for shares, separately. Instances
+  without a project may then use none.
+- The shares in `--nexus-worker-shares` stay allowed for every project unless they are listed.
+- Flow checks each start, including queued ones and restarts. A refused start creates nothing, is recorded as
+  `worker_spawn_failed` and is not retried. Saving an instance config that names something new that is not allowed
+  fails with 403. At startup, Flow logs a warning for each stored config it would refuse.
+- With drives listed, Flow looks up each drive in Nexus before it clones it, so its Nexus identity must be allowed to
+  read drives. A drive whose lookup fails is never cloned.
+- Images, networks and the choice of node are not limited. The setting has no effect on local workers.
+
 #### Worker logs
 
 `flow items worker logs <item>` prints the live log of an item's worker. This and the following apply to both

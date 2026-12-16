@@ -65,7 +65,8 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-client-key", "", "Path to TLS client private key PEM for Nexus mTLS")
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
 	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
-	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached read-only to ephemeral worker VMs")
+	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached to ephemeral worker VMs, unless the instance's runtime config lists its own (read-only or writable is set on the share in Nexus)")
+	flags.String(workerResourcesKey, "", "Limit which projects may use a Nexus share or drive for their workers: comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries. Once a drive is listed, every project may only use the drives listed for it; the same goes for shares (empty: no limits)")
 	flags.Duration("nexus-teardown-reconcile-interval", workflow.DefaultTeardownReconcileInterval, "How often to retry outstanding ephemeral worker teardowns")
 	flags.String("nexus-network", "", "Nexus virtual network (ID or name) for ephemeral worker VMs (empty uses the default bridge)")
 	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
@@ -153,7 +154,7 @@ func NewCmd() *cobra.Command {
 		"worker-liveness-interval", "worker-spawn-grace",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
-		"nexus-vm-image", "nexus-worker-shares",
+		"nexus-vm-image", "nexus-worker-shares", workerResourcesKey,
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
 		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
@@ -243,6 +244,22 @@ func splitList(raw string) []string {
 		}
 	}
 	return out
+}
+
+const workerResourcesKey = "worker-resource-projects"
+
+// workerResources reads --worker-resource-projects; nil means no limits.
+func workerResources() (*domain.WorkerResources, error) {
+	// GetString would turn a YAML list into "", which means no limits.
+	raw, ok := viper.Get(workerResourcesKey).(string)
+	if !ok {
+		return nil, fmt.Errorf("%s must be one comma-separated string", workerResourcesKey)
+	}
+	r, err := domain.ParseWorkerResources(raw, splitList(viper.GetString("nexus-worker-shares")))
+	if err != nil {
+		return nil, fmt.Errorf("--%s: %w", workerResourcesKey, err)
+	}
+	return r, nil
 }
 
 // buildForgeRegistry connects Combine from the --combine-* flags or, without

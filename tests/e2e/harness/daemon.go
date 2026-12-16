@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -327,14 +328,14 @@ func resetPostgres(dsn string) error {
 }
 
 // Restart kills the daemon without a chance to clean up and starts it again
-// with the same arguments, environment and database.
-func (d *Daemon) Restart(t testing.TB) {
+// with the same arguments, environment and database, plus extraArgs.
+func (d *Daemon) Restart(t testing.TB, extraArgs ...string) {
 	t.Helper()
 	old := d.cmd
 	_ = syscall.Kill(-old.Process.Pid, syscall.SIGKILL)
 	_ = old.Wait()
 
-	cmd := exec.Command(old.Path, old.Args[1:]...)
+	cmd := exec.Command(old.Path, slices.Concat(old.Args[1:], extraArgs)...)
 	cmd.Env, cmd.Stdout, cmd.Stderr = old.Env, old.Stdout, old.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = old.WaitDelay

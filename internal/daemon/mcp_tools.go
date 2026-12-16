@@ -90,6 +90,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Name:            name,
 				Status:          domain.InstanceStatusActive,
 			}
+			if err := deps.Svc.CheckInstanceWorkerResources(ctx, inst, nil); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			if err := deps.Store.CreateInstance(ctx, inst); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("create instance failed: %v", err)), nil
 			}

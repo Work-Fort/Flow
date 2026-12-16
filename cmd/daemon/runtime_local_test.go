@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -78,6 +79,8 @@ func TestWorkerRuntimeErrors(t *testing.T) {
 		"hive scopes, no key": {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_KEY_SCOPES": "s"}), "needs an admin key"},
 		"admin key, no url":   {localEnv(t, map[string]string{"FLOW_LOCAL_COMBINE_ADMIN_KEY": "k", "FLOW_LOCAL_COMBINE_KEY_SCOPES": "s"}), "base URL"},
 		"no workers allowed":  {localEnv(t, map[string]string{"FLOW_LOCAL_MAX_WORKERS": "0"}), "max workers"},
+		"bad resource limit":  {map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "drive:a=pylon"}, "not a project ID"},
+		"bad limit, local":    {localEnv(t, map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "a=prj_a"}), "--worker-resource-projects"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := inject(t, tc.env); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -115,5 +118,28 @@ func TestLocalRuntimeDefaults(t *testing.T) {
 	}
 	if want := map[string]string{"FLOW_URL": "http://flow:17200", "SHARKFIN_URL": "http://sharkfin:16000"}; !maps.Equal(d.Env, want) {
 		t.Errorf("env = %v", d.Env)
+	}
+}
+
+func TestWorkerResourceLimits(t *testing.T) {
+	cfg, err := inject(t, map[string]string{"FLOW_NEXUS_URL": "http://127.0.0.1:1", "FLOW_WORKER_RESOURCE_PROJECTS": "share:media=prj_a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.WorkerDefaults.Resources
+	if r.CheckShare("prj_b", "media") == nil || r.CheckShare("prj_b", "workfort-auth-claude") != nil {
+		t.Error("want media refused and the default share allowed")
+	}
+	spec := domain.WorkerSpec{WorkItemID: "wi_1", MasterDrive: "m", SecretsDrive: "s", Shares: []string{"media"}}
+	if _, err := cfg.Workers.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("launcher without the limits: %v", err)
+	}
+	if cfg, err := inject(t, map[string]string{"FLOW_NEXUS_URL": "http://127.0.0.1:1", "FLOW_WORKER_RESOURCE_PROJECTS": ""}); err != nil || cfg.WorkerDefaults.Resources != nil {
+		t.Errorf("unset: %+v, %v", cfg.WorkerDefaults.Resources, err)
+	}
+	// A YAML list must not be read as "no limits".
+	viper.Set(workerResourcesKey, []any{"share:media=prj_a"})
+	if _, err := workerResources(); err == nil {
+		t.Error("a list was accepted")
 	}
 }
