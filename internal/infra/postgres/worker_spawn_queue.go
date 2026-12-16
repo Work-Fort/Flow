@@ -103,3 +103,11 @@ func (s *Store) DeleteQueuedSpawn(ctx context.Context, workItemID string) error 
 	}
 	return nil
 }
+
+// DeleteQueuedSpawnToken removes a work item's record if its token matches.
+func (s *Store) DeleteQueuedSpawnToken(ctx context.Context, workItemID, token string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM worker_spawn_queue WHERE work_item_id = $1 AND token = $2`, workItemID, token); err != nil {
+		return fmt.Errorf("delete queued spawn: %w", err)
+	}
+	return nil
+}

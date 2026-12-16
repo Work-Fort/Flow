@@ -301,6 +301,7 @@ func (*fakeStore) GetQueuedSpawn(context.Context, string) (*domain.QueuedSpawn, 
 func (*fakeStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn, error) { return nil, nil }
 func (*fakeStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error    { return nil }
 func (*fakeStore) DeleteQueuedSpawn(context.Context, string) error                 { return nil }
+func (*fakeStore) DeleteQueuedSpawnToken(context.Context, string, string) error    { return nil }
 
 func (*fakeStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
 	return nil, domain.ErrNotFound

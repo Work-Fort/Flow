@@ -51,12 +51,14 @@ A policy rule's `project` is `*`, `self`, a project name (patterns such as `app-
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
-flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key), last exit, spawn errors
+flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, start_pending = being started, also across a Flow restart), last exit, spawn errors
 flow items worker inspect <item-id> [--json]
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
 flow items worker stop <item-id>                         # remove the worker; no failure notice
 ```
+
+A start survives a restart of Flow: Flow runs it again when it is back, adopts a worker that was already running, and replaces anything else the start left. Meanwhile the state is `start_pending`; wait for it rather than using `restart`. A start that has not ended after 5 minutes, and waits for no slot or provider, gets one chat notice.
 
 Once a worker is gone, `logs` prints the end of its log as Flow saved it, with the time on stderr. `inspect` shows as `SAVED_LOG` whether there is one, and as `SAVED_LOG_WORKER` whether that worker crashed or ended normally. Only the latest worker's log is available:
 

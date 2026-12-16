@@ -368,13 +368,17 @@ const (
 	SpawnWaitSlot        SpawnWait = ""             // a free VM slot
 	SpawnWaitProvider    SpawnWait = "provider"     // an agent provider that does not exist yet
 	SpawnWaitProviderKey SpawnWait = "provider_key" // a new key for a provider that rejected its own
+	// SpawnWaitStart marks a start that is running or was running when Flow
+	// stopped. It waits for nothing: the record only makes the start survive
+	// a restart, after which the reconciler runs it again.
+	SpawnWaitStart SpawnWait = "starting"
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.
 func (w SpawnWait) ForProvider() bool { return w == SpawnWaitProvider || w == SpawnWaitProviderKey }
 
 // QueuedSpawn is a worker start waiting for a free VM slot on a runtime node,
-// or for an agent provider.
+// or for an agent provider, or a start in progress (SpawnWaitStart).
 // The record exists until the worker starts, fails permanently, or is no
 // longer wanted.
 type QueuedSpawn struct {

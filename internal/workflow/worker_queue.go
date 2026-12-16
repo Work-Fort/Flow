@@ -25,6 +25,14 @@ const WorkerStateWaiting = "waiting_for_slot"
 // worker waits for the agent provider it has to use.
 const WorkerStateWaitingProvider = "waiting_for_provider"
 
+// WorkerStateStartPending is the WorkerInfo state of a work item whose worker
+// start is running, or was running when Flow stopped and is run again.
+const WorkerStateStartPending = "start_pending"
+
+// DefaultWorkerStartNoticeAfter is how long a start that waits for nothing may
+// take before Flow posts a notice in the item's notify channel.
+const DefaultWorkerStartNoticeAfter = 5 * time.Minute
+
 // spawnRetryDelays are the waits after each failed attempt to start a queued
 // worker; the last one repeats. A finished teardown retries at once.
 var spawnRetryDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
@@ -188,6 +196,11 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as the key is replaced.%s\nReplace the key: in the app, or `flow providers update <name> --secret-file <file>` · Status: `flow items worker inspect %s`",
 			itemLabel(item), q.LastError, kept, item.ID))
 		return
+	case domain.SpawnWaitStart:
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⚠️ Flow worker for %s has not started %s after it was requested, and it is not waiting for a free slot or an agent provider. Flow keeps trying; this notice is not repeated.\nStatus: `flow items worker inspect %s` · Start again: `flow items worker restart %s`",
+			itemLabel(item), s.workers.now().Sub(q.QueuedAt).Round(time.Minute), item.ID, item.ID))
+		return
 	case domain.SpawnWaitProvider:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
 			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as that provider is available.\nAdd a provider: `flow providers add` · Status: `flow items worker inspect %s`",
@@ -204,6 +217,37 @@ func (s *Service) dropQueuedSpawn(ctx context.Context, itemID string) {
 	if err := s.store.DeleteQueuedSpawn(context.WithoutCancel(ctx), itemID); err != nil {
 		log.Warn("queued worker start not removed", "work_item", itemID, "err", err)
 	}
+}
+
+// dropWaitingSpawn is dropQueuedSpawn for a start that waits for a slot or a
+// provider; a start in progress is kept.
+func (s *Service) dropWaitingSpawn(ctx context.Context, itemID string) {
+	ctx = context.WithoutCancel(ctx)
+	q, err := s.store.GetQueuedSpawn(ctx, itemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return
+	}
+	if err != nil {
+		log.Warn("queued worker start not read", "work_item", itemID, "err", err)
+		return
+	}
+	if q.WaitingFor == domain.SpawnWaitStart {
+		return
+	}
+	if err := s.store.DeleteQueuedSpawnToken(ctx, itemID, q.Token); err != nil {
+		log.Warn("queued worker start not removed", "work_item", itemID, "err", err)
+	}
+}
+
+// noticeSlowStart posts one notice for a start that waits for nothing and has
+// still not ended startNoticeAfter after it was requested.
+func (s *Service) noticeSlowStart(ctx context.Context, q *domain.QueuedSpawn) {
+	w := s.workers
+	if q.Notified || w.startNoticeAfter <= 0 || w.now().Sub(q.QueuedAt) < w.startNoticeAfter {
+		return
+	}
+	log.Warn("worker has not started yet", "work_item", q.WorkItemID, "requested_at", q.QueuedAt)
+	s.notifyWaiting(ctx, q)
 }
 
 // retryQueuedSpawns tries the queued starts that are due or that wake covers.
@@ -262,7 +306,23 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		}
 	}
 	for _, q := range queue {
+		leftover := q.WaitingFor == domain.SpawnWaitStart
+		if leftover {
+			s.noticeSlowStart(ctx, q)
+			if s.workers.ownsStart(q) {
+				continue // running now
+			}
+		}
 		if s.waitsForProvider(ctx, q, blocked) {
+			continue
+		}
+		// A leftover start may have a running worker to adopt, so it waits for
+		// nobody, and nobody waits for it.
+		if leftover = leftover && q.WaitingFor == domain.SpawnWaitStart; leftover {
+			if q.NextRetryAt.After(s.workers.now()) || s.workers.busy(q.WorkItemID) {
+				continue
+			}
+			s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { _ = s.attemptQueuedSpawn(ctx, q) })
 			continue
 		}
 		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
@@ -350,12 +410,18 @@ func (s *Service) orderedSpawnQueue(ctx context.Context) ([]*domain.QueuedSpawn,
 
 // attemptQueuedSpawn makes one attempt to start a queued worker, with the
 // instance's current config, unless the start is no longer wanted.
+//
+// It also runs again a start that an earlier Flow process left (SpawnWaitStart):
+// a worker that is running already is adopted, since it may have done work, and
+// any other leftover of it is replaced. A leftover start that is no longer
+// wanted has its worker removed, because it may have been created.
 func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) spawnOutcome {
 	cur, err := s.store.GetQueuedSpawn(ctx, q.WorkItemID)
 	if err != nil || cur.Token != q.Token {
 		return spawnDropped
 	}
 	*q = *cur // may have changed since the pass listed it
+	leftover := q.WaitingFor == domain.SpawnWaitStart
 	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, q.WorkItemID)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		log.Warn("queued worker start: item lookup", "work_item", q.WorkItemID, "err", err)
@@ -366,6 +432,13 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	if err != nil || !ok {
 		log.Info("queued worker start dropped; the item no longer needs a worker", "work_item", q.WorkItemID)
+		s.dropQueuedSpawn(ctx, q.WorkItemID)
+		if leftover {
+			s.removeAbandonedStart(ctx, inst, q)
+		}
+		return spawnDropped
+	}
+	if leftover && s.startOutcomeStored(ctx, q) {
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
 		return spawnDropped
 	}
@@ -385,32 +458,53 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	var h domain.WorkerHandle
 	var removeErr error
 	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr == nil {
-		if !rec.KeepWorkspace {
+		if !rec.KeepWorkspace && !leftover {
 			return spawnDropped // newer than q, and about to drop it
 		}
-		// Otherwise its retry would remove the new worker.
+		// Otherwise its retry would remove the new worker. A leftover start
+		// is newer than any teardown (see attemptTeardown), as in queueSpawn.
 		removeErr = s.attemptTeardown(ctx, inst, rec, "")
 		err = removeErr
 	}
+	adopted := false
+	if err == nil && leftover && s.workers.inspector != nil {
+		st, ierr := s.workers.inspector.InspectWorker(ctx, q.WorkItemID, spec.NodeURL)
+		adopted = ierr == nil && st.State == domain.WorkerStateRunning
+	}
 	if err == nil {
+		// Returns a running worker as it is, and replaces anything else.
 		h, err = s.workers.launcher.SpawnWorker(ctx, spec)
+	}
+	if leftover && errors.Is(err, domain.ErrWorkerCapacity) {
+		// From now on it waits for a slot like any other start.
+		q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
+		s.recordAudit(context.WithoutCancel(ctx), inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: q.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{"work_item_id": q.WorkItemID, "transition_id": "", "error": err.Error()})})
 	}
 	switch {
 	case err == nil:
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
-		s.workerSpawned(ctx, inst, spec, "", h)
+		if leftover {
+			log.Info("worker start resumed after a restart", "work_item", q.WorkItemID, "adopted", adopted)
+		}
+		s.workerSpawned(ctx, inst, spec, "", h, adopted)
 		return spawnStarted
 	case errors.Is(err, domain.ErrWorkerCapacity), removeErr != nil,
 		// A short outage must not cost the item its saved work.
 		q.KeepWorkspace && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// A node that was full and is now unreachable (e.g. restarting with
 		// a higher limit) must not cost the item its place.
-		q.Attempts > 0 && errors.Is(err, domain.ErrRuntimeUnavailable):
+		q.Attempts > 0 && errors.Is(err, domain.ErrRuntimeUnavailable),
+		// A leftover start may have a worker running there.
+		leftover && errors.Is(err, domain.ErrRuntimeUnavailable):
 		s.noteSpawnAttempt(q, err)
 		log.Debug("queued worker still waiting", "work_item", q.WorkItemID, "attempt", q.Attempts, "next_retry_at", q.NextRetryAt, "err", err)
 		storeCtx := context.WithoutCancel(ctx)
 		if uerr := s.store.UpdateQueuedSpawn(storeCtx, q); uerr != nil {
 			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
+		}
+		if q.WaitingFor == domain.SpawnWaitStart {
+			return spawnWaiting // noticeSlowStart posts its notice when it is due
 		}
 		s.notifyWaiting(storeCtx, q)
 		return spawnWaiting
@@ -419,4 +513,46 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.spawnFailed(ctx, inst, spec, "", err)
 		return spawnDropped
 	}
+}
+
+// startOutcomeStored reports whether the outcome of a leftover start was stored
+// before Flow stopped, so that only its record is left to remove.
+func (s *Service) startOutcomeStored(ctx context.Context, q *domain.QueuedSpawn) bool {
+	hist, err := s.workerHistories(ctx, q.InstanceID)
+	if err != nil {
+		log.Warn("leftover worker start: audit history", "work_item", q.WorkItemID, "err", err)
+		return false // starting again adopts a running worker
+	}
+	h := hist[q.WorkItemID]
+	if h == nil {
+		return false
+	}
+	requested := q.QueuedAt.Truncate(time.Millisecond)
+	for _, e := range []*domain.AuditEvent{h.spawned, h.spawnFailed} {
+		if e != nil && !e.OccurredAt.Truncate(time.Millisecond).Before(requested) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeAbandonedStart removes the worker that a leftover start may have
+// created for an item that no longer needs it. An outstanding teardown is left
+// to the reconciler.
+func (s *Service) removeAbandonedStart(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn) {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil {
+		return
+	}
+	rec := &domain.WorkerTeardown{
+		WorkItemID: q.WorkItemID, InstanceID: q.InstanceID, Token: rand.Text(),
+		NextRetryAt: s.workers.now().UTC().Add(teardownRetryDelays[0]),
+	}
+	if len(q.Nodes) > 0 {
+		rec.NodeURL = q.Nodes[0]
+	}
+	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {
+		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", q.WorkItemID, "err", err)
+	}
+	_ = s.attemptTeardown(ctx, inst, rec, "")
 }

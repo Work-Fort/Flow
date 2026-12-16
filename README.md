@@ -82,6 +82,24 @@ not start.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
+#### Worker starts and restarts of Flow
+
+Flow starts a worker in the background when its item enters a worker step, and stores the start before it runs it.
+This applies to both runtimes. If Flow stops while a start is running, for example during a deploy, it runs the start
+again as soon as it is back:
+
+- A worker that was already running is adopted, not replaced, because it may have done work. Flow records the
+  `worker_spawned` event that was missing (with `"adopted": true`).
+- Anything else the start left, such as a VM that was created but not started, or drive clones, is removed and the
+  worker is started afresh.
+- If the item has left its worker steps meanwhile, or an operator stopped the worker, the start is dropped and its VM
+  and clones are removed.
+
+`flow items worker inspect` and `flow workers list` show such a start as `start_pending`, from the moment it is
+requested until Flow has stored its outcome. If a worker has not started 5 minutes after it was requested, and does not
+wait for a free slot (`waiting_for_slot`) or an agent provider (`waiting_for_provider`), Flow posts one notice in the
+item's notify channel.
+
 #### Nexus shares and drives
 
 A Nexus worker gets clones of two drives, `<repo>-state` and `<repo>-secrets` unless the instance's `runtime` config

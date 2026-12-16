@@ -79,6 +79,18 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 	if got, err := s.GetQueuedSpawn(ctx, "wi_old"); err != nil || got.Token != "t3" || got.Attempts != 0 || got.Notified || got.WaitingFor != domain.SpawnWaitSlot {
 		t.Fatalf("after replace = %+v, %v", got, err)
 	}
+	if err := s.DeleteQueuedSpawnToken(ctx, "wi_old", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetQueuedSpawn(ctx, "wi_old"); err != nil {
+		t.Fatalf("delete with an old token removed the record: %v", err)
+	}
+	if err := s.DeleteQueuedSpawnToken(ctx, "wi_new", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetQueuedSpawn(ctx, "wi_new"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("after delete by token: err = %v, want ErrNotFound", err)
+	}
 	for range 2 { // deleting a missing record is fine
 		if err := s.DeleteQueuedSpawn(ctx, "wi_old"); err != nil {
 			t.Fatal(err)
