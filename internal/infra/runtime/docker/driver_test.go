@@ -213,6 +213,7 @@ type fakeMinter struct {
 	service   string
 	live      map[string]int
 	minted    int
+	runtimes  []string
 	mintErr   error
 	revokeErr error
 }
@@ -222,11 +223,12 @@ func newFakeMinter(service string) *fakeMinter {
 }
 
 func (m *fakeMinter) Service() string { return m.service }
-func (m *fakeMinter) Mint(_ context.Context, principal string) (string, error) {
+func (m *fakeMinter) Mint(_ context.Context, principal, runtime string) (string, error) {
 	if m.mintErr != nil {
 		return "", m.mintErr
 	}
 	m.minted++
+	m.runtimes = append(m.runtimes, runtime)
 	m.live[principal]++
 	return fmt.Sprintf("secret-%s-%d", m.service, m.minted), nil
 }
@@ -316,7 +318,10 @@ func TestSpawnFresh(t *testing.T) {
 	if fmt.Sprint(c.body.Labels) != fmt.Sprint(wantLabels) || c.body.Image != testImage {
 		t.Errorf("labels = %v, image = %s", c.body.Labels, c.body.Image)
 	}
-	if want := []string{"FLOW_URL=http://flow:17200", "FLOW_WORK_ITEM_ID=" + testItem}; !slices.Equal(c.body.Env, want) {
+	if want := []string{
+		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "FLOW_URL=http://flow:17200", "FLOW_WORK_ITEM_ID=" + testItem,
+		"HIVE_TOKEN_FILE=/run/workfort/keys/hive",
+	}; !slices.Equal(c.body.Env, want) {
 		t.Errorf("env = %v", c.body.Env)
 	}
 	checkLimitedRights(t, c)
@@ -442,6 +447,22 @@ func TestSpawnWithProvider(t *testing.T) {
 		spec.Secrets[0].Path = p
 		if _, err := d.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("path %s: %v", p, err)
+		}
+	}
+}
+
+func TestMintersLearnTheRuntime(t *testing.T) {
+	for provider, want := range map[string]string{"": "acp", "work": "openai"} {
+		_, sock := newFakeEngine(t)
+		m := newFakeMinter("hive")
+		d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+		spec := testSpec()
+		spec.AgentProvider = provider
+		if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(m.runtimes, []string{want}) {
+			t.Errorf("provider %q: runtimes = %v, want %s", provider, m.runtimes, want)
 		}
 	}
 }

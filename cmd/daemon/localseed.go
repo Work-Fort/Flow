@@ -117,8 +117,27 @@ func storedPeer(stored *domain.LocalSettings, service string) (domain.LocalPeer,
 	return p, ok
 }
 
-// peerRootURL is a seeded peer's URL as workers need it: without the API path
-// that the seed's base_url includes.
+// seededConnection returns the address and key with which Flow itself reaches a
+// service, from the seed. ok is false when --<service>-url is set, because the
+// flags then describe the whole connection, or when the seed has no such peer.
+func seededConnection(stored *domain.LocalSettings, service string) (rootURL, key string, ok bool) {
+	if stored == nil || viperTrimmed(service+"-url") != "" {
+		return "", "", false
+	}
+	p, ok := stored.Peers[service]
+	if !ok {
+		return "", "", false
+	}
+	for _, svc := range localKeyServices {
+		if svc.name == service {
+			return peerRootURL(p, svc.apiPath), p.AdminKey.Reveal(), true
+		}
+	}
+	return "", "", false
+}
+
+// peerRootURL is a seeded peer's URL as workers and Flow's own adapters need
+// it: without the API path that the seed's base_url includes.
 func peerRootURL(p domain.LocalPeer, apiPath string) string {
 	return strings.TrimSuffix(strings.TrimRight(p.BaseURL, "/"), apiPath)
 }

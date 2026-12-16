@@ -309,7 +309,7 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	}
 
 	undo = append(undo, func(ctx context.Context) error { return d.revokeKeys(ctx, spec.WorkItemID) })
-	secrets, err := d.mintKeys(ctx, spec.WorkItemID)
+	secrets, err := d.mintKeys(ctx, spec)
 	if err != nil {
 		return "", err
 	}
@@ -352,9 +352,10 @@ func (d *Driver) createContainer(ctx context.Context, name string, body createCo
 }
 
 func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string) createContainerBody {
-	env := make([]string, 0, len(spec.Env))
-	for _, k := range slices.Sorted(maps.Keys(spec.Env)) {
-		env = append(env, k+"="+spec.Env[k])
+	vars := d.workerEnv(spec.Env)
+	env := make([]string, 0, len(vars))
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		env = append(env, k+"="+vars[k])
 	}
 	mounts := []mount{{Type: "volume", Source: workspace, Target: workspaceMount}}
 	if d.cfg.ToolsVolume != "" {

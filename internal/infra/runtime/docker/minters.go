@@ -55,7 +55,7 @@ func NewFlowKeyMinter(store domain.APIKeyStore, scopes []string) (*FlowKeyMinter
 func (m *FlowKeyMinter) Service() string { return "flow" }
 
 // Mint implements KeyMinter.
-func (m *FlowKeyMinter) Mint(ctx context.Context, principal string) (string, error) {
+func (m *FlowKeyMinter) Mint(ctx context.Context, principal, _ string) (string, error) {
 	plaintext, id, hash, err := flowauth.GenerateKey()
 	if err != nil {
 		return "", err
@@ -96,6 +96,9 @@ type HTTPKeyMinterConfig struct {
 	AdminKey     string
 	AdminKeyFile string
 	Scopes       []string
+	// SendRuntime adds the worker's runtime to mint requests. Only Hive knows
+	// the field; other services may refuse it.
+	SendRuntime bool
 }
 
 // HTTPKeyMinter mints keys through the /v1/api-keys API that Hive, Combine and
@@ -127,12 +130,16 @@ func NewHTTPKeyMinter(cfg HTTPKeyMinterConfig) (*HTTPKeyMinter, error) {
 func (m *HTTPKeyMinter) Service() string { return m.cfg.Service }
 
 // Mint implements KeyMinter.
-func (m *HTTPKeyMinter) Mint(ctx context.Context, principal string) (string, error) {
+func (m *HTTPKeyMinter) Mint(ctx context.Context, principal, runtime string) (string, error) {
+	if !m.cfg.SendRuntime {
+		runtime = ""
+	}
 	body, err := json.Marshal(struct {
 		Name      string   `json:"name"`
 		Principal string   `json:"principal"`
 		Scopes    []string `json:"scopes"`
-	}{principal, principal, m.cfg.Scopes})
+		Runtime   string   `json:"runtime,omitempty"`
+	}{principal, principal, m.cfg.Scopes, runtime})
 	if err != nil {
 		return "", err
 	}

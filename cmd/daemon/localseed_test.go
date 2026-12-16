@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
@@ -267,7 +268,7 @@ func TestSeededPeersAndOverrides(t *testing.T) {
 		out := map[string]string{}
 		for _, m := range minters {
 			svc.reqs = nil
-			if _, err := m.Mint(context.Background(), "local-worker-wi-1"); err != nil {
+			if _, err := m.Mint(context.Background(), "local-worker-wi-1", "acp"); err != nil {
 				t.Fatal(err)
 			}
 			out[m.Service()] = strings.Join(svc.reqs, "\n")
@@ -277,12 +278,16 @@ func TestSeededPeersAndOverrides(t *testing.T) {
 	want := func(path, key, scope string) string {
 		return "POST " + path + " Bearer " + key + ` {"name":"local-worker-wi-1","principal":"local-worker-wi-1","scopes":["` + scope + `"]}`
 	}
+	// Only Hive is told the runtime; others refuse unknown fields.
+	wantRuntime := func(path, key, scope string) string {
+		return strings.TrimSuffix(want(path, key, scope), "}") + `,"runtime":"acp"}`
+	}
 
 	got := mint()
 	for name, w := range map[string]string{
 		"flow":     "",
 		"sharkfin": want("/api/v1/api-keys", seededPeerKey, "agent-build"),
-		"hive":     want("/v1/api-keys", seededPeerKey, "role:read"),
+		"hive":     wantRuntime("/v1/api-keys", seededPeerKey, "role:read"),
 		"combine":  want("/api/v1/api-keys", seededPeerKey, "repo:read"),
 	} {
 		if r, ok := got[name]; !ok || r != w {
@@ -307,8 +312,12 @@ func TestSeededPeersAndOverrides(t *testing.T) {
 	setup(t, map[string]string{
 		"FLOW_LOCAL_SHARKFIN_URL": srv.URL + "/flag", "FLOW_LOCAL_SHARKFIN_ADMIN_KEY": "flagkey", "FLOW_LOCAL_SHARKFIN_KEY_SCOPES": "flagscope",
 		"FLOW_LOCAL_FLOW_URL": "http://elsewhere", "FLOW_LOCAL_FLOW_KEY_SCOPES": "custom",
+		"FLOW_LOCAL_HIVE_URL": srv.URL, "FLOW_LOCAL_HIVE_ADMIN_KEY": "flaghive", "FLOW_LOCAL_HIVE_KEY_SCOPES": "flagscope",
 	})
 	got = mint()
+	if w := wantRuntime("/v1/api-keys", "flaghive", "flagscope"); got["hive"] != w {
+		t.Errorf("overridden hive: %q, want %q", got["hive"], w)
+	}
 	if w := want("/flag/api/v1/api-keys", "flagkey", "flagscope"); got["sharkfin"] != w {
 		t.Errorf("overridden sharkfin: %q, want %q", got["sharkfin"], w)
 	}
@@ -331,5 +340,85 @@ func TestSeededPeersAndOverrides(t *testing.T) {
 				t.Error("flags were mixed with the seeded peer")
 			}
 		})
+	}
+}
+
+func TestSeededConnections(t *testing.T) {
+	logs := captureLogs(t)
+	var mu sync.Mutex
+	var reqs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		reqs = append(reqs, r.URL.Path+" "+r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	stored := &domain.LocalSettings{Peers: map[string]domain.LocalPeer{
+		"sharkfin": {BaseURL: srv.URL + "/seed/api", AdminKey: seededPeerKey},
+		"combine":  {BaseURL: srv.URL + "/seed/api/", AdminKey: seededPeerKey},
+	}}
+	const issue = "/api/v1/repos/app/issues/1 Bearer "
+
+	// combine returns the request Flow's Combine adapter makes, or "" without one.
+	combine := func(stored *domain.LocalSettings) string {
+		t.Helper()
+		forges, err := buildForgeRegistry(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forge, ok := forges.Get("combine")
+		if !ok {
+			return ""
+		}
+		reqs = nil
+		if _, err := forge.GetIssue(t.Context(), "app", 1); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(reqs, "\n")
+	}
+	sharkfin := func(stored *domain.LocalSettings) sharkfininfra.Config {
+		t.Helper()
+		cfg, err := resolveSharkfinConfig("service", stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	seededSharkfin := sharkfininfra.Config{BaseURL: srv.URL + "/seed", APIKey: seededPeerKey}
+
+	// Flags without an address describe no connection and are not mixed in.
+	setup(t, map[string]string{"FLOW_COMBINE_TOKEN": "flagkey", "FLOW_SHARKFIN_TOKEN": "flagkey"})
+	if got, want := combine(stored), "/seed"+issue+seededPeerKey; got != want {
+		t.Errorf("combine from the seed: %q, want %q", got, want)
+	}
+	if got := sharkfin(stored); got != seededSharkfin {
+		t.Error("sharkfin is not connected as the seed says")
+	}
+	if got := combine(nil); got != "" || sharkfin(nil) != (sharkfininfra.Config{}) {
+		t.Errorf("connections without flags and seed: %q, %v", got, sharkfin(nil).BaseURL)
+	}
+
+	// A flag for one service leaves the other on the seed, and a missing key is
+	// not taken from the seed.
+	setup(t, map[string]string{"FLOW_COMBINE_URL": srv.URL + "/flag"})
+	if got, want := combine(stored), "/flag"+issue+"flagkey"; got != want {
+		t.Errorf("combine from flags: %q, want %q", got, want)
+	}
+	if sharkfin(stored) != seededSharkfin {
+		t.Error("a Combine flag changed the Sharkfin connection")
+	}
+	setup(t, map[string]string{"FLOW_COMBINE_URL": "", "FLOW_SHARKFIN_URL": srv.URL + "/flag", "FLOW_SHARKFIN_TOKEN": ""})
+	if got := sharkfin(stored); got != (sharkfininfra.Config{BaseURL: srv.URL + "/flag", APIKey: "service"}) {
+		t.Error("the Sharkfin flags were mixed with the seed")
+	}
+	if _, _, ok := seededConnection(stored, "sharkfin"); ok {
+		t.Error("the connection from flags counts as seeded")
+	}
+	if got, want := combine(stored), "/seed"+issue+seededPeerKey; got != want {
+		t.Errorf("combine beside a Sharkfin flag: %q, want %q", got, want)
+	}
+	if strings.Contains(logs.String(), "seededpeersecret") {
+		t.Error("logs reveal a key")
 	}
 }

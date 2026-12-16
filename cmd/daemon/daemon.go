@@ -49,7 +49,7 @@ func NewCmd() *cobra.Command {
 	flags.String("db", "", "Database file path or DSN (empty = default location)")
 	flags.String("service-token-file", "", "Path to file containing outbound service token (or set FLOW_SERVICE_TOKEN)")
 	flags.String("pylon-url", "", "Pylon service registry URL")
-	flags.String("sharkfin-url", "", "Sharkfin base URL for chat notices (overrides Pylon discovery of Sharkfin)")
+	flags.String("sharkfin-url", "", "Sharkfin base URL for chat notices (overrides Pylon discovery of Sharkfin and, with all other --sharkfin-* flags, a local-mode seed)")
 	flags.String("sharkfin-token-file", "", "Path to file containing the Sharkfin API key (or set FLOW_SHARKFIN_TOKEN; default: the service token unless Sharkfin mTLS is configured)")
 	flags.String("sharkfin-client-cert", "", "Path to TLS client certificate PEM for Sharkfin mTLS")
 	flags.String("sharkfin-client-key", "", "Path to TLS client private key PEM for Sharkfin mTLS")
@@ -133,7 +133,7 @@ func NewCmd() *cobra.Command {
 	flags.String("audit-s3-credentials-file", "", "Path to YAML/JSON file containing S3 access_key and secret_key")
 
 	// Forge adapter & GitHub PR reconciler flags (tokens/secrets via *-file or FLOW_* env only)
-	flags.String("combine-url", "", "Combine daemon base URL for GitForge/upstream branch publish")
+	flags.String("combine-url", "", "Combine daemon base URL for GitForge/upstream branch publish (with all other --combine-* flags, overrides a local-mode seed)")
 	flags.String("combine-token-file", "", "Path to Combine Bearer token file (or set FLOW_COMBINE_TOKEN)")
 	flags.String("combine-client-cert", "", "Path to client TLS certificate PEM for Combine mTLS")
 	flags.String("combine-client-key", "", "Path to client TLS private key PEM for Combine mTLS")
@@ -193,11 +193,20 @@ func resolveServiceToken() (string, error) {
 	return strings.TrimSpace(viper.GetString("service-token")), nil
 }
 
+// seededNotifyChannel gets the notices that name no channel when the Sharkfin
+// connection comes from the seed. A new install has no other channel, and Flow
+// may not create any there.
+const seededNotifyChannel = "general"
+
 // resolveSharkfinConfig builds the direct Sharkfin chat config from the
-// --sharkfin-* flags; a zero BaseURL leaves Sharkfin to Pylon discovery. The
-// API key comes from --sharkfin-token-file or FLOW_SHARKFIN_TOKEN; otherwise
-// Flow's service token is reused, but never forwarded under mTLS.
-func resolveSharkfinConfig(serviceToken string) (sharkfininfra.Config, error) {
+// --sharkfin-* flags or, without --sharkfin-url, from the seed; a zero BaseURL
+// leaves Sharkfin to Pylon discovery. With flags, the API key comes from
+// --sharkfin-token-file or FLOW_SHARKFIN_TOKEN; otherwise Flow's service token
+// is reused, but never forwarded under mTLS.
+func resolveSharkfinConfig(serviceToken string, stored *domain.LocalSettings) (sharkfininfra.Config, error) {
+	if rootURL, key, ok := seededConnection(stored, "sharkfin"); ok {
+		return sharkfininfra.Config{BaseURL: rootURL, APIKey: key}, nil
+	}
 	cfg := sharkfininfra.Config{
 		BaseURL:        strings.TrimSpace(viper.GetString("sharkfin-url")),
 		ClientCertFile: strings.TrimSpace(viper.GetString("sharkfin-client-cert")),
@@ -236,19 +245,26 @@ func splitList(raw string) []string {
 	return out
 }
 
-func buildForgeRegistry() (*domain.ForgeRegistry, error) {
+// buildForgeRegistry connects Combine from the --combine-* flags or, without
+// --combine-url, from the seed, and GitHub from its flags.
+func buildForgeRegistry(stored *domain.LocalSettings) (*domain.ForgeRegistry, error) {
 	reg := domain.NewForgeRegistry()
 
-	combineURL := strings.TrimSpace(viper.GetString("combine-url"))
-	if combineURL != "" {
-		ad, err := combineinfra.New(combineinfra.Config{
-			BaseURL:    combineURL,
+	var combineCfg combineinfra.Config
+	if rootURL, key, ok := seededConnection(stored, "combine"); ok {
+		combineCfg = combineinfra.Config{BaseURL: rootURL, Token: key}
+	} else {
+		combineCfg = combineinfra.Config{
+			BaseURL:    viperTrimmed("combine-url"),
 			Token:      strings.TrimSpace(viper.GetString("combine-token")),
 			TokenFile:  strings.TrimSpace(viper.GetString("combine-token-file")),
 			ClientCert: strings.TrimSpace(viper.GetString("combine-client-cert")),
 			ClientKey:  strings.TrimSpace(viper.GetString("combine-client-key")),
 			CACert:     strings.TrimSpace(viper.GetString("combine-ca-cert")),
-		})
+		}
+	}
+	if combineCfg.BaseURL != "" {
+		ad, err := combineinfra.New(combineCfg)
 		if err != nil {
 			return nil, fmt.Errorf("init combine adapter: %w", err)
 		}
@@ -393,7 +409,7 @@ func run() error {
 		}
 	}
 
-	forges, err := buildForgeRegistry()
+	forges, err := buildForgeRegistry(localSettings)
 	if err != nil {
 		return err
 	}
@@ -429,8 +445,11 @@ func run() error {
 	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
 	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
-	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken); err != nil {
+	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
 		return err
+	}
+	if _, _, ok := seededConnection(localSettings, "sharkfin"); ok {
+		serverCfg.DefaultNotifyChannel = seededNotifyChannel
 	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {

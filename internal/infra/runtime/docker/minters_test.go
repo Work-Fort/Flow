@@ -59,11 +59,11 @@ func TestFlowKeyMinter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := m.Mint(ctx, testPrincipal)
+	key, err := m.Mint(ctx, testPrincipal, runtimeACP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := m.Mint(ctx, "local-worker-wi-other")
+	other, err := m.Mint(ctx, "local-worker-wi-other", runtimeACP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,16 +132,26 @@ func TestHTTPKeyMinter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Mint(t.Context(), testPrincipal); err == nil || !strings.Contains(err.Error(), "401") {
+	if _, err := m.Mint(t.Context(), testPrincipal, runtimeACP); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("unauthorized mint: %v", err)
 	}
 	write("rotated\n")
-	key, err := m.Mint(t.Context(), testPrincipal)
+	key, err := m.Mint(t.Context(), testPrincipal, runtimeACP)
 	if err != nil || key != "sfk_new" {
 		t.Fatalf("mint = %q, %v", key, err)
 	}
 	if posted["name"] != testPrincipal || posted["principal"] != testPrincipal || len(posted["scopes"].([]any)) != 1 {
 		t.Errorf("posted %v", posted)
+	}
+
+	if _, sent := posted["runtime"]; sent {
+		t.Error("the runtime was sent to a service that does not know it")
+	}
+	m.cfg.SendRuntime = true
+	for _, rt := range []string{runtimeACP, runtimeOpenAI} {
+		if _, err := m.Mint(t.Context(), testPrincipal, rt); err != nil || posted["runtime"] != rt {
+			t.Errorf("runtime %s: posted %v, %v", rt, posted, err)
+		}
 	}
 
 	if err := m.Revoke(t.Context(), testPrincipal); err != nil {

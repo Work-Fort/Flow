@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,24 +116,40 @@ func (e *localEngine) running() bool {
 	return e.started
 }
 
-// peerStub is a peer's /v1/api-keys API; it records mint request paths.
+// peerStub is every peer's /v1/api-keys API, and records the runtime each mint
+// request names, by path. Other requests go to Combine's Git endpoint and to
+// Sharkfin.
 type peerStub struct {
+	git, sharkfin http.Handler
+
 	mu    sync.Mutex
-	mints []string
+	mints map[string]string
 }
 
 func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Header.Get("Authorization") != "Bearer "+seedPeerKey {
+	_, key, _ := strings.Cut(r.Header.Get("Authorization"), " ") // Bearer or ApiKey-v1
+	if key != seedPeerKey {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if !strings.Contains(r.URL.Path, "/v1/api-keys") {
+		mux := http.NewServeMux()
+		mux.Handle("/combine/", http.StripPrefix("/combine", p.git))
+		mux.Handle("/sharkfin/", http.StripPrefix("/sharkfin", p.sharkfin))
+		mux.ServeHTTP(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
 		_, _ = io.WriteString(w, `[]`)
 		return
 	}
+	var body struct {
+		Runtime string `json:"runtime"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	p.mu.Lock()
-	p.mints = append(p.mints, r.URL.Path)
+	p.mints[r.URL.Path] = body.Runtime
 	p.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
 	_, _ = io.WriteString(w, `{"key":"peer-worker-key"}`)
@@ -163,7 +182,16 @@ func writeLocalSeed(t *testing.T, issuer, peerURL string) string {
 func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	jwks := harness.StartJWKSStub()
 	defer jwks.Stop()
-	peer := &peerStub{}
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/w", true)
+	chat := harness.NewFakeSharkfin()
+	chatURL, stopChat := chat.Start()
+	defer stopChat()
+	chatTarget, err := url.Parse(chatURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &peerStub{git: repo.Handler(t), sharkfin: httputil.NewSingleHostReverseProxy(chatTarget), mints: map[string]string{}}
 	peerSrv := httptest.NewServer(peer)
 	defer peerSrv.Close()
 	engine, sock := startLocalEngine(t)
@@ -209,7 +237,11 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	}
 	expect(t, human, http.StatusCreated, "POST", "/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "local", "name": "local",
-		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{}}},
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{}},
+			{"adapter_type": "combine", "config": map[string]any{"repo": "app"}},
+			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master"}},
+		},
 	}, &inst)
 	expect(t, human, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{"title": "before"}, &item)
 	moveItem(t, human, item.ID, "trn_df_start")
@@ -225,6 +257,14 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	if engine.running() {
 		t.Fatal("a worker started without a provider")
 	}
+	inGeneral := func(n int, text string) {
+		t.Helper()
+		eventually(t, "a notice", func() bool { return len(chat.Messages()) >= n })
+		if m := chat.Messages(); len(m) != n || m[n-1].Channel != "general" || !strings.Contains(m[n-1].Body, text) {
+			t.Fatalf("messages = %+v, want %d, the last one in general with %q", m, n, text)
+		}
+	}
+	inGeneral(1, "is waiting")
 	var provider map[string]any
 	expect(t, human, http.StatusCreated, "POST", "/v1/agent-providers", map[string]any{
 		"name": "e2e", "kind": "openai_compatible", "model": "qwen", "base_url": "http://localhost:11434/v1", "secret": seedModelKey,
@@ -244,23 +284,28 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	if modelKey != seedModelKey || image != seedWorkerImg || !slices.Equal(hosts, []string{"host.docker.internal:host-gateway"}) {
 		t.Errorf("image = %q, hosts = %v, received the model key: %v", image, hosts, modelKey == seedModelKey)
 	}
-	if strings.Contains(strings.Join(workerEnv, "\n"), seedModelKey) {
-		t.Error("the worker's environment reveals the model key")
+	for _, key := range []string{seedModelKey, seedPeerKey, workerKey, "peer-worker-key"} {
+		if strings.Contains(strings.Join(workerEnv, "\n"), key) {
+			t.Error("the worker's environment reveals a key")
+		}
 	}
 	for _, want := range []string{
 		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_OPENAI_BASE_URL=http://localhost:11434/v1", "ADJUTANT_OPENAI_MODEL=qwen",
 		"ADJUTANT_OPENAI_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
 		"SHARKFIN_URL=" + peerSrv.URL + "/sharkfin", "HIVE_URL=" + peerSrv.URL + "/hive", "COMBINE_URL=" + peerSrv.URL + "/combine",
+		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "SHARKFIN_TOKEN_FILE=/run/workfort/keys/sharkfin",
+		"HIVE_TOKEN_FILE=/run/workfort/keys/hive", "COMBINE_TOKEN_FILE=/run/workfort/keys/combine",
+		"SHARKFIN_DAEMON=" + peerSrv.URL + "/sharkfin", "GIT_CONFIG_KEY_1=credential." + peerSrv.URL + "/combine.helper",
 	} {
 		if !slices.Contains(workerEnv, want) {
 			t.Errorf("worker env %v lacks %s", workerEnv, want)
 		}
 	}
 	peer.mu.Lock()
-	mints := slices.Sorted(slices.Values(peer.mints))
+	mints := maps.Clone(peer.mints)
 	peer.mu.Unlock()
-	if want := []string{"/combine/api/v1/api-keys", "/hive/v1/api-keys", "/sharkfin/api/v1/api-keys"}; !slices.Equal(mints, want) {
-		t.Errorf("mint paths = %v, want %v", mints, want)
+	if want := map[string]string{"/combine/api/v1/api-keys": "", "/hive/v1/api-keys": "openai", "/sharkfin/api/v1/api-keys": ""}; !maps.Equal(mints, want) {
+		t.Errorf("runtimes by mint path = %v, want %v", mints, want)
 	}
 
 	worker := harness.NewClient(env.Daemon.BaseURL(), workerKey)
@@ -294,6 +339,12 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	expect(t, harness.NewClientNoAuth(env.Daemon.BaseURL()), http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
 	expect(t, human, http.StatusUnauthorized, "GET", "/v1/templates", nil, nil)
 	expect(t, worker, http.StatusOK, "GET", "/v1/items/"+item.ID, nil, nil)
+
+	// The worker hands in its item. Flow's connections to Combine and Sharkfin
+	// still come from the seed, which is long gone.
+	expect(t, worker, http.StatusOK, "PATCH", "/v1/items/"+item.ID, map[string]any{"fields_patch": map[string]any{"combine_branch": "feat/w"}}, nil)
+	moveItem(t, worker, item.ID, "trn_df_review")
+	inGeneral(2, "is ready for review")
 
 	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))
 	if err != nil {

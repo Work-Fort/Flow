@@ -27,11 +27,15 @@ const (
 const enginePingTimeout = 5 * time.Second
 
 // localKeyServices are the HTTP services that issue per-worker keys, with the
-// path below each service's base URL that serves /v1/api-keys.
-var localKeyServices = []struct{ name, apiPath string }{
-	{"sharkfin", "/api"},
-	{"hive", ""},
-	{"combine", "/api"},
+// path below each service's base URL that serves /v1/api-keys. sendRuntime is
+// for services whose mint requests take the worker's runtime.
+var localKeyServices = []struct {
+	name, apiPath string
+	sendRuntime   bool
+}{
+	{name: "sharkfin", apiPath: "/api"},
+	{name: "hive", sendRuntime: true},
+	{name: "combine", apiPath: "/api"},
 }
 
 func viperTrimmed(key string) string { return strings.TrimSpace(viper.GetString(key)) }
@@ -137,7 +141,7 @@ func localKeyMinters(store domain.APIKeyStore, stored *domain.LocalSettings) ([]
 	for _, svc := range localKeyServices {
 		if p, ok := storedPeer(stored, svc.name); ok {
 			m, err := docker.NewHTTPKeyMinter(docker.HTTPKeyMinterConfig{
-				Service: svc.name, BaseURL: p.BaseURL, AdminKey: p.AdminKey.Reveal(), Scopes: p.WorkerScopes,
+				Service: svc.name, BaseURL: p.BaseURL, AdminKey: p.AdminKey.Reveal(), Scopes: p.WorkerScopes, SendRuntime: svc.sendRuntime,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("seeded peer: %w", err)
@@ -159,6 +163,7 @@ func localKeyMinters(store domain.APIKeyStore, stored *domain.LocalSettings) ([]
 			AdminKey:     adminKey,
 			AdminKeyFile: adminKeyFile,
 			Scopes:       scopes,
+			SendRuntime:  svc.sendRuntime,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("--%s-* flags: %w", prefix, err)
