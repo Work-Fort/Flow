@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/tailscale/hujson"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // KnownCapabilities lists all valid Flow capability strings (excluding "*").
@@ -72,7 +74,35 @@ type Policy struct {
 	Flow   []Rule              `json:"flow"`
 }
 
-// Rule grants capabilities on matching projects to matching principals. A
+// ProjectRef is a project as policy rules see it: rules may name it by ID or by
+// name, so both always travel together. The zero value stands for a global
+// operation or a project that could not be loaded; only "*" rules match it. A
+// ref with only a Name is a name that no project has (any more).
+type ProjectRef struct {
+	ID   string
+	Name string
+}
+
+// RefOf returns the reference to p (the zero value for nil).
+func RefOf(p *domain.Project) ProjectRef {
+	if p == nil {
+		return ProjectRef{}
+	}
+	return ProjectRef{ID: p.ID, Name: p.Name}
+}
+
+// Same reports whether both refer to one project: by ID when both have one,
+// otherwise by name.
+func (r ProjectRef) Same(other ProjectRef) bool {
+	if r.ID != "" && other.ID != "" {
+		return r.ID == other.ID
+	}
+	return r.Name != "" && r.Name == other.Name
+}
+
+// Rule grants capabilities on matching projects to matching principals. Project
+// is "*", "self", a project ID (prj_..., exact only) or a project name, which
+// may be a path.Match pattern. A
 // principal is a subject or username, "group:<name>", "*" for every caller, or
 // "<prefix>*" for every subject (never username) starting with prefix.
 type Rule struct {
@@ -233,15 +263,17 @@ func (p *Policy) EffectiveGroups(subject, username string, tokenGroups []string)
 }
 
 // Can reports whether the caller (identified by subject, username, tokenGroups,
-// and optional callerProject) is allowed to exercise capability on targetProject.
+// and optional caller project) is allowed to exercise capability on target.
 // Default is deny if policy is nil or no rule matches.
 //
 // Project matching semantics:
-//   - "*" matches any targetProject (including "" for global operations).
-//   - "self" matches only when callerProject != "" and targetProject == callerProject.
-//     Callers with no project (callerProject == "") receive no rights from "self" rules.
-//   - Any other pattern matches targetProject != "" via path.Match.
-func (p *Policy) Can(subject, username string, tokenGroups []string, capability, targetProject, callerProject string) bool {
+//   - "*" matches any target (including the zero value for global operations).
+//   - "self" matches only when caller and target are the same project (see
+//     ProjectRef.Same). Callers with no project receive no rights from "self" rules.
+//   - Anything starting with "prj_" matches the target's ID exactly, and never a
+//     name: a project named like another project's ID gains nothing from it.
+//   - Any other pattern matches the target's name via path.Match, never its ID.
+func (p *Policy) Can(subject, username string, tokenGroups []string, capability string, target, caller ProjectRef) bool {
 	if p == nil {
 		return false
 	}
@@ -256,7 +288,7 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability,
 	}
 
 	for _, rule := range p.Flow {
-		if !matchProject(rule.Project, targetProject, callerProject) {
+		if !matchProject(rule.Project, target, caller) {
 			continue
 		}
 		if !matchCapability(rule.Capabilities, capability) {
@@ -269,17 +301,18 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability,
 	return false
 }
 
-func matchProject(pattern, targetProject, callerProject string) bool {
-	switch pattern {
-	case "*":
+func matchProject(pattern string, target, caller ProjectRef) bool {
+	switch {
+	case pattern == "*":
 		return true
-	case "self":
-		return callerProject != "" && targetProject != "" && targetProject == callerProject
+	case pattern == "self":
+		return target.Same(caller)
+	case domain.LooksLikeProjectID(pattern):
+		return pattern == target.ID
+	case target.Name == "":
+		return false
 	default:
-		if targetProject == "" {
-			return false
-		}
-		matched, err := path.Match(pattern, targetProject)
+		matched, err := path.Match(pattern, target.Name)
 		return err == nil && matched
 	}
 }

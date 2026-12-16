@@ -12,7 +12,7 @@ import (
 )
 
 type AuditFilterInput struct {
-	Project    string    `query:"project_id"`
+	Project    string    `query:"project_id" doc:"Project ID or name"`
 	WorkflowID string    `query:"workflow_id"`
 	AgentID    string    `query:"agent_id"`
 	EventType  string    `query:"event_type"`
@@ -36,7 +36,11 @@ func registerAuditRoutes(api huma.API, store domain.AuditEventStore, authz *Auth
 		Summary:     "List audit events with optional filters",
 		Tags:        []string{"Audit"},
 	}, func(ctx context.Context, in *AuditFilterInput) (*AuditFilteredOutput, error) {
-		if err := requireAuthz(ctx, authz, "audit:read", in.Project); err != nil {
+		project, err := authz.ProjectFromRequest(ctx, in.Project)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "audit:read", project); err != nil {
 			return nil, err
 		}
 		lim := in.Limit
@@ -44,7 +48,7 @@ func registerAuditRoutes(api huma.API, store domain.AuditEventStore, authz *Auth
 			lim = 500
 		}
 		events, err := store.ListAuditEventsFiltered(ctx, domain.AuditFilter{
-			Project:    in.Project,
+			Project:    project.Name,
 			WorkflowID: in.WorkflowID,
 			AgentID:    in.AgentID,
 			EventType:  in.EventType,

@@ -19,6 +19,16 @@ type WorkerResources struct {
 	defaultShares  []string
 }
 
+// ProjectIDPrefix starts every project ID.
+const ProjectIDPrefix = "prj_"
+
+// LooksLikeProjectID reports whether s has the form of a project ID. Policy
+// rules and other settings read such a value as an ID, so no project may be
+// given a name like this.
+func LooksLikeProjectID(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(s), ProjectIDPrefix)
+}
+
 var projectIDPattern = regexp.MustCompile(`^prj_[A-Za-z0-9_-]+$`)
 
 // ParseWorkerResources reads a comma-separated list of share:<name>=<project ID>

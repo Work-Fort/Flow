@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 // Reference kinds returned by POST /v1/refs.
@@ -81,24 +82,30 @@ func registerRefRoutes(api huma.API, store domain.Store, authz *AuthzService) {
 	})
 }
 
+// refGrant is one authorization question, whose answer a request reuses.
+type refGrant struct {
+	capability string
+	project    policy.ProjectRef
+}
+
 // refResolver memoizes lookups for the duration of one request.
 type refResolver struct {
 	store     domain.Store
 	authz     *AuthzService
-	allowed   map[[2]string]error
+	allowed   map[refGrant]error
 	instances map[string]*domain.WorkflowInstance
 	templates map[string]*refTemplate
-	projects  map[string]string
+	projects  map[string]policy.ProjectRef
 }
 
 func newRefResolver(store domain.Store, authz *AuthzService) *refResolver {
 	return &refResolver{
 		store:     store,
 		authz:     authz,
-		allowed:   map[[2]string]error{},
+		allowed:   map[refGrant]error{},
 		instances: map[string]*domain.WorkflowInstance{},
 		templates: map[string]*refTemplate{},
-		projects:  map[string]string{},
+		projects:  map[string]policy.ProjectRef{},
 	}
 }
 
@@ -124,7 +131,7 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 	if err != nil {
 		return nil, err
 	}
-	project, err := r.projectName(ctx, inst.ProjectID)
+	project, err := r.project(ctx, inst.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +167,7 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 }
 
 func (r *refResolver) step(ctx context.Context, id string) (*refEntry, error) {
-	if err := r.authorize(ctx, "template:read", ""); err != nil {
+	if err := r.authorize(ctx, "template:read", policy.ProjectRef{}); err != nil {
 		return nil, err
 	}
 	step, err := r.store.GetStep(ctx, id)
@@ -183,7 +190,7 @@ func (r *refResolver) step(ctx context.Context, id string) (*refEntry, error) {
 }
 
 func (r *refResolver) transition(ctx context.Context, id string) (*refEntry, error) {
-	if err := r.authorize(ctx, "template:read", ""); err != nil {
+	if err := r.authorize(ctx, "template:read", policy.ProjectRef{}); err != nil {
 		return nil, err
 	}
 	tr, err := r.store.GetTransition(ctx, id)
@@ -214,11 +221,11 @@ func (r *refResolver) transition(ctx context.Context, id string) (*refEntry, err
 	return entry, nil
 }
 
-func (r *refResolver) authorize(ctx context.Context, capability, project string) error {
+func (r *refResolver) authorize(ctx context.Context, capability string, project policy.ProjectRef) error {
 	if r.authz == nil {
 		return nil
 	}
-	key := [2]string{capability, project}
+	key := refGrant{capability, project}
 	err, ok := r.allowed[key]
 	if !ok {
 		err = r.authz.Authorize(ctx, capability, project)
@@ -239,25 +246,25 @@ func (r *refResolver) instance(ctx context.Context, id string) (*domain.Workflow
 	return inst, nil
 }
 
-// projectName returns "" for an unbound instance or a missing project, which
+// project returns an empty reference for an unbound instance or a missing project, which
 // matches how the other work item routes evaluate policy.
-func (r *refResolver) projectName(ctx context.Context, id string) (string, error) {
+func (r *refResolver) project(ctx context.Context, id string) (policy.ProjectRef, error) {
 	if id == "" {
-		return "", nil
+		return policy.ProjectRef{}, nil
 	}
-	if name, ok := r.projects[id]; ok {
-		return name, nil
+	if ref, ok := r.projects[id]; ok {
+		return ref, nil
 	}
-	var name string
+	var ref policy.ProjectRef
 	p, err := r.store.GetProject(ctx, id)
 	switch {
 	case err == nil:
-		name = p.Name
+		ref = policy.RefOf(p)
 	case !errors.Is(err, domain.ErrNotFound):
-		return "", err
+		return policy.ProjectRef{}, err
 	}
-	r.projects[id] = name
-	return name, nil
+	r.projects[id] = ref
+	return ref, nil
 }
 
 func (r *refResolver) template(ctx context.Context, id string) (*refTemplate, error) {

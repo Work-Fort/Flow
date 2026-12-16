@@ -42,9 +42,9 @@ func (a *AuthzService) PolicyActive() bool {
 }
 
 // Authorize checks whether the authenticated caller in ctx holds capability on
-// targetProject (empty for global operations). Returns nil immediately when no
+// target (empty for global operations). Returns nil immediately when no
 // policy is active.
-func (a *AuthzService) Authorize(ctx context.Context, capability, targetProject string) error {
+func (a *AuthzService) Authorize(ctx context.Context, capability string, target policy.ProjectRef) error {
 	pol := a.current()
 	if pol == nil {
 		return nil
@@ -53,27 +53,29 @@ func (a *AuthzService) Authorize(ctx context.Context, capability, targetProject 
 	if !ok {
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
-	if policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) {
-		return nil
-	}
-	callerProject := a.resolveCallerProject(ctx, id)
-	if !pol.Can(id.Subject, id.Username, id.Groups, capability, targetProject, callerProject) {
+	if !a.allows(pol, id, capability, target, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
 	return nil
+}
+
+// allows decides a request under pol. Authorize and the policy dry-run share it.
+func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capability string, target, caller policy.ProjectRef) bool {
+	return policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) ||
+		pol.Can(id.Subject, id.Username, id.Groups, capability, target, caller)
 }
 
 // GuardKeyIdentity stops a caller without policy:super_admin from minting a
 // key that would act as an administrator, which would bypass the two tiers. A
 // name that gains rights through a prefix rule also needs policy:operate: such
 // a key creates a new principal with those rights, as adding a rule would.
-func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project string, groups []string) error {
+func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, project policy.ProjectRef, groups []string) error {
 	pol := a.current()
-	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, "") == nil {
+	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
 		return nil
 	}
 	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
-		pol.Can(principal, principal, groups, policy.CapPolicyOperate, "", project)
+		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)
 	protected := policy.ProtectedGroups(pol)
 	for _, g := range groups {
 		privileged = privileged || protected[strings.TrimSpace(g)]
@@ -81,7 +83,7 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project 
 	if privileged {
 		return fmt.Errorf("%w: a key for a protected principal or group requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
-	if pol.MatchesPrefixRule(principal) && a.Authorize(ctx, policy.CapPolicyOperate, "") != nil {
+	if pol.MatchesPrefixRule(principal) && a.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{}) != nil {
 		return fmt.Errorf("%w: a key for a name matched by a prefix rule requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
 	}
 	return nil
@@ -89,8 +91,8 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal, project 
 
 // AuthorizeHTTP enforces capability for raw net/http handlers (webhooks, MCP),
 // writing a 403 JSON error and returning false when denied.
-func (a *AuthzService) AuthorizeHTTP(w http.ResponseWriter, r *http.Request, capability, targetProject string) bool {
-	if err := a.Authorize(r.Context(), capability, targetProject); err != nil {
+func (a *AuthzService) AuthorizeHTTP(w http.ResponseWriter, r *http.Request, capability string, target policy.ProjectRef) bool {
+	if err := a.Authorize(r.Context(), capability, target); err != nil {
 		status := http.StatusForbidden
 		if errors.Is(err, domain.ErrPermissionDenied) {
 			http.Error(w, `{"error":"forbidden"}`, status)
@@ -102,12 +104,14 @@ func (a *AuthzService) AuthorizeHTTP(w http.ResponseWriter, r *http.Request, cap
 	return true
 }
 
-func (a *AuthzService) resolveCallerProject(ctx context.Context, id flowauth.Identity) string {
+// resolveCallerProject returns the caller's own project, for "self" rules. API
+// keys and claims record a project name, never an ID.
+func (a *AuthzService) resolveCallerProject(ctx context.Context, id flowauth.Identity) policy.ProjectRef {
 	if id.Project != "" {
-		return id.Project
+		return a.ResolveProjectByName(ctx, id.Project)
 	}
 	if a.store == nil {
-		return ""
+		return policy.ProjectRef{}
 	}
 	for _, candidate := range []string{id.CanonicalName(), id.Subject} {
 		if candidate == "" {
@@ -120,59 +124,112 @@ func (a *AuthzService) resolveCallerProject(ctx context.Context, id flowauth.Ide
 		for i := len(events) - 1; i >= 0; i-- {
 			switch events[i].Type {
 			case domain.AuditEventAgentClaimed:
-				return events[i].Project
+				return a.ResolveProjectByName(ctx, events[i].Project)
 			case domain.AuditEventAgentReleased:
-				return ""
+				return policy.ProjectRef{}
 			}
 		}
 	}
-	return ""
+	return policy.ProjectRef{}
 }
 
-// ResolveProjectName resolves a project ID (or name fallback) to its canonical
-// project name for policy evaluation. Returns "" if projectID is empty or not found.
-func (a *AuthzService) ResolveProjectName(ctx context.Context, projectID string) string {
+// ResolveProject loads a project by ID for policy evaluation. The result is
+// empty, which only "*" rules match, if projectID is empty or not found.
+func (a *AuthzService) ResolveProject(ctx context.Context, projectID string) policy.ProjectRef {
 	if a == nil || a.store == nil || projectID == "" {
-		return ""
+		return policy.ProjectRef{}
 	}
 	p, err := a.store.GetProject(ctx, projectID)
-	if err == nil && p != nil {
-		return p.Name
+	if err != nil {
+		return policy.ProjectRef{}
 	}
-	return ""
+	return policy.RefOf(p)
 }
 
-// ResolveInstanceProjectName resolves an instance ID to its bound project name,
-// returning "" if unbound or missing.
-func (a *AuthzService) ResolveInstanceProjectName(ctx context.Context, instanceID string) string {
+// ResolveProjectByName loads a project by name, for records that hold a name. A
+// name that looks like an ID is still only a name here. A name that no project
+// has keeps matching rules by name, but has no ID; if the lookup fails, the
+// result is empty.
+func (a *AuthzService) ResolveProjectByName(ctx context.Context, name string) policy.ProjectRef {
+	if a == nil || name == "" {
+		return policy.ProjectRef{}
+	}
+	if a.store == nil {
+		return policy.ProjectRef{Name: name}
+	}
+	p, err := a.store.GetProjectByName(ctx, name)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return policy.ProjectRef{Name: name}
+	case err != nil:
+		return policy.ProjectRef{}
+	}
+	return policy.RefOf(p)
+}
+
+// FindProject loads the project that a person named by ID or name. An ID wins
+// over a project that has it as its name. Empty input is a global operation; an
+// unknown project is an error.
+func (a *AuthzService) FindProject(ctx context.Context, idOrName string) (policy.ProjectRef, error) {
+	if idOrName == "" {
+		return policy.ProjectRef{}, nil
+	}
+	p, err := a.store.GetProject(ctx, idOrName)
+	if errors.Is(err, domain.ErrNotFound) {
+		p, err = a.store.GetProjectByName(ctx, idOrName)
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		return policy.ProjectRef{}, fmt.Errorf("%w: no project has the ID or name %q", domain.ErrNotFound, idOrName)
+	}
+	return policy.RefOf(p), err
+}
+
+// ProjectFromRequest is FindProject for requests that may also name a project
+// Flow does not know: that name keeps matching rules by name, but never by ID.
+// Callers must act on the result's Name, not on the given value, so that the
+// project they check is the one they use.
+func (a *AuthzService) ProjectFromRequest(ctx context.Context, idOrName string) (policy.ProjectRef, error) {
+	if a == nil || a.store == nil {
+		return policy.ProjectRef{Name: idOrName}, nil
+	}
+	ref, err := a.FindProject(ctx, idOrName)
+	if errors.Is(err, domain.ErrNotFound) {
+		return policy.ProjectRef{Name: idOrName}, nil
+	}
+	return ref, err
+}
+
+// ResolveInstanceProject resolves an instance ID to its bound project, returning
+// an empty reference if unbound or missing.
+func (a *AuthzService) ResolveInstanceProject(ctx context.Context, instanceID string) policy.ProjectRef {
 	if a == nil || a.store == nil || instanceID == "" {
-		return ""
+		return policy.ProjectRef{}
 	}
 	inst, err := a.store.GetInstance(ctx, instanceID)
-	if err != nil || inst == nil || inst.ProjectID == "" {
-		return ""
+	if err != nil || inst == nil {
+		return policy.ProjectRef{}
 	}
-	return a.ResolveProjectName(ctx, inst.ProjectID)
+	return a.ResolveProject(ctx, inst.ProjectID)
 }
 
-// ResolveWorkItemProjectName resolves a work item ID to its instance's bound
-// project name, returning "" if unbound or missing.
-func (a *AuthzService) ResolveWorkItemProjectName(ctx context.Context, workItemID string) string {
+// ResolveWorkItemProject resolves a work item ID to its instance's bound
+// project, returning an empty reference if unbound or missing.
+func (a *AuthzService) ResolveWorkItemProject(ctx context.Context, workItemID string) policy.ProjectRef {
 	if a == nil || a.store == nil || workItemID == "" {
-		return ""
+		return policy.ProjectRef{}
 	}
 	wi, err := a.store.GetWorkItem(ctx, workItemID)
 	if err != nil || wi == nil {
-		return ""
+		return policy.ProjectRef{}
 	}
-	return a.ResolveInstanceProjectName(ctx, wi.InstanceID)
+	return a.ResolveInstanceProject(ctx, wi.InstanceID)
 }
 
-func requireAuthz(ctx context.Context, authz *AuthzService, capability, targetProject string) error {
+func requireAuthz(ctx context.Context, authz *AuthzService, capability string, target policy.ProjectRef) error {
 	if authz == nil {
 		return nil
 	}
-	if err := authz.Authorize(ctx, capability, targetProject); err != nil {
+	if err := authz.Authorize(ctx, capability, target); err != nil {
 		if errors.Is(err, domain.ErrPermissionDenied) {
 			return huma.NewError(http.StatusForbidden, err.Error())
 		}

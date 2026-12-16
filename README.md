@@ -497,6 +497,34 @@ flow policy eval work_item:write --username <name> --project <project>
 flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
 ```
 
+A rule's `project` is one of:
+
+- `*`: every project, and operations that belong to none.
+- `self`: the caller's own project.
+- a project name, or a pattern for names such as `app-*`. The rule stops matching when the project is renamed.
+- a project ID (`prj_...`), which must be exact: patterns never match an ID. The rule survives a rename.
+
+**Rules by ID had no effect before this was fixed** (Flow v0.41.0 and older): real requests compared rules with the
+project's name only, while `flow policy eval` and `flow policy check` said "allow". Such rules now grant what they say,
+so review them before upgrading. A policy that has every rule in both forms grants the same as before.
+
+No project can be created with, or renamed to, a name that starts with `prj_`. A project that already has such a name
+is matched by its real ID, never by a rule that happens to equal its name. Flow warns about rules with an ID that no
+project has: in its log at startup and on every policy change, and in the `warnings` of the response to the change.
+
+`flow policy eval` looks up `--project` and `--caller-project` (ID or name) like a real request does; an unknown project
+is an error. `flow policy check` runs without a server and cannot look anything up, so give tests both forms:
+
+```hujson
+{"tests": [
+  {"name": "bob reads flow", "username": "bob", "capability": "work_item:read",
+   "project": "flow", "project_id": "prj_75d5508a", "expect": "allow"},
+]}
+```
+
+`project` is always the name there. `check` warns about a test that has only one of the two while the policy has rules
+of the other form.
+
 A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or a prefix such as `local-worker-*`.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still

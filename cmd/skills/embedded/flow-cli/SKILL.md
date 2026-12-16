@@ -39,8 +39,12 @@ flow reject <item-id> --comment "Needs rebase"
 flow policy show                       # policy:read
 flow policy groups add-member <group> <principal>   # policy:operate
 flow policy rules list
-flow policy import permissions.hujson  # policy:super_admin
+flow policy eval work_item:read --username <name> --project <id-or-name>  # same answer as a real request; unknown project = error
+flow policy check permissions.hujson tests.hujson  # offline
+flow policy import permissions.hujson  # policy:super_admin; prints "warnings" for rules with an unknown project ID
 ```
+
+A policy rule's `project` is `*`, `self`, a project name (patterns such as `app-*` allowed) or a project ID (`prj_...`, exact only; patterns never match IDs). Rules by ID had no effect up to v0.41.0. In tests for `flow policy check`, give both `project` (the name) and `project_id`: it cannot look either up, and warns when one is missing that the policy has rules for.
 
 ## Ephemeral Workers
 

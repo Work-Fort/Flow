@@ -23,7 +23,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *CreateBotInput) (*BotPlaintextOutput, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if botKeysDir == "" {
@@ -88,7 +88,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		Summary:     "Get the bot for a project",
 		Tags:        []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		b, err := store.GetBotByProject(ctx, input.ID)
@@ -106,7 +106,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		b, err := store.GetBotByProject(ctx, input.ID)
@@ -133,7 +133,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotPlaintextOutput, error) {
-		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if botKeysDir == "" {

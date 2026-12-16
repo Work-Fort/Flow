@@ -4,12 +4,14 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider, authz *AuthzService) {
@@ -20,7 +22,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List projects",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *struct{}) (*ProjectListOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "project:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		projects, err := store.ListProjects(ctx)
@@ -42,7 +44,10 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Projects"},
 	}, func(ctx context.Context, input *CreateProjectInput) (*ProjectOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:write", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "project:write", policy.ProjectRef{}); err != nil {
+			return nil, err
+		}
+		if err := checkProjectName(input.Body.Name); err != nil {
 			return nil, err
 		}
 		vocID := input.Body.VocabularyID
@@ -90,7 +95,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		p, err := store.GetProject(ctx, input.ID)
@@ -107,14 +112,17 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Update a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *PatchProjectInput) (*ProjectOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		existing, err := store.GetProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if input.Body.Name != "" {
+		if input.Body.Name != "" && input.Body.Name != existing.Name {
+			if err := checkProjectName(input.Body.Name); err != nil {
+				return nil, err
+			}
 			existing.Name = input.Body.Name
 		}
 		if input.Body.Description != "" {
@@ -153,7 +161,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if err := store.DeleteProject(ctx, input.ID); err != nil {
@@ -170,7 +178,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List workflow instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectInstanceListOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
@@ -195,7 +203,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List work items for all instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectWorkItemListOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
@@ -220,7 +228,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get audit events for a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectAuditOutput, error) {
-		if err := requireAuthz(ctx, authz, "audit:read", authz.ResolveProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "audit:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		p, err := store.GetProject(ctx, input.ID)
@@ -248,6 +256,15 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		out.Body.Events = resp
 		return &out, nil
 	})
+}
+
+// checkProjectName refuses a name that a policy rule would read as an ID.
+func checkProjectName(name string) error {
+	if domain.LooksLikeProjectID(name) {
+		return huma.NewError(http.StatusUnprocessableEntity,
+			fmt.Sprintf("project name %q looks like a project ID; names must not start with %q", name, domain.ProjectIDPrefix))
+	}
+	return nil
 }
 
 func projectToResponse(p *domain.Project) projectResponse {

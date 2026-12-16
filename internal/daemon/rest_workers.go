@@ -67,7 +67,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Tags:        []string{"Workers"},
 	}, func(ctx context.Context, input *ListWorkersInput) (*WorkerListOutput, error) {
 		if input.InstanceID != "" {
-			if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProjectName(ctx, input.InstanceID)); err != nil {
+			if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.InstanceID)); err != nil {
 				return nil, err
 			}
 		}
@@ -75,7 +75,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		workers, err := svc.ListWorkers(ctx, workflow.ListWorkersFilter{
 			InstanceID: input.InstanceID,
 			Allow: func(inst *domain.WorkflowInstance) bool {
-				err := authz.Authorize(ctx, "work_item:read", authz.ResolveProjectName(ctx, inst.ProjectID))
+				err := authz.Authorize(ctx, "work_item:read", authz.ResolveProject(ctx, inst.ProjectID))
 				if err != nil && !errors.Is(err, domain.ErrPermissionDenied) {
 					authzErr = err
 				}
@@ -98,7 +98,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Summary:     "Inspect a work item's worker",
 		Tags:        []string{"Workers"},
 	}, func(ctx context.Context, input *WorkerItemInput) (*WorkerInfoOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		info, err := svc.InspectItemWorker(ctx, input.ID)
@@ -119,7 +119,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 			"200": {Description: "Log text", Content: map[string]*huma.MediaType{"text/plain": {}}},
 		},
 	}, func(ctx context.Context, input *WorkerLogsInput) (*huma.StreamResponse, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		logs, err := svc.ItemWorkerLogs(ctx, input.ID, domain.WorkerLogsOpts{Tail: input.Tail, Follow: input.Follow})
@@ -158,7 +158,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Summary:     "Replace a work item's worker with a fresh one",
 		Tags:        []string{"Workers"},
 	}, func(ctx context.Context, input *WorkerItemInput) (*WorkerActionOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.RestartItemWorker(ctx, input.ID, resolveActorFromContext(ctx, ""))
@@ -175,7 +175,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		Summary:     "Stop and remove a work item's worker without moving the item",
 		Tags:        []string{"Workers"},
 	}, func(ctx context.Context, input *WorkerItemInput) (*WorkerActionOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.StopItemWorker(ctx, input.ID, resolveActorFromContext(ctx, ""))

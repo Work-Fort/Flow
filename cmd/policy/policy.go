@@ -38,6 +38,9 @@ func NewCmd() *cobra.Command {
 				}
 				failed := 0
 				for _, r := range results {
+					if r.Warning != "" {
+						fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s: %s\n", r.Name, r.Warning)
+					}
 					if r.Passed {
 						fmt.Printf("PASS: %s\n", r.Name)
 					} else {

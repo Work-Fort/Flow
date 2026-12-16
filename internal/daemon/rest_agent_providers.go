@@ -164,7 +164,9 @@ func registerAgentProviderRoutes(api huma.API, svc *workflow.Service, authz *Aut
 		o.MaxBodyBytes = maxProviderBody + 1 // Huma refuses a body of exactly the limit
 		return o
 	}
-	require := func(ctx context.Context, capability string) error { return requireAuthz(ctx, authz, capability, "") }
+	require := func(ctx context.Context, capability string) error {
+		return requireAuthz(ctx, authz, capability, policy.ProjectRef{})
+	}
 	respond := func(p *domain.AgentProvider, err error) (*agentProviderOutput, error) {
 		if err != nil {
 			return nil, mapAgentProviderErr(err)

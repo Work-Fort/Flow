@@ -13,6 +13,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -193,7 +194,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "List workflow templates",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, input *struct{}) (*TemplateListOutput, error) {
-		if err := requireAuthz(ctx, authz, "template:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		templates, err := store.ListTemplates(ctx)
@@ -215,7 +216,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Templates"},
 	}, func(ctx context.Context, input *CreateTemplateInput) (*TemplateOutput, error) {
-		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
@@ -246,7 +247,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "Get a workflow template",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, input *IDPathInput) (*TemplateOutput, error) {
-		if err := requireAuthz(ctx, authz, "template:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		t, err := store.GetTemplate(ctx, input.ID)
@@ -263,7 +264,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "Update a workflow template",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, input *PatchTemplateInput) (*TemplateOutput, error) {
-		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
@@ -349,7 +350,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Templates"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		if err := store.DeleteTemplate(ctx, input.ID); err != nil {
@@ -365,7 +366,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "Idempotently seed built-in Flow workflow templates",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, _ *struct{}) (*TemplateListOutput, error) {
-		if err := requireAuthz(ctx, authz, "template:write", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		if err := workflow.SeedBuiltinTemplates(ctx, store); err != nil {
@@ -393,7 +394,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List workflow instances",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *ListInstancesInput) (*InstanceListOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:read", ""); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
 		instances, err := store.ListInstances(ctx, input.TeamID)
@@ -415,7 +416,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Instances"},
 	}, func(ctx context.Context, input *CreateInstanceInput) (*InstanceOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveProjectName(ctx, input.Body.ProjectID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveProject(ctx, input.Body.ProjectID)); err != nil {
 			return nil, err
 		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
@@ -462,7 +463,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Get a workflow instance",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *IDPathInput) (*InstanceOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveInstanceProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		inst, err := store.GetInstance(ctx, input.ID)
@@ -479,7 +480,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Update a workflow instance",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *PatchInstanceInput) (*InstanceOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
@@ -533,7 +534,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"WorkItems"},
 	}, func(ctx context.Context, input *CreateWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		// Verify instance exists
@@ -591,7 +592,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List work items for an instance",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *ListWorkItemsInput) (*WorkItemListOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		items, err := store.ListWorkItems(ctx, input.ID, input.StepID, input.AgentID, domain.Priority(input.Priority))
@@ -612,7 +613,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Get a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		w, err := store.GetWorkItem(ctx, input.ID)
@@ -629,7 +630,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Update a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *PatchWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		patch := &domain.WorkItemPatch{
@@ -671,7 +672,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Get transition history for a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*WorkItemHistoryOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		history, err := store.GetTransitionHistory(ctx, input.ID)
@@ -692,7 +693,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List external forge links for a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*ExternalLinkListOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		links, err := store.ListExternalLinks(ctx, input.ID)
@@ -716,7 +717,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Attach or update an external forge link on a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *UpsertExternalLinkInput) (*ExternalLinkOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if _, err := store.GetWorkItem(ctx, input.ID); err != nil {
@@ -791,7 +792,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Transition a work item to a new step",
 		Tags:        []string{"Transitions"},
 	}, func(ctx context.Context, input *TransitionWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		updated, err := svc.TransitionItem(ctx, workflow.TransitionRequest{
@@ -805,7 +806,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			OverrideChecks:    input.Body.OverrideChecks,
 			CallerIDs:         callerIDs(ctx),
 			Authorize: func(ctx context.Context, capability string) error {
-				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProjectName(ctx, input.ID))
+				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
 			},
 		})
 		if err != nil {
@@ -821,7 +822,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Poll linked GitHub PR status and reconcile work item state",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*SyncWorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		updated, transitioned, err := svc.SyncGitHubPullRequest(ctx, input.ID, "system:github-sync")
@@ -842,7 +843,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Push the work item's public title and body to its linked open GitHub PR",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *UpdateWorkItemPRInput) (*UpdateWorkItemPROutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.UpdatePullRequest(ctx, workflow.UpdatePullRequestRequest{
@@ -863,7 +864,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Comment on the linked GitHub PR and close it without merging",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *CloseWorkItemPRInput) (*CloseWorkItemPROutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.ClosePullRequest(ctx, workflow.ClosePullRequestRequest{
@@ -888,7 +889,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Approve a work item at a gate step, or a new commit on its open GitHub PR",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *ApproveWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if input.Body.Commit != nil {
@@ -927,7 +928,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Reject a work item at a gate step",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *RejectWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		updated, err := svc.RejectItem(ctx, workflow.RejectRequest{
@@ -948,7 +949,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List approvals for a work item",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *IDPathInput) (*ApprovalListOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProjectName(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		approvals, err := store.ListApprovals(ctx, input.ID, "")

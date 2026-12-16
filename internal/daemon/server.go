@@ -124,7 +124,7 @@ func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
 	}
 	// Checked per request: a policy can become active at runtime.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !authz.AuthorizeHTTP(w, r, "webhook:receive", "") {
+		if !authz.AuthorizeHTTP(w, r, "webhook:receive", policy.ProjectRef{}) {
 			return
 		}
 		next.ServeHTTP(w, r)

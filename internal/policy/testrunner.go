@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/tailscale/hujson"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // TestSuite represents a HuJSON/JSON file containing policy assertion test cases.
@@ -22,7 +24,8 @@ type TestCase struct {
 	Username      string   `json:"username,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
 	CallerProject string   `json:"caller_project,omitempty"`
-	Project       string   `json:"project"`
+	Project       string   `json:"project"`              // name
+	ProjectID     string   `json:"project_id,omitempty"` // prj_...
 	Capability    string   `json:"capability"`
 	Expect        string   `json:"expect"` // "allow" or "deny"
 }
@@ -33,6 +36,8 @@ type TestResult struct {
 	Passed bool
 	Got    string
 	Want   string
+	// Warning says why the result may differ from a real request.
+	Warning string
 }
 
 // RunTests parses testData (HuJSON/JSON) and evaluates every TestCase against pol.
@@ -60,19 +65,50 @@ func RunTests(pol *Policy, testData []byte) ([]TestResult, error) {
 		if tc.Expect != "allow" && tc.Expect != "deny" {
 			return nil, fmt.Errorf("test %d (%q): invalid expect %q (want allow or deny)", i, tc.Name, tc.Expect)
 		}
-		allowed := pol.Can(tc.Subject, tc.Username, tc.Groups, tc.Capability, tc.Project, tc.CallerProject)
+		if tc.ProjectID != "" && !domain.LooksLikeProjectID(tc.ProjectID) {
+			return nil, fmt.Errorf("test %d (%q): project_id %q is not a project ID (%s...)", i, tc.Name, tc.ProjectID, domain.ProjectIDPrefix)
+		}
+		allowed := pol.Can(tc.Subject, tc.Username, tc.Groups, tc.Capability,
+			ProjectRef{ID: tc.ProjectID, Name: tc.Project}, ProjectRef{Name: tc.CallerProject})
 		got := "deny"
 		if allowed {
 			got = "allow"
 		}
 		results = append(results, TestResult{
-			Name:   tc.Name,
-			Passed: got == tc.Expect,
-			Got:    got,
-			Want:   tc.Expect,
+			Name:    tc.Name,
+			Passed:  got == tc.Expect,
+			Got:     got,
+			Want:    tc.Expect,
+			Warning: pol.incompleteProject(tc),
 		})
 	}
 	return results, nil
+}
+
+// incompleteProject describes a test that gives only the project's name or only
+// its ID while the policy has rules of the other form. A real request always
+// has both, so such a test can miss a rule that applies.
+func (p *Policy) incompleteProject(tc TestCase) string {
+	if (tc.Project == "") == (tc.ProjectID == "") {
+		return ""
+	}
+	for _, r := range p.Flow {
+		switch {
+		case r.Project == "*":
+		case r.Project == "self":
+			// The caller's project is given by name.
+			if tc.Project == "" && tc.CallerProject != "" {
+				return "has project_id but no project (name), which \"self\" rules need here"
+			}
+		case domain.LooksLikeProjectID(r.Project):
+			if tc.ProjectID == "" {
+				return fmt.Sprintf("has project (name) but no project_id, and the policy has rules by project ID (%s)", r.Project)
+			}
+		case tc.Project == "":
+			return fmt.Sprintf("has project_id but no project (name), and the policy has rules by project name (%s)", r.Project)
+		}
+	}
+	return ""
 }
 
 // RunTestsFile reads a test suite file from disk and evaluates it against pol.

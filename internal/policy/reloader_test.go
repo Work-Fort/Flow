@@ -25,7 +25,7 @@ func TestReloader_HotReloadAndInvalidPreservation(t *testing.T) {
 	}
 	defer rel.Close()
 
-	if !rel.Current().Can("alice", "alice", nil, "project:read", "flow", "") {
+	if !rel.Current().Can("alice", "alice", nil, "project:read", ProjectRef{Name: "flow"}, ProjectRef{}) {
 		t.Fatal("initial policy should allow alice")
 	}
 
@@ -38,7 +38,7 @@ func TestReloader_HotReloadAndInvalidPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if !rel.Current().Can("alice", "alice", nil, "project:read", "flow", "") {
+	if !rel.Current().Can("alice", "alice", nil, "project:read", ProjectRef{Name: "flow"}, ProjectRef{}) {
 		t.Fatal("previous valid policy should still be active after invalid reload")
 	}
 
@@ -53,7 +53,7 @@ func TestReloader_HotReloadAndInvalidPreservation(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if rel.Current().Can("bob", "bob", nil, "project:read", "flow", "") {
+		if rel.Current().Can("bob", "bob", nil, "project:read", ProjectRef{Name: "flow"}, ProjectRef{}) {
 			return
 		}
 		time.Sleep(25 * time.Millisecond)

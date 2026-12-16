@@ -31,33 +31,33 @@ func TestParse_IgnoresSiblingSectionsAndValidatesFlow(t *testing.T) {
 	}
 
 	// Admin via policy group.
-	if !p.Can("sub-1", "alice", nil, "bot:manage", "any-proj", "") {
+	if !p.Can("sub-1", "alice", nil, "bot:manage", ProjectRef{Name: "any-proj"}, ProjectRef{}) {
 		t.Error("alice should have global bot:manage")
 	}
 	// OIDC token group works too.
-	if !p.Can("sub-2", "bob", []string{"admin"}, "project:write", "any-proj", "") {
+	if !p.Can("sub-2", "bob", []string{"admin"}, "project:write", ProjectRef{Name: "any-proj"}, ProjectRef{}) {
 		t.Error("bob with OIDC admin group should have project:write")
 	}
 	// Self project match.
-	if !p.Can("agent-alpha", "agent-alpha", nil, "work_item:write", "flow", "flow") {
+	if !p.Can("agent-alpha", "agent-alpha", nil, "work_item:write", ProjectRef{Name: "flow"}, ProjectRef{Name: "flow"}) {
 		t.Error("agent-alpha should have work_item:write on own project")
 	}
 	// Self grants nothing across projects or when unassigned.
-	if p.Can("agent-alpha", "agent-alpha", nil, "work_item:write", "other", "flow") {
+	if p.Can("agent-alpha", "agent-alpha", nil, "work_item:write", ProjectRef{Name: "other"}, ProjectRef{Name: "flow"}) {
 		t.Error("agent-alpha should NOT have work_item:write on other project")
 	}
-	if p.Can("agent-alpha", "agent-alpha", nil, "work_item:read", "flow", "") {
+	if p.Can("agent-alpha", "agent-alpha", nil, "work_item:read", ProjectRef{Name: "flow"}, ProjectRef{}) {
 		t.Error("unassigned caller should NOT match project: self")
 	}
 	// Glob project match.
-	if !p.Can("bot-app", "bot-app", nil, "audit:read", "app-web", "") {
+	if !p.Can("bot-app", "bot-app", nil, "audit:read", ProjectRef{Name: "app-web"}, ProjectRef{}) {
 		t.Error("bot-app should match app-*")
 	}
-	if p.Can("bot-app", "bot-app", nil, "audit:read", "other", "") {
+	if p.Can("bot-app", "bot-app", nil, "audit:read", ProjectRef{Name: "other"}, ProjectRef{}) {
 		t.Error("bot-app should not match other")
 	}
 	// Default deny.
-	if p.Can("stranger", "stranger", nil, "project:read", "flow", "") {
+	if p.Can("stranger", "stranger", nil, "project:read", ProjectRef{Name: "flow"}, ProjectRef{}) {
 		t.Error("stranger should be denied")
 	}
 }

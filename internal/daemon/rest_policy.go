@@ -33,6 +33,8 @@ type policyRevisionResponse struct {
 	Comment   string    `json:"comment,omitempty"`
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
+	// Warnings is set on writes only.
+	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project has the ID they name"`
 }
 
 type policyRevisionDetail struct {
@@ -130,7 +132,9 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 	op := func(id, method, path, summary string) huma.Operation {
 		return huma.Operation{OperationID: id, Method: method, Path: path, Summary: summary, Tags: []string{"Policy"}}
 	}
-	read := func(ctx context.Context) error { return requireAuthz(ctx, authz, policy.CapPolicyRead, "") }
+	read := func(ctx context.Context) error {
+		return requireAuthz(ctx, authz, policy.CapPolicyRead, policy.ProjectRef{})
+	}
 	// active returns the policy for read endpoints (empty when none is set).
 	active := func() (policy.Snapshot, *policy.Policy) {
 		s := mgr.Snapshot()
@@ -206,8 +210,8 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				Username      string   `json:"username,omitempty"`
 				Groups        []string `json:"groups,omitempty"`
 				Capability    string   `json:"capability" minLength:"1"`
-				TargetProject string   `json:"target_project,omitempty"`
-				CallerProject string   `json:"caller_project,omitempty"`
+				TargetProject string   `json:"target_project,omitempty" doc:"Project ID or name; an unknown project is an error"`
+				CallerProject string   `json:"caller_project,omitempty" doc:"ID or name of the caller's own project"`
 			}
 		}) (*checkOutput, error) {
 			if err := read(ctx); err != nil {
@@ -217,19 +221,39 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			if _, ok := policy.KnownCapabilities[b.Capability]; !ok {
 				return nil, huma.NewError(http.StatusBadRequest, "unknown capability "+b.Capability)
 			}
+			target, err := authz.FindProject(ctx, b.TargetProject)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			caller, err := authz.FindProject(ctx, b.CallerProject)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
 			_, p := active()
 			out := &checkOutput{}
-			out.Body.Allowed = policy.IsBootstrapAdmin(mgr.BootstrapAdmins(), b.Subject, b.Username) ||
-				p.Can(b.Subject, b.Username, b.Groups, b.Capability, b.TargetProject, b.CallerProject)
+			out.Body.Allowed = authz.allows(p, flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups},
+				b.Capability, target, caller)
 			out.Body.EffectiveGroups = append([]string{}, p.EffectiveGroups(b.Subject, b.Username, b.Groups)...)
 			return out, nil
 		})
 
-	written := func(rev *domain.PolicyRevision, err error) (*policyWriteOutput, error) {
-		if err != nil {
-			return nil, mapDomainErr(err)
+	// committed describes a revision that was just written.
+	committed := func(ctx context.Context, rev *domain.PolicyRevision) policyRevisionResponse {
+		out := revisionResponse(rev)
+		// The change is in place and the manager logs lookup errors.
+		if p, err := policy.FromRevision(rev); err == nil {
+			out.Warnings, _ = mgr.UnknownProjects(ctx, p)
 		}
-		return &policyWriteOutput{Body: revisionResponse(rev)}, nil
+		return out
+	}
+	type writeResult = func(*domain.PolicyRevision, error) (*policyWriteOutput, error)
+	written := func(ctx context.Context) writeResult {
+		return func(rev *domain.PolicyRevision, err error) (*policyWriteOutput, error) {
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			return &policyWriteOutput{Body: committed(ctx, rev)}, nil
+		}
 	}
 
 	huma.Register(api, op("replace-policy", http.MethodPut, "/v1/policy", "Replace the whole policy (policy:super_admin)"),
@@ -243,7 +267,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 		}) (*policyWriteOutput, error) {
 			b := in.Body
 			c := policyChange(ctx, policy.RevisionAPI, b.Comment, &b.ExpectedRevision)
-			return written(mgr.Replace(ctx, c, &policy.Policy{Groups: b.Groups, Flow: b.Flow}))
+			return written(ctx)(mgr.Replace(ctx, c, &policy.Policy{Groups: b.Groups, Flow: b.Flow}))
 		})
 
 	huma.Register(api, op("import-policy", http.MethodPost, "/v1/policy/import", "Import a HuJSON policy document (policy:super_admin)"),
@@ -256,14 +280,14 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			// Authorize before parsing so errors reveal nothing to others.
-			if err := requireAuthz(ctx, authz, policy.CapPolicySuperAdmin, ""); err != nil {
+			if err := requireAuthz(ctx, authz, policy.CapPolicySuperAdmin, policy.ProjectRef{}); err != nil {
 				return nil, err
 			}
 			p, err := policy.Parse(in.RawBody)
 			if err != nil {
 				return nil, huma.NewError(http.StatusBadRequest, err.Error())
 			}
-			return written(mgr.Replace(ctx, c, p))
+			return written(ctx)(mgr.Replace(ctx, c, p))
 		})
 
 	huma.Register(api, op("rollback-policy", http.MethodPost, "/v1/policy/rollback", "Re-commit an earlier revision (policy:super_admin)"),
@@ -275,7 +299,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 		}) (*policyWriteOutput, error) {
 			c := policyChange(ctx, policy.RevisionRollback, in.Body.Comment, in.Body.ExpectedRevision)
-			return written(mgr.Rollback(ctx, c, in.Body.Revision))
+			return written(ctx)(mgr.Rollback(ctx, c, in.Body.Revision))
 		})
 
 	huma.Register(api, op("list-policy-groups", http.MethodGet, "/v1/policy/groups", "List policy groups"),
@@ -303,7 +327,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 		}) (*policyWriteOutput, error) {
 			c := policyChange(ctx, policy.RevisionAPI, in.Body.Comment, in.Body.ExpectedRevision)
-			return written(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
+			return written(ctx)(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				if err := trimmedNames(append([]string{in.Group}, in.Body.Principals...)...); err != nil {
 					return err
 				}
@@ -322,7 +346,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			if err != nil {
 				return nil, err
 			}
-			return written(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
+			return written(ctx)(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				members := p.Groups[in.Group]
 				if !slices.Contains(members, in.Principal) {
 					return fmt.Errorf("%w: %q is not a member of group %q", domain.ErrNotFound, in.Principal, in.Group)
@@ -346,12 +370,12 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			return &struct{ Body []policyRuleResponse }{Body: out}, nil
 		})
 
-	ruleWritten := func(id string, rev *domain.PolicyRevision, err error) (*policyRuleWriteOutput, error) {
+	ruleWritten := func(ctx context.Context, id string, rev *domain.PolicyRevision, err error) (*policyRuleWriteOutput, error) {
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		out := &policyRuleWriteOutput{}
-		out.Body.Revision, out.Body.RuleID = revisionResponse(rev), id
+		out.Body.Revision, out.Body.RuleID = committed(ctx, rev), id
 		return out, nil
 	}
 
@@ -388,7 +412,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				})
 				return nil
 			})
-			return ruleWritten(id, rev, err)
+			return ruleWritten(ctx, id, rev, err)
 		})
 
 	huma.Register(api, op("update-policy-rule", http.MethodPatch, "/v1/policy/rules/{id}", "Update a Flow rule"),
@@ -428,7 +452,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				}
 				return nil
 			})
-			return ruleWritten(in.ID, rev, err)
+			return ruleWritten(ctx, in.ID, rev, err)
 		})
 
 	huma.Register(api, op("delete-policy-rule", http.MethodDelete, "/v1/policy/rules/{id}", "Delete a Flow rule"),
@@ -440,7 +464,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			if err != nil {
 				return nil, err
 			}
-			return written(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
+			return written(ctx)(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				i, err := ruleIndex(p, in.ID)
 				if err != nil {
 					return err

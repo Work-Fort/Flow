@@ -34,7 +34,7 @@ func TestPrefixPrincipalMatching(t *testing.T) {
 		{"group:team*", "team1", "team1", false},
 	} {
 		p := principalPolicy(c.entry, "work_item:read")
-		if got := p.Can(c.subject, c.username, []string{"team1"}, "work_item:read", "flow", ""); got != c.want {
+		if got := p.Can(c.subject, c.username, []string{"team1"}, "work_item:read", ProjectRef{Name: "flow"}, ProjectRef{}); got != c.want {
 			t.Errorf("%q for subject %q, username %q = %v, want %v", c.entry, c.subject, c.username, got, c.want)
 		}
 	}

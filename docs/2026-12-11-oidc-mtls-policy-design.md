@@ -57,8 +57,9 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
     }
     ```
   - Capabilities: `project:read`, `project:write`, `template:read`, `template:write`, `instance:read`, `instance:write`, `work_item:read`, `work_item:write`, `bot:manage`, `agent:read`, `agent:schedule`, `vocabulary:read`, `audit:read`, `webhook:receive`, `forge:merge` (required in addition to `work_item:write` for transitions carrying a `merge_pr` hook) (plus `"*"`).
+  - `project` is `"*"`, `"self"`, a project name (patterns allowed, e.g. `"app-*"`) or a project ID (`prj_...`, exact only). Rules by ID had no effect up to v0.41.0. Project names must not start with `prj_`.
   - `project: "self"` matches the caller's own project (from scoped key `project` or most recent unreleased `agent_claimed` audit event); callers with no active project receive no rights from `"self"`.
   - Default deny when `--policy-file` is set; enforced across REST (`/v1/*`), webhooks (`/v1/webhooks/*`), and MCP (`/mcp`).
   - Hot-reloaded via `fsnotify` on the parent directory (atomic renames) and `SIGHUP`.
-  - Validated offline via `flow policy check <policy-file> [tests-file]`.
+  - Validated offline via `flow policy check <policy-file> [tests-file]`. Tests give the target as `project` (name) and `project_id`; a real request always has both.
 - **Fallback Mode:** When `--policy-file` is not set, Flow skips policy authorization checks (preserving un-gated local dev / pre-policy operation).
