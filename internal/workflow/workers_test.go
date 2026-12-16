@@ -298,7 +298,7 @@ func TestWorkerSpec_Sizing(t *testing.T) {
 	if !ok {
 		t.Fatal("runtime config not found")
 	}
-	got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}).WorkerSizing
+	got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}, nil).WorkerSizing
 	want := domain.WorkerSizing{Cores: 2, MemoryGiB: 6, RootSize: "10G", IdleTimeoutSec: 900, MaxDurationSec: 7200}
 	if got != want {
 		t.Fatalf("sizing = %+v, want %+v", got, want)
@@ -324,7 +324,7 @@ func TestWorkerSpec_Network(t *testing.T) {
 		if !ok {
 			t.Fatal("runtime config not found")
 		}
-		got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}).NetworkID
+		got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}, nil).NetworkID
 		if got != tc.want {
 			t.Errorf("cfg %s, daemon %q: network = %q, want %q", tc.cfg, tc.daemon, got, tc.want)
 		}

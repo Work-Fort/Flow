@@ -79,13 +79,14 @@ func NewCmd() *cobra.Command {
 	flags.String("seed-file", config.DefaultSeedFile, "Local-mode seed (workfort.local-seed/v1), imported on the first start with --worker-runtime=local")
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
 	flags.String("local-network", docker.DefaultNetwork, "Container network local workers join")
-	flags.String("local-worker-image", "", "OCI image for local workers (an instance's runtime config may override it)")
+	flags.String("local-worker-image", "", "OCI image of adjutant-acp for local workers (an instance's runtime config may override it)")
+	flags.String("local-openai-worker-image", "", "OCI image of adjutant-openai, for local workers whose agent provider has an API key (an instance's runtime config may override it)")
 	flags.String("local-tools-volume", docker.DefaultToolsVolume, "Volume with agent tool binaries, mounted read-only into local workers (empty disables it)")
 	flags.String("local-tools-mount", docker.DefaultToolsMount, "Where --local-tools-volume is mounted in local workers")
 	flags.Int("local-max-workers", docker.DefaultMaxWorkers, "Maximum number of concurrently running local workers")
 	flags.Int("local-worker-cores", docker.DefaultCores, "CPU cores per local worker")
 	flags.Int("local-worker-memory-gib", docker.DefaultMemoryGiB, "Memory in GiB per local worker")
-	flags.String("local-model-credentials-file", "", "File with model credentials to copy into every local worker (re-read at each spawn)")
+	flags.String("local-model-credentials-file", "", "File with model credentials to copy into every local worker (re-read at each spawn). Replaces the agent providers set up with flow providers")
 	flags.String("local-model-credentials-path", docker.DefaultModelCredentialsPath, "Where the model credentials are placed in local workers (below /run/workfort)")
 	flags.String("local-flow-url", "", "Flow base URL given to local workers as FLOW_URL")
 	flags.String("local-flow-key-scopes", "", "Comma-separated policy groups for the Flow key minted per local worker (required with --worker-runtime=local unless a seed was imported, then default local-worker)")
@@ -155,7 +156,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares",
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-tools-volume", "local-tools-mount",
+		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",

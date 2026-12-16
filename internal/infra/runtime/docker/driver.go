@@ -119,10 +119,17 @@ func New(cfg Config) (*Driver, error) {
 	}
 	// Parent directories of secrets become 0700 and worker-owned, which must
 	// not happen to directories the image relies on.
-	if p := cfg.ModelCredentialsPath; path.Clean(p) != p || !strings.HasPrefix(p, secretsRoot+"/") || p == keysDir || strings.HasPrefix(p, keysDir+"/") {
-		return nil, fmt.Errorf("model credentials path %q must be a clean path below %s and outside %s: %w", p, secretsRoot, keysDir, domain.ErrValidation)
+	if err := checkSecretPath(cfg.ModelCredentialsPath); err != nil {
+		return nil, fmt.Errorf("model credentials: %w", err)
 	}
 	return &Driver{cfg: cfg, engine: newEngineClient(cfg.SocketPath), spawning: make(chan struct{}, 1)}, nil
+}
+
+func checkSecretPath(p string) error {
+	if path.Clean(p) != p || !strings.HasPrefix(p, secretsRoot+"/") || p == keysDir || strings.HasPrefix(p, keysDir+"/") {
+		return fmt.Errorf("secret path %q must be a clean path below %s and outside %s: %w", p, secretsRoot, keysDir, domain.ErrValidation)
+	}
+	return nil
 }
 
 // Ping checks that the engine answers on its socket.
@@ -150,10 +157,11 @@ type mount struct {
 }
 
 type hostConfig struct {
-	NetworkMode string  `json:"NetworkMode"`
-	Mounts      []mount `json:"Mounts"`
-	NanoCpus    int64   `json:"NanoCpus"`
-	Memory      int64   `json:"Memory"`
+	NetworkMode string   `json:"NetworkMode"`
+	Mounts      []mount  `json:"Mounts"`
+	ExtraHosts  []string `json:"ExtraHosts,omitempty"`
+	NanoCpus    int64    `json:"NanoCpus"`
+	Memory      int64    `json:"Memory"`
 }
 
 type networkingConfig struct {
@@ -198,6 +206,11 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	}
 	if err := spec.WorkerSizing.Validate(); err != nil {
 		return domain.WorkerHandle{}, err
+	}
+	for _, f := range spec.Secrets {
+		if err := checkSecretPath(f.Path); err != nil {
+			return domain.WorkerHandle{}, err
+		}
 	}
 	image := cmp.Or(strings.TrimSpace(spec.Image), d.cfg.Image)
 	if image == "" {
@@ -302,6 +315,9 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
+	for _, f := range spec.Secrets {
+		secrets = append(secrets, secretFile{path: f.Path, data: []byte(f.Data.Reveal())})
+	}
 	if len(secrets) > 0 {
 		archive, aerr := secretArchive(secrets, uid, gid)
 		if aerr != nil {
@@ -326,6 +342,12 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
+	var extraHosts []string
+	if spec.HostGateway {
+		// Docker on Linux does not define this name. Podman does, and accepts
+		// the entry since 4.7.
+		extraHosts = []string{"host.docker.internal:host-gateway"}
+	}
 	network := cmp.Or(strings.TrimSpace(spec.NetworkID), d.cfg.Network)
 	return createContainerBody{
 		Image:  image,
@@ -334,6 +356,7 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 		HostConfig: hostConfig{
 			NetworkMode: network,
 			Mounts:      mounts,
+			ExtraHosts:  extraHosts,
 			NanoCpus:    int64(cmp.Or(spec.Cores, d.cfg.Cores)) * 1e9,
 			Memory:      int64(cmp.Or(spec.MemoryGiB, d.cfg.MemoryGiB)) << 30,
 		},

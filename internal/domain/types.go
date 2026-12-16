@@ -271,6 +271,11 @@ const (
 	AuditEventPolicyUpdated      AuditEventType = "policy_updated"
 	AuditEventPolicyImported     AuditEventType = "policy_imported"
 	AuditEventPolicyRolledBack   AuditEventType = "policy_rolled_back"
+	// Agent provider changes name the provider, its kind and the actor only.
+	AuditEventAgentProviderAdded          AuditEventType = "agent_provider_added"
+	AuditEventAgentProviderUpdated        AuditEventType = "agent_provider_updated"
+	AuditEventAgentProviderRemoved        AuditEventType = "agent_provider_removed"
+	AuditEventAgentProviderDefaultChanged AuditEventType = "agent_provider_default_changed"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
@@ -325,12 +330,22 @@ type WorkerTeardown struct {
 	Wedged bool
 }
 
-// QueuedSpawn is a worker start waiting for a free VM slot on a runtime node.
+// SpawnWait is what a queued worker start waits for.
+type SpawnWait string
+
+const (
+	SpawnWaitSlot     SpawnWait = "" // a free VM slot
+	SpawnWaitProvider SpawnWait = "provider"
+)
+
+// QueuedSpawn is a worker start waiting for a free VM slot on a runtime node,
+// or for an agent provider.
 // The record exists until the worker starts, fails permanently, or is no
 // longer wanted.
 type QueuedSpawn struct {
 	WorkItemID string
 	InstanceID string
+	WaitingFor SpawnWait
 	// Nodes are the runtime nodes whose VM limit the item waits on; empty
 	// while that is unknown.
 	Nodes []string

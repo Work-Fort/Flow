@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ import (
 // WorkerStateWaiting is the WorkerInfo state of a work item whose worker
 // waits for a free VM slot.
 const WorkerStateWaiting = "waiting_for_slot"
+
+// WorkerStateWaitingProvider is the WorkerInfo state of a work item whose
+// worker waits for the agent provider it has to use.
+const WorkerStateWaitingProvider = "waiting_for_provider"
 
 // spawnRetryDelays are the waits after each failed attempt to start a queued
 // worker; the last one repeats. A finished teardown retries at once.
@@ -71,7 +76,8 @@ func priorityRank(p domain.Priority) int {
 }
 
 // mustWaitForSlot reports whether other starts already wait for a node this
-// worker could use, so that a new start does not take a slot out of turn.
+// worker could use, so that a new start does not take a slot out of turn. Starts
+// that wait for an agent provider do not count.
 func (s *Service) mustWaitForSlot(ctx context.Context, spec domain.WorkerSpec) bool {
 	queue, err := s.store.ListQueuedSpawns(ctx)
 	if err != nil {
@@ -80,12 +86,13 @@ func (s *Service) mustWaitForSlot(ctx context.Context, spec domain.WorkerSpec) b
 	}
 	node := normalizeNode(spec.NodeURL)
 	return slices.ContainsFunc(queue, func(q *domain.QueuedSpawn) bool {
-		return node == "" || len(q.Nodes) == 0 || slices.Contains(q.Nodes, node)
+		return q.WaitingFor == domain.SpawnWaitSlot && (node == "" || len(q.Nodes) == 0 || slices.Contains(q.Nodes, node))
 	})
 }
 
 // enqueueSpawn queues a worker start. cause is the capacity error of a first
-// attempt, or nil when the start was not attempted because others are waiting.
+// attempt, a *missingProviderError, or nil when the start was not attempted
+// because others are waiting.
 func (s *Service) enqueueSpawn(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	now := s.workers.now().UTC()
@@ -97,18 +104,23 @@ func (s *Service) enqueueSpawn(ctx context.Context, inst *domain.WorkflowInstanc
 		q.Nodes = []string{node}
 	}
 	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID}
-	if cause != nil {
+	var missing *missingProviderError
+	if errors.As(cause, &missing) {
+		q.WaitingFor, q.LastError = domain.SpawnWaitProvider, missing.Error()
+	} else if cause != nil {
 		s.noteSpawnAttempt(q, cause)
+	}
+	if cause != nil {
 		q.Notified = true // posted below; a concurrent pass must not repeat it
 		payload["error"] = q.LastError
 	}
 	if err := s.store.PutQueuedSpawn(ctx, q); err != nil {
 		return err
 	}
-	log.Info("worker start queued until a vm slot is free", "work_item", q.WorkItemID, "nodes", q.Nodes)
+	log.Info("worker start queued", "work_item", q.WorkItemID, "waiting_for", cmp.Or(q.WaitingFor, "slot"), "nodes", q.Nodes)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if cause != nil {
-		s.postWaitingNotice(ctx, q.WorkItemID)
+		s.postWaitingNotice(ctx, q)
 	}
 	return nil
 }
@@ -143,15 +155,22 @@ func (s *Service) notifyWaiting(ctx context.Context, q *domain.QueuedSpawn) {
 		return
 	}
 	q.Notified = true
-	s.postWaitingNotice(ctx, q.WorkItemID)
+	s.postWaitingNotice(ctx, q)
 }
 
-func (s *Service) postWaitingNotice(ctx context.Context, itemID string) {
-	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, itemID)
+func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) {
+	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, q.WorkItemID)
 	if err != nil {
 		return
 	}
-	s.postWorkerMessage(ctx, inst, s.workerNotifyChannel(ctx, inst, cfg, item), item, nil, fmt.Sprintf(
+	channel := s.workerNotifyChannel(ctx, inst, cfg, item)
+	if q.WaitingFor == domain.SpawnWaitProvider {
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as that provider is available.\nAdd a provider: `flow providers add` · Status: `flow items worker inspect %s`",
+			itemLabel(item), q.LastError, item.ID))
+		return
+	}
+	s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
 		"⏳ Flow worker for %s is waiting for a free worker slot. Flow starts it automatically; no action is needed.\nStatus: `flow items worker inspect %s`",
 		itemLabel(item), item.ID))
 }
@@ -204,7 +223,8 @@ func (s *Service) retryQueuedSpawns(wake spawnWake) {
 }
 
 // spawnQueuePass goes through the queue in order. Once a start finds its nodes
-// full, or is not due yet, later ones for the same nodes wait behind it.
+// full, or is not due yet, later ones for the same nodes wait behind it. Starts
+// without an agent provider are skipped and hold nobody back.
 func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 	queue, err := s.orderedSpawnQueue(ctx)
 	if err != nil {
@@ -218,6 +238,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		}
 	}
 	for _, q := range queue {
+		if s.waitsForProvider(ctx, q, blocked) {
+			continue
+		}
 		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
 			s.notifyWaiting(ctx, q)
 			continue
@@ -236,6 +259,46 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 			block(q)
 		}
 	}
+}
+
+// waitsForProvider reports whether a queued start has no agent provider to use,
+// and updates q when that has changed. blocked are the nodes that earlier starts
+// wait for: one whose provider has arrived must not overtake those.
+func (s *Service) waitsForProvider(ctx context.Context, q *domain.QueuedSpawn, blocked map[string]bool) bool {
+	if !s.workersNeedProvider() && q.WaitingFor != domain.SpawnWaitProvider {
+		return false
+	}
+	_, err := s.currentSpec(ctx, domain.WorkerSpec{WorkItemID: q.WorkItemID})
+	var missing *missingProviderError
+	if errors.As(err, &missing) {
+		s.noteMissingProvider(ctx, q, missing)
+		return true
+	}
+	if q.WaitingFor == domain.SpawnWaitProvider {
+		q.WaitingFor, q.LastError = domain.SpawnWaitSlot, ""
+		if len(q.Nodes) == 0 {
+			q.Nodes = slices.Sorted(maps.Keys(blocked))
+		}
+		if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
+			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+		}
+	}
+	return false // any other error is for attemptQueuedSpawn
+}
+
+// noteMissingProvider makes q wait for an agent provider.
+func (s *Service) noteMissingProvider(ctx context.Context, q *domain.QueuedSpawn, missing *missingProviderError) {
+	ctx = context.WithoutCancel(ctx)
+	if q.WaitingFor != domain.SpawnWaitProvider || q.LastError != missing.Error() {
+		q.WaitingFor, q.LastError = domain.SpawnWaitProvider, missing.Error()
+		// Due at any time: looking for the provider again is cheap.
+		q.NextRetryAt = s.workers.now().UTC()
+		if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
+			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+			return
+		}
+	}
+	s.notifyWaiting(ctx, q)
 }
 
 // orderedSpawnQueue returns the queue with critical and then high priority
@@ -280,8 +343,20 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		return spawnDropped
 	}
 
-	spec := s.workerSpec(cfg, inst, item)
-	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
+	spec, err := s.currentSpec(ctx, s.workerSpec(cfg, inst, item, nil))
+	var missing *missingProviderError
+	if errors.As(err, &missing) { // removed since the pass looked
+		s.noteMissingProvider(ctx, q, missing)
+		return spawnDropped
+	}
+	if err != nil && !errors.Is(err, domain.ErrValidation) {
+		log.Warn("queued worker start: agent provider lookup", "work_item", q.WorkItemID, "err", err)
+		return spawnDropped // still stored; tried again on the next pass
+	}
+	var h domain.WorkerHandle
+	if err == nil {
+		h, err = s.workers.launcher.SpawnWorker(ctx, spec)
+	}
 	switch {
 	case err == nil:
 		s.dropQueuedSpawn(ctx, q.WorkItemID)

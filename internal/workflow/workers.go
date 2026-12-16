@@ -60,6 +60,8 @@ type WorkerDefaults struct {
 	Env    map[string]string
 	// NetworkID is the network (ID or name) workers join.
 	NetworkID string
+	// AgentProviders is nil except in local mode.
+	AgentProviders *AgentProviderConfig
 	domain.WorkerSizing
 }
 
@@ -79,6 +81,11 @@ type runtimeInstanceConfig struct {
 	// Repo names the repository for drive defaults (default: item
 	// combine_repo field, then the instance combine config repo).
 	Repo string `json:"repo"`
+	// AgentProvider is the name or ID of the agent provider workers use in local
+	// mode, and AgentModel replaces its model. A work item's fields of the same
+	// name win.
+	AgentProvider string `json:"agent_provider,omitempty"`
+	AgentModel    string `json:"agent_model,omitempty"`
 	// Env is merged over the daemon defaults.
 	Env map[string]string `json:"env"`
 	// Shares, when non-nil, replaces the daemon default host shares.
@@ -215,7 +222,7 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 
 	switch {
 	case nowIn && !wasIn:
-		s.queueSpawn(inst, s.workerSpec(cfg, inst, item), transitionID)
+		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), transitionID)
 	case wasIn && !nowIn:
 		s.queueTeardown(inst, item, cfg.NodeURL, transitionID)
 	}
@@ -248,7 +255,8 @@ func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node s
 // queueSpawn spawns a worker. If a teardown is still outstanding for the item,
 // the old worker is removed first, and nothing is spawned while that fails: a
 // running worker that is marked for teardown must never be reused. While other
-// items wait for a VM slot the new one joins the queue.
+// items wait for a VM slot the new one joins the queue, and so it does while it
+// has no agent provider to use.
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
@@ -261,6 +269,10 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 		}
 		if err != nil {
 			s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("previous worker is still awaiting teardown: %w", err))
+			return
+		}
+		if spec, err = s.currentSpec(ctx, spec); err != nil {
+			s.spawnNotPossible(ctx, inst, spec, transitionID, err)
 			return
 		}
 		if s.mustWaitForSlot(ctx, spec) {
@@ -439,7 +451,8 @@ func workerRepo(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *
 	return repo
 }
 
-func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) domain.WorkerSpec {
+// workerSpec builds the spec of a work item's worker. provider may be nil.
+func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem, provider *domain.AgentProvider) domain.WorkerSpec {
 	repo := workerRepo(cfg, inst, item)
 	master, secrets := strings.TrimSpace(cfg.MasterDrive), strings.TrimSpace(cfg.SecretsDrive)
 	if master == "" && repo != "" {
@@ -452,6 +465,15 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	d := s.workers.defaults
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
+	image, providerName := d.Image, ""
+	var files []domain.WorkerSecret
+	if provider != nil {
+		var settings map[string]string
+		settings, files = providerEnv(provider)
+		image, providerName = d.AgentProviders.APIImage, provider.Name
+		delete(env, "ADJUTANT_ACP_MODE")
+		maps.Copy(env, settings)
+	}
 	maps.Copy(env, cfg.Env)
 	env["FLOW_WORK_ITEM_ID"] = item.ID
 	env["FLOW_INSTANCE_ID"] = item.InstanceID
@@ -460,10 +482,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	if cfg.Shares != nil {
 		shares = cfg.Shares
 	}
-	image := strings.TrimSpace(cfg.Image)
-	if image == "" {
-		image = d.Image
-	}
+	image = cmp.Or(strings.TrimSpace(cfg.Image), image)
 	allowLiveMaster := cfg.AllowLiveMaster == nil || *cfg.AllowLiveMaster
 	return domain.WorkerSpec{
 		WorkItemID:      item.ID,
@@ -477,6 +496,9 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		Image:           image,
 		Env:             env,
 		Shares:          slices.Clone(shares),
+		AgentProvider:   providerName,
+		Secrets:         files,
+		HostGateway:     provider != nil,
 	}
 }
 
@@ -539,7 +561,25 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
 	}
+	if spec.AgentProvider != "" {
+		payload["agent_provider"] = spec.AgentProvider
+	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+}
+
+// spawnNotPossible handles an error from currentSpec: a start without an agent
+// provider waits for one, and any other start has failed.
+func (s *Service) spawnNotPossible(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
+	var missing *missingProviderError
+	if errors.As(err, &missing) {
+		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
+		if qerr == nil {
+			s.retryQueuedSpawns(spawnWake{}) // one may have been added meanwhile
+			return
+		}
+		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
+	}
+	s.spawnFailed(ctx, inst, spec, transitionID, err)
 }
 
 // spawnFailed records and announces a spawn failure that needs a person.
@@ -553,8 +593,9 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
 		payload["notify_channel"] = channel
 	}
-	// These failures are never retried automatically (only a full node is,
-	// see worker_queue.go), so the notice below is posted once per attempt.
+	// These failures are never retried automatically (only a full node and a
+	// missing agent provider are, see worker_queue.go), so the notice below is
+	// posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
 		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))

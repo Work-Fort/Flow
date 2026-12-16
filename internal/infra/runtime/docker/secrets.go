@@ -19,7 +19,7 @@ import (
 // secretsRoot holds every secret delivered to a worker; keysDir holds its
 // service keys, one file per service.
 const (
-	secretsRoot = "/run/workfort"
+	secretsRoot = domain.WorkerSecretsDir
 	keysDir     = secretsRoot + "/keys"
 )
 

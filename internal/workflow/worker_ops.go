@@ -171,8 +171,8 @@ type WorkerInfo struct {
 	StepKey       string `json:"step_key,omitempty"`
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
-	// one of not_spawned, waiting_for_slot, spawn_failed, exited, reaped, stopped, torn_down,
-	// missing or unknown (runtime unreachable).
+	// one of not_spawned, waiting_for_slot, waiting_for_provider, spawn_failed,
+	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
 	Live         *domain.WorkerStatus `json:"live,omitempty"`
 	InspectError string               `json:"inspect_error,omitempty"`
@@ -184,7 +184,8 @@ type WorkerInfo struct {
 	LastSpawnError   string     `json:"last_spawn_error,omitempty"`
 	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
 
-	// SpawnQueue is set while the worker waits for a free VM slot.
+	// SpawnQueue is set while the worker waits for a free VM slot or an
+	// agent provider.
 	SpawnQueue *WorkerQueueInfo `json:"spawn_queue,omitempty"`
 
 	LastExitCode      *int       `json:"last_exit_code,omitempty"`
@@ -202,7 +203,8 @@ type WorkerInfo struct {
 	TeardownError   string `json:"teardown_error,omitempty"`
 }
 
-// WorkerQueueInfo describes a worker start that waits for a free VM slot.
+// WorkerQueueInfo describes a worker start that waits for a free VM slot or an
+// agent provider.
 type WorkerQueueInfo struct {
 	QueuedAt time.Time `json:"queued_at"`
 	Attempts int       `json:"attempts"`
@@ -281,7 +283,11 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 		info.PendingTeardown, info.TeardownWedged, info.TeardownError = true, rec.Wedged, rec.LastError
 	}
 
+	waiting := WorkerStateWaiting
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
+		if q.WaitingFor == domain.SpawnWaitProvider {
+			waiting = WorkerStateWaitingProvider
+		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {
 			info.SpawnQueue.NextRetryAt = timePtr(q.NextRetryAt)
@@ -310,7 +316,7 @@ func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig
 
 	switch {
 	case info.SpawnQueue != nil:
-		info.State = WorkerStateWaiting
+		info.State = waiting
 	case h.latest == nil, h.latest.Type == domain.AuditEventWorkerSpawnQueued:
 		info.State = "not_spawned"
 	case h.stoppedSinceSpawn:
@@ -551,7 +557,7 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker restart requested", "work_item", item.ID, "actor", actor)
 	s.queueTeardown(inst, item, cfg.NodeURL, "")
-	s.queueSpawn(inst, s.workerSpec(cfg, inst, item), "")
+	s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
 	return &WorkerActionResult{WorkItemID: item.ID, Action: "restart", Queued: true}, nil
 }
 

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+const agentProviderCols = "id, name, kind, model, base_url, ca_cert, secret, generation, is_default, created_at, updated_at"
+
+func scanAgentProvider(row interface{ Scan(...any) error }) (*domain.AgentProvider, error) {
+	var p domain.AgentProvider
+	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Model, &p.BaseURL, &p.CACert, &p.Secret, &p.Generation, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// agentProviderTx runs fn in a transaction. Transactions take the write lock
+// when they begin, so that fn sees no concurrent change.
+func (s *Store) agentProviderTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin agent provider change: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit agent provider change: %w", err)
+	}
+	return nil
+}
+
+func getAgentProvider(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, id string) (*domain.AgentProvider, error) {
+	p, err := scanAgentProvider(q.QueryRowContext(ctx, `SELECT `+agentProviderCols+` FROM agent_providers WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: agent provider %q", domain.ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get agent provider: %w", err)
+	}
+	return p, nil
+}
+
+// CreateAgentProvider implements domain.AgentProviderStore.
+func (s *Store) CreateAgentProvider(ctx context.Context, p *domain.AgentProvider) error {
+	if err := s.restrictFiles(ctx); err != nil { // before the secret is written
+		return err
+	}
+	return s.agentProviderTx(ctx, func(tx *sql.Tx) error {
+		var others int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_providers`).Scan(&others); err != nil {
+			return fmt.Errorf("count agent providers: %w", err)
+		}
+		p.IsDefault = others == 0
+		p.CreatedAt = domain.NormalizeTimestamp(time.Now())
+		p.UpdatedAt = p.CreatedAt
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, p.CACert, p.Secret.Reveal(), p.Generation, p.IsDefault, p.CreatedAt, p.UpdatedAt)
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
+		}
+		if err != nil {
+			return fmt.Errorf("insert agent provider: %w", err)
+		}
+		return nil
+	})
+}
+
+// GetAgentProvider implements domain.AgentProviderStore.
+func (s *Store) GetAgentProvider(ctx context.Context, id string) (*domain.AgentProvider, error) {
+	return getAgentProvider(ctx, s.db, id)
+}
+
+// ListAgentProviders implements domain.AgentProviderStore.
+func (s *Store) ListAgentProviders(ctx context.Context) ([]*domain.AgentProvider, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentProviderCols+` FROM agent_providers ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("list agent providers: %w", err)
+	}
+	defer rows.Close()
+	var out []*domain.AgentProvider
+	for rows.Next() {
+		p, err := scanAgentProvider(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan agent provider: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// UpdateAgentProvider implements domain.AgentProviderStore.
+func (s *Store) UpdateAgentProvider(ctx context.Context, id string, patch *domain.AgentProviderPatch) (*domain.AgentProvider, error) {
+	if err := s.restrictFiles(ctx); err != nil {
+		return nil, err
+	}
+	var p *domain.AgentProvider
+	err := s.agentProviderTx(ctx, func(tx *sql.Tx) (err error) {
+		if p, err = getAgentProvider(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := patch.Apply(p); err != nil {
+			return err
+		}
+		p.UpdatedAt = domain.NextUpdatedAt(p.UpdatedAt)
+		_, err = tx.ExecContext(ctx,
+			`UPDATE agent_providers SET name = ?, model = ?, base_url = ?, ca_cert = ?, secret = ?, generation = ?, updated_at = ? WHERE id = ?`,
+			p.Name, p.Model, p.BaseURL, p.CACert, p.Secret.Reveal(), p.Generation, p.UpdatedAt, id)
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
+		}
+		if err != nil {
+			return fmt.Errorf("update agent provider: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// DeleteAgentProvider implements domain.AgentProviderStore.
+func (s *Store) DeleteAgentProvider(ctx context.Context, id string) error {
+	return s.agentProviderTx(ctx, func(tx *sql.Tx) error {
+		p, err := getAgentProvider(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.IsDefault {
+			var all int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_providers`).Scan(&all); err != nil {
+				return fmt.Errorf("count agent providers: %w", err)
+			}
+			if all > 1 {
+				return fmt.Errorf("%w: agent provider %q is the default; make another one the default first", domain.ErrHasDependencies, p.Name)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_providers WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("delete agent provider: %w", err)
+		}
+		return nil
+	})
+}
+
+// SetDefaultAgentProvider implements domain.AgentProviderStore.
+func (s *Store) SetDefaultAgentProvider(ctx context.Context, id string) error {
+	return s.agentProviderTx(ctx, func(tx *sql.Tx) error {
+		if _, err := getAgentProvider(ctx, tx, id); err != nil {
+			return err
+		}
+		// Two statements: the index allows one default at any moment.
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_providers SET is_default = FALSE WHERE is_default`); err != nil {
+			return fmt.Errorf("clear default agent provider: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_providers SET is_default = TRUE WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("set default agent provider: %w", err)
+		}
+		return nil
+	})
+}

@@ -93,6 +93,10 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 		Env:          localWorkerEnv(stored),
 		NetworkID:    dcfg.Network,
 		WorkerSizing: sizing,
+		AgentProviders: &workflow.AgentProviderConfig{
+			APIImage:        viperTrimmed("local-openai-worker-image"),
+			CredentialsFile: dcfg.ModelCredentialsFile != "",
+		},
 	}
 
 	// Not fatal: the engine may start, or restart, after Flow.
@@ -113,7 +117,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 	for _, m := range minters {
 		services = append(services, m.Service())
 	}
-	log.Info("local worker runtime enabled", "socket", dcfg.SocketPath, "network", dcfg.Network, "image", dcfg.Image,
+	log.Info("local worker runtime enabled", "socket", dcfg.SocketPath, "network", dcfg.Network, "image", dcfg.Image, "openai_image", cfg.WorkerDefaults.AgentProviders.APIImage,
 		"max_workers", dcfg.MaxWorkers, "key_services", services)
 	return nil
 }

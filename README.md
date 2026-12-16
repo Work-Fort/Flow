@@ -54,12 +54,59 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-<service>-url` | Base URL of `sharkfin`, `hive` or `combine`, also passed to workers as `<SERVICE>_URL`. |
 | `--local-<service>-admin-key-file` | Admin key that mints worker keys on that service. |
 | `--local-<service>-key-scopes` | Scopes for those keys. Required with an admin key. |
-| `--local-model-credentials-file` | Model credentials copied into each worker. |
+| `--local-openai-worker-image` | Image of workers that use an agent provider (`adjutant-openai`). |
+| `--local-worker-image` | Image of all other workers (`adjutant-acp`). |
+| `--local-model-credentials-file` | Model credentials copied into each worker. Switches agent providers off, see below. |
 
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
+
+#### Agent providers
+
+An agent provider is a model service and the API key workers use for it. Flow stores providers in its database and
+gives each local worker the one it needs.
+
+```sh
+flow providers add work --kind anthropic --model <model> --secret-file key.txt
+flow providers add mac --kind openai_compatible --model <model> --base-url http://localhost:11434/v1
+flow providers list
+flow providers update work --secret-file - < new-key.txt
+flow providers set-default mac
+flow providers delete work
+```
+
+The same is available under `/v1/agent-providers`, with `PUT /v1/agent-providers/default` for the default. Reading
+needs `provider:read` and changing needs `provider:manage`. The `*` capability includes both. The seed's `admin`
+role and the workers do not get `provider:manage`, and `policy:operate` cannot grant it to everyone or to a prefix.
+Responses, logs and audit events never contain the key.
+
+| Field | Rule |
+|-------|------|
+| `kind` | `anthropic` or `openai_compatible`. Cannot change. Claude subscription sign-ins are refused. |
+| `model` | Required. |
+| `secret` | The API key, one line. Required for `anthropic`. |
+| `base_url` | Required for `openai_compatible`. `http` or `https`, without user name, password, query or fragment. |
+| `ca_cert` | Optional PEM certificates to trust for `base_url`. |
+
+- **Choice.** Flow takes the work item's field `agent_provider`, then the instance's `runtime` setting
+  `agent_provider`, then the default, which is the first provider until you change it. Both name a provider by name
+  or ID, and `agent_model` next to it replaces the provider's model. Flow never falls back to another provider.
+- **No usable provider.** The start waits as `waiting_for_provider`, with one chat notice per item, and continues
+  when a suitable provider is saved.
+- **Changes** apply to the next worker. Running workers keep what they started with.
+- **Deleting** is refused for the default while there are others, and while an instance or open work item names the
+  provider. Renaming is refused while one uses the old name.
+- **Delivery.** The worker gets its own provider's key and certificates as files in `/run/workfort/provider` (mode
+  `0400`). Its environment only holds the paths.
+- **Models on this machine.** Enter `localhost` as usual. The worker reaches the host as `host.docker.internal`,
+  which Flow adds to the container. Podman needs version 4.7 or later for this.
+- **Storage.** Keys are stored in plaintext, because workers need them. The file mode and backup advice in the next
+  section applies.
+
+While `--local-model-credentials-file` is set, it wins: workers start without a provider, and adding or changing
+providers is refused.
 
 #### First start from a seed
 

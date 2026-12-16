@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+package cli
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCLI_Providers(t *testing.T) {
+	var last string // latest request that is not the list
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := map[string]any{"id": "prv_1", "name": "work", "kind": "anthropic", "model": "claude", "is_default": true, "has_secret": true, "status": "ready"}
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]any{p})
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		last = r.Method + " " + r.URL.Path + " " + strings.TrimSpace(string(body))
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tok, key, empty := file("tok", "flk_x"), file("key", "sk-key\n"), file("empty", "\n")
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"add", "work", "--kind", "anthropic", "--model", "claude", "--secret-file", key}, `POST /v1/agent-providers {"kind":"anthropic","model":"claude","name":"work","secret":"sk-key"}`},
+		{[]string{"add", "mac", "--kind", "openai_compatible", "--model", "q", "--base-url", "http://localhost:1/v1"}, `POST /v1/agent-providers {"base_url":"http://localhost:1/v1","kind":"openai_compatible","model":"q","name":"mac"}`},
+		{[]string{"update", "work", "--model", "m2"}, `PATCH /v1/agent-providers/prv_1 {"model":"m2"}`},
+		{[]string{"update", "prv_1", "--no-secret", "--no-ca-cert", "--name", "n"}, `PATCH /v1/agent-providers/prv_1 {"ca_cert":"","name":"n","secret":""}`},
+		{[]string{"set-default", "work"}, `PUT /v1/agent-providers/default {"id":"prv_1"}`},
+		{[]string{"delete", "work"}, `DELETE /v1/agent-providers/prv_1 `},
+	} {
+		out, errOut, err := runCLI(t, srv.URL, tok, append([]string{"providers"}, tc.args...)...)
+		if err != nil || last != tc.want {
+			t.Errorf("%v: request %q, want %q (err %v)", tc.args, last, tc.want, err)
+		}
+		if strings.Contains(out+errOut, "sk-key") {
+			t.Errorf("%v prints the key", tc.args)
+		}
+	}
+	last = ""
+	for _, args := range [][]string{
+		{"add", "x", "--model", "m"},
+		{"add", "x", "--kind", "anthropic", "--secret-file", empty},
+		{"update", "work"},
+		{"update", "work", "--no-secret", "--secret-file", key},
+		{"update", "other", "--model", "m"},
+	} {
+		if _, _, err := runCLI(t, srv.URL, tok, append([]string{"providers"}, args...)...); err == nil || last != "" {
+			t.Errorf("%v: err = %v, request = %q", args, err, last)
+		}
+	}
+	out, _, err := runCLI(t, srv.URL, tok, "providers", "list")
+	if err != nil || !strings.Contains(out, "prv_1") || !strings.Contains(out, "ready") {
+		t.Errorf("list = %q, %v", out, err)
+	}
+}

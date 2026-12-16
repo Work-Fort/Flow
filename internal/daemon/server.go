@@ -213,8 +213,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	registerTemplateRoutes(api, cfg.Store, authz)
-	registerInstanceRoutes(api, cfg.Store, authz)
-	registerWorkItemRoutes(api, cfg.Store, authz)
+	registerInstanceRoutes(api, cfg.Store, svc, authz)
+	registerWorkItemRoutes(api, cfg.Store, svc, authz)
 	registerTransitionRoutes(api, svc, authz)
 	registerApprovalRoutes(api, cfg.Store, svc, authz)
 	registerRuntimeDiagRoutes(api, cfg.Runtime, authz)
@@ -227,6 +227,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAuditRoutes(api, cfg.Store, authz)
 	registerRefRoutes(api, cfg.Store, authz)
 	registerWorkerRoutes(api, svc, authz)
+	registerAgentProviderRoutes(api, svc, authz)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {

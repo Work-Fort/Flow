@@ -25,14 +25,17 @@ import (
 const (
 	seedHumanSub  = "6f1c0000-0000-4000-8000-000000000001"
 	seedPeerKey   = "sfk_e2epeeradminkey"
-	seedWorkerImg = "e2e-worker"
+	seedWorkerImg = "e2e-openai-worker"
+	seedModelKey  = "sk-e2e-model-key"
 )
 
 // localEngine is the part of the Docker Engine API one worker start needs. It
 // keeps what was copied into the container.
 type localEngine struct {
 	mu      sync.Mutex
+	image   string
 	env     []string
+	hosts   []string
 	secrets map[string]string // by path
 	started bool
 }
@@ -74,9 +77,13 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/containers/json":
 		reply(http.StatusOK, `[]`)
 	case path == "/containers/create":
-		var b struct{ Env []string }
+		var b struct {
+			Image      string
+			Env        []string
+			HostConfig struct{ ExtraHosts []string }
+		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		e.env = b.Env
+		e.image, e.env, e.hosts = b.Image, b.Env, b.HostConfig.ExtraHosts
 		reply(http.StatusCreated, `{"Id":"cid"}`)
 	case path == "/containers/cid/archive":
 		e.secrets = map[string]string{}
@@ -167,7 +174,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	env := harness.NewEnv(t,
 		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+state),
 		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
-			"--worker-runtime=local", "--seed-file", seedPath, "--local-engine-socket", sock, "--local-worker-image", seedWorkerImg))
+			"--worker-runtime=local", "--seed-file", seedPath, "--local-engine-socket", sock, "--local-openai-worker-image", seedWorkerImg))
 	defer env.Cleanup(t)
 
 	as := func(sub, username string) *harness.Client {
@@ -206,15 +213,43 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	}, &inst)
 	expect(t, human, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{"title": "before"}, &item)
 	moveItem(t, human, item.ID, "trn_df_start")
+
+	// Without a provider the item waits; adding one starts its worker.
+	eventually(t, "waiting for a provider", func() bool {
+		var w struct {
+			State string `json:"state"`
+		}
+		expect(t, human, http.StatusOK, "GET", "/v1/items/"+item.ID+"/worker", nil, &w)
+		return w.State == "waiting_for_provider"
+	})
+	if engine.running() {
+		t.Fatal("a worker started without a provider")
+	}
+	var provider map[string]any
+	expect(t, human, http.StatusCreated, "POST", "/v1/agent-providers", map[string]any{
+		"name": "e2e", "kind": "openai_compatible", "model": "qwen", "base_url": "http://localhost:11434/v1", "secret": seedModelKey,
+	}, &provider)
+	if provider["has_secret"] != true || strings.Contains(fmt.Sprint(provider), seedModelKey) {
+		t.Errorf("provider = %v", provider)
+	}
 	eventually(t, "worker start", engine.running)
 
 	engine.mu.Lock()
 	workerKey, workerEnv, secrets := engine.secrets["/run/workfort/keys/flow"], engine.env, len(engine.secrets)
+	modelKey, image, hosts := engine.secrets["/run/workfort/provider/api-key"], engine.image, engine.hosts
 	engine.mu.Unlock()
-	if !strings.HasPrefix(workerKey, "flk_") || secrets != 6 { // 4 keys, 2 directories
+	if !strings.HasPrefix(workerKey, "flk_") || secrets != 8 { // 5 keys, 3 directories
 		t.Fatalf("worker received %d secret entries; has a flow key: %v", secrets, workerKey != "")
 	}
+	if modelKey != seedModelKey || image != seedWorkerImg || !slices.Equal(hosts, []string{"host.docker.internal:host-gateway"}) {
+		t.Errorf("image = %q, hosts = %v, received the model key: %v", image, hosts, modelKey == seedModelKey)
+	}
+	if strings.Contains(strings.Join(workerEnv, "\n"), seedModelKey) {
+		t.Error("the worker's environment reveals the model key")
+	}
 	for _, want := range []string{
+		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_OPENAI_BASE_URL=http://localhost:11434/v1", "ADJUTANT_OPENAI_MODEL=qwen",
+		"ADJUTANT_OPENAI_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
 		"SHARKFIN_URL=" + peerSrv.URL + "/sharkfin", "HIVE_URL=" + peerSrv.URL + "/hive", "COMBINE_URL=" + peerSrv.URL + "/combine",
 	} {
 		if !slices.Contains(workerEnv, want) {
@@ -245,6 +280,8 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		{"GET", "/v1/keys", nil},
 		{"POST", "/v1/keys", map[string]any{"name": "k", "principal": "local-worker-x"}},
 		{"GET", "/v1/policy", nil},
+		{"GET", "/v1/agent-providers", nil},
+		{"POST", "/v1/agent-providers", map[string]any{"name": "x"}},
 		{"POST", "/v1/policy/groups/g/members", map[string]any{"principals": []string{"x"}}},
 		{"POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"x"}, "capabilities": []string{"*"}}},
 	} {
@@ -265,7 +302,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	if !bytes.Contains(logs, []byte("seed imported")) {
 		t.Error("the import was not logged")
 	}
-	for _, secret := range []string{seedPeerKey, workerKey} {
+	for _, secret := range []string{seedPeerKey, workerKey, seedModelKey} {
 		if bytes.Contains(logs, []byte(secret)) {
 			t.Error("the log reveals a key")
 		}
