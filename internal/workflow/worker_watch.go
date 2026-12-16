@@ -106,6 +106,21 @@ func (w *workerState) awaitReason(itemID, spawnID string) bool {
 	return w.now().Sub(wt.missingSince) < workerReasonWait
 }
 
+// inSpawnGrace reports whether a worker was spawned so recently that the sweep
+// should not judge it yet. A runtime event about the worker ends the grace.
+func (w *workerState) inSpawnGrace(itemID string, spawned *domain.AuditEvent) bool {
+	return w.knownEvent(itemID, spawned.ID) == nil && w.now().Sub(spawned.OccurredAt) < w.spawnGrace
+}
+
+// sparedByGrace reports whether the spawn grace protects a worker that was
+// found dead or missing (the zero status). It does not protect one that exited
+// with a code on a runtime without events, because only the sweep can notice
+// that.
+func (w *workerState) sparedByGrace(itemID string, spawned *domain.AuditEvent, st domain.WorkerStatus) bool {
+	exited := w.watcher == nil && domain.WorkerStateDead(st.State) && st.LastExitCode != nil
+	return !exited && w.inSpawnGrace(itemID, spawned)
+}
+
 // eventMatchesSpawn reports whether a runtime event names the VM a
 // worker_spawned event recorded.
 func eventMatchesSpawn(ev *domain.WorkerEvent, spawned *domain.AuditEvent) bool {

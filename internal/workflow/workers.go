@@ -134,7 +134,8 @@ type workerState struct {
 	// guarded by mu.
 	watches map[string]*workerWatch
 	// livenessInterval is the period of the liveness sweep (0 disables it);
-	// spawnGrace is how long after a spawn the sweep leaves a worker alone.
+	// spawnGrace is how long after a spawn the sweep leaves a worker alone,
+	// unless it evidently exited.
 	livenessInterval time.Duration
 	spawnGrace       time.Duration
 	now              func() time.Time
