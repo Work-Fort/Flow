@@ -34,6 +34,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		t.Helper()
 		exec(`DROP TABLE local_settings`)
 		exec(`DROP TABLE agent_providers`)
+		exec(`DROP TABLE agent_network`)
 		exec(`ALTER TABLE worker_spawn_queue DROP COLUMN waiting_for`)
 		exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
 	}

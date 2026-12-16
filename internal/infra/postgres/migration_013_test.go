@@ -29,6 +29,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
 		`DROP TABLE local_settings`,
 		`DROP TABLE agent_providers`,
+		`DROP TABLE agent_network`,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
 	} {
 		if _, err := db.Exec(q); err != nil {

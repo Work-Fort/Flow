@@ -19,6 +19,7 @@ type fakeStore struct {
 	domain.PolicyStore        // unused
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
+	domain.AgentNetworkStore
 
 	projects     map[string]*domain.Project
 	vocabularies map[string]*domain.Vocabulary

@@ -137,6 +137,16 @@ type AgentProviderStore interface {
 	SetDefaultAgentProvider(ctx context.Context, id string) error
 }
 
+// AgentNetworkStore persists the network settings of local mode. The results
+// hold plaintext proxy passwords and must not leave the daemon except to a
+// worker.
+type AgentNetworkStore interface {
+	// GetAgentNetwork returns the zero value when nothing was ever stored.
+	GetAgentNetwork(ctx context.Context) (AgentNetwork, error)
+	// PutAgentNetwork replaces all settings and returns the previous ones.
+	PutAgentNetwork(ctx context.Context, n AgentNetwork) (previous AgentNetwork, err error)
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
@@ -153,6 +163,7 @@ type Store interface {
 	PolicyStore
 	LocalSeedStore
 	AgentProviderStore
+	AgentNetworkStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

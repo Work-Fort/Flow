@@ -35,7 +35,8 @@ var KnownCapabilities = map[string]struct{}{
 	// forge:merge gates transitions carrying a merge_pr hook (server-side
 	// merge of Flow-opened PRs with Flow's GitHub credentials).
 	"forge:merge": {},
-	// Agent providers of local mode (global: they belong to no project).
+	// Agent providers and network settings of local mode (global: they belong
+	// to no project).
 	CapProviderRead:   {},
 	CapProviderManage: {},
 	// Runtime policy administration (global: only project "*" rules grant
@@ -45,10 +46,11 @@ var KnownCapabilities = map[string]struct{}{
 	CapPolicySuperAdmin: {},
 }
 
-// Agent provider capabilities.
+// Capabilities for agent providers and network settings.
 const (
 	CapProviderRead = "provider:read"
-	// CapProviderManage allows changing providers and their secrets.
+	// CapProviderManage allows changing providers, the network settings and their
+	// secrets.
 	CapProviderManage = "provider:manage"
 )
 

@@ -106,7 +106,7 @@ func (p *AgentProviderPatch) Apply(a *AgentProvider) error {
 		next.Auth = AgentProviderAuthAPIKey
 	}
 	if p.CACert != nil {
-		cert, err := cleanCACert(*p.CACert)
+		cert, err := cleanCACert("ca_cert", *p.CACert)
 		if err != nil {
 			return err
 		}
@@ -216,10 +216,11 @@ func checkProviderURL(raw string) error {
 
 // cleanCACert returns only the certificates of a PEM bundle, and refuses
 // anything else in it, such as a private key.
-func cleanCACert(bundle string) (string, error) {
-	invalid := fmt.Errorf("%w: ca_cert must contain only PEM certificates", ErrValidation)
+func cleanCACert(field, bundle string) (string, error) {
+	invalid := fmt.Errorf("%w: %s must contain only PEM certificates", ErrValidation, field)
 	rest := []byte(strings.TrimSpace(bundle))
 	var out strings.Builder
+	blocks := 0
 	for len(rest) > 0 {
 		var block *pem.Block
 		if block, rest = pem.Decode(rest); block == nil || block.Type != "CERTIFICATE" {
@@ -228,8 +229,12 @@ func cleanCACert(bundle string) (string, error) {
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			return "", invalid
 		}
+		blocks++
 		out.Write(pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes}))
 		rest = []byte(strings.TrimSpace(string(rest)))
+	}
+	if blocks != strings.Count(bundle, "-----BEGIN ") {
+		return "", invalid // Decode skips damaged blocks
 	}
 	return out.String(), nil
 }

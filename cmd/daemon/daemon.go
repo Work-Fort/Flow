@@ -246,8 +246,9 @@ func splitList(raw string) []string {
 }
 
 // buildForgeRegistry connects Combine from the --combine-* flags or, without
-// --combine-url, from the seed, and GitHub from its flags.
-func buildForgeRegistry(stored *domain.LocalSettings) (*domain.ForgeRegistry, error) {
+// --combine-url, from the seed, and GitHub from its flags. In local mode GitHub is
+// reached with the network settings in store; Combine never is.
+func buildForgeRegistry(store domain.AgentNetworkStore, stored *domain.LocalSettings) (*domain.ForgeRegistry, error) {
 	reg := domain.NewForgeRegistry()
 
 	var combineCfg combineinfra.Config
@@ -280,13 +281,17 @@ func buildForgeRegistry(stored *domain.LocalSettings) (*domain.ForgeRegistry, er
 		return nil, err
 	}
 	if ghToken != "" || ghTokenFile != "" || len(ghOrgTokens) > 0 || ghSync > 0 || (ghAPI != "" && ghAPI != ghinfra.DefaultAPIBaseURL) {
-		ad, err := ghinfra.New(ghinfra.Config{
+		ghCfg := ghinfra.Config{
 			APIBaseURL:    ghAPI,
 			Token:         ghToken,
 			TokenFile:     ghTokenFile,
 			OrgTokenFiles: ghOrgTokens,
 			CACert:        strings.TrimSpace(viper.GetString("github-ca-cert")),
-		})
+		}
+		if localMode() {
+			ghCfg.Network = store.GetAgentNetwork
+		}
+		ad, err := ghinfra.New(ghCfg)
 		if err != nil {
 			return nil, fmt.Errorf("init github adapter: %w", err)
 		}
@@ -409,7 +414,7 @@ func run() error {
 		}
 	}
 
-	forges, err := buildForgeRegistry(localSettings)
+	forges, err := buildForgeRegistry(activeStore, localSettings)
 	if err != nil {
 		return err
 	}

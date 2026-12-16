@@ -129,6 +129,46 @@ Responses, logs and audit events never contain the key.
 While `--local-model-credentials-file` is set, it wins: workers start without a provider, and adding or changing
 providers is refused.
 
+#### Company proxy and certificates
+
+Behind a company proxy, tell Flow its address and the company's own certificates. Flow passes them to every worker it
+starts from then on and uses them for its own GitHub requests, without a restart.
+
+```sh
+flow network set --http-proxy-file proxy.txt --https-proxy-file proxy.txt --no-proxy intranet.example --ca-bundle-file company.pem
+flow network get
+flow network set --clear
+```
+
+The same is available as `GET` and `PUT /v1/agent-network`. Reading needs `provider:read` and changing needs
+`provider:manage`.
+
+| Field | Rule |
+|-------|------|
+| `http_proxy`, `https_proxy` | `http://` or `https://` URL with a host, without path, query or fragment. May contain a user name and password, which must be URL-encoded. |
+| `no_proxy` | Comma-separated hosts to reach directly. |
+| `ca_bundle` | PEM certificates, trusted in addition to the normal ones. Nothing else may be in it. |
+
+- **`PUT` replaces everything.** An empty or missing field clears that setting. `GET` leaves out user names and
+  passwords and reports them as `http_proxy_has_credentials` and `https_proxy_has_credentials`, so do not send its
+  result back.
+- **Never through the proxy:** `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `host.containers.internal`
+  and the hosts of the worker's `FLOW_URL`, `SHARKFIN_URL`, `HIVE_URL` and `COMBINE_URL`. Flow adds them to
+  `no_proxy` for each worker. `GET` shows only what you entered.
+- **Delivery.** Workers get `/run/workfort/network/proxy.env` (path in `ADJUTANT_PROXY_FILE`) when a proxy is set, and
+  `/run/workfort/network/extra-ca.pem` (path in `ADJUTANT_EXTRA_CA_FILE`) when there are certificates. Flow alone sets
+  these two variables. They need a worker image that supports them. The agent can read the proxy password, because
+  its commands use the proxy. Running workers keep what they started with.
+- **Flow's GitHub requests** use these settings as soon as any of them is set, and then ignore the proxy variables of
+  Flow's own container. `--github-ca-cert` keeps working. Flow's connections to Combine, Sharkfin, Hive and Pylon
+  never use these settings.
+- **Proxy on this machine.** In containers, `localhost` is the container itself, so enter an address that containers
+  can reach.
+- **Storage.** The proxy password is stored in plaintext. The file mode and backup advice in the next section applies.
+  Logs and audit events never contain the values.
+- **Not covered:** proxies chosen by a script (PAC), proxies that need a Windows sign-in, and the engine's own image
+  downloads. Certificate checks cannot be turned off.
+
 #### First start from a seed
 
 With `--worker-runtime=local`, Flow sets itself up from a `workfort.local-seed/v1` file when its database has no
