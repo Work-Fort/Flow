@@ -319,6 +319,7 @@ func TestSpawnFresh(t *testing.T) {
 	if want := []string{"FLOW_URL=http://flow:17200", "FLOW_WORK_ITEM_ID=" + testItem}; !slices.Equal(c.body.Env, want) {
 		t.Errorf("env = %v", c.body.Env)
 	}
+	checkLimitedRights(t, c)
 	hc := c.body.HostConfig
 	if hc.NanoCpus != 2_000_000_000 || hc.Memory != 4*1024*1024*1024 || hc.NetworkMode != "workfort-local" {
 		t.Errorf("host config = %+v", hc)
@@ -360,6 +361,35 @@ func TestSpawnFresh(t *testing.T) {
 	}
 }
 
+// checkLimitedRights checks the request as sent, so that a wrong JSON name
+// cannot go unnoticed.
+func checkLimitedRights(t *testing.T, c *fakeContainer) {
+	t.Helper()
+	var body struct {
+		HostConfig map[string]json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(c.raw), &body); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"CapDrop": `["NET_RAW","NET_ADMIN"]`, "SecurityOpt": `["no-new-privileges"]`} {
+		if got := string(body.HostConfig[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+}
+
+func TestCreateContainerAlwaysLimitsRights(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	id, err := d.createContainer(t.Context(), "other", createContainerBody{
+		HostConfig: hostConfig{CapDrop: []string{"CHOWN"}, SecurityOpt: []string{"seccomp=unconfined"}},
+	})
+	if err != nil || id != "cid1" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+	checkLimitedRights(t, f.containers["other"])
+}
+
 func TestSpawnSpecOverridesDefaults(t *testing.T) {
 	f, sock := newFakeEngine(t)
 	d := newTestDriver(t, sock, func(c *Config) { c.Image, c.ToolsVolume = "other", "" })
@@ -368,6 +398,7 @@ func TestSpawnSpecOverridesDefaults(t *testing.T) {
 	if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
 		t.Fatal(err)
 	}
+	checkLimitedRights(t, f.containers[testContainer])
 	b := f.containers[testContainer].body
 	_, attached := b.NetworkingConfig.EndpointsConfig["custom"]
 	if b.Image != testImage || b.HostConfig.NetworkMode != "custom" || !attached ||

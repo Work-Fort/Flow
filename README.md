@@ -61,6 +61,10 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
 
+Worker containers run without the `NET_RAW` and `NET_ADMIN` capabilities and with `no-new-privileges`, so that a
+worker cannot intercept other traffic on the container network. This cannot be turned off. Tools that need raw
+sockets, such as some versions of `ping`, and setuid programs such as `sudo` do not work inside workers.
+
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
 #### Agent providers
