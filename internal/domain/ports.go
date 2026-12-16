@@ -118,6 +118,25 @@ type LocalSeedStore interface {
 	GetLocalSettings(ctx context.Context) (*LocalSettings, error)
 }
 
+// AgentProviderStore persists agent providers. Its results hold plaintext
+// secrets and must not leave the daemon except to a worker. At most one provider
+// is the default, and there is one whenever there are providers.
+type AgentProviderStore interface {
+	// CreateAgentProvider stores p, as the default if it is the first one, and
+	// sets p.IsDefault and its times. It returns ErrAlreadyExists for a name
+	// that is in use.
+	CreateAgentProvider(ctx context.Context, p *AgentProvider) error
+	GetAgentProvider(ctx context.Context, id string) (*AgentProvider, error)
+	// ListAgentProviders returns every provider, sorted by name.
+	ListAgentProviders(ctx context.Context) ([]*AgentProvider, error)
+	// UpdateAgentProvider applies patch atomically and returns the result.
+	UpdateAgentProvider(ctx context.Context, id string, patch *AgentProviderPatch) (*AgentProvider, error)
+	// DeleteAgentProvider returns ErrHasDependencies for the default while
+	// there are others.
+	DeleteAgentProvider(ctx context.Context, id string) error
+	SetDefaultAgentProvider(ctx context.Context, id string) error
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
@@ -133,6 +152,7 @@ type Store interface {
 	GitHubEventCursorStore
 	PolicyStore
 	LocalSeedStore
+	AgentProviderStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
@@ -151,7 +171,8 @@ type WorkerTeardownStore interface {
 	DeleteWorkerTeardown(ctx context.Context, workItemID, token string) error
 }
 
-// WorkerSpawnQueueStore persists worker starts that wait for a free VM slot.
+// WorkerSpawnQueueStore persists worker starts that wait for a free VM slot or
+// an agent provider.
 type WorkerSpawnQueueStore interface {
 	// PutQueuedSpawn inserts or replaces the record for a work item.
 	PutQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
@@ -343,7 +364,24 @@ type WorkerSpec struct {
 	// NetworkID names the runtime network (ID or name) the worker joins;
 	// empty leaves it on the runtime's default network.
 	NetworkID string
+	// AgentProvider names the agent provider the worker uses, if any.
+	AgentProvider string
+	// Secrets are files only the worker can read. Only the local runtime
+	// supports them.
+	Secrets []WorkerSecret
+	// HostGateway makes the host reachable as host.docker.internal on the
+	// local runtime.
+	HostGateway bool
 	WorkerSizing
+}
+
+// WorkerSecretsDir is where a local worker's secret files are.
+const WorkerSecretsDir = "/run/workfort"
+
+// WorkerSecret is one secret file of a worker.
+type WorkerSecret struct {
+	Path string // absolute, below WorkerSecretsDir
+	Data Secret
 }
 
 // WorkerSizing holds the optional resource and lifetime limits of a worker.

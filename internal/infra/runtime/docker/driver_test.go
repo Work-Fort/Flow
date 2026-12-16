@@ -376,6 +376,45 @@ func TestSpawnSpecOverridesDefaults(t *testing.T) {
 	}
 }
 
+func TestSpawnWithProvider(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	spec := testSpec()
+	spec.HostGateway = true
+	spec.Secrets = []domain.WorkerSecret{{Path: "/run/workfort/provider/api-key", Data: "sk-provider"}}
+	if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	c := f.containers[testContainer]
+	if want := []string{"host.docker.internal:host-gateway"}; !slices.Equal(c.body.HostConfig.ExtraHosts, want) {
+		t.Errorf("extra hosts = %v", c.body.HostConfig.ExtraHosts)
+	}
+	if strings.Contains(c.raw, "sk-provider") {
+		t.Error("the container settings reveal the secret")
+	}
+	found := false
+	for tr := tar.NewReader(bytes.NewReader(c.archive)); ; {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		if h.Name == "run/workfort/provider/api-key" {
+			data, _ := io.ReadAll(tr)
+			found = string(data) == "sk-provider" && h.Mode == 0o400 && h.Uid == 1000 && h.Gid == 1001
+		}
+	}
+	if !found {
+		t.Error("the secret was not delivered as a private file of the worker's user")
+	}
+
+	for _, p := range []string{"/etc/passwd", "/run/workfort/../x", "/run/workfort/keys/flow"} {
+		spec.Secrets[0].Path = p
+		if _, err := d.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("path %s: %v", p, err)
+		}
+	}
+}
+
 func TestSpawnReusesRunningWorker(t *testing.T) {
 	f, sock := newFakeEngine(t)
 	m := newFakeMinter("flow")

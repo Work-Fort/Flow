@@ -385,7 +385,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 
 // --- instance routes ---
 
-func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-instances",
 		Method:      http.MethodGet,
@@ -438,6 +438,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			Status:             domain.InstanceStatusActive,
 			IntegrationConfigs: toDomainIntegrationConfigs(instID, input.Body.IntegrationConfigs),
 			UIConfig:           uiCfg,
+		}
+		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
 		}
 		if err := store.CreateInstance(ctx, inst); err != nil {
 			return nil, mapDomainErr(err)
@@ -498,6 +501,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		} else {
 			existing.IntegrationConfigs = nil
 		}
+		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := store.UpdateInstance(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -511,7 +517,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, authz *AuthzServic
 
 // --- work item routes ---
 
-func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "create-work-item",
 		Method:        http.MethodPost,
@@ -557,6 +563,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			AssignedAgentID: input.Body.AssignedAgentID,
 			Priority:        priority,
 			Fields:          enrichRequesterField(ctx, inst, input.Body.Fields),
+		}
+		if err := svc.CheckItemAgentProvider(ctx, w.Fields); err != nil {
+			return nil, mapAgentProviderErr(err)
 		}
 		if err := store.CreateWorkItem(ctx, w); err != nil {
 			return nil, mapDomainErr(err)
@@ -630,6 +639,16 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		if err := patch.Validate(); err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		fields := patch.Fields
+		if patch.FieldsPatch != nil {
+			var err error
+			if fields, err = domain.MergeFields(nil, patch.FieldsPatch); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+		}
+		if err := svc.CheckItemAgentProvider(ctx, fields); err != nil {
+			return nil, mapAgentProviderErr(err)
 		}
 		updated, err := store.PatchWorkItem(ctx, input.ID, patch)
 		if err != nil {

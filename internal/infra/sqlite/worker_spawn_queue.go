@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified"
+const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for"
 
 // PutQueuedSpawn inserts or replaces the record for a work item.
 func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error {
@@ -21,13 +21,14 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO worker_spawn_queue (`+queuedSpawnCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (work_item_id) DO UPDATE SET
 			instance_id = excluded.instance_id, nodes = excluded.nodes,
 			token = excluded.token, queued_at = excluded.queued_at,
 			attempts = excluded.attempts, last_error = excluded.last_error,
-			next_retry_at = excluded.next_retry_at, notified = excluded.notified`,
-		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified)
+			next_retry_at = excluded.next_retry_at, notified = excluded.notified,
+			waiting_for = excluded.waiting_for`,
+		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor))
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -37,7 +38,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 func scanQueuedSpawn(row interface{ Scan(...any) error }) (*domain.QueuedSpawn, error) {
 	var q domain.QueuedSpawn
 	var nodes string
-	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified)
+	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +87,9 @@ func (s *Store) UpdateQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) er
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?
+		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?
 		WHERE work_item_id = ? AND token = ?`,
-		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, q.WorkItemID, q.Token)
+		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.WorkItemID, q.Token)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}

@@ -123,8 +123,10 @@ func (w workerVM) since() *time.Time {
 	return w.LastEventAt
 }
 
-// waiting reports whether the worker waits for a free VM slot.
-func (w workerVM) waiting() bool { return w.SpawnQueue != nil && w.State == "waiting_for_slot" }
+// waiting reports whether the worker waits for a free VM slot or a provider.
+func (w workerVM) waiting() bool {
+	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider")
+}
 
 // detail summarizes why a worker is not running.
 func (w workerVM) detail() string {
@@ -133,6 +135,9 @@ func (w workerVM) detail() string {
 		parts = append(parts, "stopped by operator")
 	}
 	if w.waiting() {
+		if w.State == "waiting_for_provider" {
+			return strings.Join(append(parts, w.SpawnQueue.LastError), "; ")
+		}
 		parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
 		return strings.Join(parts, "; ") // the rest is about earlier workers
 	}

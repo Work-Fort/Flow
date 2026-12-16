@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Flow/internal/cliclient"
+)
+
+const providersPath = "/v1/agent-providers"
+
+// providerVM mirrors GET /v1/agent-providers.
+type providerVM struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"`
+	Model     string    `json:"model"`
+	BaseURL   string    `json:"base_url"`
+	Auth      string    `json:"auth"`
+	IsDefault bool      `json:"is_default"`
+	HasSecret bool      `json:"has_secret"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Status    string    `json:"status"`
+}
+
+func newProvidersCmd() *cobra.Command {
+	opts := &cliOptions{}
+	cmd := &cobra.Command{
+		Use:   "providers",
+		Short: "Manage the agent providers of local workers (local mode only)",
+	}
+	opts.bindPersistentFlags(cmd)
+	cmd.AddCommand(newProvidersListCmd(opts), newProvidersAddCmd(opts), newProvidersUpdateCmd(opts),
+		newProvidersDeleteCmd(opts), newProvidersSetDefaultCmd(opts))
+	return cmd
+}
+
+func newProvidersListCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List agent providers",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var list []providerVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, providersPath, nil, &list)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tMODEL\tBASE_URL\tDEFAULT\tSECRET\tSTATUS")
+			for _, p := range list {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					p.ID, p.Name, p.Kind, p.Model, p.BaseURL, strconv.FormatBool(p.IsDefault), strconv.FormatBool(p.HasSecret), p.Status)
+			}
+			return tw.Flush()
+		},
+	}
+}
+
+// providerFlags are the settings that add and update share.
+type providerFlags struct {
+	model, baseURL, auth, secretFile, caCertFile string
+}
+
+func (f *providerFlags) bind(c *cobra.Command) {
+	c.Flags().StringVar(&f.model, "model", "", "Model name")
+	c.Flags().StringVar(&f.baseURL, "base-url", "", "Base URL, e.g. http://localhost:11434/v1 (required for openai_compatible)")
+	c.Flags().StringVar(&f.auth, "auth", "", "How to send the key to an anthropic provider: api_key (x-api-key header, the default) or bearer")
+	c.Flags().StringVar(&f.secretFile, "secret-file", "", "Read the API key from this file (or - for stdin)")
+	c.Flags().StringVar(&f.caCertFile, "ca-cert-file", "", "PEM file with certificates to trust in addition to the system's")
+}
+
+// body returns the settings whose flags were given.
+func (f *providerFlags) body(c *cobra.Command) (map[string]any, error) {
+	body := map[string]any{}
+	if c.Flags().Changed("model") {
+		body["model"] = f.model
+	}
+	if c.Flags().Changed("base-url") {
+		body["base_url"] = f.baseURL
+	}
+	if c.Flags().Changed("auth") {
+		body["auth"] = f.auth
+	}
+	if f.secretFile == "-" && f.caCertFile == "-" {
+		return nil, errors.New("only one of --secret-file and --ca-cert-file can read stdin")
+	}
+	secret, set, err := readTextInput("", f.secretFile, false, c.Flags().Changed("secret-file"), c.InOrStdin())
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		if secret = strings.TrimSpace(secret); secret == "" {
+			return nil, errors.New("--secret-file is empty")
+		}
+		body["secret"] = secret
+	}
+	cert, set, err := readTextInput("", f.caCertFile, false, c.Flags().Changed("ca-cert-file"), c.InOrStdin())
+	if err != nil {
+		return nil, err
+	}
+	if set {
+		if strings.TrimSpace(cert) == "" {
+			return nil, errors.New("--ca-cert-file is empty")
+		}
+		body["ca_cert"] = cert
+	}
+	return body, nil
+}
+
+// writeProvider sends a change and prints the resulting provider.
+func writeProvider(c *cobra.Command, opts *cliOptions, client *cliclient.APIClient, method, path string, body any, done string) error {
+	var p providerVM
+	raw, err := client.DoJSON(c.Context(), method, path, body, &p)
+	if err != nil {
+		return err
+	}
+	if opts.JSON {
+		return writeJSONBytes(c.OutOrStdout(), raw)
+	}
+	_, err = fmt.Fprintf(c.OutOrStdout(), "%s %s (%s)\n", done, p.Name, p.ID)
+	return err
+}
+
+// findProvider returns the ID of the provider with the given ID or name.
+func findProvider(c *cobra.Command, client *cliclient.APIClient, ref string) (string, error) {
+	var list []providerVM
+	if _, err := client.DoJSON(c.Context(), http.MethodGet, providersPath, nil, &list); err != nil {
+		return "", err
+	}
+	for _, p := range list {
+		if p.ID == ref || p.Name == ref {
+			return p.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no agent provider has the ID or name %q", ref)
+}
+
+func newProvidersAddCmd(opts *cliOptions) *cobra.Command {
+	var f providerFlags
+	var kind string
+	cmd := &cobra.Command{
+		Use:   "add <name>",
+		Short: "Add an agent provider; the first one becomes the default",
+		Long:  "Add an agent provider; the first one becomes the default.\nThe API key is read from --secret-file. Leave that out for a server that needs no key.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			body, err := f.body(c)
+			if err != nil {
+				return err
+			}
+			body["name"], body["kind"] = args[0], kind
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			return writeProvider(c, opts, client, http.MethodPost, providersPath, body, "Added")
+		},
+	}
+	f.bind(cmd)
+	cmd.Flags().StringVar(&kind, "kind", "", "anthropic or openai_compatible")
+	_ = cmd.MarkFlagRequired("kind")
+	return cmd
+}
+
+func newProvidersUpdateCmd(opts *cliOptions) *cobra.Command {
+	var f providerFlags
+	var name string
+	var noSecret, noCACert bool
+	cmd := &cobra.Command{
+		Use:   "update <id-or-name>",
+		Short: "Change an agent provider; the next worker uses the new settings",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			body, err := f.body(c)
+			if err != nil {
+				return err
+			}
+			if c.Flags().Changed("name") {
+				body["name"] = name
+			}
+			if noSecret {
+				body["secret"] = ""
+			}
+			if noCACert {
+				body["ca_cert"] = ""
+			}
+			if len(body) == 0 {
+				return errors.New("nothing to change; give at least one setting")
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			id, err := findProvider(c, client, args[0])
+			if err != nil {
+				return err
+			}
+			return writeProvider(c, opts, client, http.MethodPatch, providersPath+"/"+url.PathEscape(id), body, "Updated")
+		},
+	}
+	f.bind(cmd)
+	cmd.Flags().StringVar(&name, "name", "", "New name")
+	cmd.Flags().BoolVar(&noSecret, "no-secret", false, "Remove the stored API key")
+	cmd.Flags().BoolVar(&noCACert, "no-ca-cert", false, "Remove the stored CA certificates")
+	cmd.MarkFlagsMutuallyExclusive("secret-file", "no-secret")
+	cmd.MarkFlagsMutuallyExclusive("ca-cert-file", "no-ca-cert")
+	return cmd
+}
+
+func newProvidersDeleteCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <id-or-name>",
+		Short: "Remove an agent provider and its API key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			id, err := findProvider(c, client, args[0])
+			if err != nil {
+				return err
+			}
+			if _, err := client.DoJSON(c.Context(), http.MethodDelete, providersPath+"/"+url.PathEscape(id), nil, nil); err != nil {
+				return err
+			}
+			if opts.JSON {
+				return nil
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "Deleted %s\n", args[0])
+			return err
+		},
+	}
+}
+
+func newProvidersSetDefaultCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "set-default <id-or-name>",
+		Short: "Use this provider for work that names none",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			id, err := findProvider(c, client, args[0])
+			if err != nil {
+				return err
+			}
+			return writeProvider(c, opts, client, http.MethodPut, providersPath+"/default", map[string]any{"id": id}, "Default is now")
+		},
+	}
+}

@@ -34,6 +34,7 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 
 	q.Attempts, q.LastError, q.Notified, q.NextRetryAt, q.Nodes = 3, "full", true, now.Add(time.Minute), []string{"http://n3"}
+	q.WaitingFor = domain.SpawnWaitProvider
 	if err := s.UpdateQueuedSpawn(ctx, q); err != nil {
 		t.Fatal(err)
 	}
@@ -43,12 +44,12 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatal(err)
 	}
 	got, err := s.GetQueuedSpawn(ctx, "wi_old")
-	if err != nil || got.Attempts != 3 || got.LastError != "full" || !got.Notified || !got.NextRetryAt.Equal(now.Add(time.Minute)) || !slices.Equal(got.Nodes, q.Nodes) {
+	if err != nil || got.Attempts != 3 || got.WaitingFor != domain.SpawnWaitProvider || got.LastError != "full" || !got.Notified || !got.NextRetryAt.Equal(now.Add(time.Minute)) || !slices.Equal(got.Nodes, q.Nodes) {
 		t.Fatalf("after update = %+v, %v", got, err)
 	}
 
 	put("wi_old", "t3", now)
-	if got, err := s.GetQueuedSpawn(ctx, "wi_old"); err != nil || got.Token != "t3" || got.Attempts != 0 || got.Notified {
+	if got, err := s.GetQueuedSpawn(ctx, "wi_old"); err != nil || got.Token != "t3" || got.Attempts != 0 || got.Notified || got.WaitingFor != domain.SpawnWaitSlot {
 		t.Fatalf("after replace = %+v, %v", got, err)
 	}
 	for range 2 { // deleting a missing record is fine

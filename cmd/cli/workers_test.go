@@ -29,7 +29,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			"last_exit_code": exit, "exit_reason": "oom", "crash_log_available": true, "crash_log_saved_at": "2026-12-15T10:25:00Z",
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait" && r.URL.Query().Get("instance_id") != "ins_noprov":
 			_ = json.NewEncoder(w).Encode([]any{worker})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker":
 			_ = json.NewEncoder(w).Encode(worker)
@@ -49,6 +49,9 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			} else {
 				_ = json.NewEncoder(w).Encode(waiting)
 			}
+		case r.Method == http.MethodGet && r.URL.RequestURI() == "/v1/workers?instance_id=ins_noprov":
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"work_item_id": "wi_p", "state": "waiting_for_provider",
+				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "last_error": "no agent provider is set up"}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker":
 			worker["work_item_id"], worker["crash_log_available"] = "wi_none", false
 			worker["crash_log_error"] = "the runtime returned an empty log"
@@ -160,5 +163,13 @@ func TestCLI_WorkerWaitingForSlot(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("inspect output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestCLI_WorkerWaitsForProvider(t *testing.T) {
+	srv, tok, _ := newWorkersTestServer(t)
+	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_noprov")
+	if err != nil || !strings.Contains(out, "waiting_for_provider") || !strings.Contains(out, "no agent provider is set up") || strings.Contains(out, "VM limit") {
+		t.Fatalf("list = %q, %v", out, err)
 	}
 }

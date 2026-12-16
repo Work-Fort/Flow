@@ -184,3 +184,17 @@ Add a `"runtime"` integration config to an instance to give each work item its o
 - When the item leaves the worker steps (`local_review`, `done`, ...), Flow stops and deletes the VM and both clones. Work that should survive must already be pushed to Combine.
 - Spawning and teardown run in the background and never block the transition. Watch the audit log for `worker_spawned`, `worker_spawn_queued`, `worker_spawn_failed`, `worker_torn_down` and `worker_teardown_failed`. Outstanding teardowns are stored in the database and retried after 5s, 30s, 2m, 10m, 30m, 1h and 2h, including across Flow restarts. After that, or on an error that cannot succeed later, Flow records `worker_teardown_wedged` and stops: remove the `worker-`, `wrk-` and `sec-` resources by hand. An item that re-enters a worker step first removes the old worker; while that fails, no worker is spawned (`worker_spawn_failed`).
 - When Nexus refuses a worker because the host is at its VM limit (`vm count quota exceeded`), Flow queues the start instead of failing it: state `waiting_for_slot`, one `worker_spawn_queued` event and one chat notice. `critical` and then `high` items go first, oldest first within each group, and new starts for that host join the queue. Flow retries when a worker on the host is torn down, and otherwise after 30s, 1m, 2m and then every 5m, including across Flow restarts. Leaving the worker steps or `flow items worker stop` removes the item from the queue; `restart` puts it at the back of its priority group. Any other spawn error (missing image, permission denied, ...) is not retried and needs `flow items worker restart`.
+
+### Agent providers (local workers)
+
+With `--worker-runtime=local`, each worker uses one agent provider (`flow providers list`). Flow takes the first of these that is set, and never falls back to another provider:
+
+1. the item's fields: `{"agent_provider":"<name or ID>","agent_model":"<model>"}`
+2. the same two settings in the instance's `runtime` config
+3. the default provider
+
+- `agent_model` is optional, works on its own too, and replaces the provider's model. An instance's `agent_model` does not apply to an item that names its own provider.
+- Saving an item or instance that names an unknown provider is refused.
+- Without a usable provider the item waits as `waiting_for_provider` (one chat notice) and starts when a provider it can use is saved. It does not hold up other items.
+- Changes to a provider apply to the next worker; use `flow items worker restart <item-id>` to apply them now.
+- If the daemon has `--local-model-credentials-file`, that file is used and providers are ignored.
