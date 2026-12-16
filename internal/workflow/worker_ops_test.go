@@ -25,6 +25,11 @@ type inspectingLauncher struct {
 	logs    map[string]string
 	logsErr error // returned by WorkerLogs for existing workers
 
+	stops   int
+	stopErr error                                              // returned by StopWorker
+	onStop  func(ctx context.Context)                          // runs at the first stop, after the state change
+	readLog func(itemID string) (body io.Reader, handled bool) // replaces the log, if set; runs with mu held
+
 	inspectErr   error  // returned by InspectWorker
 	afterInspect func() // runs after each inspection, with mu held
 }
@@ -88,11 +93,46 @@ func (l *inspectingLauncher) WorkerLogs(_ context.Context, itemID, _ string, _ d
 	if l.logsErr != nil {
 		return nil, l.logsErr
 	}
+	if l.readLog != nil {
+		if body, ok := l.readLog(itemID); ok {
+			return io.NopCloser(body), nil
+		}
+	}
 	logs, ok := l.logs[itemID]
 	if !ok {
 		return nil, domain.ErrLogsUnavailable
 	}
 	return io.NopCloser(strings.NewReader(logs)), nil
+}
+
+func (l *inspectingLauncher) StopWorker(ctx context.Context, itemID, _ string) error {
+	l.mu.Lock()
+	l.stops++
+	st, ok := l.status[itemID]
+	if ok && l.stopErr == nil && st.State == domain.WorkerStateRunning {
+		code := 143
+		st.State, st.LastExitCode = domain.WorkerStateStopped, &code
+		l.status[itemID] = st
+	}
+	onStop, err := l.onStop, l.stopErr
+	l.onStop = nil
+	l.mu.Unlock()
+	if !ok {
+		return domain.ErrNotFound
+	}
+	if onStop != nil {
+		onStop(ctx)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	return err
+}
+
+func (l *inspectingLauncher) set(change func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	change()
 }
 
 func (l *inspectingLauncher) kill(itemID string, code int, reason string) {
@@ -180,7 +220,7 @@ func newLivenessFixture(t *testing.T, runtimeCfg, fields string) *livenessFixtur
 // newService builds a service on the fixture's store, as after a restart.
 func (f *livenessFixture) newService() *Service {
 	svc := New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
-	svc.workers.sync = true
+	svc.workers.sync, svc.workers.lastLogSettle = true, time.Millisecond
 	return svc
 }
 

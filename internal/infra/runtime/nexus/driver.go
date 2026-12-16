@@ -338,7 +338,7 @@ func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) e
 
 	var lastErr error
 	for _, n := range candidates {
-		err := d.stopAndDeleteOn(ctx, n, h.ID)
+		err := d.stopAndDeleteOn(ctx, n, h.ID, nil)
 		if err == nil {
 			d.forgetVM(h.ID)
 			return nil
@@ -360,13 +360,33 @@ func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) e
 	return nil
 }
 
+// stopOptions is the body of a stop request. Without one, Nexus uses the VM's
+// own grace period or its default.
+type stopOptions struct {
+	GraceSec int `json:"grace_sec"`
+}
+
+// stopOn returns once the VM has stopped, also if it was not running. Nexus
+// kills it after the grace period.
+func (d *Driver) stopOn(ctx context.Context, node, vmID string, opts *stopOptions) error {
+	var body any
+	if opts != nil {
+		body = opts
+	}
+	err := d.postJSONOn(ctx, node, "/v1/vms/"+vmID+"/stop", body, nil)
+	if errors.Is(err, domain.ErrInvalidState) {
+		return nil // not running
+	}
+	return err
+}
+
 // stopAndDeleteOn stops then deletes a VM. A failed stop does not prevent the
 // delete, which stops a running VM itself; the stop error is only reported
 // when the delete fails too.
-func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string) error {
-	stopErr := d.postJSONOn(ctx, node, "/v1/vms/"+vmID+"/stop", nil, nil)
-	if errors.Is(stopErr, domain.ErrNotFound) || errors.Is(stopErr, domain.ErrInvalidState) {
-		stopErr = nil // gone, or not running
+func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string, opts *stopOptions) error {
+	stopErr := d.stopOn(ctx, node, vmID, opts)
+	if errors.Is(stopErr, domain.ErrNotFound) {
+		stopErr = nil
 	}
 	delErr := d.deleteOn(ctx, node, "/v1/vms/"+vmID)
 	if delErr != nil && stopErr != nil {

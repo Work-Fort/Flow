@@ -20,9 +20,16 @@ const (
 	lastLogTailLines = 1000
 	lastLogMaxBytes  = 64 << 10
 
-	// lastLogTimeout bounds reading that log, which delays the removal of the
-	// worker and the start of the next one.
+	// lastLogTimeout bounds reading that log, once before and once after the
+	// worker is stopped. Both delay the removal of the worker and the start of
+	// the next one.
 	lastLogTimeout = 10 * time.Second
+	// lastLogSettle is the wait before each read after the stop.
+	lastLogSettle = time.Second
+	// workerStopTimeout bounds the stop. Nexus answers up to 5 seconds after it
+	// killed the worker; the rest is for slow answers and for unreachable nodes
+	// tried before the worker's own.
+	workerStopTimeout = domain.WorkerStopGrace + 20*time.Second
 
 	// lastLogRetention is how long that log is kept once its item is closed.
 	lastLogRetention     = 7 * 24 * time.Hour
@@ -77,10 +84,17 @@ func (s *Service) latestSavedLog(ctx context.Context, itemID string, h *workerHi
 	return info, nil
 }
 
-// saveLastLog saves the end of a worker's log before the worker is removed. It
-// is best effort: a failure is recorded with the log, never returned. The log
-// of a crashed worker is in its death record already.
-func (s *Service) saveLastLog(ctx context.Context, rec *domain.WorkerTeardown) {
+// stopAndSaveLog stops a worker that is about to be removed and saves the end of
+// its log. It reads the log before the stop, in case that is the last chance, and
+// again afterwards, to include what the worker printed while it was stopping. It
+// is best effort and takes at most 2*lastLogTimeout + stopTimeout: a failure is
+// recorded with the log or logged, never returned. A crashed worker has stopped
+// already, and its log is in its death record.
+//
+// The exit that the stop causes is not a crash: the liveness checks skip items
+// with a teardown on record, which exists from before the stop until the worker
+// is removed, also across a restart of Flow.
+func (s *Service) stopAndSaveLog(ctx context.Context, rec *domain.WorkerTeardown) {
 	w := s.workers
 	hist, err := s.workerHistories(ctx, rec.InstanceID)
 	if err != nil {
@@ -97,30 +111,93 @@ func (s *Service) saveLastLog(ctx context.Context, rec *domain.WorkerTeardown) {
 	if h == nil || h.spawned == nil {
 		return // there was no worker
 	}
-
-	l := &domain.WorkerLog{WorkItemID: rec.WorkItemID, SpawnEventID: h.spawned.ID, Error: logReasonUnsupported}
-	if w.inspector != nil {
-		readCtx, cancel := context.WithTimeout(ctx, w.lastLogTimeout)
-		l.Tail, l.Error = s.snapshotWorkerLogs(readCtx, rec.WorkItemID, rec.NodeURL, lastLogTailLines, lastLogMaxBytes)
-		if l.Tail == "" && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
-			l.Error = fmt.Sprintf("the runtime did not return the log within %s", w.lastLogTimeout)
-		}
-		cancel()
+	if w.inspector == nil {
+		s.storeLastLog(ctx, rec.WorkItemID, h.spawned.ID, logRead{problem: logReasonUnsupported})
+		return
 	}
-	l.SavedAt = w.now()
-	if l.Tail == "" {
-		// The worker may have been removed before, with its log saved then.
-		if old, err := s.store.GetWorkerLog(ctx, rec.WorkItemID); err == nil && old.SpawnEventID == l.SpawnEventID {
+
+	readCtx, cancel := context.WithTimeout(ctx, w.lastLogTimeout)
+	before := s.readLastLog(readCtx, rec)
+	cancel()
+	s.storeLastLog(ctx, rec.WorkItemID, h.spawned.ID, before)
+	if w.stopper == nil {
+		return
+	}
+
+	stopCtx, cancel := context.WithTimeout(ctx, w.stopTimeout)
+	err = w.stopper.StopWorker(stopCtx, rec.WorkItemID, rec.NodeURL)
+	cancel()
+	if errors.Is(err, domain.ErrNotFound) {
+		return
+	}
+	if err != nil {
+		// It may have stopped all the same, so the log is still worth a look.
+		log.Warn("worker not stopped before its removal; its last output may be missing", "work_item", rec.WorkItemID, "err", err)
+	}
+	s.storeLastLog(ctx, rec.WorkItemID, h.spawned.ID, s.settledLog(ctx, rec))
+}
+
+// readLastLog reads the end of a worker's log.
+func (s *Service) readLastLog(ctx context.Context, rec *domain.WorkerTeardown) logRead {
+	r := s.readWorkerLogs(ctx, rec.WorkItemID, rec.NodeURL, lastLogTailLines, lastLogMaxBytes)
+	if r.tail == "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		r.problem = s.workers.lastLogTimeoutReason()
+	}
+	return r
+}
+
+// settledLog reads the log of a worker that has just stopped. Its last lines can
+// arrive a moment after the stop, so it waits before each read and reads until
+// nothing changes any more, for at most lastLogTimeout.
+func (s *Service) settledLog(ctx context.Context, rec *domain.WorkerTeardown) logRead {
+	w := s.workers
+	ctx, cancel := context.WithTimeout(ctx, w.lastLogTimeout)
+	defer cancel()
+	best := logRead{problem: w.lastLogTimeoutReason()}
+	var prev *logRead
+	for {
+		select {
+		case <-ctx.Done():
+			return best
+		case <-time.After(w.lastLogSettle):
+		}
+		r := s.readLastLog(ctx, rec)
+		if r.complete() || best.tail == "" {
+			best = r
+		}
+		if prev != nil && r == *prev {
+			return best
+		}
+		prev = &r
+	}
+}
+
+func (w *workerState) lastLogTimeoutReason() string {
+	return fmt.Sprintf("the runtime did not return the log within %s", w.lastLogTimeout)
+}
+
+// storeLastLog stores what was read of a worker's log. A failed read never
+// replaces what is stored of the same worker, and neither does an incomplete one,
+// unless that is nothing.
+func (s *Service) storeLastLog(ctx context.Context, itemID, spawnID string, r logRead) {
+	w := s.workers
+	l := &domain.WorkerLog{WorkItemID: itemID, SpawnEventID: spawnID, Tail: r.tail, SavedAt: w.now()}
+	if !r.complete() {
+		old, err := s.store.GetWorkerLog(ctx, itemID)
+		if err == nil && old.SpawnEventID == spawnID && (old.Tail != "" || r.tail == "") {
 			return
 		}
-		if tail, at := w.savedTail(rec.WorkItemID, l.SpawnEventID); tail != "" {
-			l.Tail, l.SavedAt, l.Error = tail, at, ""
+	}
+	if l.Tail == "" {
+		if tail, at := w.savedTail(itemID, spawnID); tail != "" {
+			l.Tail, l.SavedAt = tail, at
 		} else {
-			log.Info("no log saved of a finished worker", "work_item", rec.WorkItemID, "reason", l.Error)
+			l.Error = r.problem
+			log.Info("no log saved yet of a finished worker", "work_item", itemID, "reason", l.Error)
 		}
 	}
 	if err := s.store.PutWorkerLog(ctx, l); err != nil {
-		log.Warn("worker log not saved", "work_item", rec.WorkItemID, "err", err)
+		log.Warn("worker log not saved", "work_item", itemID, "err", err)
 	}
 }
 

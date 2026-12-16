@@ -50,6 +50,10 @@ type fakeEngine struct {
 	fail   map[string]int
 	nextID int
 	logs   []byte
+	// stopLog is what a container prints when it is asked to stop; stopGrace is
+	// the grace period of the last stop.
+	stopLog   []byte
+	stopGrace string
 	// hang is the prefix of the calls that get no answer until release closes.
 	hang    string
 	release chan struct{}
@@ -180,12 +184,14 @@ func (f *fakeEngine) handler() http.Handler {
 		c.status = "running"
 		w.WriteHeader(204)
 	}))
-	mux.HandleFunc("POST /containers/{ref}/stop", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
+	mux.HandleFunc("POST /containers/{ref}/stop", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
+		f.stopGrace = r.URL.Query().Get("t")
 		if c.status != "running" {
 			w.WriteHeader(304)
 			return
 		}
 		c.status = "exited"
+		f.logs = append(f.logs, f.stopLog...)
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("DELETE /containers/{ref}", withContainer(func(w http.ResponseWriter, _ *http.Request, name string, _ *fakeContainer) {
@@ -751,6 +757,54 @@ func TestTeardownErrors(t *testing.T) {
 	})
 }
 
+// logFrame is a chunk of output as the engine sends it.
+func logFrame(stream byte, chunk string) []byte {
+	header := make([]byte, 8, 8+len(chunk))
+	header[0] = stream
+	binary.BigEndian.PutUint32(header[4:], uint32(len(chunk)))
+	return append(header, chunk...)
+}
+
+func TestStopKeepsLogUntilTeardown(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	if err := d.StopWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("no worker: %v", err)
+	}
+	if err := d.StopWorker(t.Context(), "../x", ""); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("invalid item: %v", err)
+	}
+	if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
+		t.Fatal(err)
+	}
+	f.logs, f.stopLog = logFrame(1, "working\n"), logFrame(1, "summary\n")
+
+	f.fail["POST /containers/"+testContainer+"/stop"] = 500
+	if err := d.StopWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("failed stop: %v", err)
+	}
+	clear(f.fail)
+	for range 2 { // the second time it has stopped already
+		if err := d.StopWorker(t.Context(), testItem, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := f.containers[testContainer]; c == nil || c.status != "exited" || len(f.volumes) != 1 || f.stopGrace != "10" {
+		t.Fatalf("container = %+v, volumes = %v, grace = %q", c, f.volumes, f.stopGrace)
+	}
+	rc, err := d.WorkerLogs(t.Context(), testItem, "", domain.WorkerLogsOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, err := io.ReadAll(rc); err != nil || string(b) != "working\nsummary\n" {
+		t.Errorf("logs = %q, %v", b, err)
+	}
+	if err := d.TeardownWorker(t.Context(), testItem, ""); err != nil || len(f.containers) != 0 {
+		t.Errorf("teardown: %v, containers = %v", err, f.containers)
+	}
+}
+
 func TestInspectAndLogs(t *testing.T) {
 	f, sock := newFakeEngine(t)
 	d := newTestDriver(t, sock, nil)
@@ -776,10 +830,7 @@ func TestInspectAndLogs(t *testing.T) {
 	}
 
 	for i, chunk := range []string{"out line\n", "", "err line\n"} {
-		header := make([]byte, 8)
-		header[0] = byte(1 + i%2)
-		binary.BigEndian.PutUint32(header[4:], uint32(len(chunk)))
-		f.logs = append(append(f.logs, header...), chunk...)
+		f.logs = append(f.logs, logFrame(byte(1+i%2), chunk)...)
 	}
 	rc, err := d.WorkerLogs(t.Context(), testItem, "", domain.WorkerLogsOpts{Tail: 5})
 	if err != nil {

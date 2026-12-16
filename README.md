@@ -120,8 +120,8 @@ drive, including another project's secrets.
 #### Worker logs
 
 `flow items worker logs <item>` prints the live log of an item's worker. This and the following apply to both
-runtimes. Before Flow removes a worker, it saves the end of its log, and the command prints that once the worker is
-gone. `flow items worker inspect <item>` shows whether there is a saved log and whether its worker crashed or ended
+runtimes. Before Flow removes a worker, it stops it and saves the end of its log, and the command prints that once the
+worker is gone. `flow items worker inspect <item>` shows whether there is a saved log and whether its worker crashed or ended
 normally.
 
 | Worker | Saved | Kept |
@@ -130,8 +130,13 @@ normally.
 | Ended normally (hand-in, stop, restart) | Last 1000 lines, at most 64 KiB | Until 7 days after the item is closed |
 
 - Only the log of an item's latest worker is available.
-- Flow reads the log while it removes the worker, so the very last lines can be missing. If the runtime does not answer
-  within 10 seconds, the worker is removed without a saved log and the command says why.
+- The log of a worker that ended normally includes what the worker printed while it was stopping. A worker gets
+  10 seconds to stop before the runtime kills it.
+- Flow reads that log before the stop and again afterwards, until it no longer changes. This usually delays the removal
+  by about 2 seconds, plus the time the worker takes to stop. Flow waits at most 10 seconds for each of the two readings
+  and 30 seconds for the stop.
+- If the stop or the second reading fails, Flow keeps the first one, without the last lines. Without any log, the command
+  says why. The worker is removed in any case.
 - Saved logs are stored unfiltered in Flow's database, including any secret the worker printed. Reading them needs
   `work_item:read`, as for live logs.
 

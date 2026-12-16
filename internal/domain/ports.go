@@ -512,6 +512,19 @@ type WorkerReleaser interface {
 	ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error
 }
 
+// WorkerStopGrace is how long a worker may take to end after it was asked to
+// stop, before the runtime kills it.
+const WorkerStopGrace = 10 * time.Second
+
+// WorkerStopper is an optional WorkerLauncher extension for runtimes that keep
+// a stopped worker, and with it the log, until it is removed.
+type WorkerStopper interface {
+	// StopWorker asks the worker to stop and returns once it has stopped, or was
+	// killed after WorkerStopGrace. It removes nothing. It succeeds if the worker
+	// had stopped already, and returns ErrNotFound if there is none.
+	StopWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
 // ProviderTester is an optional WorkerLauncher extension for runtimes that can
 // test an agent provider with a worker image. Test containers are not workers:
 // they take no worker slot and no WorkerLauncher method touches them.

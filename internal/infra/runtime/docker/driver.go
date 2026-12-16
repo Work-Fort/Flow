@@ -29,6 +29,7 @@ import (
 var (
 	_ domain.WorkerLauncher = (*Driver)(nil)
 	_ domain.WorkerReleaser = (*Driver)(nil)
+	_ domain.WorkerStopper  = (*Driver)(nil)
 	_ domain.ProviderTester = (*Driver)(nil)
 )
 
@@ -55,7 +56,6 @@ const (
 
 const (
 	workspaceMount  = "/workspace"
-	stopGraceSec    = 10
 	rollbackTimeout = time.Minute
 	// nodeName is reported as the worker's node: there is only one host.
 	nodeName = "local"
@@ -514,8 +514,28 @@ func (d *Driver) removeResources(ctx context.Context, workItemID string) error {
 	return errors.Join(d.removeContainer(ctx, container), d.removeVolume(ctx, workspace))
 }
 
+// StopWorker stops a work item's container and leaves it, with its log, for
+// TeardownWorker or ReleaseWorker.
+func (d *Driver) StopWorker(ctx context.Context, workItemID, _ string) error {
+	if err := checkWorkItemID(workItemID); err != nil {
+		return err
+	}
+	container, _ := resourceNames(workItemID)
+	if err := d.stopContainer(ctx, container); err != nil {
+		return fmt.Errorf("stop %s: %w", container, err)
+	}
+	return nil
+}
+
+// stopContainer returns once the container has stopped. The engine kills it
+// after the grace period.
+func (d *Driver) stopContainer(ctx context.Context, name string) error {
+	grace := strconv.Itoa(int(domain.WorkerStopGrace.Seconds()))
+	return d.engine.post(ctx, "/containers/"+name+"/stop", url.Values{"t": {grace}}, nil, nil)
+}
+
 func (d *Driver) removeContainer(ctx context.Context, name string) error {
-	err := d.engine.post(ctx, "/containers/"+name+"/stop", url.Values{"t": {strconv.Itoa(stopGraceSec)}}, nil, nil)
+	err := d.stopContainer(ctx, name)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
 	}

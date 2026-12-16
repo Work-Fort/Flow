@@ -17,6 +17,7 @@ import (
 var (
 	_ domain.WorkerLauncher      = (*Driver)(nil)
 	_ domain.WorkerDriveResolver = (*Driver)(nil)
+	_ domain.WorkerStopper       = (*Driver)(nil)
 )
 
 // workerNames returns the deterministic Nexus names for a work item's worker
@@ -263,6 +264,30 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
 }
 
+// workerStop is how every worker VM is stopped.
+var workerStop = &stopOptions{GraceSec: int(domain.WorkerStopGrace.Seconds())}
+
+// StopWorker stops worker-<work item> and leaves the VM, with its log, for
+// TeardownWorker. The last lines of the log can appear shortly afterwards.
+func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string) error {
+	if strings.TrimSpace(workItemID) == "" {
+		return fmt.Errorf("stop missing work item id: %w", domain.ErrValidation)
+	}
+	candidates, err := d.workerCandidates(nodeURL)
+	if err != nil {
+		return err
+	}
+	vmName, _, _ := workerNames(workItemID)
+	_, node, err := d.findWorker(ctx, candidates, vmName)
+	if err != nil {
+		return err
+	}
+	if err := d.stopOn(ctx, node, vmName, workerStop); err != nil {
+		return fmt.Errorf("%s: stop vm %s: %w", node, vmName, err)
+	}
+	return nil
+}
+
 // TeardownWorker stops and deletes worker-<work item> and its two private
 // drive clones. With nodeURL empty every configured node is swept. Missing
 // resources are not errors, so teardown is safe to repeat.
@@ -295,7 +320,7 @@ func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID stri
 	}
 	var errs []error
 	for _, node := range nodes {
-		if err := d.stopAndDeleteOn(ctx, node, vmName); err != nil && !ignorable(err) {
+		if err := d.stopAndDeleteOn(ctx, node, vmName, workerStop); err != nil && !ignorable(err) {
 			// Still try the drives: Nexus refuses to delete attached ones,
 			// and the report should show everything left behind.
 			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))

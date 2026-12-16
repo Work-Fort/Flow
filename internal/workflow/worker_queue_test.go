@@ -62,7 +62,7 @@ func newQueueFixture(t *testing.T, async bool) *queueFixture {
 // restartFlow replaces the service, keeping the store and the runtime.
 func (f *queueFixture) restartFlow(async bool) {
 	f.svc = New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.ll, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
-	f.svc.workers.sync = !async
+	f.svc.workers.sync, f.svc.workers.lastLogSettle = !async, time.Millisecond
 	if !async { // the fake clock is not safe for concurrent use
 		f.svc.workers.now = func() time.Time { return f.clock }
 	}

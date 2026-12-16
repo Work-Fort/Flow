@@ -304,9 +304,10 @@ the time on stderr. Only the log of the latest worker is available:
 
   crashed         the last 200 lines, at most 16 KiB
   ended normally  the last 1000 lines, at most 64 KiB; use --tail to see more
-                  than 200. Flow reads it while the worker is being removed, so
-                  the very last lines can be missing. It is deleted 7 days after
-                  the item is closed.
+                  than 200. It includes what the worker printed while it was
+                  being stopped, unless the runtime failed to stop it or to
+                  return the log afterwards. It is deleted 7 days after the
+                  item is closed.
 
 If no log was saved, the error says why.`,
 		Args: cobra.ExactArgs(1),
