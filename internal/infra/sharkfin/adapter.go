@@ -6,9 +6,10 @@ package sharkfin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-
-	sharkfinclient "github.com/Work-Fort/sharkfin/client/go"
+	"net/http"
+	"net/url"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -17,11 +18,9 @@ import (
 //
 // Flow receives chat events through the Sharkfin webhook receiver
 // (internal/daemon/webhook_sharkfin.go), so it has no need for the
-// WebSocket event stream. A REST-only client avoids the WS goroutine,
-// reconnection state, and pending-request machinery.
+// WebSocket event stream.
 type Adapter struct {
-	client *sharkfinclient.RESTClient
-	notice noticeClient
+	client restClient
 }
 
 // New constructs an Adapter. baseURL is the HTTP base URL returned by
@@ -46,36 +45,36 @@ type Config struct {
 
 // NewWithConfig constructs an Adapter from cfg. Unreadable TLS files surface
 // as errors on the first call.
-func NewWithConfig(cfg Config) *Adapter {
-	var opts []sharkfinclient.Option
-	if cfg.APIKey != "" {
-		opts = append(opts, sharkfinclient.WithAPIKey(cfg.APIKey))
-	}
-	if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" || cfg.CACertFile != "" {
-		opts = append(opts, sharkfinclient.WithClientCert(cfg.ClientCertFile, cfg.ClientKeyFile, cfg.CACertFile))
-	}
-	return &Adapter{client: sharkfinclient.NewRESTClient(cfg.BaseURL, opts...), notice: newNoticeClient(cfg)}
-}
+func NewWithConfig(cfg Config) *Adapter { return &Adapter{client: newRESTClient(cfg)} }
 
 // PostMessage sends content to channel and returns the message ID.
 // metadata is attached as a JSON sidecar on the message. If metadata
 // is nil or empty, no metadata is attached.
 func (a *Adapter) PostMessage(ctx context.Context, channel, content string, metadata json.RawMessage) (int64, error) {
-	var opts *sharkfinclient.SendOpts
+	body := map[string]any{"body": content}
 	if len(metadata) > 0 {
-		s := string(metadata)
-		opts = &sharkfinclient.SendOpts{Metadata: &s}
+		var m map[string]any
+		if err := json.Unmarshal(metadata, &m); err != nil {
+			return 0, errors.New("sharkfin post message: metadata is not a JSON object")
+		}
+		body["metadata"] = m
 	}
-	id, err := a.client.SendMessage(ctx, channel, content, opts)
-	if err != nil {
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := a.client.do(ctx, http.MethodPost, messagesPath(channel), body, &out); err != nil {
 		return 0, fmt.Errorf("sharkfin post message to %s: %w", channel, err)
 	}
-	return id, nil
+	return out.ID, nil
+}
+
+func messagesPath(channel string) string {
+	return "/api/v1/channels/" + url.PathEscape(channel) + "/messages"
 }
 
 // CreateChannel creates a channel in Sharkfin.
 func (a *Adapter) CreateChannel(ctx context.Context, name string, public bool) error {
-	if err := a.client.CreateChannel(ctx, name, public); err != nil {
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/channels", map[string]any{"name": name, "public": public}, nil); err != nil {
 		return fmt.Errorf("sharkfin create channel %s: %w", name, err)
 	}
 	return nil
@@ -83,7 +82,7 @@ func (a *Adapter) CreateChannel(ctx context.Context, name string, public bool) e
 
 // JoinChannel joins the named channel.
 func (a *Adapter) JoinChannel(ctx context.Context, channel string) error {
-	if err := a.client.JoinChannel(ctx, channel); err != nil {
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/channels/"+url.PathEscape(channel)+"/join", nil, nil); err != nil {
 		return fmt.Errorf("sharkfin join channel %s: %w", channel, err)
 	}
 	return nil
@@ -91,7 +90,7 @@ func (a *Adapter) JoinChannel(ctx context.Context, channel string) error {
 
 // Register registers Flow's identity as a service bot with Sharkfin.
 func (a *Adapter) Register(ctx context.Context) error {
-	if err := a.client.Register(ctx); err != nil {
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/auth/register", nil, nil); err != nil {
 		return fmt.Errorf("sharkfin register: %w", err)
 	}
 	return nil
@@ -99,26 +98,37 @@ func (a *Adapter) Register(ctx context.Context) error {
 
 // RegisterWebhook registers a webhook callback URL. Returns the webhook ID.
 func (a *Adapter) RegisterWebhook(ctx context.Context, callbackURL string) (string, error) {
-	id, err := a.client.RegisterWebhook(ctx, callbackURL)
-	if err != nil {
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", map[string]string{"url": callbackURL}, &out); err != nil {
 		return "", fmt.Errorf("sharkfin register webhook: %w", err)
 	}
-	return id, nil
+	return out.ID, nil
+}
+
+// Webhook is a webhook registered with Sharkfin.
+type Webhook struct {
+	ID     string `json:"id"`
+	URL    string `json:"url"`
+	Active bool   `json:"active"`
 }
 
 // ListWebhooks returns all registered webhooks for this identity.
-func (a *Adapter) ListWebhooks(ctx context.Context) ([]sharkfinclient.Webhook, error) {
-	whs, err := a.client.ListWebhooks(ctx)
-	if err != nil {
+func (a *Adapter) ListWebhooks(ctx context.Context) ([]Webhook, error) {
+	var whs []Webhook
+	if err := a.client.do(ctx, http.MethodGet, "/api/v1/webhooks", nil, &whs); err != nil {
 		return nil, fmt.Errorf("sharkfin list webhooks: %w", err)
 	}
 	return whs, nil
 }
 
-// Close releases the underlying HTTP client. No-op for the REST
-// client today; provided so callers can write symmetric setup/teardown.
+// Close closes idle connections.
 func (a *Adapter) Close() error {
-	return a.client.Close()
+	if a.client.http != nil {
+		a.client.http.CloseIdleConnections()
+	}
+	return nil
 }
 
 // Ensure Adapter satisfies domain.ChatProvider at compile time.

@@ -142,7 +142,7 @@ func TestAdapter_PostMessage_WithMetadata(t *testing.T) {
 	if id != 7 {
 		t.Fatalf("id=%d want 7", id)
 	}
-	// Server-side, the RESTClient parses metadata into a map.
+	// Sharkfin expects an object, not a string.
 	mm, ok := body["metadata"].(map[string]any)
 	if !ok {
 		t.Fatalf("metadata is not a map: %T %v", body["metadata"], body["metadata"])
