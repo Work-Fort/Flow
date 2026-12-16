@@ -183,7 +183,7 @@ func spawnedProvider(spawned *domain.AuditEvent) (id string, generation int64) {
 // at once if the provider has changed since the worker started. It runs on the
 // item's op queue.
 func (s *Service) requeueRejectedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, p deathPayload, providerID string, generation int64) {
-	marked, err := s.store.MarkAgentProviderRejected(ctx, providerID, generation)
+	marked, err := s.store.SetAgentProviderStatus(ctx, providerID, generation, domain.AgentProviderKeyRejected)
 	if err != nil {
 		log.Warn("agent provider not marked as rejected; will retry", "work_item", item.ID, "err", err)
 		return // nothing is recorded yet, so the sweep comes back

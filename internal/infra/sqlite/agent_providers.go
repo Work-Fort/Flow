@@ -136,17 +136,17 @@ func (s *Store) UpdateAgentProvider(ctx context.Context, id string, patch *domai
 	return p, nil
 }
 
-// MarkAgentProviderRejected implements domain.AgentProviderStore.
-func (s *Store) MarkAgentProviderRejected(ctx context.Context, id string, generation int64) (bool, error) {
+// SetAgentProviderStatus implements domain.AgentProviderStore.
+func (s *Store) SetAgentProviderStatus(ctx context.Context, id string, generation int64, status domain.AgentProviderStatus) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE agent_providers SET status = ?, status_changed_at = ? WHERE id = ? AND generation = ? AND status <> ?`,
-		string(domain.AgentProviderKeyRejected), domain.NormalizeTimestamp(time.Now()), id, generation, string(domain.AgentProviderKeyRejected))
+		string(status), domain.NormalizeTimestamp(time.Now()), id, generation, string(status))
 	if err != nil {
-		return false, fmt.Errorf("mark agent provider rejected: %w", err)
+		return false, fmt.Errorf("set agent provider status: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("mark agent provider rejected: %w", err)
+		return false, fmt.Errorf("set agent provider status: %w", err)
 	}
 	return n > 0, nil
 }

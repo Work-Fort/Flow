@@ -41,7 +41,7 @@ func newProvidersCmd() *cobra.Command {
 	}
 	opts.bindPersistentFlags(cmd)
 	cmd.AddCommand(newProvidersListCmd(opts), newProvidersAddCmd(opts), newProvidersUpdateCmd(opts),
-		newProvidersDeleteCmd(opts), newProvidersSetDefaultCmd(opts))
+		newProvidersDeleteCmd(opts), newProvidersSetDefaultCmd(opts), newProvidersTestCmd(opts))
 	return cmd
 }
 
@@ -268,4 +268,63 @@ func newProvidersSetDefaultCmd(opts *cliOptions) *cobra.Command {
 			return writeProvider(c, opts, client, http.MethodPut, providersPath+"/default", map[string]any{"id": id}, "Default is now")
 		},
 	}
+}
+
+// providerTestTimeout is longer than the 100 seconds in which Flow answers.
+const providerTestTimeout = 120 * time.Second
+
+// providerTestHints say what to do about each result.
+var providerTestHints = map[string]string{
+	"ok":               "The key, URL and model work.",
+	"sign_in_rejected": "The provider refused the API key, or needs one. Save a new one: flow providers update <name> --secret-file <file>",
+	"model_not_found":  "The provider does not offer this model to this account. Check its name.",
+	"unreachable":      "No connection to the provider. Check the base URL, the CA certificate and the proxy (flow network get), and that a local model server is running.",
+	"limit_reached":    "The provider reports a rate limit, a used-up quota or too much load. Check the account, or try again later.",
+	"tool_missing":     "The worker image lacks the provider's program. Check the installed tools.",
+	"timeout":          "No answer in time. Try again: a local model may still have been loading.",
+	"failed":           "Check that the worker image is on Flow's machine and has Adjutant v0.35.0 or later, that the base URL is a model API and that the model supports tools.",
+}
+
+func newProvidersTestCmd(opts *cliOptions) *cobra.Command {
+	var model string
+	cmd := &cobra.Command{
+		Use:   "test <id-or-name>",
+		Short: "Test an agent provider with one tiny request",
+		Long:  "Test an agent provider with one tiny request, which takes up to 100 seconds.\nThe exit code is 0 only if the result is ok.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClientTimeout(c, providerTestTimeout)
+			if err != nil {
+				return err
+			}
+			id, err := findProvider(c, client, args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if c.Flags().Changed("model") {
+				body["model"] = model
+			}
+			var t struct {
+				Result     string `json:"result"`
+				Model      string `json:"model"`
+				DurationMS int64  `json:"duration_ms"`
+			}
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, providersPath+"/"+url.PathEscape(id)+"/test", body, &t)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				err = writeJSONBytes(c.OutOrStdout(), raw)
+			} else {
+				_, err = fmt.Fprintf(c.OutOrStdout(), "%s (model %s, %.1fs)\n%s\n", t.Result, t.Model, float64(t.DurationMS)/1000, providerTestHints[t.Result])
+			}
+			if err == nil && t.Result != "ok" {
+				err = fmt.Errorf("provider test result: %s", t.Result)
+			}
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&model, "model", "", "Test this model instead of the provider's")
+	return cmd
 }

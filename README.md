@@ -92,6 +92,7 @@ flow providers add work --kind anthropic --model <model> --secret-file key.txt
 flow providers add mac --kind openai_compatible --model <model> --base-url http://localhost:11434/v1
 flow providers add gateway --kind anthropic --model <model> --base-url https://gateway.example --auth bearer --secret-file token.txt
 flow providers list
+flow providers test work
 flow providers update work --secret-file - < new-key.txt
 flow providers set-default mac
 flow providers delete work
@@ -121,7 +122,8 @@ Responses, logs and audit events never contain the key.
   Workers of other providers keep running. Saving a key, or changing `base_url`, `auth` or `ca_cert`, sets the status
   back to `ready` and starts the waiting work. A worker that had already run continues in its old workspace. If the
   provider changed while the worker was still running, the work starts again at once. `ready` only means that no worker
-  has seen a rejection yet. Any other exit code, and 77 without an agent provider, is a crash and is not retried.
+  or test has seen a rejection since the last change; see below for how to test a provider. Any other exit code, and 77
+  without an agent provider, is a crash and is not retried.
 - **Changes** apply to the next worker. Running workers keep what they started with.
 - **Deleting** is refused for the default while there are others, and while an instance or open work item names the
   provider. Renaming is refused while one uses the old name.
@@ -131,6 +133,37 @@ Responses, logs and audit events never contain the key.
   which Flow adds to the container. Podman needs version 4.7 or later for this.
 - **Storage.** Keys are stored in plaintext, because workers need them. The file mode and backup advice in the next
   section applies.
+
+##### Testing a provider
+
+`flow providers test <name or ID> [--model <model>]`, or `POST /v1/agent-providers/{id}/test` with an optional `model`
+in the body, sends one tiny request to the provider and says whether its key, URL and model work. It needs
+`provider:manage`. `model` replaces the provider's model for this test only.
+
+```json
+{"result": "ok", "model": "qwen3", "tested_at": "2026-12-16T09:00:00Z", "duration_ms": 2140}
+```
+
+| `result` | Meaning |
+|----------|---------|
+| `ok` | The model answered. Sets the provider's `status` to `ready`, which starts work that waited for a new key. |
+| `sign_in_rejected` | The key was refused, or the provider needs one and has none. Sets `status` to `key_rejected`. |
+| `model_not_found` | The provider does not offer this model to this account. |
+| `unreachable` | No connection: DNS, network, TLS or certificate. |
+| `limit_reached` | Rate limit, used-up quota or overloaded provider. |
+| `tool_missing` | The image lacks a program it needs. |
+| `timeout` | No answer in time. |
+| `failed` | Anything else, also when the worker image is not on the engine: a test never downloads it. |
+
+- **The worker image must contain Adjutant `v0.35.0` or later.** With older ones, every test gives `failed`.
+- **Same setup as a worker:** the test runs in a container with the provider's image, settings, key and certificates, the
+  workers' network, the company network settings and the same limited rights. It gets no service keys or addresses and no
+  workspace, and does not use a worker slot. Flow removes the container afterwards, also after a restart in between.
+- **A finished test is a 200**, whatever its result, and an answer comes within 100 seconds. Give HTTP clients and
+  proxies a longer timeout than that. Ending the request ends the test. A second test of the same provider at the same
+  time gets a 409.
+- **`status` stays as it is** for all other results, and if the key, `base_url`, `auth` or `ca_cert` changed during the
+  test.
 
 While `--local-model-credentials-file` is set, it wins: workers start without a provider, and adding or changing
 providers is refused.

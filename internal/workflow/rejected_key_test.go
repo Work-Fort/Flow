@@ -266,7 +266,7 @@ func TestRejectedKey_FlowStopsWhileRequeuing(t *testing.T) {
 	f := newProviderFixture(t, `{}`)
 	p := f.addProvider(t, domain.AgentProviderAnthropic, "work")
 	f.startWith(t, "wi_a", "", `{}`)
-	if _, err := f.store.MarkAgentProviderRejected(context.Background(), p.ID, 1); err != nil {
+	if _, err := f.store.SetAgentProviderStatus(context.Background(), p.ID, 1, domain.AgentProviderKeyRejected); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.putQueuedSpawn(context.Background(), domain.WorkerSpec{WorkItemID: "wi_a", InstanceID: "ins_wk", KeepWorkspace: true}, &rejectedKeyError{name: "work"}); err != nil {

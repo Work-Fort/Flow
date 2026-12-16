@@ -34,7 +34,8 @@ const (
 )
 
 // localEngine is the part of the Docker Engine API that one worker at a time
-// needs. It keeps what was copied into the container.
+// needs, next to one provider test at a time. It keeps what was copied into the
+// worker's container.
 type localEngine struct {
 	mu      sync.Mutex
 	image   string
@@ -48,6 +49,72 @@ type localEngine struct {
 	exitCode *int           // set once the worker has exited
 	volumes  map[string]int // number of the creation, by name
 	created  int            // volumes created so far
+
+	test     *providerTestContainer // nil when there is none
+	tests    []*providerTestContainer
+	testCode *int // exit code of the next tests; nil keeps them running
+	noImage  bool
+}
+
+// providerTestContainer is the container of one provider test.
+type providerTestContainer struct {
+	Image      string
+	Cmd        []string
+	Env        []string
+	Labels     map[string]string
+	HostConfig struct{ Mounts []any }
+
+	files   map[string]string // by path
+	started bool
+}
+
+const testLabel = "dev.workfort.provider-test"
+
+// serveTest answers requests about the provider test, whose ID is tid. The
+// caller holds mu.
+func (e *localEngine) serveTest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if e.test == nil {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"no such container"}`)
+		return
+	}
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/archive"):
+		for tr := tar.NewReader(r.Body); ; {
+			h, err := tr.Next()
+			if err != nil {
+				return
+			}
+			if data, _ := io.ReadAll(tr); h.Typeflag == tar.TypeReg {
+				e.test.files["/"+h.Name] = string(data)
+			}
+		}
+	case strings.HasSuffix(r.URL.Path, "/start"):
+		e.test.started = true
+		w.WriteHeader(http.StatusNoContent)
+	case strings.HasSuffix(r.URL.Path, "/wait"):
+		if code := e.testCode; code != nil {
+			_, _ = fmt.Fprintf(w, `{"StatusCode":%d}`, *code)
+			return
+		}
+		e.mu.Unlock()
+		<-r.Context().Done()
+		e.mu.Lock()
+	case r.Method == http.MethodDelete:
+		e.test = nil
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// testing returns the running provider test, if any.
+func (e *localEngine) testing() *providerTestContainer {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.test == nil || !e.test.started {
+		return nil
+	}
+	return e.test
 }
 
 // exit ends the running worker.
@@ -95,6 +162,10 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch path := r.URL.Path; {
 	case path == "/_ping":
 		reply(http.StatusOK, "OK")
+	case strings.HasPrefix(path, "/images/") && e.noImage:
+		reply(http.StatusNotFound, `{"message":"no such image"}`)
+	case strings.HasPrefix(path, "/containers/tid") || (e.test != nil && strings.HasPrefix(path, "/containers/"+e.test.Labels[testLabel])):
+		e.serveTest(w, r)
 	case strings.HasPrefix(path, "/images/"):
 		reply(http.StatusOK, `{"Config":{"User":"1000:1000"}}`)
 	case path == "/volumes/create":
@@ -106,7 +177,17 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusCreated, `{}`)
 	case path == "/containers/json":
-		reply(http.StatusOK, `[]`)
+		list := []map[string]any{}
+		if e.test != nil && strings.Contains(r.URL.Query().Get("filters"), testLabel) {
+			list = append(list, map[string]any{"Id": "tid", "Labels": e.test.Labels})
+		}
+		body, _ := json.Marshal(list)
+		reply(http.StatusOK, string(body))
+	case path == "/containers/create" && strings.HasPrefix(r.URL.Query().Get("name"), "workfort-provider-test-"):
+		e.test = &providerTestContainer{files: map[string]string{}}
+		_ = json.NewDecoder(r.Body).Decode(e.test)
+		e.tests = append(e.tests, e.test)
+		reply(http.StatusCreated, `{"Id":"tid"}`)
 	case path == "/containers/create":
 		var b struct {
 			Image      string

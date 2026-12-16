@@ -11,7 +11,9 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -32,7 +34,7 @@ type agentProviderResponse struct {
 	IsDefault bool      `json:"is_default"`
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key. key_rejected: the provider rejected the key, and work that uses it waits until secret, base_url, auth or ca_cert changes. More values may be added."`
+	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key; test it to find out. key_rejected: the provider rejected the key, and work that uses it waits until secret, base_url, auth or ca_cert changes or a test succeeds. More values may be added."`
 
 	StatusChangedAt time.Time `json:"status_changed_at"`
 }
@@ -77,9 +79,47 @@ type (
 			ID string `json:"id" doc:"Provider ID"`
 		}
 	}
+	agentProviderTestInput struct {
+		ID   string `path:"id"`
+		Body *struct {
+			Model string `json:"model,omitempty" doc:"Test this model instead of the provider's"`
+		}
+	}
+	agentProviderTestOutput struct{ Body agentProviderTestResponse }
 	agentProviderOutput     struct{ Body agentProviderResponse }
 	agentProviderListOutput struct{ Body []agentProviderResponse }
 )
+
+// agentProviderTestResponse never carries anything the provider answered.
+type agentProviderTestResponse struct {
+	Result     string    `json:"result" enum:"ok,failed,sign_in_rejected,model_not_found,unreachable,limit_reached,tool_missing,timeout"`
+	Model      string    `json:"model" doc:"The model that was tested"`
+	TestedAt   time.Time `json:"tested_at" doc:"When the test began"`
+	DurationMS int64     `json:"duration_ms"`
+}
+
+// responseControllerKey is the context key of a request's ResponseController.
+type responseControllerKey struct{}
+
+// withResponseController lets a handler change its connection's deadlines.
+func withResponseController(ctx huma.Context, next func(huma.Context)) {
+	_, w := humago.Unwrap(ctx)
+	next(huma.WithValue(ctx, responseControllerKey{}, http.NewResponseController(w)))
+}
+
+// extendDeadlines gives the current request d more to answer. The read deadline
+// counts too, also after the body has been read: when it passes, net/http takes the client for gone and cancels the
+// request's context. Both apply to this request only.
+func extendDeadlines(ctx context.Context, d time.Duration) {
+	rc, ok := ctx.Value(responseControllerKey{}).(*http.ResponseController)
+	if !ok {
+		return
+	}
+	until := time.Now().Add(d)
+	if err := errors.Join(rc.SetReadDeadline(until), rc.SetWriteDeadline(until)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		log.Warn("request deadlines not extended", "err", err)
+	}
+}
 
 func decodeAgentProvider(raw []byte) (*agentProviderBody, error) {
 	return decodeSecretBody[agentProviderBody](raw, "the body must be a JSON object with no fields other than name, kind, secret, model, base_url, auth and ca_cert, all strings")
@@ -204,6 +244,28 @@ func registerAgentProviderRoutes(api huma.API, svc *workflow.Service, authz *Aut
 			}
 			return respond(svc.SetDefaultAgentProvider(ctx, in.Body.ID, resolveActorFromContext(ctx, "")))
 		})
+
+	test := op("test-agent-provider", http.MethodPost, one+"/test", "Test an agent provider with one tiny request")
+	test.Description = "Answers within 100 seconds, with status 200 whatever the result. ok sets the provider's status to ready and sign_in_rejected to key_rejected, unless its settings changed during the test. " +
+		"409 while another test of the same provider runs. " + test.Description
+	test.Middlewares = huma.Middlewares{withResponseController}
+	huma.Register(api, test, func(ctx context.Context, in *agentProviderTestInput) (*agentProviderTestOutput, error) {
+		if err := require(ctx, policy.CapProviderManage); err != nil {
+			return nil, err
+		}
+		model := ""
+		if in.Body != nil {
+			model = in.Body.Model
+		}
+		extendDeadlines(ctx, workflow.ProviderTestBudget+10*time.Second)
+		t, err := svc.TestAgentProvider(ctx, in.ID, model, resolveActorFromContext(ctx, ""))
+		if err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
+		return &agentProviderTestOutput{Body: agentProviderTestResponse{
+			Result: string(t.Result), Model: t.Model, TestedAt: t.TestedAt, DurationMS: t.Duration.Milliseconds(),
+		}}, nil
+	})
 
 	// Document the raw bodies.
 	schema := api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[agentProviderBody](), true, "AgentProviderBody")

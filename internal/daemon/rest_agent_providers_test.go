@@ -41,6 +41,11 @@ type providersEnv struct {
 
 func newProvidersEnv(t *testing.T, providers *workflow.AgentProviderConfig) *providersEnv {
 	t.Helper()
+	return newProvidersEnvWith(t, stub.New(), providers)
+}
+
+func newProvidersEnvWith(t *testing.T, launcher domain.WorkerLauncher, providers *workflow.AgentProviderConfig) *providersEnv {
+	t.Helper()
 	ctx := context.Background()
 	store, err := sqlite.Open("")
 	if err != nil {
@@ -59,7 +64,7 @@ func newProvidersEnv(t *testing.T, providers *workflow.AgentProviderConfig) *pro
 		t.Fatal(err)
 	}
 	t.Cleanup(pol.Close)
-	svc := workflow.New(store, nil).WithWorkers(stub.New(), workflow.WorkerDefaults{AgentProviders: providers})
+	svc := workflow.New(store, nil).WithWorkers(launcher, workflow.WorkerDefaults{AgentProviders: providers})
 	t.Cleanup(svc.WaitWorkers)
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))

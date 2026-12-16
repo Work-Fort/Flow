@@ -61,6 +61,14 @@ type secretFile struct {
 	data []byte
 }
 
+func specSecrets(spec domain.WorkerSpec) []secretFile {
+	files := make([]secretFile, 0, len(spec.Secrets))
+	for _, f := range spec.Secrets {
+		files = append(files, secretFile{path: f.Path, data: []byte(f.Data.Reveal())})
+	}
+	return files
+}
+
 func (d *Driver) mintKeys(ctx context.Context, spec domain.WorkerSpec) ([]secretFile, error) {
 	principal := workerPrincipal(spec.WorkItemID)
 	files := make([]secretFile, 0, len(d.cfg.Minters))

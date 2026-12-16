@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -28,6 +29,7 @@ import (
 var (
 	_ domain.WorkerLauncher = (*Driver)(nil)
 	_ domain.WorkerReleaser = (*Driver)(nil)
+	_ domain.ProviderTester = (*Driver)(nil)
 )
 
 // Defaults of the local-mode contract.
@@ -43,10 +45,12 @@ const (
 )
 
 // Resource labels. Every Local WorkFort container carries labelLocal,
-// including the services themselves; only workers also carry labelWorkItem.
+// including the services themselves; only workers also carry labelWorkItem, and
+// only provider tests labelProviderTest, with the container's name as its value.
 const (
-	labelLocal    = "dev.workfort.local"
-	labelWorkItem = "dev.workfort.wi"
+	labelLocal        = "dev.workfort.local"
+	labelWorkItem     = "dev.workfort.wi"
+	labelProviderTest = "dev.workfort.provider-test"
 )
 
 const (
@@ -92,6 +96,12 @@ type Driver struct {
 	// spawning admits one spawn at a time: the concurrency cap is a count
 	// followed by a start, so parallel spawns could otherwise exceed it.
 	spawning chan struct{}
+
+	// tests holds the container names of provider tests that are running or
+	// being cleaned up; the sweep leaves them alone.
+	tests sync.Map
+	// testCleanupWait is how long a finished test waits for its clean-up.
+	testCleanupWait time.Duration
 }
 
 // New returns a Driver; unset optional settings take the contract's defaults.
@@ -125,7 +135,8 @@ func New(cfg Config) (*Driver, error) {
 	if err := checkSecretPath(cfg.ModelCredentialsPath); err != nil {
 		return nil, fmt.Errorf("model credentials: %w", err)
 	}
-	return &Driver{cfg: cfg, engine: newEngineClient(cfg.SocketPath), spawning: make(chan struct{}, 1)}, nil
+	return &Driver{cfg: cfg, engine: newEngineClient(cfg.SocketPath), spawning: make(chan struct{}, 1),
+		testCleanupWait: defaultTestCleanupWait}, nil
 }
 
 func checkSecretPath(p string) error {
@@ -176,6 +187,7 @@ type networkingConfig struct {
 
 type createContainerBody struct {
 	Image            string            `json:"Image"`
+	Cmd              []string          `json:"Cmd,omitempty"`
 	Env              []string          `json:"Env"`
 	Labels           map[string]string `json:"Labels"`
 	HostConfig       hostConfig        `json:"HostConfig"`
@@ -201,6 +213,19 @@ type containerInfo struct {
 	} `json:"State"`
 }
 
+// checkSpec checks the settings that workers and provider tests share.
+func checkSpec(spec domain.WorkerSpec) error {
+	if err := spec.WorkerSizing.Validate(); err != nil {
+		return err
+	}
+	for _, f := range spec.Secrets {
+		if err := checkSecretPath(f.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SpawnWorker starts workfort-adjutant-<work item> with a fresh workspace
 // volume and freshly minted keys. A running worker is returned as-is; a
 // stopped one is removed first, so rework starts clean. With KeepWorkspace the
@@ -211,13 +236,8 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	if err := checkWorkItemID(spec.WorkItemID); err != nil {
 		return domain.WorkerHandle{}, err
 	}
-	if err := spec.WorkerSizing.Validate(); err != nil {
+	if err := checkSpec(spec); err != nil {
 		return domain.WorkerHandle{}, err
-	}
-	for _, f := range spec.Secrets {
-		if err := checkSecretPath(f.Path); err != nil {
-			return domain.WorkerHandle{}, err
-		}
 	}
 	image := cmp.Or(strings.TrimSpace(spec.Image), d.cfg.Image)
 	if image == "" {
@@ -328,22 +348,27 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
-	for _, f := range spec.Secrets {
-		secrets = append(secrets, secretFile{path: f.Path, data: []byte(f.Data.Reveal())})
-	}
-	if len(secrets) > 0 {
-		archive, aerr := secretArchive(secrets, uid, gid)
-		if aerr != nil {
-			return "", fmt.Errorf("build secret archive: %w", aerr)
-		}
-		if err = d.engine.do(ctx, http.MethodPut, "/containers/"+id+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
-			return "", fmt.Errorf("copy secrets into worker container: %w", err)
-		}
-	}
-	if err = d.engine.post(ctx, "/containers/"+id+"/start", nil, nil, nil); err != nil {
-		return "", fmt.Errorf("start worker container: %w", err)
+	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), uid, gid); err != nil {
+		return "", err
 	}
 	return id, nil
+}
+
+// startContainer copies secrets into a created container and starts it.
+func (d *Driver) startContainer(ctx context.Context, id string, secrets []secretFile, uid, gid int) error {
+	if len(secrets) > 0 {
+		archive, err := secretArchive(secrets, uid, gid)
+		if err != nil {
+			return fmt.Errorf("build secret archive: %w", err)
+		}
+		if err := d.engine.do(ctx, http.MethodPut, "/containers/"+id+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
+			return fmt.Errorf("copy secrets into worker container: %w", err)
+		}
+	}
+	if err := d.engine.post(ctx, "/containers/"+id+"/start", nil, nil, nil); err != nil {
+		return fmt.Errorf("start worker container: %w", err)
+	}
+	return nil
 }
 
 // createContainer creates a container and returns its ID. Every container Flow
@@ -364,14 +389,18 @@ func (d *Driver) createContainer(ctx context.Context, name string, body createCo
 }
 
 func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string) createContainerBody {
-	vars := d.workerEnv(spec.Env)
-	env := make([]string, 0, len(vars))
-	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		env = append(env, k+"="+vars[k])
-	}
 	mounts := []mount{{Type: "volume", Source: workspace, Target: workspaceMount}}
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
+	}
+	return d.baseBody(spec, image, d.workerEnv(spec.Env), mounts, labels)
+}
+
+// baseBody holds what workers and provider tests have in common.
+func (d *Driver) baseBody(spec domain.WorkerSpec, image string, vars map[string]string, mounts []mount, labels map[string]string) createContainerBody {
+	env := make([]string, 0, len(vars))
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		env = append(env, k+"="+vars[k])
 	}
 	var extraHosts []string
 	if spec.HostGateway {
@@ -493,8 +522,13 @@ func (d *Driver) removeContainer(ctx context.Context, name string) error {
 	if err != nil {
 		log.Debug("graceful worker stop failed; removing it by force", "container", name, "err", err)
 	}
+	return d.forceRemove(ctx, name)
+}
+
+// forceRemove kills and removes a container, if it exists.
+func (d *Driver) forceRemove(ctx context.Context, name string) error {
 	// v=1 also drops anonymous volumes declared by the image.
-	err = d.engine.delete(ctx, "/containers/"+name, url.Values{"force": {"1"}, "v": {"1"}})
+	err := d.engine.delete(ctx, "/containers/"+name, url.Values{"force": {"1"}, "v": {"1"}})
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return fmt.Errorf("remove container %s: %w", name, err)
 	}

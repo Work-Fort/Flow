@@ -123,7 +123,7 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		create(t, s, "a", "b")
 		mark := func(id string, generation int64, want bool) {
 			t.Helper()
-			if got, err := s.MarkAgentProviderRejected(ctx, id, generation); err != nil || got != want {
+			if got, err := s.SetAgentProviderStatus(ctx, id, generation, domain.AgentProviderKeyRejected); err != nil || got != want {
 				t.Fatalf("mark %s at %d = %v, %v; want %v", id, generation, got, err, want)
 			}
 		}
@@ -149,6 +149,17 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		mark("a", 1, false)
 		status("b", domain.AgentProviderReady)
+		for _, tc := range []struct {
+			generation int64
+			want       bool
+			status     domain.AgentProviderStatus
+		}{{0, false, domain.AgentProviderKeyRejected}, {1, true, domain.AgentProviderReady}, {1, false, domain.AgentProviderReady}} {
+			if got, err := s.SetAgentProviderStatus(ctx, "a", tc.generation, domain.AgentProviderReady); err != nil || got != tc.want {
+				t.Fatalf("ready at %d = %v, %v; want %v", tc.generation, got, err, tc.want)
+			}
+			status("a", tc.status)
+		}
+		mark("a", 1, true)
 
 		name, empty, secret := "renamed", "", domain.Secret("new")
 		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{CACert: &empty}); err != nil {

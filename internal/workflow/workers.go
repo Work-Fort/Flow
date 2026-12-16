@@ -124,12 +124,18 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
-	// inspector, watcher, heartbeater and releaser are the launcher's optional
-	// extensions (nil when it does not implement them).
+	// inspector, watcher, heartbeater, releaser and tester are the launcher's
+	// optional extensions (nil when it does not implement them).
 	inspector   domain.WorkerInspector
 	watcher     domain.WorkerEventWatcher
 	heartbeater domain.WorkerHeartbeater
 	releaser    domain.WorkerReleaser
+	tester      domain.ProviderTester
+
+	testLimits providerTestLimits
+	testing    map[string]bool // provider IDs with a running test, guarded by mu
+	testSweep  sync.Mutex      // held while a sweep of provider tests runs
+
 	// watches holds the running workers' in-memory state by work item ID,
 	// guarded by mu.
 	watches map[string]*workerWatch
@@ -150,6 +156,8 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	}
 	w := &workerState{launcher: launcher, defaults: defaults, tail: map[string]chan struct{}{},
 		watches:          map[string]*workerWatch{},
+		testing:          map[string]bool{},
+		testLimits:       defaultProviderTestLimits,
 		retryDelays:      teardownRetryDelays,
 		livenessInterval: DefaultWorkerLivenessInterval,
 		spawnGrace:       DefaultWorkerSpawnGrace,
@@ -159,6 +167,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
 	w.heartbeater, _ = launcher.(domain.WorkerHeartbeater)
 	w.releaser, _ = launcher.(domain.WorkerReleaser)
+	w.tester, _ = launcher.(domain.ProviderTester)
 	s.workers = w
 	return s
 }
@@ -368,7 +377,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 // until ctx ends. The first pass ignores retry times, so a restart picks
 // everything up at once. It also runs the periodic worker liveness sweep and,
 // when the launcher supports it, checks a worker as soon as the runtime reports
-// it exited or reaped.
+// it exited or reaped. What provider tests left behind is removed here, too.
 func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duration) {
 	if s.workers == nil {
 		return
@@ -376,6 +385,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	if interval <= 0 {
 		interval = DefaultTeardownReconcileInterval
 	}
+	s.sweepProviderTests(ctx)
 	s.ReconcileWorkerTeardowns(ctx, true)
 	s.retryQueuedSpawns(spawnWake{all: true})
 	t := time.NewTicker(interval)
@@ -393,6 +403,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			s.sweepProviderTests(ctx)
 			s.ReconcileWorkerTeardowns(ctx, false)
 			s.retryQueuedSpawns(spawnWake{})
 		case <-liveness:

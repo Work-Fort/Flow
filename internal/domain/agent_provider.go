@@ -49,10 +49,46 @@ type AgentProviderStatus string
 
 const (
 	// AgentProviderReady does not mean that the provider accepts the key, only
-	// that it has not rejected it yet.
+	// that it has not rejected it since the last change or successful test.
 	AgentProviderReady       AgentProviderStatus = "ready"
 	AgentProviderKeyRejected AgentProviderStatus = "key_rejected"
 )
+
+// ProviderTestResult is the outcome of testing an agent provider.
+type ProviderTestResult string
+
+const (
+	ProviderTestOK             ProviderTestResult = "ok"
+	ProviderTestFailed         ProviderTestResult = "failed" // any other reason
+	ProviderTestSignInRejected ProviderTestResult = "sign_in_rejected"
+	ProviderTestModelNotFound  ProviderTestResult = "model_not_found"
+	ProviderTestUnreachable    ProviderTestResult = "unreachable"
+	ProviderTestLimitReached   ProviderTestResult = "limit_reached"
+	ProviderTestToolMissing    ProviderTestResult = "tool_missing"
+	ProviderTestTimeout        ProviderTestResult = "timeout"
+)
+
+// ProviderTestResultFor translates the exit code of a worker image's --check.
+// The codes are a contract with Adjutant.
+func ProviderTestResultFor(exitCode int) ProviderTestResult {
+	switch exitCode {
+	case 0:
+		return ProviderTestOK
+	case WorkerExitSignInRejected:
+		return ProviderTestSignInRejected
+	case 78:
+		return ProviderTestModelNotFound
+	case 79:
+		return ProviderTestUnreachable
+	case 80:
+		return ProviderTestLimitReached
+	case 81:
+		return ProviderTestToolMissing
+	case 82:
+		return ProviderTestTimeout
+	}
+	return ProviderTestFailed
+}
 
 // anthropicHost serves Anthropic's own API, which always needs a key.
 const anthropicHost = "api.anthropic.com"
