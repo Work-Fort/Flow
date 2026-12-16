@@ -28,6 +28,7 @@ type agentProviderResponse struct {
 	Kind      string    `json:"kind"`
 	Model     string    `json:"model"`
 	BaseURL   string    `json:"base_url"`
+	Auth      string    `json:"auth" doc:"How workers send the key to an anthropic provider; empty for other kinds"`
 	IsDefault bool      `json:"is_default"`
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -36,7 +37,7 @@ type agentProviderResponse struct {
 
 func agentProviderToResponse(p *domain.AgentProvider) agentProviderResponse {
 	return agentProviderResponse{
-		ID: p.ID, Name: p.Name, Kind: string(p.Kind), Model: p.Model, BaseURL: p.BaseURL,
+		ID: p.ID, Name: p.Name, Kind: string(p.Kind), Model: p.Model, BaseURL: p.BaseURL, Auth: string(p.Auth),
 		IsDefault: p.IsDefault, HasSecret: p.Secret != "", UpdatedAt: p.UpdatedAt.UTC(), Status: "ready",
 	}
 }
@@ -45,15 +46,17 @@ func agentProviderToResponse(p *domain.AgentProvider) agentProviderResponse {
 type agentProviderBody struct {
 	Name    *string `json:"name,omitempty" doc:"Unique name; work items and instances refer to it"`
 	Kind    *string `json:"kind,omitempty" doc:"anthropic or openai_compatible; cannot be changed"`
-	Secret  *string `json:"secret,omitempty" doc:"API key; never returned. Leave it out of an update to keep the stored one"`
+	Secret  *string `json:"secret,omitempty" doc:"API key; never returned. Required for anthropic without a custom base_url. Leave it out of an update to keep the stored one"`
 	Model   *string `json:"model,omitempty"`
 	BaseURL *string `json:"base_url,omitempty" doc:"Required for openai_compatible"`
+	Auth    *string `json:"auth,omitempty" doc:"Only for anthropic: api_key (default) sends the key as x-api-key, bearer as Authorization: Bearer"`
 	CACert  *string `json:"ca_cert,omitempty" doc:"PEM certificates to trust in addition to the system's"`
 }
 
 func (b *agentProviderBody) patch() *domain.AgentProviderPatch {
 	return &domain.AgentProviderPatch{
-		Name: b.Name, Model: b.Model, BaseURL: b.BaseURL, CACert: b.CACert, Secret: (*domain.Secret)(b.Secret),
+		Name: b.Name, Model: b.Model, BaseURL: b.BaseURL, CACert: b.CACert,
+		Auth: (*domain.AgentProviderAuth)(b.Auth), Secret: (*domain.Secret)(b.Secret),
 	}
 }
 
@@ -87,7 +90,7 @@ func decodeAgentProvider(raw []byte) (*agentProviderBody, error) {
 		}
 	}
 	if err != nil || b == nil {
-		return nil, huma.Error422UnprocessableEntity("the body must be a JSON object with no fields other than name, kind, secret, model, base_url and ca_cert, all strings")
+		return nil, huma.Error422UnprocessableEntity("the body must be a JSON object with no fields other than name, kind, secret, model, base_url, auth and ca_cert, all strings")
 	}
 	return b, nil
 }

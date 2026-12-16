@@ -45,6 +45,7 @@ func TestCLI_Providers(t *testing.T) {
 	}{
 		{[]string{"add", "work", "--kind", "anthropic", "--model", "claude", "--secret-file", key}, `POST /v1/agent-providers {"kind":"anthropic","model":"claude","name":"work","secret":"sk-key"}`},
 		{[]string{"add", "mac", "--kind", "openai_compatible", "--model", "q", "--base-url", "http://localhost:1/v1"}, `POST /v1/agent-providers {"base_url":"http://localhost:1/v1","kind":"openai_compatible","model":"q","name":"mac"}`},
+		{[]string{"add", "gw", "--kind", "anthropic", "--model", "m", "--base-url", "https://gw", "--auth", "bearer"}, `POST /v1/agent-providers {"auth":"bearer","base_url":"https://gw","kind":"anthropic","model":"m","name":"gw"}`},
 		{[]string{"update", "work", "--model", "m2"}, `PATCH /v1/agent-providers/prv_1 {"model":"m2"}`},
 		{[]string{"update", "prv_1", "--no-secret", "--no-ca-cert", "--name", "n"}, `PATCH /v1/agent-providers/prv_1 {"ca_cert":"","name":"n","secret":""}`},
 		{[]string{"set-default", "work"}, `PUT /v1/agent-providers/default {"id":"prv_1"}`},

@@ -99,6 +99,12 @@ func TestProviderEnv_OptionalFiles(t *testing.T) {
 	if _, ok := env["ADJUTANT_OPENAI_API_KEY_FILE"]; ok || len(files) != 0 {
 		t.Errorf("keyless: %v, %d files", env, len(files))
 	}
+	for auth, want := range map[domain.AgentProviderAuth]string{domain.AgentProviderAuthAPIKey: "x-api-key", domain.AgentProviderAuthBearer: "bearer"} {
+		env, files = providerEnv(&domain.AgentProvider{Kind: domain.AgentProviderAnthropic, Model: "m", BaseURL: "http://gw", Auth: auth})
+		if _, ok := env["ADJUTANT_ANTHROPIC_API_KEY_FILE"]; ok || len(files) != 0 || env["ADJUTANT_ANTHROPIC_AUTH_SCHEME"] != want {
+			t.Errorf("%s: %v, %d files", auth, env, len(files))
+		}
+	}
 	for kind, name := range map[domain.AgentProviderKind]string{
 		domain.AgentProviderOpenAICompatible: "ADJUTANT_OPENAI_TLS_CA", domain.AgentProviderAnthropic: "ADJUTANT_ANTHROPIC_TLS_CA",
 	} {

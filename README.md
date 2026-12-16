@@ -71,6 +71,7 @@ gives each local worker the one it needs.
 ```sh
 flow providers add work --kind anthropic --model <model> --secret-file key.txt
 flow providers add mac --kind openai_compatible --model <model> --base-url http://localhost:11434/v1
+flow providers add gateway --kind anthropic --model <model> --base-url https://gateway.example --auth bearer --secret-file token.txt
 flow providers list
 flow providers update work --secret-file - < new-key.txt
 flow providers set-default mac
@@ -86,8 +87,9 @@ Responses, logs and audit events never contain the key.
 |-------|------|
 | `kind` | `anthropic` or `openai_compatible`. Cannot change. Claude subscription sign-ins are refused. |
 | `model` | Required. |
-| `secret` | The API key, one line. Required for `anthropic`. |
-| `base_url` | Required for `openai_compatible`. `http` or `https`, without user name, password, query or fragment. |
+| `secret` | The API key or token, one line. Required for `anthropic`, unless `base_url` is a custom server that needs none. |
+| `auth` | Only for `anthropic`. `api_key` (default) sends the key as `x-api-key`; `bearer` sends it as `Authorization: Bearer`, which many gateways expect. `openai_compatible` always uses bearer. |
+| `base_url` | Required for `openai_compatible`. For `anthropic`, the address of a compatible server. `http` or `https`, without user name, password, query or fragment. |
 | `ca_cert` | Optional PEM certificates to trust for `base_url`. |
 
 - **Choice.** Flow takes the work item's field `agent_provider`, then the instance's `runtime` setting

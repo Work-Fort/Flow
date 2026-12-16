@@ -35,6 +35,18 @@ func (k AgentProviderKind) Validate() error {
 	return fmt.Errorf("%w: kind must be %s or %s", ErrValidation, AgentProviderAnthropic, AgentProviderOpenAICompatible)
 }
 
+// AgentProviderAuth says how a worker sends the API key to an anthropic
+// provider. Other kinds have none.
+type AgentProviderAuth string
+
+const (
+	AgentProviderAuthAPIKey AgentProviderAuth = "api_key" // x-api-key header; the default
+	AgentProviderAuthBearer AgentProviderAuth = "bearer"  // Authorization header, as many gateways expect
+)
+
+// anthropicHost serves Anthropic's own API, which always needs a key.
+const anthropicHost = "api.anthropic.com"
+
 // AgentProviderIDPrefix starts every provider ID. Names may not start with it,
 // so that a reference is never ambiguous.
 const AgentProviderIDPrefix = "prv_"
@@ -54,6 +66,7 @@ type AgentProvider struct {
 	Kind    AgentProviderKind
 	Model   string
 	BaseURL string // as entered; empty means the provider's own
+	Auth    AgentProviderAuth
 	CACert  string // PEM, or empty
 	Secret  Secret // API key, or empty for a server that needs none
 	// Generation increases whenever Secret is replaced.
@@ -69,6 +82,7 @@ type AgentProviderPatch struct {
 	Name    *string
 	Model   *string
 	BaseURL *string
+	Auth    *AgentProviderAuth // empty selects the default
 	CACert  *string
 	Secret  *Secret
 }
@@ -84,6 +98,12 @@ func (p *AgentProviderPatch) Apply(a *AgentProvider) error {
 	}
 	if p.BaseURL != nil {
 		next.BaseURL = *p.BaseURL
+	}
+	if p.Auth != nil {
+		next.Auth = *p.Auth
+	}
+	if next.Auth == "" && next.Kind == AgentProviderAnthropic {
+		next.Auth = AgentProviderAuthAPIKey
 	}
 	if p.CACert != nil {
 		cert, err := cleanCACert(*p.CACert)
@@ -123,10 +143,26 @@ func (a *AgentProvider) validate() error {
 	} else if a.Kind == AgentProviderOpenAICompatible {
 		return fmt.Errorf("%w: base_url is required for %s", ErrValidation, a.Kind)
 	}
-	if a.Secret == "" && a.Kind == AgentProviderAnthropic {
-		return fmt.Errorf("%w: secret is required for %s", ErrValidation, a.Kind)
+	if a.Kind != AgentProviderAnthropic {
+		if a.Auth != "" {
+			return fmt.Errorf("%w: auth can only be set for %s", ErrValidation, AgentProviderAnthropic)
+		}
+	} else if a.Auth != AgentProviderAuthAPIKey && a.Auth != AgentProviderAuthBearer {
+		return fmt.Errorf("%w: auth must be %s or %s", ErrValidation, AgentProviderAuthAPIKey, AgentProviderAuthBearer)
+	}
+	if a.Secret == "" && a.Kind == AgentProviderAnthropic && a.usesAnthropicAPI() {
+		return fmt.Errorf("%w: secret is required for %s without a custom base_url", ErrValidation, a.Kind)
 	}
 	return checkAPIKey(a.Secret.Reveal())
+}
+
+// usesAnthropicAPI reports whether a valid BaseURL means Anthropic's own API.
+func (a *AgentProvider) usesAnthropicAPI() bool {
+	if a.BaseURL == "" {
+		return true
+	}
+	u, err := url.Parse(a.BaseURL)
+	return err != nil || strings.EqualFold(u.Hostname(), anthropicHost)
 }
 
 // ValidateAgentModel checks a model name.

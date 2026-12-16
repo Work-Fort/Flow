@@ -61,8 +61,9 @@ Model services and API keys for workers when Flow runs with `--worker-runtime=lo
 ```sh
 flow providers list [--json]
 flow providers add <name> --kind anthropic --model <model> --secret-file <file>
+flow providers add <name> --kind anthropic --model <model> --base-url <url> --auth bearer [--secret-file <file>]  # Anthropic-compatible server
 flow providers add <name> --kind openai_compatible --model <model> --base-url http://localhost:11434/v1 [--secret-file -] [--ca-cert-file ca.pem]
-flow providers update <name-or-id> [--name n] [--model m] [--base-url u] [--secret-file <file>]  # applies to the next worker
+flow providers update <name-or-id> [--name n] [--model m] [--base-url u] [--auth api_key|bearer] [--secret-file <file>]  # applies to the next worker
 flow providers set-default <name-or-id>
 flow providers delete <name-or-id>   # refused for the default while others exist, and while an instance or open item names it
 ```

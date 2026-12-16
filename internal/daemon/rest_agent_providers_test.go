@@ -107,11 +107,11 @@ func TestAgentProviderRoutes(t *testing.T) {
 	const secret = "zz-secret"
 
 	first := e.do("manager", 201, "POST", root, obj{"name": "work", "kind": "anthropic", "secret": secret, "model": "claude"})
-	if first["is_default"] != true || first["has_secret"] != true || first["status"] != "ready" || first["updated_at"] == nil || first["base_url"] != "" {
+	if first["is_default"] != true || first["has_secret"] != true || first["status"] != "ready" || first["updated_at"] == nil || first["base_url"] != "" || first["auth"] != "api_key" {
 		t.Errorf("created = %v", first)
 	}
 	second := e.do("manager", 201, "POST", root, obj{"name": "mac", "kind": "openai_compatible", "model": "q", "base_url": "http://localhost:11434/v1/"})
-	if second["is_default"] != false || second["has_secret"] != false || second["base_url"] != "http://localhost:11434/v1/" {
+	if second["is_default"] != false || second["has_secret"] != false || second["base_url"] != "http://localhost:11434/v1/" || second["auth"] != "" {
 		t.Errorf("created = %v", second)
 	}
 	id1, id2 := root+"/"+first["id"].(string), root+"/"+second["id"].(string)
@@ -125,6 +125,7 @@ func TestAgentProviderRoutes(t *testing.T) {
 		"unknown kind":    {obj{"name": "n", "kind": secret}, "kind must be"},
 		"subscription":    {obj{"name": "n", "kind": "anthropic", "model": "m", "secret": "sk-ant-oat01-" + secret}, "subscription"},
 		"missing url":     {obj{"name": "n", "kind": "openai_compatible", "model": "m", "secret": secret}, "base_url"},
+		"unknown auth":    {obj{"name": "n", "kind": "anthropic", "model": "m", "secret": secret, "auth": secret}, "auth must be"},
 		"unknown field":   {obj{"name": "n", "kind": "anthropic", "model": "m", "secret": secret, "x": secret}, "no fields other than"},
 		"wrong type":      {obj{"name": "n", "secret": []string{secret}}, "no fields other than"},
 		"broken JSON":     {`{"secret":"` + secret, "no fields other than"},
@@ -145,7 +146,7 @@ func TestAgentProviderRoutes(t *testing.T) {
 	e.do("manager", 413, "POST", root, pad(64<<10+1))
 	e.do("manager", 409, "POST", root, obj{"name": "work", "kind": "anthropic", "secret": secret, "model": "m"})
 
-	if got := e.do("manager", 200, "PATCH", id1, obj{"model": "m2"}); got["model"] != "m2" || got["has_secret"] != true {
+	if got := e.do("manager", 200, "PATCH", id1, obj{"model": "m2", "auth": "bearer"}); got["model"] != "m2" || got["auth"] != "bearer" || got["has_secret"] != true {
 		t.Errorf("patched = %v", got)
 	}
 	if out := e.do("manager", 422, "PATCH", id1, obj{"kind": "openai_compatible"}); !strings.Contains(out["detail"].(string), "kind cannot") {

@@ -359,6 +359,12 @@ func providerEnv(p *domain.AgentProvider) (map[string]string, []domain.WorkerSec
 		// makes Adjutant find out whether that is Docker's or Podman's.
 		"ADJUTANT_LOCAL_MODE": "true",
 	}
+	if p.Kind == domain.AgentProviderAnthropic {
+		env[prefix+"AUTH_SCHEME"] = "x-api-key"
+		if p.Auth == domain.AgentProviderAuthBearer {
+			env[prefix+"AUTH_SCHEME"] = "bearer"
+		}
+	}
 	var files []domain.WorkerSecret
 	if p.BaseURL != "" {
 		env[prefix+"BASE_URL"] = p.BaseURL

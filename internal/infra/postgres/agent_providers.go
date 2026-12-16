@@ -11,11 +11,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const agentProviderCols = "id, name, kind, model, base_url, ca_cert, secret, generation, is_default, created_at, updated_at"
+const agentProviderCols = "id, name, kind, model, base_url, auth, ca_cert, secret, generation, is_default, created_at, updated_at"
 
 func scanAgentProvider(row interface{ Scan(...any) error }) (*domain.AgentProvider, error) {
 	var p domain.AgentProvider
-	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Model, &p.BaseURL, &p.CACert, &p.Secret, &p.Generation, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Model, &p.BaseURL, &p.Auth, &p.CACert, &p.Secret, &p.Generation, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +65,8 @@ func (s *Store) CreateAgentProvider(ctx context.Context, p *domain.AgentProvider
 		p.IsDefault = others == 0
 		p.CreatedAt = domain.NormalizeTimestamp(time.Now())
 		p.UpdatedAt = p.CreatedAt
-		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, p.CACert, p.Secret.Reveal(), p.Generation, p.IsDefault, p.CreatedAt, p.UpdatedAt)
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, p.IsDefault, p.CreatedAt, p.UpdatedAt)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
 		}
@@ -112,8 +112,8 @@ func (s *Store) UpdateAgentProvider(ctx context.Context, id string, patch *domai
 		}
 		p.UpdatedAt = domain.NextUpdatedAt(p.UpdatedAt)
 		_, err = tx.ExecContext(ctx,
-			`UPDATE agent_providers SET name = $1, model = $2, base_url = $3, ca_cert = $4, secret = $5, generation = $6, updated_at = $7 WHERE id = $8`,
-			p.Name, p.Model, p.BaseURL, p.CACert, p.Secret.Reveal(), p.Generation, p.UpdatedAt, id)
+			`UPDATE agent_providers SET name = $1, model = $2, base_url = $3, auth = $4, ca_cert = $5, secret = $6, generation = $7, updated_at = $8 WHERE id = $9`,
+			p.Name, p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, p.UpdatedAt, id)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
 		}

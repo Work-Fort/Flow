@@ -24,6 +24,7 @@ type providerVM struct {
 	Kind      string    `json:"kind"`
 	Model     string    `json:"model"`
 	BaseURL   string    `json:"base_url"`
+	Auth      string    `json:"auth"`
 	IsDefault bool      `json:"is_default"`
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -73,12 +74,13 @@ func newProvidersListCmd(opts *cliOptions) *cobra.Command {
 
 // providerFlags are the settings that add and update share.
 type providerFlags struct {
-	model, baseURL, secretFile, caCertFile string
+	model, baseURL, auth, secretFile, caCertFile string
 }
 
 func (f *providerFlags) bind(c *cobra.Command) {
 	c.Flags().StringVar(&f.model, "model", "", "Model name")
 	c.Flags().StringVar(&f.baseURL, "base-url", "", "Base URL, e.g. http://localhost:11434/v1 (required for openai_compatible)")
+	c.Flags().StringVar(&f.auth, "auth", "", "How to send the key to an anthropic provider: api_key (x-api-key header, the default) or bearer")
 	c.Flags().StringVar(&f.secretFile, "secret-file", "", "Read the API key from this file (or - for stdin)")
 	c.Flags().StringVar(&f.caCertFile, "ca-cert-file", "", "PEM file with certificates to trust in addition to the system's")
 }
@@ -91,6 +93,9 @@ func (f *providerFlags) body(c *cobra.Command) (map[string]any, error) {
 	}
 	if c.Flags().Changed("base-url") {
 		body["base_url"] = f.baseURL
+	}
+	if c.Flags().Changed("auth") {
+		body["auth"] = f.auth
 	}
 	if f.secretFile == "-" && f.caCertFile == "-" {
 		return nil, errors.New("only one of --secret-file and --ca-cert-file can read stdin")
@@ -152,7 +157,7 @@ func newProvidersAddCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add an agent provider; the first one becomes the default",
-		Long:  "Add an agent provider; the first one becomes the default.\nThe API key is read from --secret-file. Leave that out for a local model server without a key.",
+		Long:  "Add an agent provider; the first one becomes the default.\nThe API key is read from --secret-file. Leave that out for a server that needs no key.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			body, err := f.body(c)

@@ -43,6 +43,8 @@ func TestAgentProviderPatch(t *testing.T) {
 				patch.Model = &v
 			case "url":
 				patch.BaseURL = &v
+			case "auth":
+				patch.Auth = (*AgentProviderAuth)(&v)
 			case "ca":
 				patch.CACert = &v
 			case "secret":
@@ -58,6 +60,8 @@ func TestAgentProviderPatch(t *testing.T) {
 	}{
 		"anthropic":           {"anthropic", m{"name": "work", "model": "claude", "secret": key}, ""},
 		"anthropic gateway":   {"anthropic", m{"name": "work", "model": "claude", "secret": key, "url": "https://gw.example", "ca": cert + "\n" + cert}, ""},
+		"bearer gateway":      {"anthropic", m{"name": "work", "model": "claude", "secret": key, "url": "https://gw.example", "auth": "bearer"}, ""},
+		"keyless gateway":     {"anthropic", m{"name": "work", "model": "claude", "url": "http://localhost:8080"}, ""},
 		"local":               {"openai_compatible", m{"name": "My Mac", "model": "qwen3:32b", "url": "http://localhost:11434/v1"}, ""},
 		"antigravity":         {"antigravity", m{}, "not supported yet"},
 		"copilot":             {"github_copilot", m{}, "not supported yet"},
@@ -68,6 +72,9 @@ func TestAgentProviderPatch(t *testing.T) {
 		"two-line name":       {"anthropic", m{"name": "a\nb", "model": "c", "secret": key}, "name must be one line"},
 		"no model":            {"anthropic", m{"name": "n", "secret": key}, "model is required"},
 		"no key":              {"anthropic", m{"name": "n", "model": "c"}, "secret is required"},
+		"no key, own address": {"anthropic", m{"name": "n", "model": "c", "url": "https://API.anthropic.com/"}, "secret is required"},
+		"unknown auth":        {"anthropic", m{"name": "n", "model": "c", "secret": key, "auth": "zzsecretzz"}, "auth must be"},
+		"auth, other kind":    {"openai_compatible", m{"name": "n", "model": "c", "url": "http://h", "auth": "bearer"}, "auth can only"},
 		"no url":              {"openai_compatible", m{"name": "n", "model": "c"}, "base_url is required"},
 		"subscription":        {"anthropic", m{"name": "n", "model": "c", "secret": "sk-ant-oat01-zzsecretzz"}, "subscription"},
 		"subscription, other": {"openai_compatible", m{"name": "n", "model": "c", "url": "http://h", "secret": `{"claudeAiOauth":"zzsecretzz"}`}, "subscription"},
@@ -99,6 +106,13 @@ func TestAgentProviderPatch(t *testing.T) {
 			}
 			if p.BaseURL != tc.f["url"] || p.Secret.Reveal() != tc.f["secret"] || (p.Secret != "") != (p.Generation == 1) {
 				t.Errorf("provider = %+v", p)
+			}
+			wantAuth := tc.f["auth"]
+			if wantAuth == "" && tc.kind == AgentProviderAnthropic {
+				wantAuth = "api_key"
+			}
+			if string(p.Auth) != wantAuth {
+				t.Errorf("auth = %q, want %q", p.Auth, wantAuth)
 			}
 			if tc.f["ca"] != "" && p.CACert != cert+cert {
 				t.Errorf("ca_cert = %q", p.CACert)

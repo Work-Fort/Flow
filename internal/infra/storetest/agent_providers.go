@@ -52,6 +52,7 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 			t.Fatalf("empty list = %v, %v", list, err)
 		}
 		p := AgentProvider("b")
+		p.Kind, p.Auth = domain.AgentProviderAnthropic, domain.AgentProviderAuthBearer
 		if err := s.CreateAgentProvider(ctx, p); err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +96,18 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Model: &empty}); !errors.Is(err, domain.ErrValidation) {
 			t.Fatalf("invalid: %v", err)
+		}
+		gw := AgentProvider("gw")
+		gw.Kind, gw.Auth, gw.CACert = domain.AgentProviderAnthropic, domain.AgentProviderAuthAPIKey, ""
+		if err := s.CreateAgentProvider(ctx, gw); err != nil {
+			t.Fatal(err)
+		}
+		bearer := domain.AgentProviderAuthBearer
+		if _, err := s.UpdateAgentProvider(ctx, "gw", &domain.AgentProviderPatch{Auth: &bearer}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err = s.GetAgentProvider(ctx, "gw"); err != nil || got.Auth != bearer || got.Secret != "secret-gw" || got.BaseURL != gw.BaseURL {
+			t.Fatalf("new auth = %+v, %v", got, err)
 		}
 		used := "name-b"
 		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Name: &used}); !errors.Is(err, domain.ErrAlreadyExists) {

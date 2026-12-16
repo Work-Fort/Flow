@@ -8,6 +8,7 @@ CREATE TABLE agent_providers (
     kind       TEXT NOT NULL,
     model      TEXT NOT NULL DEFAULT '',
     base_url   TEXT NOT NULL DEFAULT '',
+    auth       TEXT NOT NULL DEFAULT '',
     ca_cert    TEXT NOT NULL DEFAULT '',
     secret     TEXT NOT NULL DEFAULT '',
     generation INTEGER NOT NULL DEFAULT 0,
