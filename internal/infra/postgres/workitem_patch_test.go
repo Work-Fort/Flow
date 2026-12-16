@@ -13,4 +13,5 @@ func TestWorkItemPatchAndUIConfig(t *testing.T) {
 
 func TestWorkerSpawnQueue(t *testing.T) {
 	storetest.RunWorkerSpawnQueue(t, openTestStore)
+	storetest.RunKeepWorkspace(t, openTestStore)
 }

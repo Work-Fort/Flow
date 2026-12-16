@@ -638,6 +638,46 @@ func TestTeardown(t *testing.T) {
 	}
 }
 
+func TestKeepWorkspace(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	m := newFakeMinter("flow")
+	d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })
+	if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
+		t.Fatal(err)
+	}
+	f.containers[testContainer].status = "exited"
+	f.calls = nil
+	for range 2 {
+		if err := d.ReleaseWorker(t.Context(), testItem, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.containers) != 0 || len(m.live) != 0 || len(f.volumes) != 1 {
+		t.Fatalf("after release: containers %v, keys %v, volumes %v; want only the workspace", f.containers, m.live, f.volumes)
+	}
+
+	spec := testSpec()
+	spec.KeepWorkspace = true
+	f.fail["POST /containers/cid2/start"] = 500
+	if _, err := d.SpawnWorker(t.Context(), spec); err == nil {
+		t.Fatal("started")
+	}
+	if len(f.containers) != 0 || len(f.volumes) != 1 {
+		t.Fatalf("after a failed start: containers %v, volumes %v", f.containers, f.volumes)
+	}
+	clear(f.fail)
+	f.seed(testContainer, "exited", map[string]string{labelWorkItem: testItem}) // never released
+	if _, err := d.SpawnWorker(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.containers[testContainer]; c == nil || c.status != "running" || c.body.HostConfig.Mounts[0].Source != testVolume {
+		t.Errorf("container = %+v", c)
+	}
+	if f.called("DELETE /volumes/") {
+		t.Error("the workspace was removed")
+	}
+}
+
 func TestTeardownErrors(t *testing.T) {
 	setup := func(t *testing.T) (*fakeEngine, *fakeMinter, *Driver) {
 		f, sock := newFakeEngine(t)

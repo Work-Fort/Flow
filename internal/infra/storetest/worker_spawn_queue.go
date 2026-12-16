@@ -11,6 +11,33 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
+// RunKeepWorkspace checks that the wish to keep a workspace is stored.
+func RunKeepWorkspace(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx, now := open(t), context.Background(), time.Now().UTC()
+	for _, keep := range []bool{true, false} {
+		q := &domain.QueuedSpawn{WorkItemID: "wi", InstanceID: "ins", Token: "t", QueuedAt: now, NextRetryAt: now, KeepWorkspace: keep}
+		if err := s.PutQueuedSpawn(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateQueuedSpawn(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetQueuedSpawn(ctx, "wi"); err != nil || got.KeepWorkspace != keep {
+			t.Errorf("queued spawn = %+v, %v; want keep %v", got, err, keep)
+		}
+		rec := &domain.WorkerTeardown{WorkItemID: "wi", InstanceID: "ins", Token: "t", NextRetryAt: now, KeepWorkspace: keep}
+		if err := s.PutWorkerTeardown(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateWorkerTeardown(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		if list, err := s.ListPendingWorkerTeardowns(ctx); err != nil || len(list) != 1 || list[0].KeepWorkspace != keep {
+			t.Errorf("teardowns = %+v, %v; want keep %v", list, err, keep)
+		}
+	}
+}
+
 // RunWorkerSpawnQueue runs the WorkerSpawnQueueStore contract tests.
 func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 	s, ctx := open(t), context.Background()

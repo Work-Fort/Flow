@@ -11,11 +11,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const agentProviderCols = "id, name, kind, model, base_url, auth, ca_cert, secret, generation, is_default, created_at, updated_at"
+const agentProviderCols = "id, name, kind, model, base_url, auth, ca_cert, secret, generation, status, status_changed_at, is_default, created_at, updated_at"
 
 func scanAgentProvider(row interface{ Scan(...any) error }) (*domain.AgentProvider, error) {
 	var p domain.AgentProvider
-	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Model, &p.BaseURL, &p.Auth, &p.CACert, &p.Secret, &p.Generation, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.Model, &p.BaseURL, &p.Auth, &p.CACert, &p.Secret, &p.Generation, &p.Status, &p.StatusChangedAt, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +65,9 @@ func (s *Store) CreateAgentProvider(ctx context.Context, p *domain.AgentProvider
 		p.IsDefault = others == 0
 		p.CreatedAt = domain.NormalizeTimestamp(time.Now())
 		p.UpdatedAt = p.CreatedAt
-		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, p.IsDefault, p.CreatedAt, p.UpdatedAt)
+		p.Status, p.StatusChangedAt = domain.AgentProviderReady, p.CreatedAt
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, string(p.Status), p.StatusChangedAt, p.IsDefault, p.CreatedAt, p.UpdatedAt)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
 		}
@@ -107,13 +108,17 @@ func (s *Store) UpdateAgentProvider(ctx context.Context, id string, patch *domai
 		if p, err = getAgentProvider(ctx, tx, id); err != nil {
 			return err
 		}
+		status := p.Status
 		if err := patch.Apply(p); err != nil {
 			return err
 		}
 		p.UpdatedAt = domain.NextUpdatedAt(p.UpdatedAt)
+		if p.Status != status {
+			p.StatusChangedAt = p.UpdatedAt
+		}
 		_, err = tx.ExecContext(ctx,
-			`UPDATE agent_providers SET name = $1, model = $2, base_url = $3, auth = $4, ca_cert = $5, secret = $6, generation = $7, updated_at = $8 WHERE id = $9`,
-			p.Name, p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, p.UpdatedAt, id)
+			`UPDATE agent_providers SET name = $1, model = $2, base_url = $3, auth = $4, ca_cert = $5, secret = $6, generation = $7, status = $8, status_changed_at = $9, updated_at = $10 WHERE id = $11`,
+			p.Name, p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, string(p.Status), p.StatusChangedAt, p.UpdatedAt, id)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: agent provider %q", domain.ErrAlreadyExists, p.Name)
 		}
@@ -126,6 +131,21 @@ func (s *Store) UpdateAgentProvider(ctx context.Context, id string, patch *domai
 		return nil, err
 	}
 	return p, nil
+}
+
+// MarkAgentProviderRejected implements domain.AgentProviderStore.
+func (s *Store) MarkAgentProviderRejected(ctx context.Context, id string, generation int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE agent_providers SET status = $1, status_changed_at = $2 WHERE id = $3 AND generation = $4 AND status <> $5`,
+		string(domain.AgentProviderKeyRejected), domain.NormalizeTimestamp(time.Now()), id, generation, string(domain.AgentProviderKeyRejected))
+	if err != nil {
+		return false, fmt.Errorf("mark agent provider rejected: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark agent provider rejected: %w", err)
+	}
+	return n > 0, nil
 }
 
 // DeleteAgentProvider implements domain.AgentProviderStore.

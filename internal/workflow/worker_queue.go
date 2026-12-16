@@ -91,38 +91,52 @@ func (s *Service) mustWaitForSlot(ctx context.Context, spec domain.WorkerSpec) b
 }
 
 // enqueueSpawn queues a worker start. cause is the capacity error of a first
-// attempt, a *missingProviderError, or nil when the start was not attempted
+// attempt, an unusableProviderError, or nil when the start was not attempted
 // because others are waiting.
 func (s *Service) enqueueSpawn(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, cause error) error {
-	ctx = context.WithoutCancel(ctx)
+	q, err := s.putQueuedSpawn(ctx, spec, cause)
+	if err != nil {
+		return err
+	}
+	s.spawnQueued(ctx, inst, q, transitionID, cause)
+	return nil
+}
+
+// putQueuedSpawn stores a queued start. The caller reports it with spawnQueued.
+func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, cause error) (*domain.QueuedSpawn, error) {
 	now := s.workers.now().UTC()
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(),
-		QueuedAt: now, NextRetryAt: now,
+		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}
 	}
-	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID}
-	var missing *missingProviderError
-	if errors.As(cause, &missing) {
-		q.WaitingFor, q.LastError = domain.SpawnWaitProvider, missing.Error()
+	var unusable unusableProviderError
+	if errors.As(cause, &unusable) {
+		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 	} else if cause != nil {
 		s.noteSpawnAttempt(q, cause)
 	}
+	q.Notified = cause != nil // spawnQueued posts it; a concurrent pass must not repeat it
+	if err := s.store.PutQueuedSpawn(context.WithoutCancel(ctx), q); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+// spawnQueued records a queued start and, with a cause, announces the wait.
+func (s *Service) spawnQueued(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn, transitionID string, cause error) {
+	ctx = context.WithoutCancel(ctx)
+	payload := map[string]any{"work_item_id": q.WorkItemID, "transition_id": transitionID}
 	if cause != nil {
-		q.Notified = true // posted below; a concurrent pass must not repeat it
 		payload["error"] = q.LastError
 	}
-	if err := s.store.PutQueuedSpawn(ctx, q); err != nil {
-		return err
-	}
 	log.Info("worker start queued", "work_item", q.WorkItemID, "waiting_for", cmp.Or(q.WaitingFor, "slot"), "nodes", q.Nodes)
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: q.InstanceID, Payload: mustMarshalJSON(payload)})
 	if cause != nil {
 		s.postWaitingNotice(ctx, q)
 	}
-	return nil
 }
 
 // noteSpawnAttempt updates q after an attempt that may succeed later.
@@ -164,7 +178,17 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 		return
 	}
 	channel := s.workerNotifyChannel(ctx, inst, cfg, item)
-	if q.WaitingFor == domain.SpawnWaitProvider {
+	switch q.WaitingFor {
+	case domain.SpawnWaitProviderKey:
+		kept := ""
+		if q.KeepWorkspace {
+			kept = " Its workspace is kept."
+		}
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as the key is replaced.%s\nReplace the key: in the app, or `flow providers update <name> --secret-file <file>` · Status: `flow items worker inspect %s`",
+			itemLabel(item), q.LastError, kept, item.ID))
+		return
+	case domain.SpawnWaitProvider:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
 			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as that provider is available.\nAdd a provider: `flow providers add` · Status: `flow items worker inspect %s`",
 			itemLabel(item), q.LastError, item.ID))
@@ -224,7 +248,7 @@ func (s *Service) retryQueuedSpawns(wake spawnWake) {
 
 // spawnQueuePass goes through the queue in order. Once a start finds its nodes
 // full, or is not due yet, later ones for the same nodes wait behind it. Starts
-// without an agent provider are skipped and hold nobody back.
+// without a usable agent provider are skipped and hold nobody back.
 func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 	queue, err := s.orderedSpawnQueue(ctx)
 	if err != nil {
@@ -261,20 +285,20 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 	}
 }
 
-// waitsForProvider reports whether a queued start has no agent provider to use,
+// waitsForProvider reports whether a queued start has no usable agent provider,
 // and updates q when that has changed. blocked are the nodes that earlier starts
 // wait for: one whose provider has arrived must not overtake those.
 func (s *Service) waitsForProvider(ctx context.Context, q *domain.QueuedSpawn, blocked map[string]bool) bool {
-	if !s.workersNeedProvider() && q.WaitingFor != domain.SpawnWaitProvider {
+	if !s.workersNeedProvider() && !q.WaitingFor.ForProvider() {
 		return false
 	}
 	_, err := s.currentSpec(ctx, domain.WorkerSpec{WorkItemID: q.WorkItemID})
-	var missing *missingProviderError
-	if errors.As(err, &missing) {
-		s.noteMissingProvider(ctx, q, missing)
+	var unusable unusableProviderError
+	if errors.As(err, &unusable) {
+		s.noteUnusableProvider(ctx, q, unusable)
 		return true
 	}
-	if q.WaitingFor == domain.SpawnWaitProvider {
+	if q.WaitingFor.ForProvider() {
 		q.WaitingFor, q.LastError = domain.SpawnWaitSlot, ""
 		if len(q.Nodes) == 0 {
 			q.Nodes = slices.Sorted(maps.Keys(blocked))
@@ -286,11 +310,14 @@ func (s *Service) waitsForProvider(ctx context.Context, q *domain.QueuedSpawn, b
 	return false // any other error is for attemptQueuedSpawn
 }
 
-// noteMissingProvider makes q wait for an agent provider.
-func (s *Service) noteMissingProvider(ctx context.Context, q *domain.QueuedSpawn, missing *missingProviderError) {
+// noteUnusableProvider makes q wait for a change of the agent providers.
+func (s *Service) noteUnusableProvider(ctx context.Context, q *domain.QueuedSpawn, unusable unusableProviderError) {
 	ctx = context.WithoutCancel(ctx)
-	if q.WaitingFor != domain.SpawnWaitProvider || q.LastError != missing.Error() {
-		q.WaitingFor, q.LastError = domain.SpawnWaitProvider, missing.Error()
+	if q.WaitingFor != unusable.waitsFor() || q.LastError != unusable.Error() {
+		if q.WaitingFor != unusable.waitsFor() && unusable.waitsFor() == domain.SpawnWaitProviderKey {
+			q.Notified = false // an earlier notice did not ask for a new key
+		}
+		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 		// Due at any time: looking for the provider again is cheap.
 		q.NextRetryAt = s.workers.now().UTC()
 		if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
@@ -343,10 +370,12 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		return spawnDropped
 	}
 
-	spec, err := s.currentSpec(ctx, s.workerSpec(cfg, inst, item, nil))
-	var missing *missingProviderError
-	if errors.As(err, &missing) { // removed since the pass looked
-		s.noteMissingProvider(ctx, q, missing)
+	base := s.workerSpec(cfg, inst, item, nil)
+	base.KeepWorkspace = q.KeepWorkspace
+	spec, err := s.currentSpec(ctx, base)
+	var unusable unusableProviderError
+	if errors.As(err, &unusable) { // changed since the pass looked
+		s.noteUnusableProvider(ctx, q, unusable)
 		return spawnDropped
 	}
 	if err != nil && !errors.Is(err, domain.ErrValidation) {
@@ -354,6 +383,15 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		return spawnDropped // still stored; tried again on the next pass
 	}
 	var h domain.WorkerHandle
+	var removeErr error
+	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr == nil {
+		if !rec.KeepWorkspace {
+			return spawnDropped // newer than q, and about to drop it
+		}
+		// Otherwise its retry would remove the new worker.
+		removeErr = s.attemptTeardown(ctx, inst, rec, "")
+		err = removeErr
+	}
 	if err == nil {
 		h, err = s.workers.launcher.SpawnWorker(ctx, spec)
 	}
@@ -362,7 +400,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
 		s.workerSpawned(ctx, inst, spec, "", h)
 		return spawnStarted
-	case errors.Is(err, domain.ErrWorkerCapacity),
+	case errors.Is(err, domain.ErrWorkerCapacity), removeErr != nil,
+		// A short outage must not cost the item its saved work.
+		q.KeepWorkspace && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// A node that was full and is now unreachable (e.g. restarting with
 		// a higher limit) must not cost the item its place.
 		q.Attempts > 0 && errors.Is(err, domain.ErrRuntimeUnavailable):

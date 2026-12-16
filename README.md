@@ -116,6 +116,12 @@ Responses, logs and audit events never contain the key.
   or ID, and `agent_model` next to it replaces the provider's model. Flow never falls back to another provider.
 - **No usable provider.** The start waits as `waiting_for_provider`, with one chat notice per item, and continues
   when a suitable provider is saved.
+- **Rejected key.** When a worker exits with code 77, its provider refused the key. The provider's `status` becomes
+  `key_rejected`, and all work that would start with it waits as `waiting_for_provider`, with one chat notice per item.
+  Workers of other providers keep running. Saving a key, or changing `base_url`, `auth` or `ca_cert`, sets the status
+  back to `ready` and starts the waiting work. A worker that had already run continues in its old workspace. If the
+  provider changed while the worker was still running, the work starts again at once. `ready` only means that no worker
+  has seen a rejection yet. Any other exit code, and 77 without an agent provider, is a crash and is not retried.
 - **Changes** apply to the next worker. Running workers keep what they started with.
 - **Deleting** is refused for the default while there are others, and while an instance or open work item names the
   provider. Renaming is refused while one uses the old name.

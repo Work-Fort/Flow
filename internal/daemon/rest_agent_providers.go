@@ -32,13 +32,15 @@ type agentProviderResponse struct {
 	IsDefault bool      `json:"is_default"`
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key."`
+	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key. key_rejected: the provider rejected the key, and work that uses it waits until secret, base_url, auth or ca_cert changes. More values may be added."`
+
+	StatusChangedAt time.Time `json:"status_changed_at"`
 }
 
 func agentProviderToResponse(p *domain.AgentProvider) agentProviderResponse {
 	return agentProviderResponse{
 		ID: p.ID, Name: p.Name, Kind: string(p.Kind), Model: p.Model, BaseURL: p.BaseURL, Auth: string(p.Auth),
-		IsDefault: p.IsDefault, HasSecret: p.Secret != "", UpdatedAt: p.UpdatedAt.UTC(), Status: "ready",
+		IsDefault: p.IsDefault, HasSecret: p.Secret != "", UpdatedAt: p.UpdatedAt.UTC(), Status: string(p.Status), StatusChangedAt: p.StatusChangedAt.UTC(),
 	}
 }
 

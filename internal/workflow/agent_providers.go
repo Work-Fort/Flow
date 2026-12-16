@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -163,6 +165,59 @@ func (s *Service) RemoveAgentProvider(ctx context.Context, id, actor string) err
 	return nil
 }
 
+// spawnedProvider returns the provider, and the generation of its settings, that
+// a worker_spawned event recorded. id is empty if the worker has none.
+func spawnedProvider(spawned *domain.AuditEvent) (id string, generation int64) {
+	var p struct {
+		ID         string `json:"agent_provider_id"`
+		Generation int64  `json:"agent_provider_generation"`
+	}
+	if spawned != nil {
+		_ = json.Unmarshal(spawned.Payload, &p)
+	}
+	return p.ID, p.Generation
+}
+
+// requeueRejectedWorker handles the death of a worker whose provider rejected
+// its key: the item keeps its workspace and waits for a new key, or starts again
+// at once if the provider has changed since the worker started. It runs on the
+// item's op queue.
+func (s *Service) requeueRejectedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, p deathPayload, providerID string, generation int64) {
+	marked, err := s.store.MarkAgentProviderRejected(ctx, providerID, generation)
+	if err != nil {
+		log.Warn("agent provider not marked as rejected; will retry", "work_item", item.ID, "err", err)
+		return // nothing is recorded yet, so the sweep comes back
+	}
+	spec := s.workerSpec(cfg, inst, item, nil)
+	spec.KeepWorkspace = true
+	var cause error
+	var unusable unusableProviderError
+	if _, err := s.currentSpec(ctx, spec); errors.As(err, &unusable) {
+		cause = unusable // any other error is for attemptQueuedSpawn
+	}
+
+	// Queue the start first: from then on nothing removes the workspace, even
+	// if Flow stops before the rest is done.
+	q, err := s.putQueuedSpawn(ctx, spec, cause)
+	if err != nil {
+		log.Warn("worker start not queued; will retry", "work_item", item.ID, "err", err)
+		return
+	}
+	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerExited, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	log.Warn("agent provider rejected the key of a worker", "work_item", item.ID, "agent_provider", providerID, "replaced_meanwhile", cause == nil)
+	if marked {
+		payload := map[string]any{"agent_provider_id": providerID, "work_item_id": item.ID}
+		if prov, err := s.store.GetAgentProvider(ctx, providerID); err == nil {
+			payload["name"], payload["kind"] = prov.Name, prov.Kind
+		}
+		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventAgentProviderKeyRejected, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
+	}
+	s.spawnQueued(ctx, inst, q, "", cause)
+	_ = s.attemptTeardown(ctx, inst, rec, "")
+	s.retryQueuedSpawns(spawnWake{}) // also tells the other waiting items
+}
+
 // agentProviderChanged records a change and retries the starts that wait for a
 // provider.
 func (s *Service) agentProviderChanged(ctx context.Context, event domain.AuditEventType, p *domain.AgentProvider, actor string) {
@@ -283,6 +338,24 @@ func (s *Service) checkAgentOverride(ctx context.Context, provider, model string
 // one it was told to use, or empty for the default.
 type missingProviderError struct{ ref string }
 
+// unusableProviderError is an error that ends when someone changes the agent
+// providers, so a worker start waits instead of failing.
+type unusableProviderError interface {
+	error
+	waitsFor() domain.SpawnWait
+}
+
+func (e *missingProviderError) waitsFor() domain.SpawnWait { return domain.SpawnWaitProvider }
+
+// rejectedKeyError means that the provider to use has rejected its API key.
+type rejectedKeyError struct{ name string }
+
+func (e *rejectedKeyError) waitsFor() domain.SpawnWait { return domain.SpawnWaitProviderKey }
+
+func (e *rejectedKeyError) Error() string {
+	return fmt.Sprintf("agent provider %q rejected its API key", e.name)
+}
+
 func (e *missingProviderError) Error() string {
 	if e.ref == "" {
 		return "no agent provider is set up"
@@ -325,7 +398,8 @@ func (s *Service) chooseAgentProvider(ctx context.Context, cfg runtimeInstanceCo
 }
 
 // currentSpec returns the spec to start a work item's worker with now. Outside
-// local mode that is spec itself.
+// local mode that is spec itself. An unusableProviderError means that the start
+// has to wait.
 func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, error) {
 	if s.agentProviderConfig() == nil {
 		return spec, nil
@@ -341,7 +415,12 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 	if err != nil {
 		return spec, err
 	}
+	if p.Status == domain.AgentProviderKeyRejected {
+		return spec, &rejectedKeyError{name: p.Name}
+	}
+	keep := spec.KeepWorkspace
 	spec = s.workerSpec(cfg, inst, item, p)
+	spec.KeepWorkspace = keep
 	if spec.Image == "" {
 		return spec, fmt.Errorf("%w: no worker image for %s providers; set --local-openai-worker-image", domain.ErrValidation, p.Kind)
 	}

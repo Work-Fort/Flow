@@ -45,7 +45,7 @@ flow policy import permissions.hujson  # policy:super_admin
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the last 200 lines of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
-flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider), last exit, spawn errors
+flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key), last exit, spawn errors
 flow items worker inspect <item-id> [--json]
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved crash log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
@@ -59,7 +59,7 @@ Reading needs `work_item:read` on the item's project; `restart` and `stop` need 
 Model services and API keys for workers when Flow runs with `--worker-runtime=local`. Reading needs `provider:read`, changing needs `provider:manage`; workers have neither. Give the API key as a file or on stdin (`-`), never as an argument.
 
 ```sh
-flow providers list [--json]
+flow providers list [--json]   # STATUS: ready, or key_rejected = the provider refused the key; work that uses it waits
 flow providers add <name> --kind anthropic --model <model> --secret-file <file>
 flow providers add <name> --kind anthropic --model <model> --base-url <url> --auth bearer [--secret-file <file>]  # Anthropic-compatible server
 flow providers add <name> --kind openai_compatible --model <model> --base-url http://localhost:11434/v1 [--secret-file -] [--ca-cert-file ca.pem]
@@ -67,6 +67,8 @@ flow providers update <name-or-id> [--name n] [--model m] [--base-url u] [--auth
 flow providers set-default <name-or-id>
 flow providers delete <name-or-id>   # refused for the default while others exist, and while an instance or open item names it
 ```
+
+After `key_rejected`, save a new key with `flow providers update <name-or-id> --secret-file <file>`. The waiting work then starts by itself, so do not restart it: `restart` discards the saved workspace. A changed base URL, auth or CA certificate also clears the status; a new name, model or default does not.
 
 Claude subscription sign-ins are refused. To choose a provider per item or instance, see flow-sdlc.
 

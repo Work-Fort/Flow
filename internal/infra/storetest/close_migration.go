@@ -36,6 +36,8 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		exec(`DROP TABLE agent_providers`)
 		exec(`DROP TABLE agent_network`)
 		exec(`ALTER TABLE worker_spawn_queue DROP COLUMN waiting_for`)
+		exec(`ALTER TABLE worker_spawn_queue DROP COLUMN keep_workspace`)
+		exec(`ALTER TABLE worker_teardowns DROP COLUMN keep_workspace`)
 		exec(`DELETE FROM goose_db_version WHERE version_id >= 16`)
 	}
 	template := func(s domain.Store) *domain.WorkflowTemplate {

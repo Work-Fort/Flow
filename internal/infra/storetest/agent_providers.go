@@ -58,10 +58,10 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		create(t, s, "a")
 		got, err := s.GetAgentProvider(ctx, "b")
-		if err != nil || got.UpdatedAt.IsZero() || !got.UpdatedAt.Equal(p.UpdatedAt) {
+		if err != nil || got.UpdatedAt.IsZero() || !got.UpdatedAt.Equal(p.UpdatedAt) || !got.StatusChangedAt.Equal(p.StatusChangedAt) {
 			t.Fatalf("get = %+v, %v", got, err)
 		}
-		got.CreatedAt, got.UpdatedAt = p.CreatedAt, p.UpdatedAt
+		got.CreatedAt, got.UpdatedAt, got.StatusChangedAt = p.CreatedAt, p.UpdatedAt, p.StatusChangedAt
 		if !reflect.DeepEqual(got, p) {
 			t.Fatalf("got %+v, want %+v", got, p)
 		}
@@ -85,14 +85,14 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		model, secret := "m2", domain.Secret("new")
 		empty := "" // the test certificate is not a real one
 		got, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Model: &model, CACert: &empty})
-		if err != nil || got.Model != "m2" || got.Secret != "secret-a" || got.Generation != 1 || !got.UpdatedAt.After(before.UpdatedAt) {
-			t.Fatalf("new model = %+v, %v; want the same secret and generation", got, err)
+		if err != nil || got.Model != "m2" || got.Secret != "secret-a" || got.Generation != 2 || !got.UpdatedAt.After(before.UpdatedAt) {
+			t.Fatalf("new model = %+v, %v; want the same secret, and generation 2 for the certificate", got, err)
 		}
 		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Secret: &secret}); err != nil {
 			t.Fatal(err)
 		}
-		if got, err = s.GetAgentProvider(ctx, "a"); err != nil || got.Secret != "new" || got.Generation != 2 || got.Model != "m2" || !got.IsDefault {
-			t.Fatalf("new secret = %+v, %v; want generation 2", got, err)
+		if got, err = s.GetAgentProvider(ctx, "a"); err != nil || got.Secret != "new" || got.Generation != 3 || got.Model != "m2" || !got.IsDefault {
+			t.Fatalf("new secret = %+v, %v; want generation 3", got, err)
 		}
 		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Model: &empty}); !errors.Is(err, domain.ErrValidation) {
 			t.Fatalf("invalid: %v", err)
@@ -116,6 +116,64 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		if _, err := s.UpdateAgentProvider(ctx, "x", &domain.AgentProviderPatch{Model: &model}); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("missing: %v", err)
 		}
+	})
+
+	t.Run("rejected key", func(t *testing.T) {
+		s := open(t)
+		create(t, s, "a", "b")
+		mark := func(id string, generation int64, want bool) {
+			t.Helper()
+			if got, err := s.MarkAgentProviderRejected(ctx, id, generation); err != nil || got != want {
+				t.Fatalf("mark %s at %d = %v, %v; want %v", id, generation, got, err, want)
+			}
+		}
+		status := func(id string, want domain.AgentProviderStatus) *domain.AgentProvider {
+			t.Helper()
+			p, err := s.GetAgentProvider(ctx, id)
+			if err != nil || p.Status != want {
+				t.Fatalf("%s = %+v, %v; want %s", id, p, err, want)
+			}
+			return p
+		}
+		created := status("a", domain.AgentProviderReady)
+		if !created.StatusChangedAt.Equal(created.CreatedAt) {
+			t.Errorf("status changed at %v, created at %v", created.StatusChangedAt, created.CreatedAt)
+		}
+		mark("x", 1, false)
+		mark("a", 0, false)
+		status("a", domain.AgentProviderReady)
+		mark("a", 1, true)
+		rejected := status("a", domain.AgentProviderKeyRejected)
+		if rejected.StatusChangedAt.Before(created.StatusChangedAt) || !rejected.UpdatedAt.Equal(created.UpdatedAt) {
+			t.Errorf("rejected = %+v", rejected)
+		}
+		mark("a", 1, false)
+		status("b", domain.AgentProviderReady)
+
+		name, empty, secret := "renamed", "", domain.Secret("new")
+		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{CACert: &empty}); err != nil {
+			t.Fatal(err)
+		}
+		status("a", domain.AgentProviderReady) // the test certificate had to go anyway
+		mark("a", 2, true)
+		rejected = status("a", domain.AgentProviderKeyRejected)
+		if err := s.SetDefaultAgentProvider(ctx, "a"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+		if p := status("a", domain.AgentProviderKeyRejected); !p.StatusChangedAt.Equal(rejected.StatusChangedAt) {
+			t.Error("renaming changed the time of the rejection")
+		}
+		if _, err := s.UpdateAgentProvider(ctx, "a", &domain.AgentProviderPatch{Secret: &secret}); err != nil {
+			t.Fatal(err)
+		}
+		if p := status("a", domain.AgentProviderReady); !p.StatusChangedAt.Equal(p.UpdatedAt) {
+			t.Errorf("ready = %+v", p)
+		}
+		mark("a", 2, false) // an older worker
+		status("a", domain.AgentProviderReady)
 	})
 
 	t.Run("default and delete", func(t *testing.T) {
