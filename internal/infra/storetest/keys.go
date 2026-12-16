@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // RunObjectKeys checks the keys of projects, vocabularies, templates and
@@ -152,6 +153,59 @@ func RunObjectKeys(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Errorf("instance update to a taken key: err = %v", err)
 	}
 
+	// Names that give no valid key fall back; a derived key is always valid,
+	// so later updates of the object keep working.
+	for i, c := range []struct{ name, want string }{
+		{"_ deploy", "deploy"}, {"_-foo", "foo"}, {"-x", "x"}, {"__", "template"}, {"prj_alpha", "template-2"},
+	} {
+		name, want := c.name, c.want
+		x := tmpl(fmt.Sprintf("tpl_n%d", i), name, "")
+		mustOK(s.CreateTemplate(ctx, x))
+		if x.Key != want {
+			t.Errorf("template named %q key = %q, want %q", name, x.Key, want)
+		}
+		x.Key = ""
+		mustOK(s.UpdateTemplate(ctx, x))
+	}
+	if err := s.CreateTemplate(ctx, tmpl("tpl_idshaped", "Other", "tpl_other")); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("ID-shaped template key: err = %v, want ErrValidation", err)
+	}
+
+	// Built-in templates get their fixed keys; a user's template that holds
+	// one first is moved aside.
+	mustOK(s.CreateTemplate(ctx, tmpl("tpl_user_df", "Mine", "dual-forge-sdlc")))
+	mustOK(workflow.SeedBuiltinTemplates(ctx, s))
+	for id, key := range domain.BuiltinTemplateKeys {
+		if got, err := s.GetTemplateByKey(ctx, key); err != nil || got.ID != id {
+			t.Errorf("GetTemplateByKey(%q) = %v, %v; want built-in %s", key, got, err, id)
+		}
+	}
+	if got, _ := s.GetTemplate(ctx, "tpl_user_df"); got.Key != "dual-forge-sdlc-2" {
+		t.Errorf("user template holding a built-in key now has %q, want dual-forge-sdlc-2", got.Key)
+	}
+
+	// A create without a key racing creates with that key explicitly never
+	// fails: it falls back to a suffix.
+	for n := range 4 {
+		var wg sync.WaitGroup
+		var errExplicit, errDerived error
+		explicit := tmpl(fmt.Sprintf("tpl_race_e%d", n), "Other", fmt.Sprintf("race-%d", n))
+		derived := tmpl(fmt.Sprintf("tpl_race_d%d", n), fmt.Sprintf("Race %d", n), "")
+		wg.Add(2)
+		go func() { defer wg.Done(); errExplicit = s.CreateTemplate(ctx, explicit) }()
+		go func() { defer wg.Done(); errDerived = s.CreateTemplate(ctx, derived) }()
+		wg.Wait()
+		if errDerived != nil {
+			t.Errorf("derived create racing an explicit key: %v", errDerived)
+		}
+		if errExplicit != nil && !errors.Is(errExplicit, domain.ErrAlreadyExists) {
+			t.Errorf("explicit create: %v", errExplicit)
+		}
+		if errExplicit == nil && derived.Key == explicit.Key {
+			t.Errorf("both creates got key %q", derived.Key)
+		}
+	}
+
 	// Same-named objects created at once all get their own key.
 	const burst = 8
 	var wg sync.WaitGroup
@@ -179,11 +233,11 @@ func RunObjectKeys(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 }
 
-// RunKeyBackfill checks that upgrading to migration 023 gives every existing
+// RunKeyBackfill checks that upgrading to migration 024 gives every existing
 // project, vocabulary, template and instance a key from its name, with numeric
 // suffixes for names that collide (the oldest row keeps the plain key), and
 // that it never fails on existing data. db is the store's database; open opens
-// (and migrates) the store. forget undoes migration 023 so the next open runs
+// (and migrates) the store. forget undoes migration 024 so the next open runs
 // it again.
 func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store, forget func(t *testing.T)) {
 	ctx := context.Background()
@@ -203,6 +257,11 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 		id := []string{"tpl_e", "tpl_d", "tpl_c", "tpl_b", "tpl_a"}[i]
 		mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: id, Name: name, Version: 1, CreatedAt: at(10 - i), UpdatedAt: at(10 - i)}))
 	}
+	// A user's template named like a built-in, older than the built-in.
+	mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_user_ar", Name: "access-request", Version: 1, CreatedAt: at(-2), UpdatedAt: at(-2)}))
+	mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_builtin_access_request", Name: "Access Request", Version: 1, CreatedAt: at(-1), UpdatedAt: at(-1)}))
+	mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_us", Name: "_ deploy", Version: 1, CreatedAt: at(20), UpdatedAt: at(20)}))
+	mustOK(s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_idlike", Name: "tpl_x", Version: 1, CreatedAt: at(21), UpdatedAt: at(21)}))
 	mustOK(s.CreateProject(ctx, &domain.Project{ID: "prj_1", Name: "Flow", ChannelName: "flow", VocabularyID: "voc_1", CreatedAt: at(1)}))
 	mustOK(s.CreateProject(ctx, &domain.Project{ID: "prj_2", Name: "flow!", ChannelName: "flow2", VocabularyID: "voc_1", CreatedAt: at(2)}))
 	for i, id := range []string{"ins_1", "ins_2", "ins_3"} {
@@ -216,6 +275,9 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 		// tpl_a "Queue 2" is the oldest; "queue-2" is then taken when tpl_d
 		// ("queue!", third oldest) would get it, so it goes on to -3.
 		"tpl_a": "queue-2", "tpl_b": "template", "tpl_c": "queue", "tpl_d": "queue-3", "tpl_e": "queue-4",
+		// The built-in takes its fixed key from the older user template.
+		"tpl_builtin_access_request": "access-request", "tpl_user_ar": "access-request-2",
+		"tpl_us": "deploy", "tpl_idlike": "template-2",
 	}
 	for id, key := range want {
 		got, err := upgraded.GetTemplate(ctx, id)
@@ -259,7 +321,7 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 	}
 }
 
-// ForgetObjectKeys lists the statements that undo migration 023 (object
+// ForgetObjectKeys lists the statements that undo migration 024 (object
 // keys), for tests that rerun migrations from before it.
 var ForgetObjectKeys = []string{
 	`DROP INDEX workflow_instances_key_idx`,

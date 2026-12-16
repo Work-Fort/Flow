@@ -167,19 +167,22 @@ func (a *AuthzService) ResolveProjectByName(ctx context.Context, name string) po
 	return policy.RefOf(p)
 }
 
-// FindProject loads the project that a person named by ID or name. An ID wins
-// over a project that has it as its name. Empty input is a global operation; an
-// unknown project is an error.
+// FindProject loads the project that a person named by ID, key or name, in
+// that order: an ID wins over a key, and a key over a project that has it as
+// its name. Empty input is a global operation; an unknown project is an error.
 func (a *AuthzService) FindProject(ctx context.Context, idOrName string) (policy.ProjectRef, error) {
 	if idOrName == "" {
 		return policy.ProjectRef{}, nil
 	}
 	p, err := a.store.GetProject(ctx, idOrName)
 	if errors.Is(err, domain.ErrNotFound) {
+		p, err = a.store.GetProjectByKey(ctx, idOrName)
+	}
+	if errors.Is(err, domain.ErrNotFound) {
 		p, err = a.store.GetProjectByName(ctx, idOrName)
 	}
 	if errors.Is(err, domain.ErrNotFound) {
-		return policy.ProjectRef{}, fmt.Errorf("%w: no project has the ID or name %q", domain.ErrNotFound, idOrName)
+		return policy.ProjectRef{}, fmt.Errorf("%w: no project has the ID, key or name %q", domain.ErrNotFound, idOrName)
 	}
 	return policy.RefOf(p), err
 }

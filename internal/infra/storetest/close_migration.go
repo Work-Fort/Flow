@@ -120,7 +120,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	if err := goose.DownTo(db, "migrations", 15); err != nil {
 		t.Fatal(err)
 	}
-	// The store reads columns of later migrations (such as 023's keys), so
+	// The store reads columns of later migrations (such as 024's keys), so
 	// read the downgraded database directly.
 	if got := markedInDB(t, db); got != "trn_df_gate_close" {
 		t.Errorf("close transitions after going down = %q", got)

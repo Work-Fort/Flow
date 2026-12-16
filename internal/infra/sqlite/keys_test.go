@@ -12,7 +12,7 @@ import (
 
 func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
 
-func TestMigration023_KeyBackfill(t *testing.T) {
+func TestMigration024_KeyBackfill(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")
 	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -20,7 +20,7 @@ func TestMigration023_KeyBackfill(t *testing.T) {
 	}
 	defer db.Close()
 	forget := func(t *testing.T) {
-		for _, q := range append(storetest.ForgetObjectKeys, `DELETE FROM goose_db_version WHERE version_id >= 23`) {
+		for _, q := range append(storetest.ForgetObjectKeys, `DELETE FROM goose_db_version WHERE version_id >= 24`) {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatalf("%s: %v", q, err)
 			}

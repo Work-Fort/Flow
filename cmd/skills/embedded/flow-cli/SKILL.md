@@ -19,7 +19,7 @@ Token and credentials files are re-read dynamically on each command and accept r
 
 ## IDs and keys
 
-Projects, vocabularies, templates and instances have a stable `key` (lowercase letters, digits, `-`, `_`; unique per kind) next to their ID. Every command that takes one of them takes its ID or its key (an ID wins), and `--transition` takes a transition's ID or its key in the item's template. `create` derives a key from the name unless you pass `--key`.
+Projects, vocabularies, templates and instances have a stable `key` (lowercase letters, digits, `-`, `_`; unique per kind; never starting with an ID prefix such as `prj_` or `tpl_`) next to their ID. Every command that takes one of them takes its ID or its key (an ID wins), and `--transition` takes a transition's ID or its key in the item's template. `create` derives a key from the name unless you pass `--key`.
 
 ## Common Verbs
 

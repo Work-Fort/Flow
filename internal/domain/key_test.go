@@ -14,6 +14,13 @@ func TestKeyFromName(t *testing.T) {
 		"flow":                  "flow",
 		"snake_case_name":       "snake_case_name",
 		"__lead":                "lead",
+		"_ x":                   "x",
+		"_-foo":                 "foo",
+		"-x":                    "x",
+		"__":                    "fallback",
+		"_ deploy":              "deploy",
+		"prj_alpha":             "fallback",
+		"TPL Builtin":           "tpl-builtin",
 		"Ünïcode 2":             "n-code-2",
 		"!!!":                   "fallback",
 		"":                      "fallback",
@@ -38,7 +45,7 @@ func TestValidateKey(t *testing.T) {
 			t.Errorf("ValidateKey(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "-a", "_a", "Upper", "has space", "dot.ted", strings.Repeat("x", MaxKeyLength+1)} {
+	for _, bad := range []string{"", "-a", "_a", "Upper", "has space", "dot.ted", "prj_x", "tpl_builtin_access_request", "wi_1", "voc_a", "ins_b", "stp_c", "trn_d", strings.Repeat("x", MaxKeyLength+1)} {
 		if err := ValidateKey(bad); !errors.Is(err, ErrValidation) {
 			t.Errorf("ValidateKey(%q) = %v, want ErrValidation", bad, err)
 		}
@@ -51,5 +58,20 @@ func TestKeyCandidate(t *testing.T) {
 	}
 	if got := KeyCandidate("flow", 3); got != "flow-3" {
 		t.Errorf("third candidate = %q", got)
+	}
+}
+
+func TestDeriveKey(t *testing.T) {
+	taken := map[string]bool{"flow": true, "flow-2": true}
+	got, err := DeriveKey("Flow", "fallback", func(k string) bool { return taken[k] })
+	if err != nil || got != "flow-3" {
+		t.Errorf("DeriveKey = %q, %v; want flow-3", got, err)
+	}
+	got, err = DeriveKey("_ x", "fallback", func(string) bool { return false })
+	if err != nil || got != "x" {
+		t.Errorf("DeriveKey(_ x) = %q, %v; want x", got, err)
+	}
+	if _, err := DeriveKey("!!!", "-bad", func(string) bool { return false }); !errors.Is(err, ErrValidation) {
+		t.Errorf("DeriveKey with an invalid fallback = %v, want ErrValidation", err)
 	}
 }

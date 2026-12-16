@@ -1,5 +1,5 @@
 -- +goose Up
--- 023_object_keys.sql: a stable key for every object config files declare.
+-- 024_object_keys.sql: a stable key for every object config files declare.
 -- Steps and transitions already have one (unique per template). Existing rows
 -- start with an empty key; the store fills them in from their names right
 -- after migrating (see backfillKeys), adding a numeric suffix to names that

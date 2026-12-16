@@ -188,6 +188,12 @@ func (s *Store) UpdateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if i.Key != "" {
+		// Explicit keys take the same lock as derived ones (see lockKeys).
+		if err := lockKeys(ctx, tx, "workflow_instances"); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.ExecContext(ctx,
 		`UPDATE workflow_instances SET name = $1, status = $2, ui_config = $3, updated_at = NOW(), key = COALESCE(NULLIF($5, ''), key) WHERE id = $4`,

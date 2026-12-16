@@ -270,3 +270,34 @@ func TestPolicyProjectNamedLikeAnID(t *testing.T) {
 		t.Errorf("unknown project = %d, want 403", rr.Code)
 	}
 }
+
+func TestFindProjectByIDKeyOrName(t *testing.T) {
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc_sdlc", Name: "sdlc"}); err != nil {
+		t.Fatal(err)
+	}
+	// prj_b is named like prj_a's key: the key wins over the name.
+	for _, p := range []*domain.Project{
+		{ID: "prj_a", Name: "Alpha", Key: "alpha-key", ChannelName: "a", VocabularyID: "voc_sdlc"},
+		{ID: "prj_b", Name: "alpha-key", Key: "beta", ChannelName: "b", VocabularyID: "voc_sdlc"},
+	} {
+		if err := store.CreateProject(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := NewAuthzService(store, nil)
+	for ref, want := range map[string]string{"prj_a": "prj_a", "alpha-key": "prj_a", "beta": "prj_b", "Alpha": "prj_a"} {
+		got, err := a.FindProject(ctx, ref)
+		if err != nil || got.ID != want {
+			t.Errorf("FindProject(%q) = %+v, %v; want %s", ref, got, err, want)
+		}
+	}
+	if _, err := a.FindProject(ctx, "nope"); err == nil {
+		t.Error("FindProject(nope) found a project")
+	}
+}

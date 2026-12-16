@@ -86,7 +86,17 @@ func (s *Store) UpdateProject(ctx context.Context, p *domain.Project) error {
 		}
 	}
 	p.UpdatedAt = time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if p.Key != "" {
+		if err := lockKeys(ctx, tx, "projects"); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE projects SET name=$1, description=$2, template_id=$3, channel_name=$4, vocabulary_id=$5, retention_days=$6, updated_at=$7, key=COALESCE(NULLIF($9, ''), key) WHERE id=$8`,
 		p.Name, p.Description, p.TemplateID, p.ChannelName, p.VocabularyID, p.RetentionDays, p.UpdatedAt, p.ID, p.Key)
 	if err != nil {
@@ -99,7 +109,7 @@ func (s *Store) UpdateProject(ctx context.Context, p *domain.Project) error {
 	if n == 0 {
 		return fmt.Errorf("%w: project %s", domain.ErrNotFound, p.ID)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {

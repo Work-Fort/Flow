@@ -318,6 +318,12 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if t.Key != "" {
+		// Explicit keys take the same lock as derived ones (see lockKeys).
+		if err := lockKeys(ctx, tx, "workflow_templates"); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.ExecContext(ctx,
 		"UPDATE workflow_templates SET name = $1, description = $2, version = $3, ui_config = $4, updated_at = NOW(), key = COALESCE(NULLIF($6, ''), key) WHERE id = $5",
