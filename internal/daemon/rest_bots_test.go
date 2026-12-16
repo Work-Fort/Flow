@@ -205,6 +205,7 @@ func (*minimalBotStore) ListQueuedSpawns(context.Context) ([]*domain.QueuedSpawn
 }
 func (*minimalBotStore) UpdateQueuedSpawn(context.Context, *domain.QueuedSpawn) error { return nil }
 func (*minimalBotStore) DeleteQueuedSpawn(context.Context, string) error              { return nil }
+func (*minimalBotStore) DeleteQueuedSpawnToken(context.Context, string, string) error { return nil }
 
 func (*minimalBotStore) GetGitHubEventCursor(context.Context, string, string) (*domain.GitHubEventCursor, error) {
 	return nil, domain.ErrNotFound

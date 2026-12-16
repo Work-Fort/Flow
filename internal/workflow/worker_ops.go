@@ -175,6 +175,7 @@ type WorkerInfo struct {
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
 	// one of not_spawned, waiting_for_slot, waiting_for_provider, spawn_failed,
+	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
 	Live         *domain.WorkerStatus `json:"live,omitempty"`
@@ -188,7 +189,7 @@ type WorkerInfo struct {
 	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
 
 	// SpawnQueue is set while the worker waits for a free VM slot or an
-	// agent provider.
+	// agent provider, and while its start is pending.
 	SpawnQueue *WorkerQueueInfo `json:"spawn_queue,omitempty"`
 
 	// AgentProvider is the provider of the running worker, or else the one the
@@ -343,9 +344,13 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 	}
 
 	waiting := WorkerStateWaiting
+	starting := false
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
-		if q.WaitingFor.ForProvider() {
+		switch {
+		case q.WaitingFor.ForProvider():
 			waiting = WorkerStateWaitingProvider
+		case q.WaitingFor == domain.SpawnWaitStart:
+			waiting, starting = WorkerStateStartPending, true
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {
@@ -365,6 +370,11 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			}
 			if st.ExitReason != "" {
 				info.ExitReason = st.ExitReason
+			}
+			if starting {
+				// Created, or even running, but not recorded as started yet.
+				info.State = waiting
+				return info
 			}
 			if info.SpawnQueue == nil || !domain.WorkerStateDead(st.State) {
 				return info

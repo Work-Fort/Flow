@@ -214,7 +214,7 @@ type WorkerLogStore interface {
 }
 
 // WorkerSpawnQueueStore persists worker starts that wait for a free VM slot or
-// an agent provider.
+// an agent provider, and starts in progress.
 type WorkerSpawnQueueStore interface {
 	// PutQueuedSpawn inserts or replaces the record for a work item.
 	PutQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
@@ -227,6 +227,9 @@ type WorkerSpawnQueueStore interface {
 	UpdateQueuedSpawn(ctx context.Context, q *QueuedSpawn) error
 	// DeleteQueuedSpawn removes a work item's record, if any.
 	DeleteQueuedSpawn(ctx context.Context, workItemID string) error
+	// DeleteQueuedSpawnToken removes a work item's record if its token
+	// matches, so a start never removes the record of a newer one.
+	DeleteQueuedSpawnToken(ctx context.Context, workItemID, token string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

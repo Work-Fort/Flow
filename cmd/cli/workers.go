@@ -137,9 +137,10 @@ func (w workerVM) since() *time.Time {
 	return w.LastEventAt
 }
 
-// waiting reports whether the worker waits for a free VM slot or a provider.
+// waiting reports whether the worker waits for a free VM slot or a provider,
+// or for its start to end.
 func (w workerVM) waiting() bool {
-	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider")
+	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "start_pending")
 }
 
 // detail summarizes why a worker is not running.
@@ -151,6 +152,16 @@ func (w workerVM) detail() string {
 	if w.waiting() {
 		if w.State == "waiting_for_provider" {
 			return strings.Join(append(parts, w.SpawnQueue.LastError), "; ")
+		}
+		if w.State == "start_pending" {
+			parts = append(parts, "starting")
+			if w.SpawnQueue.Attempts > 0 {
+				parts = append(parts, fmt.Sprintf("resumed after a Flow restart; %d attempts", w.SpawnQueue.Attempts))
+			}
+			if w.SpawnQueue.LastError != "" {
+				parts = append(parts, w.SpawnQueue.LastError)
+			}
+			return strings.Join(parts, "; ")
 		}
 		parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
 		return strings.Join(parts, "; ") // the rest is about earlier workers
@@ -195,6 +206,18 @@ func newItemsWorkerCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "worker",
 		Short: "Inspect and control a work item's ephemeral worker",
+		Long: `Inspect and control a work item's ephemeral worker.
+
+Flow starts a worker when the item enters a worker step. The start is stored
+before it runs, so it survives a restart of Flow: while it runs, and after a
+restart until Flow has run it again, the worker's state is start_pending. A
+worker that was already running when Flow restarted is adopted, not replaced;
+anything else the start left behind is removed and the worker is started
+afresh. If the item left its worker steps meanwhile, the start is dropped and
+its VM and clones are removed. A start that has not ended a few minutes after
+it was requested, and does not wait for a free slot (waiting_for_slot) or an
+agent provider (waiting_for_provider), gets one notice in the item's notify
+channel.`,
 	}
 	cmd.AddCommand(
 		newItemsWorkerInspectCmd(opts),

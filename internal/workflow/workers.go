@@ -120,6 +120,12 @@ type workerState struct {
 	wg          sync.WaitGroup
 	mu          sync.Mutex
 	tail        map[string]chan struct{} // work item ID -> done signal of its latest queued op
+	// starting maps a work item ID to the token of the start record that an
+	// operation of this process runs, guarded by mu. A start record that is
+	// not in it was left behind by an earlier Flow process.
+	starting map[string]string
+	// startNoticeAfter is how long a start may take before Flow posts a notice.
+	startNoticeAfter time.Duration
 
 	// Spawn queue passes, guarded by mu: draining while one runs, wake and
 	// wakePending for the next one.
@@ -164,6 +170,8 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		return s
 	}
 	w := &workerState{launcher: launcher, defaults: defaults, tail: map[string]chan struct{}{},
+		starting:         map[string]string{},
+		startNoticeAfter: DefaultWorkerStartNoticeAfter,
 		watches:          map[string]*workerWatch{},
 		testing:          map[string]bool{},
 		testLimits:       defaultProviderTestLimits,
@@ -282,10 +290,16 @@ func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node s
 // running worker that is marked for teardown must never be reused. While other
 // items wait for a VM slot the new one joins the queue, and so it does while it
 // has no agent provider to use.
+//
+// The start is stored before it runs and the record is removed once its
+// outcome is stored, so a start that Flow stops in the middle of is run again
+// by the reconciler after a restart (see attemptQueuedSpawn).
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
+	token := s.putStart(spec)
 	s.runWorkerOp(spec.WorkItemID, func(ctx context.Context) {
+		defer s.forgetStart(ctx, spec.WorkItemID, token)
 		err := staleErr
 		if errors.Is(err, domain.ErrNotFound) {
 			err = nil
@@ -312,6 +326,49 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 	})
 }
 
+// putStart stores a start that is about to run and returns its token. A failure
+// is logged: the start still runs, but is lost if Flow stops before it ends.
+func (s *Service) putStart(spec domain.WorkerSpec) string {
+	w := s.workers
+	now := w.now().UTC()
+	q := &domain.QueuedSpawn{
+		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
+		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
+	}
+	if node := normalizeNode(spec.NodeURL); node != "" {
+		q.Nodes = []string{node}
+	}
+	// Owned before it is stored, so a queue pass never takes it for a leftover.
+	w.mu.Lock()
+	w.starting[q.WorkItemID] = q.Token
+	w.mu.Unlock()
+	if err := s.store.PutQueuedSpawn(context.Background(), q); err != nil {
+		log.Error("worker start not persisted; it is lost if Flow stops before it ends", "work_item", q.WorkItemID, "err", err)
+	}
+	return q.Token
+}
+
+// forgetStart removes the record of a start whose outcome is stored. A start
+// that now waits in the queue has a record with a new token, which stays.
+func (s *Service) forgetStart(ctx context.Context, itemID, token string) {
+	if err := s.store.DeleteQueuedSpawnToken(context.WithoutCancel(ctx), itemID, token); err != nil {
+		log.Warn("worker start record not removed; the start is checked again after a restart", "work_item", itemID, "err", err)
+	}
+	w := s.workers
+	w.mu.Lock()
+	if w.starting[itemID] == token {
+		delete(w.starting, itemID)
+	}
+	w.mu.Unlock()
+}
+
+// ownsStart reports whether an operation of this process runs the start q.
+func (w *workerState) ownsStart(q *domain.QueuedSpawn) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.starting[q.WorkItemID] == q.Token
+}
+
 // clearStaleWorker runs the teardown that was outstanding when a spawn was
 // requested, unless it has finished since.
 func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowInstance, stale *domain.WorkerTeardown, transitionID string) error {
@@ -331,11 +388,13 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 // attemptTeardown makes one attempt and records its outcome. The first attempt
 // stops the worker and saves its log. transitionID is empty for attempts made by the
 // reconciler. A start still queued for the item is older than the teardown, so
-// it is dropped, unless it is the reason to keep the workspace.
+// it is dropped, unless it is the reason to keep the workspace. A start in
+// progress is not: queueTeardown drops it when the item leaves its worker steps,
+// so any that is left was requested after the teardown and clears it first.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
 	remove := s.workers.launcher.TeardownWorker
 	if !rec.KeepWorkspace {
-		s.dropQueuedSpawn(ctx, rec.WorkItemID)
+		s.dropWaitingSpawn(ctx, rec.WorkItemID)
 	} else if s.workers.releaser != nil {
 		remove = s.workers.releaser.ReleaseWorker
 	}
@@ -601,15 +660,19 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 		s.spawnFailed(ctx, inst, spec, transitionID, err)
 		return
 	}
-	s.workerSpawned(ctx, inst, spec, transitionID, h)
+	s.workerSpawned(ctx, inst, spec, transitionID, h, false)
 }
 
-// workerSpawned records a successful spawn.
-func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle) {
-	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node)
+// workerSpawned records a successful spawn. adopted marks a worker that was
+// already running when Flow, after a restart, ran its start again.
+func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle, adopted bool) {
+	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node, "adopted", adopted)
 	payload := map[string]any{
 		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
+	}
+	if adopted {
+		payload["adopted"] = true
 	}
 	if spec.AgentProvider != "" {
 		payload["agent_provider"] = spec.AgentProvider
