@@ -53,11 +53,14 @@ type ServerConfig struct {
 	PylonServices PylonServices
 	// Sharkfin, when its BaseURL is set, addresses Sharkfin directly
 	// instead of discovering it through Pylon.
-	Sharkfin       sharkfininfra.Config
-	WebhookBaseURL string
-	Health         *HealthService
-	Store          domain.Store
-	Runtime        domain.RuntimeDriver
+	Sharkfin sharkfininfra.Config
+	// DefaultNotifyChannel, when set, gets the notices for which no channel is
+	// configured, instead of one named after the repository or project.
+	DefaultNotifyChannel string
+	WebhookBaseURL       string
+	Health               *HealthService
+	Store                domain.Store
+	Runtime              domain.RuntimeDriver
 	// Workers launches ephemeral per-work-item worker VMs for instances with
 	// a "runtime" integration config; nil disables the feature.
 	Workers domain.WorkerLauncher
@@ -168,7 +171,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		log.Info("sharkfin chat enabled", "mtls", cfg.Sharkfin.ClientCertFile != "", "api_key", cfg.Sharkfin.APIKey != "")
 	}
 
-	svc := workflow.New(cfg.Store, identityProvider)
+	svc := workflow.New(cfg.Store, identityProvider).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel)
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
@@ -281,6 +284,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		PylonURL:                cfg.PylonURL,
 		PylonServices:           cfg.PylonServices,
 		Sharkfin:                cfg.Sharkfin,
+		DefaultNotifyChannel:    cfg.DefaultNotifyChannel,
 		WebhookBaseURL:          cfg.WebhookBaseURL,
 		Health:                  cfg.Health,
 		Store:                   cfg.Store,

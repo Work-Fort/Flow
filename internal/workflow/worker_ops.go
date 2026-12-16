@@ -834,13 +834,15 @@ func boundTail(b []byte, maxLines, maxBytes int) string {
 
 // workerNotifyChannel picks the chat channel for worker notices: the item's
 // notify_channel field, the runtime config notify_channel, the chat
-// integration channel, the repository name (runtime.repo / item combine_repo /
-// combine.repo), then the bound project name.
+// integration channel, the default channel if there is one, the repository
+// name (runtime.repo / item combine_repo / combine.repo), then the bound
+// project name.
 func (s *Service) workerNotifyChannel(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem) string {
 	candidates := []func() string{
 		func() string { return stringField(item.Fields, "notify_channel") },
 		func() string { return cfg.NotifyChannel },
 		func() string { return instanceConfig(inst, "chat").Channel },
+		func() string { return s.defaultNotifyChannel },
 		func() string { return workerRepo(cfg, inst, item) },
 		func() string {
 			if inst == nil || inst.ProjectID == "" {

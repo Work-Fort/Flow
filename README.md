@@ -65,6 +65,21 @@ Worker containers run without the `NET_RAW` and `NET_ADMIN` capabilities and wit
 worker cannot intercept other traffic on the container network. This cannot be turned off. Tools that need raw
 sockets, such as some versions of `ping`, and setuid programs such as `sudo` do not work inside workers.
 
+Flow sets these variables for the keys. They hold paths and addresses, never a key:
+
+| Variable | Value |
+|----------|-------|
+| `FLOW_TOKEN_FILE`, `SHARKFIN_TOKEN_FILE`, `HIVE_TOKEN_FILE`, `COMBINE_TOKEN_FILE` | The service's key file. Only set for services the worker has a key for. |
+| `SHARKFIN_DAEMON` | Same as `SHARKFIN_URL`. |
+| `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>` | A credential helper, so that plain `git` signs in at `COMBINE_URL`, and nowhere else, with the Combine key. |
+
+Variables in an instance's `runtime` setting `env` win. If it sets `GIT_CONFIG_COUNT`, Flow leaves out all its git
+settings.
+
+Flow tells Hive which runtime a worker's key is for: `openai` with an agent provider, otherwise `acp`. This needs a
+Hive version that accepts `runtime` in `POST /v1/api-keys`. Hive v0.24.0 and older refuse it, and workers then do
+not start.
+
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
 #### Agent providers
@@ -127,7 +142,12 @@ never reads it in other modes.
   and vocabularies, and read and write work items.
 - Flags win over stored settings: `--oidc-issuer` replaces all stored sign-in settings, and any
   `--local-<service>-admin-key-file` or `--local-<service>-key-scopes` (or the admin key's environment variable)
-  replaces that service's stored peer.
+  replaces that service's stored peer for minting worker keys.
+- Flow's own connections to Combine (checking and publishing branches) and Sharkfin (notices) also use the stored
+  peers. `--combine-url` or `--sharkfin-url` replaces that service's connection as a whole: Flow then takes the key
+  from the flags too. Without the URL flag, the service's other connection flags are ignored.
+- With the stored Sharkfin connection, notices without a configured channel go to `general`, the only channel of a
+  new install.
 - The peers' admin keys are stored in plaintext, because Flow sends them. SQLite database files are set to mode
   `0600`. Protect a PostgreSQL database and all backups accordingly.
 - Flow still listens on `127.0.0.1` by default. In a container, set `--bind 0.0.0.0` so that workers can reach it.
@@ -155,7 +175,8 @@ and pings the Lead:
 Set `notify_channel` and `notify_mentions` (a handle or a list) in the instance's
 `runtime` config, or as fields on a work item to override them there; `[]` pings
 nobody. Without `notify_channel`, Flow uses the `chat` config's channel, then the
-repository name, then the project name. Without `notify_mentions`, the notice is
+repository name, then the project name. In local mode set up from a seed, `general`
+replaces the last two. Without `notify_mentions`, the notice is
 posted without a ping. GitHub events and workers do not have to be enabled.
 
 Posting never delays or fails the hand-in. Flow tries three times, then logs a

@@ -25,6 +25,8 @@ type Service struct {
 	forges   *domain.ForgeRegistry
 	workers  *workerState
 	handIns  handInNotices
+	// defaultNotifyChannel: see WithDefaultNotifyChannel.
+	defaultNotifyChannel string
 }
 
 // New creates a new Service. identity and chat may each be nil — if so,
@@ -36,6 +38,14 @@ func New(store domain.Store, identity domain.IdentityProvider) *Service {
 // WithChat sets the optional ChatProvider. Returns s for chaining.
 func (s *Service) WithChat(chat domain.ChatProvider) *Service {
 	s.chat = chat
+	return s
+}
+
+// WithDefaultNotifyChannel sends notices for which no channel is configured to
+// channel, instead of to one named after the repository or project. Empty keeps
+// that guess. Returns s for chaining.
+func (s *Service) WithDefaultNotifyChannel(channel string) *Service {
+	s.defaultNotifyChannel = channel
 	return s
 }
 

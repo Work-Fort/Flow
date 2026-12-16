@@ -27,11 +27,28 @@ const (
 type KeyMinter interface {
 	// Service names the service; it is also the key's file name.
 	Service() string
-	// Mint creates a key for principal and returns its plaintext.
-	Mint(ctx context.Context, principal string) (string, error)
+	// Mint creates a key for principal, whose worker runs runtime (one of the
+	// runtime constants), and returns its plaintext.
+	Mint(ctx context.Context, principal, runtime string) (string, error)
 	// Revoke revokes every key of principal. Having none is not an error.
 	Revoke(ctx context.Context, principal string) error
 }
+
+// Agent runtimes of a worker, as Hive names them.
+const (
+	runtimeACP    = "acp"    // adjutant-acp
+	runtimeOpenAI = "openai" // adjutant-openai, which agent providers need
+)
+
+func workerRuntime(spec domain.WorkerSpec) string {
+	if spec.AgentProvider != "" {
+		return runtimeOpenAI
+	}
+	return runtimeACP
+}
+
+// keyPath is where a worker finds its key of a service.
+func keyPath(service string) string { return path.Join(keysDir, service) }
 
 // workerPrincipal is the identity a work item's worker uses on every service.
 // Principals are hyphen-only: wi_ab12 becomes local-worker-wi-ab12.
@@ -44,15 +61,15 @@ type secretFile struct {
 	data []byte
 }
 
-func (d *Driver) mintKeys(ctx context.Context, workItemID string) ([]secretFile, error) {
-	principal := workerPrincipal(workItemID)
+func (d *Driver) mintKeys(ctx context.Context, spec domain.WorkerSpec) ([]secretFile, error) {
+	principal := workerPrincipal(spec.WorkItemID)
 	files := make([]secretFile, 0, len(d.cfg.Minters))
 	for _, m := range d.cfg.Minters {
-		key, err := m.Mint(ctx, principal)
+		key, err := m.Mint(ctx, principal, workerRuntime(spec))
 		if err != nil {
 			return nil, fmt.Errorf("mint %s key for %s: %w", m.Service(), principal, err)
 		}
-		files = append(files, secretFile{path: path.Join(keysDir, m.Service()), data: []byte(key)})
+		files = append(files, secretFile{path: keyPath(m.Service()), data: []byte(key)})
 	}
 	return files, nil
 }
