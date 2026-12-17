@@ -172,7 +172,9 @@ func TestAdapter_NetworkSettings(t *testing.T) {
 		if p, s := plain.uses.Load(), secure.uses.Load(); p != step.plain || s != step.secure {
 			t.Errorf("%s: the proxies got %d and %d requests, want %d and %d", step.name, p, s, step.plain, step.secure)
 		}
-		for _, secret := range []string{"zz-user", "zz@pass", "zz%40pass", "127.0.0.1", "proxy.invalid"} {
+		// Proxy addresses are checked with their ports: a bare "127.0.0.1"
+		// also matches a resolver such as 127.0.0.100:53 in a DNS error.
+		for _, secret := range []string{"zz-user", "zz@pass", "zz%40pass", plainSrv.Listener.Addr().String(), secureSrv.Listener.Addr().String(), deadAddr, "proxy.invalid"} {
 			if err != nil && strings.Contains(err.Error(), secret) {
 				t.Errorf("%s: the error reveals %s: %v", step.name, secret, err)
 			}
