@@ -47,15 +47,28 @@ func mergeHookError(item *domain.WorkItem) string {
 // mergePullRequest merges the pull request linked to item, but only if its
 // live head is the approved commit and its checks have passed; override skips
 // only the checks. The merge is pinned to that commit, so the
-// forge rejects a push that lands after the check.
-func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem, override *checksOverride) error {
-	forge, ok := s.forges.Get(adapterName)
-	if !ok {
-		return fmt.Errorf("pull request merger %q not configured", adapterName)
+// forge rejects a push that lands after the check. With a Combine repository
+// and Combine's upstream PR API, the pull request is read and merged through
+// Combine; otherwise through adapterName.
+func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem, ov hookOverrides) error {
+	notConfigured := fmt.Errorf("pull request merger %q not configured", adapterName)
+	forge, hasForge := s.forges.Get(adapterName)
+	var access upstreamPRs
+	if adapterName == "github" {
+		if a, err := s.upstreamPRAccess(inst, item); err == nil && a.viaCombine() {
+			access = a
+		}
 	}
-	merger, ok := forge.(domain.PullRequestMerger)
-	if !ok {
-		return fmt.Errorf("pull request merger %q not configured", adapterName)
+	var merger domain.PullRequestMerger
+	if !access.viaCombine() {
+		if !hasForge {
+			return notConfigured
+		}
+		var ok bool
+		if merger, ok = forge.(domain.PullRequestMerger); !ok {
+			return notConfigured
+		}
+		access = upstreamPRs{github: forge}
 	}
 	// Only merge PRs Flow linked to this item (opened via open_pr or
 	// reconciled via webhook/sync).
@@ -65,7 +78,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	}
 	ref := fmt.Sprintf("%s%s#%d", mergeErrorPrefix, repo, num)
 
-	live, err := forge.GetPullRequest(ctx, repo, num)
+	live, err := access.get(ctx, repo, num)
 	if err != nil {
 		return fmt.Errorf("%s refused: could not read its current head, so nothing was merged. Try again in a minute: %w", ref, err)
 	}
@@ -77,15 +90,17 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s refused: %w: the forge did not report its current head, so nothing was merged", ref, domain.ErrInvalidState)
 	}
 	if head != approved {
-		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrCommitNotApproved, describeUnapproved(ctx, forge, repo, item.ID, approved, head))
+		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrCommitNotApproved, describeUnapproved(ctx, access.github, repo, item.ID, approved, head))
 	}
 
 	// Read the checks of exactly the commit that gets merged.
-	report, checksErr := readChecks(ctx, forge, repo, approved, instanceConfig(inst, adapterName).NonBlockingChecks)
+	reader := s.checkReader(access)
+	report, checksErr := readChecksFrom(ctx, reader, repo, approved, instanceConfig(inst, adapterName).NonBlockingChecks)
 	missing := false
 	if checksErr == nil && report.total == 0 {
-		missing, checksErr = s.checksExpected(ctx, forge, inst.ID, repo, live)
+		missing, checksErr = s.checksExpected(ctx, reader, inst.ID, repo, live)
 	}
+	override := ov.checks
 	overridden := checksErr != nil || missing || len(report.blocking) > 0
 	if overridden && override == nil {
 		if missing {
@@ -98,13 +113,26 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	}
 
 	method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), instanceConfig(inst, adapterName).MergeMethod)
-	res, err := merger.MergePullRequest(ctx, domain.MergePullRequestInput{
-		Repo:        repo,
-		Number:      num,
-		SHA:         approved,
-		Method:      method,
-		CommitTitle: fmt.Sprintf("%s (#%d)", publicPRTitle(item), num),
-	})
+	title := fmt.Sprintf("%s (#%d)", publicPRTitle(item), num)
+	var res *domain.MergePullRequestResult
+	if access.viaCombine() {
+		res, err = access.combine.MergeUpstreamPullRequest(ctx, domain.MergeUpstreamPullRequestInput{
+			Repo:        access.combineRepo,
+			Number:      num,
+			HeadSHA:     approved,
+			Method:      method,
+			CommitTitle: title,
+			OnBehalfOf:  ov.actor,
+		})
+	} else {
+		res, err = merger.MergePullRequest(ctx, domain.MergePullRequestInput{
+			Repo:        repo,
+			Number:      num,
+			SHA:         approved,
+			Method:      method,
+			CommitTitle: title,
+		})
+	}
 	if errors.Is(err, domain.ErrPullRequestChanged) {
 		return fmt.Errorf("%s: the pull request changed during the merge, so nothing was merged. Run `flow items sync %s`, then retry the merge: %w", ref, item.ID, err)
 	}
@@ -124,18 +152,29 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	if err := s.saveItemFields(ctx, item, fields); err != nil {
 		return err
 	}
+	payload := map[string]any{
+		"work_item_id": item.ID,
+		"adapter":      adapterName,
+		"repo":         repo,
+		"pr_number":    num,
+		"head_sha":     approved,
+		"merge_sha":    res.SHA,
+		"method":       method,
+	}
+	if access.viaCombine() {
+		payload["via"] = "combine"
+		payload["already_merged"] = res.AlreadyMerged
+		payload["base_synced"] = res.BaseSynced
+		payload["branch_deleted"] = res.BranchDeleted
+		if res.BranchDeleteWarning != "" {
+			payload["branch_delete_warning"] = res.BranchDeleteWarning
+		}
+	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type:       domain.AuditEventForgePRMerged,
+		AgentID:    ov.actor,
 		WorkflowID: item.InstanceID,
-		Payload: mustMarshalJSON(map[string]any{
-			"work_item_id": item.ID,
-			"adapter":      adapterName,
-			"repo":         repo,
-			"pr_number":    num,
-			"head_sha":     approved,
-			"merge_sha":    res.SHA,
-			"method":       method,
-		}),
+		Payload:    mustMarshalJSON(payload),
 	})
 	return nil
 }
@@ -167,6 +206,9 @@ func describeUnapproved(ctx context.Context, forge domain.GitForge, repo, itemID
 }
 
 func listUnapproved(ctx context.Context, forge domain.GitForge, repo, approved, head string) ([]domain.ForgeCommit, int, error) {
+	if forge == nil {
+		return nil, 0, errors.New("no configured forge can list commits")
+	}
 	lister, ok := forge.(domain.CommitLister)
 	if !ok {
 		return nil, 0, fmt.Errorf("%s cannot list commits", forge.Name())
@@ -293,7 +335,7 @@ func (s *Service) flagUnapprovedMerge(ctx context.Context, inst *domain.Workflow
 	if approved == "" || repo == "" || pr.Number <= 0 {
 		return
 	}
-	head := normalizeSHA(s.mergedHead(ctx, repo, item, pr))
+	head := normalizeSHA(s.mergedHead(ctx, inst, repo, item, pr))
 	if head == "" {
 		log.Warn("pull request merged, but its head is unknown; cannot tell whether it was approved", "work_item", item.ID, "repo", repo, "pr", pr.Number)
 		return
@@ -338,15 +380,15 @@ func (s *Service) flagUnapprovedMerge(ctx context.Context, inst *domain.Workflow
 // mergedHead returns the head commit of the merged pull request pr. Combine's
 // merge events carry only the merge commit, so the forge is asked; if it does
 // not answer, the last head Flow saw is used.
-func (s *Service) mergedHead(ctx context.Context, repo string, item *domain.WorkItem, pr *domain.ForgePullRequest) string {
+func (s *Service) mergedHead(ctx context.Context, inst *domain.WorkflowInstance, repo string, item *domain.WorkItem, pr *domain.ForgePullRequest) string {
 	if pr.HeadSHA != "" {
 		return pr.HeadSHA
 	}
 	if s.forges != nil {
-		if forge, ok := s.forges.Get("github"); ok {
+		if access, err := s.upstreamPRAccess(inst, item); err == nil {
 			ctx, cancel := context.WithTimeout(ctx, mergedHeadTimeout)
 			defer cancel()
-			live, err := forge.GetPullRequest(ctx, repo, pr.Number)
+			live, err := access.get(ctx, repo, pr.Number)
 			if err == nil && live.HeadSHA != "" {
 				return live.HeadSHA
 			}

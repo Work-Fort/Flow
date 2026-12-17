@@ -444,9 +444,17 @@ type ghPullRequest struct {
 	Merged   bool    `json:"merged"`
 	MergedAt *string `json:"merged_at"`
 	HTMLURL  string  `json:"html_url"`
-	Head     struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+	Draft    bool    `json:"draft"`
+	User     struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	AuthorAssociation string `json:"author_association"`
+	Head              struct {
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
@@ -455,6 +463,10 @@ type ghPullRequest struct {
 }
 
 func (p ghPullRequest) toDomain() *domain.ForgePullRequest {
+	headRepo := ""
+	if p.Head.Repo != nil {
+		headRepo = p.Head.Repo.FullName
+	}
 	return &domain.ForgePullRequest{
 		Number:       p.Number,
 		Title:        p.Title,
@@ -466,6 +478,11 @@ func (p ghPullRequest) toDomain() *domain.ForgePullRequest {
 		HeadSHA:      p.Head.SHA,
 		BaseSHA:      p.Base.SHA,
 		URL:          p.HTMLURL,
+		Draft:        p.Draft,
+		Author:       p.User.Login,
+		HeadRepo:     headRepo,
+		// GitHub's author_association, e.g. "MEMBER" or "NONE".
+		AuthorAssociation: p.AuthorAssociation,
 	}
 }
 

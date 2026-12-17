@@ -99,6 +99,15 @@ type RejectRequest struct {
 }
 
 // newID generates a prefixed short ID.
+// transitionActor is who req is made for: the authenticated caller, or else the
+// actor the client names.
+func transitionActor(req TransitionRequest) string {
+	if len(req.CallerIDs) > 0 {
+		return firstNonEmpty(req.CallerIDs[0], req.ActorAgentID)
+	}
+	return firstNonEmpty(req.ActorAgentID)
+}
+
 func newID(prefix string) string {
 	id := strings.ReplaceAll(uuid.New().String(), "-", "")
 	return fmt.Sprintf("%s_%s", prefix, id[:8])
@@ -222,7 +231,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err != nil {
 		return nil, err
 	}
-	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks}); err != nil {
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: transitionActor(req)}); err != nil {
 		return nil, err
 	}
 
@@ -383,7 +392,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{}); err != nil {
+				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: firstNonEmpty(req.CallerID, req.AgentID)}); err != nil {
 					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
 				}
 				fromStepID := w.CurrentStepID
@@ -642,15 +651,11 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	return updated, transitioned, nil
 }
 
-// SyncGitHubPullRequest queries the configured GitHub adapter for the work item's
-// linked pull request and reconciles its state via HandleGitHubPRState. Success
+// SyncGitHubPullRequest reads the work item's linked GitHub pull request (via
+// Combine's upstream PR API when configured, else the GitHub adapter) and reconciles its state via HandleGitHubPRState. Success
 // clears a last_hook_error left by a failed merge.
 func (s *Service) SyncGitHubPullRequest(ctx context.Context, workItemID, triggeredBy string) (*domain.WorkItem, bool, error) {
 	if s.forges == nil {
-		return nil, false, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
-	}
-	forge, ok := s.forges.Get("github")
-	if !ok {
 		return nil, false, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
 	}
 	w, err := s.store.GetWorkItem(ctx, workItemID)
@@ -661,11 +666,15 @@ func (s *Service) SyncGitHubPullRequest(ctx context.Context, workItemID, trigger
 	if err != nil {
 		return nil, false, err
 	}
+	access, err := s.upstreamPRAccess(inst, w)
+	if err != nil {
+		return nil, false, err
+	}
 	repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, w, "github", "pull_request")
 	if !ok {
 		return nil, false, fmt.Errorf("%w: work item %q has no linked GitHub pull request", domain.ErrNotFound, workItemID)
 	}
-	pr, err := forge.GetPullRequest(ctx, repo, num)
+	pr, err := access.get(ctx, repo, num)
 	if err != nil {
 		return nil, false, err
 	}

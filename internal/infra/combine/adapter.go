@@ -221,53 +221,72 @@ func (a *Adapter) authorize(req *http.Request) error {
 }
 
 func (a *Adapter) doJSON(ctx context.Context, method, path string, body, out any) error {
+	status, respBody, err := a.send(ctx, method, path, body, nil)
+	if err != nil {
+		return err
+	}
+	if status >= http.StatusBadRequest {
+		detail := strings.TrimSpace(string(respBody))
+		switch status {
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrNotFound, method, path, detail)
+		case http.StatusForbidden, http.StatusUnauthorized:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrPermissionDenied, method, path, detail)
+		case http.StatusConflict:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrInvalidState, method, path, detail)
+		case http.StatusBadRequest:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrValidation, method, path, detail)
+		case http.StatusFailedDependency:
+			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrUpstreamPermission, method, path, detail)
+		default:
+			return fmt.Errorf("combine HTTP %d: %s", status, detail)
+		}
+	}
+	return decodeBody(respBody, out)
+}
+
+// send performs one request and returns the status and body. Only transport
+// failures are errors; the caller maps error statuses.
+func (a *Adapter) send(ctx context.Context, method, path string, body any, header http.Header) (int, []byte, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("marshal combine request: %w", err)
+			return 0, nil, fmt.Errorf("marshal combine request: %w", err)
 		}
 		bodyReader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, a.baseURL+path, bodyReader)
 	if err != nil {
-		return fmt.Errorf("create combine request: %w", err)
+		return 0, nil, fmt.Errorf("create combine request: %w", err)
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if err := a.authorize(req); err != nil {
-		return err
+		return 0, nil, err
 	}
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", domain.ErrRuntimeUnavailable, err)
+		return 0, nil, fmt.Errorf("%w: %v", domain.ErrRuntimeUnavailable, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("read combine response: %w", err)
+		return 0, nil, fmt.Errorf("read combine response: %w", err)
 	}
+	return resp.StatusCode, respBody, nil
+}
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		switch resp.StatusCode {
-		case http.StatusNotFound:
-			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrNotFound, method, path, strings.TrimSpace(string(respBody)))
-		case http.StatusForbidden, http.StatusUnauthorized:
-			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrPermissionDenied, method, path, strings.TrimSpace(string(respBody)))
-		case http.StatusConflict:
-			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrInvalidState, method, path, strings.TrimSpace(string(respBody)))
-		case http.StatusBadRequest:
-			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrValidation, method, path, strings.TrimSpace(string(respBody)))
-		case http.StatusFailedDependency:
-			return fmt.Errorf("%w: combine %s %s: %s", domain.ErrUpstreamPermission, method, path, strings.TrimSpace(string(respBody)))
-		default:
-			return fmt.Errorf("combine HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-		}
-	}
+func decodeBody(respBody []byte, out any) error {
 	if out != nil && len(bytes.TrimSpace(respBody)) > 0 {
 		if err := json.Unmarshal(respBody, out); err != nil {
 			return fmt.Errorf("decode combine response: %w", err)

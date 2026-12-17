@@ -368,6 +368,26 @@ type CloseWorkItemPROutput struct {
 	Body *workflow.PullRequestClose
 }
 
+type AdoptPullRequestInput struct {
+	ID   string `path:"id" doc:"Instance ID or key"`
+	Body struct {
+		PRNumber    int64  `json:"pr_number" doc:"Number of the open upstream (GitHub) pull request" minimum:"1"`
+		Title       string `json:"title,omitempty" doc:"Work item title (default: the pull request title)"`
+		Description string `json:"description,omitempty" doc:"Work item description (default: a summary of the pull request; its body is not copied)"`
+		Priority    string `json:"priority,omitempty" doc:"Priority" enum:"critical,high,normal,low"`
+	}
+}
+
+type AdoptPullRequestOutput struct {
+	// Status is 201 for a new work item and 200 when the pull request was
+	// already adopted.
+	Status int
+	Body   struct {
+		WorkItem       workItemResponse `json:"work_item"`
+		AlreadyAdopted bool             `json:"already_adopted"`
+	}
+}
+
 type SyncWorkItemOutput struct {
 	Body struct {
 		WorkItem     workItemResponse `json:"work_item"`

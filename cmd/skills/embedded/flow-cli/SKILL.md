@@ -37,6 +37,7 @@ flow items transition <item-id> --transition trn_df_review_close --reason "Super
 flow items transition <item-id> --transition trn_df_merge --override-checks "<reason>"  # merge although a check has not passed; see flow-sdlc
 flow items update-pr <item-id> --dry-run  # push pr_title/pr_body to the linked open GitHub PR
 flow items close-pr <item-id> --comment "Superseded"  # close it without merging; the comment is public
+flow items adopt-pr <instance-id> <pr-number>  # adopt an outside/Dependabot PR at github_pr_open; approve its head before merging
 flow approve <item-id> --comment "Verified tests"
 flow approve <item-id> --commit <full-sha>  # approve the new head of the open GitHub PR after pushes; the item keeps its step
 flow reject <item-id> --comment "Needs rebase"

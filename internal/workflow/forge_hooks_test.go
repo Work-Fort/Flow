@@ -115,6 +115,19 @@ func TestDualForgeSDLC_PublishOpenPRIdempotencyAndSync(t *testing.T) {
 			})
 			return
 		}
+		// Upstream PR reads go through Combine when it offers the API.
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/app/upstream/prs/77" {
+			state := "open"
+			if prClosed.Load() {
+				state = "closed"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 77, "title": "Add CLI", "state": state, "merged": prMerged.Load(),
+				"url": "https://github.com/org/app/pull/77", "source_branch": "feat/add-cli",
+				"target_branch": "master", "head_sha": "deadbeef123",
+			})
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer combineSrv.Close()
@@ -191,7 +204,7 @@ func TestDualForgeSDLC_PublishOpenPRIdempotencyAndSync(t *testing.T) {
 	// Re-firing open_pr hook directly must be idempotent because external_link already exists.
 	tmpl, _ := store.GetTemplate(ctx, BuiltinDualForgeSDLCTemplateID)
 	sLoadedInst, _ := store.GetInstance(ctx, "ins_df")
-	if err := svc.fireForgeHook(ctx, sLoadedInst, tmpl.IntegrationHooks[1], afterApprove, nil); err != nil {
+	if err := svc.fireForgeHook(ctx, sLoadedInst, tmpl.IntegrationHooks[1], afterApprove, hookOverrides{}); err != nil {
 		t.Fatal(err)
 	}
 	if createPRCalls.Load() != 1 {

@@ -77,6 +77,15 @@ func readChecks(ctx context.Context, forge domain.GitForge, repo, sha string, no
 	if !ok {
 		return checkReport{}, fmt.Errorf("%w: %s cannot list checks", domain.ErrInvalidState, forge.Name())
 	}
+	return readChecksFrom(ctx, reader, repo, sha, nonBlocking)
+}
+
+// readChecksFrom reads and evaluates the checks of a commit with reader, which
+// may be nil if no forge can list them.
+func readChecksFrom(ctx context.Context, reader domain.CheckReader, repo, sha string, nonBlocking []string) (checkReport, error) {
+	if reader == nil {
+		return checkReport{}, fmt.Errorf("%w: no configured forge can list checks", domain.ErrInvalidState)
+	}
 	checks, err := reader.ListCommitChecks(ctx, repo, sha)
 	if err != nil {
 		return checkReport{}, err
@@ -88,7 +97,7 @@ func readChecks(ctx context.Context, forge domain.GitForge, repo, sha string, no
 // have some, because the repository has CI: GitHub creates them only seconds
 // after a push. Evidence is a run that Flow recorded recently, or a check on the
 // pull request's base commit.
-func (s *Service) checksExpected(ctx context.Context, forge domain.GitForge, instanceID, repo string, pr *domain.ForgePullRequest) (bool, error) {
+func (s *Service) checksExpected(ctx context.Context, reader domain.CheckReader, instanceID, repo string, pr *domain.ForgePullRequest) (bool, error) {
 	records, err := s.handledGitHubEvents(ctx, instanceID)
 	if err != nil {
 		return false, fmt.Errorf("the commit has no checks, and Flow's records of earlier runs could not be read: %w", err)
@@ -102,7 +111,7 @@ func (s *Service) checksExpected(ctx context.Context, forge domain.GitForge, ins
 	if base == "" {
 		return false, fmt.Errorf("%w: the commit has no checks, and the forge did not report the base commit that shows whether the repository has any", domain.ErrInvalidState)
 	}
-	r, err := readChecks(ctx, forge, repo, base, nil)
+	r, err := readChecksFrom(ctx, reader, repo, base, nil)
 	if err != nil {
 		return false, fmt.Errorf("the commit has no checks, and those of base branch %q (%s), which show whether the repository has any, could not be read: %w", pr.TargetBranch, base, err)
 	}

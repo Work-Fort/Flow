@@ -53,6 +53,32 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 			})
 			return
 		}
+		// Upstream PR reads and merges go through Combine's upstream PR API.
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/app/upstream/prs/5":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 5, "state": "open", "source_branch": "feat/x", "target_branch": "master",
+				"head_sha": "c0ffee", "base_sha": "ba5e", "url": "https://github.com/org/app/pull/5",
+			})
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/app/upstream/prs/5/merge":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if sha, _ := body["head_sha"].(string); sha != "" {
+				f.lastMergeSHA.Store(sha)
+			}
+			if f.failMerge.Load() {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"code":"not_mergeable","error":"Required status check \"ci\" is failing"}`))
+				return
+			}
+			f.mergeCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/app/ci/checks":
+			_, _ = w.Write([]byte(`{"checks":[]}`)) // no checks
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(combineSrv.Close)

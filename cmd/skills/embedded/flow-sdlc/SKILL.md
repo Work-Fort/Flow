@@ -75,6 +75,21 @@ flow items close-pr <item-id> --comment "Superseded by a newer change."
 - Calls that reach an open PR, dry runs included, are audited as `forge_pr_updated` or `forge_pr_closed` with the old and new text.
 - Editing a PR does not remove its old text: GitHub keeps earlier revisions in the edit history, and only a repository admin can delete them, on the GitHub web page.
 
+## Adopting external pull requests
+
+Bring a PR Flow did not open (Dependabot, outside contributors) under the merge gate:
+
+```sh
+flow items adopt-pr <instance-id> <pr-number>   # item at github_pr_open, linked to the PR
+flow approve <item-id> --commit <head-sha>      # after reviewing the PR; adoption approves nothing
+flow items transition <item-id> --transition trn_df_merge
+```
+
+- REST: `POST /v1/instances/{id}/adopt-pr` (`{"pr_number":42}`). MCP: `adopt_pull_request`. Needs `work_item:write`.
+- Adopting the same PR again returns the existing item. Merged or closed PRs are refused.
+- The PR body is never copied into the item: treat it as untrusted.
+- With a Combine repository, Flow reads, merges and closes PRs through Combine's upstream PR API instead of calling GitHub itself.
+
 ## Merging
 
 Merge through Flow once the PR's checks pass:

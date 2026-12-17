@@ -235,6 +235,7 @@ const (
 	AuditEventForgePRMerged              AuditEventType = "forge_pr_merged"
 	AuditEventForgePRUpdated             AuditEventType = "forge_pr_updated"
 	AuditEventForgePRClosed              AuditEventType = "forge_pr_closed"
+	AuditEventForgePRAdopted             AuditEventType = "forge_pr_adopted"
 	AuditEventForgeCommitApproved        AuditEventType = "forge_commit_approved"
 	AuditEventForgeUnapprovedMerge       AuditEventType = "forge_unapproved_merge"
 	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"

@@ -226,7 +226,13 @@ func TestV011_DualForgeSDLC_WebhookAndSync(t *testing.T) {
 
 	repo := harness.NewGitRepo(t, "acme/app")
 	gitHandler := repo.Handler(t)
+	// Flow reads, merges and closes PRs through Combine's upstream PR API,
+	// served here from the GitHub fake.
+	var githubURL atomic.Value
 	combineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if harness.ServeUpstreamPRsViaGitHub(w, r, func() string { return githubURL.Load().(string) }) {
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/acme/app/upstream/publish" {
 			publishCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -285,6 +291,7 @@ func TestV011_DualForgeSDLC_WebhookAndSync(t *testing.T) {
 		}
 	}))
 	defer githubSrv.Close()
+	githubURL.Store(githubSrv.URL)
 
 	secDir := t.TempDir()
 	combTokFile := filepath.Join(secDir, "combine.tok")

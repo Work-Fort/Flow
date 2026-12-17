@@ -4,8 +4,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -76,6 +79,7 @@ func newItemsCmd() *cobra.Command {
 		newItemsSyncCmd(opts),
 		newItemsUpdatePRCmd(opts),
 		newItemsClosePRCmd(opts),
+		newItemsAdoptPRCmd(opts),
 		newItemsWorkerCmd(opts),
 	)
 	return cmd
@@ -594,6 +598,76 @@ func newItemsClosePRCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&comment, "comment", "", "Comment posted publicly on the pull request (required)")
 	_ = cmd.MarkFlagRequired("comment")
 	return cmd
+}
+
+func newItemsAdoptPRCmd(opts *cliOptions) *cobra.Command {
+	var title, description, priority string
+	cmd := &cobra.Command{
+		Use:   "adopt-pr <instance-id-or-key> <pr-number>",
+		Short: "Adopt an open upstream pull request Flow did not open (e.g. Dependabot) as a work item at the merge gate",
+		Long: `Adopt an open upstream (GitHub) pull request that Flow did not open, such as
+one from Dependabot or an outside contributor. Flow creates a work item linked
+to it and places it where pull requests wait to merge; no branch is published
+and no pull request is opened. Adopting the same pull request again returns
+the existing item.
+
+Nothing is approved: review the pull request, then approve its head with
+"flow approve <item-id> --commit <sha>" before merging it.`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			num, err := strconv.ParseInt(strings.TrimPrefix(args[1], "#"), 10, 64)
+			if err != nil || num <= 0 {
+				return fmt.Errorf("pr-number must be a positive number, got %q", args[1])
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"pr_number": num}
+			if title != "" {
+				body["title"] = title
+			}
+			if description != "" {
+				body["description"] = description
+			}
+			if priority != "" {
+				body["priority"] = priority
+			}
+			var res struct {
+				WorkItem       workItemVM `json:"work_item"`
+				AlreadyAdopted bool       `json:"already_adopted"`
+			}
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/instances/"+url.PathEscape(args[0])+"/adopt-pr", body, &res)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			return writeAdoptedPR(c.OutOrStdout(), res.WorkItem, res.AlreadyAdopted)
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "Work item title (default: the pull request title)")
+	cmd.Flags().StringVar(&description, "description", "", "Work item description (default: a summary of the pull request)")
+	cmd.Flags().StringVar(&priority, "priority", "", "Priority: critical, high, normal or low")
+	return cmd
+}
+
+func writeAdoptedPR(out io.Writer, w workItemVM, already bool) error {
+	var fields map[string]any
+	_ = json.Unmarshal(w.Fields, &fields)
+	str := func(k string) string { s, _ := fields[k].(string); return s }
+	verb := "adopted"
+	if already {
+		verb = "already adopted"
+	}
+	head := str("github_pr_head_sha")
+	if head == "" {
+		head = "<sha>"
+	}
+	_, err := fmt.Fprintf(out, "%s as %s\nstep: %s\npr:   %s\nhead: %s\nnext: review the pull request, then run: flow approve %s --commit %s\n",
+		verb, w.ID, w.CurrentStepID, str("github_pr_url"), str("github_pr_head_sha"), w.ID, head)
+	return err
 }
 
 func newApproveCmd() *cobra.Command {

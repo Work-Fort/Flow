@@ -81,12 +81,12 @@ type PullRequestClose struct {
 
 // linkedPR is a work item together with the live state of its linked PR.
 type linkedPR struct {
-	item  *domain.WorkItem
-	inst  *domain.WorkflowInstance
-	forge domain.GitForge
-	repo  string
-	num   int64
-	pr    *domain.ForgePullRequest
+	item *domain.WorkItem
+	inst *domain.WorkflowInstance
+	prs  upstreamPRs
+	repo string
+	num  int64
+	pr   *domain.ForgePullRequest
 }
 
 // UpdatePullRequest pushes the work item's public title and body to its linked
@@ -106,9 +106,13 @@ func (s *Service) UpdatePullRequest(ctx context.Context, req UpdatePullRequestRe
 
 	var callErr error
 	if res.Changed && !req.DryRun {
-		_, callErr = l.forge.UpdatePullRequest(ctx, domain.UpdatePullRequestInput{
-			Repo: l.repo, Number: l.num, Title: &title, Body: &body,
-		})
+		if l.prs.github == nil {
+			callErr = fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
+		} else {
+			_, callErr = l.prs.github.UpdatePullRequest(ctx, domain.UpdatePullRequestInput{
+				Repo: l.repo, Number: l.num, Title: &title, Body: &body,
+			})
+		}
 	}
 	s.auditPR(ctx, l, domain.AuditEventForgePRUpdated, req.ActorAgentID, callErr, map[string]any{
 		"dry_run": req.DryRun,
@@ -136,19 +140,25 @@ func (s *Service) ClosePullRequest(ctx context.Context, req ClosePullRequestRequ
 
 	commented := false
 	newState := l.pr.State
-	callErr := l.forge.AddComment(ctx, l.repo, l.num, comment)
-	if callErr == nil {
+	var pr *domain.ForgePullRequest
+	var callErr error
+	if l.prs.viaCombine() {
+		// Combine posts the comment and closes in one call.
+		pr, callErr = l.prs.combine.CloseUpstreamPullRequest(ctx, domain.CloseUpstreamPullRequestInput{
+			Repo: l.prs.combineRepo, Number: l.num, Comment: comment, OnBehalfOf: req.ActorAgentID,
+		})
+		commented = callErr == nil
+	} else if callErr = l.prs.github.AddComment(ctx, l.repo, l.num, comment); callErr == nil {
 		commented = true
 		closed := "closed"
-		var pr *domain.ForgePullRequest
-		pr, callErr = l.forge.UpdatePullRequest(ctx, domain.UpdatePullRequestInput{
+		pr, callErr = l.prs.github.UpdatePullRequest(ctx, domain.UpdatePullRequestInput{
 			Repo: l.repo, Number: l.num, State: &closed,
 		})
-		if callErr == nil {
-			newState = pr.State
-			if pr.Merged {
-				callErr = fmt.Errorf("%w: pull request was merged before it could be closed", domain.ErrInvalidState)
-			}
+	}
+	if callErr == nil {
+		newState = pr.State
+		if pr.Merged {
+			callErr = fmt.Errorf("%w: pull request was merged before it could be closed", domain.ErrInvalidState)
 		}
 	}
 	// Closing leaves the title and body alone, so the old text is the new text.
@@ -183,7 +193,8 @@ func (s *Service) ClosePullRequest(ctx context.Context, req ClosePullRequestRequ
 }
 
 // loadLinkedOpenPR loads the work item, checks that the actor may publish it,
-// and reads its linked GitHub PR, which must still be open.
+// and reads its linked GitHub PR, which must still be open. The PR is read
+// through Combine's upstream PR API when the instance has a Combine repository.
 func (s *Service) loadLinkedOpenPR(ctx context.Context, workItemID, actorID string) (*linkedPR, error) {
 	w, err := s.store.GetWorkItem(ctx, workItemID)
 	if err != nil {
@@ -196,16 +207,16 @@ func (s *Service) loadLinkedOpenPR(ctx context.Context, workItemID, actorID stri
 	if err := s.checkPublishRole(ctx, tmpl, actorID); err != nil {
 		return nil, err
 	}
-	forge, ok := s.forges.Get("github")
-	if !ok {
-		return nil, fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
+	prs, err := s.upstreamPRAccess(inst, w)
+	if err != nil {
+		return nil, err
 	}
 	repo, num, err := s.linkedPullRequest(ctx, w.ID, "github")
 	if err != nil {
 		return nil, err
 	}
-	l := &linkedPR{item: w, inst: inst, forge: forge, repo: repo, num: num}
-	if l.pr, err = forge.GetPullRequest(ctx, repo, num); err != nil {
+	l := &linkedPR{item: w, inst: inst, prs: prs, repo: repo, num: num}
+	if l.pr, err = prs.get(ctx, repo, num); err != nil {
 		return nil, forgeCallError("read", l, err)
 	}
 	if l.pr.Merged {
@@ -266,7 +277,10 @@ func (s *Service) checkPublishRole(ctx context.Context, tmpl *domain.WorkflowTem
 
 func (s *Service) auditPR(ctx context.Context, l *linkedPR, typ domain.AuditEventType, actorID string, callErr error, payload map[string]any) {
 	payload["work_item_id"] = l.item.ID
-	payload["adapter"] = l.forge.Name()
+	payload["adapter"] = "github"
+	if l.prs.viaCombine() {
+		payload["via"] = "combine"
+	}
 	payload["repo"] = l.repo
 	payload["pr_number"] = l.num
 	if callErr != nil {
