@@ -24,6 +24,8 @@ export interface WorkItem {
   priority: string;
   fields?: Record<string, unknown> | null;
   external_links?: ExternalLink[];
+  /** The only PR head Flow may merge (read-only; set by approval). */
+  approved_commit?: string;
   created_at: string;
   updated_at: string;
 }

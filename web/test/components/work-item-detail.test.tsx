@@ -4,8 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
-function routes(tmpl: unknown = template, patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown }) {
-  let current = workItem();
+function routes(
+  tmpl: unknown = template,
+  patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown },
+  item: Record<string, unknown> = {}
+) {
+  let current = workItem(item);
   return mockFetch((c) => {
     if (c.url === '/v1/items/wi_1' && c.method === 'GET') return { body: current };
     if (c.url === '/v1/items/wi_1' && c.method === 'PATCH') {
@@ -125,5 +129,62 @@ describe('WorkItemDetail', () => {
     click(close());
     await tick();
     expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_close', reason: 'Superseded' });
+  });
+});
+
+describe('WorkItemDetail Combine links', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const item = {
+    approved_commit: sha,
+    fields: {
+      combine_repo: 'org/flow',
+      combine_branch: 'feat/a/b',
+      base_branch: 'master',
+      combine_pr_number: 12,
+      github_pr_number: '57',
+      github_pr_url: 'https://github.com/Work-Fort/Flow/pull/57',
+      published_commit: sha,
+    },
+  };
+
+  it('renders Combine routes that dispatch workfort:open-route, plus the external GitHub PR', async () => {
+    const warn = vi.spyOn(console, 'warn');
+    const error = vi.spyOn(console, 'error');
+    routes(template, undefined, item);
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+
+    const seen: unknown[] = [];
+    const h = (e: Event) => seen.push((e as CustomEvent).detail);
+    window.addEventListener('workfort:open-route', h);
+    for (const kind of ['compare', 'pull', 'upstream_pull', 'commit']) click(button(el, `[data-combine-link="${kind}"]`));
+    window.removeEventListener('workfort:open-route', h);
+    expect(seen).toEqual([
+      '/combine/repos/org/flow/compare?base=master&head=feat%2Fa%2Fb',
+      '/combine/repos/org/flow/pulls/12',
+      '/combine/repos/org/flow/upstream/pulls/57',
+      `/combine/repos/org/flow/commits/${sha}`,
+    ]);
+    expect(button(el, '[data-combine-link="commit"]')!.textContent).toContain('Approved / Published 0123456');
+    expect(el.querySelector('a[href^="/combine"]')).toBeNull();
+
+    const gh = el.querySelector('a[data-external-link="github_pr"]')!;
+    expect(gh.getAttribute('href')).toBe('https://github.com/Work-Fort/Flow/pull/57');
+    expect(gh.getAttribute('target')).toBe('_blank');
+    expect(gh.getAttribute('rel')).toBe('noopener noreferrer');
+
+    const strict = [...warn.mock.calls, ...error.mock.calls].flat().filter((a) => String(a).includes('STRICT_READ_UNTRACKED'));
+    expect(strict).toEqual([]);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it('hides the section when no Combine repo or GitHub URL is known', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    expect(el.querySelector('[aria-label="Code and reviews"]')).toBeNull();
   });
 });
