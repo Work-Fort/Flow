@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 import { setAPIBase } from './client';
 import { AppShell } from './components/app-shell';
 import { BusyContext, createBusyTracker } from './lib/busy';
@@ -18,9 +18,9 @@ export function mount(el: HTMLElement, props: MountProps) {
   const busy = createBusyTracker(el);
   const dispose = render(
     () => (
-      <BusyContext.Provider value={busy}>
+      <BusyContext value={busy}>
         <AppShell connected={props.connected} route={props.route} />
-      </BusyContext.Provider>
+      </BusyContext>
     ),
     el
   );

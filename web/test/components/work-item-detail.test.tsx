@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
@@ -29,6 +29,9 @@ function routes(tmpl: unknown = template, patch?: (body: Record<string, unknown>
 }
 
 const button = (el: Element, sel: string) => el.querySelector(`void-button${sel}`);
+// Solid 2 binds primitive custom-element props as attributes (the element
+// class reflects them); <void-button> is not defined in jsdom.
+const disabled = (el: Element | null) => !!el?.hasAttribute('disabled');
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -50,7 +53,7 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    expect((button(el, '[data-action="save"]') as HTMLElement & { disabled: boolean }).disabled).toBe(true);
+    expect(disabled(button(el, '[data-action="save"]'))).toBe(true);
 
     input(el.querySelector('textarea[name="description"]') as HTMLTextAreaElement, '');
     input(el.querySelector('select[name="priority"]') as HTMLSelectElement, 'critical');
@@ -111,14 +114,14 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    const close = () => button(el, '[data-transition="trn_close"]') as HTMLElement & { disabled: boolean };
+    const close = () => button(el, '[data-transition="trn_close"]');
     const reason = el.querySelector('.flow-comment') as HTMLInputElement;
-    expect(close().disabled).toBe(true);
-    expect((button(el, '[data-transition="trn_start"]') as HTMLElement & { disabled: boolean }).disabled).toBe(false);
+    expect(disabled(close())).toBe(true);
+    expect(disabled(button(el, '[data-transition="trn_start"]'))).toBe(false);
     input(reason, '  ');
-    expect(close().disabled).toBe(true);
+    expect(disabled(close())).toBe(true);
     input(reason, 'Superseded');
-    expect(close().disabled).toBe(false);
+    expect(disabled(close())).toBe(false);
     click(close());
     await tick();
     expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_close', reason: 'Superseded' });

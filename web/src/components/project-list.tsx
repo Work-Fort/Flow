@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createResource, For, Show } from 'solid-js';
+import { For, Show } from 'solid-js';
+import { createResource } from '../lib/resource';
 import { flowAPI } from '../client';
 import type { Project } from '../stores/projects';
 
@@ -39,7 +40,7 @@ export function ProjectList(props: Props) {
             <For each={projects()!}>
               {(p) => (
                 <void-row>
-                  <button type="button" class="flow-row-btn" on:click={() => props.onSelect(p)}>
+                  <button type="button" class="flow-row-btn" onClick={() => props.onSelect(p)}>
                     <void-row-text>
                       <span>{p.name}</span>
                       <Show when={p.channel_name}>

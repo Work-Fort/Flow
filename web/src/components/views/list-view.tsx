@@ -18,7 +18,7 @@ export function ListView(props: WorkspaceViewProps) {
       render: (item: WorkItem) => {
         if (key === 'title') {
           return (
-            <button type="button" class="flow-link" on:click={() => props.openItem(item)}>
+            <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
               {item.title || item.id}
             </button>
           );

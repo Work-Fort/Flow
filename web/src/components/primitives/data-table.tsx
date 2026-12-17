@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generic data table on top of <void-table>. Domain-agnostic for upstreaming.
-import { For, Show, type JSX } from 'solid-js';
+import { For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 
 export interface DataTableColumn<T> {
   key: string;
@@ -18,7 +19,7 @@ export interface DataTableProps<T> {
 
 export function DataTable<T>(props: DataTableProps<T>) {
   return (
-    <void-table hoverable compact stack scrollable>
+    <void-table hoverable compact stack="" scrollable>
       <table aria-label={props.label}>
         <thead>
           <tr>
@@ -30,7 +31,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
             when={props.rows.length > 0}
             fallback={
               <tr>
-                <td colSpan={Math.max(props.columns.length, 1)} class="data-table-empty">
+                <td colspan={Math.max(props.columns.length, 1)} class="data-table-empty">
                   {props.emptyText ?? 'No rows'}
                 </td>
               </tr>

@@ -2,11 +2,12 @@
 // Shared editable work item detail view (/flow/work-items/<id>). Every
 // workspace view opens items here; it owns editing, transitions, gate
 // approvals, links and history.
-import { createEffect, createMemo, createResource, createSignal, For, on, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
 import { FlowAPIError } from '../client';
 import { useBusy } from '../lib/busy';
 import { diffFields } from '../lib/fields';
+import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
 import { fetchTemplate, outgoingTransitions, requiresReason, stepName } from '../stores/templates';
@@ -95,10 +96,12 @@ export function WorkItemDetail(props: Props) {
   const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
 
   const [draft, setDraft] = createSignal<Draft | null>(null);
-  createEffect(on(() => item()?.updated_at, () => {
+  // Reset the draft whenever a new version of the item arrives.
+  const version = createMemo(() => item()?.updated_at);
+  createEffect(version, () => {
     const w = item();
     if (w) setDraft(toDraft(w));
-  }));
+  });
   const patchBody = createMemo(() => {
     const w = item();
     const d = draft();
@@ -174,7 +177,7 @@ export function WorkItemDetail(props: Props) {
 
   return (
     <div class="flow-detail">
-      <void-button variant="ghost" on:click={props.onBack}>← Work Items</void-button>
+      <void-button variant="ghost" onClick={props.onBack}>← Work Items</void-button>
 
       <Show when={item.error && !item()}>
         <void-banner color="error">
@@ -204,7 +207,7 @@ export function WorkItemDetail(props: Props) {
             <void-banner-title>This item changed since you opened it</void-banner-title>
             <void-banner-description>Someone else saved changes. Reload to get the latest version (your unsaved edits will be discarded).</void-banner-description>
             <void-banner-actions>
-              <void-button size="sm" variant="filled" on:click={reload}>Reload</void-button>
+              <void-button size="sm" variant="filled" onClick={reload}>Reload</void-button>
             </void-banner-actions>
           </void-banner>
         </Show>
@@ -217,7 +220,7 @@ export function WorkItemDetail(props: Props) {
         <form
           class="flow-form"
           aria-label="Edit work item"
-          on:submit={(e: Event) => {
+          onSubmit={(e: Event) => {
             e.preventDefault();
             void save();
           }}
@@ -229,7 +232,7 @@ export function WorkItemDetail(props: Props) {
               name="title"
               value={draft()!.title}
               disabled={busy()}
-              on:input={(e: Event) => update('title', (e.target as HTMLInputElement).value)}
+              onInput={(e: Event) => update('title', (e.target as HTMLInputElement).value)}
             />
           </label>
           <label class="flow-form-label">
@@ -239,7 +242,7 @@ export function WorkItemDetail(props: Props) {
               rows={6}
               value={draft()!.description}
               disabled={busy()}
-              on:input={(e: Event) => update('description', (e.target as HTMLTextAreaElement).value)}
+              onInput={(e: Event) => update('description', (e.target as HTMLTextAreaElement).value)}
             />
           </label>
           <div class="flow-form-row">
@@ -249,7 +252,7 @@ export function WorkItemDetail(props: Props) {
                 name="priority"
                 value={draft()!.priority}
                 disabled={busy()}
-                on:change={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
+                onChange={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
               >
                 <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{p}</option>}</For>
               </select>
@@ -262,7 +265,7 @@ export function WorkItemDetail(props: Props) {
                 placeholder="Unassigned"
                 value={draft()!.assigned_agent_id}
                 disabled={busy()}
-                on:input={(e: Event) => update('assigned_agent_id', (e.target as HTMLInputElement).value)}
+                onInput={(e: Event) => update('assigned_agent_id', (e.target as HTMLInputElement).value)}
               />
             </label>
           </div>
@@ -281,14 +284,14 @@ export function WorkItemDetail(props: Props) {
               variant="filled"
               data-action="save"
               disabled={busy() || !dirty() || !fieldsValid() || !draft()!.title.trim()}
-              on:click={() => void save()}
+              onClick={() => void save()}
             >
               {busy() ? 'Saving…' : 'Save'}
             </void-button>
             <void-button
               variant="ghost"
               disabled={busy() || !dirty()}
-              on:click={() => {
+              onClick={() => {
                 setDraft(toDraft(item()!));
                 setFieldsValid(true);
               }}
@@ -312,7 +315,7 @@ export function WorkItemDetail(props: Props) {
             aria-label="Reason or comment"
             placeholder="Reason / comment (optional)"
             value={comment()}
-            on:input={(e: Event) => setComment((e.target as HTMLInputElement).value)}
+            onInput={(e: Event) => setComment((e.target as HTMLInputElement).value)}
           />
           <void-actions>
             <Show when={currentStep()?.type === 'gate'}>
@@ -321,7 +324,7 @@ export function WorkItemDetail(props: Props) {
                 color="success"
                 data-action="approve"
                 disabled={busy() || dirty()}
-                on:click={() => act(() => workItemsAPI.approve(item()!.id, comment()))}
+                onClick={() => act(() => workItemsAPI.approve(item()!.id, comment()))}
               >
                 Approve
               </void-button>
@@ -330,7 +333,7 @@ export function WorkItemDetail(props: Props) {
                 color="error"
                 data-action="reject"
                 disabled={busy() || dirty()}
-                on:click={() => act(() => workItemsAPI.reject(item()!.id, comment()))}
+                onClick={() => act(() => workItemsAPI.reject(item()!.id, comment()))}
               >
                 Reject
               </void-button>
@@ -339,9 +342,9 @@ export function WorkItemDetail(props: Props) {
               {(tr) => (
                 <void-button
                   variant="outline"
-                  attr:data-transition={tr.id}
+                  data-transition={tr.id}
                   disabled={busy() || dirty() || (requiresReason(template(), tr.id) && !comment().trim())}
-                  on:click={() => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()))}
+                  onClick={() => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()))}
                 >
                   {tr.name || tr.key} → {sName(tr.to_step_id)}
                 </void-button>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createSignal, onSettled, Show } from 'solid-js';
 import { flowAPI } from '../client';
 import { parseDeepLinkEvent, parseFlowRoute, type DeepLinkDetail, type FlowNavigationTarget, type Screen } from '../lib/deeplink';
 import { createProjectsStore, type Project } from '../stores/projects';
@@ -56,7 +56,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
     }
   }
 
-  onMount(() => {
+  onSettled(() => {
     void applyTarget(parseFlowRoute(props.route));
 
     const onDeepLink = (ev: Event) => {
@@ -64,7 +64,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
       void applyTarget(parseDeepLinkEvent(detail));
     };
     window.addEventListener('workfort:deep-link', onDeepLink);
-    onCleanup(() => window.removeEventListener('workfort:deep-link', onDeepLink));
+    return () => window.removeEventListener('workfort:deep-link', onDeepLink);
   });
 
   return (
@@ -76,16 +76,16 @@ export function AppShell(props: { connected: boolean; route?: string }) {
       </Show>
 
       <nav class="flow-nav" aria-label="Flow navigation">
-        <void-button variant={screen() === 'projects' ? 'filled' : 'outline'} on:click={() => setScreen('projects')}>
+        <void-button variant={screen() === 'projects' ? 'filled' : 'outline'} onClick={() => setScreen('projects')}>
           Projects
         </void-button>
-        <void-button variant={screen() === 'work-items' ? 'filled' : 'outline'} on:click={() => setScreen('work-items')}>
+        <void-button variant={screen() === 'work-items' ? 'filled' : 'outline'} onClick={() => setScreen('work-items')}>
           Work Items
         </void-button>
-        <void-button variant={screen() === 'agents' ? 'filled' : 'outline'} on:click={() => setScreen('agents')}>
+        <void-button variant={screen() === 'agents' ? 'filled' : 'outline'} onClick={() => setScreen('agents')}>
           Agents
         </void-button>
-        <void-button variant={screen() === 'audit' ? 'filled' : 'outline'} on:click={() => setScreen('audit')}>
+        <void-button variant={screen() === 'audit' ? 'filled' : 'outline'} onClick={() => setScreen('audit')}>
           Audit
         </void-button>
       </nav>
@@ -98,7 +98,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
               <div>
                 <div class="flow-header">
                   <h1 style="margin: 0;">Projects</h1>
-                  <void-button variant="filled" on:click={() => setCreateOpen(true)}>New Project</void-button>
+                  <void-button variant="filled" onClick={() => setCreateOpen(true)}>New Project</void-button>
                 </div>
                 <ProjectList onSelect={(p) => setSelectedProject(p)} />
                 <ProjectCreateDialog
@@ -114,7 +114,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
             }
           >
             <div>
-              <void-button variant="ghost" on:click={() => setSelectedProject(null)}>
+              <void-button variant="ghost" onClick={() => setSelectedProject(null)}>
                 ← Projects
               </void-button>
               <ProjectDetail

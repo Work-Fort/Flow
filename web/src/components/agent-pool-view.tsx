@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, For, Show } from 'solid-js';
 import { createAgentsStore, type AgentFilter } from '../stores/agents';
+import { listen } from '../lib/events';
 
 export function AgentPoolView() {
   const [filterAssigned, setFilterAssigned] = createSignal<boolean | undefined>(undefined);
@@ -40,15 +41,15 @@ export function AgentPoolView() {
         <void-select
           aria-label="Assignment filter"
           value={filterAssigned() === undefined ? '' : String(filterAssigned())}
-          on:void-change={(e: Event) => {
+          ref={listen('void-change', (e: Event) => {
             const v = selectVal(e);
             setFilterAssigned(v === '' ? undefined : v === 'true');
-          }}
+          })}
         >
           <select
             aria-label="Assignment filter"
             value={filterAssigned() === undefined ? '' : String(filterAssigned())}
-            on:change={(e: Event) => {
+            onChange={(e: Event) => {
               const v = selectVal(e);
               setFilterAssigned(v === '' ? undefined : v === 'true');
             }}
@@ -62,15 +63,15 @@ export function AgentPoolView() {
           aria-label="Filter by role"
           placeholder="Filter by role"
           value={filterRole()}
-          on:void-input={(e: Event) => setFilterRole(inputVal(e))}
-          on:input={(e: Event) => setFilterRole(inputVal(e))}
+          ref={listen('void-input', (e: Event) => setFilterRole(inputVal(e)))}
+          onInput={(e: Event) => setFilterRole(inputVal(e))}
         />
         <void-input
           aria-label="Filter by project"
           placeholder="Filter by project"
           value={filterProject()}
-          on:void-input={(e: Event) => setFilterProject(inputVal(e))}
-          on:input={(e: Event) => setFilterProject(inputVal(e))}
+          ref={listen('void-input', (e: Event) => setFilterProject(inputVal(e)))}
+          onInput={(e: Event) => setFilterProject(inputVal(e))}
         />
       </div>
 

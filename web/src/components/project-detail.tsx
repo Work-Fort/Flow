@@ -5,6 +5,7 @@ import { useBusy } from '../lib/busy';
 import type { PatchProjectBody, Project } from '../stores/projects';
 import { BotPanel } from './bot-panel';
 import { RetentionControls } from './retention-controls';
+import { listen } from '../lib/events';
 
 interface Props {
   project: Project;
@@ -72,8 +73,8 @@ export function ProjectDetail(props: Props) {
       <div class="flow-header">
         <h2 style="margin: 0;">{props.project.name}</h2>
         <void-actions>
-          <void-button variant="ghost" on:click={openEdit}>Edit</void-button>
-          <void-button variant="ghost" color="error" on:click={() => setConfirmDelete(true)}>
+          <void-button variant="ghost" onClick={openEdit}>Edit</void-button>
+          <void-button variant="ghost" color="error" onClick={() => setConfirmDelete(true)}>
             Delete
           </void-button>
         </void-actions>
@@ -99,7 +100,7 @@ export function ProjectDetail(props: Props) {
         onUpdated={props.onUpdated}
       />
 
-      <void-dialog open={editing() || undefined} on:void-close={() => setEditing(false)}>
+      <void-dialog open={editing() || undefined} ref={listen('void-close', () => setEditing(false))}>
         <void-dialog-title>Edit Project</void-dialog-title>
         <void-dialog-body>
           <void-stack gap="inside">
@@ -107,21 +108,21 @@ export function ProjectDetail(props: Props) {
               <void-input
                 placeholder="Project name"
                 value={name()}
-                on:void-input={(e: Event) => setName(inputVal(e))}
-                on:input={(e: Event) => setName(inputVal(e))}
+                ref={listen('void-input', (e: Event) => setName(inputVal(e)))}
+                onInput={(e: Event) => setName(inputVal(e))}
               />
             </void-field>
             <void-field label="Description">
               <void-input
                 placeholder="Description"
                 value={description()}
-                on:void-input={(e: Event) => setDescription(inputVal(e))}
-                on:input={(e: Event) => setDescription(inputVal(e))}
+                ref={listen('void-input', (e: Event) => setDescription(inputVal(e)))}
+                onInput={(e: Event) => setDescription(inputVal(e))}
               />
             </void-field>
             <void-field label="Audit retention">
-              <void-select value={retentionDays()} on:void-change={(e: Event) => setRetentionDays(selectVal(e))}>
-                <select value={retentionDays()} on:change={(e: Event) => setRetentionDays(selectVal(e))}>
+              <void-select value={retentionDays()} ref={listen('void-change', (e: Event) => setRetentionDays(selectVal(e)))}>
+                <select value={retentionDays()} onChange={(e: Event) => setRetentionDays(selectVal(e))}>
                   {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
                 </select>
               </void-select>
@@ -129,19 +130,19 @@ export function ProjectDetail(props: Props) {
           </void-stack>
         </void-dialog-body>
         <void-dialog-actions>
-          <void-button variant="ghost" on:click={() => setEditing(false)}>Cancel</void-button>
-          <void-button variant="filled" on:click={handleSave}>Save</void-button>
+          <void-button variant="ghost" onClick={() => setEditing(false)}>Cancel</void-button>
+          <void-button variant="filled" onClick={handleSave}>Save</void-button>
         </void-dialog-actions>
       </void-dialog>
 
-      <void-dialog open={confirmDelete() || undefined} size="sm" on:void-close={() => setConfirmDelete(false)}>
+      <void-dialog open={confirmDelete() || undefined} size="sm" ref={listen('void-close', () => setConfirmDelete(false))}>
         <void-dialog-title>Delete Project</void-dialog-title>
         <void-dialog-description>
           Delete {props.project.name}? This cannot be undone.
         </void-dialog-description>
         <void-dialog-actions>
-          <void-button variant="ghost" on:click={() => setConfirmDelete(false)}>Cancel</void-button>
-          <void-button variant="filled" color="error" on:click={handleDelete}>Delete</void-button>
+          <void-button variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</void-button>
+          <void-button variant="filled" color="error" onClick={handleDelete}>Delete</void-button>
         </void-dialog-actions>
       </void-dialog>
     </div>

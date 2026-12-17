@@ -2,6 +2,7 @@
 import { createSignal, Show } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import type { CreateBotBody } from '../stores/bots';
+import { listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -42,7 +43,7 @@ export function BotCreateDialog(props: Props) {
   }
 
   return (
-    <void-dialog open={props.open || undefined} on:void-close={props.onClose}>
+    <void-dialog open={props.open || undefined} ref={listen('void-close', props.onClose)}>
       <void-dialog-title>Create Bot</void-dialog-title>
       <void-dialog-body>
         <void-stack gap="inside">
@@ -50,8 +51,8 @@ export function BotCreateDialog(props: Props) {
             <void-input
               placeholder="developer, reviewer"
               value={roles()}
-              on:void-input={(e: Event) => setRoles(inputVal(e))}
-              on:input={(e: Event) => setRoles(inputVal(e))}
+              ref={listen('void-input', (e: Event) => setRoles(inputVal(e)))}
+              onInput={(e: Event) => setRoles(inputVal(e))}
             />
           </void-field>
           <details>
@@ -61,7 +62,7 @@ export function BotCreateDialog(props: Props) {
                 <input
                   type="checkbox"
                   checked={byo()}
-                  on:change={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
+                  onChange={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
                 />
                 Use existing scoped API key
               </label>
@@ -70,16 +71,16 @@ export function BotCreateDialog(props: Props) {
                   <void-input
                     placeholder="flk_..."
                     value={apiKey()}
-                    on:void-input={(e: Event) => setApiKey(inputVal(e))}
-                    on:input={(e: Event) => setApiKey(inputVal(e))}
+                    ref={listen('void-input', (e: Event) => setApiKey(inputVal(e)))}
+                    onInput={(e: Event) => setApiKey(inputVal(e))}
                   />
                 </void-field>
                 <void-field label="API key ID (optional)">
                   <void-input
                     placeholder="flk_..."
                     value={apiKeyId()}
-                    on:void-input={(e: Event) => setApiKeyId(inputVal(e))}
-                    on:input={(e: Event) => setApiKeyId(inputVal(e))}
+                    ref={listen('void-input', (e: Event) => setApiKeyId(inputVal(e)))}
+                    onInput={(e: Event) => setApiKeyId(inputVal(e))}
                   />
                 </void-field>
               </Show>
@@ -88,8 +89,8 @@ export function BotCreateDialog(props: Props) {
         </void-stack>
       </void-dialog-body>
       <void-dialog-actions>
-        <void-button variant="ghost" on:click={props.onClose}>Cancel</void-button>
-        <void-button variant="filled" on:click={handleSubmit} disabled={submitting()}>
+        <void-button variant="ghost" onClick={props.onClose}>Cancel</void-button>
+        <void-button variant="filled" onClick={handleSubmit} disabled={submitting()}>
           {submitting() ? 'Creating…' : 'Create Bot'}
         </void-button>
       </void-dialog-actions>

@@ -2,12 +2,13 @@
 // Shared workflow workspace: instance picker, view switcher (pluggable
 // registry), search/filter, quick-create, and the active view. Editing is
 // delegated to the shared detail view via `onOpenItem`.
-import { createEffect, createMemo, createResource, createSignal, For, on, Show } from 'solid-js';
-import { Dynamic } from 'solid-js/web';
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { Dynamic } from '@solidjs/web';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
 import { matchesQuery } from '../lib/item-columns';
+import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
 import { fetchInstances, type Instance } from '../stores/instances';
@@ -45,19 +46,20 @@ export function Workspace(props: Props) {
   const registry = () => props.registry ?? defaultViewRegistry;
 
   const [instances] = createResource(() => ({ project: props.projectId ?? null }), (src) => fetchInstances(src.project));
-  const [selectedId, setSelectedId] = createSignal<string | null>(props.instanceId ?? null);
-  // Follow later instance requests (e.g. a deep link with ?instance_id=).
-  createEffect(on(() => props.instanceId, (id) => id && setSelectedId(id), { defer: true }));
+  // Seeded from (and following) later instance requests, e.g. a deep link
+  // with ?instance_id=; local picks override it until the next request.
+  const [selectedId, setSelectedId] = createSignal<string | null>((prev) => props.instanceId ?? prev ?? null);
 
   // Default to the requested instance, else the first active one.
   createEffect(
-    on(instances, (list) => {
+    () => instances(),
+    (list) => {
       if (!list) return;
-      const current = selectedId();
+      const current = untrack(selectedId);
       if (current && list.some((i) => i.id === current)) return;
       const pick = list.find((i) => i.status === 'active') ?? list[0];
       setSelectedId(pick?.id ?? null);
-    })
+    }
   );
 
   const instance = createMemo(() => instances()?.find((i) => i.id === selectedId()) ?? null);
@@ -72,8 +74,11 @@ export function Workspace(props: Props) {
   const templateConfig = createMemo(() => parseUIConfig(template()?.ui_config));
   const config = createMemo(() => mergeUIConfig(instanceConfig(), templateConfig()));
 
-  const [userView, setUserView] = createSignal<string | null>(null);
-  createEffect(on(selectedId, (id) => setUserView(id ? readViewPref(id) : null)));
+  // Re-derived from the stored preference whenever the instance changes.
+  const [userView, setUserView] = createSignal<string | null>(() => {
+    const id = selectedId();
+    return id ? readViewPref(id) : null;
+  });
 
   const activeView = createMemo(() =>
     resolveView({
@@ -137,7 +142,7 @@ export function Workspace(props: Props) {
             aria-label="Workflow instance"
             value={selectedId() ?? ''}
             disabled={!instances() || instances()!.length === 0}
-            on:change={(e: Event) => selectInstance((e.target as HTMLSelectElement).value)}
+            onChange={(e: Event) => selectInstance((e.target as HTMLSelectElement).value)}
           >
             <For each={instances() ?? []}>
               {(i) => (
@@ -151,7 +156,7 @@ export function Workspace(props: Props) {
             class="flow-select"
             aria-label="Priority filter"
             value={priority()}
-            on:change={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}
+            onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}
           >
             <option value="">All priorities</option>
             <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
@@ -159,7 +164,7 @@ export function Workspace(props: Props) {
         </>
       }
       actions={
-        <void-button variant="filled" data-action="new-item" disabled={!instance()} on:click={() => setCreateOpen(true)}>
+        <void-button variant="filled" data-action="new-item" disabled={!instance()} onClick={() => setCreateOpen(true)}>
           New Item
         </void-button>
       }
