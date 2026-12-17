@@ -64,6 +64,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Read the built commit
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
@@ -74,3 +78,8 @@ jobs:
           tags: |
             ghcr.io/work-fort/flow:${{ inputs.tag || github.ref_name }}
             ghcr.io/work-fort/flow:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/Work-Fort/Flow
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+            org.opencontainers.image.version=${{ inputs.tag || github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0
