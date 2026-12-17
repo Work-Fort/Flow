@@ -19,6 +19,14 @@ type HiveAgent struct {
 	TeamID    string    `json:"TeamID"`
 	CreatedAt time.Time `json:"CreatedAt"`
 	UpdatedAt time.Time `json:"UpdatedAt"`
+	// Switch is the agent's on/off state; nil leaves it out, as an old Hive.
+	Switch *HiveAgentSwitch `json:"Switch,omitempty"`
+}
+
+// HiveAgentSwitch mirrors hive/lead/client/types.go AgentSwitch.
+type HiveAgentSwitch struct {
+	Enabled bool   `json:"enabled"`
+	Step    string `json:"step"`
 }
 
 type HiveRoleAssignment struct {

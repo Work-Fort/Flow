@@ -455,6 +455,41 @@ it already has, and answers 2xx only once the event is stored. Without a subscri
 last one it stored (`POST /v1/admin/webhooks/{id}/replay?after=...`). If neither the replay nor Nexus's retries
 bring an event, `flow items sync` does.
 
+### Schedules and agent wakes
+
+Flow runs the heartbeats of all agents centrally. A schedule wakes one agent (canonical Hive agent ID) on a 5-field
+UTC cron expression, an interval (at least `1s`) or once at `run_at`: exactly one of them. Each firing queues an
+`AgentWake` (`workfort.flow.v1`, reason `schedule`, the schedule's prompt as the turn text). The same queue takes
+wakes of other sources, such as mentions (reason `mention`, without a prompt) or `POST /v1/wakes` (reason `manual`).
+
+| Endpoint | |
+| --- | --- |
+| `POST /v1/schedules` | Create (201). `agent_id` defaults to the caller. |
+| `GET /v1/schedules` | List; filters `agent_id`, `project_id`, `instance_id`, `name`, `enabled`. |
+| `GET`, `PATCH`, `DELETE /v1/schedules/{id}` | `PATCH` works out `next_run_at` again; giving any of `cron_expr`, `interval` and `run_at` replaces the timing. `DELETE` answers 204. |
+| `GET /v1/agents/me/wakes/stream` | The caller's wakes as server-sent events (also `/v1/agents/{agent_id}/wakes/stream` and `/v1/wakes/stream?agent_id=`). |
+| `POST /v1/wakes/{wake_id}/ack` | Acknowledge a wake (204, idempotent). |
+| `POST /v1/wakes` | Wake an agent now. |
+
+A stream first replays the agent's unacknowledged wakes after `Last-Event-ID` (or `?last_event_id=`; all of them
+without one), then sends new ones as they are queued, and a `: keepalive` comment while idle. Each frame is
+`id: <wake_id>`, `event: agent.wake` and a `data:` line holding the Standard Webhooks body
+(`wire.MarshalStandardWebhook("agent.wake", ...)`), so one decoder reads frames and webhooks.
+
+While a wake of a schedule waits, a new firing replaces it, so an agent that was away finds one wake. Wakes expire
+after `--wake-ttl` (default 24h) and are then deleted. A one-shot disables itself once it fired. When Hive is
+configured, Flow reads the agent's switch first: an agent switched off is not woken (the run is skipped), and one in
+the middle of a switch (draining, stopping, updating, ...) is woken once the switch settled.
+
+A schedule whose `target` is an http(s) URL also sends a signed `schedule.fired` Standard Webhook there on every
+firing, with the secret of `--schedule-webhook-secret-file` (or `FLOW_SCHEDULE_WEBHOOK_SECRET`); without a secret
+such targets are refused. Other flags: `--schedule-tick-interval` (default 2s, negative disables firing) and
+`--wake-keepalive` (default 25s).
+
+Callers manage their own schedules and wakes without a capability, as long as the schedule names no project or
+instance and has no webhook target. Anything else takes `schedule:read` or `schedule:write` (or `agent:schedule`) on
+the schedule's project, `*` for wakes and streams of other agents.
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:
