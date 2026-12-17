@@ -136,6 +136,7 @@ func TestDeleteVolume_ZeroValueIsNoop(t *testing.T) {
 
 func TestStartAgentRuntime_HappyPath(t *testing.T) {
 	var seq []string
+	var credsBody, workBody map[string]any
 	url := fakeNexus(t, map[string]http.HandlerFunc{
 		"POST /v1/vms": func(w http.ResponseWriter, r *http.Request) {
 			seq = append(seq, "create-vm")
@@ -144,10 +145,12 @@ func TestStartAgentRuntime_HappyPath(t *testing.T) {
 		},
 		"POST /v1/drives/d_creds/attach": func(w http.ResponseWriter, r *http.Request) {
 			seq = append(seq, "attach-creds")
+			_ = json.NewDecoder(r.Body).Decode(&credsBody)
 			w.Write([]byte(`{"status":"ok"}`))
 		},
 		"POST /v1/drives/d_work/attach": func(w http.ResponseWriter, r *http.Request) {
 			seq = append(seq, "attach-work")
+			_ = json.NewDecoder(r.Body).Decode(&workBody)
 			w.Write([]byte(`{"status":"ok"}`))
 		},
 		"POST /v1/vms/vm_abc/start": func(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +180,15 @@ func TestStartAgentRuntime_HappyPath(t *testing.T) {
 		if seq[i] != w {
 			t.Errorf("seq[%d] = %q, want %q", i, seq[i], w)
 		}
+	}
+	if credsBody["vm_id"] != "vm_abc" || credsBody["read_only"] != true {
+		t.Errorf("creds attach body = %v, want vm_id=vm_abc read_only=true", credsBody)
+	}
+	if workBody["vm_id"] != "vm_abc" {
+		t.Errorf("work attach body = %v, want vm_id=vm_abc", workBody)
+	}
+	if ro, ok := workBody["read_only"]; ok && ro != false {
+		t.Errorf("work attach read_only = %v, want false or omitted", ro)
 	}
 }
 

@@ -227,7 +227,7 @@ func (d *Driver) forgetDrive(id string) {
 	d.mu.Unlock()
 }
 
-// StartAgentRuntime creates a fresh Nexus VM, attaches the creds and work
+// StartAgentRuntime creates a fresh Nexus VM, attaches the creds (read-only) and work
 // drives on the owning node (or selects a healthy node with VM support enabled
 // when unpinned), and starts the VM.
 func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, work domain.VolumeRef) (domain.RuntimeHandle, error) {
@@ -299,13 +299,16 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 		return origErr
 	}
 
-	attachBody := struct {
-		VMID string `json:"vm_id"`
-	}{VMID: vmID}
-	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+creds.ID+"/attach", attachBody, nil); err != nil {
+	type attachBody struct {
+		VMID     string `json:"vm_id"`
+		ReadOnly bool   `json:"read_only,omitempty"`
+	}
+	// The creds drive is attached read-only (defense in depth, matching
+	// SpawnWorker's secrets drive); the work drive stays read-write.
+	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+creds.ID+"/attach", attachBody{VMID: vmID, ReadOnly: true}, nil); err != nil {
 		return domain.RuntimeHandle{}, cleanupOnErr(fmt.Errorf("attach creds: %w", err))
 	}
-	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+work.ID+"/attach", attachBody, nil); err != nil {
+	if err := d.postJSONOn(ctx, selectedNode, "/v1/drives/"+work.ID+"/attach", attachBody{VMID: vmID}, nil); err != nil {
 		return domain.RuntimeHandle{}, cleanupOnErr(fmt.Errorf("attach work: %w", err))
 	}
 	if err := d.postJSONOn(ctx, selectedNode, "/v1/vms/"+vmID+"/start", nil, nil); err != nil {
