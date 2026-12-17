@@ -50,7 +50,7 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Verifier == nil || cfg.SubscriptionID == "" || cfg.Service == nil || cfg.Store == nil {
 			writeNexusWebhookError(w, http.StatusServiceUnavailable,
-				"nexus webhooks are not configured (--nexus-webhook-id and --nexus-webhook-secret-file)")
+				"nexus webhooks are not configured (set --nexus-jobs-url, --nexus-webhook-id and --nexus-webhook-secret-file)")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxNexusWebhookBody))
