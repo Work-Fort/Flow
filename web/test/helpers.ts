@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { flush } from 'solid-js';
 import { vi } from 'vitest';
 
 export interface Call {
@@ -32,11 +33,14 @@ export const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 export function input(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   el.value = value;
   el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  // Solid 2 batches writes until the next microtask; apply them now.
+  flush();
 }
 
 export function click(el: Element | null | undefined) {
   if (!el) throw new Error('element not found');
   el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  flush();
 }
 
 export const template = {

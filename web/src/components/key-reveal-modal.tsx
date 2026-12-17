@@ -21,7 +21,7 @@ export function KeyRevealModal(props: Props) {
     <div class="flow-key-box">
       <p style="font-weight: bold; margin-top: 0;">Save your API key — it will not be shown again.</p>
       <code class="flow-key-code">{props.plaintext}</code>
-      <void-button variant="ghost" on:click={copyToClipboard}>
+      <void-button variant="ghost" onClick={copyToClipboard}>
         Copy to clipboard
       </void-button>
       <div style="margin-top: 1rem;">
@@ -29,13 +29,13 @@ export function KeyRevealModal(props: Props) {
           <input
             type="checkbox"
             checked={acknowledged()}
-            on:change={(e: Event) => setAcknowledged((e.target as HTMLInputElement).checked)}
+            onChange={(e: Event) => setAcknowledged((e.target as HTMLInputElement).checked)}
           />
           I have saved this key in a secure location.
         </label>
       </div>
       <div style="margin-top: 1rem; display: flex; justify-content: flex-end;">
-        <void-button variant="filled" disabled={!acknowledged()} on:click={() => { if (acknowledged()) props.onDismiss(); }}>
+        <void-button variant="filled" disabled={!acknowledged()} onClick={() => { if (acknowledged()) props.onDismiss(); }}>
           I have saved it
         </void-button>
       </div>

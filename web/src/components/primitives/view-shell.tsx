@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generic view-shell chrome: a title, a segmented view switcher, a search
 // box and an actions slot above the active view. Domain-agnostic.
-import { For, Show, type JSX } from 'solid-js';
+import { For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 
 export interface ViewOption {
   id: string;
@@ -41,9 +42,9 @@ export function ViewShell(props: ViewShellProps) {
                 <void-button
                   size="sm"
                   variant={props.activeView === v.id ? 'filled' : 'outline'}
-                  aria-pressed={props.activeView === v.id}
-                  attr:data-view={v.id}
-                  on:click={() => props.onViewChange(v.id)}
+                  aria-pressed={props.activeView === v.id ? 'true' : 'false'}
+                  data-view={v.id}
+                  onClick={() => props.onViewChange(v.id)}
                 >
                   {v.label}
                 </void-button>
@@ -58,7 +59,7 @@ export function ViewShell(props: ViewShellProps) {
             aria-label="Search"
             placeholder={props.searchPlaceholder ?? 'Search…'}
             value={props.query ?? ''}
-            on:input={(e: Event) => props.onQueryChange?.((e.target as HTMLInputElement).value)}
+            onInput={(e: Event) => props.onQueryChange?.((e.target as HTMLInputElement).value)}
           />
         </Show>
       </div>

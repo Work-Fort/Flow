@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createResource, createSignal, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
+import { createResource } from '../lib/resource';
 import { useBusy } from '../lib/busy';
 import { createBot, deleteBot, getBot, rotateBotKey, type Bot, type BotPlaintextOutput } from '../stores/bots';
 import { BotCreateDialog } from './bot-create-dialog';
 import { KeyRevealModal } from './key-reveal-modal';
+import { listen } from '../lib/events';
 
 interface Props {
   projectId: string;
 }
 
 export function BotPanel(props: Props) {
-  const [bot, { refetch }] = createResource<Bot | null>(
-    () => getBot(props.projectId)
+  const [bot, { refetch }] = createResource<Bot | null, string>(
+    () => props.projectId,
+    getBot
   );
   const [createOpen, setCreateOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [revealKey, setRevealKey] = createSignal<string | null>(null);
 
-  // A reload while a key is being issued would lose its one-time plaintext.
+  // A reload while a key is being issued or shown would lose its one-time
+  // plaintext. Covering both in one hold keeps the flag from blinking when
+  // the request settles and the reveal opens in the same flush.
   const [issuing, setIssuing] = createSignal(0);
-  useBusy(() => issuing() > 0);
+  useBusy(() => issuing() > 0 || revealKey() !== null);
 
   async function issueKey(request: () => Promise<BotPlaintextOutput>) {
     setIssuing((n) => n + 1);
@@ -72,7 +77,7 @@ export function BotPanel(props: Props) {
             fallback={
               <div>
                 <p class="flow-muted">No bot configured for this project.</p>
-                <void-button variant="outline" on:click={() => setCreateOpen(true)}>Create Bot</void-button>
+                <void-button variant="outline" onClick={() => setCreateOpen(true)}>Create Bot</void-button>
               </div>
             }
           >
@@ -84,8 +89,8 @@ export function BotPanel(props: Props) {
                 <dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd>
               </dl>
               <void-actions>
-                <void-button variant="ghost" on:click={handleRotate}>Rotate Key</void-button>
-                <void-button variant="ghost" color="error" on:click={() => setDeleteOpen(true)}>Delete Bot</void-button>
+                <void-button variant="ghost" onClick={handleRotate}>Rotate Key</void-button>
+                <void-button variant="ghost" color="error" onClick={() => setDeleteOpen(true)}>Delete Bot</void-button>
               </void-actions>
             </div>
           </Show>
@@ -98,14 +103,14 @@ export function BotPanel(props: Props) {
         onClose={() => setCreateOpen(false)}
       />
 
-      <void-dialog open={deleteOpen() || undefined} size="sm" on:void-close={() => setDeleteOpen(false)}>
+      <void-dialog open={deleteOpen() || undefined} size="sm" ref={listen('void-close', () => setDeleteOpen(false))}>
         <void-dialog-title>Delete Bot</void-dialog-title>
         <void-dialog-description>
           Remove the bot from this project? Its scoped API key will no longer authenticate.
         </void-dialog-description>
         <void-dialog-actions>
-          <void-button variant="ghost" on:click={() => setDeleteOpen(false)}>Cancel</void-button>
-          <void-button variant="filled" color="error" on:click={handleDelete}>Delete</void-button>
+          <void-button variant="ghost" onClick={() => setDeleteOpen(false)}>Cancel</void-button>
+          <void-button variant="filled" color="error" onClick={handleDelete}>Delete</void-button>
         </void-dialog-actions>
       </void-dialog>
     </div>

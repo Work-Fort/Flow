@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from '../src/index';
 import { BUSY_ATTR, createBusyTracker } from '../src/lib/busy';
@@ -148,6 +149,7 @@ describe('busy flag: dialogs', () => {
 
     click(buttons('New Project')[0]);
     dialog('Create Project').dispatchEvent(new CustomEvent('void-close'));
+    flush();
     expect(isBusy()).toBe(false);
 
     click(buttons('New Project')[0]);
@@ -236,6 +238,7 @@ async function dismissKey() {
   const box = field('.flow-key-box input[type="checkbox"]');
   box.checked = true;
   box.dispatchEvent(new Event('change', { bubbles: true }));
+  flush();
   click(buttons('I have saved it')[0]);
   await tick();
 }

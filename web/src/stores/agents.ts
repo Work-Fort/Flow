@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createResource, onCleanup } from 'solid-js';
+import { onSettled } from 'solid-js';
+import { createResource } from '../lib/resource';
 import { flowAPI } from '../client';
 
 export interface AgentEntry {
@@ -47,8 +48,10 @@ export function createAgentsStore(filter: () => AgentFilter = () => ({}), pollMs
     }
   );
 
-  const interval = setInterval(() => refetch(), pollMs);
-  onCleanup(() => clearInterval(interval));
+  onSettled(() => {
+    const interval = setInterval(() => refetch(), pollMs);
+    return () => clearInterval(interval);
+  });
 
   return { agents, refetch };
 }

@@ -114,7 +114,7 @@ export function FieldEditor(props: FieldEditorProps) {
                   class="field-editor-remove"
                   aria-label={`Remove ${key}`}
                   disabled={props.disabled}
-                  on:click={() => remove(key)}
+                  onClick={() => remove(key)}
                 >
                   ×
                 </button>
@@ -130,8 +130,8 @@ export function FieldEditor(props: FieldEditorProps) {
           placeholder="new_field"
           value={newKey()}
           disabled={props.disabled}
-          on:input={(e: Event) => setNewKey((e.target as HTMLInputElement).value)}
-          on:keydown={(e: KeyboardEvent) => {
+          onInput={(e: Event) => setNewKey((e.target as HTMLInputElement).value)}
+          onKeyDown={(e: KeyboardEvent) => {
             if (e.key === 'Enter') {
               e.preventDefault();
               add();
@@ -142,11 +142,11 @@ export function FieldEditor(props: FieldEditorProps) {
           aria-label="New field type"
           value={newKind()}
           disabled={props.disabled}
-          on:change={(e: Event) => setNewKind((e.target as HTMLSelectElement).value as FieldKind)}
+          onChange={(e: Event) => setNewKind((e.target as HTMLSelectElement).value as FieldKind)}
         >
           <For each={ADDABLE_KINDS}>{(k) => <option value={k}>{KIND_LABELS[k]}</option>}</For>
         </select>
-        <void-button size="sm" variant="outline" disabled={props.disabled} on:click={add}>
+        <void-button size="sm" variant="outline" disabled={props.disabled} onClick={add}>
           Add field
         </void-button>
         <Show when={addError()}>
@@ -206,7 +206,7 @@ function FieldControl(props: FieldControlProps) {
             type="checkbox"
             checked={props.value === true}
             disabled={props.disabled}
-            on:change={(e: Event) => props.onValue((e.target as HTMLInputElement).checked)}
+            onChange={(e: Event) => props.onValue((e.target as HTMLInputElement).checked)}
           />
         </Match>
         <Match when={props.kind === 'enum'}>
@@ -214,7 +214,7 @@ function FieldControl(props: FieldControlProps) {
             id={props.id}
             value={typeof props.value === 'string' ? props.value : ''}
             disabled={props.disabled}
-            on:change={(e: Event) => props.onValue(inputVal(e))}
+            onChange={(e: Event) => props.onValue(inputVal(e))}
           >
             <option value="">—</option>
             <For each={props.hint?.options ?? []}>{(o) => <option value={o}>{o}</option>}</For>
@@ -226,7 +226,7 @@ function FieldControl(props: FieldControlProps) {
             type="number"
             value={text()}
             disabled={props.disabled}
-            on:input={(e: Event) => commitText(inputVal(e))}
+            onInput={(e: Event) => commitText(inputVal(e))}
           />
         </Match>
         <Match when={props.kind === 'string_list'}>
@@ -236,7 +236,7 @@ function FieldControl(props: FieldControlProps) {
             placeholder="One entry per line"
             value={text()}
             disabled={props.disabled}
-            on:input={(e: Event) => commitText(inputVal(e))}
+            onInput={(e: Event) => commitText(inputVal(e))}
           />
         </Match>
         <Match when={props.kind === 'markdown'}>
@@ -245,7 +245,7 @@ function FieldControl(props: FieldControlProps) {
             rows={5}
             value={text()}
             disabled={props.disabled}
-            on:input={(e: Event) => commitText(inputVal(e))}
+            onInput={(e: Event) => commitText(inputVal(e))}
           />
         </Match>
         <Match when={props.kind === 'json'}>
@@ -255,7 +255,7 @@ function FieldControl(props: FieldControlProps) {
             class="field-editor-json"
             value={text()}
             disabled={props.disabled}
-            on:input={(e: Event) => commitText(inputVal(e))}
+            onInput={(e: Event) => commitText(inputVal(e))}
           />
         </Match>
         <Match when={true}>
@@ -264,7 +264,7 @@ function FieldControl(props: FieldControlProps) {
             type="text"
             value={text()}
             disabled={props.disabled}
-            on:input={(e: Event) => commitText(inputVal(e))}
+            onInput={(e: Event) => commitText(inputVal(e))}
           />
         </Match>
       </Switch>

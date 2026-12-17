@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 import { describe, expect, it } from 'vitest';
 import { SwimlaneBoard } from '../../src/components/primitives/swimlane-board';
 import { click } from '../helpers';

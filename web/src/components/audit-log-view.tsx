@@ -2,6 +2,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import { createAuditStore, type AuditFilter } from '../stores/audit';
 import type { Project } from '../stores/projects';
+import { listen } from '../lib/events';
 
 interface Props {
   project?: Project | null;
@@ -35,24 +36,24 @@ export function AuditLogView(props: Props) {
           aria-label="Filter by workflow ID"
           placeholder="Filter by workflow ID"
           value={filterWorkflow()}
-          on:void-input={(e: Event) => setFilterWorkflow(inputVal(e))}
-          on:input={(e: Event) => setFilterWorkflow(inputVal(e))}
+          ref={listen('void-input', (e: Event) => setFilterWorkflow(inputVal(e)))}
+          onInput={(e: Event) => setFilterWorkflow(inputVal(e))}
         />
         <void-input
           aria-label="Filter by agent ID"
           placeholder="Filter by agent ID"
           value={filterAgent()}
-          on:void-input={(e: Event) => setFilterAgent(inputVal(e))}
-          on:input={(e: Event) => setFilterAgent(inputVal(e))}
+          ref={listen('void-input', (e: Event) => setFilterAgent(inputVal(e)))}
+          onInput={(e: Event) => setFilterAgent(inputVal(e))}
         />
         <void-input
           aria-label="Filter by event type"
           placeholder="Filter by event type"
           value={filterType()}
-          on:void-input={(e: Event) => setFilterType(inputVal(e))}
-          on:input={(e: Event) => setFilterType(inputVal(e))}
+          ref={listen('void-input', (e: Event) => setFilterType(inputVal(e)))}
+          onInput={(e: Event) => setFilterType(inputVal(e))}
         />
-        <void-button variant="ghost" on:click={() => refetch()}>Refresh</void-button>
+        <void-button variant="ghost" onClick={() => refetch()}>Refresh</void-button>
       </div>
 
       <Show when={events.loading && !events()}>

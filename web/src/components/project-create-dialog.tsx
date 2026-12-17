@@ -3,6 +3,7 @@ import { createSignal, For } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import type { CreateProjectBody } from '../stores/projects';
 import type { Vocabulary } from '../stores/vocabularies';
+import { listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -63,7 +64,7 @@ export function ProjectCreateDialog(props: Props) {
   }
 
   return (
-    <void-dialog open={props.open || undefined} on:void-close={props.onClose}>
+    <void-dialog open={props.open || undefined} ref={listen('void-close', props.onClose)}>
       <void-dialog-title>Create Project</void-dialog-title>
       <void-dialog-body>
         <void-stack gap="inside">
@@ -72,29 +73,29 @@ export function ProjectCreateDialog(props: Props) {
               placeholder="Project name"
               value={name()}
               required
-              on:void-input={(e: Event) => setName(inputVal(e))}
-              on:input={(e: Event) => setName(inputVal(e))}
+              ref={listen('void-input', (e: Event) => setName(inputVal(e)))}
+              onInput={(e: Event) => setName(inputVal(e))}
             />
           </void-field>
           <void-field label="Description">
             <void-input
               placeholder="Description"
               value={description()}
-              on:void-input={(e: Event) => setDescription(inputVal(e))}
-              on:input={(e: Event) => setDescription(inputVal(e))}
+              ref={listen('void-input', (e: Event) => setDescription(inputVal(e)))}
+              onInput={(e: Event) => setDescription(inputVal(e))}
             />
           </void-field>
           <void-field label="Sharkfin channel">
             <void-input
               placeholder="#flow"
               value={channelName()}
-              on:void-input={(e: Event) => setChannelName(inputVal(e))}
-              on:input={(e: Event) => setChannelName(inputVal(e))}
+              ref={listen('void-input', (e: Event) => setChannelName(inputVal(e)))}
+              onInput={(e: Event) => setChannelName(inputVal(e))}
             />
           </void-field>
           <void-field label="Vocabulary">
-            <void-select value={vocabularyId()} on:void-change={(e: Event) => setVocabularyId(selectVal(e))}>
-              <select value={vocabularyId()} on:change={(e: Event) => setVocabularyId(selectVal(e))}>
+            <void-select value={vocabularyId()} ref={listen('void-change', (e: Event) => setVocabularyId(selectVal(e)))}>
+              <select value={vocabularyId()} onChange={(e: Event) => setVocabularyId(selectVal(e))}>
                 <option value="">Default (SDLC)</option>
                 <For each={props.vocabularies}>
                   {(v) => <option value={v.id}>{v.name}</option>}
@@ -103,8 +104,8 @@ export function ProjectCreateDialog(props: Props) {
             </void-select>
           </void-field>
           <void-field label="Audit retention">
-            <void-select value={retentionDays()} on:void-change={(e: Event) => setRetentionDays(selectVal(e))}>
-              <select value={retentionDays()} on:change={(e: Event) => setRetentionDays(selectVal(e))}>
+            <void-select value={retentionDays()} ref={listen('void-change', (e: Event) => setRetentionDays(selectVal(e)))}>
+              <select value={retentionDays()} onChange={(e: Event) => setRetentionDays(selectVal(e))}>
                 <For each={RETENTION_OPTIONS}>
                   {(o) => <option value={o.value}>{o.label}</option>}
                 </For>
@@ -117,7 +118,7 @@ export function ProjectCreateDialog(props: Props) {
               <input
                 type="checkbox"
                 checked={channelAlreadyExists()}
-                on:change={(e: Event) => setChannelAlreadyExists((e.target as HTMLInputElement).checked)}
+                onChange={(e: Event) => setChannelAlreadyExists((e.target as HTMLInputElement).checked)}
               />
               Channel already exists in Sharkfin
             </label>
@@ -125,8 +126,8 @@ export function ProjectCreateDialog(props: Props) {
         </void-stack>
       </void-dialog-body>
       <void-dialog-actions>
-        <void-button variant="ghost" on:click={props.onClose}>Cancel</void-button>
-        <void-button variant="filled" on:click={handleSubmit} disabled={submitting() || !name().trim()}>
+        <void-button variant="ghost" onClick={props.onClose}>Cancel</void-button>
+        <void-button variant="filled" onClick={handleSubmit} disabled={submitting() || !name().trim()}>
           {submitting() ? 'Creating…' : 'Create'}
         </void-button>
       </void-dialog-actions>

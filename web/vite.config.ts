@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import solid from 'vite-plugin-solid';
+import solid from '@solidjs/vite-plugin';
 import { federation } from '@module-federation/vite';
 
 export default defineConfig({
@@ -11,10 +11,9 @@ export default defineConfig({
       exposes: {
         './index': './src/index.tsx',
       },
+      // Solid is intentionally not shared: each remote bundles its own copy
+      // (Solid 2 permanently unshared, #workfort#1092).
       shared: {
-        'solid-js': { singleton: true },
-        'solid-js/web': { singleton: true },
-        'solid-js/store': { singleton: true },
         '@voidable/ui': { singleton: true },
       },
     }),

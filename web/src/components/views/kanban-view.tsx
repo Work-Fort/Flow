@@ -26,7 +26,7 @@ export function KanbanView(props: WorkspaceViewProps) {
       emptyLaneText="No items"
       renderCard={(item: WorkItem) => (
         <article class="flow-card">
-          <button type="button" class="flow-link" on:click={() => props.openItem(item)}>
+          <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
             {item.title || item.id}
           </button>
           <div class="flow-card-meta">

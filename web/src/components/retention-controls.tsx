@@ -2,6 +2,7 @@
 import { createSignal } from 'solid-js';
 import { flowAPI } from '../client';
 import type { PatchProjectBody, Project } from '../stores/projects';
+import { listen } from '../lib/events';
 
 interface Props {
   project: Project;
@@ -50,8 +51,8 @@ export function RetentionControls(props: Props) {
       </void-banner>
       <div style="margin-top: 0.75rem;">
         <void-field label="Audit retention">
-          <void-select value={currentValue()} on:void-change={handleChange}>
-            <select value={currentValue()} disabled={saving()} on:change={handleChange}>
+          <void-select value={currentValue()} ref={listen('void-change', handleChange)}>
+            <select value={currentValue()} disabled={saving()} onChange={handleChange}>
               {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
             </select>
           </void-select>

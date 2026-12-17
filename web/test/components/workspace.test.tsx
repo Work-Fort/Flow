@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render } from 'solid-js/web';
+import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';

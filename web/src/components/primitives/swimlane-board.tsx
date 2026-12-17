@@ -2,7 +2,8 @@
 // Generic swimlane (kanban) board. Domain-agnostic: it knows nothing about
 // Flow, only lanes, items, and how to place/render an item — so it can be
 // upstreamed to @voidable/ui unchanged.
-import { createMemo, createSignal, For, Show, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 
 export interface SwimlaneLane {
   id: string;
@@ -43,8 +44,7 @@ export function SwimlaneBoard<T>(props: SwimlaneBoardProps<T>) {
           const laneItems = () => grouped().get(lane.id) ?? [];
           return (
             <section
-              class="swimlane-lane"
-              classList={{ 'swimlane-lane--collapsed': isCollapsed(lane) }}
+              class={['swimlane-lane', { 'swimlane-lane--collapsed': isCollapsed(lane) }]}
               data-lane={lane.id}
               aria-label={lane.label}
             >
@@ -52,9 +52,9 @@ export function SwimlaneBoard<T>(props: SwimlaneBoardProps<T>) {
                 <button
                   type="button"
                   class="swimlane-lane-toggle"
-                  aria-expanded={!isCollapsed(lane)}
+                  aria-expanded={isCollapsed(lane) ? 'false' : 'true'}
                   title={isCollapsed(lane) ? `Expand ${lane.label}` : `Collapse ${lane.label}`}
-                  on:click={() => toggle(lane)}
+                  onClick={() => toggle(lane)}
                 >
                   <span class="swimlane-lane-title">{lane.label}</span>
                 </button>

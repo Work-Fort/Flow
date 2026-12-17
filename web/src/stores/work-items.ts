@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createResource } from 'solid-js';
+import { createResource } from '../lib/resource';
 import { flowAPI } from '../client';
 
 export type Priority = 'critical' | 'high' | 'normal' | 'low';

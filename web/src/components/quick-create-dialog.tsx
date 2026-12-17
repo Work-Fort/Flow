@@ -4,6 +4,7 @@ import { FieldEditor } from './primitives/field-editor';
 import { useBusy } from '../lib/busy';
 import type { FieldHint } from '../lib/ui-config';
 import { PRIORITIES, type CreateWorkItemBody, type Priority } from '../stores/work-items';
+import { listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -61,11 +62,11 @@ export function QuickCreateDialog(props: Props) {
   }
 
   return (
-    <void-dialog open={props.open || undefined} size="lg" aria-label="New work item" on:void-close={close}>
+    <void-dialog open={props.open || undefined} size="lg" aria-label="New work item" ref={listen('void-close', close)}>
       <void-dialog-title>New item{props.instanceName ? ` — ${props.instanceName}` : ''}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open}>
-          <form class="flow-form" on:submit={submit}>
+          <form class="flow-form" onSubmit={submit}>
             <label class="flow-form-label">
               Title
               <input
@@ -75,7 +76,7 @@ export function QuickCreateDialog(props: Props) {
                 autofocus
                 placeholder="Short summary"
                 value={title()}
-                on:input={(e: Event) => setTitle((e.target as HTMLInputElement).value)}
+                onInput={(e: Event) => setTitle((e.target as HTMLInputElement).value)}
               />
             </label>
             <label class="flow-form-label">
@@ -84,7 +85,7 @@ export function QuickCreateDialog(props: Props) {
                 name="description"
                 rows={4}
                 value={description()}
-                on:input={(e: Event) => setDescription((e.target as HTMLTextAreaElement).value)}
+                onInput={(e: Event) => setDescription((e.target as HTMLTextAreaElement).value)}
               />
             </label>
             <label class="flow-form-label">
@@ -92,7 +93,7 @@ export function QuickCreateDialog(props: Props) {
               <select
                 name="priority"
                 value={priority()}
-                on:change={(e: Event) => setPriority((e.target as HTMLSelectElement).value as Priority)}
+                onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value as Priority)}
               >
                 <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
               </select>
@@ -110,12 +111,12 @@ export function QuickCreateDialog(props: Props) {
         </Show>
       </void-dialog-body>
       <void-dialog-actions>
-        <void-button variant="ghost" on:click={close}>Cancel</void-button>
+        <void-button variant="ghost" onClick={close}>Cancel</void-button>
         <void-button
           variant="filled"
           data-action="create-item"
           disabled={submitting() || !title().trim() || !fieldsValid()}
-          on:click={() => submit()}
+          onClick={() => submit()}
         >
           {submitting() ? 'Creating…' : 'Create'}
         </void-button>

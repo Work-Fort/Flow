@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tells the host shell when a page reload would lose work. Scope waits for
 // `data-wf-busy` to disappear from the mount element before it reloads.
-import { createContext, createEffect, createMemo, onCleanup, useContext } from 'solid-js';
+import { createContext, createEffect, createMemo, useContext } from 'solid-js';
 
 export const BUSY_ATTR = 'data-wf-busy';
 
@@ -26,7 +26,8 @@ export function createBusyTracker(el: HTMLElement): BusyTracker {
   };
 }
 
-export const BusyContext = createContext<BusyTracker>();
+// `null` default: optional context, so views also render without a provider.
+export const BusyContext = createContext<BusyTracker | null>(null);
 
 /**
  * Holds the busy flag while `busy()` is true and the calling component is
@@ -37,7 +38,5 @@ export function useBusy(busy: () => boolean): void {
   if (!tracker) return;
   // Memoized so the flag does not blink when `busy` re-evaluates to true.
   const active = createMemo(() => !!busy());
-  createEffect(() => {
-    if (active()) onCleanup(tracker.hold());
-  });
+  createEffect(active, (on) => (on ? tracker.hold() : undefined));
 }
