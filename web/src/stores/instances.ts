@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flowAPI } from '../client';
 
+export interface IntegrationConfig {
+  id?: string;
+  instance_id?: string;
+  adapter_type: string;
+  /** Adapter config; usually a parsed object, possibly a JSON string. */
+  config?: unknown;
+}
+
 export interface Instance {
   id: string;
   template_id: string;
@@ -10,6 +18,7 @@ export interface Instance {
   name: string;
   status: string;
   ui_config?: unknown;
+  integration_configs?: IntegrationConfig[];
   created_at: string;
   updated_at: string;
 }

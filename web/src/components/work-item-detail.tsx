@@ -6,6 +6,7 @@ import { createEffect, createMemo, createSignal, For, Show, untrack } from 'soli
 import { FieldEditor } from './primitives/field-editor';
 import { FlowAPIError } from '../client';
 import { useBusy } from '../lib/busy';
+import { buildCombineLinks, openCombineRoute } from '../lib/combine-links';
 import { diffFields } from '../lib/fields';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
@@ -174,6 +175,8 @@ export function WorkItemDetail(props: Props) {
     const fromList = links() ?? [];
     return fromList.length > 0 ? fromList : item()?.external_links ?? [];
   };
+  const combine = createMemo(() => buildCombineLinks(item(), instance(), allLinks()));
+  const hasCodeLinks = () => combine().routes.length > 0 || combine().external.length > 0;
 
   return (
     <div class="flow-detail">
@@ -358,6 +361,37 @@ export function WorkItemDetail(props: Props) {
             <p class="flow-muted">No outgoing transitions from this step.</p>
           </Show>
         </section>
+
+        <Show when={hasCodeLinks()}>
+          <section class="flow-detail-section" aria-label="Code and reviews">
+            <h3>Code &amp; Reviews</h3>
+            <void-actions class="flow-code-links">
+              <Show when={combine().repo}>
+                <void-badge size="sm" variant="outline">{combine().repo}</void-badge>
+              </Show>
+              <For each={combine().routes}>
+                {(l) => (
+                  <void-button
+                    variant="outline"
+                    size="sm"
+                    data-combine-link={l.kind}
+                    data-route={l.route}
+                    onClick={() => openCombineRoute(l.route)}
+                  >
+                    {l.label}
+                  </void-button>
+                )}
+              </For>
+              <For each={combine().external}>
+                {(l) => (
+                  <a href={l.url} target="_blank" rel="noopener noreferrer" data-external-link="github_pr">
+                    {l.label} ↗
+                  </a>
+                )}
+              </For>
+            </void-actions>
+          </section>
+        </Show>
 
         <Show when={allLinks().length > 0}>
           <section class="flow-detail-section" aria-label="External links">
