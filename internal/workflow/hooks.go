@@ -89,6 +89,9 @@ type hookOverrides struct {
 	skipWorkCheck bool
 	// checks lets merge_pr merge although checks have not passed.
 	checks *checksOverride
+	// actor is who the transition is made for. Forges that take it (Combine)
+	// only audit it.
+	actor string
 }
 
 // runPreCommitHooks runs the blocking forge hooks attached to transitionID, in
@@ -112,7 +115,7 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 		if ov.skipWorkCheck && h.Action == actionRequireCommits {
 			continue
 		}
-		if err := s.fireForgeHook(ctx, inst, h, item, ov.checks); err != nil {
+		if err := s.fireForgeHook(ctx, inst, h, item, ov); err != nil {
 			log.Warn("blocking forge hook failed; transition not committed",
 				"work_item", item.ID, "transition", transitionID, "adapter", h.AdapterType, "action", h.Action, "err", err)
 			s.recordHookError(ctx, item, err)
@@ -175,7 +178,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 			if forgeBlocked {
 				continue
 			}
-			if err := s.fireForgeHook(ctx, inst, h, item, nil); err != nil {
+			if err := s.fireForgeHook(ctx, inst, h, item, hookOverrides{}); err != nil {
 				forgeBlocked = true
 				log.Warn("forge hook failed", "work_item", item.ID, "adapter", h.AdapterType, "action", h.Action, "err", err)
 				s.recordHookError(ctx, item, err)
@@ -206,7 +209,7 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	s.chat.PostMessage(ctx, channel, content, nil) //nolint:errcheck
 }
 
-func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, checks *checksOverride) error {
+func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, ov hookOverrides) error {
 	var cfg hookConfig
 	if len(h.Config) > 0 {
 		_ = json.Unmarshal(h.Config, &cfg)
@@ -351,7 +354,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if adapterName == "git-forge" {
 			adapterName = "github"
 		}
-		return s.mergePullRequest(ctx, inst, cfg, adapterName, item, checks)
+		return s.mergePullRequest(ctx, inst, cfg, adapterName, item, ov)
 
 	case "comment_issue":
 		if adapterName == "git-forge" {

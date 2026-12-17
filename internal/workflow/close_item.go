@@ -69,11 +69,11 @@ func (s *Service) requireNoOpenPR(ctx context.Context, inst *domain.WorkflowInst
 		return nil
 	}
 	ref := fmt.Sprintf("%s#%d", repo, num)
-	forge, ok := s.forges.Get("github")
-	if !ok {
+	access, err := s.upstreamPRAccess(inst, item)
+	if err != nil {
 		return fmt.Errorf("%w: github adapter not configured, so Flow cannot check that pull request %s is closed. The item has not moved", domain.ErrRuntimeUnavailable, ref)
 	}
-	pr, err := forge.GetPullRequest(ctx, repo, num)
+	pr, err := access.get(ctx, repo, num)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: could not check that pull request %s is closed. The item has not moved; try again in a minute: %w", domain.ErrHookFailed, ref, err)

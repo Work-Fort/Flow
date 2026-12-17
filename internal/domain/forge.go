@@ -47,6 +47,12 @@ type ForgePullRequest struct {
 	BaseSHA      string `json:"base_sha,omitempty"`  // target branch commit the forge compares with
 	MergeSHA     string `json:"merge_sha,omitempty"` // set once merged, when known
 	URL          string `json:"url,omitempty"`
+	// Draft, Author, AuthorAssociation and HeadRepo are reported by forges
+	// that know them (Combine's upstream PR API, GitHub).
+	Draft             bool   `json:"draft,omitempty"`
+	Author            string `json:"author,omitempty"`
+	AuthorAssociation string `json:"author_association,omitempty"`
+	HeadRepo          string `json:"head_repo,omitempty"` // repository the head branch lives in (forks)
 }
 
 // CreatePullRequestInput supplies parameters to open a pull request.
@@ -141,6 +147,16 @@ type MergePullRequestResult struct {
 	SHA     string `json:"sha"`
 	Merged  bool   `json:"merged"`
 	Message string `json:"message"`
+	// AlreadyMerged is true when the forge found the pull request merged at the
+	// requested head and treated the merge as done.
+	AlreadyMerged bool `json:"already_merged,omitempty"`
+	// BaseSynced is true when the forge also updated its local copy of the
+	// target branch.
+	BaseSynced bool `json:"base_synced,omitempty"`
+	// BranchDeleted is true when the head branch was deleted after the merge.
+	// A failed delete does not fail the merge; BranchDeleteWarning says why.
+	BranchDeleted       bool   `json:"branch_deleted,omitempty"`
+	BranchDeleteWarning string `json:"branch_delete_warning,omitempty"`
 }
 
 // PullRequestMerger is an optional capability implemented by forges (GitHub)
@@ -148,6 +164,64 @@ type MergePullRequestResult struct {
 // credentials to land a reviewed change.
 type PullRequestMerger interface {
 	MergePullRequest(ctx context.Context, in MergePullRequestInput) (*MergePullRequestResult, error)
+}
+
+// ReviewUpstreamPullRequestInput submits a review on an upstream pull request.
+// OnBehalfOf names the actor for the forge's audit only; it is never written
+// into the review body.
+type ReviewUpstreamPullRequestInput struct {
+	Repo       string
+	Number     int64
+	Event      string // "APPROVE", "COMMENT" or "REQUEST_CHANGES"
+	Body       string
+	HeadSHA    string
+	OnBehalfOf string
+}
+
+// ReviewUpstreamPullRequestResult describes a submitted review.
+type ReviewUpstreamPullRequestResult struct {
+	ID          int64  `json:"id"`
+	State       string `json:"state"`
+	Body        string `json:"body"`
+	HeadSHA     string `json:"head_sha"`
+	SubmittedAt string `json:"submitted_at"`
+	URL         string `json:"url"`
+}
+
+// MergeUpstreamPullRequestInput merges an upstream pull request pinned to
+// HeadSHA. OnBehalfOf names the actor for the forge's audit only; it is never
+// written into the commit title or message.
+type MergeUpstreamPullRequestInput struct {
+	Repo          string
+	Number        int64
+	HeadSHA       string
+	Method        string // "merge", "squash" or "rebase"; empty = forge default
+	CommitTitle   string
+	CommitMessage string
+	DeleteBranch  bool
+	OnBehalfOf    string
+}
+
+// CloseUpstreamPullRequestInput closes an upstream pull request without
+// merging, after posting Comment on it. OnBehalfOf is audit-only.
+type CloseUpstreamPullRequestInput struct {
+	Repo       string
+	Number     int64
+	Comment    string
+	OnBehalfOf string
+}
+
+// UpstreamPullRequestClient is an optional capability of local-first forges
+// (Combine) that read, review, merge and close pull requests on the upstream
+// forge on Flow's behalf, so Flow needs no upstream credentials. Repo is the
+// local repository name; the forge knows its upstream. A head mismatch on
+// merge is ErrPullRequestChanged (and ErrInvalidState).
+type UpstreamPullRequestClient interface {
+	GetUpstreamPullRequest(ctx context.Context, repo string, number int64) (*ForgePullRequest, error)
+	ListUpstreamPullRequests(ctx context.Context, repo, state string) ([]ForgePullRequest, error)
+	ReviewUpstreamPullRequest(ctx context.Context, in ReviewUpstreamPullRequestInput) (*ReviewUpstreamPullRequestResult, error)
+	MergeUpstreamPullRequest(ctx context.Context, in MergeUpstreamPullRequestInput) (*MergePullRequestResult, error)
+	CloseUpstreamPullRequest(ctx context.Context, in CloseUpstreamPullRequestInput) (*ForgePullRequest, error)
 }
 
 // ForgeCommit is one commit on a forge.
@@ -245,4 +319,15 @@ func (r *ForgeRegistry) Merger(name string) (PullRequestMerger, bool) {
 	}
 	m, ok := f.(PullRequestMerger)
 	return m, ok
+}
+
+// UpstreamPRs retrieves the named adapter if it implements
+// UpstreamPullRequestClient.
+func (r *ForgeRegistry) UpstreamPRs(name string) (UpstreamPullRequestClient, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	u, ok := f.(UpstreamPullRequestClient)
+	return u, ok
 }

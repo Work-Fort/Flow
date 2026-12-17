@@ -613,6 +613,39 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		return &WorkItemOutput{Body: workItemToResponse(created)}, nil
 	})
 
+	// Same capability as creating a work item in the instance.
+	huma.Register(api, huma.Operation{
+		OperationID:   "adopt-pull-request",
+		Method:        http.MethodPost,
+		Path:          "/v1/instances/{id}/adopt-pr",
+		Summary:       "Adopt an open upstream pull request Flow did not open (e.g. Dependabot) as a work item waiting at the merge gate",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"WorkItems"},
+	}, func(ctx context.Context, input *AdoptPullRequestInput) (*AdoptPullRequestOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		res, err := svc.AdoptPullRequest(ctx, workflow.AdoptPullRequestRequest{
+			InstanceID:   input.ID,
+			PRNumber:     input.Body.PRNumber,
+			Title:        input.Body.Title,
+			Description:  input.Body.Description,
+			Priority:     domain.Priority(input.Body.Priority),
+			ActorAgentID: resolveActorFromContext(ctx, ""),
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := &AdoptPullRequestOutput{Status: http.StatusCreated}
+		if res.AlreadyAdopted {
+			out.Status = http.StatusOK
+		}
+		out.Body.WorkItem = workItemToResponse(res.WorkItem)
+		out.Body.AlreadyAdopted = res.AlreadyAdopted
+		return out, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID: "list-work-items",
 		Method:      http.MethodGet,

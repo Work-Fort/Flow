@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
@@ -24,7 +25,13 @@ func TestCloseWithoutPublishing(t *testing.T) {
 	prState := "open"
 	repo := harness.NewGitRepo(t, "acme/app")
 	gitHandler := repo.Handler(t)
+	// Flow reads, merges and closes PRs through Combine's upstream PR API,
+	// served here from the GitHub fake.
+	var githubURL atomic.Value
 	combineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if harness.ServeUpstreamPRsViaGitHub(w, r, func() string { return githubURL.Load().(string) }) {
+			return
+		}
 		if r.URL.Path == "/api/v1/repos/acme/app/upstream/publish" {
 			mu.Lock()
 			writes = append(writes, "publish")
@@ -55,6 +62,7 @@ func TestCloseWithoutPublishing(t *testing.T) {
 		}
 	}))
 	defer githubSrv.Close()
+	githubURL.Store(githubSrv.URL)
 	takeWrites := func() []string {
 		mu.Lock()
 		defer mu.Unlock()

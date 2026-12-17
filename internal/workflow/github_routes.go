@@ -274,7 +274,7 @@ func (s *Service) onPullRequest(ctx context.Context, inst *domain.WorkflowInstan
 	switch ev.Action {
 	case "opened":
 		if !trusted && len(items) == 0 {
-			return &githubNotice{wake: true, text: fmt.Sprintf("🆕 New PR from outside the team: %s by %s.", link, mdCode(ev.Actor, 60))}, nil
+			return &githubNotice{wake: true, text: fmt.Sprintf("🆕 New PR from outside the team: %s by %s. Adopt: `flow items adopt-pr %s %d`", link, mdCode(ev.Actor, 60), inst.ID, ev.Number)}, nil
 		}
 	case "merged", "closed":
 		icon := map[string]string{"merged": "🔀", "closed": "🚫"}[ev.Action]

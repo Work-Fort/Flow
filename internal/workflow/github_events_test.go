@@ -221,6 +221,7 @@ func TestGitHubEvents_Routing(t *testing.T) {
 		{"issue without association", `{}`, domain.UpstreamEvent{Type: "issue", Action: "opened", Number: 3, Actor: "eve", Title: "SECRET"}, "outside the team", true},
 		{"issue closed", `{}`, domain.UpstreamEvent{Type: "issue", Action: "closed", Number: 3, AuthorAssociation: "MEMBER"}, "", false},
 		{"outside pr", `{}`, domain.UpstreamEvent{Type: "pull_request", Action: "opened", Number: 8, AuthorAssociation: "CONTRIBUTOR", Actor: "eve", Title: "SECRET wi_wk"}, "outside the team", true},
+		{"outside pr adopt hint", `{}`, domain.UpstreamEvent{Type: "pull_request", Action: "opened", Number: 8, AuthorAssociation: "NONE", Actor: "dependabot[bot]"}, "Adopt: `flow items adopt-pr ins_wk 8`", true},
 		{"team pr", `{}`, domain.UpstreamEvent{Type: "pull_request", Action: "opened", Number: 8, AuthorAssociation: "OWNER"}, "", false},
 		{"pr updated", `{}`, domain.UpstreamEvent{Type: "pull_request", Action: "updated", Number: 8, AuthorAssociation: "NONE"}, "", false},
 		{"pr merged", `{}`, domain.UpstreamEvent{Type: "pull_request", Action: "merged", Number: 8, AuthorAssociation: "OWNER", Title: "Add"}, "merged: `Add`", false},
@@ -757,7 +758,7 @@ func TestCloseIssue_ClosesEveryLinkedIssue(t *testing.T) {
 	}
 	f.gh.closeErr = map[int64]error{3: errors.New("403 Resource not accessible")}
 	inst, _ := f.store.GetInstance(ctx, "ins_wk")
-	err := f.svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "close_issue"}, f.item(t, "wi_wk"), nil)
+	err := f.svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "close_issue"}, f.item(t, "wi_wk"), hookOverrides{})
 	if err == nil || !strings.Contains(err.Error(), "#3") {
 		t.Fatalf("err = %v", err)
 	}

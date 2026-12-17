@@ -414,6 +414,42 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		},
 	)
 
+	// adopt_pull_request
+	s.AddTool(
+		mcp.NewTool("adopt_pull_request",
+			mcp.WithDescription("Adopt an open upstream (GitHub) pull request that Flow did not open, such as one from Dependabot, as a work item waiting at the merge gate. Nothing is approved: review the pull request, then approve its head commit before merging. Adopting the same pull request again returns the existing item."),
+			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Workflow instance ID or key")),
+			mcp.WithNumber("pr_number", mcp.Required(), mcp.Description("Pull request number")),
+			mcp.WithString("title", mcp.Description("Work item title (default: the pull request title)")),
+			mcp.WithString("description", mcp.Description("Work item description (default: a summary; the pull request body is not copied)")),
+			mcp.WithString("priority", mcp.Description("Priority: critical, high, normal or low")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveInstanceProject(ctx, instanceID)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			priority := req.GetString("priority", "")
+			switch priority {
+			case "", "critical", "high", "normal", "low":
+			default:
+				return mcp.NewToolResultError("priority must be critical, high, normal or low"), nil
+			}
+			res, err := deps.Svc.AdoptPullRequest(ctx, workflow.AdoptPullRequestRequest{
+				InstanceID:   instanceID,
+				PRNumber:     int64(req.GetFloat("pr_number", 0)),
+				Title:        req.GetString("title", ""),
+				Description:  req.GetString("description", ""),
+				Priority:     domain.Priority(priority),
+				ActorAgentID: resolveActorFromContext(ctx, ""),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(res)
+		},
+	)
+
 	// assign_work_item
 	s.AddTool(
 		mcp.NewTool("assign_work_item",

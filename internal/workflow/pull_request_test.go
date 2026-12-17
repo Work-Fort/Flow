@@ -142,7 +142,7 @@ func openPR(t *testing.T, store domain.Store, svc *Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "open_pr"}, item, nil); err != nil {
+	if err := svc.fireForgeHook(ctx, inst, domain.IntegrationHook{AdapterType: "github", Action: "open_pr"}, item, hookOverrides{}); err != nil {
 		t.Fatalf("open_pr: %v", err)
 	}
 }

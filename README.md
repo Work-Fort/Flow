@@ -553,6 +553,40 @@ and at GitHub PR Open, the caller needs the role that approving the gate needs.
 An open PR must be closed first with `flow items close-pr`. Existing databases
 get the transitions from a migration.
 
+## Upstream pull requests through Combine
+
+When an instance (or item, via `combine_repo`) has a Combine repository and
+Combine offers its upstream PR API (Combine `v0.20.0`), Flow reads, merges and
+closes the item's GitHub pull request through Combine
+(`/api/v1/repos/{repo}/upstream/prs`), so Flow itself needs no GitHub
+credentials for them. Otherwise the `github` adapter is used, as before. Merges
+stay pinned to the approved commit, and checks are read through Combine's CI
+API, falling back to GitHub's. The acting caller is sent as `on_behalf_of` and
+`X-WorkFort-Actor` for Combine's audit only; it is never written into the merge
+commit, comment or review text. Audit events of these calls carry
+`"via": "combine"`.
+
+## Adopting external pull requests
+
+A pull request Flow did not open, such as one from Dependabot or an outside
+contributor, can be adopted into a `dual-forge-sdlc` instance:
+
+```sh
+flow items adopt-pr <instance-id> <pr-number> [--title ...] [--description ...] [--priority ...]
+```
+
+Flow creates a work item linked to the PR at GitHub PR Open
+(`stp_df_github_pr_open`); no branch is published and no PR is opened. The
+item's description summarizes the PR (URL, author, branches, head) and never
+copies its body. Nothing is approved on adoption: review the PR, then
+`flow approve <item-id> --commit <sha>` before `trn_df_merge`. Adopting the
+same PR again returns the existing item. REST:
+`POST /v1/instances/{id}/adopt-pr` (`{"pr_number":42}`, `201`, or `200` with
+`already_adopted: true`); MCP: `adopt_pull_request`. Both need
+`work_item:write` on the instance's project, and are audited as
+`forge_pr_adopted`. The notice Flow posts for a new outside PR names the
+command.
+
 ## Keys and the Go client
 
 Projects, vocabularies, workflow templates and instances have a stable `key`
