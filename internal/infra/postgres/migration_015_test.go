@@ -45,6 +45,7 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
 		`DROP TABLE sent_back_commits`,
 		`DROP TABLE worker_logs`,
+		`DROP TABLE release_hook_deliveries`,
 		`DROP TABLE local_settings`,
 		`DROP TABLE agent_providers`,
 		`DROP TABLE agent_network`,

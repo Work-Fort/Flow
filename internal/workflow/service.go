@@ -25,6 +25,8 @@ type Service struct {
 	forges   *domain.ForgeRegistry
 	workers  *workerState
 	handIns  handInNotices
+	// releaseHooks runs release hook deliveries (see release_hook.go).
+	releaseHooks releaseHooks
 	// defaultNotifyChannel: see WithDefaultNotifyChannel.
 	defaultNotifyChannel string
 }

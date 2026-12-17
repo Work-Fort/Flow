@@ -10,3 +10,7 @@ import (
 func TestGitHubEventCursors(t *testing.T) {
 	storetest.RunGitHubEventCursors(t, openTestStore)
 }
+
+func TestReleaseHookDeliveries(t *testing.T) {
+	storetest.RunReleaseHookDeliveries(t, openTestStore)
+}

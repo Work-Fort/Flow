@@ -177,6 +177,7 @@ type Store interface {
 	WorkerLogStore
 	WorkerSpawnQueueStore
 	GitHubEventCursorStore
+	ReleaseHookStore
 	PolicyStore
 	LocalSeedStore
 	AgentProviderStore
