@@ -2,7 +2,7 @@
 // Shared editable work item detail view (/flow/work-items/<id>). Every
 // workspace view opens items here; it owns editing, transitions, gate
 // approvals, links and history.
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
 import { FlowAPIError } from '../client';
 import { useBusy } from '../lib/busy';
@@ -77,7 +77,7 @@ export function WorkItemDetail(props: Props) {
   const [item, { mutate: setItem, refetch: refetchItem }] = createResource(
     () => props.itemId,
     (id) => workItemsAPI.get(id),
-    { initialValue: props.initial && props.initial.id === props.itemId ? props.initial : undefined }
+    { initialValue: untrack(() => (props.initial && props.initial.id === props.itemId ? props.initial : undefined)) }
   );
   const [instance] = createResource(() => item()?.instance_id, fetchInstance);
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
@@ -99,7 +99,7 @@ export function WorkItemDetail(props: Props) {
   // Reset the draft whenever a new version of the item arrives.
   const version = createMemo(() => item()?.updated_at);
   createEffect(version, () => {
-    const w = item();
+    const w = untrack(item);
     if (w) setDraft(toDraft(w));
   });
   const patchBody = createMemo(() => {

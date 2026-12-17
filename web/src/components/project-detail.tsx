@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, Show } from 'solid-js';
+import { createSignal, Show, untrack } from 'solid-js';
 import { flowAPI } from '../client';
 import { useBusy } from '../lib/busy';
 import type { PatchProjectBody, Project } from '../stores/projects';
@@ -24,10 +24,12 @@ const RETENTION_OPTIONS = [
 export function ProjectDetail(props: Props) {
   const [editing, setEditing] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
-  const [name, setName] = createSignal(props.project.name);
-  const [description, setDescription] = createSignal(props.project.description ?? '');
+  // Initial values only; openEdit() reseeds them from the current project.
+  const initial = untrack(() => props.project);
+  const [name, setName] = createSignal(initial.name);
+  const [description, setDescription] = createSignal(initial.description ?? '');
   const [retentionDays, setRetentionDays] = createSignal(
-    props.project.retention_days != null ? String(props.project.retention_days) : ''
+    initial.retention_days != null ? String(initial.retention_days) : ''
   );
 
   useBusy(editing);

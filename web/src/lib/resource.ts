@@ -4,7 +4,7 @@
 // `createResource` in favour of async memos + <Loading>/<Errored>; the views
 // here render their own skeletons and inline error banners, so a small
 // signal-backed helper keeps that behaviour without suspense boundaries.
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 
 export interface Resource<T> {
   (): T | undefined;
@@ -76,6 +76,11 @@ export function createResource<T, S>(
       if (id === seq) setLoading(false);
     }
   }
+
+  // Invalidate in-flight fetches on unmount so they cannot write afterwards.
+  onCleanup(() => {
+    seq++;
+  });
 
   createEffect(source, (src) => {
     current = src;

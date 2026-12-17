@@ -12,8 +12,9 @@ interface Props {
 }
 
 export function BotPanel(props: Props) {
-  const [bot, { refetch }] = createResource<Bot | null>(
-    () => getBot(props.projectId)
+  const [bot, { refetch }] = createResource<Bot | null, string>(
+    () => props.projectId,
+    getBot
   );
   const [createOpen, setCreateOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
