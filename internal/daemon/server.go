@@ -25,6 +25,7 @@ import (
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
+	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowweb "github.com/Work-Fort/Flow/web"
@@ -87,6 +88,17 @@ type ServerConfig struct {
 	Nexus               domain.NexusJobs
 	NexusWebhook        *stdwebhook.Verifier
 	NexusSubscriptionID string
+
+	// ScheduleTickInterval is how often due schedules fire (0 is the
+	// default, < 0 disables the scheduler loop). Requires BackgroundCtx.
+	ScheduleTickInterval time.Duration
+	// WakeTTL is how long a wake waits to be acknowledged (0: 24h).
+	WakeTTL time.Duration
+	// WakeKeepAlive is how often an idle wake stream sends a comment (0: 25s).
+	WakeKeepAlive time.Duration
+	// ScheduleWebhookSigner signs the schedule.fired webhooks of schedules
+	// with an http(s) target; nil refuses such targets.
+	ScheduleWebhookSigner *stdwebhook.Verifier
 }
 
 type storeKeyLookup struct {
@@ -137,7 +149,7 @@ func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
 	})
 }
 
-func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService) {
+func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service) {
 	mux := http.NewServeMux()
 
 	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
@@ -145,6 +157,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	var identityProvider domain.IdentityProvider
 	var hiveAgentClient domain.HiveAgentClient
+	var agentSwitches domain.AgentSwitchReader
 	var chatAdapter *sharkfininfra.Adapter
 
 	if cfg.PylonURL != "" {
@@ -156,6 +169,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 			adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
 			identityProvider = adapter
 			hiveAgentClient = adapter
+			agentSwitches = adapter
 		} else {
 			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
 		}
@@ -247,6 +261,18 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
 
+	scheduleSvc := schedules.New(schedules.Config{
+		Store:         cfg.Store,
+		Switches:      agentSwitches,
+		WakeTTL:       cfg.WakeTTL,
+		TickInterval:  cfg.ScheduleTickInterval,
+		WebhookSigner: cfg.ScheduleWebhookSigner,
+	})
+	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
+	if cfg.BackgroundCtx != nil && cfg.ScheduleTickInterval >= 0 && cfg.Store != nil {
+		go scheduleSvc.Run(cfg.BackgroundCtx)
+	}
+
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
 		registerUIRoutes(mux, uiFS, cfg.Version)
@@ -276,7 +302,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	})
 	mux.Handle("/mcp", mcpHandler)
 
-	return mux, sch, authz
+	return mux, sch, authz, scheduleSvc
 }
 
 // nexusService is svc when Nexus is configured, else nil (the receiver then
@@ -329,6 +355,10 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Nexus:                   cfg.Nexus,
 		NexusWebhook:            cfg.NexusWebhook,
 		NexusSubscriptionID:     cfg.NexusSubscriptionID,
+		ScheduleTickInterval:    cfg.ScheduleTickInterval,
+		WakeTTL:                 cfg.WakeTTL,
+		WakeKeepAlive:           cfg.WakeKeepAlive,
+		ScheduleWebhookSigner:   cfg.ScheduleWebhookSigner,
 	})
 	return mainSrv, sch
 }
@@ -336,7 +366,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 // NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
 // with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
 func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
-	mux, sch, _ := buildMux(cfg)
+	mux, sch, _, scheduleSvc := buildMux(cfg)
 
 	var keyValidator flowauth.Validator
 	if cfg.Store != nil {
@@ -360,6 +390,8 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
+	// Shutdown waits for open requests; end the wake streams.
+	mainSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
 
 	if cfg.MTLSConfig == nil || cfg.MTLSConfig.Addr == "" {
 		return mainSrv, nil, sch, nil
@@ -381,6 +413,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
+	mtlsSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
 	return mainSrv, mtlsSrv, sch, nil
 }
 

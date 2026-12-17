@@ -40,6 +40,8 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		`DROP TABLE release_hook_deliveries`,
 		`DROP TABLE nexus_jobs`,
 		`DROP TABLE nexus_webhook_events`,
+		`DROP TABLE agent_wakes`,
+		`DROP TABLE schedules`,
 		`DROP TABLE local_settings`,
 		`DROP TABLE agent_providers`,
 		`DROP TABLE agent_network`,

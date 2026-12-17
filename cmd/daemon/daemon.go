@@ -151,6 +151,7 @@ func NewCmd() *cobra.Command {
 	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
+	addScheduleFlags(flags)
 	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
 	bindKeys := []string{
@@ -177,6 +178,7 @@ func NewCmd() *cobra.Command {
 		"github-events-interval",
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
+	bindKeys = append(bindKeys, scheduleKeys...)
 	for _, svc := range localKeyServices {
 		prefix := "local-" + svc.name
 		bindKeys = append(bindKeys, prefix+"-url", prefix+"-admin-key-file", prefix+"-key-scopes")
@@ -465,6 +467,9 @@ func run() error {
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 	}
 	if err := injectNexusJobs(&serverCfg, serviceToken); err != nil {
+		return err
+	}
+	if err := injectSchedules(&serverCfg); err != nil {
 		return err
 	}
 	injectStubRuntime(&serverCfg)

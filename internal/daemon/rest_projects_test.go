@@ -27,6 +27,7 @@ type minimalFakeStore struct {
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
 	domain.AgentNetworkStore
+	domain.ScheduleStore
 
 	projects  []*domain.Project
 	bots      []*domain.Bot

@@ -175,9 +175,23 @@ func (a *Adapter) ListAgents(ctx context.Context, filter domain.HiveAgentFilter)
 	return out, nil
 }
 
+// GetAgentSwitch implements domain.AgentSwitchReader. It returns nil when
+// Hive is too old to switch agents.
+func (a *Adapter) GetAgentSwitch(ctx context.Context, agentID string) (*domain.AgentSwitch, error) {
+	ag, err := a.client.GetAgent(ctx, agentID)
+	if err != nil {
+		return nil, mapHiveError(err, agentID, "agent")
+	}
+	if ag.Switch == nil {
+		return nil, nil
+	}
+	return &domain.AgentSwitch{Enabled: ag.Switch.Enabled, Step: ag.Switch.Step}, nil
+}
+
 // Compile-time assertions.
 var _ domain.IdentityProvider = (*Adapter)(nil)
 var _ domain.HiveAgentClient = (*Adapter)(nil)
+var _ domain.AgentSwitchReader = (*Adapter)(nil)
 
 // mapHiveError converts a Hive client error to a domain error where the
 // mapping is well-defined (404 → ErrNotFound). Other errors pass through

@@ -191,6 +191,7 @@ type Store interface {
 	LocalSeedStore
 	AgentProviderStore
 	AgentNetworkStore
+	ScheduleStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

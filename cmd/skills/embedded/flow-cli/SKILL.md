@@ -94,6 +94,20 @@ After `key_rejected`, save a new key with `flow providers update <name-or-id> --
 
 Claude subscription sign-ins are refused. To choose a provider per item or instance, see flow-sdlc.
 
+## Schedules (heartbeats)
+
+A schedule wakes an agent (default: you) on a UTC cron expression, an interval or once. Your runner receives the wake on its wake stream and acknowledges it.
+
+```sh
+flow schedules create --name standup --cron "0 9 * * 1-5" --prompt "Post your status" [--agent <id>] [--project <id>] [--instance <id>] [--disabled]
+flow schedules create --every 15m --prompt "Check your queue"
+flow schedules create --at 2026-12-18T09:00:00Z --prompt "Follow up"   # one-shot; disables itself after firing
+flow schedules list [--agent <id>] [--enabled true|false] [--json]
+flow schedules get <id>
+flow schedules update <id> [--every 30m | --cron "..." | --at ...] [--prompt ...] [--enabled=false]
+flow schedules delete <id>
+```
+
 ## Company Proxy and Certificates (local mode)
 
 For local workers started from then on and Flow's next GitHub request, without a restart. Same capabilities as agent providers. Give proxy addresses as a file or on stdin (`-`), never as an argument: they may contain a password, which must be URL-encoded.

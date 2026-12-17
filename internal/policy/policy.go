@@ -31,6 +31,10 @@ var KnownCapabilities = map[string]struct{}{
 	"bot:manage":      {},
 	"agent:read":      {},
 	"agent:schedule":  {},
+	// Schedules and agent wakes of other agents. Callers manage their own
+	// schedules and wakes without them.
+	CapScheduleRead:   {},
+	CapScheduleWrite:  {},
 	"vocabulary:read": {},
 	"audit:read":      {},
 	"webhook:receive": {},
@@ -47,6 +51,12 @@ var KnownCapabilities = map[string]struct{}{
 	CapPolicyOperate:    {},
 	CapPolicySuperAdmin: {},
 }
+
+// Capabilities for schedules and agent wakes.
+const (
+	CapScheduleRead  = "schedule:read"
+	CapScheduleWrite = "schedule:write"
+)
 
 // Capabilities for agent providers and network settings.
 const (

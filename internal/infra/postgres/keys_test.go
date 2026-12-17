@@ -20,8 +20,8 @@ func TestMigration024_KeyBackfill(t *testing.T) {
 	}
 	defer db.Close()
 	forget := func(t *testing.T) {
-		// Migration 025 (Nexus jobs) runs again too, so drop what it created.
-		qs := append([]string{`DROP TABLE nexus_jobs`, `DROP TABLE nexus_webhook_events`}, storetest.ForgetObjectKeys...)
+		// Migrations 025 (Nexus jobs) and 026 (schedules) run again too, so drop what they created.
+		qs := append([]string{`DROP TABLE nexus_jobs`, `DROP TABLE nexus_webhook_events`, `DROP TABLE agent_wakes`, `DROP TABLE schedules`}, storetest.ForgetObjectKeys...)
 		for _, q := range append(qs, `DELETE FROM goose_db_version WHERE version_id >= 24`) {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatalf("%s: %v", q, err)
