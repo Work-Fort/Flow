@@ -74,4 +74,8 @@ var (
 	ErrBotKeyMissing        = errors.New("bot key file missing")
 	// ErrProviderTestTimeout means that a provider test took too long.
 	ErrProviderTestTimeout = errors.New("provider test took too long")
+
+	// ErrUpstreamPermission means the forge could not answer because its
+	// upstream token lacks a permission (Combine's 424 Failed Dependency).
+	ErrUpstreamPermission = errors.New("upstream token lacks a permission")
 )

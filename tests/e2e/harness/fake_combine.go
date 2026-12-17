@@ -8,13 +8,41 @@ import (
 	"sync"
 )
 
-// FakeCombine serves Combine's upstream event feed for one repository.
+// FakeCombine serves Combine's upstream event feed and CI endpoints for one
+// repository.
 type FakeCombine struct {
 	Repo string
 
 	mu     sync.Mutex
 	events []map[string]any
 	read   int64 // highest "after" requested
+	checks map[string][]map[string]any
+	logs   map[string]fakeJobLog
+}
+
+type fakeJobLog struct {
+	status int
+	body   any
+}
+
+// SetCIChecks sets the checks that the CI checks endpoint lists for a commit.
+func (c *FakeCombine) SetCIChecks(sha string, checks []map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.checks == nil {
+		c.checks = map[string][]map[string]any{}
+	}
+	c.checks[sha] = checks
+}
+
+// SetJobLog sets the answer of the job log endpoint for a job.
+func (c *FakeCombine) SetJobLog(jobID string, status int, body any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.logs == nil {
+		c.logs = map[string]fakeJobLog{}
+	}
+	c.logs[jobID] = fakeJobLog{status, body}
 }
 
 // Append adds an event, filling in its seq, id and upstream repo.
@@ -66,6 +94,26 @@ func (c *FakeCombine) Start() (baseURL string, stop func()) {
 			"events": events, "next_after": next, "oldest_seq": min(1, len(c.events)),
 			"feed_id": "feed-1", "latest_seq": len(c.events), "has_more": next < int64(len(c.events)),
 		})
+	})
+	mux.HandleFunc("GET /api/v1/repos/"+c.Repo+"/ci/checks", func(w http.ResponseWriter, r *http.Request) {
+		sha := r.URL.Query().Get("sha")
+		c.mu.Lock()
+		checks, ok := c.checks[sha]
+		c.mu.Unlock()
+		if !ok {
+			checks = []map[string]any{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"repo": c.Repo, "upstream": "acme/" + c.Repo, "sha": sha, "checks": checks})
+	})
+	mux.HandleFunc("GET /api/v1/repos/"+c.Repo+"/ci/jobs/{job}/log", func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		l, ok := c.logs[r.PathValue("job")]
+		c.mu.Unlock()
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "no such job"})
+			return
+		}
+		writeJSON(w, l.status, l.body)
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

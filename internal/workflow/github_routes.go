@@ -428,6 +428,7 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 	if failed {
 		rec.CIOutcome = n.ciOutcome
 		n.noticed = releaseFailureNoticed(records, rec)
+		n.text += s.ciExcerpts(ctx, inst, gh, ev.CommitSHA)
 	}
 	return n, nil
 }
