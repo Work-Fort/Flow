@@ -9,7 +9,38 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
 )
+
+// assertManifestWire checks the raw /ui/health body uses exact snake_case
+// ProtoJSON keys, never camelCase, and round-trips through wire.Unmarshal.
+func assertManifestWire(t *testing.T, raw []byte, wantHash bool) *commonv1.ServiceManifest {
+	t.Helper()
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatalf("decode keys: %v (body=%s)", err, raw)
+	}
+	for _, k := range []string{"status", "name", "label", "route", "display", "version"} {
+		if _, ok := keys[k]; !ok {
+			t.Errorf("missing key %q in %s", k, raw)
+		}
+	}
+	if _, ok := keys["ui_hash"]; ok != wantHash {
+		t.Errorf("ui_hash present = %v, want %v (body=%s)", ok, wantHash, raw)
+	}
+	for _, k := range []string{"uiHash", "wsPaths", "setupMode", "adminOnly"} {
+		if _, ok := keys[k]; ok {
+			t.Errorf("camelCase key %q in %s", k, raw)
+		}
+	}
+	var m commonv1.ServiceManifest
+	if err := wire.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("wire.Unmarshal: %v", err)
+	}
+	return &m
+}
 
 func TestUIHealth_ServiceUnavailable_NoEmbed(t *testing.T) {
 	mux := http.NewServeMux()
@@ -25,20 +56,12 @@ func TestUIHealth_ServiceUnavailable_NoEmbed(t *testing.T) {
 	if got := rr.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("cache-control = %q, want no-cache", got)
 	}
-	var body struct {
-		Status  string `json:"status"`
-		Name    string `json:"name"`
-		Label   string `json:"label"`
-		Route   string `json:"route"`
-		Display string `json:"display"`
-		Version string `json:"version"`
-		UIHash  string `json:"ui_hash"`
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("content-type = %q, want application/json", got)
 	}
-	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if body.Name != "flow" || body.Label != "Flow" || body.Route != "/flow" || body.Display != "nav" || body.Version != "v0.10.3" || body.UIHash != "" {
-		t.Errorf("manifest = %+v", body)
+	m := assertManifestWire(t, rr.Body.Bytes(), false)
+	if m.GetStatus() != "unavailable" || m.GetName() != "flow" || m.GetLabel() != "Flow" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.3" || m.UiHash != nil {
+		t.Errorf("manifest = %v", m)
 	}
 }
 
@@ -59,23 +82,15 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 	if got := rr.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("cache-control = %q, want no-cache", got)
 	}
-	var body struct {
-		Status  string `json:"status"`
-		Name    string `json:"name"`
-		Label   string `json:"label"`
-		Route   string `json:"route"`
-		Display string `json:"display"`
-		Version string `json:"version"`
-		UIHash  string `json:"ui_hash"`
+	if got := rr.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("content-type = %q, want application/json", got)
 	}
-	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
+	m := assertManifestWire(t, rr.Body.Bytes(), true)
+	if m.GetStatus() != "ok" || m.GetName() != "flow" || m.GetLabel() != "Flow" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.4" {
+		t.Errorf("manifest = %v", m)
 	}
-	if body.Name != "flow" || body.Label != "Flow" || body.Route != "/flow" || body.Display != "nav" || body.Version != "v0.10.4" {
-		t.Errorf("manifest = %+v", body)
-	}
-	if len(body.UIHash) != 16 {
-		t.Errorf("ui_hash len = %d (%q), want 16 hex chars", len(body.UIHash), body.UIHash)
+	if len(m.GetUiHash()) != 16 {
+		t.Errorf("ui_hash len = %d (%q), want 16 hex chars", len(m.GetUiHash()), m.GetUiHash())
 	}
 
 	mux2 := http.NewServeMux()
@@ -83,12 +98,9 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 	registerUIRoutes(mux2, mustSub(t, fsys), "v0.10.4")
 	rr2 := httptest.NewRecorder()
 	mux2.ServeHTTP(rr2, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
-	var body2 struct {
-		UIHash string `json:"ui_hash"`
-	}
-	_ = json.NewDecoder(rr2.Body).Decode(&body2)
-	if body2.UIHash == "" || body2.UIHash == body.UIHash {
-		t.Errorf("ui_hash should change on asset modification (%q vs %q)", body.UIHash, body2.UIHash)
+	m2 := assertManifestWire(t, rr2.Body.Bytes(), true)
+	if m2.GetUiHash() == "" || m2.GetUiHash() == m.GetUiHash() {
+		t.Errorf("ui_hash should change on asset modification (%q vs %q)", m.GetUiHash(), m2.GetUiHash())
 	}
 }
 

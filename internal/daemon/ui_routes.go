@@ -4,26 +4,14 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
 	"strings"
-)
 
-// uiManifest is the JSON envelope the Scope shell decodes from
-// /ui/health. Mirrors the Sharkfin/Hive shape so Scope handles
-// discovery and ui_hash auto-refresh with one code path.
-type uiManifest struct {
-	Status  string   `json:"status"`
-	Name    string   `json:"name"`
-	Label   string   `json:"label"`
-	Route   string   `json:"route"`
-	Display string   `json:"display,omitempty"`
-	Version string   `json:"version,omitempty"`
-	UIHash  string   `json:"ui_hash,omitempty"`
-	WSPaths []string `json:"ws_paths"`
-}
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+)
 
 const (
 	uiName    = "flow"
@@ -49,26 +37,37 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string) {
 		uiHash = computeUIHash(fsys)
 	}
 
+	// /ui/health serves the shared workfort.common.v1.ServiceManifest as
+	// snake_case ProtoJSON (wire.Marshal) so Scope and Pylon decode every
+	// service with one code path. Inputs are fixed at registration, so the
+	// body is encoded once.
+	status, code := "unavailable", http.StatusServiceUnavailable
+	if hasRemoteEntry {
+		status, code = "ok", http.StatusOK
+	}
+	m := &commonv1.ServiceManifest{
+		Name:    uiName,
+		Label:   uiLabel,
+		Route:   uiRoute,
+		Display: uiDisplay,
+		Version: &ver,
+		Status:  &status,
+	}
+	if uiHash != "" {
+		m.UiHash = &uiHash
+	}
+	body, err := wire.Marshal(m)
+	if err != nil {
+		// Only reachable on a programming error (invalid UTF-8 in a
+		// constant); fail loudly at startup rather than serve bad JSON.
+		panic("ui/health: marshal service manifest: " + err.Error())
+	}
+
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache")
-		m := uiManifest{
-			Name:    uiName,
-			Label:   uiLabel,
-			Route:   uiRoute,
-			Display: uiDisplay,
-			Version: ver,
-			UIHash:  uiHash,
-			WSPaths: []string{},
-		}
-		if hasRemoteEntry {
-			m.Status = "ok"
-			w.WriteHeader(http.StatusOK)
-		} else {
-			m.Status = "unavailable"
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-		_ = json.NewEncoder(w).Encode(m)
+		w.WriteHeader(code)
+		_, _ = w.Write(body)
 	})
 
 	fileServer := http.StripPrefix("/ui/", http.FileServer(http.FS(fsys)))
