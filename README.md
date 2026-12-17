@@ -404,6 +404,57 @@ posted without a ping. GitHub events and workers do not have to be enabled.
 Posting never delays or fails the hand-in. Flow tries three times, then logs a
 warning and records `hand_in_notice_failed` in the audit log.
 
+### Nexus jobs
+
+A transition can run a Nexus job (a build, say) and move the item on when it ends. Nexus pushes the job's events
+to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never polls.
+
+```json
+{"adapter_type": "nexus", "action": "submit_job", "transition_id": "trn_build",
+ "config": {"job": {"build": {"profile": "go-release", "repo": "app", "ref": "{{field.combine_branch}}"}},
+            "on_success": "build_passed", "on_failure": "build_failed"}}
+```
+
+- `job` is the Nexus job document. Flow sets its `id` to `flow-<item>-<n>` (`n` counts the item's jobs) and the
+  labels `flow.item` and `flow.instance`. String values may use `{{item.id}}`, `{{item.instance_id}}` and
+  `{{field.NAME}}`. An instance's `nexus` integration config may give `owner` (used when the document has none) and
+  `job` defaults that the hook's document overrides key by key.
+- The job is submitted after the transition commits; the item waits in the transition's target step.
+  `on_success` (job `done`) and `on_failure` (`failed` or `cancelled`) name transitions by key; one is taken only
+  while the item still waits there. A refused submit or transition is recorded in `last_hook_error` and the audit
+  log (`nexus_job_submit_failed`, `nexus_transition_skipped`).
+- The item's fields show `nexus_job_id`, `nexus_job_state`, `nexus_job_error`, `nexus_job_url` and
+  `nexus_artifacts`, and the job is linked (`nexus_job`).
+- When the artifacts are ready, Flow copies them to the item's notify channel (see Hand-in notices; never the
+  worker), streaming each one and checking its sha256: files within Sharkfin's upload limit
+  (`GET /api/v1/media/config`) that are text, images, JSON or PDF are attached; others get a reference (name, bytes,
+  sha256) to fetch with `nexus artifacts <job> -o DIR`. When the job ends, Flow posts the result with the item ID,
+  the job ID and its Nexus link (when Nexus has a `public_url`), pinging `notify_mentions`.
+- `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
+  the same ID, and handles any ended job as its events would have.
+
+Configure Flow with:
+
+| Flag | |
+|---|---|
+| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. |
+| `--nexus-jobs-token-file` | Flow's Nexus API key (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
+| `--nexus-webhook-id` | Flow's subscription (`wh_...`). |
+| `--nexus-webhook-secret-file` | Its `whsec_` secret (or `FLOW_NEXUS_WEBHOOK_SECRET`). Never logged. |
+| `--nexus-webhook-tolerance` | How far `webhook-timestamp` may be off (default `5m`). |
+
+An admin subscribes Flow in Nexus, owned by Flow's Nexus identity so that Flow may ask for replays:
+
+```sh
+nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label flow.item --owner <flow's subject> --secret-out flow-nexus.secret
+```
+
+`POST /v1/webhooks/nexus` needs no Flow credentials: it verifies the signature and timestamp, drops a `webhook-id`
+it already has, and answers 2xx only once the event is stored. Without a subscription and secret it answers 503; a
+`webhook-id` of another subscription gets 422. When Flow starts, it asks Nexus once to replay the events after the
+last one it stored (`POST /v1/admin/webhooks/{id}/replay?after=...`). If neither the replay nor Nexus's retries
+bring an event, `flow items sync` does.
+
 ### Guard expressions
 
 Transition conditions are expressed in [CEL (Common Expression Language)](https://cel.dev/), a non-Turing-complete expression language used by Kubernetes and Google Cloud IAM:

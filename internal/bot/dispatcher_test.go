@@ -345,3 +345,22 @@ func (f *fakeStore) GetTemplateByKey(context.Context, string) (*domain.WorkflowT
 func (f *fakeStore) GetInstanceByKey(context.Context, string) (*domain.WorkflowInstance, error) {
 	return nil, domain.ErrNotFound
 }
+func (*fakeStore) CreateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*fakeStore) GetNexusJob(context.Context, string) (*domain.NexusJob, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) UpdateNexusJob(context.Context, *domain.NexusJob) error { return nil }
+func (*fakeStore) ListNexusJobsByWorkItem(context.Context, string) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*fakeStore) ListUnsettledNexusJobs(context.Context) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*fakeStore) CountNexusJobs(context.Context) (int, error) { return 0, nil }
+func (*fakeStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {
+	return nil
+}
+func (*fakeStore) HasNexusWebhookEvent(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (*fakeStore) LastNexusWebhookEvent(context.Context, string) (string, error) { return "", nil }

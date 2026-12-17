@@ -68,15 +68,7 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.apiKey != "" {
-		// Sharkfin takes its own keys only as bearer tokens, and keys of an
-		// outside identity service only as ApiKey-v1.
-		scheme := "ApiKey-v1 "
-		if strings.HasPrefix(c.apiKey, keyPrefix) {
-			scheme = "Bearer "
-		}
-		req.Header.Set("Authorization", scheme+c.apiKey)
-	}
+	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -105,4 +97,18 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 		return fmt.Errorf("decode sharkfin response: %w", err)
 	}
 	return nil
+}
+
+// authorize sets the request's API key, if there is one.
+func (c *restClient) authorize(req *http.Request) {
+	if c.apiKey == "" {
+		return
+	}
+	// Sharkfin takes its own keys only as bearer tokens, and keys of an
+	// outside identity service only as ApiKey-v1.
+	scheme := "ApiKey-v1 "
+	if strings.HasPrefix(c.apiKey, keyPrefix) {
+		scheme = "Bearer "
+	}
+	req.Header.Set("Authorization", scheme+c.apiKey)
 }

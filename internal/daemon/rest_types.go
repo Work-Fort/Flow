@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -371,6 +372,11 @@ type SyncWorkItemOutput struct {
 	Body struct {
 		WorkItem     workItemResponse `json:"work_item"`
 		Transitioned bool             `json:"transitioned"`
+		// NexusJobs are the item's Nexus jobs, when it has any (then the
+		// sync is of them, not of a GitHub PR).
+		NexusJobs []*domain.NexusJob `json:"nexus_jobs,omitempty"`
+		// NexusErrors says what could not be synced.
+		NexusErrors string `json:"nexus_errors,omitempty"`
 	}
 }
 

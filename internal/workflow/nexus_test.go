@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+)
+
+// fakeNexus is an in-memory Nexus job API.
+type fakeNexus struct {
+	mu        sync.Mutex
+	submitted []map[string]any
+	jobs      map[string]*domain.NexusJobStatus
+	files     map[string][]byte // artifact content by "job/name"
+	submitErr error
+	replays   []string
+	getCalls  int
+}
+
+func newFakeNexus() *fakeNexus {
+	return &fakeNexus{jobs: map[string]*domain.NexusJobStatus{}, files: map[string][]byte{}}
+}
+
+func (f *fakeNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.NexusJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.submitErr != nil {
+		return nil, f.submitErr
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(spec, &doc); err != nil {
+		return nil, err
+	}
+	id, _ := doc["id"].(string)
+	if _, ok := f.jobs[id]; ok {
+		return nil, fmt.Errorf("%w: job exists", domain.ErrAlreadyExists)
+	}
+	f.submitted = append(f.submitted, doc)
+	_, build := doc["build"]
+	f.jobs[id] = &domain.NexusJobStatus{ID: id, State: "pending", Build: build}
+	return f.jobs[id], nil
+}
+
+// WebBaseURL is the Nexus URL relative job links resolve against.
+func (f *fakeNexus) WebBaseURL() string { return "https://nexus.example:7070" }
+
+func (f *fakeNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getCalls++
+	st, ok := f.jobs[id]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	c := *st
+	return &c, nil
+}
+
+func (f *fakeNexus) OpenArtifact(_ context.Context, id, name string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.files[id+"/"+name]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (f *fakeNexus) ReplayWebhook(_ context.Context, sub, after string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.replays = append(f.replays, sub+"@"+after)
+	return 3, nil
+}
+
+func (f *fakeNexus) finish(id, state string, arts []domain.NexusArtifact) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st := f.jobs[id]
+	st.State = state
+	if arts != nil {
+		st.Artifacts, st.ArtifactsCollected = arts, true
+	}
+}
+
+// artifact stores content for a job and returns its record.
+func (f *fakeNexus) artifact(job, name string, content []byte) domain.NexusArtifact {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[job+"/"+name] = content
+	sum := sha256.Sum256(content)
+	return domain.NexusArtifact{Name: name, Bytes: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
+}
+
+// fakeChat records notices and uploads.
+type fakeChat struct {
+	mu        sync.Mutex
+	notices   []domain.ChatNotice
+	uploads   map[string][]byte
+	maxUpload int64
+	failPosts int
+}
+
+func (c *fakeChat) PostMessage(context.Context, string, string, json.RawMessage) (int64, error) {
+	return 0, nil
+}
+func (c *fakeChat) CreateChannel(context.Context, string, bool) error { return nil }
+func (c *fakeChat) JoinChannel(context.Context, string) error         { return nil }
+func (c *fakeChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failPosts > 0 {
+		c.failPosts--
+		return nil, errors.New("chat unavailable")
+	}
+	for _, old := range c.notices {
+		if n.IdempotencyKey != "" && old.IdempotencyKey == n.IdempotencyKey {
+			return &domain.ChatNoticeResult{}, nil
+		}
+	}
+	c.notices = append(c.notices, n)
+	return &domain.ChatNoticeResult{MessageID: int64(len(c.notices))}, nil
+}
+func (c *fakeChat) MediaConfig(context.Context) (*domain.ChatMediaConfig, error) {
+	return &domain.ChatMediaConfig{Enabled: true, MaxUploadBytes: c.maxUpload, MaxAttachments: 10}, nil
+}
+func (c *fakeChat) UploadAttachment(_ context.Context, _, filename, _ string, r io.Reader, size int64) (string, error) {
+	b, err := io.ReadAll(r)
+	if err != nil || int64(len(b)) != size {
+		return "", fmt.Errorf("upload: read %d of %d bytes: %v", len(b), size, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.uploads == nil {
+		c.uploads = map[string][]byte{}
+	}
+	id := fmt.Sprintf("att_%d_%s", len(c.uploads)+1, filename)
+	c.uploads[id] = b
+	return id, nil
+}
+
+func (c *fakeChat) all() []domain.ChatNotice {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.notices)
+}
+
+type nexusFixture struct {
+	svc   *Service
+	store domain.Store
+	nexus *fakeNexus
+	chat  *fakeChat
+	inst  string
+	item  *domain.WorkItem
+}
+
+const (
+	stepDev   = "stp_dev"
+	stepBuild = "stp_build"
+	stepOK    = "stp_ok"
+	stepBad   = "stp_bad"
+)
+
+// newNexusFixture seeds dev --start_build[nexus hook]--> build
+// --build_ok--> ok, build --build_failed--> bad, and an item at dev.
+func newNexusFixture(t *testing.T, hookCfg string) *nexusFixture {
+	t.Helper()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx := context.Background()
+	tmpl := &domain.WorkflowTemplate{
+		ID: "tpl_nx", Name: "nx", Version: 1,
+		Steps: []domain.Step{
+			{ID: stepDev, TemplateID: "tpl_nx", Key: "dev", Name: "Dev", Type: domain.StepTypeTask},
+			{ID: stepBuild, TemplateID: "tpl_nx", Key: "build", Name: "Build", Type: domain.StepTypeTask, Position: 1},
+			{ID: stepOK, TemplateID: "tpl_nx", Key: "ok", Name: "OK", Type: domain.StepTypeTask, Position: 2},
+			{ID: stepBad, TemplateID: "tpl_nx", Key: "bad", Name: "Bad", Type: domain.StepTypeTask, Position: 3},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_start", TemplateID: "tpl_nx", Key: "start_build", Name: "Start", FromStepID: stepDev, ToStepID: stepBuild},
+			{ID: "trn_ok", TemplateID: "tpl_nx", Key: "build_ok", Name: "OK", FromStepID: stepBuild, ToStepID: stepOK},
+			{ID: "trn_bad", TemplateID: "tpl_nx", Key: "build_failed", Name: "Bad", FromStepID: stepBuild, ToStepID: stepBad},
+			{ID: "trn_back", TemplateID: "tpl_nx", Key: "back", Name: "Back", FromStepID: stepBuild, ToStepID: stepDev},
+		},
+		IntegrationHooks: []domain.IntegrationHook{
+			{ID: "hk_nx", TemplateID: "tpl_nx", TransitionID: "trn_start", Event: "transition", AdapterType: "nexus", Action: "submit_job", Config: json.RawMessage(hookCfg)},
+		},
+	}
+	if err := store.CreateTemplate(ctx, tmpl); err != nil {
+		t.Fatal(err)
+	}
+	inst := &domain.WorkflowInstance{
+		ID: "ins_nx", TemplateID: "tpl_nx", TemplateVersion: 1, TeamID: "t", Name: "nx", Status: domain.InstanceStatusActive,
+		IntegrationConfigs: []domain.IntegrationConfig{
+			{ID: "ic_nx", InstanceID: "ins_nx", AdapterType: "nexus", Config: json.RawMessage(`{"owner":"flow","job":{"priority":5}}`)},
+			{ID: "ic_rt", InstanceID: "ins_nx", AdapterType: "runtime", Config: json.RawMessage(`{"notify_mentions":["app-lead"]}`)},
+		},
+	}
+	if err := store.CreateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	item := &domain.WorkItem{ID: "wi_abc123", InstanceID: "ins_nx", Title: "Build it", CurrentStepID: stepDev,
+		Priority: domain.PriorityNormal, Fields: json.RawMessage(`{"notify_channel":"app","combine_branch":"feat/x"}`)}
+	if err := store.CreateWorkItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	nx, chat := newFakeNexus(), &fakeChat{maxUpload: 1024}
+	svc := New(store, nil).WithChat(chat).WithNexus(nx, "wh_flow")
+	svc.nexus.retryDelays = nil
+	return &nexusFixture{svc: svc, store: store, nexus: nx, chat: chat, inst: "ins_nx", item: item}
+}
+
+const buildHook = `{"job":{"build":{"profile":"go","repo":"app","ref":"{{field.combine_branch}}"},"labels":{"team":"x"}},
+	"on_success":"build_ok","on_failure":"build_failed"}`
+
+func (f *nexusFixture) move(t *testing.T, transition string) {
+	t.Helper()
+	if _, err := f.svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: f.item.ID, TransitionID: transition, ActorAgentID: "dev"}); err != nil {
+		t.Fatalf("transition %s: %v", transition, err)
+	}
+}
+
+func (f *nexusFixture) event(t *testing.T, typ, job, state string, data NexusEventData) {
+	t.Helper()
+	data.JobID, data.State = job, state
+	if err := f.svc.HandleNexusEvent(context.Background(), NexusEvent{WebhookID: "msg_flow_1", Type: typ, Data: data}); err != nil {
+		t.Fatalf("event %s: %v", typ, err)
+	}
+	f.svc.waitNexus()
+}
+
+func (f *nexusFixture) itemNow(t *testing.T) *domain.WorkItem {
+	t.Helper()
+	w, err := f.store.GetWorkItem(context.Background(), f.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (f *nexusFixture) job(t *testing.T, id string) *domain.NexusJob {
+	t.Helper()
+	j, err := f.store.GetNexusJob(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func TestNexus_SubmitsJobOnTransition(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	if len(f.nexus.submitted) != 1 {
+		t.Fatalf("submitted = %v", f.nexus.submitted)
+	}
+	doc := f.nexus.submitted[0]
+	labels, _ := doc["labels"].(map[string]any)
+	build, _ := doc["build"].(map[string]any)
+	if doc["id"] != "flow-wi_abc123-1" || doc["owner"] != "flow" || doc["priority"] != float64(5) ||
+		labels["flow.item"] != "wi_abc123" || labels["flow.instance"] != "ins_nx" || labels["team"] != "x" ||
+		build["ref"] != "feat/x" {
+		t.Fatalf("job document = %v", doc)
+	}
+	j := f.job(t, "flow-wi_abc123-1")
+	if j.WaitStepID != stepBuild || j.State != "pending" || !j.Build || j.OnSuccess != "build_ok" {
+		t.Fatalf("job = %+v", j)
+	}
+	if fields := decodeFieldsMap(f.itemNow(t).Fields); fields["nexus_job_id"] != "flow-wi_abc123-1" || fields["nexus_job_state"] != "pending" {
+		t.Fatalf("item fields = %v", fields)
+	}
+
+	// A second round gets the next number.
+	f.move(t, "trn_back")
+	f.move(t, "trn_start")
+	if len(f.nexus.submitted) != 2 || f.nexus.submitted[1]["id"] != "flow-wi_abc123-2" {
+		t.Fatalf("second job = %v", f.nexus.submitted)
+	}
+}
+
+func TestNexus_BuildDoneCopiesArtifactsAndMovesOn(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	f.event(t, NexusEventStarted, job, "running", NexusEventData{})
+	if got := f.job(t, job).State; got != "running" {
+		t.Fatalf("state after started = %s", got)
+	}
+	text := f.nexus.artifact(job, "out/report.txt", []byte("all tests passed\n"))
+	bin := f.nexus.artifact(job, "bin/tool", append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, make([]byte, 64)...))
+	big := f.nexus.artifact(job, "big.log", bytes.Repeat([]byte("x"), 2048))
+	arts := []domain.NexusArtifact{text, bin, big}
+	data := NexusEventData{Artifacts: arts, Links: map[string]string{"web": "https://nexus.example/#/job/" + job}}
+	f.event(t, NexusEventArtifactsReady, job, "collecting", data)
+
+	notices := f.chat.all()
+	if len(notices) != 1 {
+		t.Fatalf("notices after artifacts_ready = %+v", notices)
+	}
+	n := notices[0]
+	if n.Channel != "app" || len(n.AttachmentIDs) != 1 || len(n.Mentions) != 0 ||
+		!strings.Contains(n.Content, "`out/report.txt`: 17 bytes, sha256 "+text.SHA256+" (attached)") ||
+		!strings.Contains(n.Content, "`bin/tool`: 72 bytes, sha256 "+bin.SHA256+"\n") ||
+		!strings.Contains(n.Content, "`big.log`: 2048 bytes") ||
+		!strings.Contains(n.Content, "`nexus artifacts "+job+" -o DIR`") ||
+		!strings.Contains(n.Content, "https://nexus.example/#/job/"+job) {
+		t.Fatalf("artifacts notice = %+v", n)
+	}
+	if got := f.chat.uploads[n.AttachmentIDs[0]]; string(got) != "all tests passed\n" {
+		t.Fatalf("uploaded = %q", got)
+	}
+
+	f.event(t, NexusEventFinished, job, "done", NexusEventData{})
+	f.event(t, NexusEventFinished, job, "done", NexusEventData{}) // at least once
+	notices = f.chat.all()
+	if len(notices) != 2 || !strings.HasPrefix(notices[1].Content, "@app-lead ✅ Nexus job "+job) || !slices.Equal(notices[1].Mentions, []string{"app-lead"}) {
+		t.Fatalf("notices after finished = %+v", notices)
+	}
+	if w := f.itemNow(t); w.CurrentStepID != stepOK {
+		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepOK)
+	}
+	j := f.job(t, job)
+	if !j.Settled || !j.Transitioned || len(j.Artifacts) != 3 {
+		t.Fatalf("job = %+v", j)
+	}
+	fields := decodeFieldsMap(f.itemNow(t).Fields)
+	if fields["nexus_job_state"] != "done" || fields["nexus_job_url"] != "https://nexus.example/#/job/"+job {
+		t.Fatalf("fields = %v", fields)
+	}
+	if list, _ := fields["nexus_artifacts"].([]any); len(list) != 3 {
+		t.Fatalf("nexus_artifacts = %v", fields["nexus_artifacts"])
+	}
+}
+
+func TestNexusWebURL(t *testing.T) {
+	const base = "https://nexus.example:7070"
+	for _, tc := range []struct{ web, base, want string }{
+		{"https://public.example/#/job/j1", base, "https://public.example/#/job/j1"},
+		{"http://public.example/#/job/j1", "", "http://public.example/#/job/j1"},
+		{"/#/job/j1", base, "https://nexus.example:7070/#/job/j1"},
+		{"/#/job/j1", base + "/", "https://nexus.example:7070/#/job/j1"},
+		{"/#/job/j1", "", ""},
+		{"", base, ""},
+		{"javascript:alert(1)", base, ""},
+	} {
+		if got := nexusWebURL(map[string]string{"web": tc.web}, tc.base); got != tc.want {
+			t.Errorf("nexusWebURL(%q, %q) = %q, want %q", tc.web, tc.base, got, tc.want)
+		}
+	}
+}
+
+func TestNexus_RelativeJobLinkResolvesAgainstNexusURL(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	f.event(t, NexusEventStarted, job, "running", NexusEventData{Links: map[string]string{"web": "/#/job/" + job}})
+	want := "https://nexus.example:7070/#/job/" + job
+	if got := f.job(t, job).WebURL; got != want {
+		t.Fatalf("job web URL = %q, want %q", got, want)
+	}
+	f.event(t, NexusEventFinished, job, "done", NexusEventData{})
+	notices := f.chat.all()
+	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1].Content, want) {
+		t.Fatalf("result notice has no Nexus link: %+v", notices)
+	}
+}
+
+func TestNexus_FailedJobTakesFailureTransition(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	f.event(t, NexusEventFinished, "flow-wi_abc123-1", "failed", NexusEventData{Error: "step_failed", ErrorDetail: "02-compile exited 2"})
+	if w := f.itemNow(t); w.CurrentStepID != stepBad {
+		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepBad)
+	}
+	notices := f.chat.all()
+	if len(notices) != 1 || !strings.Contains(notices[0].Content, "failed: step_failed: 02-compile exited 2.") {
+		t.Fatalf("notices = %+v", notices)
+	}
+	if f.nexus.getCalls != 0 {
+		t.Fatalf("a failed job's artifacts were read")
+	}
+	// A late started event does not bring the job back.
+	f.event(t, NexusEventStarted, "flow-wi_abc123-1", "running", NexusEventData{})
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != "failed" || j.Error != "step_failed: 02-compile exited 2" {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestNexus_FinishedBeforeArtifactsReadyReadsTheJob(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	a := f.nexus.artifact(job, "notes.md", []byte("# notes\n"))
+	f.nexus.finish(job, "done", []domain.NexusArtifact{a})
+	f.event(t, NexusEventFinished, job, "done", NexusEventData{})
+	notices := f.chat.all()
+	if len(notices) != 2 || len(notices[0].AttachmentIDs) != 1 || !strings.HasPrefix(notices[1].Content, "@app-lead ✅") {
+		t.Fatalf("notices = %+v", notices)
+	}
+	// The late artifacts_ready changes nothing.
+	f.event(t, NexusEventArtifactsReady, job, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{a}})
+	if got := len(f.chat.all()); got != 2 {
+		t.Fatalf("notices after late artifacts_ready = %d", got)
+	}
+}
+
+func TestNexus_ChecksumMismatchIsAReference(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	a := f.nexus.artifact(job, "a.txt", []byte("hello"))
+	a.SHA256 = strings.Repeat("0", 64)
+	f.event(t, NexusEventArtifactsReady, job, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{a}})
+	n := f.chat.all()
+	if len(n) != 1 || len(n[0].AttachmentIDs) != 0 || !strings.Contains(n[0].Content, "(copy did not match its sha256)") {
+		t.Fatalf("notices = %+v", n)
+	}
+}
+
+func TestNexus_ItemMovedOnIsNotMoved(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	f.move(t, "trn_back")
+	f.event(t, NexusEventFinished, "flow-wi_abc123-1", "done", NexusEventData{})
+	f.nexus.finish("flow-wi_abc123-1", "done", []domain.NexusArtifact{})
+	f.svc.waitNexus()
+	if w := f.itemNow(t); w.CurrentStepID != stepDev {
+		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepDev)
+	}
+	events, _ := f.store.ListAuditEventsByWorkflow(context.Background(), f.inst)
+	if !slices.ContainsFunc(events, func(e *domain.AuditEvent) bool { return e.Type == domain.AuditEventNexusTransitionSkipped }) {
+		t.Fatalf("no skip audited: %+v", events)
+	}
+}
+
+func TestNexus_SubmitConflictReadsTheJob(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.jobs["flow-wi_abc123-1"] = &domain.NexusJobStatus{ID: "flow-wi_abc123-1", State: "running", Build: true}
+	f.move(t, "trn_start")
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != "running" {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestNexus_SubmitFailureAndSync(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("connection refused")
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	if j := f.job(t, job); j.State != domain.NexusJobSubmitFailed || !strings.Contains(j.Error, "connection refused") {
+		t.Fatalf("job = %+v", j)
+	}
+	if e := stringField(f.itemNow(t).Fields, "last_hook_error"); !strings.Contains(e, "flow items sync wi_abc123") {
+		t.Fatalf("last_hook_error = %q", e)
+	}
+
+	f.nexus.submitErr = nil
+	if _, _, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil || len(jobs) != 1 || jobs[0].State != "pending" {
+		t.Fatalf("sync = %+v, %v", jobs, err)
+	}
+	if stringField(f.itemNow(t).Fields, "last_hook_error") != "" {
+		t.Fatal("last_hook_error not cleared")
+	}
+
+	// The job ended while Flow heard nothing: sync handles it.
+	f.nexus.finish(job, "done", []domain.NexusArtifact{})
+	item, moved, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID)
+	if err != nil || !moved || item.CurrentStepID != stepOK || !jobs[0].Settled {
+		t.Fatalf("sync after the end: item=%+v moved=%t jobs=%+v err=%v", item, moved, jobs, err)
+	}
+}
+
+func TestNexus_MissingFieldFailsTheSubmit(t *testing.T) {
+	f := newNexusFixture(t, `{"job":{"build":{"ref":"{{field.nope}}"}},"on_success":"build_ok"}`)
+	f.move(t, "trn_start")
+	if len(f.nexus.submitted) != 0 {
+		t.Fatal("submitted")
+	}
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != domain.NexusJobSubmitFailed || !strings.Contains(j.Error, "field.nope") {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestNexus_ChatFailureIsRetried(t *testing.T) {
+	f := newNexusFixture(t, `{"job":{"steps":[]},"on_success":"build_ok"}`)
+	f.svc.nexus.retryDelays = []time.Duration{0}
+	f.chat.failPosts = 1
+	f.move(t, "trn_start")
+	f.event(t, NexusEventFinished, "flow-wi_abc123-1", "done", NexusEventData{})
+	if n := f.chat.all(); len(n) != 1 || f.itemNow(t).CurrentStepID != stepOK {
+		t.Fatalf("notices = %+v", n)
+	}
+}
+
+func TestNexus_StartReplaysAndSettles(t *testing.T) {
+	f := newNexusFixture(t, `{"job":{"steps":[]},"on_success":"build_ok"}`)
+	ctx := context.Background()
+	f.svc.StartNexus(ctx)
+	f.svc.waitNexus()
+	if len(f.nexus.replays) != 0 {
+		t.Fatalf("replay without any job: %v", f.nexus.replays)
+	}
+	f.move(t, "trn_start")
+	if err := f.store.RecordNexusWebhookEvent(ctx, "wh_flow", "msg_flow_000000000007", "job.started"); err != nil {
+		t.Fatal(err)
+	}
+	// The end was stored but not handled (Flow stopped).
+	if _, err := f.svc.updateNexusJob(ctx, "flow-wi_abc123-1", func(j *domain.NexusJob) { j.State = "done" }); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.StartNexus(ctx)
+	f.svc.waitNexus()
+	if !slices.Equal(f.nexus.replays, []string{"wh_flow@msg_flow_000000000007"}) {
+		t.Fatalf("replays = %v", f.nexus.replays)
+	}
+	if f.itemNow(t).CurrentStepID != stepOK {
+		t.Fatal("unsettled job not settled at start")
+	}
+}

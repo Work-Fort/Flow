@@ -38,6 +38,8 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		exec(`DROP TABLE sent_back_commits`)
 		exec(`DROP TABLE worker_logs`)
 		exec(`DROP TABLE release_hook_deliveries`)
+		exec(`DROP TABLE nexus_jobs`)
+		exec(`DROP TABLE nexus_webhook_events`)
 		exec(`DROP TABLE local_settings`)
 		exec(`DROP TABLE agent_providers`)
 		exec(`DROP TABLE agent_network`)

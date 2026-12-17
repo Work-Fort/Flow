@@ -30,3 +30,14 @@ func TestReleaseHookDeliveries(t *testing.T) {
 		return s
 	})
 }
+
+func TestNexusJobs(t *testing.T) {
+	storetest.RunNexusJobs(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
