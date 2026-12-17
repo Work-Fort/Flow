@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const projectCols = "id, name, description, template_id, channel_name, vocabulary_id, retention_days, created_at, updated_at"
+const projectCols = "id, name, description, template_id, channel_name, vocabulary_id, retention_days, created_at, updated_at, key"
 
 func (s *Store) CreateProject(ctx context.Context, p *domain.Project) error {
 	now := time.Now().UTC()
@@ -21,17 +21,25 @@ func (s *Store) CreateProject(ctx context.Context, p *domain.Project) error {
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = now
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO projects (`+projectCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if p.Key, err = pickKey(ctx, tx, "projects", p.Key, p.Name, "project", p.ID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO projects (`+projectCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 		p.ID, p.Name, p.Description, p.TemplateID, p.ChannelName, p.VocabularyID,
-		p.RetentionDays, p.CreatedAt, p.UpdatedAt)
+		p.RetentionDays, p.CreatedAt, p.UpdatedAt, p.Key)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: project %q", domain.ErrAlreadyExists, p.Name)
+			return fmt.Errorf("%w: project %q (key %q)", domain.ErrAlreadyExists, p.Name, p.Key)
 		}
 		return fmt.Errorf("insert project: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (*domain.Project, error) {
@@ -42,6 +50,15 @@ func (s *Store) GetProject(ctx context.Context, id string) (*domain.Project, err
 func (s *Store) GetProjectByName(ctx context.Context, name string) (*domain.Project, error) {
 	return s.scanProject(s.db.QueryRowContext(ctx,
 		`SELECT `+projectCols+` FROM projects WHERE name = $1`, name))
+}
+
+// GetProjectByKey returns the project whose key is key.
+func (s *Store) GetProjectByKey(ctx context.Context, key string) (*domain.Project, error) {
+	id, err := getIDByKey(ctx, s.db, "projects", "project", key)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProject(ctx, id)
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]*domain.Project, error) {
@@ -63,13 +80,28 @@ func (s *Store) ListProjects(ctx context.Context) ([]*domain.Project, error) {
 }
 
 func (s *Store) UpdateProject(ctx context.Context, p *domain.Project) error {
+	if p.Key != "" {
+		if err := domain.ValidateKey(p.Key); err != nil {
+			return err
+		}
+	}
 	p.UpdatedAt = time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE projects SET name=$1, description=$2, template_id=$3, channel_name=$4, vocabulary_id=$5, retention_days=$6, updated_at=$7 WHERE id=$8`,
-		p.Name, p.Description, p.TemplateID, p.ChannelName, p.VocabularyID, p.RetentionDays, p.UpdatedAt, p.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if p.Key != "" {
+		if err := lockKeys(ctx, tx, "projects"); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE projects SET name=$1, description=$2, template_id=$3, channel_name=$4, vocabulary_id=$5, retention_days=$6, updated_at=$7, key=COALESCE(NULLIF($9, ''), key) WHERE id=$8`,
+		p.Name, p.Description, p.TemplateID, p.ChannelName, p.VocabularyID, p.RetentionDays, p.UpdatedAt, p.ID, p.Key)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: project %q", domain.ErrAlreadyExists, p.Name)
+			return fmt.Errorf("%w: project %q (key %q)", domain.ErrAlreadyExists, p.Name, p.Key)
 		}
 		return fmt.Errorf("update project: %w", err)
 	}
@@ -77,7 +109,7 @@ func (s *Store) UpdateProject(ctx context.Context, p *domain.Project) error {
 	if n == 0 {
 		return fmt.Errorf("%w: project %s", domain.ErrNotFound, p.ID)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
@@ -106,7 +138,7 @@ func (s *Store) scanProject(r rowScanner) (*domain.Project, error) {
 	var p domain.Project
 	var created, updated time.Time
 	err := r.Scan(&p.ID, &p.Name, &p.Description, &p.TemplateID, &p.ChannelName,
-		&p.VocabularyID, &p.RetentionDays, &created, &updated)
+		&p.VocabularyID, &p.RetentionDays, &created, &updated, &p.Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: project", domain.ErrNotFound)
 	}

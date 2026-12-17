@@ -42,12 +42,15 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	}
 	defer tx.Rollback()
 
+	if t.Key, err = pickKey(ctx, tx, "workflow_templates", t.Key, t.Name, "template", t.ID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx,
-		"INSERT INTO workflow_templates (id, name, description, version, ui_config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		t.ID, t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.CreatedAt.UTC(), t.UpdatedAt.UTC())
+		"INSERT INTO workflow_templates (id, name, description, version, ui_config, created_at, updated_at, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		t.ID, t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.Key)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: template %q", domain.ErrAlreadyExists, t.Name)
+			return fmt.Errorf("%w: template %q (key %q)", domain.ErrAlreadyExists, t.Name, t.Key)
 		}
 		return fmt.Errorf("insert template: %w", err)
 	}
@@ -124,8 +127,8 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	var t domain.WorkflowTemplate
 	var uiCfg sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, name, description, version, ui_config, created_at, updated_at FROM workflow_templates WHERE id = ?", id,
-	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt)
+		"SELECT id, name, description, version, ui_config, created_at, updated_at, key FROM workflow_templates WHERE id = ?", id,
+	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: template %q", domain.ErrNotFound, id)
 	}
@@ -276,9 +279,18 @@ func (s *Store) GetTransition(ctx context.Context, id string) (*domain.Transitio
 	return &tr, nil
 }
 
+// GetTemplateByKey returns the template whose key is key.
+func (s *Store) GetTemplateByKey(ctx context.Context, key string) (*domain.WorkflowTemplate, error) {
+	id, err := getIDByKey(ctx, s.db, "workflow_templates", "template", key)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetTemplate(ctx, id)
+}
+
 func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, name, description, version, ui_config, created_at, updated_at FROM workflow_templates ORDER BY name")
+		"SELECT id, name, description, version, ui_config, created_at, updated_at, key FROM workflow_templates ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("list templates: %w", err)
 	}
@@ -288,7 +300,7 @@ func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, 
 	for rows.Next() {
 		var t domain.WorkflowTemplate
 		var uiCfg sql.NullString
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key); err != nil {
 			return nil, fmt.Errorf("scan template: %w", err)
 		}
 		t.UIConfig = rawJSON(uiCfg)
@@ -298,6 +310,11 @@ func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, 
 }
 
 func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) error {
+	if t.Key != "" {
+		if err := domain.ValidateKey(t.Key); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -305,9 +322,12 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		"UPDATE workflow_templates SET name = ?, description = ?, version = ?, ui_config = ?, updated_at = datetime('now') WHERE id = ?",
-		t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.ID)
+		"UPDATE workflow_templates SET name = ?, description = ?, version = ?, ui_config = ?, updated_at = datetime('now'), key = COALESCE(NULLIF(?, ''), key) WHERE id = ?",
+		t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.Key, t.ID)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: template key %q", domain.ErrAlreadyExists, t.Key)
+		}
 		return fmt.Errorf("update template: %w", err)
 	}
 	n, _ := res.RowsAffected()

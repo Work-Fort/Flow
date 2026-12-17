@@ -103,7 +103,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 		}
 	}
 	return templateDetailResponse{
-		ID: t.ID, Name: t.Name, Description: t.Description, Version: t.Version,
+		ID: t.ID, Key: t.Key, Name: t.Name, Description: t.Description, Version: t.Version,
 		Steps: steps, Transitions: transitions, IntegrationHooks: hooks,
 		UIConfig:  t.UIConfig,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
@@ -112,7 +112,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 
 func templateHeaderToResponse(t *domain.WorkflowTemplate) templateResponse {
 	return templateResponse{
-		ID: t.ID, Name: t.Name, Description: t.Description, Version: t.Version,
+		ID: t.ID, Key: t.Key, Name: t.Name, Description: t.Description, Version: t.Version,
 		UIConfig:  t.UIConfig,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
@@ -126,7 +126,7 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 		}
 	}
 	return instanceResponse{
-		ID: i.ID, TemplateID: i.TemplateID, TemplateVersion: i.TemplateVersion,
+		ID: i.ID, Key: i.Key, TemplateID: i.TemplateID, TemplateVersion: i.TemplateVersion,
 		TeamID: i.TeamID, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
 		IntegrationConfigs: cfgs,
 		UIConfig:           i.UIConfig,
@@ -223,8 +223,12 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err != nil {
 			return nil, err
 		}
+		if err := validKeyOrEmpty(input.Body.Key); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		t := &domain.WorkflowTemplate{
 			ID:          NewID("tpl"),
+			Key:         input.Body.Key,
 			Name:        input.Body.Name,
 			Description: input.Body.Description,
 			Version:     1,
@@ -247,6 +251,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "Get a workflow template",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, input *IDPathInput) (*TemplateOutput, error) {
+		input.ID = templateIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "template:read", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
@@ -264,6 +269,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:     "Update a workflow template",
 		Tags:        []string{"Templates"},
 	}, func(ctx context.Context, input *PatchTemplateInput) (*TemplateOutput, error) {
+		input.ID = templateIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
@@ -280,6 +286,12 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		if input.Body.Name != "" {
 			existing.Name = input.Body.Name
+		}
+		if input.Body.Key != "" {
+			if err := domain.ValidateKey(input.Body.Key); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			existing.Key = input.Body.Key
 		}
 		if input.Body.Description != "" {
 			existing.Description = input.Body.Description
@@ -350,6 +362,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Templates"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		input.ID = templateIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
@@ -416,6 +429,11 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Instances"},
 	}, func(ctx context.Context, input *CreateInstanceInput) (*InstanceOutput, error) {
+		input.Body.TemplateID = templateIDOf(ctx, store, input.Body.TemplateID)
+		input.Body.ProjectID = projectIDOf(ctx, store, input.Body.ProjectID)
+		if err := validKeyOrEmpty(input.Body.Key); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveProject(ctx, input.Body.ProjectID)); err != nil {
 			return nil, err
 		}
@@ -431,6 +449,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		instID := NewID("ins")
 		inst := &domain.WorkflowInstance{
 			ID:                 instID,
+			Key:                input.Body.Key,
 			TemplateID:         input.Body.TemplateID,
 			TemplateVersion:    tmpl.Version,
 			TeamID:             input.Body.TeamID,
@@ -463,6 +482,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Get a workflow instance",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *IDPathInput) (*InstanceOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -480,6 +500,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Update a workflow instance",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *PatchInstanceInput) (*InstanceOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -497,6 +518,12 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if input.Body.Name != "" {
 			existing.Name = input.Body.Name
+		}
+		if input.Body.Key != "" {
+			if err := domain.ValidateKey(input.Body.Key); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			existing.Key = input.Body.Key
 		}
 		if input.Body.Status != "" {
 			existing.Status = domain.InstanceStatus(input.Body.Status)
@@ -534,6 +561,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"WorkItems"},
 	}, func(ctx context.Context, input *CreateWorkItemInput) (*WorkItemOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -592,6 +620,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List work items for an instance",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *ListWorkItemsInput) (*WorkItemListOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}

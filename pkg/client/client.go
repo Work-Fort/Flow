@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package cliclient builds configured HTTP and REST clients for Flow CLI and
-// MCP commands from Cobra flags, FLOW_* environment variables, workspace
-// .flow/ discovery, and XDG configuration. Secret values are never accepted
-// in CLI argv.
-package cliclient
+// Package client is the public Go client for Flow's REST API. Other programs
+// import it to talk to a Flow daemon; Flow's own CLI and MCP bridge are built
+// on it.
+//
+// An [APIClient] comes from [Options]: set the fields directly (BaseURL,
+// TokenFile or CredentialsFile, and ClientCert, ClientKey and CACert for
+// mTLS), or register them as Cobra flags with [RegisterFlags] and fill the
+// rest from FLOW_* environment variables, workspace .flow/ discovery and XDG
+// configuration with [Options.Resolve]. Secret values are never accepted in
+// CLI argv.
+//
+//	opts := &client.Options{BaseURL: "https://flow.example", TokenFile: "/run/secrets/flow"}
+//	c, err := opts.NewAPIClient(30 * time.Second)
+//	...
+//	var tmpl map[string]any
+//	_, err = c.DoJSON(ctx, http.MethodGet, "/v1/templates/"+url.PathEscape("flow-sdlc"), nil, &tmpl)
+//
+// Paths that name a project, vocabulary, template or instance take its ID or
+// its key.
+package client
 
 import (
 	"bytes"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package cli implements Flow's Bash-first resource CLI subcommands using the
-// zero-secret cliclient HTTP/mTLS transport.
+// zero-secret pkg/client HTTP/mTLS transport.
 package cli
 
 import (
@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Work-Fort/Flow/internal/cliclient"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 // Commands returns all Bash-first Flow resource CLI top-level commands.
@@ -38,20 +38,20 @@ func Commands() []*cobra.Command {
 }
 
 type cliOptions struct {
-	Client cliclient.Options
+	Client flowclient.Options
 	JSON   bool
 }
 
 func (o *cliOptions) bindPersistentFlags(cmd *cobra.Command) {
-	cliclient.RegisterPersistentFlags(cmd, &o.Client)
+	flowclient.RegisterPersistentFlags(cmd, &o.Client)
 	cmd.PersistentFlags().BoolVar(&o.JSON, "json", false, "Emit raw JSON output")
 }
 
-func (o *cliOptions) apiClient(cmd *cobra.Command) (*cliclient.APIClient, error) {
+func (o *cliOptions) apiClient(cmd *cobra.Command) (*flowclient.APIClient, error) {
 	return o.apiClientTimeout(cmd, 30*time.Second)
 }
 
-func (o *cliOptions) apiClientTimeout(cmd *cobra.Command, timeout time.Duration) (*cliclient.APIClient, error) {
+func (o *cliOptions) apiClientTimeout(cmd *cobra.Command, timeout time.Duration) (*flowclient.APIClient, error) {
 	o.Client.Resolve(cmd)
 	return o.Client.NewAPIClient(timeout)
 }

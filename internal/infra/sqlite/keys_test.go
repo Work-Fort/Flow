@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package sqlite_test
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/storetest"
+)
+
+func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
+
+func TestMigration024_KeyBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flow.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	forget := func(t *testing.T) {
+		for _, q := range append(storetest.ForgetObjectKeys, `DELETE FROM goose_db_version WHERE version_id >= 24`) {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+	storetest.RunKeyBackfill(t, db, func(t *testing.T) domain.Store { return openSQLite(t, path) }, forget)
+}

@@ -12,6 +12,7 @@ import (
 
 type projectVM struct {
 	ID            string    `json:"id"`
+	Key           string    `json:"key"`
 	Name          string    `json:"name"`
 	Description   string    `json:"description,omitempty"`
 	TemplateID    string    `json:"template_id,omitempty"`
@@ -56,13 +57,13 @@ func newProjectsListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tNAME\tTEMPLATE\tCHANNEL\tRETENTION_DAYS")
+			_, _ = fmt.Fprintln(tw, "ID\tKEY\tNAME\tTEMPLATE\tCHANNEL\tRETENTION_DAYS")
 			for _, p := range items {
 				ret := "permanent"
 				if p.RetentionDays != nil {
 					ret = fmt.Sprintf("%d", *p.RetentionDays)
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.ID, p.Name, p.TemplateID, p.ChannelName, ret)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName, ret)
 			}
 			return tw.Flush()
 		},
@@ -71,7 +72,7 @@ func newProjectsListCmd(opts *cliOptions) *cobra.Command {
 
 func newProjectsGetCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "get <project-id>",
+		Use:   "get <project-id-or-key>",
 		Short: "Get project details",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -88,7 +89,7 @@ func newProjectsGetCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintf(tw, "ID\t%s\nNAME\t%s\nTEMPLATE\t%s\nCHANNEL\t%s\n", p.ID, p.Name, p.TemplateID, p.ChannelName)
+			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nCHANNEL\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName)
 			return tw.Flush()
 		},
 	}
@@ -96,7 +97,7 @@ func newProjectsGetCmd(opts *cliOptions) *cobra.Command {
 
 func newProjectsWorkItemsCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "work-items <project-id>",
+		Use:   "work-items <project-id-or-key>",
 		Short: "List work items belonging to a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -124,7 +125,7 @@ func newProjectsWorkItemsCmd(opts *cliOptions) *cobra.Command {
 
 func newProjectsAuditCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "audit <project-id>",
+		Use:   "audit <project-id-or-key>",
 		Short: "Show audit events for a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {

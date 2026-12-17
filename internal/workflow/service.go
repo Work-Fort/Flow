@@ -131,13 +131,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	var tr *domain.Transition
-	for i := range tmpl.Transitions {
-		if tmpl.Transitions[i].ID == req.TransitionID {
-			tr = &tmpl.Transitions[i]
-			break
-		}
-	}
+	tr := findTransition(tmpl, req.TransitionID)
 	if tr == nil {
 		return nil, domain.ErrInvalidTransition
 	}
@@ -759,4 +753,20 @@ func (s *Service) checkActorHasRole(ctx context.Context, agentID, roleID string)
 		}
 	}
 	return domain.ErrPermissionDenied
+}
+
+// findTransition returns the transition of tmpl that ref names: by ID, or else
+// by its key (unique within the template).
+func findTransition(tmpl *domain.WorkflowTemplate, ref string) *domain.Transition {
+	for i := range tmpl.Transitions {
+		if tmpl.Transitions[i].ID == ref {
+			return &tmpl.Transitions[i]
+		}
+	}
+	for i := range tmpl.Transitions {
+		if ref != "" && tmpl.Transitions[i].Key == ref {
+			return &tmpl.Transitions[i]
+		}
+	}
+	return nil
 }

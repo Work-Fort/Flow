@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/tailscale/hujson"
 
-	"github.com/Work-Fort/Flow/internal/cliclient"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 // call sends one request to the daemon and pretty-prints the JSON reply.
@@ -24,7 +24,7 @@ type call func(c *cobra.Command, method, path string, query url.Values, body any
 
 // remoteCommands returns the commands that manage the live daemon policy.
 func remoteCommands() []*cobra.Command {
-	opts := &cliclient.Options{}
+	opts := &flowclient.Options{}
 	do := func(c *cobra.Command, method, path string, query url.Values, body any) error {
 		opts.Resolve(c)
 		client, err := opts.NewAPIClient(30 * time.Second)
@@ -46,7 +46,7 @@ func remoteCommands() []*cobra.Command {
 	}
 	// Flags go on the daemon commands only, so offline "check" stays clean.
 	for _, c := range cmds {
-		cliclient.RegisterPersistentFlags(c, opts)
+		flowclient.RegisterPersistentFlags(c, opts)
 	}
 	return cmds
 }

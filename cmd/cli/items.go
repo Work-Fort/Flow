@@ -84,7 +84,7 @@ func newItemsCmd() *cobra.Command {
 func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	var stepID, agentID, priority string
 	cmd := &cobra.Command{
-		Use:   "list <instance-id>",
+		Use:   "list <instance-id-or-key>",
 		Short: "List work items for an instance",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -158,7 +158,7 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
 	cmd := &cobra.Command{
-		Use:   "create <instance-id>",
+		Use:   "create <instance-id-or-key>",
 		Short: "Create a work item in an instance",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -285,7 +285,7 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	var overrideWorkCheck bool
 	cmd := &cobra.Command{
 		Use:   "transition <item-id>",
-		Short: "Transition a work item along an explicit transition ID",
+		Short: "Transition a work item along a transition, named by its ID or its key in the item's template",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			payload := map[string]any{"transition_id": transitionID}
@@ -320,7 +320,7 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&transitionID, "transition", "", "Transition ID (required)")
+	cmd.Flags().StringVar(&transitionID, "transition", "", "Transition ID or key (required)")
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor agent ID (defaults to caller identity)")
 	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition (required to close an item without publishing)")

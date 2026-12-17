@@ -467,6 +467,44 @@ and at GitHub PR Open, the caller needs the role that approving the gate needs.
 An open PR must be closed first with `flow items close-pr`. Existing databases
 get the transitions from a migration.
 
+## Keys and the Go client
+
+Projects, vocabularies, workflow templates and instances have a stable `key`
+next to their ID, as the identity that config files use
+([design](docs/2026-12-16-rules-and-config-as-code-design.md)). A key is 1-63
+lowercase letters, digits, `-` and `_`, starting with a letter or digit, and is
+unique per kind. A key may not start with a prefix Flow uses for IDs (`prj_`,
+`tpl_`, `ins_`, `voc_`, `wi_`, `stp_`, `trn_`, ...), since an ID always wins.
+The built-in templates have the fixed keys `access-request` and
+`dual-forge-sdlc` on every install. Steps and transitions already have keys, unique within their
+template. Creating an object without a key derives one from its name, adding
+`-2`, `-3` and so on if that key is taken (a name that gives no valid key gets
+`project`, `template` and so on); `PATCH` with a `key` changes it.
+Objects from before keys existed got theirs the same way, oldest first.
+
+Every REST route, MCP tool and CLI command that names one of these objects takes
+its ID or its key; an ID wins over an equal key. That includes references in
+request bodies such as `template_id` and `project_id` when creating an
+instance. A transition can be named by its key in the item's template wherever
+a transition ID is taken:
+
+```sh
+flow instances create --template flow-sdlc --project flow --team core --name "Flow queue" --key flow-queue
+flow items create flow-queue --title "Fix race"
+flow items transition <item-id> --transition review
+```
+
+`github.com/Work-Fort/Flow/pkg/client` is the Go client for the REST API, for
+other programs to import; the `flow` CLI and MCP bridge use it:
+
+```go
+opts := &client.Options{BaseURL: flowURL, TokenFile: tokenPath}
+c, err := opts.NewAPIClient(30 * time.Second)
+// ...
+var tmpl map[string]any
+_, err = c.DoJSON(ctx, http.MethodGet, "/v1/templates/flow-sdlc", nil, &tmpl)
+```
+
 ## Reference lookup
 
 `POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and

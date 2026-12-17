@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Work-Fort/Flow/internal/cliclient"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 const providersPath = "/v1/agent-providers"
@@ -126,7 +126,7 @@ func (f *providerFlags) body(c *cobra.Command) (map[string]any, error) {
 }
 
 // writeProvider sends a change and prints the resulting provider.
-func writeProvider(c *cobra.Command, opts *cliOptions, client *cliclient.APIClient, method, path string, body any, done string) error {
+func writeProvider(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient, method, path string, body any, done string) error {
 	var p providerVM
 	raw, err := client.DoJSON(c.Context(), method, path, body, &p)
 	if err != nil {
@@ -140,7 +140,7 @@ func writeProvider(c *cobra.Command, opts *cliOptions, client *cliclient.APIClie
 }
 
 // findProvider returns the ID of the provider with the given ID or name.
-func findProvider(c *cobra.Command, client *cliclient.APIClient, ref string) (string, error) {
+func findProvider(c *cobra.Command, client *flowclient.APIClient, ref string) (string, error) {
 	var list []providerVM
 	if _, err := client.DoJSON(c.Context(), http.MethodGet, providersPath, nil, &list); err != nil {
 		return "", err

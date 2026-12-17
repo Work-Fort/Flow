@@ -26,12 +26,15 @@ func (s *Store) CreateVocabulary(ctx context.Context, v *domain.Vocabulary) erro
 	}
 	defer tx.Rollback()
 
+	if v.Key, err = pickKey(ctx, tx, "vocabularies", v.Key, v.Name, "vocabulary", v.ID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO vocabularies (id, name, description, release_event, created_at, updated_at) VALUES (?,?,?,?,?,?)`,
-		v.ID, v.Name, v.Description, v.ReleaseEvent, v.CreatedAt, v.UpdatedAt)
+		`INSERT INTO vocabularies (id, name, description, release_event, created_at, updated_at, key) VALUES (?,?,?,?,?,?,?)`,
+		v.ID, v.Name, v.Description, v.ReleaseEvent, v.CreatedAt, v.UpdatedAt, v.Key)
 	if err != nil {
 		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: vocabulary %q", domain.ErrAlreadyExists, v.Name)
+			return fmt.Errorf("%w: vocabulary %q (key %q)", domain.ErrAlreadyExists, v.Name, v.Key)
 		}
 		return fmt.Errorf("insert vocabulary: %w", err)
 	}
@@ -54,12 +57,20 @@ func (s *Store) GetVocabularyByName(ctx context.Context, name string) (*domain.V
 	return s.loadVocabulary(ctx, "name", name)
 }
 
+// GetVocabularyByKey returns the vocabulary whose key is key.
+func (s *Store) GetVocabularyByKey(ctx context.Context, key string) (*domain.Vocabulary, error) {
+	if key == "" {
+		return nil, fmt.Errorf("%w: vocabulary with key %q", domain.ErrNotFound, key)
+	}
+	return s.loadVocabulary(ctx, "key", key)
+}
+
 func (s *Store) loadVocabulary(ctx context.Context, col, val string) (*domain.Vocabulary, error) {
 	var v domain.Vocabulary
 	var created, updated time.Time
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, description, release_event, created_at, updated_at FROM vocabularies WHERE `+col+` = ?`, val).Scan(
-		&v.ID, &v.Name, &v.Description, &v.ReleaseEvent, &created, &updated)
+		`SELECT id, name, description, release_event, created_at, updated_at, key FROM vocabularies WHERE `+col+` = ?`, val).Scan(
+		&v.ID, &v.Name, &v.Description, &v.ReleaseEvent, &created, &updated, &v.Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: vocabulary", domain.ErrNotFound)
 	}
@@ -94,7 +105,7 @@ func (s *Store) loadVocabulary(ctx context.Context, col, val string) (*domain.Vo
 // GetVocabulary call would incur.
 func (s *Store) ListVocabularies(ctx context.Context) ([]*domain.Vocabulary, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, description, release_event, created_at, updated_at FROM vocabularies ORDER BY name ASC`)
+		`SELECT id, name, description, release_event, created_at, updated_at, key FROM vocabularies ORDER BY name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list vocabularies: %w", err)
 	}
@@ -103,7 +114,7 @@ func (s *Store) ListVocabularies(ctx context.Context) ([]*domain.Vocabulary, err
 	var out []*domain.Vocabulary
 	for rows.Next() {
 		var v domain.Vocabulary
-		if err := rows.Scan(&v.ID, &v.Name, &v.Description, &v.ReleaseEvent, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Description, &v.ReleaseEvent, &v.CreatedAt, &v.UpdatedAt, &v.Key); err != nil {
 			return nil, fmt.Errorf("scan vocab: %w", err)
 		}
 		vp := &v

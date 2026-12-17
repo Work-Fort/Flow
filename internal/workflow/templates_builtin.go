@@ -41,6 +41,7 @@ func builtinAccessRequestTemplate() *domain.WorkflowTemplate {
 	const id = BuiltinAccessRequestTemplateID
 	return &domain.WorkflowTemplate{
 		ID:          id,
+		Key:         domain.BuiltinTemplateKeys[id],
 		Name:        "access-request",
 		Description: "Zero-trust cross-repo/resource access ticket with mandatory non-self gate approval and audit logging.",
 		Version:     1,
@@ -89,6 +90,7 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 	const id = BuiltinDualForgeSDLCTemplateID
 	return &domain.WorkflowTemplate{
 		ID:          id,
+		Key:         domain.BuiltinTemplateKeys[id],
 		Name:        "dual-forge-sdlc",
 		Description: "Combine local scratchpad to GitHub PR SDLC pipeline with gated branch publish and PR-merge close-out.",
 		Version:     1,

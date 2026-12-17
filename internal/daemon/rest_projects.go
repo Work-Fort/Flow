@@ -50,7 +50,10 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err := checkProjectName(input.Body.Name); err != nil {
 			return nil, err
 		}
-		vocID := input.Body.VocabularyID
+		if err := validKeyOrEmpty(input.Body.Key); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		vocID := vocabularyIDOf(ctx, store, input.Body.VocabularyID)
 		if vocID == "" {
 			sdlc, err := store.GetVocabularyByName(ctx, "sdlc")
 			if err != nil {
@@ -60,9 +63,10 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		}
 		p := &domain.Project{
 			ID:            NewID("prj"),
+			Key:           input.Body.Key,
 			Name:          input.Body.Name,
 			Description:   input.Body.Description,
-			TemplateID:    input.Body.TemplateID,
+			TemplateID:    templateIDOf(ctx, store, input.Body.TemplateID),
 			ChannelName:   input.Body.ChannelName,
 			VocabularyID:  vocID,
 			RetentionDays: input.Body.RetentionDays,
@@ -95,6 +99,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -112,6 +117,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Update a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *PatchProjectInput) (*ProjectOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -125,17 +131,23 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 			}
 			existing.Name = input.Body.Name
 		}
+		if input.Body.Key != "" {
+			if err := domain.ValidateKey(input.Body.Key); err != nil {
+				return nil, mapDomainErr(err)
+			}
+			existing.Key = input.Body.Key
+		}
 		if input.Body.Description != "" {
 			existing.Description = input.Body.Description
 		}
 		if input.Body.TemplateID != "" {
-			existing.TemplateID = input.Body.TemplateID
+			existing.TemplateID = templateIDOf(ctx, store, input.Body.TemplateID)
 		}
 		if input.Body.ChannelName != "" {
 			existing.ChannelName = input.Body.ChannelName
 		}
 		if input.Body.VocabularyID != "" {
-			existing.VocabularyID = input.Body.VocabularyID
+			existing.VocabularyID = vocabularyIDOf(ctx, store, input.Body.VocabularyID)
 		}
 		if input.Body.RetentionDays != nil {
 			existing.RetentionDays = input.Body.RetentionDays
@@ -161,6 +173,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -178,6 +191,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List workflow instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectInstanceListOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -203,6 +217,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List work items for all instances bound to a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectWorkItemListOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -228,6 +243,7 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "Get audit events for a project",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectAuditOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "audit:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -270,6 +286,7 @@ func checkProjectName(name string) error {
 func projectToResponse(p *domain.Project) projectResponse {
 	return projectResponse{
 		ID:            p.ID,
+		Key:           p.Key,
 		Name:          p.Name,
 		Description:   p.Description,
 		TemplateID:    p.TemplateID,

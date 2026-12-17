@@ -333,3 +333,15 @@ func (*fakeStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHook
 func (*fakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
 	return nil, domain.ErrNotFound
 }
+func (f *fakeStore) GetProjectByKey(context.Context, string) (*domain.Project, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeStore) GetVocabularyByKey(context.Context, string) (*domain.Vocabulary, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeStore) GetTemplateByKey(context.Context, string) (*domain.WorkflowTemplate, error) {
+	return nil, domain.ErrNotFound
+}
+func (f *fakeStore) GetInstanceByKey(context.Context, string) (*domain.WorkflowInstance, error) {
+	return nil, domain.ErrNotFound
+}

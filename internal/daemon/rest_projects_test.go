@@ -390,3 +390,20 @@ func (*minimalFakeStore) FinishReleaseHookDelivery(context.Context, *domain.Rele
 func (*minimalFakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
 	return nil, domain.ErrNotFound
 }
+func (s *minimalFakeStore) GetProjectByKey(_ context.Context, key string) (*domain.Project, error) {
+	for _, p := range s.projects {
+		if p.Key == key {
+			return p, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+func (s *minimalFakeStore) GetVocabularyByKey(context.Context, string) (*domain.Vocabulary, error) {
+	return nil, domain.ErrNotFound
+}
+func (s *minimalFakeStore) GetTemplateByKey(context.Context, string) (*domain.WorkflowTemplate, error) {
+	return nil, domain.ErrNotFound
+}
+func (s *minimalFakeStore) GetInstanceByKey(context.Context, string) (*domain.WorkflowInstance, error) {
+	return nil, domain.ErrNotFound
+}

@@ -23,6 +23,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *CreateBotInput) (*BotPlaintextOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -88,6 +89,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		Summary:     "Get the bot for a project",
 		Tags:        []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "project:read", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -106,6 +108,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -133,6 +136,7 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		DefaultStatus: http.StatusOK,
 		Tags:          []string{"Bots"},
 	}, func(ctx context.Context, input *IDPathInput) (*BotPlaintextOutput, error) {
+		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
