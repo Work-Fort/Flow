@@ -134,3 +134,17 @@ func TestApply_RulesTargetsFirstAndRoundTrip(t *testing.T) {
 		t.Fatalf("drop plan = %+v", p.Actions)
 	}
 }
+
+// Callers of pkg/config build rules from its own types alone.
+func TestRuleActionAliases(t *testing.T) {
+	r := Rule{Key: "r", On: domain.TriggerItemCreated, Do: []RuleAction{
+		{CreateItem: &RuleCreateItem{Title: "t"}},
+		{Transition: &RuleTransition{Transition: "start"}},
+		{UpdateFields: &RuleUpdateFields{Fields: map[string]string{"a": "b"}}},
+		{Post: &RulePost{Text: "hi"}},
+		{Link: &RuleLink{To: "{{created.id}}"}},
+	}}
+	if err := domain.ValidateRules([]domain.InstanceRule{r}); err != nil {
+		t.Fatal(err)
+	}
+}

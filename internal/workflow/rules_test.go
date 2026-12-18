@@ -442,6 +442,43 @@ func TestRules_ScheduleRunsOncePerSlot(t *testing.T) {
 	f.run(t, "ins_app", "daily", "schedule:2026-12-18T09:00:00Z")
 }
 
+// Schedule rules see the instance's runtime integration config, which
+// ListInstances leaves out: default post channel and mentions, and the
+// failure notice.
+func TestRules_ScheduleUsesRuntimeNotifyDefaults(t *testing.T) {
+	ctx := context.Background()
+	f := newRulesFixture(t)
+	f.addInstance(t, "app", nil,
+		domain.InstanceRule{Key: "daily-post", On: domain.TriggerSchedule, Schedule: "0 9 * * *",
+			Do: []domain.RuleAction{{Post: &domain.RulePost{Text: "standup {{slot}}"}}}},
+		domain.InstanceRule{Key: "daily-fail", On: domain.TriggerSchedule, Schedule: "0 9 * * *",
+			FailureNotice: "could not open standup {{slot}}: {{error}}",
+			Do:            []domain.RuleAction{createIn("", "Standup {{slot}}", nil)}},
+	)
+	f.svc.rules.create = func(context.Context, *domain.WorkItem) error { return errors.New("database is locked") }
+	day := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	f.svc.FireRuleSchedules(ctx, day, day.Add(10*time.Hour))
+	f.svc.WaitRules()
+	var post, fail *domain.ChatNotice
+	for i, n := range f.chat.notices {
+		switch {
+		case strings.Contains(n.Content, "could not open standup"):
+			fail = &f.chat.notices[i]
+		case strings.Contains(n.Content, "standup 2026-12-18T09:00:00Z"):
+			post = &f.chat.notices[i]
+		}
+	}
+	if post == nil || post.Channel != "app" || len(post.Mentions) != 1 || post.Mentions[0] != "app-lead" {
+		t.Fatalf("post notice = %+v (all: %+v)", post, f.chat.notices)
+	}
+	if fail == nil || fail.Channel != "app" || fail.Content != "@app-lead could not open standup 2026-12-18T09:00:00Z: the work item could not be saved" {
+		t.Fatalf("failure notice = %+v (all: %+v)", fail, f.chat.notices)
+	}
+	if run := f.run(t, "ins_app", "daily-fail", "schedule:2026-12-18T09:00:00Z"); run.Status != domain.RuleRunFailed {
+		t.Fatalf("run = %+v", run)
+	}
+}
+
 func TestRules_UpstreamTriggers(t *testing.T) {
 	ctx := context.Background()
 	f := newEventsFixture(t, eventsGitHubConfig, `{}`)

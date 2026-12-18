@@ -179,6 +179,15 @@ type Rule = domain.InstanceRule
 // RuleAction is one action of a [Rule].
 type RuleAction = domain.RuleAction
 
+// The kinds of [RuleAction], the same types as in client.
+type (
+	RuleCreateItem   = domain.RuleCreateItem
+	RuleTransition   = domain.RuleTransition
+	RuleUpdateFields = domain.RuleUpdateFields
+	RulePost         = domain.RulePost
+	RuleLink         = domain.RuleLink
+)
+
 // IntegrationConfig is an adapter configuration of an instance.
 type IntegrationConfig struct {
 	AdapterType string `json:"adapter_type" yaml:"adapter_type"`

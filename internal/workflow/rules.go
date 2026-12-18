@@ -846,10 +846,15 @@ func (s *Service) FireRuleSchedules(ctx context.Context, from, to time.Time) {
 		log.Warn("rules: schedules not checked", "err", err)
 		return
 	}
+	type dueRule struct {
+		key  string
+		slot string
+	}
 	for _, inst := range list {
 		if inst.Status != domain.InstanceStatusActive {
 			continue
 		}
+		var due []dueRule
 		for _, r := range inst.Rules {
 			if r.On != domain.TriggerSchedule {
 				continue
@@ -865,11 +870,23 @@ func (s *Service) FireRuleSchedules(ctx context.Context, from, to time.Time) {
 			if slot.IsZero() {
 				continue
 			}
-			stamp := slot.UTC().Format(time.RFC3339)
-			launch, err := s.fireRules(ctx, inst, ruleEvent{ID: "schedule:" + stamp, Trigger: domain.TriggerSchedule,
-				Fields: map[string]any{"slot": stamp}}, r.Key)
+			due = append(due, dueRule{key: r.Key, slot: slot.UTC().Format(time.RFC3339)})
+		}
+		if len(due) == 0 {
+			continue
+		}
+		// ListInstances leaves out IntegrationConfigs; the rules need them
+		// (runtime notify channel and mentions for post and failure notices).
+		full, err := s.store.GetInstance(ctx, inst.ID)
+		if err != nil {
+			log.Warn("rules: schedules not checked for instance", "instance", inst.ID, "err", err)
+			continue
+		}
+		for _, d := range due {
+			launch, err := s.fireRules(ctx, full, ruleEvent{ID: "schedule:" + d.slot, Trigger: domain.TriggerSchedule,
+				Fields: map[string]any{"slot": d.slot}}, d.key)
 			if err != nil {
-				log.Error("rules: could not claim a schedule run", "instance", inst.ID, "rule", r.Key, "slot", stamp, "err", err)
+				log.Error("rules: could not claim a schedule run", "instance", inst.ID, "rule", d.key, "slot", d.slot, "err", err)
 				continue
 			}
 			if launch != nil {
