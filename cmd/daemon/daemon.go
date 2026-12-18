@@ -270,7 +270,10 @@ func workerResources() (*domain.WorkerResources, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s must be one comma-separated string", workerResourcesKey)
 	}
-	r, err := domain.ParseWorkerResources(raw, splitList(viper.GetString("nexus-worker-shares")))
+	// Daemon default shares stay allowed for every project; credential shares
+	// (--nexus-credential-source-shares) do not, so they can be limited.
+	defaults := append(splitList(viper.GetString("nexus-worker-shares")), splitList(viper.GetString(routingSharesKey))...)
+	r, err := domain.ParseWorkerResources(raw, defaults)
 	if err != nil {
 		return nil, fmt.Errorf("--%s: %w", workerResourcesKey, err)
 	}

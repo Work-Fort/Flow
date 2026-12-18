@@ -75,6 +75,14 @@ type WorkerDefaults struct {
 	// ImageByRuntime maps a routed candidate's profile runtime to the worker
 	// image (--nexus-vm-image-by-runtime); Image is the fallback.
 	ImageByRuntime map[string]string
+	// RoutingShares, when non-nil, replaces Shares for routed workers of
+	// instances without their own runtime.routing_shares
+	// (--nexus-routing-shares); empty means no base shares.
+	RoutingShares []string
+	// CredentialSourceShares maps a candidate's credential_ref to the host
+	// share holding it (--nexus-credential-source-shares); an instance's
+	// runtime.credential_source_shares entry for the same ref wins.
+	CredentialSourceShares map[string]string
 	domain.WorkerSizing
 }
 

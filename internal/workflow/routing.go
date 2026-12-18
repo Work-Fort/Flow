@@ -124,7 +124,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		if slices.Contains(spec.ExcludedCandidates, c.ID) {
 			continue
 		}
-		if share := candidateShare(cfg, c); share != "" && resources != nil {
+		if share := s.candidateShare(cfg, c); share != "" && resources != nil {
 			if err := resources.CheckShare(spec.ProjectID, share); err != nil {
 				log.Warn("routing: candidate skipped; its credential share may not be used by the project", "work_item", item.ID, "candidate", c.ID, "err", err)
 				continue
@@ -174,15 +174,22 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 }
 
 // candidateShare is the host share that holds a candidate's credential: the
-// instance's credential_source_shares entry for its credential_ref, or else
-// for an auth_share candidate the credential_ref itself. "" means none.
-func candidateShare(cfg runtimeInstanceConfig, c domain.RoutingCandidate) string {
+// instance's credential_source_shares entry for its credential_ref, else the
+// daemon's --nexus-credential-source-shares entry, or else for an auth_share
+// candidate the credential_ref itself. An entry of "" means no share; so does
+// the result "".
+func (s *Service) candidateShare(cfg runtimeInstanceConfig, c domain.RoutingCandidate) string {
 	ref := strings.TrimSpace(c.Profile.CredentialRef)
 	if ref == "" {
 		return ""
 	}
 	if share, ok := cfg.CredentialSourceShares[ref]; ok {
 		return strings.TrimSpace(share)
+	}
+	if s.workers != nil {
+		if share, ok := s.workers.defaults.CredentialSourceShares[ref]; ok {
+			return strings.TrimSpace(share)
+		}
 	}
 	if c.CredentialSource == domain.CredentialSourceAuthShare {
 		return ref
@@ -220,13 +227,18 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 
 	credential := map[string]bool{}
 	for _, c := range all {
-		if share := candidateShare(cfg, c); share != "" {
+		if share := s.candidateShare(cfg, c); share != "" {
 			credential[share] = true
 		}
 	}
+	// Base shares: the instance's routing_shares, else the daemon's
+	// --nexus-routing-shares, else the worker's usual shares.
 	base := spec.Shares
-	if cfg.RoutingShares != nil {
+	switch {
+	case cfg.RoutingShares != nil:
 		base = cfg.RoutingShares
+	case s.workers.defaults.RoutingShares != nil:
+		base = s.workers.defaults.RoutingShares
 	}
 	var shares []string
 	for _, sh := range base {
@@ -234,7 +246,7 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 			shares = append(shares, sh)
 		}
 	}
-	if share := candidateShare(cfg, winner); share != "" && !slices.Contains(shares, share) {
+	if share := s.candidateShare(cfg, winner); share != "" && !slices.Contains(shares, share) {
 		shares = append(shares, share)
 	}
 	spec.Shares = shares
