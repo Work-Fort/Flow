@@ -11,10 +11,20 @@ import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
 import { useBusy } from '../lib/busy';
 import { buildCombineLinks, openCombineRoute } from '../lib/combine-links';
 import { diffFields } from '../lib/fields';
+import {
+  approvalDraftEdited,
+  buildApprovalPatch,
+  initialApprovalDraft,
+  wakeValueError,
+  type AdhocRow,
+  type ApprovalDraft,
+} from '../lib/approval-fields';
+import { formatDateTime } from '../lib/datetime';
+import { ScheduledWakes } from './scheduled-wakes';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
-import { fetchTemplate, outgoingTransitions, requiresReason, stepName } from '../stores/templates';
+import { fetchTemplate, gateWakeFields, outgoingTransitions, requiresReason, stepName } from '../stores/templates';
 import {
   createWorkItemHistoryStore,
   PRIORITIES,
@@ -66,6 +76,14 @@ export function buildPatch(w: WorkItem, d: Draft): PatchWorkItemBody | null {
   return body;
 }
 
+/** Local-time preview of a full RFC 3339 wake value, or '' for anything else. */
+function wakePreview(v: string | undefined): string {
+  const t = (v ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}/.test(t)) return '';
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? '' : formatDateTime(t);
+}
+
 export function WorkItemDetail(props: Props) {
   const [item, { mutate: setItem, refetch: refetchItem }] = createResource(
     () => props.itemId,
@@ -89,6 +107,7 @@ export function WorkItemDetail(props: Props) {
 
   const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
 
+  const currentStep = () => template()?.steps?.find((s) => s.id === item()?.current_step_id);
   const [draft, setDraft] = createSignal<Draft | null>(null);
   // Reset the draft whenever a new version of the item arrives.
   const version = createMemo(() => item()?.updated_at);
@@ -109,8 +128,54 @@ export function WorkItemDetail(props: Props) {
   const [conflict, setConflict] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
   const [comment, setComment] = createSignal('');
+
+  // Inline gate approval fields (timed-wake times and ad-hoc fields).
+  const isGate = () => currentStep()?.type === 'gate';
+  const wakeFields = createMemo(() => (isGate() ? gateWakeFields(template(), item()?.current_step_id ?? '') : []));
+  const [approval, setApproval] = createSignal<ApprovalDraft | null>(null);
+  createEffect(
+    () => `${version()}|${item()?.current_step_id}|${isGate()}|${wakeFields().map((f) => f.at_field).join(',')}`,
+    () => {
+      const w = untrack(item);
+      setApproval(w && untrack(isGate) ? initialApprovalDraft(w.fields, untrack(wakeFields).map((f) => f.at_field)) : null);
+    }
+  );
+  const approvalEdited = () => approvalDraftEdited(item()?.fields, approval());
+  const approvalErrors = createMemo(() => {
+    const d = approval();
+    if (!d) return {} as Record<string, string>;
+    const errs: Record<string, string> = {};
+    for (const f of wakeFields()) {
+      const e = wakeValueError(d.wake[f.at_field] ?? '', f.allowsDate);
+      if (e) errs[f.at_field] = e;
+    }
+    d.adhoc.forEach((r, i) => {
+      if (!r.key.trim() && r.value.trim()) errs[`adhoc:${i}`] = 'Name the field';
+    });
+    return errs;
+  });
+  const approvalValid = () => Object.keys(approvalErrors()).length === 0;
+  function setWake(field: string, value: string) {
+    setApproval((d) => (d ? { ...d, wake: { ...d.wake, [field]: value } } : d));
+  }
+  function setAdhoc(i: number, row: Partial<AdhocRow>) {
+    setApproval((d) => (d ? { ...d, adhoc: d.adhoc.map((r, j) => (j === i ? { ...r, ...row } : r)) } : d));
+  }
+  function addAdhoc() {
+    setApproval((d) => (d ? { ...d, adhoc: [...d.adhoc, { key: '', value: '' }] } : d));
+  }
+  function removeAdhoc(i: number) {
+    setApproval((d) => (d ? { ...d, adhoc: d.adhoc.filter((_, j) => j !== i) } : d));
+  }
+  function approve() {
+    const w = item()!;
+    const d = approval();
+    const patch = d ? buildApprovalPatch(w.fields, d) : {};
+    return act(() => workItemsAPI.approve(w.id, comment(), patch));
+  }
+
   // Unparseable field text is not part of the draft yet, so `dirty` misses it.
-  useBusy(() => dirty() || !fieldsValid() || busy() || comment().trim() !== '');
+  useBusy(() => dirty() || !fieldsValid() || busy() || comment().trim() !== '' || approvalEdited());
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setSaved(false);
@@ -161,7 +226,6 @@ export function WorkItemDetail(props: Props) {
     }
   }
 
-  const currentStep = () => template()?.steps?.find((s) => s.id === item()?.current_step_id);
   const transitions = () => outgoingTransitions(template(), item()?.current_step_id ?? '');
   const sName = (id: string) => stepName(template(), id);
   const allLinks = () => {
@@ -419,14 +483,83 @@ export function WorkItemDetail(props: Props) {
             value={comment()}
             onInput={(e: Event) => setComment((e.target as HTMLInputElement).value)}
           />
+          <Show when={isGate() && approval()}>
+            <fieldset class="flow-approval-fields" aria-label="Approval fields" data-testid="approval-fields">
+              <legend>Set with approval</legend>
+              <For each={wakeFields()}>
+                {(f) => (
+                  <label class="flow-form-label" data-wake-field={f.at_field}>
+                    <span>
+                      {f.at_field}{' '}
+                      <span class="flow-muted flow-approval-hint">wake time for {f.step.name}</span>
+                    </span>
+                    <input
+                      type="text"
+                      name={`approval-${f.at_field}`}
+                      placeholder={f.allowsDate ? '2026-12-24 or 2026-12-24T09:00:00Z' : '2026-12-24T09:00:00Z'}
+                      value={approval()!.wake[f.at_field] ?? ''}
+                      disabled={busy()}
+                      aria-invalid={approvalErrors()[f.at_field] ? 'true' : undefined}
+                      onInput={(e: Event) => setWake(f.at_field, (e.target as HTMLInputElement).value)}
+                    />
+                    <span class="field-editor-help">
+                      {f.allowsDate
+                        ? `RFC 3339 time, or a date (YYYY-MM-DD) to wake at ${f.step.timed_wake!.default_time_utc} UTC. Clear to remove.`
+                        : 'RFC 3339 time. Clear to remove.'}
+                      <Show when={wakePreview(approval()!.wake[f.at_field])}>
+                        {' '}
+                        <span data-testid="wake-preview">({wakePreview(approval()!.wake[f.at_field])} local)</span>
+                      </Show>
+                    </span>
+                    <Show when={approvalErrors()[f.at_field]}>
+                      <span class="field-editor-error">{approvalErrors()[f.at_field]}</span>
+                    </Show>
+                  </label>
+                )}
+              </For>
+              <For each={approval()!.adhoc} keyed={false}>
+                {(row, i) => (
+                  <div class="flow-approval-adhoc" data-adhoc-row={i}>
+                    <input
+                      type="text"
+                      aria-label="Field name"
+                      placeholder="field"
+                      value={row().key}
+                      disabled={busy()}
+                      onInput={(e: Event) => setAdhoc(i, { key: (e.target as HTMLInputElement).value })}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Field value"
+                      placeholder="value (empty removes the field)"
+                      value={row().value}
+                      disabled={busy()}
+                      onInput={(e: Event) => setAdhoc(i, { value: (e.target as HTMLInputElement).value })}
+                    />
+                    <button type="button" class="field-editor-remove" aria-label="Remove approval field" disabled={busy()} onClick={() => removeAdhoc(i)}>
+                      ×
+                    </button>
+                    <Show when={approvalErrors()[`adhoc:${i}`]}>
+                      <span class="field-editor-error">{approvalErrors()[`adhoc:${i}`]}</span>
+                    </Show>
+                  </div>
+                )}
+              </For>
+              <div>
+                <void-button size="sm" variant="ghost" data-action="add-approval-field" disabled={busy()} onClick={addAdhoc}>
+                  + Add approval field
+                </void-button>
+              </div>
+            </fieldset>
+          </Show>
           <void-actions>
-            <Show when={currentStep()?.type === 'gate'}>
+            <Show when={isGate()}>
               <void-button
                 variant="filled"
                 color="success"
                 data-action="approve"
-                disabled={busy() || dirty()}
-                onClick={() => act(() => workItemsAPI.approve(item()!.id, comment()))}
+                disabled={busy() || dirty() || !approvalValid()}
+                onClick={() => void approve()}
               >
                 Approve
               </void-button>
@@ -461,6 +594,12 @@ export function WorkItemDetail(props: Props) {
             <p class="flow-muted">No outgoing transitions from this step.</p>
           </Show>
         </section>
+
+        <ScheduledWakes
+          itemId={item()!.id}
+          version={() => `${item()?.updated_at}|${item()?.current_step_id}`}
+          stepName={sName}
+        />
 
         <Show when={hasCodeLinks()}>
           <section class="flow-detail-section" aria-label="Code and reviews">
@@ -535,7 +674,7 @@ export function WorkItemDetail(props: Props) {
                         {entry.reason ? ` — ${entry.reason}` : ''}
                       </span>
                     </void-row-text>
-                    <span class="flow-muted">{new Date(entry.timestamp).toLocaleString()}</span>
+                    <time class="flow-muted" datetime={entry.timestamp} title={entry.timestamp}>{formatDateTime(entry.timestamp)}</time>
                   </void-row>
                 )}
               </For>
