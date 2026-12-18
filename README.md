@@ -845,6 +845,20 @@ curl -sS -X POST "$FLOW_URL/v1/refs" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"ids":["wi_1a2b3c4d","stp_df_triage"]}'
 ```
 
+`GET /v1/items` searches work items across every instance whose project the
+caller may read (`work_item:read`), for autocomplete and navigation. `q`
+matches case-insensitively, best first: an exact ID, an ID prefix (`1a2b` also
+matches `wi_1a2b...`), then a title substring; without `q` it returns the most
+recently updated items. `limit` defaults to 15 (1 to 50). `project_id` and
+`instance_id` (ID or key) narrow the search; an unknown or unreadable one
+returns no items. Each item has `id`, `title`, `instance_id`, `instance_name`,
+`project_id`, `current_step_id`, `status` and `tone` (as in `POST /v1/refs`),
+`priority`, `url` (the same deep link) and `updated_at`.
+
+```sh
+curl -sS "$FLOW_URL/v1/items?q=login&limit=10" -H "Authorization: Bearer $TOKEN"
+```
+
 ## Scope UI
 
 `web/` is the Flow remote for Scope (`@workfort/flow-ui`, SolidJS on

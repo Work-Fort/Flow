@@ -164,6 +164,9 @@ func (s *minimalFakeStore) ListWorkItemsByAgent(context.Context, string) ([]*dom
 func (s *minimalFakeStore) ListWorkItemsByProject(context.Context, string) ([]*domain.WorkItem, error) {
 	panic("unimplemented")
 }
+func (s *minimalFakeStore) SearchWorkItems(context.Context, domain.WorkItemSearchFilter) ([]*domain.WorkItem, error) {
+	panic("unimplemented")
+}
 func (s *minimalFakeStore) UpdateWorkItem(context.Context, *domain.WorkItem) error {
 	panic("unimplemented")
 }

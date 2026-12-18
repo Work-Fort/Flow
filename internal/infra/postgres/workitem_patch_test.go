@@ -20,3 +20,7 @@ func TestWorkerSpawnQueue(t *testing.T) {
 func TestWorkerLogs(t *testing.T) {
 	storetest.RunWorkerLogs(t, openTestStore)
 }
+
+func TestWorkItemSearch(t *testing.T) {
+	storetest.RunWorkItemSearch(t, openTestStore)
+}

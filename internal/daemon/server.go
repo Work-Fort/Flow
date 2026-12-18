@@ -290,6 +290,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAgentRoutes(api, hiveAgentClient, authz)
 	registerAuditRoutes(api, cfg.Store, authz)
 	registerRefRoutes(api, cfg.Store, authz)
+	registerWorkItemSearchRoutes(api, cfg.Store, authz)
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)

@@ -57,3 +57,14 @@ func TestWorkerLogs(t *testing.T) {
 		return s
 	})
 }
+
+func TestWorkItemSearch(t *testing.T) {
+	storetest.RunWorkItemSearch(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
