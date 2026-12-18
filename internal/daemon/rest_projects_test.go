@@ -383,14 +383,15 @@ func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLo
 func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalFakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (*minimalFakeStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
+func (*minimalFakeStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) {
 	return false, nil
 }
-func (*minimalFakeStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
-	return nil
-}
-func (*minimalFakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+func (*minimalFakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return nil }
+func (*minimalFakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
+	return nil, nil
 }
 func (s *minimalFakeStore) GetProjectByKey(_ context.Context, key string) (*domain.Project, error) {
 	for _, p := range s.projects {

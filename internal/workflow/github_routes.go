@@ -35,9 +35,6 @@ type githubNotice struct {
 	// noticed lists channels that already have a notice about the same
 	// failure; they are skipped.
 	noticed []string
-	// releaseRepo is set for a ready release: the instance's release hook,
-	// if any, is called for this GitHub repository.
-	releaseRepo string
 }
 
 // issueBodyTimeout bounds fetching an issue body; the item is created without
@@ -71,10 +68,7 @@ func trustedAuthor(association string) bool {
 func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, ev *domain.UpstreamEvent) (*githubNotice, error) {
 	gh := instanceConfig(inst, "github")
 	// Prefer the configured spelling: external links are matched by it.
-	repo := strings.TrimSpace(ev.UpstreamRepo)
-	if !githubRepoName.MatchString(repo) || strings.EqualFold(repo, gh.Repo) {
-		repo = strings.TrimSpace(gh.Repo)
-	}
+	repo := eventRepo(inst, ev)
 	if repo == "" {
 		return nil, nil
 	}
@@ -107,9 +101,6 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		switch ev.Action {
 		case "ready":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready: its release workflow finished.", label, link)}
-			if !ev.Backfill {
-				n.releaseRepo = repo
-			}
 		case "failed":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
 			var records []githubEventRecord
@@ -189,7 +180,9 @@ func (s *Service) ensureIssueItem(ctx context.Context, inst *domain.WorkflowInst
 		if err := ctx.Err(); err != nil {
 			return nil, err // do not keep a bodyless item because of a shutdown
 		}
-		err = s.store.CreateWorkItem(ctx, item)
+		if err = s.store.CreateWorkItem(ctx, item); err == nil {
+			defer s.emitRuleEvent(ctx, inst, itemCreatedEvent(item))
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create work item for issue %s: %w", extID, err)

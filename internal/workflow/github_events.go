@@ -239,8 +239,9 @@ func newGitHubEventRecord(repo string, ev *domain.UpstreamEvent, silent bool) gi
 func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
 	rec := newGitHubEventRecord(repo, ev, silent)
 	// Silent events (backfill, history read before priming) never reach
-	// routing, so old releases never call the release hook.
-	var releaseHook func()
+	// routing or rules, so old releases never fire rules (such as the
+	// release_hook preset).
+	var runRules func()
 	if !silent {
 		n, err := s.routeGitHubEvent(ctx, inst, ev)
 		if err != nil {
@@ -254,18 +255,18 @@ func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowIn
 			if rec.Deliveries, err = s.deliverGitHubNotice(ctx, inst, ev, n); err != nil {
 				return err
 			}
-			if n.releaseRepo != "" {
-				if releaseHook, err = s.startReleaseHook(ctx, inst, n.releaseRepo, ev); err != nil {
-					return err
-				}
-			}
+		}
+		// Claiming the runs before the event is recorded makes a failed
+		// claim retry the event; a replay finds the claims and runs nothing.
+		if runRules, err = s.fireRules(ctx, inst, upstreamRuleEvent(inst, ev), ""); err != nil {
+			return err
 		}
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type: domain.AuditEventGitHubEventHandled, AgentID: githubEventsActor, WorkflowID: inst.ID, Payload: mustMarshalJSON(rec),
 	})
-	if releaseHook != nil {
-		releaseHook()
+	if runRules != nil {
+		runRules()
 	}
 	return nil
 }

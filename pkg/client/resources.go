@@ -7,7 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // Project is a project as the REST API returns it.
@@ -154,8 +157,60 @@ type Instance struct {
 	Status             string              `json:"status"`
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty"`
 	UIConfig           json.RawMessage     `json:"ui_config"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	// Rules are the instance's rules. A release_hook integration config
+	// runs as a built-in rule preset and is not listed here.
+	Rules []Rule `json:"rules,omitempty"`
+	// AcceptsItemsFrom lists the keys of the instances whose rules may
+	// create items in this one.
+	AcceptsItemsFrom []string  `json:"accepts_items_from,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// Rule is an instance rule (domain.InstanceRule): when its trigger (On) happens and its filter
+// (When, CEL) passes, Flow runs its actions (Do) once per event. See
+// docs/rules.md.
+type Rule = domain.InstanceRule
+
+// RuleAction is one action of a [Rule]; exactly one kind is set.
+type RuleAction = domain.RuleAction
+
+// The kinds of [RuleAction].
+type (
+	RuleCreateItem   = domain.RuleCreateItem
+	RuleTransition   = domain.RuleTransition
+	RuleUpdateFields = domain.RuleUpdateFields
+	RulePost         = domain.RulePost
+	RuleLink         = domain.RuleLink
+)
+
+// RuleRun is one run of an instance rule, as GET
+// /v1/instances/{id}/rule-runs returns it.
+type RuleRun struct {
+	RuleKey   string    `json:"rule_key"`
+	EventID   string    `json:"event_id"`
+	Trigger   string    `json:"trigger"`
+	Status    string    `json:"status"`
+	Attempts  int       `json:"attempts"`
+	Error     string    `json:"error,omitempty"`
+	Depth     int       `json:"depth"`
+	ItemIDs   []string  `json:"item_ids,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ListRuleRuns returns the most recent runs of an instance's rules,
+// newest first (limit 0: the server's default).
+func (c *APIClient) ListRuleRuns(ctx context.Context, idOrKey string, limit int) ([]RuleRun, error) {
+	path := "/v1/instances/" + url.PathEscape(idOrKey) + "/rule-runs"
+	if limit > 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	var out []RuleRun
+	if _, err := c.DoJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // PolicyRule is one rule of the "flow" section of the policy.

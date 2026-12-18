@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -320,9 +321,30 @@ func (f *fakeFlow) CreateInstance(ctx context.Context, in client.InstanceCreate)
 	if i := f.prjIdx(in.ProjectID); i >= 0 {
 		prj = f.projects[i].ID
 	}
+	if err := f.checkRuleTargets(in.Key, in.Rules); err != nil {
+		return nil, err
+	}
 	f.instances = append(f.instances, client.Instance{ID: f.id("ins"), Key: in.Key, Name: in.Name, TemplateID: f.tplID(in.TemplateID),
-		TeamID: in.TeamID, ProjectID: prj, Status: "active", IntegrationConfigs: configsFrom(in.IntegrationConfigs), UIConfig: in.UIConfig})
+		TeamID: in.TeamID, ProjectID: prj, Status: "active", IntegrationConfigs: configsFrom(in.IntegrationConfigs), UIConfig: in.UIConfig,
+		Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom})
 	return &f.instances[len(f.instances)-1], nil
+}
+
+// checkRuleTargets refuses rules that create items in an instance that
+// doesn't exist or doesn't accept items from key, as Flow does.
+func (f *fakeFlow) checkRuleTargets(key string, rules []client.Rule) error {
+	for _, r := range rules {
+		for _, a := range r.Do {
+			if a.CreateItem == nil || a.CreateItem.Instance == "" || a.CreateItem.Instance == key {
+				continue
+			}
+			i := f.insIdx(a.CreateItem.Instance)
+			if i < 0 || !slices.Contains(f.instances[i].AcceptsItemsFrom, key) {
+				return &client.APIError{StatusCode: http.StatusBadRequest, Message: "target does not accept items from " + key}
+			}
+		}
+	}
+	return nil
 }
 
 func (f *fakeFlow) UpdateInstance(ctx context.Context, ref string, in client.InstancePatch) (*client.Instance, error) {
@@ -345,6 +367,15 @@ func (f *fakeFlow) UpdateInstance(ctx context.Context, ref string, in client.Ins
 	}
 	if in.UIConfig != nil {
 		x.UIConfig = in.UIConfig
+	}
+	if in.Rules != nil {
+		if err := f.checkRuleTargets(x.Key, *in.Rules); err != nil {
+			return nil, err
+		}
+		x.Rules = *in.Rules
+	}
+	if in.AcceptsItemsFrom != nil {
+		x.AcceptsItemsFrom = *in.AcceptsItemsFrom
 	}
 	return x, nil
 }

@@ -18,24 +18,10 @@ import (
 // MinInterval is the shortest interval a schedule may have.
 const MinInterval = time.Second
 
-var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-
 // ParseCron parses a 5-field cron expression, evaluated in UTC. Descriptors
-// (@daily) and time zone prefixes are refused.
-func ParseCron(expr string) (cron.Schedule, error) {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "@") || strings.HasPrefix(expr, "TZ=") || strings.HasPrefix(expr, "CRON_TZ=") {
-		return nil, fmt.Errorf("%w: cron_expr must be 5 fields (minute hour day-of-month month day-of-week) in UTC", domain.ErrValidation)
-	}
-	if n := len(strings.Fields(expr)); n != 5 {
-		return nil, fmt.Errorf("%w: cron_expr must have 5 fields, has %d", domain.ErrValidation, n)
-	}
-	sch, err := cronParser.Parse(expr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: cron_expr: %v", domain.ErrValidation, err)
-	}
-	return sch, nil
-}
+// (@daily) and time zone prefixes are refused. Rules with on: schedule use
+// the same parser (domain.ParseCron).
+func ParseCron(expr string) (cron.Schedule, error) { return domain.ParseCron(expr) }
 
 // Validate checks that exactly one of CronExpr, Interval and RunAt is set and
 // that it is valid.

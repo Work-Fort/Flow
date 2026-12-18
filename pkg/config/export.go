@@ -159,6 +159,7 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		for _, ic := range in.IntegrationConfigs {
 			out.IntegrationConfigs = append(out.IntegrationConfigs, IntegrationConfig{AdapterType: ic.AdapterType, Config: ic.Config})
 		}
+		out.Rules, out.AcceptsItemsFrom = in.Rules, in.AcceptsItemsFrom
 		c.Instances = append(c.Instances, out)
 	}
 

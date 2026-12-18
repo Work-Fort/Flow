@@ -248,6 +248,8 @@ type InstanceCreate struct {
 	Key                string                   `json:"key,omitempty"`
 	IntegrationConfigs []IntegrationConfigInput `json:"integration_configs,omitempty"`
 	UIConfig           json.RawMessage          `json:"ui_config,omitempty"`
+	Rules              []Rule                   `json:"rules,omitempty"`
+	AcceptsItemsFrom   []string                 `json:"accepts_items_from,omitempty"`
 }
 
 // InstancePatch is the body of [APIClient.UpdateInstance]. Empty fields
@@ -260,6 +262,10 @@ type InstancePatch struct {
 	Status             string                    `json:"status,omitempty"`
 	IntegrationConfigs *[]IntegrationConfigInput `json:"integration_configs,omitempty"`
 	UIConfig           json.RawMessage           `json:"ui_config,omitempty"`
+	// Rules and AcceptsItemsFrom: nil leaves them, a list (even an empty
+	// one) replaces them.
+	Rules            *[]Rule   `json:"rules,omitempty"`
+	AcceptsItemsFrom *[]string `json:"accepts_items_from,omitempty"`
 }
 
 // CreateInstance creates a workflow instance (needs instance:write).

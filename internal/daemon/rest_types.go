@@ -185,6 +185,8 @@ type instanceResponse struct {
 	Status             string                `json:"status"`
 	IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty"`
 	UIConfig           json.RawMessage       `json:"ui_config"`
+	Rules              []domain.InstanceRule `json:"rules,omitempty" doc:"Instance rules (the release_hook integration config runs as a built-in rule preset and is not listed)"`
+	AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
 }
@@ -211,6 +213,8 @@ type CreateInstanceInput struct {
 		Key                string                `json:"key,omitempty" doc:"Stable key, unique among instances: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Adapter integration configs"`
 		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
+		Rules              []domain.InstanceRule `json:"rules,omitempty" doc:"Instance rules: when a trigger happens and the filter passes, run the actions"`
+		AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 	}
 }
 
@@ -223,7 +227,34 @@ type PatchInstanceInput struct {
 		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
 		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
+		// Rules and AcceptsItemsFrom: omitted leaves them unchanged, a
+		// list (even empty) replaces them.
+		Rules            *[]domain.InstanceRule `json:"rules,omitempty" doc:"Replacement instance rules; omit to leave unchanged, [] removes them"`
+		AcceptsItemsFrom *[]string              `json:"accepts_items_from,omitempty" doc:"Replacement accepts_items_from; omit to leave unchanged"`
 	}
+}
+
+// ruleRunResponse is one run of an instance rule.
+type ruleRunResponse struct {
+	RuleKey   string    `json:"rule_key"`
+	EventID   string    `json:"event_id"`
+	Trigger   string    `json:"trigger"`
+	Status    string    `json:"status" enum:"pending,succeeded,failed"`
+	Attempts  int       `json:"attempts"`
+	Error     string    `json:"error,omitempty"`
+	Depth     int       `json:"depth"`
+	ItemIDs   []string  `json:"item_ids,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type ListRuleRunsInput struct {
+	ID    string `path:"id" doc:"Instance ID or key"`
+	Limit int    `query:"limit" minimum:"0" maximum:"500" doc:"Most recent runs to return (default 100)"`
+}
+
+type RuleRunListOutput struct {
+	Body []ruleRunResponse
 }
 
 // --- work items ---
