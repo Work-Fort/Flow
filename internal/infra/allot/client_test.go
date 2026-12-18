@@ -98,3 +98,44 @@ func TestSelect_Errors(t *testing.T) {
 		t.Error("cert without key accepted")
 	}
 }
+
+// TestSelect_AllotHubV026 checks the allot-hub v0.26.0 wire shape: selected is
+// a candidate summary object (null when denied), fresh/stale are booleans and
+// resetsAt is epoch milliseconds or null.
+func TestSelect_AllotHubV026(t *testing.T) {
+	var resp, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		_, _ = io.WriteString(w, resp)
+	}))
+	defer srv.Close()
+	c, err := allot.New(svcclient.Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp = `{"allow":true,"selected":{"id":"claude-work:claude-opus-5-5","provider":"claude","account":"work","group":"","tier":"subscription"},"verdict":"ok","fresh":true,"stale":false,"resetsAt":null,"reason":"headroom available","ranked":[{"id":"claude-work:claude-opus-5-5","provider":"claude","account":"work","group":"","tier":"subscription"}]}`
+	sel, err := c.Select(context.Background(), domain.QuotaSelectRequest{Candidates: []domain.RoutingCandidate{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != `{"candidates":[]}` {
+		t.Errorf("body = %s", body)
+	}
+	if !sel.Allow || sel.Selected != "claude-work:claude-opus-5-5" || sel.Verdict != "ok" || sel.Reason != "headroom available" ||
+		!sel.ResetsAt.IsZero() || string(sel.Fresh) != "true" || string(sel.Stale) != "false" ||
+		!strings.HasPrefix(string(sel.Ranked), `[{"id":"claude-work:claude-opus-5-5"`) {
+		t.Errorf("selection = %+v", sel)
+	}
+
+	resp = `{"allow":false,"selected":null,"verdict":"exhausted","fresh":true,"stale":false,"resetsAt":1797642123000,"reason":"all candidates exhausted","ranked":[]}`
+	sel, err = c.Select(context.Background(), domain.QuotaSelectRequest{Candidates: []domain.RoutingCandidate{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel.Allow || sel.Selected != "" || sel.Verdict != "exhausted" ||
+		!sel.ResetsAt.Equal(time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC)) || string(sel.Ranked) != `[]` {
+		t.Errorf("denied selection = %+v", sel)
+	}
+}

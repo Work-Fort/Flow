@@ -51,3 +51,79 @@ func TestRoutingCandidate_RoundTrip(t *testing.T) {
 		t.Errorf("built = %s, %v", b, err)
 	}
 }
+
+func TestQuotaSelection_Selected(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"id":"claude-work:claude-opus-5-5","provider":"claude","account":"work","group":"","tier":"subscription"}`: "claude-work:claude-opus-5-5",
+		`"b:m"`: "b:m",
+		`null`:  "",
+		`""`:    "",
+	} {
+		var q QuotaSelection
+		if err := json.Unmarshal([]byte(`{"allow":true,"selected":`+raw+`}`), &q); err != nil {
+			t.Errorf("selected %s: %v", raw, err)
+			continue
+		}
+		if q.Selected != want {
+			t.Errorf("selected %s = %q, want %q", raw, q.Selected, want)
+		}
+	}
+	var q QuotaSelection
+	if err := json.Unmarshal([]byte(`{"allow":false}`), &q); err != nil || q.Selected != "" {
+		t.Errorf("absent selected = %q, %v", q.Selected, err)
+	}
+	for _, raw := range []string{`1`, `["a"]`, `true`, `{"id":1}`} {
+		if err := json.Unmarshal([]byte(`{"selected":`+raw+`}`), &q); err == nil {
+			t.Errorf("selected %s accepted", raw)
+		}
+	}
+}
+
+func TestQuotaSelection_BooleanFreshStale(t *testing.T) {
+	var q QuotaSelection
+	if err := json.Unmarshal([]byte(`{"allow":true,"selected":{"id":"a"},"fresh":true,"stale":false}`), &q); err != nil {
+		t.Fatal(err)
+	}
+	if string(q.Fresh) != "true" || string(q.Stale) != "false" {
+		t.Errorf("fresh = %s, stale = %s", q.Fresh, q.Stale)
+	}
+}
+
+func TestQuotaSelectRequest_OmitsEmptyOptions(t *testing.T) {
+	b, err := json.Marshal(QuotaSelectRequest{Candidates: []RoutingCandidate{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); got != `{"candidates":[]}` {
+		t.Errorf("body = %s", got)
+	}
+	b, _ = json.Marshal(QuotaSelectRequest{Project: "flow", Priority: "high", Strategy: "drain_soonest_reset"})
+	if got, want := string(b), `{"project":"flow","priority":"high","strategy":"drain_soonest_reset","candidates":null}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+func TestRoutingCandidate_MarshalOmitsEmptyTier(t *testing.T) {
+	var m map[string]json.RawMessage
+	b, err := json.Marshal(RoutingCandidate{ID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["tier"]; ok {
+		t.Errorf("empty tier marshaled: %s", b)
+	}
+	m = nil
+	b, err = json.Marshal(RoutingCandidate{ID: "a", Tier: "subscription"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(m["tier"]); got != `"subscription"` {
+		t.Errorf("tier = %s in %s", got, b)
+	}
+}
