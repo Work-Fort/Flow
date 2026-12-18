@@ -430,3 +430,16 @@ func (*minimalFakeStore) HasNexusWebhookEvent(context.Context, string, string) (
 func (*minimalFakeStore) LastNexusWebhookEvent(context.Context, string) (string, error) {
 	return "", nil
 }
+
+func (*minimalFakeStore) UpdateVocabulary(context.Context, *domain.Vocabulary) error { return nil }
+func (*minimalFakeStore) DeleteVocabulary(context.Context, string) error             { return nil }
+func (*minimalFakeStore) DeleteInstance(context.Context, string) error               { return nil }
+func (*minimalFakeStore) MarkConfigDeployed(context.Context, domain.ConfigKind, string, string) error {
+	return nil
+}
+func (*minimalFakeStore) IsConfigDeployed(context.Context, domain.ConfigKind, string) (bool, error) {
+	return false, nil
+}
+func (*minimalFakeStore) UnmarkConfigDeployed(context.Context, domain.ConfigKind, string) error {
+	return nil
+}

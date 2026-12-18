@@ -335,8 +335,9 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		return fmt.Errorf("%w: template %q", domain.ErrNotFound, t.ID)
 	}
 
-	// Replace all sub-collections. DELETEs run in FK-safe reverse-dependency
-	// order (integration_hooks → role_mappings → transitions → steps) so
+	// Hooks and role mappings are replaced; steps and transitions are
+	// updated in place by ID (see replaceStepsAndTransitions). DELETEs run in
+	// FK-safe reverse-dependency order so
 	// FK constraints with foreign_keys=ON are not violated.
 	if _, err := tx.ExecContext(ctx, "DELETE FROM integration_hooks WHERE template_id = ?", t.ID); err != nil {
 		return fmt.Errorf("delete integration_hooks: %w", err)
@@ -344,51 +345,8 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	if _, err := tx.ExecContext(ctx, "DELETE FROM role_mappings WHERE template_id = ?", t.ID); err != nil {
 		return fmt.Errorf("delete role_mappings: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM transitions WHERE template_id = ?", t.ID); err != nil {
-		return fmt.Errorf("delete transitions: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM steps WHERE template_id = ?", t.ID); err != nil {
-		return fmt.Errorf("delete steps: %w", err)
-	}
-
-	for _, step := range t.Steps {
-		var approvalMode sql.NullString
-		var approvalRequired sql.NullInt64
-		var approvalApproverRoleID sql.NullString
-		var approvalRejectionStepID sql.NullString
-		var approvalNoSelfApproval int
-
-		if step.Approval != nil {
-			approvalMode = sql.NullString{String: string(step.Approval.Mode), Valid: true}
-			approvalRequired = sql.NullInt64{Int64: int64(step.Approval.RequiredApprovers), Valid: true}
-			approvalApproverRoleID = sql.NullString{String: step.Approval.ApproverRoleID, Valid: true}
-			if step.Approval.RejectionStepID != "" {
-				approvalRejectionStepID = sql.NullString{String: step.Approval.RejectionStepID, Valid: true}
-			}
-			if step.Approval.NoSelfApproval {
-				approvalNoSelfApproval = 1
-			}
-		}
-
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO steps (id, template_id, key, name, type, position,
-			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			step.ID, step.TemplateID, step.Key, step.Name, string(step.Type), step.Position,
-			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval)
-		if err != nil {
-			return fmt.Errorf("insert step %q: %w", step.Key, err)
-		}
-	}
-
-	for _, tr := range t.Transitions {
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO transitions (id, template_id, key, name, from_step_id, to_step_id, guard, required_role_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			tr.ID, tr.TemplateID, tr.Key, tr.Name, tr.FromStepID, tr.ToStepID, tr.Guard, tr.RequiredRoleID)
-		if err != nil {
-			return fmt.Errorf("insert transition %q: %w", tr.Key, err)
-		}
+	if err := replaceStepsAndTransitions(ctx, tx, t); err != nil {
+		return err
 	}
 
 	for _, rm := range t.RoleMappings {

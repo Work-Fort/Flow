@@ -15,6 +15,7 @@ import (
 )
 
 func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider, authz *AuthzService) {
+	guard := newConfigGuard(store, authz)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-projects",
 		Method:      http.MethodGet,
@@ -47,6 +48,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err := requireAuthz(ctx, authz, "project:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
+		if err := guard.create(ctx, input.ConfigApply, domain.ConfigKindProject); err != nil {
+			return nil, err
+		}
 		if err := checkProjectName(input.Body.Name); err != nil {
 			return nil, err
 		}
@@ -73,6 +77,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		}
 		if err := store.CreateProject(ctx, p); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindProject, p.ID); err != nil {
+			return nil, err
 		}
 		// Auto-provision Sharkfin channel after the project row commits.
 		if chat != nil && !input.Body.ChannelAlreadyExists {
@@ -125,6 +132,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindProject, existing.ID, existing.Key); err != nil {
+			return nil, err
+		}
 		if input.Body.Name != "" && input.Body.Name != existing.Name {
 			if err := checkProjectName(input.Body.Name); err != nil {
 				return nil, err
@@ -155,8 +165,17 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if input.Body.ClearRetentionDays {
 			existing.RetentionDays = nil
 		}
+		if input.Body.ClearDescription {
+			existing.Description = ""
+		}
+		if input.Body.ClearTemplateID {
+			existing.TemplateID = ""
+		}
 		if err := store.UpdateProject(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindProject, existing.ID); err != nil {
+			return nil, err
 		}
 		updated, err := store.GetProject(ctx, input.ID)
 		if err != nil {
@@ -172,14 +191,18 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:       "Delete a project",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Projects"},
-	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+	}, func(ctx context.Context, input *DeleteObjectInput) (*struct{}, error) {
 		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "project:write", authz.ResolveProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindProject, input.ID, input.ID); err != nil {
 			return nil, err
 		}
 		if err := store.DeleteProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		guard.deleted(ctx, domain.ConfigKindProject, input.ID)
 		return nil, nil
 	})
 

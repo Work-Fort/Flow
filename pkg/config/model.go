@@ -10,8 +10,14 @@
 //     [Config].
 //   - [Plan] compares a desired [Config] with a live one and lists the
 //     creates, updates and deletes that would make live match desired.
+//   - [Apply] carries out a plan through pkg/client, in dependency order,
+//     stopping at the first error. Deletes and destructive updates are
+//     refused unless explicitly allowed.
 //
-// Everything here is read-only: nothing writes to Flow.
+// Load, Export and Plan are read-only; only Apply writes to Flow. Flow marks
+// the objects Apply writes as deployed from config files: hand edits of them
+// need policy:operate (or policy:super_admin) and show as drift in the next
+// plan. There is no "managed" flag in the files.
 //
 // Declared kinds are projects, vocabularies, workflow templates, instances
 // and the policy. Objects are identified by their key, never by the IDs Flow

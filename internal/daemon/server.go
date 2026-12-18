@@ -252,6 +252,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerRuntimeDiagRoutes(api, cfg.Runtime, authz)
 	registerSchedulerAndAuditDiagRoutes(api, sch, cfg.Store, authz)
 	registerVocabularyRoutes(api, cfg.Store, authz)
+	registerConfigDeployRoutes(api, cfg.Store, authz)
 	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat, authz)
 	registerBotKeyRoutes(api, cfg.Store, cfg.BotKeysDir, authz)
 	registerKeyRoutes(api, cfg.Store, authz)

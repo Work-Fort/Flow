@@ -500,6 +500,9 @@ func (c *APIClient) Do(ctx context.Context, method, reqPath string, body any) ([
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if IsConfigApply(ctx) {
+		req.Header.Set(ConfigApplyHeader, "true")
+	}
 
 	if c.opts != nil && c.opts.ClientCert == "" {
 		tok, err := c.opts.ReadToken()

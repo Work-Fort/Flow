@@ -188,6 +188,7 @@ func approvalToResponse(a *domain.Approval) approvalResponse {
 // --- template routes ---
 
 func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+	guard := newConfigGuard(store, authz)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-templates",
 		Method:      http.MethodGet,
@@ -220,6 +221,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
 			return nil, err
 		}
+		if err := guard.create(ctx, input.ConfigApply, domain.ConfigKindTemplate); err != nil {
+			return nil, err
+		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
 		if err != nil {
 			return nil, err
@@ -237,6 +241,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		if err := store.CreateTemplate(ctx, t); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindTemplate, t.ID); err != nil {
+			return nil, err
 		}
 		created, err := store.GetTemplate(ctx, t.ID)
 		if err != nil {
@@ -282,6 +289,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindTemplate, existing.ID, existing.Key); err != nil {
+			return nil, err
+		}
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
 		}
@@ -296,6 +306,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		}
 		if input.Body.Description != "" {
 			existing.Description = input.Body.Description
+		}
+		if input.Body.ClearDescription {
+			existing.Description = ""
 		}
 		if input.Body.Steps != nil {
 			existing.Steps = make([]domain.Step, len(input.Body.Steps))
@@ -348,6 +361,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := store.UpdateTemplate(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindTemplate, existing.ID); err != nil {
+			return nil, err
+		}
 		updated, err := store.GetTemplate(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -362,14 +378,18 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		Summary:       "Delete a workflow template",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Templates"},
-	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+	}, func(ctx context.Context, input *DeleteObjectInput) (*struct{}, error) {
 		input.ID = templateIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "template:write", policy.ProjectRef{}); err != nil {
+			return nil, err
+		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindTemplate, input.ID, input.ID); err != nil {
 			return nil, err
 		}
 		if err := store.DeleteTemplate(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		guard.deleted(ctx, domain.ConfigKindTemplate, input.ID)
 		return nil, nil
 	})
 
@@ -401,6 +421,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 // --- instance routes ---
 
 func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
+	guard := newConfigGuard(store, authz)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-instances",
 		Method:      http.MethodGet,
@@ -438,6 +459,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveProject(ctx, input.Body.ProjectID)); err != nil {
 			return nil, err
 		}
+		if err := guard.create(ctx, input.ConfigApply, domain.ConfigKindInstance); err != nil {
+			return nil, err
+		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
 		if err != nil {
 			return nil, err
@@ -468,6 +492,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if err := store.CreateInstance(ctx, inst); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindInstance, inst.ID); err != nil {
+			return nil, err
 		}
 		created, err := store.GetInstance(ctx, inst.ID)
 		if err != nil {
@@ -513,6 +540,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID, existing.Key); err != nil {
+			return nil, err
+		}
 		stored := *existing
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
@@ -543,11 +573,41 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := store.UpdateInstance(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID); err != nil {
+			return nil, err
+		}
 		updated, err := store.GetInstance(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		return &InstanceOutput{Body: instanceToResponse(updated)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "delete-instance",
+		Method:        http.MethodDelete,
+		Path:          "/v1/instances/{id}",
+		Summary:       "Delete a workflow instance without work items",
+		Description:   "Refused with 409 while the instance has work items, so no item is ever orphaned.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Instances"},
+	}, func(ctx context.Context, input *DeleteObjectInput) (*struct{}, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		existing, err := store.GetInstance(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID, existing.Key); err != nil {
+			return nil, err
+		}
+		if err := store.DeleteInstance(ctx, existing.ID); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		guard.deleted(ctx, domain.ConfigKindInstance, existing.ID)
+		return nil, nil
 	})
 }
 
