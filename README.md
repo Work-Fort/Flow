@@ -149,8 +149,9 @@ With `--hive-url` set, each Nexus worker start picks one account/model out of se
 tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 
 1. Flow asks Hive for the candidates of the instance's routing agent (`POST /v1/profiles/resolve-candidates`, body
-   `{"agent": ..., "model": ...}`). The agent is `routing_agent` in the `runtime` config, by default `<repo>-dev`;
-   `model` is the item's or instance's `agent_model`, if set. A Hive 404 starts the worker without routing.
+   `{"agent": ..., "model": ...}`). The agent is `routing_agent` in the `runtime` config, by default the instance's
+   `worker_identity` when it lists exactly one name, otherwise `<repo>-dev`; `model` is the item's or instance's
+   `agent_model`, if set. A Hive 404 starts the worker without routing.
 2. It sends the candidates as Hive returned them, minus those the item already used up, to Allot (`POST /v1/select`
    with `project`, `priority`, `strategy` and `avoid_cold_start` when Hive set it). Without `--allot-url`, or when
    Allot fails, Flow takes Hive's first candidate (`verdict: fail_open`).

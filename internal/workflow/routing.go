@@ -73,6 +73,10 @@ func (e *budgetWaitError) retryAt(now time.Time) time.Time {
 // routingAgent names the Hive agent whose candidates an item's worker routes
 // over, or "" when routing is off for it: no resolver, the instance's
 // "routing": false, local agent providers, or no agent and no repository.
+//
+// The agent is, in order: the instance's routing_agent; its worker_identity
+// when that lists exactly one name (instances that share one worker identity
+// across repositories); otherwise <repo>-dev.
 func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) string {
 	if s.workers == nil {
 		return ""
@@ -83,6 +87,11 @@ func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowI
 	}
 	if a := strings.TrimSpace(cfg.RoutingAgent); a != "" {
 		return a
+	}
+	if len(cfg.WorkerIdentity) == 1 {
+		if a := strings.TrimSpace(cfg.WorkerIdentity[0]); a != "" {
+			return a
+		}
 	}
 	if repo := workerRepo(cfg, inst, item); repo != "" {
 		return repo + "-dev"
