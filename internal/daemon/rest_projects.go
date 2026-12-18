@@ -23,16 +23,19 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Summary:     "List projects",
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *struct{}) (*ProjectListOutput, error) {
-		if err := requireAuthz(ctx, authz, "project:read", policy.ProjectRef{}); err != nil {
+		if err := requireIdentity(ctx, authz); err != nil {
 			return nil, err
 		}
 		projects, err := store.ListProjects(ctx)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		resp := make([]projectResponse, len(projects))
-		for i, p := range projects {
-			resp[i] = projectToResponse(p)
+		// Show only the projects the caller may read; others stay hidden.
+		resp := make([]projectResponse, 0, len(projects))
+		for _, p := range projects {
+			if requireAuthz(ctx, authz, "project:read", policy.RefOf(p)) == nil {
+				resp = append(resp, projectToResponse(p))
+			}
 		}
 		return &ProjectListOutput{Body: resp}, nil
 	})

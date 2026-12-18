@@ -429,13 +429,14 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "List workflow instances",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *ListInstancesInput) (*InstanceListOutput, error) {
-		if err := requireAuthz(ctx, authz, "instance:read", policy.ProjectRef{}); err != nil {
+		if err := requireIdentity(ctx, authz); err != nil {
 			return nil, err
 		}
 		instances, err := store.ListInstances(ctx, input.TeamID)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		instances = authz.ReadableInstances(ctx, "instance:read", instances)
 		resp := make([]instanceResponse, len(instances))
 		for i, inst := range instances {
 			resp[i] = instanceToResponse(inst)
