@@ -1,26 +1,67 @@
 // SPDX-License-Identifier: Apache-2.0
+// Backlog / list view: the full ordered stack — ranked active milestones,
+// the active cutline, planned milestones, unassigned backlog and the
+// (collapsed) icebox — with inline rank, move, promote and icebox controls.
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { DataTable, type DataTableColumn } from '../primitives/data-table';
+import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
+import { errorText } from '../../lib/errors';
 import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
+import { buildStack, isBelowCutlineStarted, moveToMilestone, rankMove, type StackSection } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
-import type { WorkItem } from '../../stores/work-items';
+import { milestoneLabel, type Milestone } from '../../stores/milestones';
+import type { PlacementBody, WorkItem } from '../../stores/work-items';
 
-/** Compact table honoring `table_columns`. */
+function formatDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+/** Ordered backlog stack honoring `table_columns`. */
 export function ListView(props: WorkspaceViewProps) {
   const stepById = () => new Map(props.steps.map((s) => [s.id, s]));
   const stepName = (id: string) => stepById().get(id)?.name || id;
+  const milestones = () => props.planning?.milestones ?? [];
+  const milestoneById = createMemo(() => new Map(milestones().map((m) => [m.id, m])));
+  const openMilestones = () => milestones().filter((m) => m.status !== 'completed');
+  const topActive = () => milestones().find((m) => m.status === 'active');
 
-  const columns = (): DataTableColumn<WorkItem>[] => {
+  const [pending, setPending] = createSignal<string | null>(null);
+  const [error, setError] = createSignal('');
+
+  async function place(item: WorkItem, body: PlacementBody | null) {
+    if (!body || !props.planning) return;
+    setPending(item.id);
+    setError('');
+    try {
+      await props.planning.place(item, body);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  const columns = (group: WorkItem[]): DataTableColumn<WorkItem>[] => {
     const keys = props.config.table_columns ?? DEFAULT_TABLE_COLUMNS;
     const withTitle = keys.includes('title') ? keys : ['title', ...keys];
-    return withTitle.map((key) => ({
+    const cols: DataTableColumn<WorkItem>[] = withTitle.map((key) => ({
       key,
       label: columnLabel(key),
       render: (item: WorkItem) => {
         if (key === 'title') {
           return (
-            <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
-              {item.title || item.id}
-            </button>
+            <span class="flow-title-cell">
+              <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
+                {item.title || item.id}
+              </button>
+              <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
+                <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
+                  below cutline
+                </void-badge>
+              </Show>
+            </span>
           );
         }
         if (key === 'step') {
@@ -36,25 +77,180 @@ export function ListView(props: WorkspaceViewProps) {
         return <span>{itemText(item, key, stepName)}</span>;
       },
     }));
+    if (props.planning) {
+      cols.push({ key: 'plan', label: 'Plan', render: (item: WorkItem) => planControls(item, group) });
+    }
+    return cols;
   };
 
-  // Sort by step position, then most recently updated.
-  const rows = () => {
-    const pos = new Map(props.steps.map((s) => [s.id, s.position]));
-    return [...props.items].sort(
-      (a, b) =>
-        (pos.get(a.current_step_id) ?? 1e9) - (pos.get(b.current_step_id) ?? 1e9) ||
-        b.updated_at.localeCompare(a.updated_at)
+  function planControls(item: WorkItem, group: WorkItem[]) {
+    const idx = () => group.findIndex((x) => x.id === item.id);
+    const busy = () => pending() !== null;
+    const iced = item.bucket === 'icebox';
+    const top = topActive();
+    const canPromote = !iced && !!top && item.milestone_id !== top.id;
+    return (
+      <span class="flow-plan-controls" data-plan={item.id}>
+        <button
+          type="button"
+          class="flow-icon-btn"
+          data-action="rank-up"
+          aria-label={`Move ${item.title || item.id} up`}
+          title="Move up"
+          disabled={busy() || idx() <= 0}
+          onClick={() => void place(item, rankMove(group, item, -1))}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          class="flow-icon-btn"
+          data-action="rank-down"
+          aria-label={`Move ${item.title || item.id} down`}
+          title="Move down"
+          disabled={busy() || idx() < 0 || idx() >= group.length - 1}
+          onClick={() => void place(item, rankMove(group, item, 1))}
+        >
+          ↓
+        </button>
+        <select
+          class="flow-select flow-select--sm"
+          aria-label={`Milestone for ${item.title || item.id}`}
+          data-action="move-milestone"
+          disabled={busy()}
+          onChange={(e: Event) => {
+            const v = (e.target as HTMLSelectElement).value;
+            if (v === '__icebox') void place(item, { bucket: 'icebox' });
+            else void place(item, moveToMilestone(v));
+          }}
+        >
+          <For each={openMilestones()}>
+            {(m) => (
+              <option value={m.id} selected={!iced && item.milestone_id === m.id}>
+                {milestoneLabel(m)}
+              </option>
+            )}
+          </For>
+          <option value="" selected={!iced && (!item.milestone_id || !milestoneById().has(item.milestone_id) || milestoneById().get(item.milestone_id)!.status === 'completed')}>
+            Unassigned
+          </option>
+          <option value="__icebox" selected={iced}>Icebox</option>
+        </select>
+        <Show when={canPromote}>
+          <void-button
+            size="sm"
+            variant="ghost"
+            data-action="promote"
+            title={`Move to ${milestoneLabel(top!)}`}
+            disabled={busy()}
+            onClick={() => void place(item, { ...moveToMilestone(top!.id), ...(firstOf(top!.id) ? { before_item_id: firstOf(top!.id) } : {}) })}
+          >
+            Promote
+          </void-button>
+        </Show>
+        <Show
+          when={iced}
+          fallback={
+            <void-button size="sm" variant="ghost" data-action="icebox" disabled={busy()} onClick={() => void place(item, { bucket: 'icebox' })}>
+              Icebox
+            </void-button>
+          }
+        >
+          <void-button size="sm" variant="outline" color="info" data-action="unicebox" disabled={busy()} onClick={() => void place(item, { bucket: 'backlog' })}>
+            Un-icebox
+          </void-button>
+        </Show>
+      </span>
     );
-  };
+  }
+
+  const stack = createMemo(() => buildStack(props.items, milestones()));
+  const firstOf = (milestoneId: string) => stack().find((s) => s.id === milestoneId)?.items[0]?.id;
+
+  const table = (s: StackSection, empty: string) => () => (
+    <DataTable
+      label={`${props.template.name} items — ${sectionName(s)}`}
+      columns={columns(s.items)}
+      rows={s.items}
+      rowKey={(i) => i.id}
+      emptyText={empty}
+    />
+  );
+
+  function sectionName(s: StackSection): string {
+    switch (s.kind) {
+      case 'milestone':
+        return s.milestone!.name;
+      case 'unassigned':
+        return 'Unassigned';
+      case 'completed':
+        return 'Completed milestones';
+      case 'icebox':
+        return 'Icebox';
+      default:
+        return 'Active cutline';
+    }
+  }
+
+  function milestoneMeta(m: Milestone) {
+    const parts: string[] = [m.scope_type];
+    if (m.target_date) parts.push(`target ${formatDate(m.target_date)}`);
+    return parts.join(' · ');
+  }
+
+  const sections = createMemo((): StackedSection[] =>
+    stack().map((s): StackedSection => {
+      switch (s.kind) {
+        case 'milestone': {
+          const m = s.milestone!;
+          const active = m.status === 'active';
+          return {
+            id: s.id,
+            title: m.name,
+            badge: active ? `#${m.position}` : 'planned',
+            tone: active ? 'accent' : 'default',
+            meta: milestoneMeta(m),
+            count: s.items.length,
+            collapsible: true,
+            body: table(s, active ? 'No items in this milestone' : 'Nothing planned yet'),
+          };
+        }
+        case 'cutline': {
+          const n = milestones().filter((m) => m.status === 'active').length;
+          return {
+            id: s.id,
+            kind: 'divider',
+            title: 'Active cutline',
+            meta: n === 0 ? 'No active milestones — everything below is not yet committed' : 'Work above this line is committed',
+          };
+        }
+        case 'unassigned':
+          return { id: s.id, title: 'Unassigned', tone: 'muted', count: s.items.length, collapsible: true, body: table(s, 'No unassigned items') };
+        case 'completed':
+          return { id: s.id, title: 'Completed milestones', tone: 'muted', count: s.items.length, collapsible: true, collapsed: true, body: table(s, 'No items') };
+        default:
+          return {
+            id: s.id,
+            title: 'Icebox',
+            badge: 'parked',
+            tone: 'muted',
+            count: s.items.length,
+            collapsible: true,
+            collapsed: true,
+            body: table(s, 'The icebox is empty'),
+          };
+      }
+    })
+  );
 
   return (
-    <DataTable
-      label={`${props.template.name} items`}
-      columns={columns()}
-      rows={rows()}
-      rowKey={(i) => i.id}
-      emptyText="No matching items"
-    />
+    <div class="flow-backlog">
+      <Show when={error()}>
+        <void-banner color="error" data-testid="plan-error">
+          <void-banner-description>{error()}</void-banner-description>
+        </void-banner>
+      </Show>
+      <StackedSections label={`${props.template.name} backlog`} sections={sections()} />
+    </div>
   );
 }

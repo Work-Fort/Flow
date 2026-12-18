@@ -89,3 +89,55 @@ export function workItem(over: Record<string, unknown> = {}) {
     ...over,
   };
 }
+
+export function milestone(over: Record<string, unknown> = {}) {
+  return {
+    id: 'ms_1',
+    key: 'beta',
+    name: 'Beta',
+    description: '',
+    scope_type: 'project',
+    scope_id: 'prj_1',
+    status: 'active',
+    position: 1,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    ...over,
+  };
+}
+
+/** Template whose middle step is the guarded `in_progress` step. */
+export const planningTemplate = {
+  ...template,
+  steps: [
+    { id: 'stp_todo', template_id: 'tpl_1', key: 'todo', name: 'To Do', type: 'task', position: 0 },
+    { id: 'stp_doing', template_id: 'tpl_1', key: 'in_progress', name: 'In Progress', type: 'task', position: 1 },
+    { id: 'stp_review', template_id: 'tpl_1', key: 'review', name: 'Review', type: 'gate', position: 2 },
+    { id: 'stp_done', template_id: 'tpl_1', key: 'done', name: 'Done', type: 'task', position: 3 },
+  ],
+  transitions: [
+    { id: 'trn_start', template_id: 'tpl_1', key: 'start', name: 'Start', from_step_id: 'stp_todo', to_step_id: 'stp_doing' },
+    { id: 'trn_submit', template_id: 'tpl_1', key: 'submit', name: 'Submit', from_step_id: 'stp_doing', to_step_id: 'stp_review' },
+    { id: 'trn_merge', template_id: 'tpl_1', key: 'merge', name: 'Merge', from_step_id: 'stp_review', to_step_id: 'stp_done' },
+  ],
+};
+
+/** Two ranked active milestones, one planned, one completed (project/org scopes). */
+export const planningMilestones = [
+  milestone({ id: 'ms_a1', key: 'ga', name: 'GA', position: 1 }),
+  milestone({ id: 'ms_a2', key: 'polish', name: 'Polish', position: 2, scope_type: 'org', scope_id: 'default' }),
+  milestone({ id: 'ms_p1', key: 'next', name: 'Next', status: 'planned', position: 1 }),
+  milestone({ id: 'ms_c1', key: 'alpha', name: 'Alpha', status: 'completed', position: 0, completed_at: '2026-01-05T00:00:00Z' }),
+];
+
+/** Items across every band of the stack. */
+export function planningItems() {
+  return [
+    workItem({ id: 'wi_a1', title: 'Ship API', milestone_id: 'ms_a1', bucket: 'backlog', rank: 1024, horizon: 'active', current_step_id: 'stp_doing' }),
+    workItem({ id: 'wi_a1b', title: 'Write docs', milestone_id: 'ms_a1', bucket: 'backlog', rank: 2048, horizon: 'active' }),
+    workItem({ id: 'wi_a2', title: 'Polish UI', milestone_id: 'ms_a2', bucket: 'backlog', rank: 1024, horizon: 'active', current_step_id: 'stp_review' }),
+    workItem({ id: 'wi_p1', title: 'Plan v2', milestone_id: 'ms_p1', bucket: 'backlog', rank: 1024, horizon: 'planned', current_step_id: 'stp_doing' }),
+    workItem({ id: 'wi_u1', title: 'Loose end', bucket: 'backlog', rank: 1024, horizon: 'unassigned' }),
+    workItem({ id: 'wi_i1', title: 'Someday idea', bucket: 'icebox', rank: 1024, horizon: 'icebox' }),
+  ];
+}

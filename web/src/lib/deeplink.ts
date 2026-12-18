@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Screen = 'projects' | 'work-items' | 'agents' | 'audit';
+export type Screen = 'projects' | 'work-items' | 'milestones' | 'agents' | 'audit';
 
 export interface DeepLinkDetail {
   rawRoute?: string;
@@ -15,6 +15,10 @@ export interface FlowNavigationTarget {
   projectId?: string;
   workItemId?: string;
   instanceId?: string;
+  milestoneId?: string;
+  /** Milestone scope (`project`, `team` or `org`) for the milestones screen. */
+  scopeType?: 'project' | 'team' | 'org';
+  scopeId?: string;
 }
 
 /**
@@ -29,6 +33,9 @@ export interface FlowNavigationTarget {
  *     and `?instance=<id>` or `?instance_id=<id>`)
  *   - `/flow/work-items/<id>` (optional `?project_id=<id>`; canonical
  *     form returned by `POST /v1/refs`)
+ *   - `/flow/milestones` (optional `?scope_type=<project|team|org>` and
+ *     `?scope_id=<id>`)
+ *   - `/flow/milestones/<id>`
  *   - `/flow/agents`
  *   - `/flow/audit` (optional `?project=<id>` or `?project_id=<id>`)
  */
@@ -72,6 +79,19 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
       const workItemId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
       const target: FlowNavigationTarget = { screen: 'work-items', projectId: queryProject, workItemId };
       if (queryInstance) target.instanceId = queryInstance;
+      return target;
+    }
+    case 'milestones': {
+      const target: FlowNavigationTarget = { screen: 'milestones' };
+      if (segments[2]) target.milestoneId = decodeURIComponent(segments[2]);
+      const st = params.get('scope_type');
+      if (st === 'project' || st === 'team' || st === 'org') {
+        target.scopeType = st;
+        target.scopeId = params.get('scope_id') ?? (st === 'org' ? 'default' : undefined);
+      } else if (queryProject) {
+        target.scopeType = 'project';
+        target.scopeId = queryProject;
+      }
       return target;
     }
     case 'agents':

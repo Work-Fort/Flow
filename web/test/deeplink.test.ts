@@ -78,3 +78,13 @@ describe('parseDeepLinkEvent', () => {
     });
   });
 });
+
+describe('parseFlowRoute milestones', () => {
+  it('parses the milestones screen, scope and milestone id', () => {
+    expect(parseFlowRoute('/flow/milestones')).toEqual({ screen: 'milestones' });
+    expect(parseFlowRoute('/forts/x/flow/milestones?scope_type=team&scope_id=t1')).toEqual({ screen: 'milestones', scopeType: 'team', scopeId: 't1' });
+    expect(parseFlowRoute('/flow/milestones?scope_type=org')).toEqual({ screen: 'milestones', scopeType: 'org', scopeId: 'default' });
+    expect(parseFlowRoute('/flow/milestones?project_id=prj_1')).toEqual({ screen: 'milestones', scopeType: 'project', scopeId: 'prj_1' });
+    expect(parseFlowRoute('/flow/milestones/ms_1')).toEqual({ screen: 'milestones', milestoneId: 'ms_1' });
+  });
+});
