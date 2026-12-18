@@ -1,0 +1,97 @@
+# Post-release deploy handoff, as instance rules (see docs/rules.md).
+#
+# When Combine reports that a release of the service is ready (its release
+# workflow and container image build finished), the SDLC instance queues a
+# deploy item in the ops instance, links it to the work item that shipped the
+# release, and posts the handoff to the ops channel. Releases whose work item
+# asks for a non-rolling rollout get a coordination notice instead.
+#
+# The work item that shipped the release is the rules' `source`: Flow finds it
+# by the release commit (github_pr_merge_sha, then published_commit, then
+# github_pr_head_sha). A tag pushed by hand has no source item; the
+# `default(...)` filters and the optional link cover that case.
+#
+# Fields read from the source item, set while the work is in progress:
+#   deploy_changes: operational changes (flags, env vars, migrations, policy)
+#   deploy_rollout: "rolling" (default) or anything else, such as "downtime"
+#
+# Apply with: flow config apply docs/examples/deploy-handoff-rules.yaml
+instances:
+  - key: example-sdlc
+    name: Example SDLC
+    template: dual-forge-sdlc
+    team_id: example-team
+    integration_configs:
+      - adapter_type: combine
+        config: {repo: example}
+      - adapter_type: github
+        config: {repo: example-org/example, default_base: master, events: true}
+      - adapter_type: runtime
+        config: {notify_channel: example, notify_mentions: [example-lead]}
+    rules:
+      - key: deploy-handoff
+        on: upstream.release.ready
+        when: >-
+          tag.glob("v*") && !event.backfill &&
+          !(has(source.fields) && has(source.fields.deploy_rollout) &&
+            source.fields.deploy_rollout != "" && source.fields.deploy_rollout != "rolling")
+        vars:
+          service: example
+          image_repo: ghcr.io/example-org/example
+          ops_channel: infrastructure
+          ops_mention: infrastructure
+        do:
+          - create_item:
+              instance: example-ops
+              title: "Deploy {{service}} {{tag}}"
+              description: "Rolling deploy of {{service}} {{tag}} ({{url}})."
+              fields:
+                service: "{{service}}"
+                repo: "{{repo}}"
+                tag: "{{tag}}"
+                commit: "{{commit_sha | truncate(8)}}"
+                release_url: "{{url}}"
+                image: "{{image_repo}}:{{tag}}"
+                deploy_changes: "{{source.fields.deploy_changes | default('none')}}"
+                deploy_rollout: "{{source.fields.deploy_rollout | default('rolling')}}"
+                source_item: "{{source.id | default('none')}}"
+          - link:
+              from: source
+              to: created
+              type: deploys
+            optional: true # a release without a work item has nothing to link
+          - post:
+              channel: "{{ops_channel}}"
+              mentions: ["{{ops_mention}}"]
+              text: |-
+                🚀 Deploy handoff: {{service | code}} {{tag | code}} is released.
+                - Service & artifact: {{repo}} {{tag}}, commit {{commit_sha | truncate(8) | code}}, image {{image_repo | code}}:{{tag | code}}, {{url}}
+                - Operational changes: {{source.fields.deploy_changes | default('none')}}
+                - Rollout type: {{source.fields.deploy_rollout | default('rolling')}}
+                Queued {{created.id}} (from {{source.id | default('a manual tag')}}).
+            optional: true
+        failure_notice: "⚠️ Couldn't queue the deploy of {{service}} {{tag}}: {{error}}."
+
+      - key: deploy-coordination
+        on: upstream.release.ready
+        when: >-
+          tag.glob("v*") && !event.backfill &&
+          has(source.fields) && has(source.fields.deploy_rollout) &&
+          source.fields.deploy_rollout != "" && source.fields.deploy_rollout != "rolling"
+        vars:
+          service: example
+        do:
+          - post:
+              text: |-
+                ⏸️ {{service | code}} {{tag | code}} is released, but {{source.id}} asks for a {{source.fields.deploy_rollout | code}} rollout: no rolling deploy was queued. Coordinate it before deploying.
+                - Operational changes: {{source.fields.deploy_changes | default('none')}}
+                - Release: {{url}}
+
+  - key: example-ops
+    name: Example Ops
+    template: dual-forge-sdlc
+    team_id: example-team
+    integration_configs:
+      - adapter_type: runtime
+        config: {notify_channel: infrastructure, notify_mentions: [infrastructure]}
+    accepts_items_from: [example-sdlc]

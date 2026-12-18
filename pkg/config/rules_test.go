@@ -148,3 +148,41 @@ func TestRuleActionAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The deploy handoff recipe in the docs stays a valid config.
+func TestLoad_DeployHandoffExample(t *testing.T) {
+	c, err := Load("../../docs/examples/deploy-handoff-rules.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]Instance{}
+	for _, in := range c.Instances {
+		byKey[in.Key] = in
+	}
+	if len(byKey) != 2 {
+		t.Fatalf("instances = %+v", c.Instances)
+	}
+	sdlc := byKey["example-sdlc"]
+	if sdlc.Key != "example-sdlc" || len(sdlc.Rules) != 2 {
+		t.Fatalf("sdlc = %+v", sdlc)
+	}
+	if err := domain.ValidateRules(sdlc.Rules); err != nil {
+		t.Fatal(err)
+	}
+	rules := map[string]domain.InstanceRule{}
+	for _, r := range sdlc.Rules {
+		rules[r.Key] = r
+	}
+	if c := rules["deploy-coordination"]; c.On != domain.TriggerReleaseReady || len(c.Do) != 1 || c.Do[0].Post == nil {
+		t.Fatalf("deploy-coordination = %+v", c)
+	}
+	handoff := rules["deploy-handoff"]
+	if handoff.On != domain.TriggerReleaseReady || handoff.Do[0].CreateItem == nil || handoff.Do[0].CreateItem.Instance != "example-ops" ||
+		handoff.Do[0].CreateItem.Fields["commit"] != "{{commit_sha | truncate(8)}}" ||
+		handoff.Do[1].Link == nil || !handoff.Do[1].Optional || handoff.Do[2].Post == nil || !handoff.Do[2].Optional {
+		t.Fatalf("deploy-handoff = %+v", handoff)
+	}
+	if got := byKey["example-ops"].AcceptsItemsFrom; len(got) != 1 || got[0] != "example-sdlc" {
+		t.Fatalf("accepts_items_from = %v", got)
+	}
+}

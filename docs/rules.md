@@ -39,14 +39,22 @@ them). `GET /v1/instances/{id}/rule-runs` lists the latest runs.
 
 | Trigger | Fires on | Source item |
 |---|---|---|
-| `upstream.release.ready`, `upstream.release.failed` | Combine feed events of instances with GitHub events on | – |
-| `upstream.pull_request.<action>` or `.*` | pull request events | – |
-| `upstream.ci.<action>` or `.*` | CI (and `workflow_run`) events | – |
-| `upstream.issue.opened` | new issues | – |
+| `upstream.release.ready`, `upstream.release.failed` | Combine feed events of instances with GitHub events on | the item whose commit was released, if any: `github_pr_merge_sha`, else `published_commit`, else `github_pr_head_sha` matches the release commit |
+| `upstream.pull_request.<action>` or `.*` | pull request events | the item linked to the pull request, if any |
+| `upstream.ci.<action>` or `.*` | CI (and `workflow_run`) events | the item waiting for the commit or tracking its branch, if any |
+| `upstream.issue.opened` | new issues | the triage item created for the issue, if any |
 | `item.created` | an item is created (API, MCP, schedules, GitHub issues, adopted PRs, rules) | the item |
 | `item.entered_step`, `item.left_step` | a committed transition | the item |
 | `gate.approved`, `gate.rejected` | an approval decision at a gate | the item |
 | `schedule` | each slot of `schedule:` (5-field cron, UTC) | – |
+
+When several items match an upstream event, the source is one of the
+instance's own items, the most recently updated (then the greatest ID). An
+upstream event without a matching item (such as a tag pushed by hand) has no
+source: `source.<name>` renders as "" (use `default(x)`), filters guard it
+with `has(source.fields)`, and actions on `source` fail; make them
+`optional: true`. Correlating a release with its item doesn't change who the
+release notice reaches.
 
 Upstream events that are backfilled, or that were recorded before Flow caught
 up with the feed for the first time, never fire rules; neither do schedule
@@ -69,9 +77,23 @@ have, doesn't run the rule: guard optional fields with
 
 Text values (titles, fields, channels, mentions, messages, transitions) are
 templates: `{{name}}` or `{{a.b.c}}`, with filters `trimPrefix(x)`,
-`trimSuffix(x)`, `default(x)`, `lower`, `upper`, `trim` and `code` (inline
-code, safe for untrusted text). After a `create_item`, `created` (and `item`)
+`trimSuffix(x)`, `default(x)`, `truncate(n)`, `lower`, `upper`, `trim` and
+`code` (inline code, safe for untrusted text). `truncate(n)` keeps at most `n`
+characters (Unicode code points), such as a short commit
+`{{commit_sha | truncate(8)}}`; `n` is a non-negative integer, written as `8`
+or `'8'`, or a name whose value is one (any other value leaves the text as
+it is). After a `create_item`, `created` (and `item`)
 is the created item.
+
+## Example: post-release deploy handoff
+
+[`examples/deploy-handoff-rules.yaml`](examples/deploy-handoff-rules.yaml)
+hands every release over to an ops instance: on `upstream.release.ready` it
+queues a deploy item with the service, tag, short commit, image and the
+source item's `deploy_changes` and `deploy_rollout` fields, links it to the
+item that shipped the release, and posts the handoff to the ops channel.
+Releases whose item asks for a non-rolling rollout get a coordination notice
+in the instance's channel instead.
 
 ## Actions
 
