@@ -103,3 +103,40 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("after delete: err = %v, want ErrNotFound", err)
 	}
 }
+
+// RunExcludedCandidates checks that the routing candidates a queued start
+// skips are stored, replaced and cleared.
+func RunExcludedCandidates(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx, now := open(t), context.Background(), time.Now().UTC()
+	q := &domain.QueuedSpawn{WorkItemID: "wi", InstanceID: "ins", Token: "t", QueuedAt: now, NextRetryAt: now,
+		WaitingFor: domain.SpawnWaitBudget, KeepWorkspace: true, ExcludedCandidates: []string{"acct-a:m", "acct-b:m"}}
+	if err := s.PutQueuedSpawn(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetQueuedSpawn(ctx, "wi")
+	if err != nil || !slices.Equal(got.ExcludedCandidates, q.ExcludedCandidates) || got.WaitingFor != domain.SpawnWaitBudget || !got.KeepWorkspace {
+		t.Fatalf("after put = %+v, %v", got, err)
+	}
+	got.ExcludedCandidates = append(got.ExcludedCandidates, "acct-c:m")
+	if err := s.UpdateQueuedSpawn(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListQueuedSpawns(ctx)
+	if err != nil || len(list) != 1 || !slices.Equal(list[0].ExcludedCandidates, []string{"acct-a:m", "acct-b:m", "acct-c:m"}) {
+		t.Fatalf("after update = %+v, %v", list, err)
+	}
+	got.ExcludedCandidates = nil
+	if err := s.UpdateQueuedSpawn(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetQueuedSpawn(ctx, "wi"); err != nil || len(got.ExcludedCandidates) != 0 {
+		t.Fatalf("after clearing = %+v, %v", got, err)
+	}
+	// A record put without exclusions has none.
+	if err := s.PutQueuedSpawn(ctx, &domain.QueuedSpawn{WorkItemID: "wi2", InstanceID: "ins", Token: "t", QueuedAt: now, NextRetryAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetQueuedSpawn(ctx, "wi2"); err != nil || len(got.ExcludedCandidates) != 0 {
+		t.Fatalf("plain record = %+v, %v", got, err)
+	}
+}

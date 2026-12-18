@@ -174,7 +174,8 @@ type WorkerInfo struct {
 	StepKey       string `json:"step_key,omitempty"`
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
-	// one of not_spawned, waiting_for_slot, waiting_for_provider, spawn_failed,
+	// one of not_spawned, waiting_for_slot, waiting_for_provider,
+	// waiting_for_budget (no model quota until spawn_queue.next_retry_at), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
@@ -279,6 +280,9 @@ type deathPayload struct {
 	SpawnEventID  string `json:"spawn_event_id,omitempty"`
 	RuntimeEvent  string `json:"runtime_event,omitempty"`
 	NotifyChannel string `json:"notify_channel,omitempty"`
+	// ExhaustedCandidate is the routing candidate whose quota the worker used
+	// up (exit WorkerExitLimitReached); the item's next worker skips it.
+	ExhaustedCandidate string `json:"exhausted_candidate,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -351,6 +355,8 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			waiting = WorkerStateWaitingProvider
 		case q.WaitingFor == domain.SpawnWaitStart:
 			waiting, starting = WorkerStateStartPending, true
+		case q.WaitingFor == domain.SpawnWaitBudget:
+			waiting = WorkerStateWaitingBudget
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {
@@ -861,6 +867,11 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		s.requeueRejectedWorker(ctx, inst, cfg, item, p, id, generation)
 		return
 	}
+	limitReached := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitLimitReached
+	if route := spawnedRouting(h.spawned); limitReached && !missing && route.CandidateID != "" && s.workers.releaser != nil {
+		s.failoverExhaustedWorker(ctx, inst, cfg, item, p, route)
+		return
+	}
 
 	// Persist the teardown first so a crash from here on still removes the
 	// VM and clones; then record the death, which is the dedup marker.
@@ -882,6 +893,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		detail := fmt.Sprintf("exit code %d", *p.ExitCode)
 		if signInRejected {
 			detail += ": the model sign-in was rejected or is missing"
+		}
+		if limitReached {
+			detail += ": the account's rate limit or quota is used up"
 		}
 		details = append(details, detail)
 	}

@@ -67,6 +67,11 @@ type WorkerDefaults struct {
 	Resources *domain.WorkerResources
 	// AgentProviders is nil except in local mode.
 	AgentProviders *AgentProviderConfig
+	// Routing enables quota-aware routing of worker starts (nil: off).
+	Routing *RoutingDefaults
+	// ImageByRuntime maps a routed candidate's profile runtime to the worker
+	// image (--nexus-vm-image-by-runtime); Image is the fallback.
+	ImageByRuntime map[string]string
 	domain.WorkerSizing
 }
 
@@ -107,6 +112,22 @@ type runtimeInstanceConfig struct {
 	// WorkerIdentity lists the names workers authenticate to Flow with. These
 	// callers may never override the require_commits check.
 	WorkerIdentity handleList `json:"worker_identity,omitempty"`
+	// Routing set to false turns quota-aware routing off for the instance.
+	Routing *bool `json:"routing,omitempty"`
+	// RoutingAgent is the Hive agent whose routing candidates workers use
+	// (default <repo>-dev).
+	RoutingAgent string `json:"routing_agent,omitempty"`
+	// ImageByRuntime overrides the daemon's --nexus-vm-image-by-runtime per
+	// runtime.
+	ImageByRuntime map[string]string `json:"image_by_runtime,omitempty"`
+	// CredentialSourceShares maps a candidate's credential_ref to the host
+	// share holding it. Without an entry an auth_share candidate's share is
+	// its credential_ref, and a secret candidate gets no share.
+	CredentialSourceShares map[string]string `json:"credential_source_shares,omitempty"`
+	// RoutingShares, when non-nil, replaces Shares for routed workers. Either
+	// way the credential shares of candidates that were not chosen are left
+	// out.
+	RoutingShares []string `json:"routing_shares,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -324,6 +345,10 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 			}
 			log.Warn("worker start not queued; trying it now", "work_item", spec.WorkItemID, "err", err)
 		}
+		if spec, err = s.routeSpec(ctx, spec); err != nil {
+			s.routingNotPossible(ctx, inst, spec, transitionID, err)
+			return
+		}
 		s.spawnWorker(ctx, inst, spec, transitionID)
 	})
 }
@@ -336,6 +361,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
 		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
+		ExcludedCandidates: spec.ExcludedCandidates,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}
@@ -680,6 +706,7 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		payload["agent_provider"] = spec.AgentProvider
 		payload["agent_provider_id"], payload["agent_provider_generation"] = spec.AgentProviderID, spec.AgentProviderGeneration
 	}
+	maps.Copy(payload, routingAudit(spec))
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 

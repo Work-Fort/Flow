@@ -37,6 +37,14 @@ func TestWorkerSpawnQueue(t *testing.T) {
 		t.Cleanup(func() { _ = s.Close() })
 		return s
 	})
+	storetest.RunExcludedCandidates(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
 }
 
 func TestWorkerLogs(t *testing.T) {

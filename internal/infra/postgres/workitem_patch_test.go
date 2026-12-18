@@ -14,6 +14,7 @@ func TestWorkItemPatchAndUIConfig(t *testing.T) {
 func TestWorkerSpawnQueue(t *testing.T) {
 	storetest.RunWorkerSpawnQueue(t, openTestStore)
 	storetest.RunKeepWorkspace(t, openTestStore)
+	storetest.RunExcludedCandidates(t, openTestStore)
 }
 
 func TestWorkerLogs(t *testing.T) {
