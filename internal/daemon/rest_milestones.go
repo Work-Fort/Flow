@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// --- milestone types ---
+
+type MilestoneOutput struct {
+	Body *domain.Milestone
+}
+
+type MilestoneListOutput struct {
+	Body []*domain.Milestone
+}
+
+type MilestoneCompletionOutput struct {
+	Body *domain.MilestoneCompletion
+}
+
+type CreateMilestoneInput struct {
+	Body struct {
+		Key         string     `json:"key" doc:"Key, unique in the scope: lowercase letters, digits, '.', '_' or '-'" minLength:"1"`
+		Name        string     `json:"name" doc:"Display name" minLength:"1"`
+		Description string     `json:"description,omitempty" doc:"Description"`
+		ScopeType   string     `json:"scope_type" doc:"What the milestone plans for" enum:"project,team,org"`
+		ScopeID     string     `json:"scope_id,omitempty" doc:"Project ID or key, or team ID; org milestones always use \"default\""`
+		Status      string     `json:"status,omitempty" doc:"planned (default) or active; either way the milestone goes last" enum:"planned,active"`
+		TargetDate  *time.Time `json:"target_date,omitempty" doc:"Target date"`
+	}
+}
+
+type ListMilestonesInput struct {
+	ScopeType string `query:"scope_type" doc:"Filter by scope type" enum:"project,team,org,"`
+	ScopeID   string `query:"scope_id" doc:"Filter by scope ID (project ID or key, team ID, or \"default\")"`
+	Status    string `query:"status" doc:"Filter by status" enum:"active,planned,completed,"`
+}
+
+type PatchMilestoneInput struct {
+	ID   string `path:"id" doc:"Milestone ID"`
+	Body struct {
+		Key             *string    `json:"key,omitempty" doc:"New key"`
+		Name            *string    `json:"name,omitempty" doc:"New name"`
+		Description     *string    `json:"description,omitempty" doc:"New description"`
+		TargetDate      *time.Time `json:"target_date,omitempty" doc:"New target date"`
+		ClearTargetDate bool       `json:"clear_target_date,omitempty" doc:"Remove the target date"`
+	}
+}
+
+type ActivateMilestoneInput struct {
+	ID   string `path:"id" doc:"Milestone ID"`
+	Body *struct {
+		Position *int `json:"position,omitempty" doc:"1-based rank among the active milestones of the scope (clamped); omit to append it as the lowest-ranked one"`
+	}
+}
+
+type CompleteMilestoneInput struct {
+	ID   string `path:"id" doc:"Milestone ID"`
+	Body *struct {
+		CarryOverMilestoneID string `json:"carry_over_milestone_id,omitempty" doc:"Milestone that receives the open items; default: next active milestone of the scope, else first planned, else unassigned"`
+		PromoteNext          *bool  `json:"promote_next,omitempty" doc:"Promote the first planned milestone of the scope: default only when no active milestone remains; true always; false never"`
+	}
+}
+
+type ReorderMilestonesInput struct {
+	Body struct {
+		ScopeType    string   `json:"scope_type" doc:"Scope type" enum:"project,team,org"`
+		ScopeID      string   `json:"scope_id,omitempty" doc:"Scope ID (project ID or key, team ID); org: \"default\""`
+		Status       string   `json:"status,omitempty" doc:"Which milestones to reorder; default: the status of the first one" enum:"active,planned,"`
+		MilestoneIDs []string `json:"milestone_ids" doc:"Every milestone of that status in the scope, in the new order" minItems:"1"`
+	}
+}
+
+// milestoneTarget is the project a milestone's scope is authorized on:
+// project milestones on their project, team and org milestones on "*".
+func milestoneTarget(ctx context.Context, authz *AuthzService, scopeType domain.MilestoneScopeType, scopeID string) policy.ProjectRef {
+	if scopeType == domain.MilestoneScopeProject {
+		return authz.ResolveProject(ctx, scopeID)
+	}
+	return policy.ProjectRef{}
+}
+
+// milestoneScopeID resolves a project key to its ID and defaults org scopes.
+func milestoneScopeID(ctx context.Context, store domain.Store, scopeType domain.MilestoneScopeType, scopeID string) (string, error) {
+	if scopeType == domain.MilestoneScopeProject && scopeID != "" {
+		scopeID = projectIDOf(ctx, store, scopeID)
+	}
+	return domain.NormalizeMilestoneScope(scopeType, scopeID)
+}
+
+// loadMilestoneAuthorized loads a milestone after checking capability on it.
+// A missing milestone is reported only to callers that could see it, which
+// for unknown IDs means "*" readers.
+func loadMilestoneAuthorized(ctx context.Context, store domain.Store, authz *AuthzService, id, capability string) (*domain.Milestone, error) {
+	m, err := store.GetMilestone(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		if err := requireAuthz(ctx, authz, capability, policy.ProjectRef{}); err != nil {
+			return nil, err
+		}
+		return nil, mapDomainErr(err)
+	}
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	if err := requireAuthz(ctx, authz, capability, milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-milestone",
+		Method:        http.MethodPost,
+		Path:          "/v1/milestones",
+		Summary:       "Create a milestone (appended last among the scope's planned or active milestones)",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Milestones"},
+	}, func(ctx context.Context, input *CreateMilestoneInput) (*MilestoneOutput, error) {
+		scopeType := domain.MilestoneScopeType(input.Body.ScopeType)
+		scopeID, err := milestoneScopeID(ctx, store, scopeType, input.Body.ScopeID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "work_item:write", milestoneTarget(ctx, authz, scopeType, scopeID)); err != nil {
+			return nil, err
+		}
+		if scopeType == domain.MilestoneScopeProject {
+			if _, err := store.GetProject(ctx, scopeID); err != nil {
+				if errors.Is(err, domain.ErrNotFound) {
+					return nil, huma.Error400BadRequest("project " + input.Body.ScopeID + " does not exist")
+				}
+				return nil, mapDomainErr(err)
+			}
+		}
+		m := &domain.Milestone{
+			Key: input.Body.Key, Name: input.Body.Name, Description: input.Body.Description,
+			ScopeType: scopeType, ScopeID: scopeID, Status: domain.MilestoneStatus(input.Body.Status),
+			TargetDate: input.Body.TargetDate,
+		}
+		if err := svc.CreateMilestone(ctx, m, resolveActorFromContext(ctx, "")); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneOutput{Body: m}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-milestones",
+		Method:      http.MethodGet,
+		Path:        "/v1/milestones",
+		Summary:     "List milestones: active, then planned, then completed, each by position",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *ListMilestonesInput) (*MilestoneListOutput, error) {
+		f := domain.MilestoneFilter{ScopeType: domain.MilestoneScopeType(input.ScopeType), Status: domain.MilestoneStatus(input.Status)}
+		if input.ScopeID != "" {
+			f.ScopeID = input.ScopeID
+			if f.ScopeType == domain.MilestoneScopeProject {
+				f.ScopeID = projectIDOf(ctx, store, input.ScopeID)
+			}
+		}
+		if f.ScopeType == domain.MilestoneScopeOrg && f.ScopeID == "" {
+			f.ScopeID = domain.DefaultOrgScopeID
+		}
+		if f.ScopeType != "" && f.ScopeID != "" {
+			if err := requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, f.ScopeType, f.ScopeID)); err != nil {
+				return nil, err
+			}
+		}
+		list, err := store.ListMilestones(ctx, f)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		// Without a single scope, show only what the caller may read.
+		out := make([]*domain.Milestone, 0, len(list))
+		for _, m := range list {
+			if requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)) == nil {
+				out = append(out, m)
+			}
+		}
+		return &MilestoneListOutput{Body: out}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-milestone",
+		Method:      http.MethodGet,
+		Path:        "/v1/milestones/{id}",
+		Summary:     "Get a milestone",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *IDPathInput) (*MilestoneOutput, error) {
+		m, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:read")
+		if err != nil {
+			return nil, err
+		}
+		return &MilestoneOutput{Body: m}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-milestone",
+		Method:      http.MethodPatch,
+		Path:        "/v1/milestones/{id}",
+		Summary:     "Update a milestone's key, name, description or target date",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *PatchMilestoneInput) (*MilestoneOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		m, err := store.UpdateMilestone(ctx, input.ID, &domain.MilestonePatch{
+			Key: input.Body.Key, Name: input.Body.Name, Description: input.Body.Description,
+			TargetDate: input.Body.TargetDate, ClearTargetDate: input.Body.ClearTargetDate,
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneOutput{Body: m}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "delete-milestone",
+		Method:        http.MethodDelete,
+		Path:          "/v1/milestones/{id}",
+		Summary:       "Delete a milestone; its items become unassigned",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Milestones"},
+	}, func(ctx context.Context, input *IDPathInput) (*struct{}, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteMilestone(ctx, input.ID, resolveActorFromContext(ctx, "")); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "activate-milestone",
+		Method:      http.MethodPost,
+		Path:        "/v1/milestones/{id}/activate",
+		Summary:     "Make a milestone active at a position without demoting other active milestones",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *ActivateMilestoneInput) (*MilestoneOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		position := 0
+		if input.Body != nil && input.Body.Position != nil {
+			position = max(*input.Body.Position, 1)
+		}
+		m, err := svc.ActivateMilestone(ctx, input.ID, position, resolveActorFromContext(ctx, ""))
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneOutput{Body: m}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "complete-milestone",
+		Method:      http.MethodPost,
+		Path:        "/v1/milestones/{id}/complete",
+		Summary:     "Complete a milestone, carrying its open items over and optionally promoting the next planned one",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *CompleteMilestoneInput) (*MilestoneCompletionOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		var req domain.CompleteMilestoneRequest
+		if input.Body != nil {
+			req.CarryOverMilestoneID, req.PromoteNext = input.Body.CarryOverMilestoneID, input.Body.PromoteNext
+		}
+		if req.CarryOverMilestoneID != "" {
+			if dest, err := store.GetMilestone(ctx, req.CarryOverMilestoneID); err == nil {
+				if err := requireAuthz(ctx, authz, "work_item:write", milestoneTarget(ctx, authz, dest.ScopeType, dest.ScopeID)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		res, err := svc.CompleteMilestone(ctx, input.ID, req, resolveActorFromContext(ctx, ""))
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneCompletionOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "reorder-milestones",
+		Method:      http.MethodPost,
+		Path:        "/v1/milestones/reorder",
+		Summary:     "Set the order of the active (or planned) milestones of a scope",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *ReorderMilestonesInput) (*MilestoneListOutput, error) {
+		scopeType := domain.MilestoneScopeType(input.Body.ScopeType)
+		scopeID, err := milestoneScopeID(ctx, store, scopeType, input.Body.ScopeID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := requireAuthz(ctx, authz, "work_item:write", milestoneTarget(ctx, authz, scopeType, scopeID)); err != nil {
+			return nil, err
+		}
+		list, err := svc.ReorderMilestones(ctx, scopeType, scopeID, domain.MilestoneStatus(input.Body.Status), input.Body.MilestoneIDs, resolveActorFromContext(ctx, ""))
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneListOutput{Body: list}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-milestone-items",
+		Method:      http.MethodGet,
+		Path:        "/v1/milestones/{id}/items",
+		Summary:     "List the work items of a milestone across instances, by rank",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *IDPathInput) (*WorkItemListOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:read"); err != nil {
+			return nil, err
+		}
+		items, err := store.ListMilestoneItems(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		resp := make([]workItemResponse, 0, len(items))
+		for _, w := range items {
+			// Org and team milestones span projects: skip items the caller
+			// cannot read.
+			if requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, w.InstanceID)) != nil {
+				continue
+			}
+			resp = append(resp, workItemToResponse(w))
+		}
+		return &WorkItemListOutput{Body: resp}, nil
+	})
+}

@@ -19,6 +19,13 @@ type GuardItem struct {
 	Priority string         `json:"priority"`
 	Fields   map[string]any `json:"fields"`
 	Step     string         `json:"step"`
+	// Planning: empty milestone fields and position 0 when unassigned.
+	MilestoneID       string `json:"milestone_id"`
+	MilestoneKey      string `json:"milestone_key"`
+	MilestoneStatus   string `json:"milestone_status"`
+	MilestonePosition int    `json:"milestone_position"`
+	Bucket            string `json:"bucket"`
+	Rank              int64  `json:"rank"`
 }
 
 type GuardActor struct {

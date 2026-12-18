@@ -4,9 +4,11 @@ package postgres_test
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
+	"github.com/Work-Fort/Flow/internal/infra/storetest"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -22,7 +24,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, q := range []string{
+	for _, q := range append(slices.Clone(storetest.ForgetMilestones),
 		`DELETE FROM integration_hooks WHERE id = 'ih_df_require_commits'`,
 		// Later migrations run again too, so undo what they created.
 		`DROP TABLE worker_spawn_queue`,
@@ -47,7 +49,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		`DROP TABLE agent_network`,
 		`ALTER TABLE worker_teardowns DROP COLUMN keep_workspace`,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
-	} {
+	) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

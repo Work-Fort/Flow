@@ -34,6 +34,10 @@ type workItemVM struct {
 	Fields          json.RawMessage  `json:"fields,omitempty"`
 	ApprovedCommit  string           `json:"approved_commit,omitempty"`
 	ExternalLinks   []externalLinkVM `json:"external_links,omitempty"`
+	MilestoneID     string           `json:"milestone_id,omitempty"`
+	Bucket          string           `json:"bucket,omitempty"`
+	Rank            int64            `json:"rank"`
+	Horizon         string           `json:"horizon,omitempty"`
 	CreatedAt       time.Time        `json:"created_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 }
@@ -87,9 +91,10 @@ func newItemsCmd() *cobra.Command {
 
 func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	var stepID, agentID, priority string
+	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "list <instance-id-or-key>",
-		Short: "List work items for an instance",
+		Short: "List work items for an instance in stack order (active milestones, cutline, planned, unassigned, icebox)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			reqPath := "/v1/instances/" + url.PathEscape(args[0]) + "/items"
@@ -102,6 +107,9 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 			}
 			if priority != "" {
 				q.Set("priority", priority)
+			}
+			if err := plan.listQuery(q); err != nil {
+				return err
 			}
 			if enc := q.Encode(); enc != "" {
 				reqPath += "?" + enc
@@ -118,18 +126,13 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
-			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tSTEP\tPRIORITY\tASSIGNED\tTITLE")
-			for _, it := range items {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-					it.ID, it.CurrentStepID, it.Priority, it.AssignedAgentID, oneLine(it.Title, 60))
-			}
-			return tw.Flush()
+			return writeItemTable(c, items)
 		},
 	}
 	cmd.Flags().StringVar(&stepID, "step", "", "Filter by step ID")
 	cmd.Flags().StringVar(&agentID, "agent", "", "Filter by assigned agent ID")
 	cmd.Flags().StringVar(&priority, "priority", "", "Filter by priority")
+	plan.bindList(cmd)
 	return cmd
 }
 
@@ -161,6 +164,7 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
+	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "create <instance-id-or-key>",
 		Short: "Create a work item in an instance",
@@ -187,6 +191,9 @@ func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 			if fieldsSet && len(fieldsRaw) > 0 {
 				payload["fields"] = fieldsRaw
 			}
+			if err := plan.placePayload(c, payload); err != nil {
+				return err
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
@@ -210,15 +217,17 @@ func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority (critical, high, normal, low)")
 	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of structured fields")
 	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	plan.bindPlace(cmd, false)
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
 }
 
 func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, fieldsInline, fieldsFile, priority, fieldsPatchInline, fieldsPatchFile, expectedUpdatedAt string
+	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "update <item-id>",
-		Short: "Update a work item's title, description, assignee, priority, or fields",
+		Short: "Update a work item's title, description, assignee, priority, fields, milestone, bucket or rank",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
@@ -255,6 +264,9 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 			if fieldsSet && len(fieldsRaw) > 0 {
 				payload["fields"] = fieldsRaw
 			}
+			if err := plan.placePayload(c, payload); err != nil {
+				return err
+			}
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
@@ -281,6 +293,7 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&fieldsPatchInline, "fields-patch", "", "JSON object merged per key onto existing fields (null deletes a key)")
 	cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read fields-patch JSON from file (or - for stdin)")
 	cmd.Flags().StringVar(&expectedUpdatedAt, "expected-updated-at", "", "Refuse the update (409) unless the item's updated_at equals this RFC3339 timestamp")
+	plan.bindPlace(cmd, true)
 	return cmd
 }
 

@@ -44,9 +44,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	var w domain.WorkItem
 	var fieldsStr string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
+		`SELECT `+workItemColumns+`
 		FROM work_items WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}
@@ -62,15 +62,19 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	if err := p.Apply(&w); err != nil {
 		return nil, err
 	}
+	if err := applyPlacement(ctx, tx, &w, p.Placement); err != nil {
+		return nil, err
+	}
 	fields := w.Fields
 	if fields == nil {
 		fields = json.RawMessage("{}")
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, approved_commit = $7, updated_at = $8
-		WHERE id = $9`,
+		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, approved_commit = $7,
+		milestone_id = $8, bucket = $9, rank = $10, updated_at = $11
+		WHERE id = $12`,
 		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
-		domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
+		orNull(w.MilestoneID), string(w.Bucket), w.Rank, domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -79,6 +79,10 @@ type WorkItemPatch struct {
 	// ExpectedUpdatedAt, when set, must equal the stored updated_at or
 	// the patch fails with ErrStaleWrite.
 	ExpectedUpdatedAt *time.Time
+	// Placement, when non-empty, moves the item between milestones and
+	// buckets and within its group in the same transaction as the other
+	// fields: a placement error rolls the whole patch back.
+	Placement *WorkItemPlacement
 }
 
 // Validate checks the patch for values that can never be applied.
@@ -92,7 +96,7 @@ func (p *WorkItemPatch) Validate() error {
 	if p.Fields != nil && p.FieldsPatch != nil {
 		return fmt.Errorf("%w: fields and fields_patch are mutually exclusive", ErrValidation)
 	}
-	return nil
+	return p.Placement.Validate()
 }
 
 // Apply validates p and applies it to w in place. It does not check

@@ -196,11 +196,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 
 	guardCtx := domain.GuardContext{
-		Item: domain.GuardItem{
-			Title:    w.Title,
-			Priority: string(w.Priority),
-			Step:     w.CurrentStepID,
-		},
+		Item: s.guardItem(ctx, w, itemFields(w)),
 		Actor: domain.GuardActor{
 			RoleID:  req.ActorRoleID,
 			AgentID: req.ActorAgentID,
@@ -210,13 +206,10 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 			Rejections: rejectionCount,
 		},
 	}
-	if len(w.Fields) > 0 {
-		var fields map[string]any
-		if err := json.Unmarshal(w.Fields, &fields); err == nil {
-			guardCtx.Item.Fields = fields
-		}
-	}
 
+	if err := refuseIceboxStart(tmpl, w, tr.ToStepID); err != nil {
+		return nil, err
+	}
 	if err := domain.EvaluateGuard(tr.Guard, guardCtx); err != nil {
 		return nil, err
 	}
@@ -340,21 +333,11 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 			// Build guard context for evaluating transition guards.
 			guardCtx := domain.GuardContext{
-				Item: domain.GuardItem{
-					Title:    w.Title,
-					Priority: string(w.Priority),
-					Step:     w.CurrentStepID,
-				},
+				Item: s.guardItem(ctx, w, itemFields(w)),
 				Approval: domain.GuardApproval{
 					Count:      approvedCount,
 					Rejections: rejectionCount,
 				},
-			}
-			if len(w.Fields) > 0 {
-				var fields map[string]any
-				if err := json.Unmarshal(w.Fields, &fields); err == nil {
-					guardCtx.Item.Fields = fields
-				}
 			}
 
 			// Build a step position index for fallback tie-breaking.
@@ -388,6 +371,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			}
 
 			if chosen != nil {
+				if err := refuseIceboxStart(tmpl, w, chosen.ToStepID); err != nil {
+					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
+				}
 				// Blocking hooks (publish_branch/open_pr) run before the
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again

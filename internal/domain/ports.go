@@ -192,6 +192,7 @@ type Store interface {
 	AgentProviderStore
 	AgentNetworkStore
 	ScheduleStore
+	MilestoneStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
