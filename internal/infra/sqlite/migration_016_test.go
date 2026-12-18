@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
@@ -18,6 +20,11 @@ func TestMigration016_CloseWithoutPublishing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	// RunCloseMigration goes down with goose's global API; Open no longer
+	// sets goose's global dialect.
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatal(err)
+	}
 	storetest.RunCloseMigration(t, db, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open(path)
 		if err != nil {
