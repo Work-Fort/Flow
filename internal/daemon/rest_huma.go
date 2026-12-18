@@ -607,20 +607,11 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := placement.Validate(); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if input.Body.Rank != nil {
-			w.Rank = *input.Body.Rank
-		}
 		if err := svc.CheckItemAgentProvider(ctx, w.Fields); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
-		if err := store.CreateWorkItem(ctx, w); err != nil {
+		if err := store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
 			return nil, mapDomainErr(err)
-		}
-		if placement.BeforeItemID != "" || placement.AfterItemID != "" {
-			placement.Rank = nil
-			if _, err := store.PlaceWorkItem(ctx, w.ID, placement); err != nil {
-				return nil, mapDomainErr(err)
-			}
 		}
 		created, err := store.GetWorkItem(ctx, w.ID)
 		if err != nil {
@@ -715,7 +706,22 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		placement := &domain.WorkItemPlacement{
+			MilestoneID: input.Body.MilestoneID, Rank: input.Body.Rank,
+			BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID,
+		}
+		if input.Body.Bucket != nil {
+			b := domain.Bucket(*input.Body.Bucket)
+			placement.Bucket = &b
+		}
+		if err := placement.Validate(); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if placement.Empty() {
+			placement = nil
+		}
 		patch := &domain.WorkItemPatch{
+			Placement:         placement,
 			Title:             input.Body.Title,
 			Description:       input.Body.Description,
 			AssignedAgentID:   input.Body.AssignedAgentID,
@@ -740,25 +746,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckItemAgentProvider(ctx, fields); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
-		placement := &domain.WorkItemPlacement{
-			MilestoneID: input.Body.MilestoneID, Rank: input.Body.Rank,
-			BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID,
-		}
-		if input.Body.Bucket != nil {
-			b := domain.Bucket(*input.Body.Bucket)
-			placement.Bucket = &b
-		}
-		if err := placement.Validate(); err != nil {
-			return nil, mapDomainErr(err)
-		}
 		updated, err := store.PatchWorkItem(ctx, input.ID, patch)
 		if err != nil {
 			return nil, mapDomainErr(err)
-		}
-		if !placement.Empty() {
-			if updated, err = store.PlaceWorkItem(ctx, input.ID, placement); err != nil {
-				return nil, mapDomainErr(err)
-			}
 		}
 		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 	})

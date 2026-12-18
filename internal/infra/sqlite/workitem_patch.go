@@ -62,15 +62,19 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	if err := p.Apply(&w); err != nil {
 		return nil, err
 	}
+	if err := applyPlacement(ctx, tx, &w, p.Placement); err != nil {
+		return nil, err
+	}
 	fields := w.Fields
 	if fields == nil {
 		fields = json.RawMessage("{}")
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE work_items SET title = ?, description = ?, current_step_id = ?, assigned_agent_id = ?, priority = ?, fields = ?, approved_commit = ?, updated_at = ?
+		`UPDATE work_items SET title = ?, description = ?, current_step_id = ?, assigned_agent_id = ?, priority = ?, fields = ?, approved_commit = ?,
+		milestone_id = ?, bucket = ?, rank = ?, updated_at = ?
 		WHERE id = ?`,
 		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
-		domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
+		orNull(w.MilestoneID), string(w.Bucket), w.Rank, domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

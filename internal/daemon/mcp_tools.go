@@ -192,13 +192,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := placement.Validate(); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := deps.Store.CreateWorkItem(ctx, w); err != nil {
+			if err := deps.Store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("create work item failed: %v", err)), nil
-			}
-			if !placement.Empty() {
-				if _, err := deps.Store.PlaceWorkItem(ctx, w.ID, placement); err != nil {
-					return mcp.NewToolResultError(fmt.Sprintf("place work item failed: %v", err)), nil
-				}
 			}
 			created, err := deps.Store.GetWorkItem(ctx, w.ID)
 			if err != nil {

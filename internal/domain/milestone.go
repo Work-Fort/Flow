@@ -340,4 +340,9 @@ type MilestoneStore interface {
 	// Moving to another group without a rank or neighbour appends the item at
 	// the end of the group.
 	PlaceWorkItem(ctx context.Context, id string, p *WorkItemPlacement) (*WorkItem, error)
+	// CreatePlacedWorkItem creates w like CreateWorkItem and places it
+	// next to p.BeforeItemID or p.AfterItemID of its group in the same
+	// transaction, so a placement error creates nothing. w gives the
+	// milestone and bucket; p.MilestoneID and p.Bucket must be nil.
+	CreatePlacedWorkItem(ctx context.Context, w *WorkItem, p *WorkItemPlacement) error
 }

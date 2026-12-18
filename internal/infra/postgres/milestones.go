@@ -119,10 +119,45 @@ type scopeOrder struct {
 	was map[string][2]any
 }
 
+// lockScopes takes the scope locks of ms in one fixed order, so that two
+// transactions locking the same scopes never wait on each other in a cycle.
+func lockScopes(ctx context.Context, tx queryer, ms ...*domain.Milestone) error {
+	type scope struct{ typ, id string }
+	var scopes []scope
+	for _, m := range ms {
+		if m != nil {
+			scopes = append(scopes, scope{string(m.ScopeType), m.ScopeID})
+		}
+	}
+	slices.SortFunc(scopes, func(a, b scope) int { return strings.Compare(a.typ+"\x00"+a.id, b.typ+"\x00"+b.id) })
+	for _, sc := range slices.Compact(scopes) {
+		if err := lockMilestoneScope(ctx, tx, sc.typ, sc.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockedMilestone locks the scope of milestone id and then the milestone row.
+// A milestone never changes scope, so the scope read before the lock holds.
+func lockedMilestone(ctx context.Context, tx queryer, id string) (*domain.Milestone, error) {
+	m, err := getMilestone(ctx, tx, id, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockScopes(ctx, tx, m); err != nil {
+		return nil, err
+	}
+	return getMilestone(ctx, tx, id, true)
+}
+
+// loadScope reads and locks the active and planned milestones of a scope.
+// Callers hold the scope lock. Rows are locked in id order, which no
+// transaction changes, and sorted by status and position here.
 func loadScope(ctx context.Context, tx queryer, scopeType domain.MilestoneScopeType, scopeID string) (*scopeOrder, error) {
 	rows, err := tx.QueryContext(ctx, q(`SELECT `+milestoneColumns+` FROM milestones
 		WHERE scope_type = ? AND scope_id = ? AND status IN ('active', 'planned')
-		ORDER BY status, position, id`+forUpdate), string(scopeType), scopeID)
+		ORDER BY id`+forUpdate), string(scopeType), scopeID)
 	if err != nil {
 		return nil, fmt.Errorf("load milestone scope: %w", err)
 	}
@@ -140,7 +175,18 @@ func loadScope(ctx context.Context, tx queryer, scopeType domain.MilestoneScopeT
 			o.planned = append(o.planned, m)
 		}
 	}
-	return o, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	byPosition := func(a, b *domain.Milestone) int {
+		if a.Position != b.Position {
+			return a.Position - b.Position
+		}
+		return strings.Compare(a.ID, b.ID)
+	}
+	slices.SortFunc(o.active, byPosition)
+	slices.SortFunc(o.planned, byPosition)
+	return o, nil
 }
 
 // remove takes id out of the order; it reports whether it was there.
@@ -196,6 +242,9 @@ func (s *Store) CreateMilestone(ctx context.Context, m *domain.Milestone) error 
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockScopes(ctx, tx, m); err != nil {
+		return err
+	}
 	o, err := loadScope(ctx, tx, m.ScopeType, m.ScopeID)
 	if err != nil {
 		return err
@@ -305,7 +354,7 @@ func (s *Store) DeleteMilestone(ctx context.Context, id string) error {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-	m, err := getMilestone(ctx, tx, id, true)
+	m, err := lockedMilestone(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -314,17 +363,22 @@ func (s *Store) DeleteMilestone(ctx context.Context, id string) error {
 		return err
 	}
 	o.remove(m.ID)
-	// Its items go to the end of the unassigned backlog, in their order.
-	items, err := groupItems(ctx, tx, m.ID, domain.BucketBacklog, "")
+	// Its items go to the end of their instance's unassigned backlog, in
+	// their order.
+	items, err := groupItems(ctx, tx, m.ID, domain.BucketBacklog, "", "")
 	if err != nil {
 		return err
 	}
-	next, err := appendRank(ctx, tx, "", domain.BucketBacklog, "")
-	if err != nil {
-		return err
-	}
-	for i, it := range items {
-		if err := setPlace(ctx, tx, it.id, "", domain.BucketBacklog, next+int64(i)*domain.RankStep, it.updatedAt); err != nil {
+	next := map[string]int64{}
+	for _, it := range items {
+		rank, ok := next[it.instanceID]
+		if !ok {
+			if rank, err = appendRank(ctx, tx, "", domain.BucketBacklog, it.instanceID, ""); err != nil {
+				return err
+			}
+		}
+		next[it.instanceID] = rank + domain.RankStep
+		if err := setPlace(ctx, tx, it.id, "", domain.BucketBacklog, rank, it.updatedAt); err != nil {
 			return err
 		}
 	}
@@ -343,7 +397,7 @@ func (s *Store) ActivateMilestone(ctx context.Context, id string, position int) 
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-	m, err := getMilestone(ctx, tx, id, true)
+	m, err := lockedMilestone(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +433,9 @@ func (s *Store) ReorderMilestones(ctx context.Context, scopeType domain.Mileston
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockMilestoneScope(ctx, tx, string(scopeType), scopeID); err != nil {
+		return nil, err
+	}
 	o, err := loadScope(ctx, tx, scopeType, scopeID)
 	if err != nil {
 		return nil, err
@@ -431,8 +488,27 @@ func (s *Store) CompleteMilestone(ctx context.Context, id string, req domain.Com
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-	m, err := getMilestone(ctx, tx, id, true)
+	if req.CarryOverMilestoneID == id {
+		return nil, fmt.Errorf("%w: a milestone cannot carry over into itself", domain.ErrValidation)
+	}
+	// Lock the scopes of the milestone and of an explicit carry-over target
+	// (it may be in another scope) together, before any row lock.
+	m, err := getMilestone(ctx, tx, id, false)
 	if err != nil {
+		return nil, err
+	}
+	var dest *domain.Milestone
+	if req.CarryOverMilestoneID != "" {
+		if dest, err = getMilestone(ctx, tx, req.CarryOverMilestoneID, false); errors.Is(err, domain.ErrNotFound) {
+			return nil, fmt.Errorf("%w: carry-over milestone %q does not exist", domain.ErrValidation, req.CarryOverMilestoneID)
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if err := lockScopes(ctx, tx, m, dest); err != nil {
+		return nil, err
+	}
+	if m, err = getMilestone(ctx, tx, id, true); err != nil {
 		return nil, err
 	}
 	if m.Status == domain.MilestoneStatusCompleted {
@@ -445,15 +521,9 @@ func (s *Store) CompleteMilestone(ctx context.Context, id string, req domain.Com
 	o.remove(m.ID)
 
 	// Where the open items go.
-	var dest *domain.Milestone
 	switch {
-	case req.CarryOverMilestoneID != "":
-		if req.CarryOverMilestoneID == m.ID {
-			return nil, fmt.Errorf("%w: a milestone cannot carry over into itself", domain.ErrValidation)
-		}
-		if dest, err = getMilestone(ctx, tx, req.CarryOverMilestoneID, true); errors.Is(err, domain.ErrNotFound) {
-			return nil, fmt.Errorf("%w: carry-over milestone %q does not exist", domain.ErrValidation, req.CarryOverMilestoneID)
-		} else if err != nil {
+	case dest != nil:
+		if dest, err = getMilestone(ctx, tx, dest.ID, true); err != nil {
 			return nil, err
 		}
 		if dest.Status == domain.MilestoneStatusCompleted {
@@ -490,7 +560,7 @@ func (s *Store) CompleteMilestone(ctx context.Context, id string, req domain.Com
 
 	// Carry the open items (those not at a terminal step) to the top of
 	// the destination, keeping their order.
-	open, err := groupItems(ctx, tx, m.ID, domain.BucketBacklog, `AND EXISTS (SELECT 1 FROM transitions t WHERE t.from_step_id = w.current_step_id)`)
+	open, err := groupItems(ctx, tx, m.ID, domain.BucketBacklog, "", `AND EXISTS (SELECT 1 FROM transitions t WHERE t.from_step_id = w.current_step_id)`)
 	if err != nil {
 		return nil, err
 	}
@@ -503,16 +573,30 @@ func (s *Store) CompleteMilestone(ctx context.Context, id string, req domain.Com
 			return nil, err
 		}
 	}
-	if len(open) > 0 {
-		top, err := topRank(ctx, tx, destID, domain.BucketBacklog)
-		if err != nil {
+	// A milestone is one group across instances; the unassigned backlog is
+	// one group per instance.
+	groupOf := func(it groupItem) string {
+		if destID == "" {
+			return it.instanceID
+		}
+		return ""
+	}
+	count := map[string]int64{}
+	for _, it := range open {
+		count[groupOf(it)]++
+	}
+	tops := map[string]int64{}
+	for g := range count {
+		if tops[g], err = topRank(ctx, tx, destID, domain.BucketBacklog, g); err != nil {
 			return nil, err
 		}
-		for i, it := range open {
-			rank := top - int64(len(open)-i)*domain.RankStep
-			if err := setPlace(ctx, tx, it.id, destID, domain.BucketBacklog, rank, it.updatedAt); err != nil {
-				return nil, err
-			}
+	}
+	for _, it := range open {
+		g := groupOf(it)
+		rank := tops[g] - count[g]*domain.RankStep
+		count[g]--
+		if err := setPlace(ctx, tx, it.id, destID, domain.BucketBacklog, rank, it.updatedAt); err != nil {
+			return nil, err
 		}
 	}
 	if promoted != nil {
@@ -626,35 +710,47 @@ func (s *Store) PlaceWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	if err != nil {
 		return nil, fmt.Errorf("get work_item: %w", err)
 	}
-	moved, err := domain.ApplyPlacement(w, p)
-	if err != nil {
+	if err := applyPlacement(ctx, tx, w, p); err != nil {
 		return nil, err
 	}
-	if p.MilestoneID != nil && w.MilestoneID != "" {
-		if err := checkMilestoneTarget(ctx, tx, w.MilestoneID, w.InstanceID); err != nil {
-			return nil, err
-		}
-	}
-	rank := w.Rank
-	switch {
-	case p.Rank != nil:
-		rank = *p.Rank
-	case p.BeforeItemID != "" || p.AfterItemID != "":
-		if rank, err = placeNextTo(ctx, tx, w, p.BeforeItemID, p.AfterItemID); err != nil {
-			return nil, err
-		}
-	case moved:
-		if rank, err = appendRank(ctx, tx, w.MilestoneID, w.Bucket, w.ID); err != nil {
-			return nil, err
-		}
-	}
-	if err := setPlace(ctx, tx, w.ID, w.MilestoneID, w.Bucket, rank, w.UpdatedAt); err != nil {
+	if err := setPlace(ctx, tx, w.ID, w.MilestoneID, w.Bucket, w.Rank, w.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	return s.GetWorkItem(ctx, id)
+}
+
+// applyPlacement applies p to w, a stored item locked by tx: it sets w's
+// milestone, bucket and rank, re-spacing w's new group when needed. The
+// caller writes w's own row. Any error leaves tx to be rolled back.
+func applyPlacement(ctx context.Context, tx queryer, w *domain.WorkItem, p *domain.WorkItemPlacement) error {
+	moved, err := domain.ApplyPlacement(w, p)
+	if err != nil {
+		return err
+	}
+	if p.Empty() {
+		return nil
+	}
+	if p.MilestoneID != nil && w.MilestoneID != "" {
+		if err := checkMilestoneTarget(ctx, tx, w.MilestoneID, w.InstanceID); err != nil {
+			return err
+		}
+	}
+	switch {
+	case p.Rank != nil:
+		w.Rank = *p.Rank
+	case p.BeforeItemID != "" || p.AfterItemID != "":
+		if w.Rank, err = placeNextTo(ctx, tx, w, p.BeforeItemID, p.AfterItemID); err != nil {
+			return err
+		}
+	case moved:
+		if w.Rank, err = appendRank(ctx, tx, w.MilestoneID, w.Bucket, w.InstanceID, w.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkMilestoneTarget checks that items of instanceID may be put in
@@ -714,17 +810,24 @@ type groupItem struct {
 	updatedAt      time.Time
 }
 
-// groupWhere selects the (milestone, bucket) group of w.
-func groupWhere(milestoneID string, bucket domain.Bucket) (string, []any) {
-	if milestoneID == "" {
-		return `w.milestone_id IS NULL AND w.bucket = ?`, []any{string(bucket)}
+// groupWhere selects a ranking group. The items of a milestone form one
+// group across instances (team and org milestones span instances); the
+// unassigned backlog and the icebox are one group per instance, so that
+// ranking an item there never reads or moves another instance's items.
+// instanceID is ignored for milestone groups.
+func groupWhere(milestoneID string, bucket domain.Bucket, instanceID string) (string, []any) {
+	if milestoneID != "" {
+		return `w.milestone_id = ? AND w.bucket = ?`, []any{milestoneID, string(bucket)}
 	}
-	return `w.milestone_id = ? AND w.bucket = ?`, []any{milestoneID, string(bucket)}
+	if instanceID != "" {
+		return `w.milestone_id IS NULL AND w.bucket = ? AND w.instance_id = ?`, []any{string(bucket), instanceID}
+	}
+	return `w.milestone_id IS NULL AND w.bucket = ?`, []any{string(bucket)}
 }
 
 // groupItems returns the items of a group in order, with extra conditions.
-func groupItems(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket, extra string) ([]groupItem, error) {
-	where, args := groupWhere(milestoneID, bucket)
+func groupItems(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket, instanceID, extra string) ([]groupItem, error) {
+	where, args := groupWhere(milestoneID, bucket, instanceID)
 	rows, err := tx.QueryContext(ctx, q(`SELECT w.id, w.instance_id, w.rank, w.updated_at FROM work_items w
 		WHERE `+where+` `+extra+` ORDER BY w.rank, w.created_at, w.id`), args...)
 	if err != nil {
@@ -743,8 +846,8 @@ func groupItems(ctx context.Context, tx queryer, milestoneID string, bucket doma
 }
 
 // appendRank is the rank after the last item of a group, ignoring except.
-func appendRank(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket, except string) (int64, error) {
-	where, args := groupWhere(milestoneID, bucket)
+func appendRank(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket, instanceID, except string) (int64, error) {
+	where, args := groupWhere(milestoneID, bucket, instanceID)
 	var last sql.NullInt64
 	if err := tx.QueryRowContext(ctx, q(`SELECT MAX(w.rank) FROM work_items w WHERE `+where+` AND w.id <> ?`),
 		append(args, except)...).Scan(&last); err != nil {
@@ -755,8 +858,8 @@ func appendRank(ctx context.Context, tx queryer, milestoneID string, bucket doma
 
 // topRank is the rank of the first item of a group, or RankStep when the
 // group is empty: items ranked below it come first.
-func topRank(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket) (int64, error) {
-	where, args := groupWhere(milestoneID, bucket)
+func topRank(ctx context.Context, tx queryer, milestoneID string, bucket domain.Bucket, instanceID string) (int64, error) {
+	where, args := groupWhere(milestoneID, bucket, instanceID)
 	var first sql.NullInt64
 	if err := tx.QueryRowContext(ctx, q(`SELECT MIN(w.rank) FROM work_items w WHERE `+where), args...).Scan(&first); err != nil {
 		return 0, fmt.Errorf("first rank: %w", err)
@@ -774,7 +877,7 @@ func placeNextTo(ctx context.Context, tx queryer, w *domain.WorkItem, beforeID, 
 	if neighbour == w.ID {
 		return 0, fmt.Errorf("%w: an item cannot be placed next to itself", domain.ErrValidation)
 	}
-	items, err := groupItems(ctx, tx, w.MilestoneID, w.Bucket, "")
+	items, err := groupItems(ctx, tx, w.MilestoneID, w.Bucket, w.InstanceID, "")
 	if err != nil {
 		return 0, err
 	}

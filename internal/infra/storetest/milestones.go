@@ -27,6 +27,9 @@ func RunMilestones(t *testing.T, open func(t *testing.T) domain.Store) {
 	t.Run("ScopeMembership", func(t *testing.T) { testMilestoneScopes(t, newPlan(t, open(t))) })
 	t.Run("IceboxAndRanks", func(t *testing.T) { testIceboxAndRanks(t, newPlan(t, open(t))) })
 	t.Run("Stack", func(t *testing.T) { testStack(t, newPlan(t, open(t))) })
+	t.Run("ConcurrentScopeWrites", func(t *testing.T) { testMilestoneConcurrentScopeWrites(t, newPlan(t, open(t))) })
+	t.Run("InstanceIsolatedRanks", func(t *testing.T) { testInstanceIsolatedRanks(t, newPlan(t, open(t))) })
+	t.Run("AtomicPlacement", func(t *testing.T) { testAtomicPlacement(t, newPlan(t, open(t))) })
 }
 
 // plan is a store with a two-step template (todo -> done) and three
@@ -548,4 +551,147 @@ func RunMilestoneMigration(t *testing.T, s domain.Store, db *sql.DB, reopen func
 		}
 	}
 	wantEq(t, "order", got, []string{"wi_c", "wi_a", "wi_b"})
+}
+
+// testMilestoneConcurrentScopeWrites runs creates on an empty scope, then
+// activations, reorders, completions and deletes of one scope at the same
+// time: none may deadlock or collide on a position.
+func testMilestoneConcurrentScopeWrites(t *testing.T, p *plan) {
+	var wg sync.WaitGroup
+	errs := make([]error, 6)
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = p.s.CreateMilestone(p.ctx, &domain.Milestone{Key: string(rune('a' + i)), Name: "x",
+				ScopeType: domain.MilestoneScopeProject, ScopeID: "prjA", Status: domain.MilestoneStatusActive})
+		})
+	}
+	wg.Wait()
+	must(t, errors.Join(errs...))
+	list, err := p.s.ListMilestones(p.ctx, domain.MilestoneFilter{ScopeType: domain.MilestoneScopeProject, ScopeID: "prjA"})
+	must(t, err)
+	ids := p.ids(nil)
+	for _, m := range list {
+		ids = append(ids, m.ID)
+	}
+	wantEq(t, "active", len(p.order(domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusActive)), 6)
+	for _, m := range []string{"pa", "pb", "pc"} {
+		p.milestone(m, domain.MilestoneScopeProject, "prjA", "")
+	}
+	no := false
+	ops := []func() error{
+		func() error { _, err := p.s.ActivateMilestone(p.ctx, ids[5], 1); return err },
+		func() error {
+			_, err := p.s.CompleteMilestone(p.ctx, ids[0], domain.CompleteMilestoneRequest{PromoteNext: &no})
+			return err
+		},
+		func() error { return p.s.DeleteMilestone(p.ctx, ids[1]) },
+		func() error { _, err := p.s.ActivateMilestone(p.ctx, ids[2], 2); return err },
+		func() error {
+			return p.s.CreateMilestone(p.ctx, &domain.Milestone{Key: "late", Name: "x",
+				ScopeType: domain.MilestoneScopeProject, ScopeID: "prjA", Status: domain.MilestoneStatusActive})
+		},
+		func() error {
+			_, err := p.s.ReorderMilestones(p.ctx, domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusPlanned, nil)
+			return err
+		},
+	}
+	errs = make([]error, len(ops))
+	for i, op := range ops {
+		wg.Go(func() { errs[i] = op() })
+	}
+	wg.Wait()
+	for i, err := range errs {
+		// The planned reorder gives no ids and fails validation; nothing
+		// else may fail.
+		if i == len(ops)-1 {
+			wantErr(t, err, domain.ErrValidation)
+			continue
+		}
+		must(t, err)
+	}
+	// order checks that the positions are 1..N.
+	wantEq(t, "active count", len(p.order(domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusActive)), 5)
+	wantEq(t, "planned count", len(p.order(domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusPlanned)), 3)
+}
+
+// testInstanceIsolatedRanks checks that the unassigned backlog and the
+// icebox rank per instance: a neighbour from another instance is refused
+// and re-spacing never touches another instance's items.
+func testInstanceIsolatedRanks(t *testing.T, p *plan) {
+	a1, a2 := p.item("insA", "", ""), p.item("insA", "", "")
+	b1 := p.item("insB", "", "")
+	wantEq(t, "per-instance ranks", []int64{a1.Rank, a2.Rank, b1.Rank}, []int64{domain.RankStep, 2 * domain.RankStep, domain.RankStep})
+	_, err := p.s.PlaceWorkItem(p.ctx, a2.ID, &domain.WorkItemPlacement{BeforeItemID: b1.ID})
+	wantErr(t, err, domain.ErrValidation)
+	_, err = p.s.PlaceWorkItem(p.ctx, a2.ID, &domain.WorkItemPlacement{AfterItemID: b1.ID})
+	wantErr(t, err, domain.ErrValidation)
+	err = p.s.CreatePlacedWorkItem(p.ctx, &domain.WorkItem{ID: "wi_cross", InstanceID: "insA", Title: "x", CurrentStepID: "stp_m_todo"},
+		&domain.WorkItemPlacement{BeforeItemID: b1.ID})
+	wantErr(t, err, domain.ErrValidation)
+
+	ice := domain.BucketIcebox
+	i1, err := p.s.PlaceWorkItem(p.ctx, a1.ID, &domain.WorkItemPlacement{Bucket: &ice})
+	must(t, err)
+	i2, err := p.s.PlaceWorkItem(p.ctx, b1.ID, &domain.WorkItemPlacement{Bucket: &ice})
+	must(t, err)
+	wantEq(t, "icebox ranks", []int64{i1.Rank, i2.Rank}, []int64{domain.RankStep, domain.RankStep})
+	_, err = p.s.PlaceWorkItem(p.ctx, a1.ID, &domain.WorkItemPlacement{AfterItemID: b1.ID})
+	wantErr(t, err, domain.ErrValidation)
+
+	// Squeeze insA's backlog until it re-spaces; insB's item keeps its rank.
+	c := p.item("insC", "", "")
+	x, y := p.item("insC", "", ""), p.item("insC", "", "")
+	for range 15 {
+		_, err = p.s.PlaceWorkItem(p.ctx, x.ID, &domain.WorkItemPlacement{AfterItemID: c.ID})
+		must(t, err)
+		_, err = p.s.PlaceWorkItem(p.ctx, y.ID, &domain.WorkItemPlacement{AfterItemID: c.ID})
+		must(t, err)
+	}
+	other, err := p.s.GetWorkItem(p.ctx, a2.ID)
+	must(t, err)
+	wantEq(t, "other instance untouched", [2]any{other.Rank, other.UpdatedAt.Equal(a2.UpdatedAt)}, [2]any{a2.Rank, true})
+}
+
+// testAtomicPlacement checks that a failed placement rolls back the create
+// or patch it is part of.
+func testAtomicPlacement(t *testing.T, p *plan) {
+	m := p.milestone("m", domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusActive)
+	inM := p.item("insA", m.ID, "")
+	err := p.s.CreatePlacedWorkItem(p.ctx, &domain.WorkItem{ID: "wi_orphan", InstanceID: "insA", Title: "x", CurrentStepID: "stp_m_todo"},
+		&domain.WorkItemPlacement{AfterItemID: "wi_missing"})
+	wantErr(t, err, domain.ErrValidation)
+	_, err = p.s.GetWorkItem(p.ctx, "wi_orphan")
+	wantErr(t, err, domain.ErrNotFound)
+	// Before an item of the new item's milestone works.
+	w := &domain.WorkItem{ID: "wi_first", InstanceID: "insA", Title: "x", CurrentStepID: "stp_m_todo", MilestoneID: m.ID}
+	must(t, p.s.CreatePlacedWorkItem(p.ctx, w, &domain.WorkItemPlacement{BeforeItemID: inM.ID}))
+	items, err := p.s.ListMilestoneItems(p.ctx, m.ID)
+	must(t, err)
+	wantEq(t, "placed first", p.ids(items), []string{w.ID, inM.ID})
+
+	u := p.item("insB", "", "")
+	title := "changed"
+	for name, pl := range map[string]*domain.WorkItemPlacement{
+		"milestone of another project": {MilestoneID: &m.ID},
+		"missing milestone":            {MilestoneID: new("mst_none")},
+		"missing neighbour":            {BeforeItemID: "wi_missing"},
+		"neighbour in other instance":  {AfterItemID: inM.ID},
+	} {
+		_, err := p.s.PatchWorkItem(p.ctx, u.ID, &domain.WorkItemPatch{Title: &title, Placement: pl})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("%s: err = %v, want validation", name, err)
+		}
+		got, err := p.s.GetWorkItem(p.ctx, u.ID)
+		must(t, err)
+		if got.Title != u.Title || !got.UpdatedAt.Equal(u.UpdatedAt) || got.MilestoneID != "" || got.Rank != u.Rank {
+			t.Fatalf("%s: item changed by a failed patch: %+v", name, got)
+		}
+	}
+	// A good patch with placement applies both.
+	o := p.milestone("o", domain.MilestoneScopeOrg, "", "")
+	got, err := p.s.PatchWorkItem(p.ctx, u.ID, &domain.WorkItemPatch{Title: &title, ExpectedUpdatedAt: &u.UpdatedAt,
+		Placement: &domain.WorkItemPlacement{MilestoneID: &o.ID}})
+	must(t, err)
+	wantEq(t, "patched", [2]string{got.Title, got.MilestoneID}, [2]string{title, o.ID})
+	wantEq(t, "updated_at advanced", got.UpdatedAt.After(u.UpdatedAt), true)
 }

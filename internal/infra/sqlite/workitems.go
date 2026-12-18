@@ -16,6 +16,19 @@ import (
 )
 
 func (s *Store) CreateWorkItem(ctx context.Context, w *domain.WorkItem) error {
+	return s.CreatePlacedWorkItem(ctx, w, nil)
+}
+
+func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p *domain.WorkItemPlacement) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if p != nil && (p.MilestoneID != nil || p.Bucket != nil) {
+		return fmt.Errorf("%w: a new item takes its milestone and bucket from the item, not the placement", domain.ErrValidation)
+	}
+	if p != nil && p.Rank != nil {
+		w.Rank = *p.Rank
+	}
 	now := domain.NormalizeTimestamp(time.Now())
 	if w.CreatedAt.IsZero() {
 		w.CreatedAt = now
@@ -52,7 +65,12 @@ func (s *Store) CreateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 		}
 	}
 	if w.Rank == 0 {
-		if w.Rank, err = appendRank(ctx, tx, w.MilestoneID, w.Bucket, w.ID); err != nil {
+		if w.Rank, err = appendRank(ctx, tx, w.MilestoneID, w.Bucket, w.InstanceID, w.ID); err != nil {
+			return err
+		}
+	}
+	if p != nil && (p.BeforeItemID != "" || p.AfterItemID != "") {
+		if w.Rank, err = placeNextTo(ctx, tx, w, p.BeforeItemID, p.AfterItemID); err != nil {
 			return err
 		}
 	}

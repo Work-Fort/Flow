@@ -314,7 +314,15 @@ func TestMilestones_MCPTools(t *testing.T) {
 	call("create_work_item", map[string]any{"instance_id": p.inst, "title": "one", "milestone_id": a.ID}, &w1)
 	call("create_work_item", map[string]any{"instance_id": p.inst, "title": "two", "milestone_id": a.ID, "before_item_id": w1.ID}, &w2)
 	call("create_work_item", map[string]any{"instance_id": p.inst, "title": "ice", "bucket": "icebox"}, &w3)
+	// A bad neighbour fails the create without leaving an item behind.
+	if _, err := m.Call("create_work_item", map[string]any{"instance_id": p.inst, "title": "orphan", "after_item_id": "wi_missing"}); err == nil {
+		t.Fatal("create_work_item with a missing neighbour succeeded")
+	}
 	var items []e2ePlanItem
+	call("list_work_items", map[string]any{"instance_id": p.inst, "horizon": "all"}, &items)
+	if len(items) != 3 {
+		t.Fatalf("items after failed create = %+v", items)
+	}
 	call("list_work_items", map[string]any{"instance_id": p.inst, "horizon": "active"}, &items)
 	if len(items) != 2 || items[0].ID != w2.ID || items[1].ID != w1.ID {
 		t.Fatalf("active items = %+v", items)
@@ -434,4 +442,77 @@ func TestMilestones_Policy(t *testing.T) {
 		t.Fatalf("item = %+v", w)
 	}
 	expect(t, planner, http.StatusOK, "POST", "/v1/milestones/"+orgM.ID+"/complete", map[string]any{"carry_over_milestone_id": prjM.ID}, nil)
+}
+
+// TestMilestones_AtomicPlacement checks that an invalid placement on item
+// create or patch changes nothing, and that unassigned items cannot be
+// placed next to another instance's items.
+func TestMilestones_AtomicPlacement(t *testing.T) {
+	p := setupPlan(t, "")
+	var prj2, inst2 struct {
+		ID string `json:"id"`
+	}
+	var inst1 struct {
+		TemplateID string `json:"template_id"`
+	}
+	expect(t, p.c, http.StatusOK, "GET", "/v1/instances/"+p.inst, nil, &inst1)
+	expect(t, p.c, http.StatusCreated, "POST", "/v1/projects", map[string]any{"name": "beta", "channel_name": "#beta"}, &prj2)
+	expect(t, p.c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": inst1.TemplateID, "team_id": "tm_plan", "name": "plan2", "project_id": prj2.ID,
+	}, &inst2)
+	var foreign e2ePlanItem
+	expect(t, p.c, http.StatusCreated, "POST", "/v1/instances/"+inst2.ID+"/items", map[string]any{"title": "foreign"}, &foreign)
+	a := p.item(t, map[string]any{"title": "a"})
+	other := p.milestone(t, map[string]any{"key": "other", "name": "Other", "scope_type": "project", "scope_id": prj2.ID})
+
+	rejected := func(method, path string, body map[string]any) {
+		t.Helper()
+		st, raw, err := p.c.Do(method, path, body, nil)
+		if err != nil || (st != http.StatusBadRequest && st != http.StatusUnprocessableEntity) {
+			t.Fatalf("%s %s %v: status=%d body=%s err=%v, want 400/422", method, path, body, st, raw, err)
+		}
+	}
+	for _, body := range []map[string]any{
+		{"title": "orphan", "after_item_id": "wi_missing"},
+		{"title": "orphan", "before_item_id": foreign.ID},
+		{"title": "orphan", "after_item_id": foreign.ID},
+	} {
+		rejected("POST", "/v1/instances/"+p.inst+"/items", body)
+	}
+	if got := p.list(t, "?horizon=all"); !slices.Equal(got, []string{a.ID + "@unassigned"}) {
+		t.Fatalf("items after failed creates = %v", got)
+	}
+
+	type full struct {
+		Title       string `json:"title"`
+		MilestoneID string `json:"milestone_id"`
+		Rank        int64  `json:"rank"`
+		UpdatedAt   string `json:"updated_at"`
+	}
+	var before full
+	expect(t, p.c, http.StatusOK, "GET", "/v1/items/"+a.ID, nil, &before)
+	for _, body := range []map[string]any{
+		{"title": "changed", "milestone_id": "mst_none"},
+		{"title": "changed", "milestone_id": other.ID},
+		{"title": "changed", "before_item_id": foreign.ID},
+		{"title": "changed", "after_item_id": "wi_missing"},
+	} {
+		rejected("PATCH", "/v1/items/"+a.ID, body)
+		var now full
+		expect(t, p.c, http.StatusOK, "GET", "/v1/items/"+a.ID, nil, &now)
+		if now != before {
+			t.Fatalf("failed patch %v changed the item: %+v, was %+v", body, now, before)
+		}
+	}
+	// The failed patches left expected_updated_at valid.
+	var after full
+	expect(t, p.c, http.StatusOK, "PATCH", "/v1/items/"+a.ID, map[string]any{"title": "changed", "expected_updated_at": before.UpdatedAt}, &after)
+	if after.Title != "changed" {
+		t.Fatalf("patched = %+v", after)
+	}
+	var foreignNow e2ePlanItem
+	expect(t, p.c, http.StatusOK, "GET", "/v1/items/"+foreign.ID, nil, &foreignNow)
+	if foreignNow.Rank != foreign.Rank {
+		t.Fatalf("foreign rank %d -> %d", foreign.Rank, foreignNow.Rank)
+	}
 }
