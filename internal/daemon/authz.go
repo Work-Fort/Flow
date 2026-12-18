@@ -240,3 +240,46 @@ func requireAuthz(ctx context.Context, authz *AuthzService, capability string, t
 	}
 	return nil
 }
+
+// RequireIdentity rejects a caller without an authenticated identity while a
+// policy is active. List endpoints that filter per object call it first, so an
+// unauthenticated caller is refused instead of getting an empty list.
+func (a *AuthzService) RequireIdentity(ctx context.Context) error {
+	if a == nil || !a.PolicyActive() {
+		return nil
+	}
+	if _, ok := flowauth.IdentityFromContext(ctx); !ok {
+		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
+	}
+	return nil
+}
+
+// ReadableInstances returns the instances whose bound project the caller may
+// read with capability. Unbound instances are checked against the empty
+// reference, which only "*" rules match. Each project is resolved once.
+func (a *AuthzService) ReadableInstances(ctx context.Context, capability string, instances []*domain.WorkflowInstance) []*domain.WorkflowInstance {
+	if a == nil || !a.PolicyActive() {
+		return instances
+	}
+	allowed := map[string]bool{}
+	out := make([]*domain.WorkflowInstance, 0, len(instances))
+	for _, inst := range instances {
+		ok, seen := allowed[inst.ProjectID]
+		if !seen {
+			ok = a.Authorize(ctx, capability, a.ResolveProject(ctx, inst.ProjectID)) == nil
+			allowed[inst.ProjectID] = ok
+		}
+		if ok {
+			out = append(out, inst)
+		}
+	}
+	return out
+}
+
+// requireIdentity is RequireIdentity as a Huma 403 error.
+func requireIdentity(ctx context.Context, authz *AuthzService) error {
+	if err := authz.RequireIdentity(ctx); err != nil {
+		return huma.NewError(http.StatusForbidden, "missing authenticated identity")
+	}
+	return nil
+}

@@ -118,7 +118,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("team_id", mcp.Description("Filter by team ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if err := deps.Authz.Authorize(ctx, "instance:read", policy.ProjectRef{}); err != nil {
+			if err := deps.Authz.RequireIdentity(ctx); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			teamID := req.GetString("team_id", "")
@@ -126,6 +126,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list instances failed: %v", err)), nil
 			}
+			instances = deps.Authz.ReadableInstances(ctx, "instance:read", instances)
 			return jsonResult(instances)
 		},
 	)
