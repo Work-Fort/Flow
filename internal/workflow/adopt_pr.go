@@ -159,6 +159,7 @@ func (s *Service) AdoptPullRequest(ctx context.Context, req AdoptPullRequestRequ
 			"step_id":            step.ID,
 		}),
 	})
+	s.emitRuleEvent(ctx, inst, itemCreatedEvent(item))
 	created, err := s.store.GetWorkItem(ctx, item.ID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return &AdoptPullRequestResult{WorkItem: item}, nil

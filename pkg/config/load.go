@@ -428,6 +428,7 @@ func (b *builder) finish() (*Loaded, error) {
 				b.fail(s, KindInstance, in.Key, "integration_configs[%d]: adapter_type is required", i)
 			}
 		}
+		b.checkRules(s, c, in)
 	}
 
 	if p := c.Policy; p != nil {
@@ -480,6 +481,36 @@ func (b *builder) finish() (*Loaded, error) {
 		return nil, &LoadError{Errors: b.errs}
 	}
 	return &Loaded{Config: c, Sources: b.sources}, nil
+}
+
+// checkRules checks an instance's rules and accepts_items_from. A rule may
+// create items in another declared instance only if that instance lists
+// this one in accepts_items_from; instances that are not declared are
+// checked by Flow when the plan is applied.
+func (b *builder) checkRules(s Source, c *Config, in Instance) {
+	seen := map[string]bool{}
+	for _, k := range in.AcceptsItemsFrom {
+		if err := domain.ValidateKey(k); err != nil {
+			b.fail(s, KindInstance, in.Key, "accepts_items_from: %q is not a valid instance key", k)
+		} else if seen[k] {
+			b.fail(s, KindInstance, in.Key, "accepts_items_from: %q is listed twice", k)
+		}
+		seen[k] = true
+	}
+	if err := domain.ValidateRules(in.Rules); err != nil {
+		b.fail(s, KindInstance, in.Key, "rules: %s", strings.TrimPrefix(err.Error(), domain.ErrValidation.Error()+": "))
+		return
+	}
+	for _, key := range domain.CreateTargets(in.Rules) {
+		if key == in.Key {
+			continue
+		}
+		for _, other := range c.Instances {
+			if other.Key == key && !slices.Contains(other.AcceptsItemsFrom, in.Key) {
+				b.fail(s, KindInstance, in.Key, "rules create items in instance %q, which does not list %q in accepts_items_from", key, in.Key)
+			}
+		}
+	}
 }
 
 func (b *builder) checkTemplate(s Source, t Template) {

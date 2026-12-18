@@ -326,14 +326,13 @@ func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, erro
 func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (*fakeStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
-	return false, nil
-}
-func (*fakeStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
-	return nil
-}
-func (*fakeStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+func (*fakeStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) { return false, nil }
+func (*fakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error        { return nil }
+func (*fakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
+	return nil, nil
 }
 func (f *fakeStore) GetProjectByKey(context.Context, string) (*domain.Project, error) {
 	return nil, domain.ErrNotFound

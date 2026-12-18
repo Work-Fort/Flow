@@ -47,14 +47,14 @@ func newReleaseHookFixture(t *testing.T, hookCfg string) *eventsFixture {
 			t.Fatal(err)
 		}
 	}
-	f.svc.releaseHooks.delays = []time.Duration{0, 0}
+	f.svc.rules.delays = []time.Duration{0, 0}
 	return f
 }
 
 func (f *eventsFixture) pollAndWait(t *testing.T) {
 	t.Helper()
 	f.poll(t)
-	f.svc.releaseHooks.wg.Wait()
+	f.svc.rules.wg.Wait()
 }
 
 // queued returns the items of the target instance.
@@ -114,11 +114,11 @@ func TestReleaseHook_ReadyQueuesOneItemAndMentions(t *testing.T) {
 		}
 	}
 
-	d, err := f.store.GetReleaseHookDelivery(ctx, "ins_wk", "ev-1")
-	if err != nil || d.Status != domain.ReleaseHookQueued || d.Attempts != 1 {
+	d, err := f.store.GetRuleRun(ctx, "ins_wk", ReleaseHookAdapterType, "ev-1")
+	if err != nil || d.Status != domain.RuleRunSucceeded || d.Attempts != 1 {
 		t.Fatalf("delivery = %+v, %v", d, err)
 	}
-	if len(f.audits(t, domain.AuditEventReleaseHookQueued)) != 1 {
+	if len(f.audits(t, domain.AuditEventRuleRunSucceeded)) != 1 || len(f.audits(t, domain.AuditEventReleaseHookQueued)) != 1 {
 		t.Error("queueing not audited")
 	}
 	mentions := f.noticesTo("infrastructure")
@@ -211,7 +211,7 @@ func TestReleaseHook_NothingQueued(t *testing.T) {
 			if n := len(f.queued(t)); n != 0 {
 				t.Fatalf("queued items = %d, want none", n)
 			}
-			if _, err := f.store.GetReleaseHookDelivery(context.Background(), "ins_wk", "ev-1"); !errors.Is(err, domain.ErrNotFound) {
+			if _, err := f.store.GetRuleRun(context.Background(), "ins_wk", ReleaseHookAdapterType, "ev-1"); !errors.Is(err, domain.ErrNotFound) {
 				t.Fatalf("delivery recorded: %v", err)
 			}
 			if n := len(f.noticesTo("infrastructure")); n != 0 {
@@ -228,18 +228,18 @@ func TestReleaseHook_CreateFailsCappedRetriesThenOneNotice(t *testing.T) {
 	ctx := context.Background()
 	f := newReleaseHookFixture(t, "")
 	var calls atomic.Int32
-	f.svc.releaseHooks.create = func(context.Context, *domain.WorkItem) error {
+	f.svc.rules.create = func(context.Context, *domain.WorkItem) error {
 		calls.Add(1)
 		return errors.New("database is locked")
 	}
 	f.feed.add(readyRelease("v2.0.0"))
 	f.pollAndWait(t)
 
-	if n := calls.Load(); n != releaseHookAttempts {
-		t.Fatalf("create attempts = %d, want %d", n, releaseHookAttempts)
+	if n := calls.Load(); n != ruleAttempts {
+		t.Fatalf("create attempts = %d, want %d", n, ruleAttempts)
 	}
-	d, err := f.store.GetReleaseHookDelivery(ctx, "ins_wk", "ev-1")
-	if err != nil || d.Status != domain.ReleaseHookFailed || d.Attempts != 3 || d.Error != "the work item could not be saved" {
+	d, err := f.store.GetRuleRun(ctx, "ins_wk", ReleaseHookAdapterType, "ev-1")
+	if err != nil || d.Status != domain.RuleRunFailed || d.Attempts != 3 || d.Error != "the work item could not be saved" {
 		t.Fatalf("delivery = %+v, %v", d, err)
 	}
 	var failures []domain.ChatNotice
@@ -258,13 +258,13 @@ func TestReleaseHook_CreateFailsCappedRetriesThenOneNotice(t *testing.T) {
 	if n := len(f.noticesTo("infrastructure")); n != 0 {
 		t.Errorf("mentions = %d, want none", n)
 	}
-	if len(f.audits(t, domain.AuditEventReleaseHookFailed)) != 1 {
+	if len(f.audits(t, domain.AuditEventRuleRunFailed)) != 1 || len(f.audits(t, domain.AuditEventReleaseHookFailed)) != 1 {
 		t.Error("failure not audited")
 	}
 
 	// Polling again (or a restart) never refires the failed delivery.
 	f.pollAndWait(t)
-	if n := calls.Load(); n != releaseHookAttempts {
+	if n := calls.Load(); n != ruleAttempts {
 		t.Fatalf("create attempts after another poll = %d", n)
 	}
 }
@@ -272,7 +272,7 @@ func TestReleaseHook_CreateFailsCappedRetriesThenOneNotice(t *testing.T) {
 func TestReleaseHook_RetrySucceeds(t *testing.T) {
 	f := newReleaseHookFixture(t, "")
 	var calls atomic.Int32
-	f.svc.releaseHooks.create = func(ctx context.Context, w *domain.WorkItem) error {
+	f.svc.rules.create = func(ctx context.Context, w *domain.WorkItem) error {
 		if calls.Add(1) == 1 {
 			return errors.New("transient")
 		}
@@ -297,8 +297,8 @@ func TestReleaseHook_MissingTargetIsNotRetried(t *testing.T) {
 	f := newReleaseHookFixture(t, `{"tool":"flow","target_instance":"ins_gone","notify_channel":"infrastructure"}`)
 	f.feed.add(readyRelease("v1"))
 	f.pollAndWait(t)
-	d, _ := f.store.GetReleaseHookDelivery(context.Background(), "ins_wk", "ev-1")
-	if d == nil || d.Status != domain.ReleaseHookFailed || d.Attempts != 1 {
+	d, _ := f.store.GetRuleRun(context.Background(), "ins_wk", ReleaseHookAdapterType, "ev-1")
+	if d == nil || d.Status != domain.RuleRunFailed || d.Attempts != 1 {
 		t.Fatalf("delivery = %+v", d)
 	}
 	var n int
@@ -326,8 +326,8 @@ func TestReleaseHook_MentionFailureStillQueued(t *testing.T) {
 	if n := len(f.queued(t)); n != 1 {
 		t.Fatalf("queued items = %d, want 1", n)
 	}
-	d, err := f.store.GetReleaseHookDelivery(ctx, "ins_wk", "ev-1")
-	if err != nil || d.Status != domain.ReleaseHookQueued {
+	d, err := f.store.GetRuleRun(ctx, "ins_wk", ReleaseHookAdapterType, "ev-1")
+	if err != nil || d.Status != domain.RuleRunSucceeded {
 		t.Fatalf("delivery = %+v, %v", d, err)
 	}
 	for _, m := range f.chat.all() {
@@ -365,7 +365,7 @@ func TestReleaseHook_DuplicateEventQueuesOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	f.svc.releaseHooks.wg.Wait()
+	f.svc.rules.wg.Wait()
 
 	ids := map[string]int{}
 	for _, it := range f.queued(t) {

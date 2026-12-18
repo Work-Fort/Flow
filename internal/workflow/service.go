@@ -25,9 +25,9 @@ type Service struct {
 	forges   *domain.ForgeRegistry
 	workers  *workerState
 	handIns  handInNotices
-	// releaseHooks runs release hook deliveries (see release_hook.go).
-	releaseHooks releaseHooks
-	nexus        *nexusState
+	// rules runs instance rules (see rules.go).
+	rules ruleEngine
+	nexus *nexusState
 	// defaultNotifyChannel: see WithDefaultNotifyChannel.
 	defaultNotifyChannel string
 }
@@ -323,6 +323,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err
 	}
+	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
 	// Auto-advance when approval threshold is met.
 	// Handles both mode=any and mode=unanimous.
@@ -494,6 +495,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err
 	}
+	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
 	// Route to rejection step if configured.
 	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {

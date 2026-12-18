@@ -2,6 +2,8 @@
 package sqlite_test
 
 import (
+	"database/sql"
+	"path/filepath"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -20,8 +22,8 @@ func TestGitHubEventCursors(t *testing.T) {
 	})
 }
 
-func TestReleaseHookDeliveries(t *testing.T) {
-	storetest.RunReleaseHookDeliveries(t, func(t *testing.T) domain.Store {
+func TestRuleRuns(t *testing.T) {
+	storetest.RunRuleRuns(t, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open("")
 		if err != nil {
 			t.Fatal(err)
@@ -40,4 +42,15 @@ func TestNexusJobs(t *testing.T) {
 		t.Cleanup(func() { _ = s.Close() })
 		return s
 	})
+}
+
+func TestMigration031_RuleRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flow.db")
+	_ = openSQLite(t, path)
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunRuleRunMigration(t, db, false, func(t *testing.T) domain.Store { return openSQLite(t, path) })
 }

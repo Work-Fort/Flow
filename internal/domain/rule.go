@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: Apache-2.0
+package domain
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/robfig/cron/v3"
+)
+
+// InstanceRule is an instance rule: when its trigger (On) happens and its filter
+// (When) passes, Flow runs its actions (Do) in order, once per trigger
+// event. Rules run as the instance's service identity.
+type InstanceRule struct {
+	// Key is the rule's stable identity, unique within its instance.
+	Key string `json:"key" yaml:"key"`
+	// On is the trigger, such as "upstream.release.ready",
+	// "upstream.pull_request.*", "item.entered_step" or "schedule"; see
+	// RuleTriggers.
+	On string `json:"on" yaml:"on"`
+	// Schedule is the 5-field cron expression (UTC) of an "on: schedule"
+	// rule. The rule runs at most once per slot.
+	Schedule string `json:"schedule,omitempty" yaml:"schedule,omitempty"`
+	// When is an optional CEL filter over the event (see RuleFilterVars).
+	When string `json:"when,omitempty" yaml:"when,omitempty"`
+	// Vars are constants the filter and the templates can use by name.
+	Vars map[string]string `json:"vars,omitempty" yaml:"vars,omitempty"`
+	// Do are the actions, run in order. A failed action ends the run.
+	Do []RuleAction `json:"do" yaml:"do"`
+	// FailureNotice is the template of the notice posted to the instance's
+	// channel when a run fails; {{error}} is the reason. Empty uses a
+	// generic notice.
+	FailureNotice string `json:"failure_notice,omitempty" yaml:"failure_notice,omitempty"`
+
+	// Preset names the built-in preset the rule was converted from (such
+	// as "release_hook"). Presets are never stored or declared.
+	Preset string `json:"-" yaml:"-"`
+}
+
+// RuleAction is one action of a rule: exactly one of its kinds is set.
+type RuleAction struct {
+	CreateItem   *RuleCreateItem   `json:"create_item,omitempty" yaml:"create_item,omitempty"`
+	Transition   *RuleTransition   `json:"transition,omitempty" yaml:"transition,omitempty"`
+	UpdateFields *RuleUpdateFields `json:"update_fields,omitempty" yaml:"update_fields,omitempty"`
+	Post         *RulePost         `json:"post,omitempty" yaml:"post,omitempty"`
+	Link         *RuleLink         `json:"link,omitempty" yaml:"link,omitempty"`
+	// Optional actions don't fail the run when they fail.
+	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
+}
+
+// RuleCreateItem creates a work item at the first step of an instance's
+// template. Its ID derives from the rule and the event, so a replay or a
+// retry finds the item it already created.
+type RuleCreateItem struct {
+	// Instance is the target instance's key; empty is the rule's own
+	// instance. Another instance must list this one in accepts_items_from.
+	Instance    string            `json:"instance,omitempty" yaml:"instance,omitempty"`
+	Title       string            `json:"title" yaml:"title"`
+	Description string            `json:"description,omitempty" yaml:"description,omitempty"`
+	Priority    string            `json:"priority,omitempty" yaml:"priority,omitempty"`
+	Fields      map[string]string `json:"fields,omitempty" yaml:"fields,omitempty"`
+}
+
+// RuleTransition moves an item through a transition (by key or ID).
+type RuleTransition struct {
+	// Item is "source" (default), "created" or "linked": the items linked
+	// to the source item (of LinkType, if set) that are at the
+	// transition's from-step.
+	Item       string `json:"item,omitempty" yaml:"item,omitempty"`
+	Transition string `json:"transition" yaml:"transition"`
+	LinkType   string `json:"link_type,omitempty" yaml:"link_type,omitempty"`
+}
+
+// RuleUpdateFields merges templated fields into an item's fields.
+type RuleUpdateFields struct {
+	// Item is "source" (default), "created" or "linked".
+	Item     string            `json:"item,omitempty" yaml:"item,omitempty"`
+	LinkType string            `json:"link_type,omitempty" yaml:"link_type,omitempty"`
+	Fields   map[string]string `json:"fields" yaml:"fields"`
+}
+
+// RulePost posts a chat message.
+type RulePost struct {
+	// Channel defaults to the channel of Instance.
+	Channel string `json:"channel,omitempty" yaml:"channel,omitempty"`
+	// Mentions are handles to ping. Nil pings the instance's
+	// notify_mentions; an empty list pings nobody.
+	Mentions []string `json:"mentions" yaml:"mentions,omitempty" required:"false"`
+	Text     string   `json:"text" yaml:"text"`
+	// Instance (a key) gives the default channel and mentions; empty is
+	// the rule's own instance.
+	Instance string `json:"instance,omitempty" yaml:"instance,omitempty"`
+}
+
+// RuleLink links two items both ways.
+type RuleLink struct {
+	// From and To are "source", "created" or a templated work item ID.
+	// From defaults to "source", To to "created".
+	From string `json:"from,omitempty" yaml:"from,omitempty"`
+	To   string `json:"to,omitempty" yaml:"to,omitempty"`
+	// Type is the link's type; default "related".
+	Type string `json:"type,omitempty" yaml:"type,omitempty"`
+}
+
+// Rule action item references.
+const (
+	RuleItemSource  = "source"
+	RuleItemCreated = "created"
+	RuleItemLinked  = "linked"
+)
+
+// RuleLinkAdapter is the external link adapter of links between items.
+const RuleLinkAdapter = "flow"
+
+// DefaultRuleLinkType is the type of links whose rule names none.
+const DefaultRuleLinkType = "related"
+
+// Rule triggers.
+const (
+	TriggerReleaseReady    = "upstream.release.ready"
+	TriggerReleaseFailed   = "upstream.release.failed"
+	TriggerIssueOpened     = "upstream.issue.opened"
+	TriggerItemCreated     = "item.created"
+	TriggerItemEnteredStep = "item.entered_step"
+	TriggerItemLeftStep    = "item.left_step"
+	TriggerGateApproved    = "gate.approved"
+	TriggerGateRejected    = "gate.rejected"
+	TriggerSchedule        = "schedule"
+)
+
+// RuleTriggers are the exact triggers; RuleTriggerFamilies are prefixes
+// that take an action name or "*" (any action).
+var (
+	RuleTriggers = []string{
+		TriggerReleaseReady, TriggerReleaseFailed, TriggerIssueOpened,
+		TriggerItemCreated, TriggerItemEnteredStep, TriggerItemLeftStep,
+		TriggerGateApproved, TriggerGateRejected, TriggerSchedule,
+	}
+	RuleTriggerFamilies = []string{"upstream.pull_request.", "upstream.ci."}
+)
+
+// Limits of rules.
+const (
+	MaxRulesPerInstance = 50
+	MaxRuleActions      = 10
+	MaxRuleTemplate     = 4000
+	// MaxRuleChainDepth bounds chains of rules firing on events caused by
+	// other rules' actions.
+	MaxRuleChainDepth = 3
+)
+
+// ValidTrigger reports whether on is a known trigger.
+func ValidTrigger(on string) bool {
+	if slices.Contains(RuleTriggers, on) {
+		return true
+	}
+	for _, f := range RuleTriggerFamilies {
+		if action, ok := strings.CutPrefix(on, f); ok {
+			return action == "*" || (action != "" && validTriggerWord(action))
+		}
+	}
+	return false
+}
+
+func validTriggerWord(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesTrigger reports whether the rule's On matches trigger.
+func (r *InstanceRule) MatchesTrigger(trigger string) bool {
+	if r.On == trigger {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(r.On, "*"); ok && strings.HasSuffix(prefix, ".") {
+		return strings.HasPrefix(trigger, prefix) && len(trigger) > len(prefix)
+	}
+	return false
+}
+
+// Kind returns the action's kind ("create_item", ...) or "" when not
+// exactly one is set.
+func (a *RuleAction) Kind() string {
+	var kinds []string
+	if a.CreateItem != nil {
+		kinds = append(kinds, "create_item")
+	}
+	if a.Transition != nil {
+		kinds = append(kinds, "transition")
+	}
+	if a.UpdateFields != nil {
+		kinds = append(kinds, "update_fields")
+	}
+	if a.Post != nil {
+		kinds = append(kinds, "post")
+	}
+	if a.Link != nil {
+		kinds = append(kinds, "link")
+	}
+	if len(kinds) != 1 {
+		return ""
+	}
+	return kinds[0]
+}
+
+// CreateTargets returns the keys of the other instances the rules create
+// items in, sorted and without repeats.
+func CreateTargets(rules []InstanceRule) []string {
+	var out []string
+	for _, r := range rules {
+		for _, a := range r.Do {
+			if a.CreateItem != nil && a.CreateItem.Instance != "" && !slices.Contains(out, a.CreateItem.Instance) {
+				out = append(out, a.CreateItem.Instance)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// ParseCron parses a 5-field cron expression, evaluated in UTC. Descriptors
+// (@daily) and time zone prefixes are refused.
+func ParseCron(expr string) (cron.Schedule, error) {
+	expr = strings.TrimSpace(expr)
+	if strings.HasPrefix(expr, "@") || strings.HasPrefix(expr, "TZ=") || strings.HasPrefix(expr, "CRON_TZ=") {
+		return nil, fmt.Errorf("%w: cron_expr must be 5 fields (minute hour day-of-month month day-of-week) in UTC", ErrValidation)
+	}
+	if n := len(strings.Fields(expr)); n != 5 {
+		return nil, fmt.Errorf("%w: cron_expr must have 5 fields, has %d", ErrValidation, n)
+	}
+	sch, err := cronParser.Parse(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cron_expr: %v", ErrValidation, err)
+	}
+	return sch, nil
+}
+
+// ValidateRules checks rules on their own: keys, triggers, schedules,
+// filters, templates and actions. Whether other instances accept the items
+// the rules create is checked where instances can be looked up.
+func ValidateRules(rules []InstanceRule) error {
+	if len(rules) > MaxRulesPerInstance {
+		return fmt.Errorf("%w: at most %d rules per instance", ErrValidation, MaxRulesPerInstance)
+	}
+	seen := map[string]bool{}
+	for i := range rules {
+		r := &rules[i]
+		if err := validateRule(r); err != nil {
+			name := r.Key
+			if name == "" {
+				name = fmt.Sprintf("#%d", i+1)
+			}
+			return fmt.Errorf("rule %s: %w", name, err)
+		}
+		if seen[r.Key] {
+			return fmt.Errorf("%w: rule key %q is used twice", ErrValidation, r.Key)
+		}
+		seen[r.Key] = true
+	}
+	return nil
+}
+
+func validateRule(r *InstanceRule) error {
+	if err := ValidateKey(r.Key); err != nil {
+		return err
+	}
+	if !ValidTrigger(r.On) {
+		return fmt.Errorf("%w: unknown trigger %q (one of %s, or upstream.pull_request.<action|*>, upstream.ci.<action|*>)",
+			ErrValidation, r.On, strings.Join(RuleTriggers, ", "))
+	}
+	if r.On == TriggerSchedule {
+		if _, err := ParseCron(r.Schedule); err != nil {
+			return fmt.Errorf("schedule: %w", err)
+		}
+	} else if strings.TrimSpace(r.Schedule) != "" {
+		return fmt.Errorf("%w: schedule is only for on: schedule", ErrValidation)
+	}
+	for name := range r.Vars {
+		if !validVarName(name) {
+			return fmt.Errorf("%w: var name %q must be a lowercase identifier", ErrValidation, name)
+		}
+		if reservedRuleVar(name) {
+			return fmt.Errorf("%w: var name %q is reserved", ErrValidation, name)
+		}
+	}
+	if err := ValidateRuleFilter(r); err != nil {
+		return err
+	}
+	if len(r.Do) == 0 {
+		return fmt.Errorf("%w: do needs at least one action", ErrValidation)
+	}
+	if len(r.Do) > MaxRuleActions {
+		return fmt.Errorf("%w: at most %d actions per rule", ErrValidation, MaxRuleActions)
+	}
+	creates := false
+	for i := range r.Do {
+		if err := validateAction(&r.Do[i], creates); err != nil {
+			return fmt.Errorf("do[%d]: %w", i, err)
+		}
+		creates = creates || r.Do[i].CreateItem != nil
+	}
+	if err := checkTemplate("failure_notice", r.FailureNotice); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validVarName(s string) bool {
+	if s == "" || !(s[0] >= 'a' && s[0] <= 'z') {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func validItemRef(ref string, withLinked, createdOK bool) error {
+	switch ref {
+	case "", RuleItemSource:
+		return nil
+	case RuleItemCreated:
+		if !createdOK {
+			return fmt.Errorf("%w: item %q needs an earlier create_item action", ErrValidation, ref)
+		}
+		return nil
+	case RuleItemLinked:
+		if withLinked {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: item must be source, created or linked, not %q", ErrValidation, ref)
+}
+
+func validateAction(a *RuleAction, created bool) error {
+	kind := a.Kind()
+	if kind == "" {
+		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link", ErrValidation)
+	}
+	switch kind {
+	case "create_item":
+		c := a.CreateItem
+		if c.Instance != "" {
+			if err := ValidateKey(c.Instance); err != nil {
+				return fmt.Errorf("create_item.instance: %w", err)
+			}
+		}
+		if strings.TrimSpace(c.Title) == "" {
+			return fmt.Errorf("%w: create_item.title is required", ErrValidation)
+		}
+		switch Priority(c.Priority) {
+		case "", PriorityCritical, PriorityHigh, PriorityNormal, PriorityLow:
+		default:
+			return fmt.Errorf("%w: create_item.priority %q is not a priority", ErrValidation, c.Priority)
+		}
+		if err := checkTemplate("create_item.title", c.Title); err != nil {
+			return err
+		}
+		if err := checkTemplate("create_item.description", c.Description); err != nil {
+			return err
+		}
+		return checkFieldTemplates("create_item.fields", c.Fields)
+	case "transition":
+		t := a.Transition
+		if strings.TrimSpace(t.Transition) == "" {
+			return fmt.Errorf("%w: transition.transition is required", ErrValidation)
+		}
+		if err := validItemRef(t.Item, true, created); err != nil {
+			return err
+		}
+		return checkTemplate("transition.transition", t.Transition)
+	case "update_fields":
+		u := a.UpdateFields
+		if len(u.Fields) == 0 {
+			return fmt.Errorf("%w: update_fields.fields is required", ErrValidation)
+		}
+		if err := validItemRef(u.Item, true, created); err != nil {
+			return err
+		}
+		return checkFieldTemplates("update_fields.fields", u.Fields)
+	case "post":
+		p := a.Post
+		if strings.TrimSpace(p.Text) == "" {
+			return fmt.Errorf("%w: post.text is required", ErrValidation)
+		}
+		if p.Instance != "" {
+			if err := ValidateKey(p.Instance); err != nil {
+				return fmt.Errorf("post.instance: %w", err)
+			}
+		}
+		for _, s := range append([]string{p.Text, p.Channel}, p.Mentions...) {
+			if err := checkTemplate("post", s); err != nil {
+				return err
+			}
+		}
+	case "link":
+		l := a.Link
+		for _, ref := range []string{l.From, l.To} {
+			if ref == RuleItemCreated && !created {
+				return fmt.Errorf("%w: link to %q needs an earlier create_item action", ErrValidation, ref)
+			}
+			if err := checkTemplate("link", ref); err != nil {
+				return err
+			}
+		}
+		if l.To == "" && !created {
+			return fmt.Errorf("%w: link.to defaults to the created item and needs an earlier create_item action", ErrValidation)
+		}
+		if l.Type != "" && !validVarName(l.Type) {
+			return fmt.Errorf("%w: link.type %q must be a lowercase identifier", ErrValidation, l.Type)
+		}
+	}
+	return nil
+}
+
+func checkTemplate(name, s string) error {
+	if len(s) > MaxRuleTemplate {
+		return fmt.Errorf("%w: %s is longer than %d characters", ErrValidation, name, MaxRuleTemplate)
+	}
+	if _, err := ParseRuleTemplate(s); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+func checkFieldTemplates(name string, fields map[string]string) error {
+	for k, v := range fields {
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("%w: %s: empty field name", ErrValidation, name)
+		}
+		if err := checkTemplate(name+"."+k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}

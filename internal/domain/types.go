@@ -119,9 +119,34 @@ type WorkflowInstance struct {
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty"`
 	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
 	// stores and returns it verbatim and never interprets its contents.
-	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	UIConfig json.RawMessage `json:"ui_config,omitempty"`
+	// Rules are the instance's rules (see Rule). The release_hook
+	// integration config is not among them: Flow converts it into a preset
+	// rule when it runs the rules. On UpdateInstance, nil leaves the rules
+	// unchanged and an empty list removes them.
+	Rules []InstanceRule `json:"rules,omitempty"`
+	// AcceptsItemsFrom lists the keys of the instances whose rules may
+	// create items in this one. On UpdateInstance, nil leaves it unchanged.
+	AcceptsItemsFrom []string  `json:"accepts_items_from,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// AcceptsItemsFromInstance reports whether rules of the instance src may create
+// items in i: always for i itself, otherwise when i lists src's key.
+func (i *WorkflowInstance) AcceptsItemsFromInstance(src *WorkflowInstance) bool {
+	if src == nil {
+		return false
+	}
+	if src.ID == i.ID {
+		return true
+	}
+	for _, k := range i.AcceptsItemsFrom {
+		if k != "" && (k == src.Key || k == src.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 type IntegrationConfig struct {
@@ -289,6 +314,13 @@ const (
 	// outcome of an instance's release hook for one release.
 	AuditEventReleaseHookQueued AuditEventType = "release_hook_queued"
 	AuditEventReleaseHookFailed AuditEventType = "release_hook_failed"
+	// AuditEventRuleRunSucceeded and AuditEventRuleRunFailed record the
+	// outcome of one run of an instance rule (see domain.InstanceRule).
+	AuditEventRuleRunSucceeded AuditEventType = "rule_run_succeeded"
+	AuditEventRuleRunFailed    AuditEventType = "rule_run_failed"
+	// AuditEventRuleSkipped records a rule that did not run for an event:
+	// its filter failed to evaluate, or the chain of rules got too deep.
+	AuditEventRuleSkipped AuditEventType = "rule_skipped"
 	// AuditEventGitHubEventsLost means events expired from the feed before
 	// Flow read them.
 	AuditEventGitHubEventsLost AuditEventType = "github_events_lost"

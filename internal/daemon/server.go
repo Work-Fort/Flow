@@ -76,7 +76,13 @@ type ServerConfig struct {
 	WorkerDefaults         workflow.WorkerDefaults
 	// GitHubEventsInterval is how often opted-in instances read Combine's
 	// upstream event feed (<= 0 disables it). Requires BackgroundCtx.
-	GitHubEventsInterval    time.Duration
+	GitHubEventsInterval time.Duration
+	// RuleScheduleInterval is how often the schedule rules of instances
+	// are checked; 0 disables them.
+	RuleScheduleInterval time.Duration
+	// Drains, when set, collects background work (rule runs) that a
+	// graceful shutdown waits for.
+	Drains                  *Drains
 	BotKeysDir              string
 	Dispatcher              domain.BotDispatcher
 	Chat                    domain.ChatProvider
@@ -213,6 +219,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
+		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
+	}
+	if cfg.Drains != nil {
+		cfg.Drains.Add(svc.WaitRules)
 	}
 	if cfg.BackgroundCtx != nil {
 		svc.StartNexus(cfg.BackgroundCtx)

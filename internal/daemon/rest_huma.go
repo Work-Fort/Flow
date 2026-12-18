@@ -132,6 +132,8 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 		TeamID: i.TeamID, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
 		IntegrationConfigs: cfgs,
 		UIConfig:           i.UIConfig,
+		Rules:              i.Rules,
+		AcceptsItemsFrom:   i.AcceptsItemsFrom,
 		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
 }
@@ -491,6 +493,16 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Status:             domain.InstanceStatusActive,
 			IntegrationConfigs: toDomainIntegrationConfigs(instID, input.Body.IntegrationConfigs),
 			UIConfig:           uiCfg,
+			Rules:              input.Body.Rules,
+			AcceptsItemsFrom:   input.Body.AcceptsItemsFrom,
+		}
+		// The rules are checked with the key the instance will get.
+		check := *inst
+		if check.Key == "" {
+			check.Key = domain.KeyFromName(inst.Name, "instance")
+		}
+		if err := svc.CheckInstanceRules(ctx, &check); err != nil {
+			return nil, mapDomainErr(err)
 		}
 		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
@@ -572,6 +584,26 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		} else {
 			existing.IntegrationConfigs = nil
 		}
+		if input.Body.Rules != nil {
+			existing.Rules = append([]domain.InstanceRule{}, (*input.Body.Rules)...)
+		}
+		if input.Body.AcceptsItemsFrom != nil {
+			existing.AcceptsItemsFrom = append([]string{}, (*input.Body.AcceptsItemsFrom)...)
+		}
+		// Rules are checked when they, accepts_items_from or the key change,
+		// so a target that stopped accepting doesn't block other edits; the
+		// engine checks again when the rules run.
+		if input.Body.Rules != nil || input.Body.AcceptsItemsFrom != nil || existing.Key != stored.Key {
+			if err := svc.CheckInstanceRules(ctx, existing); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		}
+		if input.Body.Rules == nil {
+			existing.Rules = nil // unchanged
+		}
+		if input.Body.AcceptsItemsFrom == nil {
+			existing.AcceptsItemsFrom = nil // unchanged
+		}
 		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -589,6 +621,32 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapDomainErr(err)
 		}
 		return &InstanceOutput{Body: instanceToResponse(updated)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-rule-runs",
+		Method:      http.MethodGet,
+		Path:        "/v1/instances/{id}/rule-runs",
+		Summary:     "List the most recent runs of an instance's rules",
+		Tags:        []string{"Instances"},
+	}, func(ctx context.Context, input *ListRuleRunsInput) (*RuleRunListOutput, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
+		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if _, err := store.GetInstance(ctx, input.ID); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		runs, err := store.ListRuleRuns(ctx, input.ID, input.Limit)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := make([]ruleRunResponse, 0, len(runs))
+		for _, r := range runs {
+			out = append(out, ruleRunResponse{RuleKey: r.RuleKey, EventID: r.EventID, Trigger: r.Trigger, Status: r.Status,
+				Attempts: r.Attempts, Error: r.Error, Depth: r.Depth, ItemIDs: r.ItemIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
+		}
+		return &RuleRunListOutput{Body: out}, nil
 	})
 
 	huma.Register(api, huma.Operation{

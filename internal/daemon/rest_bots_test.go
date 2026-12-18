@@ -227,14 +227,15 @@ func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog
 func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (*minimalBotStore) ClaimReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) (bool, error) {
+func (*minimalBotStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) {
 	return false, nil
 }
-func (*minimalBotStore) FinishReleaseHookDelivery(context.Context, *domain.ReleaseHookDelivery) error {
-	return nil
-}
-func (*minimalBotStore) GetReleaseHookDelivery(context.Context, string, string) (*domain.ReleaseHookDelivery, error) {
+func (*minimalBotStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return nil }
+func (*minimalBotStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
+	return nil, nil
 }
 func (*minimalBotStore) CreateNexusJob(context.Context, *domain.NexusJob) error { return nil }
 func (*minimalBotStore) GetNexusJob(context.Context, string) (*domain.NexusJob, error) {

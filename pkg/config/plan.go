@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // Op is what an action does to an object.
@@ -30,7 +32,8 @@ type Change struct {
 	// New is the desired value, nil when the field is being removed.
 	New any `json:"new,omitempty"`
 	// Destructive marks the removal of a sub-object: a step, transition,
-	// integration hook or config, vocabulary event, policy group or rule.
+	// integration hook or config, instance rule, vocabulary event, policy group
+	// or rule.
 	Destructive bool `json:"destructive,omitempty"`
 }
 
@@ -151,6 +154,7 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 		}
 		deletes = append(deletes, kindDeletes)
 	}
+	orderRuleTargets(res.Actions)
 	for i := len(deletes) - 1; i >= 0; i-- {
 		res.Actions = append(res.Actions, deletes[i]...)
 	}
@@ -170,6 +174,52 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 	}
 	res.Summary.Unchanged = len(res.Unchanged)
 	return res, nil
+}
+
+// orderRuleTargets moves the creates and updates of instances that rules
+// create items in before the instances whose rules do, so a target accepts
+// its sources (accepts_items_from) before their rules are applied. Cycles
+// keep key order.
+func orderRuleTargets(actions []Action) {
+	start, end := -1, -1
+	for i, a := range actions {
+		if a.Kind == KindInstance && a.Op != OpDelete {
+			if start < 0 {
+				start = i
+			}
+			end = i + 1
+		}
+	}
+	if start < 0 {
+		return
+	}
+	group := slices.Clone(actions[start:end])
+	index := map[string]int{}
+	for i, a := range group {
+		index[a.Key] = i
+	}
+	var out []Action
+	state := make([]int, len(group)) // 0 new, 1 visiting, 2 done
+	var visit func(i int)
+	visit = func(i int) {
+		if state[i] != 0 {
+			return
+		}
+		state[i] = 1
+		if in, ok := group[i].Desired.(*Instance); ok {
+			for _, key := range domain.CreateTargets(in.Rules) {
+				if j, ok := index[key]; ok && j != i {
+					visit(j)
+				}
+			}
+		}
+		state[i] = 2
+		out = append(out, group[i])
+	}
+	for i := range group {
+		visit(i)
+	}
+	copy(actions[start:end], out)
 }
 
 // adoptRuleIDs gives each desired rule without an ID the ID of an unpaired
@@ -280,7 +330,7 @@ var keyedLists = map[Kind]map[string]func(map[string]any) string{
 		"transitions":       field("key"),
 		"integration_hooks": func(m map[string]any) string { return joinFields(m, "transition", "event", "adapter_type", "action") },
 	},
-	KindInstance: {"integration_configs": field("adapter_type")},
+	KindInstance: {"integration_configs": field("adapter_type"), "rules": field("key")},
 	KindPolicy:   {"rules": field("id")},
 }
 

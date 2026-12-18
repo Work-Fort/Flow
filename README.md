@@ -401,7 +401,24 @@ config on the tool's instance:
 - Creating the item is tried at most 3 times. When it still fails, Flow posts
   one notice to the tool instance's channel:
   "⚠️ Couldn't queue the `<tool>` `<tag>` update: <reason>." Outcomes are
-  audited as `release_hook_queued` and `release_hook_failed`.
+  audited as `release_hook_queued` and `release_hook_failed` (and, like every
+  rule run, as `rule_run_succeeded` and `rule_run_failed`).
+- The release hook is a built-in preset of the [rules engine](docs/rules.md):
+  Flow converts the config on read into a rule with the key `release_hook`, so
+  existing configs keep working unchanged, and its runs are listed with the
+  instance's other rule runs. A declared rule with the key `release_hook`
+  replaces the preset.
+
+### Rules
+
+Instances can declare rules: *when this happens, if these filters pass, do
+these actions*. Triggers are upstream events (`upstream.release.ready`,
+`upstream.pull_request.*`, `upstream.ci.*`, ...), Flow events
+(`item.created`, `item.entered_step`, `gate.approved`, ...) and cron
+schedules; filters are CEL; actions are `create_item`, `transition`,
+`update_fields`, `post` and `link`. A rule runs at most once per event, and
+creates items in another instance only if that instance lists it in
+`accepts_items_from`. See [docs/rules.md](docs/rules.md).
 
 ### Hand-in check
 

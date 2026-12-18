@@ -189,7 +189,8 @@ func firstStep(tmpl *domain.WorkflowTemplate) *domain.Step {
 	return first
 }
 
-// ItemCreated arms the timed wakes of a work item created at its first step.
+// ItemCreated arms the timed wakes of a work item created at its first step
+// and fires the item.created rules of its instance.
 // It must be called after the item is stored.
 func (s *Service) ItemCreated(ctx context.Context, item *domain.WorkItem) {
 	tmpl, err := s.itemTemplate(ctx, item)
@@ -198,6 +199,7 @@ func (s *Service) ItemCreated(ctx context.Context, item *domain.WorkItem) {
 		return
 	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
+	s.ruleItemCreated(ctx, item)
 }
 
 func (s *Service) itemTemplate(ctx context.Context, item *domain.WorkItem) (*domain.WorkflowTemplate, error) {
@@ -238,6 +240,7 @@ func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkIte
 		return err
 	}
 	s.syncItemSchedules(ctx, tmpl, w, true)
+	s.ruleItemCreated(ctx, w)
 	return nil
 }
 

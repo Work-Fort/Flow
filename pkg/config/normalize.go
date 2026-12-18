@@ -87,6 +87,12 @@ func Normalize(c *Config) error {
 			return cmp.Or(cmp.Compare(a.AdapterType, b.AdapterType), cmp.Compare(jsonString(a.Config), jsonString(b.Config)))
 		})
 		in.IntegrationConfigs = emptyNil(in.IntegrationConfigs)
+		in.AcceptsItemsFrom = sortedStrings(in.AcceptsItemsFrom)
+		for j := range in.Rules {
+			normalizeRule(&in.Rules[j])
+		}
+		slices.SortStableFunc(in.Rules, func(a, b Rule) int { return cmp.Compare(a.Key, b.Key) })
+		in.Rules = emptyNil(in.Rules)
 	}
 	slices.SortStableFunc(c.Instances, func(a, b Instance) int { return cmp.Compare(a.Key, b.Key) })
 	c.Instances = emptyNil(c.Instances)
@@ -113,6 +119,23 @@ func Normalize(c *Config) error {
 		p.Rules = emptyNil(p.Rules)
 	}
 	return nil
+}
+
+// normalizeRule drops a rule's empty maps, so declared and exported rules
+// compare equal. Actions keep their order: it is the order they run in.
+func normalizeRule(r *Rule) {
+	if len(r.Vars) == 0 {
+		r.Vars = nil
+	}
+	for i := range r.Do {
+		a := &r.Do[i]
+		if a.CreateItem != nil && len(a.CreateItem.Fields) == 0 {
+			a.CreateItem.Fields = nil
+		}
+		if a.CreateItem != nil && a.CreateItem.Priority == "normal" {
+			a.CreateItem.Priority = ""
+		}
+	}
 }
 
 // Clone returns a deep copy of c.

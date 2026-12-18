@@ -153,6 +153,7 @@ func NewCmd() *cobra.Command {
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
 	addScheduleFlags(flags)
 	addRoutingFlags(flags)
+	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
 	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
 	bindKeys := []string{
@@ -486,6 +487,9 @@ func run() error {
 	serverCfg.TeardownReconcileInterval = viper.GetDuration("nexus-teardown-reconcile-interval")
 	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
 	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
+	serverCfg.RuleScheduleInterval = viper.GetDuration("rule-schedule-interval")
+	drains := &flowDaemon.Drains{}
+	serverCfg.Drains = drains
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
 	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
 		return err
@@ -571,6 +575,10 @@ func run() error {
 				if err := mtlsSrv.Shutdown(ctx); err != nil {
 					log.Error("mtls shutdown", "err", err)
 				}
+			}
+			// Let running rule runs finish: one cut off is never retried.
+			if !drains.Wait(ctx) {
+				log.Warn("shutdown: background work (rule runs) did not finish in time")
 			}
 			return nil
 		case err := <-errCh:

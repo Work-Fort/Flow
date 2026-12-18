@@ -20,7 +20,7 @@
 // plan. There is no "managed" flag in the files.
 //
 // Declared kinds are projects, vocabularies, workflow templates, instances
-// and the policy. Objects are identified by their key, never by the IDs Flow
+// (with their rules and accepts_items_from) and the policy. Objects are identified by their key, never by the IDs Flow
 // assigns; steps and transitions by their key within their template. Work
 // items, history, approvals given, audit logs, API keys, secrets and
 // milestones are runtime data and are not declared.
@@ -162,7 +162,22 @@ type Instance struct {
 	Status             string              `json:"status,omitempty" yaml:"status,omitempty"`
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty" yaml:"integration_configs,omitempty"`
 	UIConfig           any                 `json:"ui_config,omitempty" yaml:"ui_config,omitempty"`
+	// Rules are the instance's rules, identified by their key within the
+	// instance. create_item actions name other instances by key; those
+	// must list this instance in AcceptsItemsFrom.
+	Rules []Rule `json:"rules,omitempty" yaml:"rules,omitempty"`
+	// AcceptsItemsFrom lists the keys of the instances whose rules may
+	// create items in this one.
+	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty" yaml:"accepts_items_from,omitempty"`
 }
+
+// Rule is an instance rule (see the rules engine design,
+// docs/2026-12-16-rules-and-config-as-code-design.md). It is the same type
+// as client.Rule.
+type Rule = domain.InstanceRule
+
+// RuleAction is one action of a [Rule].
+type RuleAction = domain.RuleAction
 
 // IntegrationConfig is an adapter configuration of an instance.
 type IntegrationConfig struct {
