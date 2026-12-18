@@ -415,7 +415,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	addr := fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port)
 	mainSrv := &http.Server{
 		Addr:         addr,
-		Handler:      mainHandler,
+		Handler:      withRequestMeta(mainHandler),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -437,7 +437,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	})
 	mtlsSrv := &http.Server{
 		Addr:         cfg.MTLSConfig.Addr,
-		Handler:      publicPathSkip(mtlsMW(mux), mux),
+		Handler:      withRequestMeta(publicPathSkip(mtlsMW(mux), mux)),
 		TLSConfig:    reloader.TLSConfig(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
