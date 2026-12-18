@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package config is Flow's declarative configuration ("config as code"): a
+// model of the objects an operator declares in files, and the engine that
+// compares them with a live Flow.
+//
+//   - [Load] reads YAML or JSON files and directories into a [Config] and
+//     validates it.
+//   - [Export] reads a live Flow's configuration through pkg/client into a
+//     [Config].
+//   - [Plan] compares a desired [Config] with a live one and lists the
+//     creates, updates and deletes that would make live match desired.
+//
+// Everything here is read-only: nothing writes to Flow.
+//
+// Declared kinds are projects, vocabularies, workflow templates, instances
+// and the policy. Objects are identified by their key, never by the IDs Flow
+// assigns; steps and transitions by their key within their template. Work
+// items, history, approvals given, audit logs, API keys, secrets and
+// milestones are runtime data and are not declared.
+//
+// Flow's built-in templates (see [BuiltinTemplateKeys]) are read-only: they
+// can't be declared, are left out of exports and are never planned, but
+// projects and instances may refer to them by key.
+package config
+
+import (
+	"slices"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Config is a declared (or exported) Flow configuration.
+type Config struct {
+	Projects     []Project    `json:"projects,omitempty" yaml:"projects,omitempty"`
+	Vocabularies []Vocabulary `json:"vocabularies,omitempty" yaml:"vocabularies,omitempty"`
+	Templates    []Template   `json:"templates,omitempty" yaml:"templates,omitempty"`
+	Instances    []Instance   `json:"instances,omitempty" yaml:"instances,omitempty"`
+	// Policy is the policy's groups and Flow rules. Nil means the policy is
+	// not managed: Plan leaves it alone.
+	Policy *Policy `json:"policy,omitempty" yaml:"policy,omitempty"`
+}
+
+// Project is a declared project.
+type Project struct {
+	Key         string `json:"key" yaml:"key"`
+	Name        string `json:"name" yaml:"name"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	// Template is the key of the project's default template, if any.
+	Template    string `json:"template,omitempty" yaml:"template,omitempty"`
+	ChannelName string `json:"channel_name" yaml:"channel_name"`
+	// Vocabulary is the key of the project's vocabulary, if any.
+	Vocabulary    string `json:"vocabulary,omitempty" yaml:"vocabulary,omitempty"`
+	RetentionDays *int   `json:"retention_days,omitempty" yaml:"retention_days,omitempty"`
+}
+
+// Vocabulary is a declared vocabulary.
+type Vocabulary struct {
+	Key          string            `json:"key" yaml:"key"`
+	Name         string            `json:"name" yaml:"name"`
+	Description  string            `json:"description,omitempty" yaml:"description,omitempty"`
+	ReleaseEvent string            `json:"release_event,omitempty" yaml:"release_event,omitempty"`
+	Events       []VocabularyEvent `json:"events,omitempty" yaml:"events,omitempty"`
+}
+
+// VocabularyEvent is one event of a vocabulary, identified by its type.
+type VocabularyEvent struct {
+	EventType       string   `json:"event_type" yaml:"event_type"`
+	MessageTemplate string   `json:"message_template" yaml:"message_template"`
+	MetadataKeys    []string `json:"metadata_keys,omitempty" yaml:"metadata_keys,omitempty"`
+}
+
+// Template is a declared workflow template.
+type Template struct {
+	Key              string            `json:"key" yaml:"key"`
+	Name             string            `json:"name" yaml:"name"`
+	Description      string            `json:"description,omitempty" yaml:"description,omitempty"`
+	Steps            []Step            `json:"steps,omitempty" yaml:"steps,omitempty"`
+	Transitions      []Transition      `json:"transitions,omitempty" yaml:"transitions,omitempty"`
+	IntegrationHooks []IntegrationHook `json:"integration_hooks,omitempty" yaml:"integration_hooks,omitempty"`
+	// UIConfig is an opaque, client-owned JSON object (or nil).
+	UIConfig any `json:"ui_config,omitempty" yaml:"ui_config,omitempty"`
+}
+
+// Step is a step of a template, identified by its key within the template.
+type Step struct {
+	Key      string    `json:"key" yaml:"key"`
+	Name     string    `json:"name" yaml:"name"`
+	Type     string    `json:"type" yaml:"type"`
+	Position int       `json:"position" yaml:"position"`
+	Approval *Approval `json:"approval,omitempty" yaml:"approval,omitempty"`
+}
+
+// Approval is the approval configuration of a gate step.
+type Approval struct {
+	Mode              string `json:"mode" yaml:"mode"`
+	RequiredApprovers int    `json:"required_approvers" yaml:"required_approvers"`
+	// ApproverRoleID is a role ID from the identity provider (Hive), not a
+	// Flow object, so it is kept as is.
+	ApproverRoleID string `json:"approver_role_id,omitempty" yaml:"approver_role_id,omitempty"`
+	// RejectionStep is the key of the step a rejection sends items to.
+	RejectionStep  string `json:"rejection_step,omitempty" yaml:"rejection_step,omitempty"`
+	NoSelfApproval bool   `json:"no_self_approval,omitempty" yaml:"no_self_approval,omitempty"`
+}
+
+// Transition is a transition of a template, identified by its key within the
+// template. From and To are step keys.
+type Transition struct {
+	Key   string `json:"key" yaml:"key"`
+	Name  string `json:"name" yaml:"name"`
+	From  string `json:"from" yaml:"from"`
+	To    string `json:"to" yaml:"to"`
+	Guard string `json:"guard,omitempty" yaml:"guard,omitempty"`
+	// RequiredRoleID is a role ID from the identity provider, kept as is.
+	RequiredRoleID string `json:"required_role_id,omitempty" yaml:"required_role_id,omitempty"`
+}
+
+// IntegrationHook is an integration hook of a template. Transition is the
+// key of the transition it fires on.
+type IntegrationHook struct {
+	Transition  string `json:"transition,omitempty" yaml:"transition,omitempty"`
+	Event       string `json:"event,omitempty" yaml:"event,omitempty"`
+	AdapterType string `json:"adapter_type" yaml:"adapter_type"`
+	Action      string `json:"action" yaml:"action"`
+	Config      any    `json:"config,omitempty" yaml:"config,omitempty"`
+}
+
+// Instance is a declared workflow instance.
+type Instance struct {
+	Key  string `json:"key" yaml:"key"`
+	Name string `json:"name" yaml:"name"`
+	// Template is the key of the instance's template (may be a built-in).
+	Template string `json:"template" yaml:"template"`
+	// Project is the key of the instance's project, if any.
+	Project string `json:"project,omitempty" yaml:"project,omitempty"`
+	TeamID  string `json:"team_id" yaml:"team_id"`
+	// Status is active, paused, completed or archived; empty means active.
+	Status             string              `json:"status,omitempty" yaml:"status,omitempty"`
+	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty" yaml:"integration_configs,omitempty"`
+	UIConfig           any                 `json:"ui_config,omitempty" yaml:"ui_config,omitempty"`
+}
+
+// IntegrationConfig is an adapter configuration of an instance.
+type IntegrationConfig struct {
+	AdapterType string `json:"adapter_type" yaml:"adapter_type"`
+	Config      any    `json:"config,omitempty" yaml:"config,omitempty"`
+}
+
+// Policy is the declared policy: groups and Flow rules (the document behind
+// /v1/policy).
+type Policy struct {
+	Groups map[string][]string `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Rules  []PolicyRule        `json:"rules,omitempty" yaml:"rules,omitempty"`
+}
+
+// PolicyRule is one Flow policy rule. A rule names its project either by
+// ProjectKey (a declared project, resolved to its ID by Flow-side tooling)
+// or by Project, a raw pattern as policy rules take it ("*", "self", a
+// project name or a glob). Exactly one of them is set.
+type PolicyRule struct {
+	// ID is the rule's stable ID. Optional: a rule without one is matched
+	// with a live rule by its content.
+	ID           string   `json:"id,omitempty" yaml:"id,omitempty"`
+	Description  string   `json:"description,omitempty" yaml:"description,omitempty"`
+	ProjectKey   string   `json:"project_key,omitempty" yaml:"project_key,omitempty"`
+	Project      string   `json:"project,omitempty" yaml:"project,omitempty"`
+	Principals   []string `json:"principals" yaml:"principals"`
+	Capabilities []string `json:"capabilities" yaml:"capabilities"`
+}
+
+// Kind is a kind of declared object.
+type Kind string
+
+// The declared kinds, in dependency order: each may refer to the ones
+// before it.
+const (
+	KindVocabulary Kind = "vocabulary"
+	KindTemplate   Kind = "template"
+	KindProject    Kind = "project"
+	KindInstance   Kind = "instance"
+	KindPolicy     Kind = "policy"
+)
+
+// Kinds lists the declared kinds in dependency order: creates and updates
+// go in this order, deletes in reverse.
+var Kinds = []Kind{KindVocabulary, KindTemplate, KindProject, KindInstance, KindPolicy}
+
+// PolicyKey is the key of the policy, which is a single object.
+const PolicyKey = "policy"
+
+// BuiltinTemplateKeys lists the keys of Flow's built-in templates, sorted.
+func BuiltinTemplateKeys() []string {
+	keys := make([]string, 0, len(domain.BuiltinTemplateKeys))
+	for _, k := range domain.BuiltinTemplateKeys {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// IsBuiltinTemplateKey reports whether key names one of Flow's built-in,
+// read-only templates.
+func IsBuiltinTemplateKey(key string) bool {
+	for _, k := range domain.BuiltinTemplateKeys {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func isBuiltinTemplateID(id string) bool {
+	_, ok := domain.BuiltinTemplateKeys[id]
+	return ok
+}

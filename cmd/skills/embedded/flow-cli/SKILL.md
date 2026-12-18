@@ -139,3 +139,17 @@ flow network set --clear    # remove all settings
 ```
 
 `set` replaces everything: a setting whose flag is left out is cleared. Flow itself keeps this machine and the WorkFort services off the proxy. Certificates are added to the normal ones; checks cannot be turned off.
+
+## Config as code (read-only)
+
+Projects, vocabularies, templates (steps, transitions, approvals, hooks, `ui_config`), instances and the policy as YAML/JSON, by key. Built-in templates are never exported or planned, but instances may name them. Neither command writes to Flow.
+
+```sh
+flow config export [--out flow.yaml] [--format yaml|json] [--include-policy | --skip-policy]
+flow config plan -f flow.yaml [-f dir/ ...] [--json] [--color auto|always|never] [--detailed-exitcode]
+```
+
+- `export`: without `policy:read` the policy is left out with a warning; `--include-policy` makes that an error.
+- `plan`: `+` create, `~` update (field paths such as `steps.review.name`), `-` delete; deletes and removed steps, transitions, hooks, events, groups or rules are marked `(destructive)`. Every kind is managed in full (an undeclared live object is a delete); the policy only when the files declare it.
+- Exit status: 0, or 1 on errors. With `--detailed-exitcode`: 0 no changes, 2 changes.
+- A fresh export plans to no changes.

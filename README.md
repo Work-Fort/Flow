@@ -625,6 +625,54 @@ var tmpl map[string]any
 _, err = c.DoJSON(ctx, http.MethodGet, "/v1/templates/flow-sdlc", nil, &tmpl)
 ```
 
+## Config as code
+
+`github.com/Work-Fort/Flow/pkg/config` is the declarative model of Flow's
+configuration: projects, vocabularies, workflow templates (steps, transitions,
+guards, approvals, integration hooks, UI config), instances (with integration
+configs) and the policy (groups and Flow rules). Objects are identified by key;
+steps and transitions by their key within the template, and every reference
+(an instance's template and project, a transition's steps, a hook's transition,
+a rule's `project_key`) is a key, never an ID. Work items, history, approvals
+given, audit logs, API keys, secrets and milestones are runtime data and are not
+declared. The built-in templates (`access-request`, `dual-forge-sdlc`) are
+read-only: they can't be declared and never appear in exports or plans, but
+projects and instances may refer to them.
+
+```yaml
+templates:
+  - key: feature
+    name: Feature
+    steps:
+      - {key: todo, name: To Do, type: task, position: 0}
+      - {key: review, name: Review, type: gate, position: 1,
+         approval: {mode: any, required_approvers: 1, approver_role_id: reviewer, rejection_step: todo}}
+    transitions:
+      - {key: submit, name: Submit, from: todo, to: review}
+instances:
+  - {key: features, name: Features, template: feature, project: flow, team_id: core}
+policy:
+  rules:
+    - {project_key: flow, principals: ["group:devs"], capabilities: ["item:write"]}
+```
+
+- `config.Load(paths...)` reads YAML (several documents per file allowed) and
+  JSON files and directories (recursively, in lexical order), and validates
+  keys, duplicates, built-ins and references, with file:line errors.
+- `config.Export(ctx, apiClient, opts)` reads the live configuration with IDs
+  resolved to keys and server IDs and timestamps dropped, in a deterministic
+  order. Without `policy:read` the policy is left out with a warning
+  (`PolicyAuto`), or the export fails (`PolicyInclude`).
+- `config.Plan(desired, live)` is a pure diff by key: creates, updates with
+  field-level changes, and deletes, ordered vocabularies, templates, projects,
+  instances, policy (deletes in reverse). Deletes and removals of steps,
+  transitions, hooks, events, groups or rules are marked destructive. Every kind
+  is managed in full; the policy only when declared. A fresh export plans to
+  nothing.
+
+`flow config export` and `flow config plan -f <file-or-dir>` are the CLI on top
+(see `flow config --help`). Both only read; applying a plan comes next.
+
 ## Reference lookup
 
 `POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and
