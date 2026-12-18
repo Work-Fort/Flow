@@ -34,6 +34,15 @@ type Service struct {
 	defaultNotifyChannel string
 }
 
+// CurrentStepID returns the step work item id is at.
+func (s *Service) CurrentStepID(ctx context.Context, id string) (string, error) {
+	w, err := s.store.GetWorkItem(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return w.CurrentStepID, nil
+}
+
 // New creates a new Service. identity and chat may each be nil — if so,
 // role checks and chat notifications are skipped respectively.
 func New(store domain.Store, identity domain.IdentityProvider) *Service {

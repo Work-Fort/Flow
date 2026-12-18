@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
@@ -1016,6 +1017,29 @@ func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, ra
 
 // --- transition routes ---
 
+// authMethodFromContext is the caller's auth method, or "none".
+func authMethodFromContext(ctx context.Context) string {
+	if id, ok := flowauth.IdentityFromContext(ctx); ok && id.AuthMethod != "" {
+		return id.AuthMethod
+	}
+	return "none"
+}
+
+// logTransitionFailed logs a refused transition request with its caller.
+// fromStep is empty when unknown.
+func logTransitionFailed(ctx context.Context, input *TransitionWorkItemInput, actor, fromStep string, err error) {
+	meta := requestMetaFromContext(ctx)
+	log.Warn("work item transition failed",
+		"work_item", input.ID,
+		"transition", input.Body.TransitionID,
+		"from_step", fromStep,
+		"actor", actor,
+		"remote_addr", meta.RemoteAddr,
+		"user_agent", meta.UserAgent,
+		"auth_method", authMethodFromContext(ctx),
+		"err", err)
+}
+
 func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "transition-work-item",
@@ -1024,13 +1048,16 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Transition a work item to a new step",
 		Tags:        []string{"Transitions"},
 	}, func(ctx context.Context, input *TransitionWorkItemInput) (*WorkItemOutput, error) {
+		actor := resolveActorFromContext(ctx, input.Body.ActorAgentID)
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			logTransitionFailed(ctx, input, actor, "", err)
 			return nil, err
 		}
+		fromStep, _ := svc.CurrentStepID(ctx, input.ID)
 		updated, err := svc.TransitionItem(ctx, workflow.TransitionRequest{
 			WorkItemID:   input.ID,
 			TransitionID: input.Body.TransitionID,
-			ActorAgentID: resolveActorFromContext(ctx, input.Body.ActorAgentID),
+			ActorAgentID: actor,
 			ActorRoleID:  input.Body.ActorRoleID,
 			Reason:       input.Body.Reason,
 
@@ -1042,8 +1069,19 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			},
 		})
 		if err != nil {
+			logTransitionFailed(ctx, input, actor, fromStep, err)
 			return nil, mapDomainErr(err)
 		}
+		meta := requestMetaFromContext(ctx)
+		log.Info("work item transitioned",
+			"work_item", input.ID,
+			"transition", input.Body.TransitionID,
+			"from_step", fromStep,
+			"to_step", updated.CurrentStepID,
+			"actor", actor,
+			"remote_addr", meta.RemoteAddr,
+			"user_agent", meta.UserAgent,
+			"auth_method", authMethodFromContext(ctx))
 		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 	})
 
