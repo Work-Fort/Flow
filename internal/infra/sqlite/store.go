@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
+	"sync"
 
 	"github.com/pressly/goose/v3"
-	_ "modernc.org/sqlite"
+	sqlitedrv "modernc.org/sqlite"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -16,40 +18,142 @@ import (
 //go:embed migrations/*.sql
 var embedMigrations embed.FS
 
+// connParams are the driver parameters every Flow SQLite connection uses.
+const connParams = "?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)&_txlock=immediate"
+
 // Store implements domain.Store using SQLite.
 type Store struct {
 	db *sql.DB
 }
 
 // Open creates a new SQLite store, running migrations.
+//
+// An empty dsn or ":memory:" opens a private in-memory database. Those are
+// not migrated one by one: the first in-memory open in the process builds a
+// migrated template once, and every in-memory open copies it with SQLite's
+// online backup, which keeps tests that open many stores fast.
 func Open(dsn string) (*Store, error) {
-	if dsn == "" {
-		dsn = ":memory:"
+	if dsn == "" || dsn == ":memory:" {
+		return openMemory()
 	}
 
-	db, err := sql.Open("sqlite", dsn+"?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", dsn+connParams)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	if dsn == ":memory:" {
-		db.SetMaxOpenConns(1)
-	}
-
-	goose.SetBaseFS(embedMigrations)
-	if err := goose.SetDialect("sqlite3"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("set goose dialect: %w", err)
-	}
-
-	if err := goose.Up(db, "migrations"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("run migrations: %w", err)
-	}
-	if err := backfillKeys(context.Background(), db); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		db.Close()
 		return nil, err
 	}
+	return &Store{db: db}, nil
+}
 
+// migrate brings db up to the latest migration and backfills keys. It uses
+// a goose Provider rather than goose's global state, so concurrent opens do
+// not race.
+func migrate(ctx context.Context, db *sql.DB) error {
+	fsys, err := fs.Sub(embedMigrations, "migrations")
+	if err != nil {
+		return fmt.Errorf("migrations fs: %w", err)
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, fsys)
+	if err != nil {
+		return fmt.Errorf("goose provider: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+	return backfillKeys(ctx, db)
+}
+
+// memTemplate is the process-wide migrated in-memory template. It lives in
+// a named memdb database, which stays alive while conn is held open and can
+// be read by other connections in the process.
+var memTemplate struct {
+	once sync.Once
+	uri  string
+	db   *sql.DB
+	conn *sql.Conn // pinned so the memdb database is never dropped
+	err  error
+}
+
+// templateURI returns the URI of the migrated in-memory template, building
+// it on first use.
+func templateURI() (string, error) {
+	memTemplate.once.Do(func() {
+		ctx := context.Background()
+		const uri = "file:/flow-sqlite-template?vfs=memdb"
+		db, err := sql.Open("sqlite", uri+"&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)&_txlock=immediate")
+		if err != nil {
+			memTemplate.err = fmt.Errorf("open sqlite template: %w", err)
+			return
+		}
+		db.SetMaxOpenConns(1)
+		if err := migrate(ctx, db); err != nil {
+			db.Close()
+			memTemplate.err = fmt.Errorf("sqlite template: %w", err)
+			return
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			db.Close()
+			memTemplate.err = fmt.Errorf("open sqlite template: %w", err)
+			return
+		}
+		memTemplate.uri, memTemplate.db, memTemplate.conn = uri, db, conn
+	})
+	return memTemplate.uri, memTemplate.err
+}
+
+// restorer is the backup API of modernc.org/sqlite's driver connection.
+type restorer interface {
+	NewRestore(srcURI string) (*sqlitedrv.Backup, error)
+}
+
+// openMemory opens a private in-memory database and fills it from the
+// migrated template.
+func openMemory() (*Store, error) {
+	uri, err := templateURI()
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", ":memory:"+connParams)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Each connection to ":memory:" is its own database; keep exactly one
+	// and never let the pool drop it.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	err = conn.Raw(func(dc any) error {
+		r, ok := dc.(restorer)
+		if !ok {
+			return fmt.Errorf("sqlite driver connection %T has no backup API", dc)
+		}
+		bk, err := r.NewRestore(uri)
+		if err != nil {
+			return err
+		}
+		if _, err := bk.Step(-1); err != nil {
+			bk.Finish()
+			return err
+		}
+		return bk.Finish()
+	})
+	conn.Close()
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("restore sqlite template: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
