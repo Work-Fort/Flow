@@ -727,15 +727,16 @@ func (s *Service) ruleLink(ctx context.Context, inst *domain.WorkflowInstance, s
 
 // --- events ---
 
-// upstreamRuleEvent is the rule event of an upstream (Combine feed) event.
-// workflow_run events count as ci events.
-func upstreamRuleEvent(inst *domain.WorkflowInstance, ev *domain.UpstreamEvent) ruleEvent {
+// upstreamRuleEvent is the rule event of an upstream (Combine feed) event,
+// with item (nil when none matched) as its source. workflow_run events count
+// as ci events.
+func upstreamRuleEvent(inst *domain.WorkflowInstance, ev *domain.UpstreamEvent, item *domain.WorkItem) ruleEvent {
 	typ := ev.Type
 	if typ == "workflow_run" {
 		typ = "ci"
 	}
 	return ruleEvent{
-		ID: ev.ID, Trigger: "upstream." + typ + "." + ev.Action,
+		ID: ev.ID, Trigger: "upstream." + typ + "." + ev.Action, Item: item,
 		Fields: map[string]any{
 			"type": typ, "action": ev.Action, "result": ev.Result,
 			"tag": cleanText(ev.Tag, 200), "repo": eventRepo(inst, ev), "upstream_repo": cleanText(ev.UpstreamRepo, 200),

@@ -256,9 +256,19 @@ func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowIn
 				return err
 			}
 		}
+		// The rules see the event's work item as source. A release's item is
+		// found by its commit; it only names the item in the record, and
+		// leaves the release notice's routing alone.
+		item, err := s.upstreamRuleItem(ctx, inst, ev, n)
+		if err != nil {
+			return err
+		}
+		if item != nil && !slices.Contains(rec.WorkItemIDs, item.ID) {
+			rec.WorkItemIDs = append(rec.WorkItemIDs, item.ID)
+		}
 		// Claiming the runs before the event is recorded makes a failed
 		// claim retry the event; a replay finds the claims and runs nothing.
-		if runRules, err = s.fireRules(ctx, inst, upstreamRuleEvent(inst, ev), ""); err != nil {
+		if runRules, err = s.fireRules(ctx, inst, upstreamRuleEvent(inst, ev, item), ""); err != nil {
 			return err
 		}
 	}
@@ -336,4 +346,60 @@ func (s *Service) noticeTargets(ctx context.Context, inst *domain.WorkflowInstan
 		}
 	}
 	return out
+}
+
+// upstreamRuleItem is the work item an upstream event is about, for the
+// rules' source: one of the items the event was routed to (preferring the
+// instance's own), or for a release the item whose commit it is. nil when
+// none matches, such as a tag pushed by hand.
+func (s *Service) upstreamRuleItem(ctx context.Context, inst *domain.WorkflowInstance, ev *domain.UpstreamEvent, n *githubNotice) (*domain.WorkItem, error) {
+	if n != nil && len(n.items) > 0 {
+		var own []*domain.WorkItem
+		for _, it := range n.items {
+			if it != nil && it.InstanceID == inst.ID {
+				own = append(own, it)
+			}
+		}
+		if len(own) == 0 {
+			own = n.items
+		}
+		return newestItem(own), nil
+	}
+	sha := normalizeSHA(ev.CommitSHA)
+	if ev.Type != "release" || sha == "" {
+		return nil, nil
+	}
+	all, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
+	if err != nil {
+		return nil, fmt.Errorf("list work items: %w", err)
+	}
+	// Merge commit first (a merged pull request), then a trunk push's
+	// commit, then a pull request's head (a fast-forward merge).
+	for _, field := range []string{"github_pr_merge_sha", "published_commit", "github_pr_head_sha"} {
+		var tier []*domain.WorkItem
+		for _, it := range all {
+			if normalizeSHA(stringField(it.Fields, field)) == sha {
+				tier = append(tier, it)
+			}
+		}
+		if len(tier) > 0 {
+			return newestItem(tier), nil
+		}
+	}
+	return nil, nil
+}
+
+// newestItem is the most recently updated of items, the greatest ID among
+// equals; nil for none.
+func newestItem(items []*domain.WorkItem) *domain.WorkItem {
+	var best *domain.WorkItem
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		if best == nil || it.UpdatedAt.After(best.UpdatedAt) || (it.UpdatedAt.Equal(best.UpdatedAt) && it.ID > best.ID) {
+			best = it
+		}
+	}
+	return best
 }
