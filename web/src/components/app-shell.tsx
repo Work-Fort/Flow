@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, For, onSettled, Show } from 'solid-js';
+import { createSignal, flush, For, onSettled, Show } from 'solid-js';
 import { flowAPI } from '../client';
-import { parseDeepLinkEvent, parseFlowRoute, type DeepLinkDetail, type FlowNavigationTarget, type Screen } from '../lib/deeplink';
+import {
+  formatFlowRoute,
+  JUMP_PARAMS,
+  parseDeepLinkEvent,
+  parseFlowRoute,
+  type DeepLinkDetail,
+  type FlowNavigationTarget,
+  type Screen,
+} from '../lib/deeplink';
 import { createProjectsStore, type Project } from '../stores/projects';
 import { createVocabulariesStore } from '../stores/vocabularies';
 import type { WorkItem } from '../stores/work-items';
@@ -30,6 +38,9 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   const [selectedWorkItem, setSelectedWorkItem] = createSignal<WorkItem | null>(null);
   const [selectedInstanceId, setSelectedInstanceId] = createSignal<string | null>(null);
   const [milestoneTarget, setMilestoneTarget] = createSignal<{ scope: MilestoneScope | null; id: string | null; seq: number }>({ scope: null, id: null, seq: 0 });
+  // What the milestones screen currently shows, for the URL. Kept apart from
+  // `milestoneTarget` so a user scope change does not remount the view.
+  const [milestoneView, setMilestoneView] = createSignal<{ scope: MilestoneScope | null; id: string | null }>({ scope: null, id: null });
 
   function openWorkItem(id: string | null, item?: WorkItem | null) {
     setSelectedWorkItemId(id);
@@ -40,48 +51,120 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   const { reload: reloadProjects, createProject } = createProjectsStore();
   const { vocabularies } = createVocabulariesStore();
 
+  const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
+  const itemHref = (wi: WorkItem) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
+  const projectScope = (): MilestoneScope | null => {
+    const p = selectedProject();
+    return p ? { scope_type: 'project', scope_id: p.id } : null;
+  };
+
+  /** The navigation target matching what is currently on screen. */
+  function currentTarget(): FlowNavigationTarget {
+    const s = screen();
+    const projectId = selectedProject()?.id;
+    switch (s) {
+      case 'projects':
+        return { screen: s, projectId };
+      case 'work-items': {
+        const workItemId = selectedWorkItemId() ?? undefined;
+        return { screen: s, projectId, workItemId, instanceId: workItemId ? undefined : selectedInstanceId() ?? undefined };
+      }
+      case 'milestones': {
+        const v = milestoneView();
+        const scope = v.scope ?? projectScope();
+        return { screen: s, milestoneId: v.id ?? undefined, scopeType: scope?.scope_type, scopeId: scope?.scope_id };
+      }
+      case 'agents':
+        return { screen: s };
+      case 'audit':
+        return { screen: s, projectId };
+    }
+  }
+
+  function underFlow(pathname: string): boolean {
+    return [base(), '/flow'].some((b) => pathname === b || pathname.startsWith(`${b}/`));
+  }
+
+  /**
+   * Reflects a user navigation in `window.location` (Scope's MFE route-sync
+   * contract, #workfort#1538). Only touches the URL while it is Flow's, and
+   * never for external restores (initial route, deep links, popstate).
+   */
+  function syncUrl(mode: 'push' | 'replace', target?: FlowNavigationTarget) {
+    flush();
+    const next = formatFlowRoute(base(), target ?? currentTarget());
+    const { pathname, search } = window.location;
+    if (next === `${pathname}${search}` || !underFlow(pathname)) return;
+    if (mode === 'push') window.history.pushState(null, '', next);
+    else window.history.replaceState(null, '', next);
+  }
+
+  /** Drops one-shot jump params a host left in Flow's URL. */
+  function stripJumpParams() {
+    const { pathname, search, hash } = window.location;
+    if (!underFlow(pathname)) return;
+    const params = new URLSearchParams(search);
+    if (!JUMP_PARAMS.some((k) => params.has(k))) return;
+    for (const k of JUMP_PARAMS) params.delete(k);
+    const q = params.toString();
+    window.history.replaceState(window.history.state, '', `${pathname}${q ? `?${q}` : ''}${hash}`);
+  }
+
+  let applySeq = 0;
   async function applyTarget(target: FlowNavigationTarget | null) {
     if (!target) return;
+    const seq = ++applySeq;
     setScreen(target.screen);
-    if (target.screen === 'projects' && !target.projectId) {
-      setSelectedProject(null);
-      openWorkItem(null);
+    if (target.screen === 'milestones') {
+      const scope: MilestoneScope =
+        target.scopeType && target.scopeId
+          ? { scope_type: target.scopeType, scope_id: target.scopeId }
+          : { scope_type: 'org', scope_id: 'default' };
+      setMilestoneTarget((t) => ({ scope, id: target.milestoneId ?? null, seq: t.seq + 1 }));
+      setMilestoneView({ scope, id: target.milestoneId ?? null });
       return;
     }
-    if (target.screen === 'milestones') {
-      const scope = target.scopeType && target.scopeId ? { scope_type: target.scopeType, scope_id: target.scopeId } : null;
-      setMilestoneTarget((t) => ({ scope, id: target.milestoneId ?? null, seq: t.seq + 1 }));
-    }
-    if (target.instanceId) setSelectedInstanceId(target.instanceId);
-    if (target.workItemId) {
+    if (target.screen === 'work-items') {
+      setSelectedInstanceId(target.instanceId ?? null);
       // The detail view loads the item itself; open it immediately.
-      openWorkItem(target.workItemId);
-    } else if (target.screen === 'work-items') {
+      openWorkItem(target.workItemId ?? null);
+    } else if (target.screen === 'projects') {
       openWorkItem(null);
     }
-    if (target.projectId) {
-      try {
-        const proj = await flowAPI.get<Project>(`/v1/projects/${encodeURIComponent(target.projectId)}`);
-        setSelectedProject(proj);
-      } catch {
-        // Non-fatal if project is missing or caller is unauthorized.
-      }
+    if (target.screen === 'agents') return;
+    if (!target.projectId) {
+      setSelectedProject(null);
+      return;
+    }
+    if (selectedProject()?.id === target.projectId) return;
+    try {
+      const proj = await flowAPI.get<Project>(`/v1/projects/${encodeURIComponent(target.projectId)}`);
+      // A later navigation (e.g. Back pressed again) wins over this one.
+      if (seq === applySeq) setSelectedProject(proj);
+    } catch {
+      // Non-fatal if project is missing or caller is unauthorized.
     }
   }
 
   onSettled(() => {
-    void applyTarget(parseFlowRoute(props.route));
+    void applyTarget(parseFlowRoute(props.route ?? `${window.location.pathname}${window.location.search}`));
+    stripJumpParams();
 
     const onDeepLink = (ev: Event) => {
       const detail = (ev as CustomEvent<DeepLinkDetail>).detail;
       void applyTarget(parseDeepLinkEvent(detail));
+      stripJumpParams();
+    };
+    const onPopState = () => {
+      void applyTarget(parseFlowRoute(`${window.location.pathname}${window.location.search}`));
     };
     window.addEventListener('workfort:deep-link', onDeepLink);
-    return () => window.removeEventListener('workfort:deep-link', onDeepLink);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('workfort:deep-link', onDeepLink);
+      window.removeEventListener('popstate', onPopState);
+    };
   });
-
-  const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
-  const itemHref = (wi: WorkItem) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
 
   return (
     <>
@@ -96,7 +179,11 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 onClick={(e: MouseEvent) => {
                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                   e.preventDefault();
+                  applySeq++;
                   setScreen(n.screen);
+                  if (n.screen === 'work-items') openWorkItem(null);
+                  if (n.screen === 'milestones') setMilestoneView({ scope: milestoneTarget().scope, id: milestoneTarget().id });
+                  syncUrl('push');
                 }}
               >
                 {n.label}
@@ -124,7 +211,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                     <void-button variant="filled" onClick={() => setCreateOpen(true)}>New Project</void-button>
                   </void-actions>
                 </void-page-head>
-                <ProjectList onSelect={(p) => setSelectedProject(p)} />
+                <ProjectList onSelect={(p) => { setSelectedProject(p); syncUrl('push'); }} />
                 <ProjectCreateDialog
                   open={createOpen()}
                   vocabularies={vocabularies() ?? []}
@@ -139,10 +226,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           >
             <ProjectDetail
               project={selectedProject()!}
-              onBack={() => setSelectedProject(null)}
+              onBack={() => { setSelectedProject(null); syncUrl('push'); }}
               backHref={`${base()}/projects`}
               onUpdated={(p) => { setSelectedProject(p); reloadProjects(); }}
-              onDeleted={() => { setSelectedProject(null); reloadProjects(); }}
+              onDeleted={() => { setSelectedProject(null); reloadProjects(); syncUrl('replace'); }}
             />
           </Show>
         </Show>
@@ -156,11 +243,12 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 projectId={selectedProject()?.id ?? null}
                 projectName={selectedProject()?.name}
                 instanceId={selectedInstanceId()}
-                onInstanceChange={setSelectedInstanceId}
+                onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
                 itemHref={itemHref}
                 onOpenItem={(wi: WorkItem, inst: Instance) => {
                   setSelectedInstanceId(inst.id);
                   openWorkItem(wi.id, wi);
+                  syncUrl('push');
                 }}
               />
             }
@@ -169,7 +257,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               <WorkItemDetail
                 itemId={id}
                 initial={selectedWorkItem()}
-                onBack={() => openWorkItem(null)}
+                onBack={() => { openWorkItem(null); syncUrl('push'); }}
                 backHref={`${base()}/work-items`}
                 onChanged={(wi) => setSelectedWorkItem(wi)}
               />
@@ -181,13 +269,18 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           <Show when={milestoneTarget()} keyed>
             {(t) => (
               <MilestonesView
-                scope={t.scope ?? (selectedProject() ? { scope_type: 'project', scope_id: selectedProject()!.id } : null)}
+                scope={t.scope ?? projectScope()}
                 milestoneId={t.id}
                 itemHref={itemHref}
+                onScopeChange={(scope) => {
+                  setMilestoneView({ scope, id: null });
+                  syncUrl('replace');
+                }}
                 onOpenItem={(wi: WorkItem) => {
                   setSelectedInstanceId(wi.instance_id);
                   openWorkItem(wi.id, wi);
                   setScreen('work-items');
+                  syncUrl('push');
                 }}
               />
             )}

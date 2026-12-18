@@ -113,3 +113,47 @@ export function parseDeepLinkEvent(detail: DeepLinkDetail | null | undefined): F
     : detail.rawRoute;
   return parseFlowRoute(combined);
 }
+
+/** One-shot jump params a host may append; Flow never keeps them in the URL. */
+export const JUMP_PARAMS = ['seq', 'message_id', 'messageId'] as const;
+
+function withQuery(path: string, params: [string, string | undefined | null][]): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of params) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `${path}?${s}` : path;
+}
+
+/**
+ * Formats a Flow navigation target as a URL under `base` (`/flow` or
+ * `/forts/<fort>/flow`). Inverse of {@link parseFlowRoute}: every emitted URL
+ * parses back to the same screen and selection.
+ */
+export function formatFlowRoute(base: string, target: FlowNavigationTarget): string {
+  const enc = encodeURIComponent;
+  switch (target.screen) {
+    case 'projects':
+      return target.projectId ? `${base}/projects/${enc(target.projectId)}` : `${base}/projects`;
+    case 'work-items':
+      if (target.workItemId) {
+        return withQuery(`${base}/work-items/${enc(target.workItemId)}`, [['project_id', target.projectId]]);
+      }
+      return withQuery(`${base}/work-items`, [
+        ['project_id', target.projectId],
+        ['instance_id', target.instanceId],
+      ]);
+    case 'milestones': {
+      if (target.milestoneId) return `${base}/milestones/${enc(target.milestoneId)}`;
+      const { scopeType, scopeId } = target;
+      if (!scopeType || !scopeId || (scopeType === 'org' && scopeId === 'default')) return `${base}/milestones`;
+      return withQuery(`${base}/milestones`, [
+        ['scope_type', scopeType],
+        ['scope_id', scopeId],
+      ]);
+    }
+    case 'agents':
+      return `${base}/agents`;
+    case 'audit':
+      return withQuery(`${base}/audit`, [['project_id', target.projectId]]);
+  }
+}

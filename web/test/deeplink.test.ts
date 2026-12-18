@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
-import { parseFlowRoute, parseDeepLinkEvent } from '../src/lib/deeplink';
+import { formatFlowRoute, parseFlowRoute, parseDeepLinkEvent, type FlowNavigationTarget } from '../src/lib/deeplink';
 
 describe('parseFlowRoute', () => {
   it('parses root and project routes with or without fort prefix', () => {
@@ -86,5 +86,46 @@ describe('parseFlowRoute milestones', () => {
     expect(parseFlowRoute('/flow/milestones?scope_type=org')).toEqual({ screen: 'milestones', scopeType: 'org', scopeId: 'default' });
     expect(parseFlowRoute('/flow/milestones?project_id=prj_1')).toEqual({ screen: 'milestones', scopeType: 'project', scopeId: 'prj_1' });
     expect(parseFlowRoute('/flow/milestones/ms_1')).toEqual({ screen: 'milestones', milestoneId: 'ms_1' });
+  });
+});
+
+describe('formatFlowRoute', () => {
+  const targets: [FlowNavigationTarget, string][] = [
+    [{ screen: 'projects' }, '/projects'],
+    [{ screen: 'projects', projectId: 'prj 1' }, '/projects/prj%201'],
+    [{ screen: 'work-items' }, '/work-items'],
+    [{ screen: 'work-items', projectId: 'prj_1' }, '/work-items?project_id=prj_1'],
+    [{ screen: 'work-items', projectId: 'prj_1', instanceId: 'ins_9' }, '/work-items?project_id=prj_1&instance_id=ins_9'],
+    [{ screen: 'work-items', instanceId: 'ins_9' }, '/work-items?instance_id=ins_9'],
+    [{ screen: 'work-items', workItemId: 'wi_abc' }, '/work-items/wi_abc'],
+    [{ screen: 'work-items', workItemId: 'wi/abc', projectId: 'prj_1' }, '/work-items/wi%2Fabc?project_id=prj_1'],
+    [{ screen: 'milestones' }, '/milestones'],
+    [{ screen: 'milestones', milestoneId: 'ms_1' }, '/milestones/ms_1'],
+    [{ screen: 'milestones', scopeType: 'team', scopeId: 't1' }, '/milestones?scope_type=team&scope_id=t1'],
+    [{ screen: 'milestones', scopeType: 'project', scopeId: 'prj_1' }, '/milestones?scope_type=project&scope_id=prj_1'],
+    [{ screen: 'milestones', scopeType: 'org', scopeId: 'acme' }, '/milestones?scope_type=org&scope_id=acme'],
+    [{ screen: 'agents' }, '/agents'],
+    [{ screen: 'audit' }, '/audit'],
+    [{ screen: 'audit', projectId: 'prj_1' }, '/audit?project_id=prj_1'],
+  ];
+
+  it.each(['/flow', '/forts/main/flow'])('formats every screen under %s', (base) => {
+    for (const [target, suffix] of targets) {
+      expect(formatFlowRoute(base, target)).toBe(`${base}${suffix}`);
+    }
+  });
+
+  it.each(['/flow', '/forts/main/flow'])('round-trips through parseFlowRoute under %s', (base) => {
+    for (const [target] of targets) {
+      const parsed = parseFlowRoute(formatFlowRoute(base, target));
+      expect(parsed).not.toBeNull();
+      // parseFlowRoute fills absent optional keys with undefined.
+      const clean = Object.fromEntries(Object.entries(parsed!).filter(([, v]) => v !== undefined));
+      expect(clean).toEqual(target);
+    }
+  });
+
+  it('omits the default org scope', () => {
+    expect(formatFlowRoute('/flow', { screen: 'milestones', scopeType: 'org', scopeId: 'default' })).toBe('/flow/milestones');
   });
 });
