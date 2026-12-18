@@ -14,7 +14,7 @@ export function ProjectList(props: Props) {
   );
 
   return (
-    <div>
+    <>
       <Show when={projects.loading}>
         <void-stack gap="tight">
           <void-skeleton shape="text" />
@@ -39,21 +39,22 @@ export function ProjectList(props: Props) {
           <void-rows>
             <For each={projects()!}>
               {(p) => (
-                <void-row>
-                  <button type="button" class="flow-row-btn" onClick={() => props.onSelect(p)}>
-                    <void-row-text>
-                      <span>{p.name}</span>
-                      <Show when={p.channel_name}>
-                        <span class="flow-muted">{p.channel_name}</span>
-                      </Show>
-                    </void-row-text>
-                  </button>
+                <void-row data-project={p.id}>
+                  <void-row-text>
+                    <span>{p.name}</span>
+                    <Show when={p.channel_name}>
+                      <span data-void-type="caption">{p.channel_name}</span>
+                    </Show>
+                  </void-row-text>
+                  <void-button variant="ghost" size="sm" aria-label={`Open ${p.name}`} onClick={() => props.onSelect(p)}>
+                    Open
+                  </void-button>
                 </void-row>
               )}
             </For>
           </void-rows>
         </Show>
       </Show>
-    </div>
+    </>
   );
 }

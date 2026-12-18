@@ -2,7 +2,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
-import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
+import { choose, click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
 function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: ReturnType<typeof workItem>[]; milestones?: unknown[] } = {}) {
   const items = opts.items ?? [
@@ -50,7 +50,7 @@ describe('Workspace', () => {
     expect(el.textContent).toContain('Fix bug');
     expect(el.textContent).toContain('Write tests');
     // Instance picker is filtered to the project.
-    expect(el.querySelectorAll('select[aria-label="Workflow instance"] option').length).toBe(1);
+    expect(el.querySelectorAll('void-select[aria-label="Workflow instance"] option').length).toBe(1);
   });
 
   it('honors ui_config precedence and the user toggle (persisted locally)', async () => {
@@ -64,10 +64,11 @@ describe('Workspace', () => {
     expect(headers).toEqual(['Title', 'Step', 'Requirements', 'Plan']);
     expect(el.textContent).toContain('a, b');
 
-    click(el.querySelector('table .flow-link'));
+    click(el.querySelector('table [data-action="open-item"]'));
     expect(opened).toEqual(['wi_1']);
 
-    click(el.querySelector('void-button[data-view="kanban"]'));
+    expect(el.querySelector('void-segmented-control-item[data-view="kanban"]')).not.toBeNull();
+    choose(el.querySelector('void-segmented-control[aria-label="View"]'), 'kanban');
     expect(el.querySelector('[data-lane]')).not.toBeNull();
     expect(localStorage.getItem('flow.workspace.view.ins_1')).toBe('kanban');
   });
@@ -87,7 +88,7 @@ describe('Workspace', () => {
     const el = document.createElement('div');
     render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
-    input(el.querySelector('input[type="search"]') as HTMLInputElement, 'tests');
+    input(el.querySelector('void-input[type="search"]'), 'tests');
     expect(el.textContent).toContain('Write tests');
     expect(el.textContent).not.toContain('Fix bug');
   });
@@ -98,7 +99,7 @@ describe('Workspace', () => {
     render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
     click(el.querySelector('void-button[data-action="new-item"]'));
-    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'Login broken');
+    input(el.querySelector('void-input[name="title"]'), 'Login broken');
     input(el.querySelector('select[name="priority"]') as HTMLSelectElement, 'high');
     click(el.querySelector('void-button[data-action="create-item"]'));
     await tick();

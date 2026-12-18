@@ -52,8 +52,10 @@ export function BotPanel(props: Props) {
   }
 
   return (
-    <div style="margin-top: 1rem;">
-      <h3 style="margin: 0 0 0.5rem;">Bot Identity</h3>
+    <void-section>
+      <void-section-head>
+        <h2>Bot Identity</h2>
+      </void-section-head>
 
       <Show when={revealKey()}>
         <KeyRevealModal
@@ -75,24 +77,25 @@ export function BotPanel(props: Props) {
           <Show
             when={bot()}
             fallback={
-              <div>
-                <p class="flow-muted">No bot configured for this project.</p>
-                <void-button variant="outline" onClick={() => setCreateOpen(true)}>Create Bot</void-button>
-              </div>
+              <void-empty bordered size="sm">
+                <h3>No bot configured</h3>
+                <p>Create a bot to give this project a scoped Flow API identity.</p>
+                <void-actions>
+                  <void-button variant="outline" onClick={() => setCreateOpen(true)}>Create Bot</void-button>
+                </void-actions>
+              </void-empty>
             }
           >
-            <div>
-              <dl class="flow-dl">
-                <dt>Key ID</dt>
-                <dd>{bot()!.api_key_id ?? '—'}</dd>
-                <dt>Roles</dt>
-                <dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd>
+            <void-description-list justify="start">
+              <dl>
+                <div><dt>Key ID</dt><dd>{bot()!.api_key_id ?? '—'}</dd></div>
+                <div><dt>Roles</dt><dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd></div>
               </dl>
-              <void-actions>
-                <void-button variant="ghost" onClick={handleRotate}>Rotate Key</void-button>
-                <void-button variant="ghost" color="error" onClick={() => setDeleteOpen(true)}>Delete Bot</void-button>
-              </void-actions>
-            </div>
+            </void-description-list>
+            <void-actions>
+              <void-button variant="ghost" onClick={handleRotate}>Rotate Key</void-button>
+              <void-button variant="ghost" color="error" onClick={() => setDeleteOpen(true)}>Delete Bot</void-button>
+            </void-actions>
           </Show>
         </Show>
       </Show>
@@ -113,6 +116,6 @@ export function BotPanel(props: Props) {
           <void-button variant="filled" color="error" onClick={handleDelete}>Delete</void-button>
         </void-dialog-actions>
       </void-dialog>
-    </div>
+    </void-section>
   );
 }

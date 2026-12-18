@@ -4,6 +4,7 @@
 // ranked cross-project item list of each milestone.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { DataTable, type DataTableColumn } from './primitives/data-table';
+import { ItemLink } from './primitives/item-link';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { MilestoneCompleteDialog, MilestoneEditDialog } from './milestone-dialogs';
 import { errorText } from '../lib/errors';
@@ -21,7 +22,7 @@ import {
 } from '../stores/milestones';
 import { createProjectsStore } from '../stores/projects';
 import { fetchTemplate, stepName, type Template } from '../stores/templates';
-import type { WorkItem } from '../stores/work-items';
+import { workItemPath, type WorkItem } from '../stores/work-items';
 
 export interface MilestoneScope {
   scope_type: MilestoneScopeType;
@@ -34,6 +35,8 @@ interface Props {
   /** Milestone to focus (deep link); its scope wins over `scope`. */
   milestoneId?: string | null;
   onOpenItem: (item: WorkItem) => void;
+  /** Link target of an item (open in a new tab); defaults to its canonical path. */
+  itemHref?: (item: WorkItem) => string;
 }
 
 interface ItemContext {
@@ -174,19 +177,20 @@ export function MilestonesView(props: Props) {
     {
       key: 'rank',
       label: '#',
-      render: (i) => <span class="flow-muted">{itemsOfFor(i).findIndex((x) => x.id === i.id) + 1}</span>,
+      render: (i) => <span data-void-type="caption">{itemsOfFor(i).findIndex((x) => x.id === i.id) + 1}</span>,
     },
     {
       key: 'title',
       label: 'Title',
+      stack: 'title',
       render: (i) => (
-        <button type="button" class="flow-link" onClick={() => props.onOpenItem(i)}>
+        <ItemLink href={props.itemHref?.(i) ?? workItemPath(i.id)} label={`Open ${i.title || i.id}`} onOpen={() => props.onOpenItem(i)}>
           {i.title || i.id}
-        </button>
+        </ItemLink>
       ),
     },
     { key: 'project', label: 'Project', render: (i) => <span>{projectName(i.instance_id)}</span> },
-    { key: 'instance', label: 'Workflow', render: (i) => <span class="flow-muted">{instanceName(i.instance_id)}</span> },
+    { key: 'instance', label: 'Workflow', render: (i) => <span data-void-type="caption">{instanceName(i.instance_id)}</span> },
     {
       key: 'step',
       label: 'Step',
@@ -204,48 +208,44 @@ export function MilestonesView(props: Props) {
     const p = () => progress(m.id);
     const pct = () => (p().total === 0 ? 0 : Math.round((p().done / p().total) * 100));
     return (
-      <span class="flow-progress" data-progress={m.id}>
-        <span class="flow-progress-track" role="progressbar" aria-label={`${m.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct()}>
-          <span class="flow-progress-fill" style={{ width: `${pct()}%` }} />
-        </span>
-        <span class="flow-muted">{p().done}/{p().total} done</span>
-      </span>
+      <void-stack gap="tight" data-progress={m.id}>
+        <void-progress size="sm" color={pct() === 100 ? 'success' : 'default'} value={pct()} max={100} aria-label={`${m.name} progress`}></void-progress>
+        <span data-void-type="caption">{p().done}/{p().total} done</span>
+      </void-stack>
     );
   }
 
   function meta(m: Milestone) {
     return (
       <>
-        <span class="flow-muted">{m.key}</span>
+        <span>{m.key}</span>
         <Show when={m.target_date}>
-          <span class="flow-muted"> · target {formatDate(m.target_date)}</span>
+          <span> · target {formatDate(m.target_date)}</span>
         </Show>
-        {' '}
-        {progressBar(m)}
       </>
     );
   }
 
   function body(m: Milestone) {
     return () => (
-      <div class="flow-milestone-body">
+      <>
         <Show when={m.description}>
-          <p class="flow-milestone-desc">{m.description}</p>
+          <p>{m.description}</p>
         </Show>
         <DataTable label={`${m.name} items`} columns={itemColumns} rows={itemsOf(m.id)} rowKey={(i) => i.id} emptyText="No items planned in this milestone" />
-      </div>
+      </>
     );
   }
 
   function activeActions(m: Milestone) {
     const idx = () => active().findIndex((x) => x.id === m.id);
     return (
-      <span class="flow-plan-controls">
-        <button type="button" class="flow-icon-btn" data-action="ms-up" aria-label={`Rank ${m.name} higher`} title="Rank higher" disabled={busy() || idx() <= 0} onClick={() => reorder(active(), m, -1)}>↑</button>
-        <button type="button" class="flow-icon-btn" data-action="ms-down" aria-label={`Rank ${m.name} lower`} title="Rank lower" disabled={busy() || idx() >= active().length - 1} onClick={() => reorder(active(), m, 1)}>↓</button>
+      <>
+        <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Rank ${m.name} higher`} title="Rank higher" disabled={busy() || idx() <= 0} onClick={() => reorder(active(), m, -1)}>↑</void-button>
+        <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Rank ${m.name} lower`} title="Rank lower" disabled={busy() || idx() >= active().length - 1} onClick={() => reorder(active(), m, 1)}>↓</void-button>
         <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
         <void-button size="sm" variant="outline" color="success" data-action="complete" disabled={busy()} onClick={() => setCompleting(m)}>Complete</void-button>
-      </span>
+      </>
     );
   }
 
@@ -253,25 +253,25 @@ export function MilestonesView(props: Props) {
     const idx = () => planned().findIndex((x) => x.id === m.id);
     const at = () => activateAt()[m.id] ?? active().length + 1;
     return (
-      <span class="flow-plan-controls">
-        <button type="button" class="flow-icon-btn" data-action="ms-up" aria-label={`Move ${m.name} up`} title="Move up" disabled={busy() || idx() <= 0} onClick={() => reorder(planned(), m, -1)}>↑</button>
-        <button type="button" class="flow-icon-btn" data-action="ms-down" aria-label={`Move ${m.name} down`} title="Move down" disabled={busy() || idx() >= planned().length - 1} onClick={() => reorder(planned(), m, 1)}>↓</button>
+      <>
+        <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Move ${m.name} up`} title="Move up" disabled={busy() || idx() <= 0} onClick={() => reorder(planned(), m, -1)}>↑</void-button>
+        <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Move ${m.name} down`} title="Move down" disabled={busy() || idx() >= planned().length - 1} onClick={() => reorder(planned(), m, 1)}>↓</void-button>
         <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
-        <select
-          class="flow-select flow-select--sm"
-          aria-label={`Activation rank for ${m.name}`}
-          data-action="activate-position"
-          onChange={(e: Event) => setActivateAt((o) => ({ ...o, [m.id]: Number((e.target as HTMLSelectElement).value) }))}
-        >
-          <For each={Array.from({ length: active().length + 1 }, (_, i) => i + 1)}>
-            {(n) => <option value={n} selected={n === at()}>as #{n}</option>}
-          </For>
-        </select>
+        <void-select size="sm" aria-label={`Activation rank for ${m.name}`}>
+          <select
+            data-action="activate-position"
+            onChange={(e: Event) => setActivateAt((o) => ({ ...o, [m.id]: Number((e.target as HTMLSelectElement).value) }))}
+          >
+            <For each={Array.from({ length: active().length + 1 }, (_, i) => i + 1)}>
+              {(n) => <option value={n} selected={n === at()}>as #{n}</option>}
+            </For>
+          </select>
+        </void-select>
         <void-button size="sm" variant="outline" color="info" data-action="activate" disabled={busy()} onClick={() => void run(() => milestonesAPI.activate(m.id, at()))}>
           Activate
         </void-button>
         <void-button size="sm" variant="ghost" data-action="complete" disabled={busy()} onClick={() => setCompleting(m)}>Complete</void-button>
-      </span>
+      </>
     );
   }
 
@@ -284,6 +284,7 @@ export function MilestonesView(props: Props) {
         badge: `#${m.position}`,
         tone: 'accent',
         meta: meta(m),
+        detail: progressBar(m),
         actions: activeActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,
@@ -303,6 +304,7 @@ export function MilestonesView(props: Props) {
         title: m.name,
         badge: 'planned',
         meta: meta(m),
+        detail: progressBar(m),
         actions: plannedActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,
@@ -325,7 +327,7 @@ export function MilestonesView(props: Props) {
                 <void-row data-milestone={m.id}>
                   <void-row-text>
                     <span>{m.name}</span>
-                    <span class="flow-muted">{m.key}{m.completed_at ? ` · completed ${formatDate(m.completed_at)}` : ''}</span>
+                    <span data-void-type="caption">{m.key}{m.completed_at ? ` · completed ${formatDate(m.completed_at)}` : ''}</span>
                   </void-row-text>
                   {progressBar(m)}
                 </void-row>
@@ -341,17 +343,19 @@ export function MilestonesView(props: Props) {
   const scopeOthers = () => milestones().filter((m) => m.status !== 'completed' && m.id !== completing()?.id);
 
   return (
-    <div class="flow-milestones">
-      <div class="flow-header">
-        <h1 style="margin: 0;">Milestones</h1>
-        <void-button variant="filled" data-action="new-milestone" onClick={() => { setEditing(null); setEditOpen(true); }}>
-          New Milestone
-        </void-button>
-      </div>
-      <div class="view-shell-toolbar" role="toolbar" aria-label="Milestone scope">
+    <>
+      <void-page-head>
+        <h1>Milestones</h1>
+        <p>{scopeName(scope())}</p>
+        <void-actions>
+          <void-button variant="filled" data-action="new-milestone" onClick={() => { setEditing(null); setEditOpen(true); }}>
+            New Milestone
+          </void-button>
+        </void-actions>
+      </void-page-head>
+      <void-toolbar label="Milestone scope">
+        <void-select size="sm" aria-label="Scope">
         <select
-          class="flow-select"
-          aria-label="Scope"
           value={scopeKey(scope())}
           onChange={(e: Event) => {
             setFocus(null);
@@ -372,8 +376,8 @@ export function MilestonesView(props: Props) {
             </optgroup>
           </Show>
         </select>
-        <span class="flow-muted">{scopeName(scope())}</span>
-      </div>
+        </void-select>
+      </void-toolbar>
 
       <Show when={error()}>
         <void-banner color="error" data-testid="milestone-error">
@@ -432,6 +436,6 @@ export function MilestonesView(props: Props) {
         }}
         onClose={() => setCompleting(null)}
       />
-    </div>
+    </>
   );
 }

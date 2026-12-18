@@ -59,10 +59,14 @@ export function ScheduledWakes(props: Props) {
 
   return (
     <Show when={schedules().length > 0 || !!data.error || error()}>
-      <section class="flow-detail-section" aria-label="Scheduled wakes" data-testid="scheduled-wakes">
-        <h3>Scheduled wakes</h3>
+      <void-section aria-label="Scheduled wakes" data-testid="scheduled-wakes">
+        <void-section-head>
+          <h2>Scheduled wakes</h2>
+        </void-section-head>
         <Show when={!!data.error}>
-          <p class="flow-muted" data-testid="schedules-error">Could not load scheduled wakes: {errorText(data.error)}</p>
+          <void-alert color="warning" data-testid="schedules-error">
+            <void-alert-description>Could not load scheduled wakes: {errorText(data.error)}</void-alert-description>
+          </void-alert>
         </Show>
         <Show when={error()}>
           <void-banner color="error">
@@ -77,38 +81,41 @@ export function ScheduledWakes(props: Props) {
               return (
                 <void-row data-schedule={s.id}>
                   <void-row-text>
-                    <span class="flow-wake-title">
-                      <span>{s.name || s.id}</span>
+                    <span>
+                      {s.name || s.id}
                       <Show when={isTimedWake(s)}>
+                        {' '}
                         <void-badge size="sm" variant="outline" color="notice" data-cue="timed-wake" title="Managed by the step's timed_wake">
                           timed wake
                         </void-badge>
                       </Show>
+                      {' '}
                       <void-badge size="sm" color={status().color} variant={scheduleStatus(s) === 'disabled' ? 'outline' : undefined} data-testid="schedule-status">
                         {status().label}
                       </void-badge>
                       <Show when={s.only_in_step_id}>
+                        {' '}
                         <void-badge size="sm" variant="outline" data-cue="only-in-step" title="Cancelled when the item leaves this step">
                           only in {props.stepName(s.only_in_step_id!)}
                         </void-badge>
                       </Show>
                     </span>
-                    <span class="flow-muted flow-wake-meta">
+                    <span data-void-type="caption">
                       <Show when={nextAt()}>
                         <span data-testid="schedule-next">
                           Next <Time iso={nextAt()} />
                         </span>
                       </Show>
                       <Show when={cadence(s)}>
-                        <span>{cadence(s)}</span>
+                        <span>{` · ${cadence(s)}`}</span>
                       </Show>
                       <Show when={s.last_fired_at}>
                         <span data-testid="schedule-fired">
-                          Fired <Time iso={s.last_fired_at} />
+                          {' · '}Fired <Time iso={s.last_fired_at} />
                         </span>
                       </Show>
                       <span data-testid="schedule-target">
-                        → {s.agent_id || s.target || 'no target'}
+                        {' → '}{s.agent_id || s.target || 'no target'}
                       </span>
                     </span>
                   </void-row-text>
@@ -127,7 +134,7 @@ export function ScheduledWakes(props: Props) {
             }}
           </For>
         </void-rows>
-      </section>
+      </void-section>
     </Show>
   );
 }

@@ -12,11 +12,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.23.0
-        version: 0.23.0
+        specifier: 0.40.0
+        version: 0.40.0
       '@voidable/ui':
-        specifier: 0.23.0
-        version: 0.23.0(lit@3.3.3)(solid-js@2.0.5)
+        specifier: 0.40.0
+        version: 0.40.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -349,14 +349,15 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@voidable/theme@0.23.0':
-    resolution: {integrity: sha512-8hABX5bbWDoqLLk4Y47wwMvo1wT/sHIHQDyr/BnD3kjwLbh2EEk7A3pfROF/aHCJYLlI1PQvLlBELQ3sqbXGJg==}
+  '@voidable/theme@0.40.0':
+    resolution: {integrity: sha512-NfUnyx7SuGK/sKhjXR1nZBQbHDBj4NDtKpWDGg2axFaTSke+wV14I0HXnTTaKYp7Hu6Mf8vKOoC4H5OEitma7A==}
 
-  '@voidable/ui@0.23.0':
-    resolution: {integrity: sha512-HjcxIpW1jDnYoZ+a0DNJiIhfS5k01qucCfasR9tBh3zhut7XFixN0zwoKQiPQcR+mUk5hmuh0fC1z6V6ElFvvw==}
+  '@voidable/ui@0.40.0':
+    resolution: {integrity: sha512-BxmCW23bXoEiNDw9pM/DVRfTErQ3LUDldTqW/MzkqguODB9J1exPykvDhjg2dmcV6u+Q0zpe1Be+canNFollAw==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
+      '@solidjs/web': '>=2.0.0'
       '@types/react': '>=19'
       lit: ^3.3.0
       solid-js: '>=1.8.0'
@@ -366,6 +367,8 @@ packages:
       '@angular/core':
         optional: true
       '@angular/forms':
+        optional: true
+      '@solidjs/web':
         optional: true
       '@types/react':
         optional: true
@@ -1187,12 +1190,13 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@voidable/theme@0.23.0': {}
+  '@voidable/theme@0.40.0': {}
 
-  '@voidable/ui@0.23.0(lit@3.3.3)(solid-js@2.0.5)':
+  '@voidable/ui@0.40.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
+      '@solidjs/web': 2.0.5(solid-js@2.0.5)
       solid-js: 2.0.5
 
   adm-zip@0.6.1: {}

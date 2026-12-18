@@ -59,10 +59,10 @@ describe('WorkItemDetail', () => {
     await tick();
     expect(disabled(button(el, '[data-action="save"]'))).toBe(true);
 
-    input(el.querySelector('textarea[name="description"]') as HTMLTextAreaElement, '');
+    input(el.querySelector('void-textarea[name="description"]'), '');
     input(el.querySelector('select[name="priority"]') as HTMLSelectElement, 'critical');
-    input(el.querySelector('[data-field="requirements"] textarea') as HTMLTextAreaElement, 'a\nb\nc');
-    click(el.querySelector('[data-field="ad_hoc"] .field-editor-remove'));
+    input(el.querySelector('[data-field="requirements"] void-textarea'), 'a\nb\nc');
+    click(el.querySelector('[data-field="ad_hoc"] [data-action="remove-field"]'));
     click(button(el, '[data-action="save"]'));
     await tick();
 
@@ -81,7 +81,7 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'Renamed');
+    input(el.querySelector('void-input[name="title"]'), 'Renamed');
     click(button(el, '[data-action="save"]'));
     await tick();
     const banner = el.querySelector('[data-testid="conflict"]');
@@ -90,7 +90,7 @@ describe('WorkItemDetail', () => {
     click(banner!.querySelector('void-button'));
     await tick();
     expect(el.querySelector('[data-testid="conflict"]')).toBeNull();
-    expect((el.querySelector('input[name="title"]') as HTMLInputElement).value).toBe('Fix bug');
+    expect(el.querySelector('void-input[name="title"]')!.getAttribute('value')).toBe('Fix bug');
     expect(calls.filter((c) => c.url === '/v1/items/wi_1' && c.method === 'GET').length).toBe(2);
   });
 
@@ -119,7 +119,7 @@ describe('WorkItemDetail', () => {
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
     const close = () => button(el, '[data-transition="trn_close"]');
-    const reason = el.querySelector('.flow-comment') as HTMLInputElement;
+    const reason = el.querySelector('void-input[data-action="comment"]');
     expect(disabled(close())).toBe(true);
     expect(disabled(button(el, '[data-transition="trn_start"]'))).toBe(false);
     input(reason, '  ');

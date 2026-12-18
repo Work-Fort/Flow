@@ -5,7 +5,7 @@ import { useBusy } from '../lib/busy';
 import type { FieldHint } from '../lib/ui-config';
 import { milestoneLabel, type Milestone } from '../stores/milestones';
 import { PRIORITIES, type Bucket, type CreateWorkItemBody, type Priority } from '../stores/work-items';
-import { listen } from '../lib/events';
+import { eventChecked, eventValue, listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -84,87 +84,92 @@ export function QuickCreateDialog(props: Props) {
       <void-dialog-title>New item{props.instanceName ? ` — ${props.instanceName}` : ''}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open}>
-          <form class="flow-form" onSubmit={submit}>
-            <label class="flow-form-label">
-              Title
-              <input
-                type="text"
-                name="title"
-                required
-                autofocus
-                placeholder="Short summary"
-                value={title()}
-                onInput={(e: Event) => setTitle((e.target as HTMLInputElement).value)}
-              />
-            </label>
-            <label class="flow-form-label">
-              Description
-              <textarea
-                name="description"
-                rows={4}
-                value={description()}
-                onInput={(e: Event) => setDescription((e.target as HTMLTextAreaElement).value)}
-              />
-            </label>
-            <label class="flow-form-label">
-              Priority
-              <select
-                name="priority"
-                value={priority()}
-                onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value as Priority)}
-              >
-                <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
-              </select>
-            </label>
-            <div class="flow-form-row" role="group" aria-label="Planning">
-              <label class="flow-form-label">
-                Milestone
-                <select
-                  name="milestone_id"
-                  value={milestoneId()}
-                  disabled={icebox()}
-                  onChange={(e: Event) => setMilestoneId((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="">Unassigned</option>
-                  <For each={openMilestones()}>
-                    {(m) => (
-                      <option value={m.id} selected={m.id === milestoneId()}>
-                        {milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''} · {m.scope_type}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
-              <label class="flow-form-label">
-                Rank
-                <select
-                  name="placement"
-                  value={placeTop() ? 'top' : 'bottom'}
-                  onChange={(e: Event) => setPlaceTop((e.target as HTMLSelectElement).value === 'top')}
-                >
-                  <option value="bottom">Bottom of group</option>
-                  <option value="top">Top of group</option>
-                </select>
-              </label>
-              <label class="flow-check">
-                <input
-                  type="checkbox"
+          <form onSubmit={submit}>
+            <void-stack gap="stack">
+              <void-field label="Title" required>
+                <void-input
+                  name="title"
+                  required
+                  autofocus
+                  placeholder="Short summary"
+                  value={title()}
+                  ref={listen('void-input', (e: Event) => setTitle(eventValue(e)))}
+                ></void-input>
+              </void-field>
+              <void-field label="Description">
+                <void-textarea
+                  name="description"
+                  rows={4}
+                  autosize
+                  value={description()}
+                  ref={listen('void-input', (e: Event) => setDescription(eventValue(e)))}
+                ></void-textarea>
+              </void-field>
+              <void-field label="Priority">
+                <void-select>
+                  <select
+                    name="priority"
+                    value={priority()}
+                    onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value as Priority)}
+                  >
+                    <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
+                  </select>
+                </void-select>
+              </void-field>
+              <void-stack gap="inside" role="group" aria-label="Planning">
+                <void-split>
+                  <void-field label="Milestone">
+                    <void-select>
+                      <select
+                        name="milestone_id"
+                        value={milestoneId()}
+                        disabled={icebox()}
+                        onChange={(e: Event) => setMilestoneId((e.target as HTMLSelectElement).value)}
+                      >
+                        <option value="">Unassigned</option>
+                        <For each={openMilestones()}>
+                          {(m) => (
+                            <option value={m.id} selected={m.id === milestoneId()}>
+                              {milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''} · {m.scope_type}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </void-select>
+                  </void-field>
+                  <void-field label="Rank">
+                    <void-select>
+                      <select
+                        name="placement"
+                        value={placeTop() ? 'top' : 'bottom'}
+                        onChange={(e: Event) => setPlaceTop((e.target as HTMLSelectElement).value === 'top')}
+                      >
+                        <option value="bottom">Bottom of group</option>
+                        <option value="top">Top of group</option>
+                      </select>
+                    </void-select>
+                  </void-field>
+                </void-split>
+                <void-checkbox
                   name="icebox"
                   checked={icebox()}
-                  onChange={(e: Event) => setIcebox((e.target as HTMLInputElement).checked)}
-                />
-                Icebox (park it; it can't be started until un-iceboxed)
-              </label>
-            </div>
-            <details>
-              <summary class="flow-muted">Fields</summary>
-              <FieldEditor value={fields()} hints={props.hints} onChange={setFields} onValidityChange={setFieldsValid} />
-            </details>
-            <Show when={error()}>
-              <void-banner color="error">
-                <void-banner-description>{error()}</void-banner-description>
-              </void-banner>
-            </Show>
+                  ref={listen('void-change', (e: Event) => setIcebox(eventChecked(e)))}
+                >
+                  Icebox (park it; it can't be started until un-iceboxed)
+                </void-checkbox>
+              </void-stack>
+              <void-collapsible>
+                <void-collapsible-trigger>Fields</void-collapsible-trigger>
+                <void-collapsible-content>
+                  <FieldEditor value={fields()} hints={props.hints} onChange={setFields} onValidityChange={setFieldsValid} />
+                </void-collapsible-content>
+              </void-collapsible>
+              <Show when={error()}>
+                <void-banner color="error">
+                  <void-banner-description>{error()}</void-banner-description>
+                </void-banner>
+              </Show>
+            </void-stack>
           </form>
         </Show>
       </void-dialog-body>

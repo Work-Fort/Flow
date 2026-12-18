@@ -5,12 +5,15 @@ import { useBusy } from '../lib/busy';
 import type { PatchProjectBody, Project } from '../stores/projects';
 import { BotPanel } from './bot-panel';
 import { RetentionControls } from './retention-controls';
-import { listen } from '../lib/events';
+import { eventValue, listen } from '../lib/events';
 
 interface Props {
   project: Project;
   onUpdated: (p: Project) => void;
   onDeleted: () => void;
+  onBack: () => void;
+  /** Link target of the "Projects" breadcrumb. */
+  backHref?: string;
 }
 
 const RETENTION_OPTIONS = [
@@ -62,38 +65,53 @@ export function ProjectDetail(props: Props) {
     props.onDeleted();
   }
 
-  function inputVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
-  }
-
-  function selectVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
-  }
-
   return (
-    <div>
-      <div class="flow-header">
-        <h2 style="margin: 0;">{props.project.name}</h2>
+    <>
+      <void-page-head>
+        <void-breadcrumbs landmark="none" aria-label="Breadcrumb">
+          <void-breadcrumbs-list>
+            <void-breadcrumbs-item>
+              <a
+                href={props.backHref ?? '/flow/projects'}
+                onClick={(e: MouseEvent) => {
+                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  props.onBack();
+                }}
+              >
+                Projects
+              </a>
+            </void-breadcrumbs-item>
+            <void-breadcrumbs-item aria-current="page">{props.project.name}</void-breadcrumbs-item>
+          </void-breadcrumbs-list>
+        </void-breadcrumbs>
+        <h1>{props.project.name}</h1>
+        <Show when={props.project.description}>
+          <p>{props.project.description}</p>
+        </Show>
         <void-actions>
           <void-button variant="ghost" onClick={openEdit}>Edit</void-button>
           <void-button variant="ghost" color="error" onClick={() => setConfirmDelete(true)}>
             Delete
           </void-button>
         </void-actions>
-      </div>
+      </void-page-head>
 
-      <Show when={props.project.description}>
-        <p class="flow-muted">{props.project.description}</p>
-      </Show>
-
-      <dl class="flow-dl">
-        <dt>Channel</dt>
-        <dd>{props.project.channel_name ?? '—'}</dd>
-        <dt>Vocabulary</dt>
-        <dd>{props.project.vocabulary_id ?? '—'}</dd>
-        <dt>Retention</dt>
-        <dd>{props.project.retention_days != null ? `${props.project.retention_days} days` : 'Permanent'}</dd>
-      </dl>
+      <void-section>
+        <void-section-head>
+          <h2>Details</h2>
+        </void-section-head>
+        <void-description-list justify="start">
+          <dl>
+            <div><dt>Channel</dt><dd>{props.project.channel_name ?? '—'}</dd></div>
+            <div><dt>Vocabulary</dt><dd>{props.project.vocabulary_id ?? '—'}</dd></div>
+            <div>
+              <dt>Retention</dt>
+              <dd>{props.project.retention_days != null ? `${props.project.retention_days} days` : 'Permanent'}</dd>
+            </div>
+          </dl>
+        </void-description-list>
+      </void-section>
 
       <BotPanel projectId={props.project.id} />
 
@@ -110,21 +128,19 @@ export function ProjectDetail(props: Props) {
               <void-input
                 placeholder="Project name"
                 value={name()}
-                ref={listen('void-input', (e: Event) => setName(inputVal(e)))}
-                onInput={(e: Event) => setName(inputVal(e))}
-              />
+                ref={listen('void-input', (e: Event) => setName(eventValue(e)))}
+              ></void-input>
             </void-field>
             <void-field label="Description">
               <void-input
                 placeholder="Description"
                 value={description()}
-                ref={listen('void-input', (e: Event) => setDescription(inputVal(e)))}
-                onInput={(e: Event) => setDescription(inputVal(e))}
-              />
+                ref={listen('void-input', (e: Event) => setDescription(eventValue(e)))}
+              ></void-input>
             </void-field>
             <void-field label="Audit retention">
-              <void-select value={retentionDays()} ref={listen('void-change', (e: Event) => setRetentionDays(selectVal(e)))}>
-                <select value={retentionDays()} onChange={(e: Event) => setRetentionDays(selectVal(e))}>
+              <void-select>
+                <select value={retentionDays()} onChange={(e: Event) => setRetentionDays((e.target as HTMLSelectElement).value)}>
                   {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
                 </select>
               </void-select>
@@ -147,6 +163,6 @@ export function ProjectDetail(props: Props) {
           <void-button variant="filled" color="error" onClick={handleDelete}>Delete</void-button>
         </void-dialog-actions>
       </void-dialog>
-    </div>
+    </>
   );
 }

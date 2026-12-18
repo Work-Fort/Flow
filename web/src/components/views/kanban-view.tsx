@@ -60,9 +60,11 @@ export function KanbanView(props: WorkspaceViewProps) {
   });
 
   return (
-    <div class="flow-board">
+    <void-stack gap="inside">
       <Show when={activeOnly() && active().length > 1}>
-        <FilterPills label="Active milestone" options={pills()} value={selectedPill()} onChange={setPill} />
+        <void-toolbar label="Milestone filter">
+          <FilterPills label="Active milestone" options={pills()} value={selectedPill()} onChange={setPill} />
+        </void-toolbar>
       </Show>
       <SwimlaneBoard
         label={`${props.template.name} board`}
@@ -73,40 +75,46 @@ export function KanbanView(props: WorkspaceViewProps) {
         renderCard={(item: WorkItem) => {
           const m = () => (item.milestone_id ? milestoneById().get(item.milestone_id) : undefined);
           return (
-            <article class="flow-card" data-item={item.id}>
-              <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
-                {item.title || item.id}
-              </button>
-              <div class="flow-card-meta">
-                <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
-                  <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
-                    below cutline
-                  </void-badge>
-                </Show>
-                <Show when={item.bucket === 'icebox'}>
-                  <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
-                </Show>
-                <Show when={m() && !(activeOnly() && selectedPill() !== ALL_ACTIVE)}>
-                  <void-badge size="sm" variant="outline" color={m()!.status === 'active' ? 'info' : 'default'} data-milestone={m()!.id}>
-                    {milestoneLabel(m()!)}
-                  </void-badge>
-                </Show>
-                <For each={cardFields()}>
-                  {(key) => (
-                    <Show when={key === 'priority'} fallback={
-                      <Show when={itemText(item, key) !== '—'}>
-                        <span class="flow-muted" title={columnLabel(key)}>{itemText(item, key)}</span>
+            <void-card padding="sm" data-item={item.id}>
+              <void-card-header>
+                <void-card-title>
+                  <button type="button" onClick={() => props.openItem(item)}>
+                    {item.title || item.id}
+                  </button>
+                </void-card-title>
+              </void-card-header>
+              <void-card-body>
+                <void-actions>
+                  <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
+                    <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
+                      below cutline
+                    </void-badge>
+                  </Show>
+                  <Show when={item.bucket === 'icebox'}>
+                    <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
+                  </Show>
+                  <Show when={m() && !(activeOnly() && selectedPill() !== ALL_ACTIVE)}>
+                    <void-badge size="sm" variant="outline" color={m()!.status === 'active' ? 'info' : 'default'} data-milestone={m()!.id}>
+                      {milestoneLabel(m()!)}
+                    </void-badge>
+                  </Show>
+                  <For each={cardFields()}>
+                    {(key) => (
+                      <Show when={key === 'priority'} fallback={
+                        <Show when={itemText(item, key) !== '—'}>
+                          <span data-void-type="caption" title={columnLabel(key)}>{itemText(item, key)}</span>
+                        </Show>
+                      }>
+                        <void-badge size="sm" variant="outline" color={priorityColor(item.priority)}>{item.priority}</void-badge>
                       </Show>
-                    }>
-                      <void-badge size="sm" variant="outline" color={priorityColor(item.priority)}>{item.priority}</void-badge>
-                    </Show>
-                  )}
-                </For>
-              </div>
-            </article>
+                    )}
+                  </For>
+                </void-actions>
+              </void-card-body>
+            </void-card>
           );
         }}
       />
-    </div>
+    </void-stack>
   );
 }

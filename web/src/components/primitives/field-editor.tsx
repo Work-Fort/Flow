@@ -6,6 +6,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { emptyValueFor, fieldText, jsonEqual, kindForField, parseFieldText, type FieldKind } from '../../lib/fields';
 import { FIELD_HINT_TYPES, type FieldHint } from '../../lib/ui-config';
+import { eventChecked, eventValue, listen } from '../../lib/events';
 
 export interface FieldEditorProps {
   value: Record<string, unknown>;
@@ -77,9 +78,9 @@ export function FieldEditor(props: FieldEditorProps) {
   }
 
   return (
-    <div class="field-editor">
+    <void-stack gap="stack">
       <Show when={keys().length === 0}>
-        <p class="field-editor-empty">No fields</p>
+        <span data-void-type="caption">No fields</span>
       </Show>
       <For each={keys()}>
         {(key) => {
@@ -87,78 +88,77 @@ export function FieldEditor(props: FieldEditorProps) {
           const present = () => key in props.value;
           const kind = () => kindForField(key, props.value[key], props.hints);
           return (
-            <div class="field-editor-row" data-field={key}>
-              <label class="field-editor-label" for={`fe-${key}`}>
-                {hint()?.label ?? key}
-                <Show when={!hint()}>
-                  <span class="field-editor-kind">{KIND_LABELS[kind()]}</span>
-                </Show>
-              </label>
-              <div class="field-editor-control">
-                <FieldControl
-                  id={`fe-${key}`}
-                  kind={kind()}
-                  hint={hint()}
-                  value={props.value[key]}
-                  disabled={props.disabled}
-                  onValue={(v) => set(key, v)}
-                  onValidity={(ok) => markValid(key, ok)}
-                />
-                <Show when={hint()?.description}>
-                  <span class="field-editor-help">{hint()!.description}</span>
-                </Show>
-              </div>
+            <void-stack gap="tight" data-field={key}>
+              <FieldControl
+                label={hint()?.label ?? key}
+                helper={hint()?.description ?? (hint() ? undefined : KIND_LABELS[kind()])}
+                kind={kind()}
+                hint={hint()}
+                value={props.value[key]}
+                disabled={props.disabled}
+                onValue={(v) => set(key, v)}
+                onValidity={(ok) => markValid(key, ok)}
+              />
               <Show when={present()}>
-                <button
-                  type="button"
-                  class="field-editor-remove"
-                  aria-label={`Remove ${key}`}
-                  disabled={props.disabled}
-                  onClick={() => remove(key)}
-                >
-                  ×
-                </button>
+                <void-actions justify="end">
+                  <void-button
+                    variant="ghost"
+                    size="sm"
+                    color="error"
+                    data-action="remove-field"
+                    aria-label={`Remove ${key}`}
+                    disabled={props.disabled}
+                    onClick={() => remove(key)}
+                  >
+                    Remove
+                  </void-button>
+                </void-actions>
               </Show>
-            </div>
+            </void-stack>
           );
         }}
       </For>
-      <div class="field-editor-add">
-        <input
-          type="text"
-          aria-label="New field name"
-          placeholder="new_field"
-          value={newKey()}
-          disabled={props.disabled}
-          onInput={(e: Event) => setNewKey((e.target as HTMLInputElement).value)}
-          onKeyDown={(e: KeyboardEvent) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              add();
-            }
-          }}
-        />
-        <select
-          aria-label="New field type"
-          value={newKind()}
-          disabled={props.disabled}
-          onChange={(e: Event) => setNewKind((e.target as HTMLSelectElement).value as FieldKind)}
-        >
-          <For each={ADDABLE_KINDS}>{(k) => <option value={k}>{KIND_LABELS[k]}</option>}</For>
-        </select>
-        <void-button size="sm" variant="outline" disabled={props.disabled} onClick={add}>
-          Add field
-        </void-button>
-        <Show when={addError()}>
-          <span class="field-editor-error" role="alert">{addError()}</span>
-        </Show>
-      </div>
-    </div>
+      <void-stack gap="tight">
+        <void-split>
+          <void-field label="New field name" error={addError() || undefined}>
+            <void-input
+              placeholder="new_field"
+              value={newKey()}
+              disabled={props.disabled}
+              ref={listen('void-input', (e: Event) => setNewKey(eventValue(e)))}
+              onKeyDown={(e: KeyboardEvent) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  add();
+                }
+              }}
+            ></void-input>
+          </void-field>
+          <void-field label="New field type">
+            <void-select>
+              <select
+                value={newKind()}
+                disabled={props.disabled}
+                onChange={(e: Event) => setNewKind((e.target as HTMLSelectElement).value as FieldKind)}
+              >
+                <For each={ADDABLE_KINDS}>{(k) => <option value={k}>{KIND_LABELS[k]}</option>}</For>
+              </select>
+            </void-select>
+          </void-field>
+        </void-split>
+        <void-actions>
+          <void-button size="sm" variant="outline" data-action="add-field" disabled={props.disabled} onClick={add}>
+            Add field
+          </void-button>
+        </void-actions>
+      </void-stack>
+    </void-stack>
   );
 }
 
 interface FieldControlProps {
-  id: string;
+  label: string;
+  helper?: string;
   kind: FieldKind;
   hint?: FieldHint;
   value: unknown;
@@ -167,7 +167,10 @@ interface FieldControlProps {
   onValidity: (ok: boolean) => void;
 }
 
-/** A single typed control. Number and JSON controls keep a text draft and only commit parseable values. */
+/**
+ * A single typed control in its `<void-field>`. Number and JSON controls keep
+ * a text draft and only commit parseable values.
+ */
 function FieldControl(props: FieldControlProps) {
   const [draft, setDraft] = createSignal<string | null>(null);
   const [error, setError] = createSignal('');
@@ -195,82 +198,61 @@ function FieldControl(props: FieldControlProps) {
     }
   }
 
-  const inputVal = (e: Event) => (e.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value;
+  const onText = listen('void-input', (e: Event) => commitText(eventValue(e)));
 
   return (
-    <>
+    <void-field label={props.label} helper={props.helper} error={error() || undefined}>
       <Switch>
         <Match when={props.kind === 'boolean'}>
-          <input
-            id={props.id}
-            type="checkbox"
+          <void-checkbox
             checked={props.value === true}
             disabled={props.disabled}
-            onChange={(e: Event) => props.onValue((e.target as HTMLInputElement).checked)}
-          />
+            ref={listen('void-change', (e: Event) => props.onValue(eventChecked(e)))}
+          ></void-checkbox>
         </Match>
         <Match when={props.kind === 'enum'}>
-          <select
-            id={props.id}
-            value={typeof props.value === 'string' ? props.value : ''}
-            disabled={props.disabled}
-            onChange={(e: Event) => props.onValue(inputVal(e))}
-          >
-            <option value="">—</option>
-            <For each={props.hint?.options ?? []}>{(o) => <option value={o}>{o}</option>}</For>
-          </select>
+          <void-select>
+            <select
+              value={typeof props.value === 'string' ? props.value : ''}
+              disabled={props.disabled}
+              onChange={(e: Event) => props.onValue((e.target as HTMLSelectElement).value)}
+            >
+              <option value="">—</option>
+              <For each={props.hint?.options ?? []}>{(o) => <option value={o}>{o}</option>}</For>
+            </select>
+          </void-select>
         </Match>
         <Match when={props.kind === 'number'}>
-          <input
-            id={props.id}
-            type="number"
-            value={text()}
-            disabled={props.disabled}
-            onInput={(e: Event) => commitText(inputVal(e))}
-          />
+          <void-input type="number" value={text()} disabled={props.disabled} ref={onText}></void-input>
         </Match>
         <Match when={props.kind === 'string_list'}>
-          <textarea
-            id={props.id}
+          <void-textarea
             rows={3}
+            autosize
             placeholder="One entry per line"
             value={text()}
             disabled={props.disabled}
-            onInput={(e: Event) => commitText(inputVal(e))}
-          />
+            ref={onText}
+          ></void-textarea>
         </Match>
         <Match when={props.kind === 'markdown'}>
-          <textarea
-            id={props.id}
-            rows={5}
-            value={text()}
-            disabled={props.disabled}
-            onInput={(e: Event) => commitText(inputVal(e))}
-          />
+          <void-textarea rows={5} autosize value={text()} disabled={props.disabled} ref={onText}></void-textarea>
         </Match>
         <Match when={props.kind === 'json'}>
-          <textarea
-            id={props.id}
+          <void-textarea
             rows={3}
-            class="field-editor-json"
+            autosize
+            data-kind="json"
+            spellcheck="false"
             value={text()}
             disabled={props.disabled}
-            onInput={(e: Event) => commitText(inputVal(e))}
-          />
+            ref={onText}
+          ></void-textarea>
         </Match>
         <Match when={true}>
-          <input
-            id={props.id}
-            type="text"
-            value={text()}
-            disabled={props.disabled}
-            onInput={(e: Event) => commitText(inputVal(e))}
-          />
+          <void-input value={text()} disabled={props.disabled} ref={onText}></void-input>
         </Match>
       </Switch>
-      <Show when={error()}>
-        <span class="field-editor-error" role="alert">{error()}</span>
-      </Show>
-    </>
+    </void-field>
   );
 }

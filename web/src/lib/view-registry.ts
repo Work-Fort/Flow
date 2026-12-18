@@ -25,6 +25,8 @@ export interface WorkspaceViewProps {
   items: WorkItem[];
   config: UIConfig;
   openItem: (item: WorkItem) => void;
+  /** Link target of an item (open in a new tab); defaults to its canonical path. */
+  itemHref?: (item: WorkItem) => string;
   planning?: WorkspacePlanning;
 }
 

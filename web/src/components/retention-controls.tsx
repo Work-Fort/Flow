@@ -2,7 +2,6 @@
 import { createSignal } from 'solid-js';
 import { flowAPI } from '../client';
 import type { PatchProjectBody, Project } from '../stores/projects';
-import { listen } from '../lib/events';
 
 interface Props {
   project: Project;
@@ -20,12 +19,8 @@ const RETENTION_OPTIONS = [
 export function RetentionControls(props: Props) {
   const [saving, setSaving] = createSignal(false);
 
-  function selectVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
-  }
-
   async function handleChange(e: Event) {
-    const val = selectVal(e);
+    const val = (e.target as HTMLSelectElement).value;
     setSaving(true);
     try {
       const body: PatchProjectBody = val
@@ -42,22 +37,23 @@ export function RetentionControls(props: Props) {
     props.project.retention_days != null ? String(props.project.retention_days) : '';
 
   return (
-    <div style="margin-top: 1rem;">
+    <void-section>
+      <void-section-head>
+        <h2>Audit retention</h2>
+      </void-section-head>
       <void-banner color="info">
         <void-banner-title>Retention is recorded but not yet enforced</void-banner-title>
         <void-banner-description>
           Events are stored permanently. A future release will add scheduled purging.
         </void-banner-description>
       </void-banner>
-      <div style="margin-top: 0.75rem;">
-        <void-field label="Audit retention">
-          <void-select value={currentValue()} ref={listen('void-change', handleChange)}>
-            <select value={currentValue()} disabled={saving()} onChange={handleChange}>
-              {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
-            </select>
-          </void-select>
-        </void-field>
-      </div>
-    </div>
+      <void-field label="Audit retention">
+        <void-select>
+          <select value={currentValue()} disabled={saving()} onChange={handleChange}>
+            {RETENTION_OPTIONS.map((o) => <option value={o.value}>{o.label}</option>)}
+          </select>
+        </void-select>
+      </void-field>
+    </void-section>
   );
 }

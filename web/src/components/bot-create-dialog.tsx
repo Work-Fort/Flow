@@ -2,7 +2,7 @@
 import { createSignal, Show } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import type { CreateBotBody } from '../stores/bots';
-import { listen } from '../lib/events';
+import { eventChecked, eventValue, listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -18,10 +18,6 @@ export function BotCreateDialog(props: Props) {
   const [submitting, setSubmitting] = createSignal(false);
 
   useBusy(() => props.open);
-
-  function inputVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
-  }
 
   async function handleSubmit() {
     setSubmitting(true);
@@ -51,41 +47,35 @@ export function BotCreateDialog(props: Props) {
             <void-input
               placeholder="developer, reviewer"
               value={roles()}
-              ref={listen('void-input', (e: Event) => setRoles(inputVal(e)))}
-              onInput={(e: Event) => setRoles(inputVal(e))}
-            />
+              ref={listen('void-input', (e: Event) => setRoles(eventValue(e)))}
+            ></void-input>
           </void-field>
-          <details>
-            <summary class="flow-muted" style="cursor: pointer;">Advanced — bring your own key</summary>
-            <void-stack gap="tight" style="margin-top: 0.5rem;">
-              <label style="display: flex; align-items: center; gap: 0.5rem;">
-                <input
-                  type="checkbox"
-                  checked={byo()}
-                  onChange={(e: Event) => setByo((e.target as HTMLInputElement).checked)}
-                />
-                Use existing scoped API key
-              </label>
-              <Show when={byo()}>
-                <void-field label="Scoped API key">
-                  <void-input
-                    placeholder="flk_..."
-                    value={apiKey()}
-                    ref={listen('void-input', (e: Event) => setApiKey(inputVal(e)))}
-                    onInput={(e: Event) => setApiKey(inputVal(e))}
-                  />
-                </void-field>
-                <void-field label="API key ID (optional)">
-                  <void-input
-                    placeholder="flk_..."
-                    value={apiKeyId()}
-                    ref={listen('void-input', (e: Event) => setApiKeyId(inputVal(e)))}
-                    onInput={(e: Event) => setApiKeyId(inputVal(e))}
-                  />
-                </void-field>
-              </Show>
-            </void-stack>
-          </details>
+          <void-collapsible>
+            <void-collapsible-trigger>Advanced — bring your own key</void-collapsible-trigger>
+            <void-collapsible-content>
+              <void-stack gap="inside">
+                <void-checkbox checked={byo()} ref={listen('void-change', (e: Event) => setByo(eventChecked(e)))}>
+                  Use existing scoped API key
+                </void-checkbox>
+                <Show when={byo()}>
+                  <void-field label="Scoped API key">
+                    <void-input
+                      placeholder="flk_..."
+                      value={apiKey()}
+                      ref={listen('void-input', (e: Event) => setApiKey(eventValue(e)))}
+                    ></void-input>
+                  </void-field>
+                  <void-field label="API key ID (optional)">
+                    <void-input
+                      placeholder="flk_..."
+                      value={apiKeyId()}
+                      ref={listen('void-input', (e: Event) => setApiKeyId(eventValue(e)))}
+                    ></void-input>
+                  </void-field>
+                </Show>
+              </void-stack>
+            </void-collapsible-content>
+          </void-collapsible>
         </void-stack>
       </void-dialog-body>
       <void-dialog-actions>

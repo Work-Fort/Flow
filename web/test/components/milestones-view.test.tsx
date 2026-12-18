@@ -51,7 +51,7 @@ describe('MilestonesView', () => {
     const rows = Array.from(el.querySelectorAll('[data-section="ms_a1"] tr[data-row]')).map((r) => r.getAttribute('data-row'));
     expect(rows).toEqual(['wi_a', 'wi_b']);
     expect(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"]')!.textContent).toContain('Flow');
-    click(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"] .flow-link'));
+    click(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"] [data-action="open-item"]'));
     expect(opened).toEqual(['wi_a']);
   });
 
@@ -91,8 +91,8 @@ describe('MilestonesView', () => {
   it('creates a milestone in the selected scope', async () => {
     const { el, calls } = await mount();
     click(el.querySelector('void-button[data-action="new-milestone"]'));
-    input(el.querySelector('void-dialog input[name="name"]') as HTMLInputElement, 'Launch 2');
-    expect((el.querySelector('void-dialog input[name="key"]') as HTMLInputElement).value).toBe('launch-2');
+    input(el.querySelector('void-dialog void-input[name="name"]'), 'Launch 2');
+    expect(el.querySelector('void-dialog void-input[name="key"]')!.getAttribute('value')).toBe('launch-2');
     input(el.querySelector('void-dialog select[name="status"]') as HTMLSelectElement, 'active');
     click(el.querySelector('void-button[data-action="save-milestone"]'));
     await tick();
@@ -107,7 +107,7 @@ describe('MilestonesView', () => {
 
   it('switches scope to the org', async () => {
     const { el, calls } = await mount();
-    input(el.querySelector('select[aria-label="Scope"]') as HTMLSelectElement, 'org:default');
+    input(el.querySelector('void-select[aria-label="Scope"] select') as HTMLSelectElement, 'org:default');
     await tick();
     expect(calls.some((c) => c.url === '/v1/milestones?scope_type=org&scope_id=default')).toBe(true);
     expect(el.textContent).toContain('No milestones');

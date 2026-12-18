@@ -7,6 +7,7 @@ import { Dynamic } from '@solidjs/web';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
+import { eventValue, listen } from '../lib/events';
 import { matchesQuery } from '../lib/item-columns';
 import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
@@ -23,6 +24,8 @@ interface Props {
   instanceId?: string | null;
   registry?: ViewRegistry;
   onOpenItem: (item: WorkItem, instance: Instance) => void;
+  /** Link target of an item (open in a new tab). */
+  itemHref?: (item: WorkItem) => string;
   onInstanceChange?: (instanceId: string) => void;
 }
 
@@ -166,51 +169,40 @@ export function Workspace(props: Props) {
       searchPlaceholder="Search items…"
       controls={
         <>
-          <select
-            class="flow-select"
-            aria-label="Workflow instance"
-            value={selectedId() ?? ''}
-            disabled={!instances() || instances()!.length === 0}
-            onChange={(e: Event) => selectInstance((e.target as HTMLSelectElement).value)}
-          >
-            <For each={instances() ?? []}>
-              {(i) => (
-                <option value={i.id} selected={i.id === selectedId()}>
-                  {i.name}{i.status !== 'active' ? ` (${i.status})` : ''}
-                </option>
-              )}
-            </For>
-          </select>
-          <select
-            class="flow-select"
-            aria-label="Priority filter"
-            value={priority()}
-            onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}
-          >
-            <option value="">All priorities</option>
-            <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
-          </select>
+          <void-select size="sm" aria-label="Workflow instance">
+            <select
+              value={selectedId() ?? ''}
+              disabled={!instances() || instances()!.length === 0}
+              onChange={(e: Event) => selectInstance((e.target as HTMLSelectElement).value)}
+            >
+              <For each={instances() ?? []}>
+                {(i) => (
+                  <option value={i.id} selected={i.id === selectedId()}>
+                    {i.name}{i.status !== 'active' ? ` (${i.status})` : ''}
+                  </option>
+                )}
+              </For>
+            </select>
+          </void-select>
+          <void-select size="sm" aria-label="Priority filter">
+            <select value={priority()} onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}>
+              <option value="">All priorities</option>
+              <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
+            </select>
+          </void-select>
           <Show when={activeView() === 'kanban' && activeMilestones().length > 0}>
-            <div class="view-shell-switcher flow-board-scope" role="group" aria-label="Board scope">
-              <void-button
-                size="sm"
-                variant={scope() === 'active' ? 'filled' : 'outline'}
-                aria-pressed={scope() === 'active' ? 'true' : 'false'}
-                data-scope="active"
-                onClick={() => chooseScope('active')}
-              >
-                Active milestones
-              </void-button>
-              <void-button
-                size="sm"
-                variant={scope() === 'all' ? 'filled' : 'outline'}
-                aria-pressed={scope() === 'all' ? 'true' : 'false'}
-                data-scope="all"
-                onClick={() => chooseScope('all')}
-              >
-                All
-              </void-button>
-            </div>
+            <void-segmented-control
+              size="sm"
+              aria-label="Board scope"
+              value={scope()}
+              ref={listen('void-change', (e: Event) => {
+                const v = eventValue(e);
+                if (v === 'active' || v === 'all') chooseScope(v);
+              })}
+            >
+              <void-segmented-control-item value="active" data-scope="active">Active milestones</void-segmented-control-item>
+              <void-segmented-control-item value="all" data-scope="all">All</void-segmented-control-item>
+            </void-segmented-control>
           </Show>
         </>
       }
@@ -246,6 +238,7 @@ export function Workspace(props: Props) {
           items={filtered()}
           config={config()}
           openItem={(item: WorkItem) => props.onOpenItem(item, instance()!)}
+          itemHref={props.itemHref}
           planning={{ milestones: milestones() ?? [], scope: scope(), place }}
         />
       </Show>

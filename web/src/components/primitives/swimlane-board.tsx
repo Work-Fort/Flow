@@ -2,6 +2,10 @@
 // Generic swimlane (kanban) board. Domain-agnostic: it knows nothing about
 // Flow, only lanes, items, and how to place/render an item — so it can be
 // upstreamed to @voidable/ui unchanged.
+//
+// Interim Voidable pattern until a Voidable board element ships upstream: each lane
+// is a bordered `<void-card>` in a `<void-card-grid>`, its count a
+// `<void-badge>`; `renderCard` returns the item card (usually a `<void-card>`).
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 
@@ -38,44 +42,52 @@ export function SwimlaneBoard<T>(props: SwimlaneBoardProps<T>) {
   const toggle = (lane: SwimlaneLane) => setOverrides((o) => ({ ...o, [lane.id]: !isCollapsed(lane) }));
 
   return (
-    <div class="swimlane-board" role="region" aria-label={props.label ?? 'Board'}>
+    <void-card-grid role="region" aria-label={props.label ?? 'Board'}>
       <For each={props.lanes}>
         {(lane) => {
           const laneItems = () => grouped().get(lane.id) ?? [];
+          const bodyId = `lane-${lane.id}`;
           return (
-            <section
-              class={['swimlane-lane', { 'swimlane-lane--collapsed': isCollapsed(lane) }]}
-              data-lane={lane.id}
-              aria-label={lane.label}
-            >
-              <header class="swimlane-lane-head">
-                <button
-                  type="button"
-                  class="swimlane-lane-toggle"
-                  aria-expanded={isCollapsed(lane) ? 'false' : 'true'}
-                  title={isCollapsed(lane) ? `Expand ${lane.label}` : `Collapse ${lane.label}`}
-                  onClick={() => toggle(lane)}
-                >
-                  <span class="swimlane-lane-title">{lane.label}</span>
-                </button>
-                <Show when={lane.badge}>
-                  <void-badge variant="outline" size="sm">{lane.badge}</void-badge>
-                </Show>
-                <span class="swimlane-lane-count" aria-label={`${laneItems().length} items`}>
-                  {laneItems().length}
-                </span>
-              </header>
-              <Show when={!isCollapsed(lane)}>
-                <div class="swimlane-lane-body">
-                  <Show when={laneItems().length > 0} fallback={<p class="swimlane-empty">{props.emptyLaneText ?? 'Empty'}</p>}>
-                    <For each={laneItems()}>{(item) => <div class="swimlane-card">{props.renderCard(item)}</div>}</For>
+            <void-card variant="bordered" padding="sm" data-lane={lane.id} role="group" aria-label={lane.label}>
+              <void-card-header>
+                <void-card-title>{lane.label}</void-card-title>
+                <void-actions>
+                  <Show when={lane.badge}>
+                    <void-badge variant="outline" size="sm">{lane.badge}</void-badge>
                   </Show>
-                </div>
-              </Show>
-            </section>
+                  <void-badge size="sm" data-lane-count>{laneItems().length}</void-badge>
+                  <void-button
+                    variant="ghost"
+                    size="sm"
+                    data-lane-toggle
+                    aria-expanded={isCollapsed(lane) ? 'false' : 'true'}
+                    aria-controls={bodyId}
+                    aria-label={isCollapsed(lane) ? `Expand ${lane.label}` : `Collapse ${lane.label}`}
+                    onClick={() => toggle(lane)}
+                  >
+                    {isCollapsed(lane) ? '▸' : '▾'}
+                  </void-button>
+                </void-actions>
+              </void-card-header>
+              <void-card-body id={bodyId}>
+                <Show
+                  when={!isCollapsed(lane)}
+                  fallback={<span data-void-type="caption">Collapsed</span>}
+                >
+                  <Show
+                    when={laneItems().length > 0}
+                    fallback={<span data-void-type="caption">{props.emptyLaneText ?? 'Empty'}</span>}
+                  >
+                    <void-stack gap="tight">
+                      <For each={laneItems()}>{(item) => props.renderCard(item)}</For>
+                    </void-stack>
+                  </Show>
+                </Show>
+              </void-card-body>
+            </void-card>
           );
         }}
       </For>
-    </div>
+    </void-card-grid>
   );
 }

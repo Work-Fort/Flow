@@ -4,13 +4,14 @@
 // (collapsed) icebox — with inline rank, move, promote and icebox controls.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { DataTable, type DataTableColumn } from '../primitives/data-table';
+import { ItemLink } from '../primitives/item-link';
 import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
 import { errorText } from '../../lib/errors';
 import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
 import { buildStack, isBelowCutlineStarted, moveToMilestone, rankMove, type StackSection } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
 import { milestoneLabel, type Milestone } from '../../stores/milestones';
-import type { PlacementBody, WorkItem } from '../../stores/work-items';
+import { workItemPath, type PlacementBody, type WorkItem } from '../../stores/work-items';
 
 function formatDate(iso?: string): string {
   if (!iso) return '';
@@ -49,19 +50,20 @@ export function ListView(props: WorkspaceViewProps) {
     const cols: DataTableColumn<WorkItem>[] = withTitle.map((key) => ({
       key,
       label: columnLabel(key),
+      stack: key === 'title' ? ('title' as const) : undefined,
       render: (item: WorkItem) => {
         if (key === 'title') {
           return (
-            <span class="flow-title-cell">
-              <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
+            <void-actions>
+              <ItemLink href={props.itemHref?.(item) ?? workItemPath(item.id)} onOpen={() => props.openItem(item)}>
                 {item.title || item.id}
-              </button>
+              </ItemLink>
               <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
                 <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
                   below cutline
                 </void-badge>
               </Show>
-            </span>
+            </void-actions>
           );
         }
         if (key === 'step') {
@@ -78,7 +80,7 @@ export function ListView(props: WorkspaceViewProps) {
       },
     }));
     if (props.planning) {
-      cols.push({ key: 'plan', label: 'Plan', render: (item: WorkItem) => planControls(item, group) });
+      cols.push({ key: 'plan', label: 'Plan', stack: 'actions', render: (item: WorkItem) => planControls(item, group) });
     }
     return cols;
   };
@@ -89,11 +91,17 @@ export function ListView(props: WorkspaceViewProps) {
     const iced = item.bucket === 'icebox';
     const top = topActive();
     const canPromote = !iced && !!top && item.milestone_id !== top.id;
+    // Select value of the item's current placement.
+    const placement = () => {
+      if (iced) return '__icebox';
+      const m = item.milestone_id ? milestoneById().get(item.milestone_id) : undefined;
+      return m && m.status !== 'completed' ? m.id : '';
+    };
     return (
-      <span class="flow-plan-controls" data-plan={item.id}>
-        <button
-          type="button"
-          class="flow-icon-btn"
+      <void-actions data-plan={item.id}>
+        <void-button
+          variant="ghost"
+          size="sm"
           data-action="rank-up"
           aria-label={`Move ${item.title || item.id} up`}
           title="Move up"
@@ -101,10 +109,10 @@ export function ListView(props: WorkspaceViewProps) {
           onClick={() => void place(item, rankMove(group, item, -1))}
         >
           ↑
-        </button>
-        <button
-          type="button"
-          class="flow-icon-btn"
+        </void-button>
+        <void-button
+          variant="ghost"
+          size="sm"
           data-action="rank-down"
           aria-label={`Move ${item.title || item.id} down`}
           title="Move down"
@@ -112,30 +120,35 @@ export function ListView(props: WorkspaceViewProps) {
           onClick={() => void place(item, rankMove(group, item, 1))}
         >
           ↓
-        </button>
-        <select
-          class="flow-select flow-select--sm"
-          aria-label={`Milestone for ${item.title || item.id}`}
-          data-action="move-milestone"
-          disabled={busy()}
-          onChange={(e: Event) => {
-            const v = (e.target as HTMLSelectElement).value;
-            if (v === '__icebox') void place(item, { bucket: 'icebox' });
-            else void place(item, moveToMilestone(v));
-          }}
-        >
-          <For each={openMilestones()}>
-            {(m) => (
-              <option value={m.id} selected={!iced && item.milestone_id === m.id}>
-                {milestoneLabel(m)}
-              </option>
-            )}
-          </For>
-          <option value="" selected={!iced && (!item.milestone_id || !milestoneById().has(item.milestone_id) || milestoneById().get(item.milestone_id)!.status === 'completed')}>
-            Unassigned
-          </option>
-          <option value="__icebox" selected={iced}>Icebox</option>
-        </select>
+        </void-button>
+        <void-select size="sm" aria-label={`Milestone for ${item.title || item.id}`}>
+          <select
+            data-action="move-milestone"
+            disabled={busy()}
+            onChange={(e: Event) => {
+              const el = e.currentTarget as HTMLSelectElement;
+              const v = el.value;
+              // The item's placement is the source of truth: show it until
+              // the move lands and the item comes back updated.
+              el.value = placement();
+              if (v === placement()) return;
+              if (v === '__icebox') void place(item, { bucket: 'icebox' });
+              else void place(item, moveToMilestone(v));
+            }}
+          >
+            <For each={openMilestones()}>
+              {(m) => (
+                <option value={m.id} selected={placement() === m.id}>
+                  {milestoneLabel(m)}
+                </option>
+              )}
+            </For>
+            <option value="" selected={placement() === ''}>
+              Unassigned
+            </option>
+            <option value="__icebox" selected={placement() === '__icebox'}>Icebox</option>
+          </select>
+        </void-select>
         <Show when={canPromote}>
           <void-button
             size="sm"
@@ -160,7 +173,7 @@ export function ListView(props: WorkspaceViewProps) {
             Un-icebox
           </void-button>
         </Show>
-      </span>
+      </void-actions>
     );
   }
 
@@ -244,13 +257,13 @@ export function ListView(props: WorkspaceViewProps) {
   );
 
   return (
-    <div class="flow-backlog">
+    <void-stack gap="inside">
       <Show when={error()}>
         <void-banner color="error" data-testid="plan-error">
           <void-banner-description>{error()}</void-banner-description>
         </void-banner>
       </Show>
       <StackedSections label={`${props.template.name} backlog`} sections={sections()} />
-    </div>
+    </void-stack>
   );
 }

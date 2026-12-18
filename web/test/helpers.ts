@@ -30,16 +30,46 @@ export function mockFetch(handler: Handler) {
 
 export const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
-export function input(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
-  el.value = value;
-  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+/**
+ * Sets a control's value as the user would. Native controls get a native
+ * `input`/`change` event; `<void-*>` controls (not registered under jsdom)
+ * get the `void-input` and `void-change` CustomEvents they fire in a browser.
+ */
+export function input(el: Element | null | undefined, value: string) {
+  if (!el) throw new Error('element not found');
+  (el as HTMLInputElement).value = value;
+  if (el.tagName.startsWith('VOID-')) {
+    el.setAttribute('value', value);
+    el.dispatchEvent(new CustomEvent('void-input', { bubbles: true, detail: { value } }));
+    el.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
+  } else {
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  }
   // Solid 2 batches writes until the next microtask; apply them now.
+  flush();
+}
+
+/** Toggles a `<void-checkbox>` / `<void-switch>` (fires `void-change` with `checked`). */
+export function check(el: Element | null | undefined, checked = true) {
+  if (!el) throw new Error('element not found');
+  (el as HTMLInputElement).checked = checked;
+  if (checked) el.setAttribute('checked', '');
+  else el.removeAttribute('checked');
+  el.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value: 'on', checked } }));
+  flush();
+}
+
+/** Selects a value of a `<void-segmented-control>` / `<void-toggle-group>` (fires `void-change`). */
+export function choose(el: Element | null | undefined, value: string) {
+  if (!el) throw new Error('element not found');
+  el.setAttribute('value', value);
+  el.dispatchEvent(new CustomEvent('void-change', { bubbles: true, detail: { value } }));
   flush();
 }
 
 export function click(el: Element | null | undefined) {
   if (!el) throw new Error('element not found');
-  el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
   flush();
 }
 

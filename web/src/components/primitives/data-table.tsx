@@ -7,6 +7,10 @@ export interface DataTableColumn<T> {
   key: string;
   label: string;
   render: (row: T) => JSX.Element;
+  /** How the column reads when the table stacks on a narrow container
+   *  (`<void-table>` copies it from the header onto each cell). `actions`
+   *  also end-aligns the column. */
+  stack?: 'title' | 'actions' | 'hide';
 }
 
 export interface DataTableProps<T> {
@@ -19,11 +23,11 @@ export interface DataTableProps<T> {
 
 export function DataTable<T>(props: DataTableProps<T>) {
   return (
-    <void-table hoverable compact stack="" scrollable>
-      <table aria-label={props.label}>
+    <void-table hoverable compact stack="" aria-label={props.label ?? 'Table'}>
+      <table>
         <thead>
           <tr>
-            <For each={props.columns}>{(c) => <th scope="col" data-col={c.key}>{c.label}</th>}</For>
+            <For each={props.columns}>{(c) => <th scope="col" data-key={c.key} data-stack={c.stack}>{c.label}</th>}</For>
           </tr>
         </thead>
         <tbody>
@@ -31,8 +35,8 @@ export function DataTable<T>(props: DataTableProps<T>) {
             when={props.rows.length > 0}
             fallback={
               <tr>
-                <td colspan={Math.max(props.columns.length, 1)} class="data-table-empty">
-                  {props.emptyText ?? 'No rows'}
+                <td colspan={Math.max(props.columns.length, 1)}>
+                  <span data-void-type="caption">{props.emptyText ?? 'No rows'}</span>
                 </td>
               </tr>
             }

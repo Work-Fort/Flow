@@ -3,7 +3,7 @@ import { flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from '../src/index';
 import { BUSY_ATTR, createBusyTracker } from '../src/lib/busy';
-import { click, input, instance, mockFetch, template, tick, workItem } from './helpers';
+import { check, click, input, instance, mockFetch, template, tick, workItem } from './helpers';
 
 const project = { id: 'prj_1', name: 'Flow', description: '', channel_name: '#flow', vocabulary_id: 'v', retention_days: null };
 const bot = { id: 'bot_1', project_id: 'prj_1', api_key_id: 'kid', hive_role_assignments: [] };
@@ -80,7 +80,7 @@ describe('busy flag: work item detail', () => {
   it('is set by an edit and cleared by reverting, discarding or saving', async () => {
     routes();
     await open('/flow/work-items/wi_1');
-    const title = field('input[name="title"]');
+    const title = field('void-input[name="title"]');
     input(title, 'Renamed');
     expect(isBusy()).toBe(true);
     const removed = vi.spyOn(el, 'removeAttribute');
@@ -103,7 +103,7 @@ describe('busy flag: work item detail', () => {
   it.each([409, 500])('stays set when the save fails with %i', async (patchStatus) => {
     routes({ patchStatus });
     await open('/flow/work-items/wi_1');
-    input(field('input[name="title"]'), 'Renamed');
+    input(field('void-input[name="title"]'), 'Renamed');
     click(field('[data-action="save"]'));
     await tick();
     expect(isBusy()).toBe(true);
@@ -112,16 +112,16 @@ describe('busy flag: work item detail', () => {
   it('is set by field text that does not parse yet', async () => {
     routes();
     await open('/flow/work-items/wi_1');
-    input(field('#fe-meta'), '{"a":');
+    input(field('[data-field="meta"] void-textarea'), '{"a":');
     expect(isBusy()).toBe(true);
-    input(field('#fe-meta'), '{"a":1}');
+    input(field('[data-field="meta"] void-textarea'), '{"a":1}');
     expect(isBusy()).toBe(false);
   });
 
   it('is set by a typed comment until the transition is done', async () => {
     routes();
     await open('/flow/work-items/wi_1');
-    input(field('.flow-comment'), 'because');
+    input(field('[data-action="comment"]'), 'because');
     expect(isBusy()).toBe(true);
     click(field('[data-transition="trn_start"]'));
     expect(isBusy()).toBe(true);
@@ -132,8 +132,8 @@ describe('busy flag: work item detail', () => {
   it('is cleared when leaving the item', async () => {
     routes();
     await open('/flow/work-items/wi_1');
-    input(field('input[name="title"]'), 'Renamed');
-    click(buttons('← Work Items')[0]);
+    input(field('void-input[name="title"]'), 'Renamed');
+    click(Array.from(el.querySelectorAll('void-breadcrumbs a')).find((a) => a.textContent?.trim() === 'Work Items'));
     expect(isBusy()).toBe(false);
   });
 });
@@ -169,7 +169,7 @@ describe('busy flag: dialogs', () => {
     expect(isBusy()).toBe(false);
 
     click(field('[data-action="new-item"]'));
-    input(field('input[name="title"]'), 'New');
+    input(field('void-input[name="title"]'), 'New');
     click(field('[data-action="create-item"]'));
     await tick();
     expect(isBusy()).toBe(false);
@@ -235,10 +235,7 @@ describe('busy flag: unmount', () => {
 });
 
 async function dismissKey() {
-  const box = field('.flow-key-box input[type="checkbox"]');
-  box.checked = true;
-  box.dispatchEvent(new Event('change', { bubbles: true }));
-  flush();
+  check(el.querySelector('void-card void-checkbox'));
   click(buttons('I have saved it')[0]);
   await tick();
 }
