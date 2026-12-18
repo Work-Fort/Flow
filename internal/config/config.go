@@ -84,6 +84,7 @@ func InitViper() {
 	viper.SetDefault("bind", DefaultBind)
 	viper.SetDefault("port", DefaultPort)
 	viper.SetDefault("log-level", "debug")
+	viper.SetDefault("log-output", "auto")
 	viper.SetDefault("db", "")
 	viper.SetDefault("service-token", "")
 	viper.SetDefault("service-token-file", "")
@@ -238,7 +239,7 @@ func LoadConfig() error {
 
 // BindFlags binds cobra flags to viper.
 func BindFlags(flags *pflag.FlagSet) error {
-	flagsToBind := []string{"log-level"}
+	flagsToBind := []string{"log-level", "log-output"}
 	for _, name := range flagsToBind {
 		if err := viper.BindPFlag(name, flags.Lookup(name)); err != nil {
 			return fmt.Errorf("bind flag %s: %w", name, err)

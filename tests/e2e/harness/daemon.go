@@ -93,7 +93,8 @@ type Daemon struct {
 	mtlsAddr   string
 	xdgDir     string
 	botKeysDir string
-	stderrFile *os.File // temp file backing stdout+stderr; read at Stop time
+	stdoutFile *os.File // temp file backing stdout (listener lines); read at Stop time
+	stderrFile *os.File // temp file backing stderr (structured logs); read at Stop time
 	signJWT    func(id, username, displayName, userType string) string
 }
 
@@ -183,8 +184,15 @@ func StartDaemon(
 	}
 	args = append(args, cfg.extraArgs...)
 
+	stdoutFile, err := os.CreateTemp("", "flow-e2e-stdout-*")
+	if err != nil {
+		os.RemoveAll(xdgDir)
+		return nil, fmt.Errorf("create stdout temp file: %w", err)
+	}
 	stderrFile, err := os.CreateTemp("", "flow-e2e-stderr-*")
 	if err != nil {
+		stdoutFile.Close()
+		os.Remove(stdoutFile.Name())
 		os.RemoveAll(xdgDir)
 		return nil, fmt.Errorf("create stderr temp file: %w", err)
 	}
@@ -203,14 +211,14 @@ func StartDaemon(
 		cmd.Env = append(cmd.Env, "FLOW_E2E_RUNTIME_STUB=1")
 	}
 	cmd.Env = append(cmd.Env, cfg.env...)
-	cmd.Stdout = stderrFile
+	cmd.Stdout = stdoutFile
 	cmd.Stderr = stderrFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 10 * time.Second
 
 	if err := cmd.Start(); err != nil {
-		stderrFile.Close()
-		os.Remove(stderrFile.Name())
+		closeAndRemove(stdoutFile)
+		closeAndRemove(stderrFile)
 		os.RemoveAll(xdgDir)
 		return nil, fmt.Errorf("start daemon: %w", err)
 	}
@@ -218,7 +226,7 @@ func StartDaemon(
 	d := &Daemon{
 		cmd: cmd, binary: binary, addr: addr, mtlsAddr: mtlsAddr, xdgDir: xdgDir,
 		botKeysDir: botKeysDir,
-		stderrFile: stderrFile, signJWT: signJWT,
+		stdoutFile: stdoutFile, stderrFile: stderrFile, signJWT: signJWT,
 	}
 
 	if err := waitReady(addr, 30*time.Second); err != nil {
@@ -234,6 +242,33 @@ func (d *Daemon) MTLSBaseURL() string { return "https://" + d.mtlsAddr }
 func (d *Daemon) BotKeysDir() string  { return d.botKeysDir }
 func (d *Daemon) Binary() string      { return d.binary }
 func (d *Daemon) PID() int            { return d.cmd.Process.Pid }
+
+// Logs returns everything the daemon (including restarts) has written to
+// stderr so far: its structured JSON logs and any runtime diagnostics.
+func (d *Daemon) Logs() []byte {
+	if d.stderrFile == nil {
+		return nil
+	}
+	b, _ := os.ReadFile(d.stderrFile.Name())
+	return b
+}
+
+// Stdout returns everything the daemon has written to stdout so far
+// (the listener startup lines).
+func (d *Daemon) Stdout() []byte {
+	if d.stdoutFile == nil {
+		return nil
+	}
+	b, _ := os.ReadFile(d.stdoutFile.Name())
+	return b
+}
+
+func closeAndRemove(f *os.File) {
+	if f != nil {
+		f.Close()
+		os.Remove(f.Name())
+	}
+}
 
 // SignJWT mints a 1-hour token signed by the OIDC stub's key.
 func (d *Daemon) SignJWT(id, username, displayName, userType string) string {
@@ -258,13 +293,13 @@ func (d *Daemon) Stop(t testing.TB) {
 		}
 	}
 
-	var stderrBytes []byte
-	if d.stderrFile != nil {
-		stderrBytes, _ = os.ReadFile(d.stderrFile.Name())
-		d.stderrFile.Close()
-		os.Remove(d.stderrFile.Name())
-	}
+	stdoutBytes, stderrBytes := d.Stdout(), d.Logs()
+	closeAndRemove(d.stdoutFile)
+	closeAndRemove(d.stderrFile)
 
+	if t.Failed() && len(stdoutBytes) > 0 {
+		t.Logf("daemon stdout:\n%s", stdoutBytes)
+	}
 	if t.Failed() && len(stderrBytes) > 0 {
 		t.Logf("daemon stderr:\n%s", stderrBytes)
 	}
@@ -280,10 +315,8 @@ func (d *Daemon) kill() {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		d.cmd.Wait()
 	}
-	if d.stderrFile != nil {
-		d.stderrFile.Close()
-		os.Remove(d.stderrFile.Name())
-	}
+	closeAndRemove(d.stdoutFile)
+	closeAndRemove(d.stderrFile)
 	os.RemoveAll(d.xdgDir)
 }
 

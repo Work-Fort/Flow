@@ -492,9 +492,10 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	moveItem(t, worker, item.ID, "trn_df_review")
 	inGeneral(2, "is ready for review")
 
-	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))
-	if err != nil {
-		t.Fatal(err)
+	// The daemon logs to stderr by default (--log-output=auto).
+	logs := env.Daemon.Logs()
+	if len(logs) == 0 {
+		t.Fatal("the daemon logged nothing to stderr")
 	}
 	if !bytes.Contains(logs, []byte("seed imported")) {
 		t.Error("the import was not logged")

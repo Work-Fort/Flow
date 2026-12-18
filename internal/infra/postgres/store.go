@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/charmbracelet/log"
 	"github.com/pressly/goose/v3"
 
 	// PostgreSQL driver.
@@ -18,6 +20,18 @@ import (
 
 //go:embed migrations/*.sql
 var embedMigrations embed.FS
+
+// gooseLogger routes goose's migration messages through the structured
+// logger instead of the standard library's plain-text stderr logger.
+type gooseLogger struct{}
+
+func (gooseLogger) Printf(format string, v ...any) {
+	log.Info(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "migrations")
+}
+
+func (gooseLogger) Fatalf(format string, v ...any) {
+	log.Fatal(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "migrations")
+}
 
 // Store implements domain.Store using PostgreSQL.
 type Store struct {
@@ -36,6 +50,7 @@ func Open(dsn string) (*Store, error) {
 	db.SetConnMaxLifetime(5 * time.Minute)
 
 	goose.SetBaseFS(embedMigrations)
+	goose.SetLogger(gooseLogger{})
 	if err := goose.SetDialect(string(goose.DialectPostgres)); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("set goose dialect: %w", err)

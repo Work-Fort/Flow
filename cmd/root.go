@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
@@ -36,6 +35,11 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
+		output, err := resolveLogOutput(viper.GetString("log-output"), isDaemonCmd(cmd))
+		if err != nil {
+			return err
+		}
+
 		ll := viper.GetString("log-level")
 		if ll == "disabled" {
 			log.SetOutput(io.Discard)
@@ -56,15 +60,12 @@ var rootCmd = &cobra.Command{
 			level = log.DebugLevel
 		}
 
-		logPath := filepath.Join(config.GlobalPaths.StateDir, "debug.log")
-		// The log file is intentionally never closed. The daemon runs until
-		// a signal is received, at which point the OS reclaims the fd.
-		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		w, err := openLogWriter(output, config.GlobalPaths.StateDir, os.Stderr)
 		if err != nil {
-			return fmt.Errorf("open log file: %w", err)
+			return err
 		}
 
-		logger := log.NewWithOptions(f, log.Options{
+		logger := log.NewWithOptions(w, log.Options{
 			ReportTimestamp: true,
 			TimeFormat:      "2006-01-02T15:04:05.000Z07:00",
 			Level:           level,
@@ -75,6 +76,12 @@ var rootCmd = &cobra.Command{
 
 		return nil
 	},
+}
+
+// isDaemonCmd reports whether cmd is the top-level "flow daemon" command.
+func isDaemonCmd(cmd *cobra.Command) bool {
+	p := cmd.Parent()
+	return cmd.Name() == "daemon" && p != nil && !p.HasParent()
 }
 
 func Execute() {
@@ -96,6 +103,8 @@ func init() {
 
 	rootCmd.PersistentFlags().StringP("log-level", "l", "debug",
 		"Log level: disabled, debug, info, warn, error")
+	rootCmd.PersistentFlags().String("log-output", "auto",
+		"Log output: auto (stderr for daemon, file otherwise), stderr, file ($XDG_STATE_HOME/flow/debug.log), both")
 
 	if err := config.BindFlags(rootCmd.PersistentFlags()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", err)

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -124,9 +122,10 @@ func TestProviderTest(t *testing.T) {
 	}
 	test(82, nil, "timeout", "ready")
 
-	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))
-	if err != nil {
-		t.Fatal(err)
+	// The daemon logs to stderr by default (--log-output=auto).
+	logs := env.Daemon.Logs()
+	if len(logs) == 0 {
+		t.Fatal("the daemon logged nothing to stderr")
 	}
 	if bytes.Contains(logs, []byte(key)) || bytes.Contains(logs, []byte("tested-model")) {
 		t.Error("the log reveals the key or the URL")
