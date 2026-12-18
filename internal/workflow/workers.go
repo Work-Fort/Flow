@@ -126,7 +126,7 @@ type runtimeInstanceConfig struct {
 	// Routing set to false turns quota-aware routing off for the instance.
 	Routing *bool `json:"routing,omitempty"`
 	// RoutingAgent is the Hive agent whose routing candidates workers use
-	// (default <repo>-dev).
+	// (default: the single worker_identity, else <repo>-dev).
 	RoutingAgent string `json:"routing_agent,omitempty"`
 	// ImageByRuntime overrides the daemon's --nexus-vm-image-by-runtime per
 	// runtime.

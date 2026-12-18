@@ -236,6 +236,28 @@ func TestRouting_AvoidColdStartIsForwarded(t *testing.T) {
 	}
 }
 
+func TestRouting_AgentPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg, want string
+	}{
+		{"routing_agent over single worker_identity", `{"routing_agent":"custom-agent","worker_identity":["shared-dev"]}`, "custom-agent"},
+		{"single worker_identity over repo-dev", `{"worker_identity":["shared-dev"]}`, "shared-dev"},
+		{"single worker_identity as string", `{"worker_identity":" shared-dev "}`, "shared-dev"},
+		{"multiple worker_identity fall back to repo-dev", `{"worker_identity":["a-dev","b-dev"]}`, "flow-dev"},
+		{"routing_agent over multiple worker_identity", `{"routing_agent":"custom-agent","worker_identity":["a-dev","b-dev"]}`, "custom-agent"},
+		{"blank worker_identity falls back to repo-dev", `{"worker_identity":[" "]}`, "flow-dev"},
+		{"unset worker_identity falls back to repo-dev", `{}`, "flow-dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRoutingFixture(t, tc.cfg)
+			f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+			if len(f.hive.reqs) != 1 || f.hive.reqs[0].Agent != tc.want {
+				t.Errorf("hive requests = %+v, want agent %q", f.hive.reqs, tc.want)
+			}
+		})
+	}
+}
+
 func TestRouting_OverflowSecretCandidate(t *testing.T) {
 	f := newRoutingFixture(t, `{"image_by_runtime":{"native":"instance-native"}}`)
 	f.allot.answer = selectID("or:opus")
