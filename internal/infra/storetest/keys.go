@@ -322,9 +322,11 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 }
 
 // ForgetMilestones lists the statements that undo migrations 027
-// (milestones and icebox) and later ones (028 config deployments), for tests
-// that rerun migrations from before them.
+// (milestones and icebox) and later ones (028 config deployments, 029
+// excluded routing candidates), for tests that rerun migrations from before
+// them.
 var ForgetMilestones = []string{
+	`ALTER TABLE worker_spawn_queue DROP COLUMN excluded_candidates`,
 	`DROP TABLE config_deployments`,
 	`DROP INDEX idx_work_items_instance_bucket_rank`,
 	`DROP INDEX idx_work_items_milestone_rank`,
