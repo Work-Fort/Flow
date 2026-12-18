@@ -485,6 +485,9 @@ func run() error {
 	if err := injectWorkerRuntime(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
+	if err := injectHive(&serverCfg, serviceToken); err != nil {
+		return err
+	}
 	if err := injectRouting(&serverCfg, serviceToken); err != nil {
 		return err
 	}

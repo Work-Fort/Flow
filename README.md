@@ -138,6 +138,13 @@ drive, including another project's secrets.
 
 #### Quota-aware routing
 
+`--hive-url` addresses Hive directly for everything Flow asks of it: identity and agent APIs (`/v1/agents`, the
+scheduler, agent switches), the wake controller and routing. Pylon is then not asked for Hive, as `--sharkfin-url`
+does for Sharkfin; with both set, Flow does not contact Pylon at all. Hive authenticates Flow by mTLS
+(`--hive-client-cert`, `--hive-client-key`; no Bearer token is sent), else by `--hive-token-file` (re-read on every
+request) or `FLOW_HIVE_TOKEN`, else by the service token. `--hive-ca-cert` verifies Hive. A broken Hive TLS config
+stops startup.
+
 With `--hive-url` set, each Nexus worker start picks one account/model out of several. Flow stays blind to policy,
 tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 

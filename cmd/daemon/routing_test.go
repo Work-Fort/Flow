@@ -166,3 +166,40 @@ func TestWorkerResources_RoutingShares(t *testing.T) {
 		t.Error("or-share refused for its project")
 	}
 }
+
+func TestInjectHive(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	var cfg flowDaemon.ServerConfig
+	if err := injectHive(&cfg, "svc"); err != nil || cfg.Hive.BaseURL != "" {
+		t.Fatalf("without --hive-url: %+v, %v", cfg.Hive, err)
+	}
+
+	viper.Set("hive-url", " https://hive.example ")
+	if err := injectHive(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hive.BaseURL != "https://hive.example" || cfg.Hive.Name != "hive" || cfg.Hive.Token != "svc" {
+		t.Fatalf("hive = %+v", cfg.Hive)
+	}
+
+	viper.Set("hive-client-cert", "/c.pem")
+	viper.Set("hive-client-key", "/k.pem")
+	cfg = flowDaemon.ServerConfig{}
+	if err := injectHive(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hive.ClientCert != "/c.pem" || cfg.Hive.ClientKey != "/k.pem" || cfg.Hive.Token != "" {
+		t.Fatalf("mTLS hive = %+v", cfg.Hive)
+	}
+
+	viper.Set("hive-client-key", "")
+	if err := injectHive(&cfg, "svc"); err == nil {
+		t.Error("hive cert without key accepted")
+	}
+	viper.Set("hive-client-cert", "")
+	viper.Set("hive-token-file", "/does/not/exist")
+	if err := injectHive(&cfg, "svc"); err == nil {
+		t.Error("missing hive token file accepted")
+	}
+}
