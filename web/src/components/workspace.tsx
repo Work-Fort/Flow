@@ -24,6 +24,8 @@ interface Props {
   instanceId?: string | null;
   registry?: ViewRegistry;
   onOpenItem: (item: WorkItem, instance: Instance) => void;
+  /** Link target of an item (open in a new tab). */
+  itemHref?: (item: WorkItem) => string;
   onInstanceChange?: (instanceId: string) => void;
 }
 
@@ -236,6 +238,7 @@ export function Workspace(props: Props) {
           items={filtered()}
           config={config()}
           openItem={(item: WorkItem) => props.onOpenItem(item, instance()!)}
+          itemHref={props.itemHref}
           planning={{ milestones: milestones() ?? [], scope: scope(), place }}
         />
       </Show>

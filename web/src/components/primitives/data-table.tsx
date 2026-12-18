@@ -7,6 +7,10 @@ export interface DataTableColumn<T> {
   key: string;
   label: string;
   render: (row: T) => JSX.Element;
+  /** How the column reads when the table stacks on a narrow container
+   *  (`<void-table>` copies it from the header onto each cell). `actions`
+   *  also end-aligns the column. */
+  stack?: 'title' | 'actions' | 'hide';
 }
 
 export interface DataTableProps<T> {
@@ -19,11 +23,11 @@ export interface DataTableProps<T> {
 
 export function DataTable<T>(props: DataTableProps<T>) {
   return (
-    <void-table hoverable compact stack="" scrollable aria-label={props.label ?? 'Table'}>
+    <void-table hoverable compact stack="" aria-label={props.label ?? 'Table'}>
       <table>
         <thead>
           <tr>
-            <For each={props.columns}>{(c) => <th scope="col" data-key={c.key}>{c.label}</th>}</For>
+            <For each={props.columns}>{(c) => <th scope="col" data-key={c.key} data-stack={c.stack}>{c.label}</th>}</For>
           </tr>
         </thead>
         <tbody>

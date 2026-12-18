@@ -4,6 +4,7 @@
 // ranked cross-project item list of each milestone.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { DataTable, type DataTableColumn } from './primitives/data-table';
+import { ItemLink } from './primitives/item-link';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { MilestoneCompleteDialog, MilestoneEditDialog } from './milestone-dialogs';
 import { errorText } from '../lib/errors';
@@ -21,7 +22,7 @@ import {
 } from '../stores/milestones';
 import { createProjectsStore } from '../stores/projects';
 import { fetchTemplate, stepName, type Template } from '../stores/templates';
-import type { WorkItem } from '../stores/work-items';
+import { workItemPath, type WorkItem } from '../stores/work-items';
 
 export interface MilestoneScope {
   scope_type: MilestoneScopeType;
@@ -34,6 +35,8 @@ interface Props {
   /** Milestone to focus (deep link); its scope wins over `scope`. */
   milestoneId?: string | null;
   onOpenItem: (item: WorkItem) => void;
+  /** Link target of an item (open in a new tab); defaults to its canonical path. */
+  itemHref?: (item: WorkItem) => string;
 }
 
 interface ItemContext {
@@ -179,10 +182,11 @@ export function MilestonesView(props: Props) {
     {
       key: 'title',
       label: 'Title',
+      stack: 'title',
       render: (i) => (
-        <void-button variant="ghost" size="sm" data-action="open-item" aria-label={`Open ${i.title || i.id}`} onClick={() => props.onOpenItem(i)}>
+        <ItemLink href={props.itemHref?.(i) ?? workItemPath(i.id)} label={`Open ${i.title || i.id}`} onOpen={() => props.onOpenItem(i)}>
           {i.title || i.id}
-        </void-button>
+        </ItemLink>
       ),
     },
     { key: 'project', label: 'Project', render: (i) => <span>{projectName(i.instance_id)}</span> },
@@ -204,10 +208,10 @@ export function MilestonesView(props: Props) {
     const p = () => progress(m.id);
     const pct = () => (p().total === 0 ? 0 : Math.round((p().done / p().total) * 100));
     return (
-      <span data-progress={m.id}>
+      <void-stack gap="tight" data-progress={m.id}>
         <void-progress size="sm" color={pct() === 100 ? 'success' : 'default'} value={pct()} max={100} aria-label={`${m.name} progress`}></void-progress>
         <span data-void-type="caption">{p().done}/{p().total} done</span>
-      </span>
+      </void-stack>
     );
   }
 
@@ -218,8 +222,6 @@ export function MilestonesView(props: Props) {
         <Show when={m.target_date}>
           <span> · target {formatDate(m.target_date)}</span>
         </Show>
-        {' '}
-        {progressBar(m)}
       </>
     );
   }
@@ -282,6 +284,7 @@ export function MilestonesView(props: Props) {
         badge: `#${m.position}`,
         tone: 'accent',
         meta: meta(m),
+        detail: progressBar(m),
         actions: activeActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,
@@ -301,6 +304,7 @@ export function MilestonesView(props: Props) {
         title: m.name,
         badge: 'planned',
         meta: meta(m),
+        detail: progressBar(m),
         actions: plannedActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,

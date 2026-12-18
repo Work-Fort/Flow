@@ -24,6 +24,9 @@ export interface StackedSection {
   count?: number;
   /** Secondary header text (dates, scope). */
   meta?: JSX.Element;
+  /** Block content between the head and the body (e.g. a progress bar);
+   *  shown when the section is collapsed too. */
+  detail?: JSX.Element;
   /** Header-end controls. */
   actions?: JSX.Element;
   tone?: StackedTone;
@@ -98,6 +101,7 @@ export function StackedSections(props: StackedSectionsProps) {
                   </Show>
                 </void-actions>
               </void-section-head>
+              <Show when={s.detail}>{s.detail}</Show>
               <Show when={!isCollapsed(s) && s.body}>
                 <void-stack id={`section-${s.id}`}>{s.body!()}</void-stack>
               </Show>

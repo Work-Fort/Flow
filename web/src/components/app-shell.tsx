@@ -81,6 +81,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   });
 
   const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
+  const itemHref = (wi: WorkItem) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
 
   return (
     <>
@@ -156,6 +157,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 projectName={selectedProject()?.name}
                 instanceId={selectedInstanceId()}
                 onInstanceChange={setSelectedInstanceId}
+                itemHref={itemHref}
                 onOpenItem={(wi: WorkItem, inst: Instance) => {
                   setSelectedInstanceId(inst.id);
                   openWorkItem(wi.id, wi);
@@ -181,6 +183,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               <MilestonesView
                 scope={t.scope ?? (selectedProject() ? { scope_type: 'project', scope_id: selectedProject()!.id } : null)}
                 milestoneId={t.id}
+                itemHref={itemHref}
                 onOpenItem={(wi: WorkItem) => {
                   setSelectedInstanceId(wi.instance_id);
                   openWorkItem(wi.id, wi);
