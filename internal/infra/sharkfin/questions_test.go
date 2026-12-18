@@ -46,47 +46,124 @@ func TestAskQuestion(t *testing.T) {
 }
 
 func TestDownloadAttachment(t *testing.T) {
+	ext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := r.Header.Get("Authorization"); a != "" {
+			t.Errorf("external URL got Authorization %q", a)
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Disposition", `attachment; filename="clip.mp4"`)
+		_, _ = w.Write([]byte("video"))
+	}))
+	defer ext.Close()
+
 	mux := http.NewServeMux()
-	var auth, signedAuth string
-	mux.HandleFunc("GET /api/v1/attachments/att_direct", func(w http.ResponseWriter, r *http.Request) {
-		auth = r.Header.Get("Authorization")
+	var urlsAuth, mediaAuth string
+	var sent []map[string]any
+	mux.HandleFunc("POST /api/v1/attachments/urls", func(w http.ResponseWriter, r *http.Request) {
+		urlsAuth = r.Header.Get("Authorization")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body)
+		urls := map[string]any{}
+		for _, id := range body["ids"].([]any) {
+			switch id {
+			case "att_media", "att_gone", "att_denied", "att_broken":
+				urls[id.(string)] = map[string]string{"url": "/media/" + id.(string) + "?sig=x", "url_expires_at": "2026-12-18T12:00:00Z"}
+			case "att_ext":
+				urls["att_ext"] = map[string]string{"url": ext.URL + "/bucket/att_ext?X-Amz-Signature=x", "url_expires_at": "2026-12-18T12:00:00Z"}
+			case "att_nourl":
+				urls["att_nourl"] = map[string]string{"url": ""}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"urls": urls})
+	})
+	mux.HandleFunc("GET /media/att_media", func(w http.ResponseWriter, r *http.Request) {
+		mediaAuth = r.Header.Get("Authorization")
+		if r.URL.Query().Get("sig") != "x" {
+			http.Error(w, "bad sig", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Content-Disposition", `attachment; filename="shot.png"`)
 		_, _ = w.Write([]byte("png!"))
 	})
-	mux.HandleFunc("GET /api/v1/attachments/att_url", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"attachment":{"id":"att_url","filename":"clip.mp4","content_type":"video/mp4","url":"/media/att_url?sig=x"}}`))
+	mux.HandleFunc("GET /media/att_gone", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	mux.HandleFunc("GET /media/att_denied", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no", http.StatusForbidden)
 	})
-	mux.HandleFunc("GET /media/att_url", func(w http.ResponseWriter, r *http.Request) {
-		signedAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte("video"))
+	mux.HandleFunc("GET /media/att_broken", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	a := NewWithConfig(Config{BaseURL: srv.URL, APIKey: "sfk_x"})
 	ctx := context.Background()
 
-	f, err := a.DownloadAttachment(ctx, "att_direct")
+	// Relative /media URL on Sharkfin: fetched with the key.
+	f, err := a.DownloadAttachment(ctx, "att_media")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(f.Body)
 	_ = f.Body.Close()
-	if string(b) != "png!" || f.Filename != "shot.png" || f.ContentType != "image/png" || f.Size != 4 || auth != "Bearer sfk_x" {
-		t.Fatalf("direct = %+v %q (auth %q)", f, b, auth)
+	if string(b) != "png!" || f.Filename != "shot.png" || f.ContentType != "image/png" || f.Size != 4 {
+		t.Fatalf("media = %+v %q", f, b)
 	}
-	f, err = a.DownloadAttachment(ctx, "att_url")
+	if urlsAuth != "Bearer sfk_x" || mediaAuth != "Bearer sfk_x" {
+		t.Fatalf("auth: urls %q, media %q", urlsAuth, mediaAuth)
+	}
+	want := map[string]any{"ids": []any{"att_media"}, "disposition": "attachment", "proxy": true}
+	if len(sent) != 1 || !reflect.DeepEqual(sent[0], want) {
+		t.Fatalf("urls request = %v", sent)
+	}
+
+	// Absolute URL elsewhere: fetched without the key.
+	f, err = a.DownloadAttachment(ctx, "att_ext")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ = io.ReadAll(f.Body)
 	_ = f.Body.Close()
-	if string(b) != "video" || f.Filename != "clip.mp4" || f.ContentType != "video/mp4" || signedAuth != "Bearer sfk_x" {
-		t.Fatalf("via url = %+v %q", f, b)
+	if string(b) != "video" || f.Filename != "clip.mp4" || f.ContentType != "video/mp4" {
+		t.Fatalf("external = %+v %q", f, b)
 	}
-	if _, err := a.DownloadAttachment(ctx, "att_missing"); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("missing: %v", err)
+
+	// Left out of urls, or without a URL: not found.
+	for _, id := range []string{"att_missing", "att_nourl"} {
+		if _, err := a.DownloadAttachment(ctx, id); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	// Errors of the media download.
+	if _, err := a.DownloadAttachment(ctx, "att_gone"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("gone: %v", err)
+	}
+	if _, err := a.DownloadAttachment(ctx, "att_denied"); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("denied: %v", err)
+	}
+	if _, err := a.DownloadAttachment(ctx, "att_broken"); err == nil || errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("broken: %v", err)
+	}
+}
+
+func TestDownloadAttachmentFilenameFallback(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/attachments/urls", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"urls":{"att_1":{"url":"/media/att_1?sig=x","url_expires_at":"2026-12-18T12:00:00Z"}}}`))
+	})
+	mux.HandleFunc("GET /media/att_1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("hi"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	f, err := NewWithConfig(Config{BaseURL: srv.URL}).DownloadAttachment(context.Background(), "att_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Body.Close()
+	if f.Filename != "att_1" || f.ContentType != "text/plain" || f.Size != 2 {
+		t.Fatalf("fallback = %+v", f)
 	}
 }
 

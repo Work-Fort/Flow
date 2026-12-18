@@ -6,9 +6,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // SharkfinMessage records a message Flow posted to a channel via the
@@ -112,7 +114,7 @@ func (s *FakeSharkfin) Questions() []SharkfinQuestion {
 }
 
 // SeedAttachment stores an attachment uploaded by someone else, which Flow
-// can download with GET /api/v1/attachments/{id}.
+// can download with POST /api/v1/attachments/urls and GET /media/{id}.
 func (s *FakeSharkfin) SeedAttachment(id, filename, contentType string, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,17 +307,45 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		}
 	})
 
-	mux.HandleFunc("GET /api/v1/attachments/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
+	// attachment finds a seeded or uploaded attachment.
+	attachment := func(id string) (SharkfinUpload, bool) {
 		s.mu.Lock()
+		defer s.mu.Unlock()
 		a, ok := s.seeded[id]
 		for _, up := range s.uploads {
 			if up.ID == id {
 				a, ok = up, true
 			}
 		}
-		s.mu.Unlock()
-		if !ok {
+		return a, ok
+	}
+
+	// Like Sharkfin, the fake leaves unknown IDs out of urls.
+	mux.HandleFunc("POST /api/v1/attachments/urls", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs         []string `json:"ids"`
+			Disposition string   `json:"disposition"`
+			Proxy       bool     `json:"proxy"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.IDs) == 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		urls := map[string]any{}
+		for _, id := range in.IDs {
+			if _, ok := attachment(id); ok {
+				urls[id] = map[string]string{
+					"url":            "/media/" + url.PathEscape(id) + "?sig=fake",
+					"url_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"urls": urls})
+	})
+
+	mux.HandleFunc("GET /media/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := attachment(r.PathValue("id"))
+		if !ok || r.URL.Query().Get("sig") != "fake" {
 			http.NotFound(w, r)
 			return
 		}
