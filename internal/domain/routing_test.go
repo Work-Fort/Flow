@@ -102,3 +102,28 @@ func TestQuotaSelectRequest_OmitsEmptyOptions(t *testing.T) {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }
+
+func TestRoutingCandidate_MarshalOmitsEmptyTier(t *testing.T) {
+	var m map[string]json.RawMessage
+	b, err := json.Marshal(RoutingCandidate{ID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["tier"]; ok {
+		t.Errorf("empty tier marshaled: %s", b)
+	}
+	m = nil
+	b, err = json.Marshal(RoutingCandidate{ID: "a", Tier: "subscription"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(m["tier"]); got != `"subscription"` {
+		t.Errorf("tier = %s in %s", got, b)
+	}
+}

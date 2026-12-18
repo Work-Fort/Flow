@@ -96,7 +96,7 @@ func (c RoutingCandidate) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(struct {
 		ID               string          `json:"id"`
-		Tier             string          `json:"tier"`
+		Tier             string          `json:"tier,omitempty"`
 		CredentialSource string          `json:"credential_source"`
 		Allot            CandidateAllot  `json:"allot"`
 		Profile          json.RawMessage `json:"profile"`
