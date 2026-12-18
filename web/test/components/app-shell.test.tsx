@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render } from '@solidjs/web';
+import { flush } from 'solid-js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShell } from '../../src/components/app-shell';
+import { click, tick } from '../helpers';
+
+// AppShell owns routing; its screens are stubbed with buttons that fire the
+// callbacks it passes them.
+vi.mock('../../src/client', () => ({
+  flowAPI: {
+    get: (url: string) => {
+      const id = decodeURIComponent(url.split('/').pop()!);
+      return Promise.resolve({ id, name: `Project ${id}` });
+    },
+  },
+}));
+vi.mock('../../src/stores/projects', () => ({
+  createProjectsStore: () => ({ projects: () => [], reload: () => {}, createProject: async () => {} }),
+}));
+vi.mock('../../src/stores/vocabularies', () => ({ createVocabulariesStore: () => ({ vocabularies: () => [] }) }));
+vi.mock('../../src/components/project-create-dialog', () => ({ ProjectCreateDialog: () => null }));
+vi.mock('../../src/components/agent-pool-view', () => ({ AgentPoolView: () => <div data-view="agents" /> }));
+vi.mock('../../src/components/audit-log-view', () => ({
+  AuditLogView: (p: { project: { id: string } | null }) => <div data-view="audit" data-project={p.project?.id ?? ''} />,
+}));
+vi.mock('../../src/components/project-list', () => ({
+  ProjectList: (p: { onSelect: (p: unknown) => void }) => (
+    <div data-view="project-list">
+      <button data-action="select" onClick={() => p.onSelect({ id: 'prj_1', name: 'One' })} />
+    </div>
+  ),
+}));
+vi.mock('../../src/components/project-detail', () => ({
+  ProjectDetail: (p: { project: { id: string }; onBack: () => void; onDeleted: () => void }) => (
+    <div data-view="project-detail" data-project={p.project.id}>
+      <button data-action="back" onClick={() => p.onBack()} />
+      <button data-action="delete" onClick={() => p.onDeleted()} />
+    </div>
+  ),
+}));
+vi.mock('../../src/components/workspace', () => ({
+  Workspace: (p: {
+    projectId: string | null;
+    instanceId: string | null;
+    onInstanceChange: (id: string) => void;
+    onOpenItem: (wi: unknown, inst: unknown) => void;
+  }) => (
+    <div data-view="workspace" data-project={p.projectId ?? ''} data-instance={p.instanceId ?? ''}>
+      <button data-action="instance" onClick={() => p.onInstanceChange('ins_2')} />
+      <button data-action="open" onClick={() => p.onOpenItem({ id: 'wi_1', instance_id: 'ins_1' }, { id: 'ins_1' })} />
+    </div>
+  ),
+}));
+vi.mock('../../src/components/work-item-detail', () => ({
+  WorkItemDetail: (p: { itemId: string; onBack: () => void }) => (
+    <div data-view="item" data-item={p.itemId}>
+      <button data-action="back" onClick={() => p.onBack()} />
+    </div>
+  ),
+}));
+vi.mock('../../src/components/milestones-view', () => ({
+  MilestonesView: (p: {
+    scope: { scope_type: string; scope_id: string } | null;
+    milestoneId: string | null;
+    onScopeChange?: (s: { scope_type: string; scope_id: string }) => void;
+    onOpenItem: (wi: unknown) => void;
+  }) => (
+    <div data-view="milestones" data-scope={p.scope ? `${p.scope.scope_type}:${p.scope.scope_id}` : ''} data-milestone={p.milestoneId ?? ''}>
+      <button data-action="scope" onClick={() => p.onScopeChange?.({ scope_type: 'team', scope_id: 't1' })} />
+      <button data-action="open" onClick={() => p.onOpenItem({ id: 'wi_9', instance_id: 'ins_3' })} />
+    </div>
+  ),
+}));
+
+const url = () => `${window.location.pathname}${window.location.search}`;
+let push: ReturnType<typeof vi.spyOn>;
+let replace: ReturnType<typeof vi.spyOn>;
+let dispose: (() => void) | undefined;
+
+function mount(path: string, props: { route?: string; fort?: string } = {}) {
+  window.history.replaceState(null, '', path);
+  push = vi.spyOn(window.history, 'pushState');
+  replace = vi.spyOn(window.history, 'replaceState');
+  const el = document.createElement('div');
+  dispose = render(() => <AppShell connected route={props.route} fort={props.fort} />, el);
+  return el;
+}
+
+const view = (el: HTMLElement) => el.querySelector('[data-view]')!;
+const nav = (el: HTMLElement, screen: string) => click(el.querySelector(`a[data-nav="${screen}"]`));
+const act = (el: HTMLElement, action: string) => click(view(el).querySelector(`[data-action="${action}"]`));
+
+async function back() {
+  window.history.back();
+  // jsdom fires popstate asynchronously.
+  await tick();
+  flush();
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/');
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  vi.restoreAllMocks();
+});
+
+describe('AppShell route sync', () => {
+  it('restores the initial route from props.route without touching history', async () => {
+    const el = mount('/forts/main/flow/work-items/wi_7?project_id=prj_1', {
+      route: '/forts/main/flow/work-items/wi_7?project_id=prj_1',
+      fort: 'main',
+    });
+    await tick();
+    expect(view(el).getAttribute('data-view')).toBe('item');
+    expect(view(el).getAttribute('data-item')).toBe('wi_7');
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('falls back to window.location when props.route is absent', async () => {
+    const el = mount('/flow/milestones?scope_type=team&scope_id=t9');
+    await tick();
+    expect(view(el).getAttribute('data-scope')).toBe('team:t9');
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('strips one-shot jump params from the URL on restore', async () => {
+    mount('/flow/work-items/wi_7?seq=4&message_id=9');
+    await tick();
+    expect(push).not.toHaveBeenCalled();
+    expect(url()).toBe('/flow/work-items/wi_7');
+  });
+
+  it('pushes top-level navigation under the fort base', async () => {
+    const el = mount('/forts/main/flow/projects', { route: '/forts/main/flow/projects', fort: 'main' });
+    await tick();
+    nav(el, 'agents');
+    expect(url()).toBe('/forts/main/flow/agents');
+    nav(el, 'milestones');
+    expect(url()).toBe('/forts/main/flow/milestones');
+    nav(el, 'audit');
+    expect(url()).toBe('/forts/main/flow/audit');
+    nav(el, 'work-items');
+    expect(url()).toBe('/forts/main/flow/work-items');
+    nav(el, 'projects');
+    expect(url()).toBe('/forts/main/flow/projects');
+    expect(push).toHaveBeenCalledTimes(5);
+    expect(replace).not.toHaveBeenCalled();
+    // Clicking the current screen again does not add history.
+    nav(el, 'projects');
+    expect(push).toHaveBeenCalledTimes(5);
+  });
+
+  it('syncs project open, back and delete', async () => {
+    const el = mount('/flow/projects', { route: '/flow/projects' });
+    await tick();
+    act(el, 'select');
+    expect(url()).toBe('/flow/projects/prj_1');
+    act(el, 'back');
+    expect(url()).toBe('/flow/projects');
+    expect(push).toHaveBeenCalledTimes(2);
+    act(el, 'select');
+    act(el, 'delete');
+    expect(url()).toBe('/flow/projects');
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs work item open/back and replaces on instance switch', async () => {
+    const el = mount('/flow/work-items', { route: '/flow/work-items' });
+    await tick();
+    act(el, 'instance');
+    expect(url()).toBe('/flow/work-items?instance_id=ins_2');
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    act(el, 'open');
+    expect(url()).toBe('/flow/work-items/wi_1');
+    act(el, 'back');
+    expect(url()).toBe('/flow/work-items?instance_id=ins_1');
+    expect(push).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces on milestone scope switch and pushes when opening an item', async () => {
+    const el = mount('/flow/milestones/ms_1', { route: '/flow/milestones/ms_1' });
+    await tick();
+    act(el, 'scope');
+    expect(url()).toBe('/flow/milestones?scope_type=team&scope_id=t1');
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
+    act(el, 'open');
+    expect(view(el).getAttribute('data-item')).toBe('wi_9');
+    expect(url()).toBe('/flow/work-items/wi_9');
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets milestones to the unfocused list on nav click after a deep link and scope switch', async () => {
+    const el = mount('/flow/milestones/ms_1', { route: '/flow/milestones/ms_1' });
+    await tick();
+    act(el, 'scope');
+    expect(url()).toBe('/flow/milestones?scope_type=team&scope_id=t1');
+    // Same screen: URL and view both return to the default unfocused list.
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    // No scope prop: MilestonesView falls back to org:default itself.
+    expect(view(el).getAttribute('data-scope')).toBe('');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+    // From another screen: the stale ms_1 deep link is not re-opened.
+    nav(el, 'agents');
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+  });
+
+  it('does not re-open a milestone deep link when returning via nav', async () => {
+    const el = mount('/flow/milestones/ms_1', { route: '/flow/milestones/ms_1' });
+    await tick();
+    nav(el, 'agents');
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+  });
+
+  it('does not clobber another service URL', async () => {
+    const el = mount('/hive/teams', { route: '/flow/projects' });
+    await tick();
+    nav(el, 'agents');
+    expect(push).not.toHaveBeenCalled();
+    expect(url()).toBe('/hive/teams');
+  });
+
+  it('restores the previous screen and selection on popstate without writing history', async () => {
+    const el = mount('/flow/projects', { route: '/flow/projects' });
+    await tick();
+    act(el, 'select');
+    nav(el, 'work-items');
+    expect(url()).toBe('/flow/work-items?project_id=prj_1');
+    expect(view(el).getAttribute('data-project')).toBe('prj_1');
+    act(el, 'open');
+    expect(url()).toBe('/flow/work-items/wi_1?project_id=prj_1');
+    push.mockClear();
+    replace.mockClear();
+
+    await back();
+    expect(url()).toBe('/flow/work-items?project_id=prj_1');
+    expect(view(el).getAttribute('data-view')).toBe('workspace');
+    expect(view(el).getAttribute('data-instance')).toBe('');
+
+    await back();
+    expect(view(el).getAttribute('data-view')).toBe('project-detail');
+    expect(view(el).getAttribute('data-project')).toBe('prj_1');
+
+    await back();
+    expect(url()).toBe('/flow/projects');
+    expect(view(el).getAttribute('data-view')).toBe('project-list');
+
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+});

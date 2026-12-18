@@ -35,6 +35,8 @@ interface Props {
   /** Milestone to focus (deep link); its scope wins over `scope`. */
   milestoneId?: string | null;
   onOpenItem: (item: WorkItem) => void;
+  /** Called when the user picks another scope in the scope switcher. */
+  onScopeChange?: (scope: MilestoneScope) => void;
   /** Link target of an item (open in a new tab); defaults to its canonical path. */
   itemHref?: (item: WorkItem) => string;
 }
@@ -358,8 +360,10 @@ export function MilestonesView(props: Props) {
         <select
           value={scopeKey(scope())}
           onChange={(e: Event) => {
+            const next = parseScopeKey((e.target as HTMLSelectElement).value);
             setFocus(null);
-            setScope(parseScopeKey((e.target as HTMLSelectElement).value));
+            setScope(next);
+            props.onScopeChange?.(next);
           }}
         >
           <option value={`org:${ORG_SCOPE_ID}`} selected={scope().scope_type === 'org'}>Organization</option>
