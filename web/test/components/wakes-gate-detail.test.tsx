@@ -197,9 +197,9 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    const wakeInput = el.querySelector('input[name="approval-wake_at"]') as HTMLInputElement;
-    expect(wakeInput.value).toBe('2026-12-20T09:00:00Z');
-    expect(el.querySelector('[data-wake-field="wake_at"]')!.textContent).toContain('YYYY-MM-DD');
+    const wakeInput = el.querySelector('void-input[name="approval-wake_at"]');
+    expect(wakeInput!.getAttribute('value')).toBe('2026-12-20T09:00:00Z');
+    expect(el.querySelector('[data-wake-field="wake_at"]')!.getAttribute('helper')).toContain('YYYY-MM-DD');
     const before = scheduleGets(calls);
     click(button(el, '[data-action="approve"]'));
     await tick();
@@ -213,14 +213,14 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    input(el.querySelector('input[name="approval-wake_at"]') as HTMLInputElement, '2026-12-24');
+    input(el.querySelector('void-input[name="approval-wake_at"]'), '2026-12-24');
     click(button(el, '[data-action="add-approval-field"]'));
     const row = el.querySelector('[data-adhoc-row="0"]')!;
-    input(row.querySelector('input[aria-label="Field name"]') as HTMLInputElement, 'owner');
-    input(row.querySelector('input[aria-label="Field value"]') as HTMLInputElement, 'kaz');
+    input(row.querySelector('void-input[name="approval-field-name"]'), 'owner');
+    input(row.querySelector('void-input[name="approval-field-value"]'), 'kaz');
     click(button(el, '[data-action="add-approval-field"]'));
-    input(el.querySelector('[data-adhoc-row="1"] input[aria-label="Field name"]') as HTMLInputElement, 'other');
-    input(el.querySelector('.flow-comment') as HTMLInputElement, 'lgtm');
+    input(el.querySelector('[data-adhoc-row="1"] void-input[name="approval-field-name"]'), 'other');
+    input(el.querySelector('void-input[data-action="comment"]'), 'lgtm');
     click(button(el, '[data-action="approve"]'));
     await tick();
     const approve = calls.find((c) => c.url === '/v1/items/wi_1/approve')!;
@@ -234,7 +234,7 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    input(el.querySelector('input[name="approval-wake_at"]') as HTMLInputElement, '');
+    input(el.querySelector('void-input[name="approval-wake_at"]'), '');
     click(button(el, '[data-action="approve"]'));
     await tick();
     expect(calls.find((c) => c.url === '/v1/items/wi_1/approve')!.body).toEqual({ fields_patch: { wake_at: null } });
@@ -245,11 +245,12 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    input(el.querySelector('input[name="approval-wake_at"]') as HTMLInputElement, 'tomorrow');
+    input(el.querySelector('void-input[name="approval-wake_at"]'), 'tomorrow');
     expect(button(el, '[data-action="approve"]')!.hasAttribute('disabled')).toBe(true);
-    expect(el.querySelector('[data-wake-field="wake_at"] .field-editor-error')).not.toBeNull();
-    input(el.querySelector('input[name="approval-wake_at"]') as HTMLInputElement, '2026-12-24T10:00:00Z');
+    expect(el.querySelector('[data-wake-field="wake_at"]')!.getAttribute('error')).toBeTruthy();
+    input(el.querySelector('void-input[name="approval-wake_at"]'), '2026-12-24T10:00:00Z');
     expect(button(el, '[data-action="approve"]')!.hasAttribute('disabled')).toBe(false);
+    expect(el.querySelector('[data-wake-field="wake_at"]')!.hasAttribute('error')).toBe(false);
   });
 
   it('holds the shell busy flag while inline approval edits are present', async () => {
@@ -266,7 +267,7 @@ describe('Gate approval fields', () => {
     );
     await tick();
     expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
-    const wakeInput = host.querySelector('input[name="approval-wake_at"]') as HTMLInputElement;
+    const wakeInput = host.querySelector('void-input[name="approval-wake_at"]');
     input(wakeInput, '2026-12-25');
     await tick();
     expect(host.getAttribute(BUSY_ATTR)).toBe('true');
@@ -276,7 +277,7 @@ describe('Gate approval fields', () => {
     click(button(host, '[data-action="add-approval-field"]'));
     await tick();
     expect(host.getAttribute(BUSY_ATTR)).toBe('true');
-    click(host.querySelector('[data-adhoc-row="0"] .field-editor-remove'));
+    click(host.querySelector('[data-adhoc-row="0"] [data-action="remove-approval-field"]'));
     await tick();
     expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
   });

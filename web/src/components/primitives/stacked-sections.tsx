@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generic ordered stack of collapsible sections with optional divider bars
-// between them (e.g. a cutline). Domain-agnostic for upstreaming to
+// Generic ordered stack of collapsible sections with optional labelled
+// dividers between them (e.g. a cutline). Domain-agnostic for upstreaming to
 // @voidable/ui: it only knows sections, headings and bodies.
+//
+// Each section is a `<void-section>` whose `<void-section-head>` carries the
+// title, a `<void-badge>`, meta text and an aside of actions, count and the
+// collapse toggle (a ghost `<void-button>` with `aria-expanded`: the head
+// holds other controls, so it cannot itself be a `<void-collapsible-trigger>`).
+// Dividers are labelled `<void-divider>`s.
 import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 
@@ -33,68 +39,72 @@ export interface StackedSectionsProps {
   label?: string;
 }
 
+const textOf = (el: JSX.Element) => (typeof el === 'string' || typeof el === 'number' ? String(el) : undefined);
+
 export function StackedSections(props: StackedSectionsProps) {
   const [overrides, setOverrides] = createSignal<Record<string, boolean>>({});
   const isCollapsed = (s: StackedSection) => !!s.collapsible && (overrides()[s.id] ?? !!s.collapsed);
   const toggle = (s: StackedSection) => setOverrides((o) => ({ ...o, [s.id]: !isCollapsed(s) }));
 
   return (
-    <div class="stacked-sections" role="region" aria-label={props.label ?? 'Sections'}>
+    <void-stack gap="stack" role="region" aria-label={props.label ?? 'Sections'}>
       <For each={props.sections}>
         {(s) => (
           <Show
             when={s.kind !== 'divider'}
             fallback={
-              <div class="stacked-divider" role="separator" aria-label={typeof s.title === 'string' ? s.title : undefined} data-section={s.id}>
-                <span class="stacked-divider-label">{s.title}</span>
-                <Show when={s.meta}>
-                  <span class="stacked-divider-meta">{s.meta}</span>
-                </Show>
-              </div>
+              <void-divider
+                data-section={s.id}
+                label={[textOf(s.title), textOf(s.meta)].filter(Boolean).join(' · ') || undefined}
+              ></void-divider>
             }
           >
-            <section
-              class={['stacked-section', `stacked-section--${s.tone ?? 'default'}`, { 'stacked-section--collapsed': isCollapsed(s) }]}
-              data-section={s.id}
-            >
-              <header class="stacked-section-head">
-                <Show
-                  when={s.collapsible}
-                  fallback={<span class="stacked-section-title">{s.title}</span>}
-                >
-                  <button
-                    type="button"
-                    class="stacked-section-toggle"
-                    aria-expanded={isCollapsed(s) ? 'false' : 'true'}
-                    onClick={() => toggle(s)}
-                  >
-                    <span class="stacked-section-caret" aria-hidden="true">{isCollapsed(s) ? '▸' : '▾'}</span>
-                    <span class="stacked-section-title">{s.title}</span>
-                  </button>
-                </Show>
-                <Show when={s.badge}>
-                  <void-badge size="sm" variant={s.tone === 'accent' ? 'filled' : 'outline'} color={s.tone === 'accent' ? 'info' : 'default'}>
-                    {s.badge}
-                  </void-badge>
-                </Show>
+            <void-section data-section={s.id}>
+              <void-section-head>
+                <h3>
+                  {s.title}
+                  <Show when={s.badge}>
+                    {' '}
+                    <void-badge
+                      size="sm"
+                      data-section-badge
+                      variant={s.tone === 'accent' ? 'filled' : 'outline'}
+                      color={s.tone === 'accent' ? 'info' : 'default'}
+                    >
+                      {s.badge}
+                    </void-badge>
+                  </Show>
+                </h3>
                 <Show when={s.meta}>
-                  <span class="stacked-section-meta">{s.meta}</span>
+                  <p data-void-type="caption">{s.meta}</p>
                 </Show>
-                <span class="stacked-section-spacer" />
-                <Show when={s.actions}>
-                  <span class="stacked-section-actions">{s.actions}</span>
-                </Show>
-                <Show when={s.count !== undefined}>
-                  <span class="stacked-section-count" aria-label={`${s.count} items`}>{s.count}</span>
-                </Show>
-              </header>
+                <void-actions>
+                  {s.actions}
+                  <Show when={s.count !== undefined}>
+                    <void-badge size="sm" variant="outline" data-section-count>{s.count}</void-badge>
+                  </Show>
+                  <Show when={s.collapsible}>
+                    <void-button
+                      variant="ghost"
+                      size="sm"
+                      data-section-toggle
+                      aria-expanded={isCollapsed(s) ? 'false' : 'true'}
+                      aria-controls={`section-${s.id}`}
+                      aria-label={`${isCollapsed(s) ? 'Expand' : 'Collapse'} ${textOf(s.title) ?? 'section'}`}
+                      onClick={() => toggle(s)}
+                    >
+                      {isCollapsed(s) ? '▸' : '▾'}
+                    </void-button>
+                  </Show>
+                </void-actions>
+              </void-section-head>
               <Show when={!isCollapsed(s) && s.body}>
-                <div class="stacked-section-body">{s.body!()}</div>
+                <void-stack id={`section-${s.id}`}>{s.body!()}</void-stack>
               </Show>
-            </section>
+            </void-section>
           </Show>
         )}
       </For>
-    </div>
+    </void-stack>
   );
 }

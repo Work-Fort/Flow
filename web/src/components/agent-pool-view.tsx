@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, For, Show } from 'solid-js';
 import { createAgentsStore, type AgentFilter } from '../stores/agents';
-import { listen } from '../lib/events';
+import { eventValue, listen } from '../lib/events';
 
 export function AgentPoolView() {
   const [filterAssigned, setFilterAssigned] = createSignal<boolean | undefined>(undefined);
@@ -16,14 +16,6 @@ export function AgentPoolView() {
 
   const { agents } = createAgentsStore(filter);
 
-  function inputVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
-  }
-
-  function selectVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
-  }
-
   function leaseCountdown(expiresAt: string | null | undefined): string {
     if (!expiresAt) return '—';
     const diff = new Date(expiresAt).getTime() - Date.now();
@@ -34,23 +26,17 @@ export function AgentPoolView() {
   }
 
   return (
-    <div>
-      <h2>Agent Pool</h2>
+    <>
+      <void-page-head>
+        <h1>Agent Pool</h1>
+      </void-page-head>
 
-      <div class="flow-filters">
-        <void-select
-          aria-label="Assignment filter"
-          value={filterAssigned() === undefined ? '' : String(filterAssigned())}
-          ref={listen('void-change', (e: Event) => {
-            const v = selectVal(e);
-            setFilterAssigned(v === '' ? undefined : v === 'true');
-          })}
-        >
+      <void-toolbar label="Agent filters">
+        <void-select size="sm" aria-label="Assignment filter">
           <select
-            aria-label="Assignment filter"
             value={filterAssigned() === undefined ? '' : String(filterAssigned())}
             onChange={(e: Event) => {
-              const v = selectVal(e);
+              const v = (e.target as HTMLSelectElement).value;
               setFilterAssigned(v === '' ? undefined : v === 'true');
             }}
           >
@@ -60,20 +46,20 @@ export function AgentPoolView() {
           </select>
         </void-select>
         <void-input
+          size="sm"
           aria-label="Filter by role"
           placeholder="Filter by role"
           value={filterRole()}
-          ref={listen('void-input', (e: Event) => setFilterRole(inputVal(e)))}
-          onInput={(e: Event) => setFilterRole(inputVal(e))}
-        />
+          ref={listen('void-input', (e: Event) => setFilterRole(eventValue(e)))}
+        ></void-input>
         <void-input
+          size="sm"
           aria-label="Filter by project"
           placeholder="Filter by project"
           value={filterProject()}
-          ref={listen('void-input', (e: Event) => setFilterProject(inputVal(e)))}
-          onInput={(e: Event) => setFilterProject(inputVal(e))}
-        />
-      </div>
+          ref={listen('void-input', (e: Event) => setFilterProject(eventValue(e)))}
+        ></void-input>
+      </void-toolbar>
 
       <Show when={agents.loading && !agents()}>
         <void-skeleton shape="text" />
@@ -100,12 +86,12 @@ export function AgentPoolView() {
                   <void-row-text>
                     <span>{agent.name ?? agent.id}</span>
                     <Show when={agent.assigned}>
-                      <span class="flow-muted">
+                      <span data-void-type="caption">
                         {agent.current_project} · {agent.current_role} · {leaseCountdown(agent.lease_expires_at)}
                       </span>
                     </Show>
                     <Show when={!agent.assigned && agent.model}>
-                      <span class="flow-muted">{agent.model}</span>
+                      <span data-void-type="caption">{agent.model}</span>
                     </Show>
                   </void-row-text>
                   <void-badge color={agent.assigned ? 'info' : 'default'} variant="outline">
@@ -117,6 +103,6 @@ export function AgentPoolView() {
           </void-rows>
         </Show>
       </Show>
-    </div>
+    </>
   );
 }

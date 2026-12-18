@@ -29,13 +29,13 @@ describe('SwimlaneBoard', () => {
     );
     const lanes = el.querySelectorAll('[data-lane]');
     expect(Array.from(lanes).map((l) => l.getAttribute('data-lane'))).toEqual(['a', 'b']);
-    expect(lanes[0].querySelector('.swimlane-lane-count')!.textContent).toBe('1');
-    expect(lanes[1].querySelector('.swimlane-lane-count')!.textContent).toBe('2');
+    expect(lanes[0].querySelector('[data-lane-count]')!.textContent).toBe('1');
+    expect(lanes[1].querySelector('[data-lane-count]')!.textContent).toBe('2');
     expect(el.textContent).toContain('One');
     expect(el.textContent).not.toContain('Two');
     expect(el.textContent).not.toContain('Orphan');
 
-    click(lanes[1].querySelector('.swimlane-lane-toggle'));
+    click(lanes[1].querySelector('[data-lane-toggle]'));
     expect(el.textContent).toContain('Two');
     expect(el.textContent).toContain('Three');
   });

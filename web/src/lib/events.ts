@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Solid 2 removed the `on:*` JSX namespace. Custom element events (such as
 // @voidable/ui's `void-input`, `void-change`, `void-close`) are bound with a
-// ref directive instead: `<void-input ref={listen('void-input', handler)} />`.
+// ref directive instead: `ref={listen('void-input', handler)}` on the element.
 import { onCleanup } from 'solid-js';
 
 /**
@@ -17,4 +17,18 @@ export function listen<E extends Event = Event>(type: string, handler: (e: E) =>
     target = el;
     el.addEventListener(type, listener);
   };
+}
+
+/** `detail.value` of a `void-input` / `void-change` event (falls back to the target's value). */
+export function eventValue(e: Event): string {
+  const v = (e as CustomEvent<{ value?: unknown }>).detail?.value;
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) return v.join(',');
+  return (e.target as HTMLInputElement | null)?.value ?? '';
+}
+
+/** `detail.checked` of a `void-checkbox` / `void-switch` `void-change` event. */
+export function eventChecked(e: Event): boolean {
+  const c = (e as CustomEvent<{ checked?: boolean }>).detail?.checked;
+  return typeof c === 'boolean' ? c : !!(e.target as HTMLInputElement | null)?.checked;
 }

@@ -52,16 +52,16 @@ export function ListView(props: WorkspaceViewProps) {
       render: (item: WorkItem) => {
         if (key === 'title') {
           return (
-            <span class="flow-title-cell">
-              <button type="button" class="flow-link" onClick={() => props.openItem(item)}>
+            <void-actions>
+              <void-button variant="ghost" size="sm" data-action="open-item" onClick={() => props.openItem(item)}>
                 {item.title || item.id}
-              </button>
+              </void-button>
               <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
                 <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
                   below cutline
                 </void-badge>
               </Show>
-            </span>
+            </void-actions>
           );
         }
         if (key === 'step') {
@@ -90,10 +90,10 @@ export function ListView(props: WorkspaceViewProps) {
     const top = topActive();
     const canPromote = !iced && !!top && item.milestone_id !== top.id;
     return (
-      <span class="flow-plan-controls" data-plan={item.id}>
-        <button
-          type="button"
-          class="flow-icon-btn"
+      <void-actions data-plan={item.id}>
+        <void-button
+          variant="ghost"
+          size="sm"
           data-action="rank-up"
           aria-label={`Move ${item.title || item.id} up`}
           title="Move up"
@@ -101,10 +101,10 @@ export function ListView(props: WorkspaceViewProps) {
           onClick={() => void place(item, rankMove(group, item, -1))}
         >
           ↑
-        </button>
-        <button
-          type="button"
-          class="flow-icon-btn"
+        </void-button>
+        <void-button
+          variant="ghost"
+          size="sm"
           data-action="rank-down"
           aria-label={`Move ${item.title || item.id} down`}
           title="Move down"
@@ -112,30 +112,30 @@ export function ListView(props: WorkspaceViewProps) {
           onClick={() => void place(item, rankMove(group, item, 1))}
         >
           ↓
-        </button>
-        <select
-          class="flow-select flow-select--sm"
-          aria-label={`Milestone for ${item.title || item.id}`}
-          data-action="move-milestone"
-          disabled={busy()}
-          onChange={(e: Event) => {
-            const v = (e.target as HTMLSelectElement).value;
-            if (v === '__icebox') void place(item, { bucket: 'icebox' });
-            else void place(item, moveToMilestone(v));
-          }}
-        >
-          <For each={openMilestones()}>
-            {(m) => (
-              <option value={m.id} selected={!iced && item.milestone_id === m.id}>
-                {milestoneLabel(m)}
-              </option>
-            )}
-          </For>
-          <option value="" selected={!iced && (!item.milestone_id || !milestoneById().has(item.milestone_id) || milestoneById().get(item.milestone_id)!.status === 'completed')}>
-            Unassigned
-          </option>
-          <option value="__icebox" selected={iced}>Icebox</option>
-        </select>
+        </void-button>
+        <void-select size="sm" aria-label={`Milestone for ${item.title || item.id}`}>
+          <select
+            data-action="move-milestone"
+            disabled={busy()}
+            onChange={(e: Event) => {
+              const v = (e.target as HTMLSelectElement).value;
+              if (v === '__icebox') void place(item, { bucket: 'icebox' });
+              else void place(item, moveToMilestone(v));
+            }}
+          >
+            <For each={openMilestones()}>
+              {(m) => (
+                <option value={m.id} selected={!iced && item.milestone_id === m.id}>
+                  {milestoneLabel(m)}
+                </option>
+              )}
+            </For>
+            <option value="" selected={!iced && (!item.milestone_id || !milestoneById().has(item.milestone_id) || milestoneById().get(item.milestone_id)!.status === 'completed')}>
+              Unassigned
+            </option>
+            <option value="__icebox" selected={iced}>Icebox</option>
+          </select>
+        </void-select>
         <Show when={canPromote}>
           <void-button
             size="sm"
@@ -160,7 +160,7 @@ export function ListView(props: WorkspaceViewProps) {
             Un-icebox
           </void-button>
         </Show>
-      </span>
+      </void-actions>
     );
   }
 
@@ -244,13 +244,13 @@ export function ListView(props: WorkspaceViewProps) {
   );
 
   return (
-    <div class="flow-backlog">
+    <void-stack gap="inside">
       <Show when={error()}>
         <void-banner color="error" data-testid="plan-error">
           <void-banner-description>{error()}</void-banner-description>
         </void-banner>
       </Show>
       <StackedSections label={`${props.template.name} backlog`} sections={sections()} />
-    </div>
+    </void-stack>
   );
 }

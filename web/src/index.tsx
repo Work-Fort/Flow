@@ -19,7 +19,7 @@ export function mount(el: HTMLElement, props: MountProps) {
   const dispose = render(
     () => (
       <BusyContext value={busy}>
-        <AppShell connected={props.connected} route={props.route} />
+        <AppShell connected={props.connected} route={props.route} fort={props.fort} />
       </BusyContext>
     ),
     el

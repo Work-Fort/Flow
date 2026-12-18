@@ -3,7 +3,7 @@ import { createSignal, For } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import type { CreateProjectBody } from '../stores/projects';
 import type { Vocabulary } from '../stores/vocabularies';
-import { listen } from '../lib/events';
+import { eventChecked, eventValue, listen } from '../lib/events';
 
 interface Props {
   open: boolean;
@@ -30,14 +30,6 @@ export function ProjectCreateDialog(props: Props) {
   const [submitting, setSubmitting] = createSignal(false);
 
   useBusy(() => props.open);
-
-  function inputVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLInputElement).value;
-  }
-
-  function selectVal(e: Event): string {
-    return (e as CustomEvent<{ value?: string }>).detail?.value ?? (e.target as HTMLSelectElement).value;
-  }
 
   async function handleSubmit() {
     if (!name().trim()) return;
@@ -73,29 +65,26 @@ export function ProjectCreateDialog(props: Props) {
               placeholder="Project name"
               value={name()}
               required
-              ref={listen('void-input', (e: Event) => setName(inputVal(e)))}
-              onInput={(e: Event) => setName(inputVal(e))}
-            />
+              ref={listen('void-input', (e: Event) => setName(eventValue(e)))}
+            ></void-input>
           </void-field>
           <void-field label="Description">
             <void-input
               placeholder="Description"
               value={description()}
-              ref={listen('void-input', (e: Event) => setDescription(inputVal(e)))}
-              onInput={(e: Event) => setDescription(inputVal(e))}
-            />
+              ref={listen('void-input', (e: Event) => setDescription(eventValue(e)))}
+            ></void-input>
           </void-field>
           <void-field label="Sharkfin channel">
             <void-input
               placeholder="#flow"
               value={channelName()}
-              ref={listen('void-input', (e: Event) => setChannelName(inputVal(e)))}
-              onInput={(e: Event) => setChannelName(inputVal(e))}
-            />
+              ref={listen('void-input', (e: Event) => setChannelName(eventValue(e)))}
+            ></void-input>
           </void-field>
           <void-field label="Vocabulary">
-            <void-select value={vocabularyId()} ref={listen('void-change', (e: Event) => setVocabularyId(selectVal(e)))}>
-              <select value={vocabularyId()} onChange={(e: Event) => setVocabularyId(selectVal(e))}>
+            <void-select>
+              <select value={vocabularyId()} onChange={(e: Event) => setVocabularyId((e.target as HTMLSelectElement).value)}>
                 <option value="">Default (SDLC)</option>
                 <For each={props.vocabularies}>
                   {(v) => <option value={v.id}>{v.name}</option>}
@@ -104,25 +93,25 @@ export function ProjectCreateDialog(props: Props) {
             </void-select>
           </void-field>
           <void-field label="Audit retention">
-            <void-select value={retentionDays()} ref={listen('void-change', (e: Event) => setRetentionDays(selectVal(e)))}>
-              <select value={retentionDays()} onChange={(e: Event) => setRetentionDays(selectVal(e))}>
+            <void-select>
+              <select value={retentionDays()} onChange={(e: Event) => setRetentionDays((e.target as HTMLSelectElement).value)}>
                 <For each={RETENTION_OPTIONS}>
                   {(o) => <option value={o.value}>{o.label}</option>}
                 </For>
               </select>
             </void-select>
           </void-field>
-          <details>
-            <summary class="flow-muted" style="cursor: pointer;">Advanced</summary>
-            <label style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
-              <input
-                type="checkbox"
+          <void-collapsible>
+            <void-collapsible-trigger>Advanced</void-collapsible-trigger>
+            <void-collapsible-content>
+              <void-checkbox
                 checked={channelAlreadyExists()}
-                onChange={(e: Event) => setChannelAlreadyExists((e.target as HTMLInputElement).checked)}
-              />
-              Channel already exists in Sharkfin
-            </label>
-          </details>
+                ref={listen('void-change', (e: Event) => setChannelAlreadyExists(eventChecked(e)))}
+              >
+                Channel already exists in Sharkfin
+              </void-checkbox>
+            </void-collapsible-content>
+          </void-collapsible>
         </void-stack>
       </void-dialog-body>
       <void-dialog-actions>

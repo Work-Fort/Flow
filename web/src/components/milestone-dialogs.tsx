@@ -3,7 +3,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import { errorText } from '../lib/errors';
-import { listen } from '../lib/events';
+import { eventValue, listen } from '../lib/events';
 import {
   milestoneLabel,
   suggestKey,
@@ -100,48 +100,45 @@ export function MilestoneEditDialog(props: EditProps) {
       <void-dialog-title>{editing() ? 'Edit milestone' : 'New milestone'} — {props.scopeLabel}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open}>
-          <form class="flow-form" onSubmit={submit}>
-            <label class="flow-form-label">
-              Name
-              <input type="text" name="name" required autofocus value={name()} onInput={(e: Event) => setName((e.target as HTMLInputElement).value)} />
-            </label>
-            <label class="flow-form-label">
-              Key
-              <input
-                type="text"
-                name="key"
-                value={effectiveKey()}
-                onInput={(e: Event) => {
-                  setKeyTouched(true);
-                  setKey((e.target as HTMLInputElement).value);
-                }}
-              />
-              <span class="flow-muted">Lowercase letters, digits, '.', '_' or '-'.</span>
-            </label>
-            <label class="flow-form-label">
-              Description
-              <textarea name="description" rows={3} value={description()} onInput={(e: Event) => setDescription((e.target as HTMLTextAreaElement).value)} />
-            </label>
-            <div class="flow-form-row">
-              <label class="flow-form-label">
-                Target date
-                <input type="date" name="target_date" value={target()} onInput={(e: Event) => setTarget((e.target as HTMLInputElement).value)} />
-              </label>
-              <Show when={!editing()}>
-                <label class="flow-form-label">
-                  Status
-                  <select name="status" value={status()} onChange={(e: Event) => setStatus((e.target as HTMLSelectElement).value as 'planned' | 'active')}>
-                    <option value="planned">Planned (below the cutline)</option>
-                    <option value="active">Active (lowest-ranked)</option>
-                  </select>
-                </label>
+          <form onSubmit={submit}>
+            <void-stack gap="stack">
+              <void-field label="Name" required>
+                <void-input name="name" required autofocus value={name()} ref={listen('void-input', (e: Event) => setName(eventValue(e)))}></void-input>
+              </void-field>
+              <void-field label="Key" helper="Lowercase letters, digits, '.', '_' or '-'.">
+                <void-input
+                  name="key"
+                  value={effectiveKey()}
+                  ref={listen('void-input', (e: Event) => {
+                    setKeyTouched(true);
+                    setKey(eventValue(e));
+                  })}
+                ></void-input>
+              </void-field>
+              <void-field label="Description">
+                <void-textarea name="description" rows={3} autosize value={description()} ref={listen('void-input', (e: Event) => setDescription(eventValue(e)))}></void-textarea>
+              </void-field>
+              <void-split>
+                <void-field label="Target date">
+                  <void-input type="date" name="target_date" value={target()} ref={listen('void-input', (e: Event) => setTarget(eventValue(e)))}></void-input>
+                </void-field>
+                <Show when={!editing()}>
+                  <void-field label="Status">
+                    <void-select>
+                      <select name="status" value={status()} onChange={(e: Event) => setStatus((e.target as HTMLSelectElement).value as 'planned' | 'active')}>
+                        <option value="planned">Planned (below the cutline)</option>
+                        <option value="active">Active (lowest-ranked)</option>
+                      </select>
+                    </void-select>
+                  </void-field>
+                </Show>
+              </void-split>
+              <Show when={error()}>
+                <void-banner color="error">
+                  <void-banner-description>{error()}</void-banner-description>
+                </void-banner>
               </Show>
-            </div>
-            <Show when={error()}>
-              <void-banner color="error">
-                <void-banner-description>{error()}</void-banner-description>
-              </void-banner>
-            </Show>
+            </void-stack>
           </form>
         </Show>
       </void-dialog-body>
@@ -225,34 +222,38 @@ export function MilestoneCompleteDialog(props: CompleteProps) {
       <void-dialog-title>Complete {props.milestone ? milestoneLabel(props.milestone) : 'milestone'}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open && props.milestone}>
-          <form class="flow-form" onSubmit={(e: Event) => { e.preventDefault(); void submit(); }}>
-            <Show when={props.openItems !== undefined}>
-              <p class="flow-muted" data-testid="open-items">
-                {props.openItems} open item{props.openItems === 1 ? '' : 's'} will be carried over.
-              </p>
-            </Show>
-            <label class="flow-form-label">
-              Carry open items to
-              <select name="carry_over_milestone_id" value={carry()} onChange={(e: Event) => setCarry((e.target as HTMLSelectElement).value)}>
-                <option value="">Automatic — next active, else first planned, else unassigned</option>
-                <For each={props.others}>
-                  {(m) => <option value={m.id}>{milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''}</option>}
-                </For>
-              </select>
-            </label>
-            <label class="flow-form-label">
-              Promote next planned milestone
-              <select name="promote_next" value={promote()} onChange={(e: Event) => setPromote((e.target as HTMLSelectElement).value as 'default' | 'true' | 'false')}>
-                <option value="default">Only if no active milestone remains</option>
-                <option value="true">Always</option>
-                <option value="false">Never</option>
-              </select>
-            </label>
-            <Show when={error()}>
-              <void-banner color="error">
-                <void-banner-description>{error()}</void-banner-description>
-              </void-banner>
-            </Show>
+          <form onSubmit={(e: Event) => { e.preventDefault(); void submit(); }}>
+            <void-stack gap="stack">
+              <Show when={props.openItems !== undefined}>
+                <p data-void-type="caption" data-testid="open-items">
+                  {props.openItems} open item{props.openItems === 1 ? '' : 's'} will be carried over.
+                </p>
+              </Show>
+              <void-field label="Carry open items to">
+                <void-select>
+                  <select name="carry_over_milestone_id" value={carry()} onChange={(e: Event) => setCarry((e.target as HTMLSelectElement).value)}>
+                    <option value="">Automatic — next active, else first planned, else unassigned</option>
+                    <For each={props.others}>
+                      {(m) => <option value={m.id}>{milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''}</option>}
+                    </For>
+                  </select>
+                </void-select>
+              </void-field>
+              <void-field label="Promote next planned milestone">
+                <void-select>
+                  <select name="promote_next" value={promote()} onChange={(e: Event) => setPromote((e.target as HTMLSelectElement).value as 'default' | 'true' | 'false')}>
+                    <option value="default">Only if no active milestone remains</option>
+                    <option value="true">Always</option>
+                    <option value="false">Never</option>
+                  </select>
+                </void-select>
+              </void-field>
+              <Show when={error()}>
+                <void-banner color="error">
+                  <void-banner-description>{error()}</void-banner-description>
+                </void-banner>
+              </Show>
+            </void-stack>
           </form>
         </Show>
       </void-dialog-body>

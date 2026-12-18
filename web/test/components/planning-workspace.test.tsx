@@ -3,7 +3,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
-import { click, input, instance, mockFetch, planningItems, planningMilestones, planningTemplate, tick } from '../helpers';
+import { check, choose, click, input, instance, mockFetch, planningItems, planningMilestones, planningTemplate, tick } from '../helpers';
 
 function routes(opts: { view?: string; milestones?: unknown[]; items?: ReturnType<typeof planningItems> } = {}) {
   const items = opts.items ?? planningItems();
@@ -48,15 +48,15 @@ describe('Backlog / list stack', () => {
   it('stacks ranked active milestones above the cutline, then planned, unassigned and a collapsed icebox', async () => {
     const { el } = await mount('list');
     expect(sectionIds(el)).toEqual(['ms_a1', 'ms_a2', 'cutline', 'ms_p1', 'unassigned', 'icebox']);
-    const badges = Array.from(el.querySelectorAll('[data-section="ms_a1"] .stacked-section-head void-badge, [data-section="ms_a2"] .stacked-section-head void-badge')).map((b) => b.textContent);
+    const badges = Array.from(el.querySelectorAll('[data-section="ms_a1"] [data-section-badge], [data-section="ms_a2"] [data-section-badge]')).map((b) => b.textContent);
     expect(badges).toEqual(['#1', '#2']);
-    expect(el.querySelector('[data-section="cutline"]')!.textContent).toContain('Active cutline');
+    expect(el.querySelector('void-divider[data-section="cutline"]')!.getAttribute('label')).toContain('Active cutline');
     expect(rowIds(el, 'ms_a1')).toEqual(['wi_a1', 'wi_a1b']);
     expect(rowIds(el, 'unassigned')).toEqual(['wi_u1']);
     // Icebox is collapsed by default, with its count visible.
     expect(rowIds(el, 'icebox')).toEqual([]);
-    expect(el.querySelector('[data-section="icebox"] .stacked-section-count')!.textContent).toBe('1');
-    click(el.querySelector('[data-section="icebox"] .stacked-section-toggle'));
+    expect(el.querySelector('[data-section="icebox"] [data-section-count]')!.textContent).toBe('1');
+    click(el.querySelector('[data-section="icebox"] [data-section-toggle]'));
     expect(rowIds(el, 'icebox')).toEqual(['wi_i1']);
   });
 
@@ -75,7 +75,7 @@ describe('Backlog / list stack', () => {
     click(el.querySelector('[data-plan="wi_a1b"] [data-action="rank-up"]'));
     await tick();
     expect(patches()[0]).toMatchObject({ url: '/v1/items/wi_a1b', body: { before_item_id: 'wi_a1' } });
-    expect((el.querySelector('[data-plan="wi_a1"] [data-action="rank-up"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(el.querySelector('[data-plan="wi_a1"] [data-action="rank-up"]')!.hasAttribute('disabled')).toBe(true);
 
     input(el.querySelector('[data-plan="wi_u1"] select') as HTMLSelectElement, 'ms_p1');
     await tick();
@@ -89,7 +89,7 @@ describe('Backlog / list stack', () => {
     await tick();
     expect(patches()[3]).toMatchObject({ url: '/v1/items/wi_u1', body: { bucket: 'icebox' } });
 
-    click(el.querySelector('[data-section="icebox"] .stacked-section-toggle'));
+    click(el.querySelector('[data-section="icebox"] [data-section-toggle]'));
     click(el.querySelector('[data-plan="wi_i1"] [data-action="unicebox"]'));
     await tick();
     expect(patches()[4]).toMatchObject({ url: '/v1/items/wi_i1', body: { bucket: 'backlog' } });
@@ -112,15 +112,15 @@ describe('Kanban active milestones', () => {
 
   it('defaults to active milestone items with per-milestone pills and an All toggle', async () => {
     const { el } = await mount();
-    expect(el.querySelector('void-button[data-scope="active"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect(el.querySelector('void-segmented-control[aria-label="Board scope"]')!.getAttribute('value')).toBe('active');
     expect(cards(el).sort()).toEqual(['wi_a1', 'wi_a1b', 'wi_a2']);
     const pills = Array.from(el.querySelectorAll('[data-pill]')).map((p) => p.textContent);
-    expect(pills).toEqual(['All active3', '#1 GA2', '#2 Polish1']);
+    expect(pills).toEqual(['All active 3', '#1 GA 2', '#2 Polish 1']);
 
-    click(el.querySelector('[data-pill="ms_a2"]'));
+    choose(el.querySelector('void-segmented-control[aria-label="Active milestone"]'), 'ms_a2');
     expect(cards(el)).toEqual(['wi_a2']);
 
-    click(el.querySelector('void-button[data-scope="all"]'));
+    choose(el.querySelector('void-segmented-control[aria-label="Board scope"]'), 'all');
     expect(cards(el)).toHaveLength(6);
     expect(el.querySelector('[data-pill]')).toBeNull();
     expect(el.querySelector('[data-item="wi_p1"] [data-cue="below-cutline"]')).not.toBeNull();
@@ -130,7 +130,7 @@ describe('Kanban active milestones', () => {
 
   it('falls back to every item when the instance has no active milestones', async () => {
     const { el } = await mount(undefined, { milestones: planningMilestones.filter((m) => m.status !== 'active') });
-    expect(el.querySelector('void-button[data-scope]')).toBeNull();
+    expect(el.querySelector('[data-scope]')).toBeNull();
     expect(cards(el)).toHaveLength(6);
   });
 });
@@ -139,7 +139,7 @@ describe('Quick create planning controls', () => {
   it('creates an item in a milestone at the top of its group', async () => {
     const { el, calls } = await mount('list');
     click(el.querySelector('void-button[data-action="new-item"]'));
-    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'New work');
+    input(el.querySelector('void-input[name="title"]'), 'New work');
     const options = Array.from(el.querySelectorAll('select[name="milestone_id"] option')).map((o) => o.textContent);
     expect(options).toEqual(['Unassigned', '#1 GA · project', '#2 Polish · org', 'Next (planned) · project']);
     input(el.querySelector('select[name="milestone_id"]') as HTMLSelectElement, 'ms_a1');
@@ -152,11 +152,9 @@ describe('Quick create planning controls', () => {
   it('creates an iceboxed item without a milestone', async () => {
     const { el, calls } = await mount('list');
     click(el.querySelector('void-button[data-action="new-item"]'));
-    input(el.querySelector('input[name="title"]') as HTMLInputElement, 'Parked');
+    input(el.querySelector('void-input[name="title"]'), 'Parked');
     input(el.querySelector('select[name="milestone_id"]') as HTMLSelectElement, 'ms_a1');
-    const box = el.querySelector('input[name="icebox"]') as HTMLInputElement;
-    box.checked = true;
-    box.dispatchEvent(new Event('change', { bubbles: true }));
+    check(el.querySelector('void-checkbox[name="icebox"]'));
     await tick(0);
     expect((el.querySelector('select[name="milestone_id"]') as HTMLSelectElement).disabled).toBe(true);
     click(el.querySelector('void-button[data-action="create-item"]'));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, onSettled, Show } from 'solid-js';
+import { createSignal, For, onSettled, Show } from 'solid-js';
 import { flowAPI } from '../client';
 import { parseDeepLinkEvent, parseFlowRoute, type DeepLinkDetail, type FlowNavigationTarget, type Screen } from '../lib/deeplink';
 import { createProjectsStore, type Project } from '../stores/projects';
@@ -14,9 +14,16 @@ import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
 import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
-import '../styles/app.css';
 
-export function AppShell(props: { connected: boolean; route?: string }) {
+const NAV: { screen: Screen; label: string; path: string }[] = [
+  { screen: 'projects', label: 'Projects', path: 'projects' },
+  { screen: 'work-items', label: 'Work Items', path: 'work-items' },
+  { screen: 'milestones', label: 'Milestones', path: 'milestones' },
+  { screen: 'agents', label: 'Agents', path: 'agents' },
+  { screen: 'audit', label: 'Audit', path: 'audit' },
+];
+
+export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
   const [screen, setScreen] = createSignal<Screen>('projects');
   const [selectedProject, setSelectedProject] = createSignal<Project | null>(null);
   const [selectedWorkItemId, setSelectedWorkItemId] = createSignal<string | null>(null);
@@ -73,42 +80,49 @@ export function AppShell(props: { connected: boolean; route?: string }) {
     return () => window.removeEventListener('workfort:deep-link', onDeepLink);
   });
 
+  const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
+
   return (
-    <div class="flow-shell">
-      <Show when={!props.connected}>
-        <void-banner color="warning">
-          <void-banner-description>Flow service unreachable</void-banner-description>
-        </void-banner>
-      </Show>
+    <>
+      <void-nav-bar aria-label="Flow navigation">
+        <void-nav-links>
+          <For each={NAV}>
+            {(n) => (
+              <a
+                href={`${base()}/${n.path}`}
+                data-nav={n.screen}
+                aria-current={screen() === n.screen ? 'page' : undefined}
+                onClick={(e: MouseEvent) => {
+                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  setScreen(n.screen);
+                }}
+              >
+                {n.label}
+              </a>
+            )}
+          </For>
+        </void-nav-links>
+      </void-nav-bar>
 
-      <nav class="flow-nav" aria-label="Flow navigation">
-        <void-button variant={screen() === 'projects' ? 'filled' : 'outline'} onClick={() => setScreen('projects')}>
-          Projects
-        </void-button>
-        <void-button variant={screen() === 'work-items' ? 'filled' : 'outline'} onClick={() => setScreen('work-items')}>
-          Work Items
-        </void-button>
-        <void-button variant={screen() === 'milestones' ? 'filled' : 'outline'} data-nav="milestones" onClick={() => setScreen('milestones')}>
-          Milestones
-        </void-button>
-        <void-button variant={screen() === 'agents' ? 'filled' : 'outline'} onClick={() => setScreen('agents')}>
-          Agents
-        </void-button>
-        <void-button variant={screen() === 'audit' ? 'filled' : 'outline'} onClick={() => setScreen('audit')}>
-          Audit
-        </void-button>
-      </nav>
+      <void-page width="wide">
+        <Show when={!props.connected}>
+          <void-banner color="warning">
+            <void-banner-description>Flow service unreachable</void-banner-description>
+          </void-banner>
+        </Show>
 
-      <main>
         <Show when={screen() === 'projects'}>
           <Show
             when={selectedProject()}
             fallback={
-              <div>
-                <div class="flow-header">
-                  <h1 style="margin: 0;">Projects</h1>
-                  <void-button variant="filled" onClick={() => setCreateOpen(true)}>New Project</void-button>
-                </div>
+              <>
+                <void-page-head>
+                  <h1>Projects</h1>
+                  <void-actions>
+                    <void-button variant="filled" onClick={() => setCreateOpen(true)}>New Project</void-button>
+                  </void-actions>
+                </void-page-head>
                 <ProjectList onSelect={(p) => setSelectedProject(p)} />
                 <ProjectCreateDialog
                   open={createOpen()}
@@ -119,19 +133,16 @@ export function AppShell(props: { connected: boolean; route?: string }) {
                   }}
                   onClose={() => setCreateOpen(false)}
                 />
-              </div>
+              </>
             }
           >
-            <div>
-              <void-button variant="ghost" onClick={() => setSelectedProject(null)}>
-                ← Projects
-              </void-button>
-              <ProjectDetail
-                project={selectedProject()!}
-                onUpdated={(p) => { setSelectedProject(p); reloadProjects(); }}
-                onDeleted={() => { setSelectedProject(null); reloadProjects(); }}
-              />
-            </div>
+            <ProjectDetail
+              project={selectedProject()!}
+              onBack={() => setSelectedProject(null)}
+              backHref={`${base()}/projects`}
+              onUpdated={(p) => { setSelectedProject(p); reloadProjects(); }}
+              onDeleted={() => { setSelectedProject(null); reloadProjects(); }}
+            />
           </Show>
         </Show>
 
@@ -157,6 +168,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
                 itemId={id}
                 initial={selectedWorkItem()}
                 onBack={() => openWorkItem(null)}
+                backHref={`${base()}/work-items`}
                 onChanged={(wi) => setSelectedWorkItem(wi)}
               />
             )}
@@ -186,7 +198,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
         <Show when={screen() === 'audit'}>
           <AuditLogView project={selectedProject()} />
         </Show>
-      </main>
-    </div>
+      </void-page>
+    </>
   );
 }

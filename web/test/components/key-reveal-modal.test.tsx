@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { check, click } from '../helpers';
 import { render } from '@solidjs/web';
 import { describe, it, expect, vi } from 'vitest';
 import { KeyRevealModal } from '../../src/components/key-reveal-modal';
@@ -16,10 +17,9 @@ describe('KeyRevealModal', () => {
     render(() => <KeyRevealModal plaintext="secret" onDismiss={onDismiss} />, el);
 
     // Find and check the checkbox
-    const checkbox = el.querySelector('input[type=checkbox]') as HTMLInputElement;
+    const checkbox = el.querySelector('void-checkbox');
     expect(checkbox).not.toBeNull();
-    checkbox.checked = true;
-    checkbox.dispatchEvent(new Event('change'));
+    check(checkbox);
 
     await new Promise(r => setTimeout(r, 10));
 
@@ -27,5 +27,8 @@ describe('KeyRevealModal', () => {
     const buttons = el.querySelectorAll('void-button');
     const dismissButton = Array.from(buttons).find(b => b.textContent?.includes('I have saved'));
     expect(dismissButton).not.toBeNull();
+    expect(dismissButton!.hasAttribute('disabled')).toBe(false);
+    click(dismissButton);
+    expect(onDismiss).toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal } from 'solid-js';
 import { useBusy } from '../lib/busy';
+import { eventChecked, listen } from '../lib/events';
 
 interface Props {
   plaintext: string;
@@ -13,32 +14,36 @@ export function KeyRevealModal(props: Props) {
   // The key cannot be shown again, so stay busy until it is dismissed.
   useBusy(() => true);
 
-  function copyToClipboard() {
-    navigator.clipboard?.writeText(props.plaintext).catch(() => {});
-  }
-
   return (
-    <div class="flow-key-box">
-      <p style="font-weight: bold; margin-top: 0;">Save your API key — it will not be shown again.</p>
-      <code class="flow-key-code">{props.plaintext}</code>
-      <void-button variant="ghost" onClick={copyToClipboard}>
-        Copy to clipboard
-      </void-button>
-      <div style="margin-top: 1rem;">
-        <label style="display: flex; align-items: center; gap: 0.5rem;">
-          <input
-            type="checkbox"
+    <void-card variant="bordered">
+      <void-card-body>
+        <void-stack gap="inside">
+          <void-banner color="warning">
+            <void-banner-title>Save your API key</void-banner-title>
+            <void-banner-description>It will not be shown again.</void-banner-description>
+          </void-banner>
+          <void-code wrap>
+            <void-code-title>API key</void-code-title>
+            <void-code-copy>
+              <button type="button">Copy to clipboard</button>
+            </void-code-copy>
+            <pre><code>{props.plaintext}</code></pre>
+          </void-code>
+          <void-checkbox
             checked={acknowledged()}
-            onChange={(e: Event) => setAcknowledged((e.target as HTMLInputElement).checked)}
-          />
-          I have saved this key in a secure location.
-        </label>
-      </div>
-      <div style="margin-top: 1rem; display: flex; justify-content: flex-end;">
-        <void-button variant="filled" disabled={!acknowledged()} onClick={() => { if (acknowledged()) props.onDismiss(); }}>
-          I have saved it
-        </void-button>
-      </div>
-    </div>
+            ref={listen('void-change', (e: Event) => setAcknowledged(eventChecked(e)))}
+          >
+            I have saved this key in a secure location.
+          </void-checkbox>
+        </void-stack>
+      </void-card-body>
+      <void-card-footer>
+        <void-actions justify="end">
+          <void-button variant="filled" disabled={!acknowledged()} onClick={() => { if (acknowledged()) props.onDismiss(); }}>
+            I have saved it
+          </void-button>
+        </void-actions>
+      </void-card-footer>
+    </void-card>
   );
 }

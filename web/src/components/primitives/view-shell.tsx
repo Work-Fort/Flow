@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generic view-shell chrome: a title, a segmented view switcher, a search
-// box and an actions slot above the active view. Domain-agnostic.
+// Generic view-shell chrome: a page head (title + actions), a toolbar with
+// extra controls, a segmented view switcher and a search box, then the
+// active view. Domain-agnostic. Render it as the first child of a
+// `<void-page>`.
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
+import { eventValue, listen } from '../../lib/events';
 
 export interface ViewOption {
   id: string;
@@ -26,44 +29,47 @@ export interface ViewShellProps {
 
 export function ViewShell(props: ViewShellProps) {
   return (
-    <div class="view-shell">
-      <div class="view-shell-head">
+    <>
+      <void-page-head>
         <Show when={props.title}>
-          <h2 class="view-shell-title">{props.title}</h2>
+          <h1>{props.title}</h1>
         </Show>
-        <div class="view-shell-actions">{props.actions}</div>
-      </div>
-      <div class="view-shell-toolbar" role="toolbar" aria-label="View controls">
+        <void-actions>{props.actions}</void-actions>
+      </void-page-head>
+      <void-toolbar label="View controls">
         {props.controls}
         <Show when={props.views.length > 1}>
-          <div class="view-shell-switcher" role="group" aria-label="View">
+          <void-segmented-control
+            size="sm"
+            aria-label="View"
+            value={props.activeView}
+            ref={listen('void-change', (e: Event) => {
+              const v = eventValue(e);
+              if (v) props.onViewChange(v);
+            })}
+          >
             <For each={props.views}>
               {(v) => (
-                <void-button
-                  size="sm"
-                  variant={props.activeView === v.id ? 'filled' : 'outline'}
-                  aria-pressed={props.activeView === v.id ? 'true' : 'false'}
-                  data-view={v.id}
-                  onClick={() => props.onViewChange(v.id)}
-                >
+                <void-segmented-control-item value={v.id} data-view={v.id}>
                   {v.label}
-                </void-button>
+                </void-segmented-control-item>
               )}
             </For>
-          </div>
+          </void-segmented-control>
         </Show>
         <Show when={props.onQueryChange}>
-          <input
+          <void-spacer></void-spacer>
+          <void-input
             type="search"
-            class="view-shell-search"
+            size="sm"
             aria-label="Search"
             placeholder={props.searchPlaceholder ?? 'Search…'}
             value={props.query ?? ''}
-            onInput={(e: Event) => props.onQueryChange?.((e.target as HTMLInputElement).value)}
-          />
+            ref={listen('void-input', (e: Event) => props.onQueryChange?.(eventValue(e)))}
+          ></void-input>
         </Show>
-      </div>
-      <div class="view-shell-body">{props.children}</div>
-    </div>
+      </void-toolbar>
+      {props.children}
+    </>
   );
 }

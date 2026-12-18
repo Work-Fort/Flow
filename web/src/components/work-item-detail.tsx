@@ -21,6 +21,7 @@ import {
 } from '../lib/approval-fields';
 import { formatDateTime } from '../lib/datetime';
 import { ScheduledWakes } from './scheduled-wakes';
+import { eventValue, listen } from '../lib/events';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
@@ -41,6 +42,8 @@ interface Props {
   /** Optional already-loaded copy, shown while the fresh copy loads. */
   initial?: WorkItem | null;
   onBack: () => void;
+  /** Link target of the "Work Items" breadcrumb. */
+  backHref?: string;
   onChanged?: (item: WorkItem) => void;
 }
 
@@ -267,8 +270,53 @@ export function WorkItemDetail(props: Props) {
   const hasCodeLinks = () => combine().routes.length > 0 || combine().external.length > 0;
 
   return (
-    <div class="flow-detail">
-      <void-button variant="ghost" onClick={props.onBack}>← Work Items</void-button>
+    <>
+      <void-page-head>
+        <void-breadcrumbs landmark="none" aria-label="Breadcrumb">
+          <void-breadcrumbs-list>
+            <void-breadcrumbs-item>
+              <a
+                href={props.backHref ?? '/flow/work-items'}
+                data-action="back"
+                onClick={(e: MouseEvent) => {
+                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  props.onBack();
+                }}
+              >
+                Work Items
+              </a>
+            </void-breadcrumbs-item>
+            <void-breadcrumbs-item aria-current="page">{props.itemId}</void-breadcrumbs-item>
+          </void-breadcrumbs-list>
+        </void-breadcrumbs>
+        <h1>{item()?.title || props.itemId}</h1>
+        <Show when={item()}>
+          <p>
+            <span data-void-type="caption">
+              {item()!.id}
+              <Show when={instance()}>{` · ${instance()!.name}`}</Show>
+            </span>{' '}
+            <void-badge variant="outline" color={currentStep()?.type === 'gate' ? 'notice' : 'default'} data-testid="current-step">
+              {sName(item()!.current_step_id)}
+            </void-badge>
+            <Show when={currentStep()?.type === 'gate'}>
+              {' '}
+              <void-badge size="sm" color="notice">gate</void-badge>
+            </Show>
+            <Show when={iced()}>
+              {' '}
+              <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
+            </Show>
+            <Show when={belowCutline()}>
+              {' '}
+              <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
+                below cutline
+              </void-badge>
+            </Show>
+          </p>
+        </Show>
+      </void-page-head>
 
       <Show when={item.error && !item()}>
         <void-banner color="error">
@@ -280,27 +328,6 @@ export function WorkItemDetail(props: Props) {
       </Show>
 
       <Show when={item() && draft()}>
-        <div class="flow-detail-head">
-          <span class="flow-muted">{item()!.id}</span>
-          <Show when={instance()}>
-            <span class="flow-muted">· {instance()!.name}</span>
-          </Show>
-          <void-badge variant="outline" color={currentStep()?.type === 'gate' ? 'notice' : 'default'} data-testid="current-step">
-            {sName(item()!.current_step_id)}
-          </void-badge>
-          <Show when={currentStep()?.type === 'gate'}>
-            <void-badge size="sm" color="notice">gate</void-badge>
-          </Show>
-          <Show when={iced()}>
-            <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
-          </Show>
-          <Show when={belowCutline()}>
-            <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
-              below cutline
-            </void-badge>
-          </Show>
-        </div>
-
         <Show when={conflict()}>
           <void-banner color="warning" data-testid="conflict">
             <void-banner-title>This item changed since you opened it</void-banner-title>
@@ -316,154 +343,170 @@ export function WorkItemDetail(props: Props) {
           </void-banner>
         </Show>
 
-        <form
-          class="flow-form"
-          aria-label="Edit work item"
-          onSubmit={(e: Event) => {
-            e.preventDefault();
-            void save();
-          }}
-        >
-          <label class="flow-form-label">
-            Title
-            <input
-              type="text"
-              name="title"
-              value={draft()!.title}
-              disabled={busy()}
-              onInput={(e: Event) => update('title', (e.target as HTMLInputElement).value)}
-            />
-          </label>
-          <label class="flow-form-label">
-            Description
-            <textarea
-              name="description"
-              rows={6}
-              value={draft()!.description}
-              disabled={busy()}
-              onInput={(e: Event) => update('description', (e.target as HTMLTextAreaElement).value)}
-            />
-          </label>
-          <div class="flow-form-row">
-            <label class="flow-form-label">
-              Priority
-              <select
-                name="priority"
-                value={draft()!.priority}
-                disabled={busy()}
-                onChange={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
-              >
-                <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{p}</option>}</For>
-              </select>
-            </label>
-            <label class="flow-form-label">
-              Assignee
-              <input
-                type="text"
-                name="assigned_agent_id"
-                placeholder="Unassigned"
-                value={draft()!.assigned_agent_id}
-                disabled={busy()}
-                onInput={(e: Event) => update('assigned_agent_id', (e.target as HTMLInputElement).value)}
-              />
-            </label>
-          </div>
+        <void-section divided gap="stack">
+          <void-section-head>
+            <h2>Details</h2>
+          </void-section-head>
+          <form
+            aria-label="Edit work item"
+            onSubmit={(e: Event) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
+            <void-stack gap="stack">
+              <void-field label="Title" required>
+                <void-input
+                  name="title"
+                  required
+                  value={draft()!.title}
+                  disabled={busy()}
+                  ref={listen('void-input', (e: Event) => update('title', eventValue(e)))}
+                ></void-input>
+              </void-field>
+              <void-field label="Description">
+                <void-textarea
+                  name="description"
+                  rows={6}
+                  autosize
+                  value={draft()!.description}
+                  disabled={busy()}
+                  ref={listen('void-input', (e: Event) => update('description', eventValue(e)))}
+                ></void-textarea>
+              </void-field>
+              <void-split>
+                <void-field label="Priority">
+                  <void-select>
+                    <select
+                      name="priority"
+                      value={draft()!.priority}
+                      disabled={busy()}
+                      onChange={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
+                    >
+                      <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{p}</option>}</For>
+                    </select>
+                  </void-select>
+                </void-field>
+                <void-field label="Assignee">
+                  <void-input
+                    name="assigned_agent_id"
+                    placeholder="Unassigned"
+                    value={draft()!.assigned_agent_id}
+                    disabled={busy()}
+                    ref={listen('void-input', (e: Event) => update('assigned_agent_id', eventValue(e)))}
+                  ></void-input>
+                </void-field>
+              </void-split>
 
-          <h3>Fields</h3>
-          <FieldEditor
-            value={draft()!.fields}
-            hints={config().field_hints}
-            disabled={busy()}
-            onChange={(f) => update('fields', f)}
-            onValidityChange={setFieldsValid}
-          />
+              <void-section>
+                <void-section-head>
+                  <h3>Fields</h3>
+                </void-section-head>
+                <FieldEditor
+                  value={draft()!.fields}
+                  hints={config().field_hints}
+                  disabled={busy()}
+                  onChange={(f) => update('fields', f)}
+                  onValidityChange={setFieldsValid}
+                />
+              </void-section>
 
+              <void-actions>
+                <void-button
+                  variant="filled"
+                  data-action="save"
+                  disabled={busy() || !dirty() || !fieldsValid() || !draft()!.title.trim()}
+                  onClick={() => void save()}
+                >
+                  {busy() ? 'Saving…' : 'Save'}
+                </void-button>
+                <void-button
+                  variant="ghost"
+                  disabled={busy() || !dirty()}
+                  onClick={() => {
+                    setDraft(toDraft(item()!));
+                    setFieldsValid(true);
+                  }}
+                >
+                  Discard
+                </void-button>
+                <Show when={saved() && !dirty()}>
+                  <void-state color="success" role="status">Saved</void-state>
+                </Show>
+              </void-actions>
+            </void-stack>
+          </form>
+        </void-section>
+
+        <void-section divided aria-label="Planning">
+          <void-section-head>
+            <h2>Planning</h2>
+            <Show when={dirty()}>
+              <p>Save or discard your edits before re-planning this item.</p>
+            </Show>
+          </void-section-head>
+          <void-split>
+            <void-field label="Milestone">
+              <void-select>
+                <select
+                  name="milestone_id"
+                  data-action="move-milestone"
+                  disabled={planLocked() || iced()}
+                  onChange={(e: Event) => void place({ milestone_id: (e.target as HTMLSelectElement).value, bucket: 'backlog' })}
+                >
+                  <option value="" selected={!currentMilestone() || currentMilestone()!.status === 'completed'}>Unassigned</option>
+                  <For each={openMilestones()}>
+                    {(m) => (
+                      <option value={m.id} selected={m.id === item()!.milestone_id}>
+                        {milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''} · {m.scope_type}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </void-select>
+            </void-field>
+            <void-description-list justify="start">
+              <dl>
+                <div>
+                  <dt>Rank</dt>
+                  <dd>
+                    <void-badge size="sm" variant="outline" data-testid="horizon">
+                      {iced() ? 'icebox' : currentMilestone() ? `${milestoneLabel(currentMilestone()!)} · ${horizon()}` : 'unassigned'}
+                    </void-badge>
+                  </dd>
+                </div>
+              </dl>
+            </void-description-list>
+          </void-split>
           <void-actions>
-            <void-button
-              variant="filled"
-              data-action="save"
-              disabled={busy() || !dirty() || !fieldsValid() || !draft()!.title.trim()}
-              onClick={() => void save()}
-            >
-              {busy() ? 'Saving…' : 'Save'}
+            <void-button size="sm" variant="outline" data-action="rank-top" disabled={planLocked()} onClick={() => void placeAtEdge('top')}>
+              Move to top
             </void-button>
-            <void-button
-              variant="ghost"
-              disabled={busy() || !dirty()}
-              onClick={() => {
-                setDraft(toDraft(item()!));
-                setFieldsValid(true);
-              }}
-            >
-              Discard
+            <void-button size="sm" variant="outline" data-action="rank-bottom" disabled={planLocked()} onClick={() => void placeAtEdge('bottom')}>
+              Move to bottom
             </void-button>
-            <Show when={saved() && !dirty()}>
-              <span class="flow-muted" role="status">Saved</span>
+            <Show
+              when={iced()}
+              fallback={
+                <void-button size="sm" variant="outline" data-action="icebox" disabled={planLocked()} onClick={() => void place({ bucket: 'icebox' })}>
+                  Move to icebox
+                </void-button>
+              }
+            >
+              <void-button size="sm" variant="filled" color="info" data-action="unicebox" disabled={planLocked()} onClick={() => void place({ bucket: 'backlog' })}>
+                Un-icebox
+              </void-button>
             </Show>
           </void-actions>
-        </form>
+        </void-section>
 
-        <section class="flow-detail-section" aria-label="Planning">
-          <h3>Planning</h3>
-          <div class="flow-plan-row">
-            <label class="flow-form-label">
-              Milestone
-              <select
-                name="milestone_id"
-                data-action="move-milestone"
-                disabled={planLocked() || iced()}
-                onChange={(e: Event) => void place({ milestone_id: (e.target as HTMLSelectElement).value, bucket: 'backlog' })}
-              >
-                <option value="" selected={!currentMilestone() || currentMilestone()!.status === 'completed'}>Unassigned</option>
-                <For each={openMilestones()}>
-                  {(m) => (
-                    <option value={m.id} selected={m.id === item()!.milestone_id}>
-                      {milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''} · {m.scope_type}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
-            <div class="flow-form-label">
-              Rank
-              <span class="flow-plan-rank">
-                <void-badge size="sm" variant="outline" data-testid="horizon">
-                  {iced() ? 'icebox' : currentMilestone() ? `${milestoneLabel(currentMilestone()!)} · ${horizon()}` : 'unassigned'}
-                </void-badge>
-                <void-button size="sm" variant="outline" data-action="rank-top" disabled={planLocked()} onClick={() => void placeAtEdge('top')}>
-                  Top
-                </void-button>
-                <void-button size="sm" variant="outline" data-action="rank-bottom" disabled={planLocked()} onClick={() => void placeAtEdge('bottom')}>
-                  Bottom
-                </void-button>
-              </span>
-            </div>
-            <div class="flow-form-label">
-              Icebox
-              <Show
-                when={iced()}
-                fallback={
-                  <void-button size="sm" variant="outline" data-action="icebox" disabled={planLocked()} onClick={() => void place({ bucket: 'icebox' })}>
-                    Move to icebox
-                  </void-button>
-                }
-              >
-                <void-button size="sm" variant="filled" color="info" data-action="unicebox" disabled={planLocked()} onClick={() => void place({ bucket: 'backlog' })}>
-                  Un-icebox
-                </void-button>
-              </Show>
-            </div>
-          </div>
-          <Show when={dirty()}>
-            <p class="flow-muted">Save or discard your edits before re-planning this item.</p>
-          </Show>
-        </section>
-
-        <section class="flow-detail-section" aria-label="Workflow actions">
-          <h3>Move</h3>
-          <Show when={dirty()}>
-            <p class="flow-muted">Save or discard your edits before moving this item.</p>
-          </Show>
+        <void-section divided aria-label="Workflow actions">
+          <void-section-head>
+            <h2>Move</h2>
+            <Show when={dirty()}>
+              <p>Save or discard your edits before moving this item.</p>
+            </Show>
+          </void-section-head>
           <Show when={iced() && transitions().some((tr) => isStartTransition(template(), tr))}>
             <void-banner color="info" data-testid="icebox-guard">
               <void-banner-title>This item is in the icebox</void-banner-title>
@@ -475,82 +518,103 @@ export function WorkItemDetail(props: Props) {
               </void-banner-actions>
             </void-banner>
           </Show>
-          <input
-            type="text"
-            class="flow-comment"
-            aria-label="Reason or comment"
-            placeholder="Reason / comment (optional)"
-            value={comment()}
-            onInput={(e: Event) => setComment((e.target as HTMLInputElement).value)}
-          />
+          <void-field
+            label="Reason or comment"
+            helper={
+              transitions().some((tr) => requiresReason(template(), tr.id)) && !comment().trim()
+                ? 'Closing without publishing needs a reason.'
+                : undefined
+            }
+          >
+            <void-input
+              data-action="comment"
+              placeholder="Optional"
+              value={comment()}
+              ref={listen('void-input', (e: Event) => setComment(eventValue(e)))}
+            ></void-input>
+          </void-field>
           <Show when={isGate() && approval()}>
-            <fieldset class="flow-approval-fields" aria-label="Approval fields" data-testid="approval-fields">
-              <legend>Set with approval</legend>
-              <For each={wakeFields()}>
-                {(f) => (
-                  <label class="flow-form-label" data-wake-field={f.at_field}>
-                    <span>
-                      {f.at_field}{' '}
-                      <span class="flow-muted flow-approval-hint">wake time for {f.step.name}</span>
-                    </span>
-                    <input
-                      type="text"
-                      name={`approval-${f.at_field}`}
-                      placeholder={f.allowsDate ? '2026-12-24 or 2026-12-24T09:00:00Z' : '2026-12-24T09:00:00Z'}
-                      value={approval()!.wake[f.at_field] ?? ''}
-                      disabled={busy()}
-                      aria-invalid={approvalErrors()[f.at_field] ? 'true' : undefined}
-                      onInput={(e: Event) => setWake(f.at_field, (e.target as HTMLInputElement).value)}
-                    />
-                    <span class="field-editor-help">
-                      {f.allowsDate
-                        ? `RFC 3339 time, or a date (YYYY-MM-DD) to wake at ${f.step.timed_wake!.default_time_utc} UTC. Clear to remove.`
-                        : 'RFC 3339 time. Clear to remove.'}
-                      <Show when={wakePreview(approval()!.wake[f.at_field])}>
-                        {' '}
-                        <span data-testid="wake-preview">({wakePreview(approval()!.wake[f.at_field])} local)</span>
-                      </Show>
-                    </span>
-                    <Show when={approvalErrors()[f.at_field]}>
-                      <span class="field-editor-error">{approvalErrors()[f.at_field]}</span>
-                    </Show>
-                  </label>
-                )}
-              </For>
-              <For each={approval()!.adhoc} keyed={false}>
-                {(row, i) => (
-                  <div class="flow-approval-adhoc" data-adhoc-row={i}>
-                    <input
-                      type="text"
-                      aria-label="Field name"
-                      placeholder="field"
-                      value={row().key}
-                      disabled={busy()}
-                      onInput={(e: Event) => setAdhoc(i, { key: (e.target as HTMLInputElement).value })}
-                    />
-                    <input
-                      type="text"
-                      aria-label="Field value"
-                      placeholder="value (empty removes the field)"
-                      value={row().value}
-                      disabled={busy()}
-                      onInput={(e: Event) => setAdhoc(i, { value: (e.target as HTMLInputElement).value })}
-                    />
-                    <button type="button" class="field-editor-remove" aria-label="Remove approval field" disabled={busy()} onClick={() => removeAdhoc(i)}>
-                      ×
-                    </button>
-                    <Show when={approvalErrors()[`adhoc:${i}`]}>
-                      <span class="field-editor-error">{approvalErrors()[`adhoc:${i}`]}</span>
-                    </Show>
-                  </div>
-                )}
-              </For>
-              <div>
-                <void-button size="sm" variant="ghost" data-action="add-approval-field" disabled={busy()} onClick={addAdhoc}>
-                  + Add approval field
-                </void-button>
-              </div>
-            </fieldset>
+            <void-card variant="bordered" role="group" aria-label="Approval fields" data-testid="approval-fields">
+              <void-card-header>
+                <void-card-title>Set with approval</void-card-title>
+              </void-card-header>
+              <void-card-body>
+                <void-stack gap="inside">
+                  <Show when={wakeFields().length === 0 && approval()!.adhoc.length === 0}>
+                    <span data-void-type="caption">No fields are set with this approval.</span>
+                  </Show>
+                  <For each={wakeFields()}>
+                    {(f) => (
+                      <void-field
+                        data-wake-field={f.at_field}
+                        label={`${f.at_field} (wake time for ${f.step.name})`}
+                        error={approvalErrors()[f.at_field] || undefined}
+                        helper={
+                          (f.allowsDate
+                            ? `RFC 3339 time, or a date (YYYY-MM-DD) to wake at ${f.step.timed_wake!.default_time_utc} UTC. Clear to remove.`
+                            : 'RFC 3339 time. Clear to remove.') +
+                          (wakePreview(approval()!.wake[f.at_field]) ? ` (${wakePreview(approval()!.wake[f.at_field])} local)` : '')
+                        }
+                      >
+                        <void-input
+                          name={`approval-${f.at_field}`}
+                          placeholder={f.allowsDate ? '2026-12-24 or 2026-12-24T09:00:00Z' : '2026-12-24T09:00:00Z'}
+                          value={approval()!.wake[f.at_field] ?? ''}
+                          disabled={busy()}
+                          ref={listen('void-input', (e: Event) => setWake(f.at_field, eventValue(e)))}
+                        ></void-input>
+                      </void-field>
+                    )}
+                  </For>
+                  <For each={approval()!.adhoc} keyed={false}>
+                    {(row, i) => (
+                      <void-stack gap="tight" data-adhoc-row={i}>
+                        <void-split>
+                          <void-field label="Field name" error={approvalErrors()[`adhoc:${i}`] || undefined}>
+                            <void-input
+                              name="approval-field-name"
+                              placeholder="field"
+                              value={row().key}
+                              disabled={busy()}
+                              ref={listen('void-input', (e: Event) => setAdhoc(i, { key: eventValue(e) }))}
+                            ></void-input>
+                          </void-field>
+                          <void-field label="Field value" helper="Empty removes the field.">
+                            <void-input
+                              name="approval-field-value"
+                              placeholder="value"
+                              value={row().value}
+                              disabled={busy()}
+                              ref={listen('void-input', (e: Event) => setAdhoc(i, { value: eventValue(e) }))}
+                            ></void-input>
+                          </void-field>
+                        </void-split>
+                        <void-actions justify="end">
+                          <void-button
+                            size="sm"
+                            variant="ghost"
+                            color="error"
+                            data-action="remove-approval-field"
+                            aria-label="Remove approval field"
+                            disabled={busy()}
+                            onClick={() => removeAdhoc(i)}
+                          >
+                            Remove
+                          </void-button>
+                        </void-actions>
+                      </void-stack>
+                    )}
+                  </For>
+                </void-stack>
+              </void-card-body>
+              <void-card-footer>
+                <void-actions>
+                  <void-button size="sm" variant="ghost" data-action="add-approval-field" disabled={busy()} onClick={addAdhoc}>
+                    + Add approval field
+                  </void-button>
+                </void-actions>
+              </void-card-footer>
+            </void-card>
           </Show>
           <void-actions>
             <Show when={isGate()}>
@@ -587,13 +651,10 @@ export function WorkItemDetail(props: Props) {
               )}
             </For>
           </void-actions>
-          <Show when={transitions().some((tr) => requiresReason(template(), tr.id)) && !comment().trim()}>
-            <p class="flow-muted">Closing without publishing needs a reason.</p>
-          </Show>
           <Show when={template() && transitions().length === 0 && currentStep()?.type !== 'gate'}>
-            <p class="flow-muted">No outgoing transitions from this step.</p>
+            <span data-void-type="caption">No outgoing transitions from this step.</span>
           </Show>
-        </section>
+        </void-section>
 
         <ScheduledWakes
           itemId={item()!.id}
@@ -602,12 +663,14 @@ export function WorkItemDetail(props: Props) {
         />
 
         <Show when={hasCodeLinks()}>
-          <section class="flow-detail-section" aria-label="Code and reviews">
-            <h3>Code &amp; Reviews</h3>
-            <void-actions class="flow-code-links">
+          <void-section aria-label="Code and reviews">
+            <void-section-head>
+              <h2>Code &amp; Reviews</h2>
               <Show when={combine().repo}>
                 <void-badge size="sm" variant="outline">{combine().repo}</void-badge>
               </Show>
+            </void-section-head>
+            <void-actions>
               <For each={combine().routes}>
                 {(l) => (
                   <void-button
@@ -623,35 +686,41 @@ export function WorkItemDetail(props: Props) {
               </For>
               <For each={combine().external}>
                 {(l) => (
-                  <a href={l.url} target="_blank" rel="noopener noreferrer" data-external-link="github_pr">
-                    {l.label} ↗
-                  </a>
+                  <void-button variant="outline" size="sm">
+                    <a href={l.url} target="_blank" rel="noopener noreferrer" data-external-link="github_pr">
+                      {l.label} ↗
+                    </a>
+                  </void-button>
                 )}
               </For>
             </void-actions>
-          </section>
+          </void-section>
         </Show>
 
         <Show when={allLinks().length > 0}>
-          <section class="flow-detail-section" aria-label="External links">
-            <h3>Links</h3>
-            <ul class="flow-links">
+          <void-section aria-label="External links">
+            <void-section-head>
+              <h2>Links</h2>
+            </void-section-head>
+            <void-rows>
               <For each={allLinks()}>
                 {(l) => (
-                  <li>
-                    <void-badge size="sm" variant="outline">{l.adapter} {l.service_type}</void-badge>{' '}
+                  <void-row>
                     <Show when={l.url} fallback={<span>{l.external_id}</span>}>
                       <a href={l.url} target="_blank" rel="noopener noreferrer">{l.external_id}</a>
                     </Show>
-                  </li>
+                    <void-badge size="sm" variant="outline">{l.adapter} {l.service_type}</void-badge>
+                  </void-row>
                 )}
               </For>
-            </ul>
-          </section>
+            </void-rows>
+          </void-section>
         </Show>
 
-        <section class="flow-detail-section" aria-label="Transition history">
-          <h3>History</h3>
+        <void-section aria-label="Transition history">
+          <void-section-head>
+            <h2>History</h2>
+          </void-section-head>
           <Show when={history.loading && !history()}>
             <void-skeleton shape="text" />
           </Show>
@@ -659,7 +728,9 @@ export function WorkItemDetail(props: Props) {
             when={(history() ?? []).length > 0}
             fallback={
               <Show when={!history.loading}>
-                <p class="flow-muted">No transitions yet.</p>
+                <void-empty size="sm">
+                  <p>No transitions yet.</p>
+                </void-empty>
               </Show>
             }
           >
@@ -669,19 +740,21 @@ export function WorkItemDetail(props: Props) {
                   <void-row>
                     <void-row-text>
                       <span>{sName(entry.from_step_id)} → {sName(entry.to_step_id)}</span>
-                      <span class="flow-muted">
+                      <span data-void-type="caption">
                         {entry.triggered_by}
                         {entry.reason ? ` — ${entry.reason}` : ''}
                       </span>
                     </void-row-text>
-                    <time class="flow-muted" datetime={entry.timestamp} title={entry.timestamp}>{formatDateTime(entry.timestamp)}</time>
+                    <span data-void-type="caption">
+                      <time datetime={entry.timestamp} title={entry.timestamp}>{formatDateTime(entry.timestamp)}</time>
+                    </span>
                   </void-row>
                 )}
               </For>
             </void-rows>
           </Show>
-        </section>
+        </void-section>
       </Show>
-    </div>
+    </>
   );
 }
