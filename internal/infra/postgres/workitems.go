@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 func (s *Store) CreateWorkItem(ctx context.Context, w *domain.WorkItem) error {
@@ -333,4 +334,25 @@ func scanExternalLinks(rows *sql.Rows) ([]domain.ExternalLink, error) {
 		links = append(links, link)
 	}
 	return links, rows.Err()
+}
+
+func (s *Store) SearchWorkItems(ctx context.Context, f domain.WorkItemSearchFilter) ([]*domain.WorkItem, error) {
+	items := []*domain.WorkItem{}
+	if len(f.InstanceIDs) == 0 || f.Limit <= 0 {
+		return items, nil
+	}
+	query, args := sqlquery.WorkItemSearchSQL(workItemColumns, f)
+	rows, err := s.db.QueryContext(ctx, q(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("search work_items: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		w, err := scanWorkItem(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan work_item: %w", err)
+		}
+		items = append(items, w)
+	}
+	return items, rows.Err()
 }

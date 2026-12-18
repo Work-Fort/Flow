@@ -51,6 +51,11 @@ type WorkItemStore interface {
 	// and returns the updated item. Returns ErrStaleWrite when
 	// p.ExpectedUpdatedAt is set and does not match the stored row.
 	PatchWorkItem(ctx context.Context, id string, p *WorkItemPatch) (*WorkItem, error)
+	// SearchWorkItems returns at most filter.Limit items of filter.InstanceIDs
+	// whose ID or title matches filter.Query, best match first (see
+	// WorkItemSearchFilter). It returns an empty slice when InstanceIDs is
+	// empty or Limit is not positive.
+	SearchWorkItems(ctx context.Context, filter WorkItemSearchFilter) ([]*WorkItem, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

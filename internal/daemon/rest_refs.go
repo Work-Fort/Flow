@@ -139,16 +139,12 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 		return nil, err
 	}
 
-	link := "/flow/work-items/" + url.PathEscape(wi.ID)
-	if inst.ProjectID != "" {
-		link += "?project_id=" + url.QueryEscape(inst.ProjectID)
-	}
 	entry := &refEntry{
 		ID:       wi.ID,
 		Kind:     refKindWorkItem,
 		Title:    wi.Title,
 		Subtitle: inst.Name,
-		URL:      link,
+		URL:      workItemURL(wi.ID, inst.ProjectID),
 	}
 
 	tpl, err := r.template(ctx, inst.TemplateID)
@@ -164,6 +160,15 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 		entry.Diagram = tpl.diagram(step.ID, "")
 	}
 	return entry, nil
+}
+
+// workItemURL is the canonical Flow UI link of a work item.
+func workItemURL(id, projectID string) string {
+	link := "/flow/work-items/" + url.PathEscape(id)
+	if projectID != "" {
+		link += "?project_id=" + url.QueryEscape(projectID)
+	}
+	return link
 }
 
 func (r *refResolver) step(ctx context.Context, id string) (*refEntry, error) {
