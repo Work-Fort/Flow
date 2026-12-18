@@ -8,7 +8,9 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -93,13 +95,20 @@ type ApproveRequest struct {
 	// deletes a key) as part of the approval, before the item advances, so
 	// that the step it advances to sees them (say, its timed_wake).
 	FieldsPatch map[string]json.RawMessage
+	// TransitionID, when set, is the gate's outgoing transition the
+	// approval takes once the threshold is met. It must not lead to the
+	// rejection step, and its guard must pass for the approver.
+	TransitionID string
 }
 
 // RejectRequest holds all parameters for a rejection decision.
 type RejectRequest struct {
 	WorkItemID string
 	AgentID    string
-	Comment    string
+	// CallerID is the authenticated caller's name; guards see it (or else
+	// AgentID) as actor.agent_id.
+	CallerID string
+	Comment  string
 }
 
 // newID generates a prefixed short ID.
@@ -294,6 +303,15 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		}
 	}
 
+	// Guards see the approver as actor. Refuse an approver the gate's
+	// transitions deny before anything is recorded, so a denied approval
+	// neither counts nor moves the item.
+	actor := domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID)}
+	explicit, err := s.checkApprover(ctx, tmpl, currentStep, w, actor, req.TransitionID)
+	if err != nil {
+		return nil, err
+	}
+
 	if req.FieldsPatch != nil {
 		// Check the fields against every step the approval may advance
 		// the item to before changing anything.
@@ -359,7 +377,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 			// Build guard context for evaluating transition guards.
 			guardCtx := domain.GuardContext{
-				Item: s.guardItem(ctx, w, itemFields(w)),
+				Item:  s.guardItem(ctx, w, itemFields(w)),
+				Actor: actor,
 				Approval: domain.GuardApproval{
 					Count:      approvedCount,
 					Rejections: rejectionCount,
@@ -373,7 +392,16 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			}
 
 			var chosen *domain.Transition
+			if explicit != nil {
+				if err := domain.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+				}
+				chosen = explicit
+			}
 			for i := range tmpl.Transitions {
+				if explicit != nil {
+					break
+				}
 				tr := &tmpl.Transitions[i]
 				if tr.FromStepID != w.CurrentStepID || closesWithoutPublishing(tmpl, tr.ID) {
 					continue
@@ -398,14 +426,14 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 			if chosen != nil {
 				if err := refuseIceboxStart(tmpl, w, chosen.ToStepID); err != nil {
-					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				// Blocking hooks (publish_branch/open_pr) run before the
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
 				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: firstNonEmpty(req.CallerID, req.AgentID)}); err != nil {
-					return nil, fmt.Errorf("approval recorded but auto-advance blocked: %w", err)
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				fromStepID := w.CurrentStepID
 				if err := s.moveItem(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
@@ -447,6 +475,122 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	return s.store.GetWorkItem(ctx, w.ID)
 }
 
+// recordedButError is returned when an approval or rejection was recorded
+// but the item could not move. Its message is unchanged from before.
+type recordedButError struct {
+	msg string
+	err error
+}
+
+func (e *recordedButError) Error() string { return e.msg + ": " + e.err.Error() }
+func (e *recordedButError) Unwrap() error { return e.err }
+
+func recordedBut(msg string, err error) error { return &recordedButError{msg: msg, err: err} }
+
+// IsRecordedButBlocked reports whether err means the approval or rejection
+// was recorded although the item did not move.
+func IsRecordedButBlocked(err error) bool {
+	var e *recordedButError
+	return errors.As(err, &e)
+}
+
+// approvalCounts counts the approvals and rejections of an item at its
+// current step.
+func (s *Service) approvalCounts(ctx context.Context, w *domain.WorkItem) (approved, rejected int, err error) {
+	approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, a := range approvals {
+		if a.Decision == domain.ApprovalDecisionApproved {
+			approved++
+		} else {
+			rejected++
+		}
+	}
+	return approved, rejected, nil
+}
+
+// approvalCandidates are the gate's outgoing transitions an approval may
+// take: not closing without publishing, not to the rejection step.
+func approvalCandidates(tmpl *domain.WorkflowTemplate, step *domain.Step) []*domain.Transition {
+	var out []*domain.Transition
+	for i := range tmpl.Transitions {
+		tr := &tmpl.Transitions[i]
+		if tr.FromStepID != step.ID || closesWithoutPublishing(tmpl, tr.ID) {
+			continue
+		}
+		if step.Approval != nil && step.Approval.RejectionStepID != "" && tr.ToStepID == step.Approval.RejectionStepID {
+			continue
+		}
+		out = append(out, tr)
+	}
+	return out
+}
+
+// checkApprover refuses, with ErrGuardDenied, an approver the gate's
+// transitions deny, before the approval is recorded. With transitionID it
+// returns that transition, which must be an approval candidate whose guard
+// passes for the approver. Without, once this approval would meet the
+// threshold, it refuses when every candidate's guard fails and one of them
+// looks at the actor (guards on approval counts alone keep their old
+// behaviour: the approval is recorded and the item stays).
+func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTemplate, step *domain.Step, w *domain.WorkItem, actor domain.GuardActor, transitionID string) (*domain.Transition, error) {
+	candidates := approvalCandidates(tmpl, step)
+	var explicit *domain.Transition
+	if transitionID != "" {
+		if tr := findTransition(tmpl, transitionID); tr != nil && slices.Contains(candidates, tr) {
+			explicit = tr
+		}
+		if explicit == nil {
+			return nil, fmt.Errorf("%w: %s is not an approval transition of step %s", domain.ErrInvalidTransition, transitionID, step.Key)
+		}
+	}
+	approved, rejected, err := s.approvalCounts(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	approved++ // this approval
+	gctx := domain.GuardContext{
+		Item:     s.guardItem(ctx, w, itemFields(w)),
+		Actor:    actor,
+		Approval: domain.GuardApproval{Count: approved, Rejections: rejected},
+	}
+	if explicit != nil {
+		if err := domain.EvaluateGuard(explicit.Guard, gctx); err != nil {
+			return nil, err
+		}
+		return explicit, nil
+	}
+	a := step.Approval
+	if a == nil || len(candidates) == 0 {
+		return nil, nil
+	}
+	switch a.Mode {
+	case domain.ApprovalModeAny:
+	case domain.ApprovalModeUnanimous:
+		if rejected > 0 {
+			return nil, nil
+		}
+	default:
+		return nil, nil
+	}
+	if approved < a.RequiredApprovers {
+		return nil, nil
+	}
+	actorGuard := false
+	for _, tr := range candidates {
+		if tr.Guard == "" || domain.EvaluateGuard(tr.Guard, gctx) == nil {
+			return nil, nil
+		}
+		actorGuard = actorGuard || strings.Contains(tr.Guard, "actor")
+	}
+	if actorGuard {
+		return nil, fmt.Errorf("%w: %s may not approve this gate", domain.ErrGuardDenied, actor.AgentID)
+	}
+	return nil, nil
+}
+
 // refuseSelfApproval refuses when any of ids is the item's requester.
 func refuseSelfApproval(w *domain.WorkItem, ids ...string) error {
 	requester := stringField(w.Fields, "requester")
@@ -484,6 +628,32 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		}
 	}
 
+	// Find the rejection transition first: its guard must pass for the
+	// rejecter before the rejection is recorded.
+	var rejTr *domain.Transition
+	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {
+		for i := range tmpl.Transitions {
+			tr := &tmpl.Transitions[i]
+			if tr.FromStepID == w.CurrentStepID && tr.ToStepID == currentStep.Approval.RejectionStepID && !closesWithoutPublishing(tmpl, tr.ID) {
+				rejTr = tr
+				break
+			}
+		}
+	}
+	if rejTr != nil && rejTr.Guard != "" {
+		approved, rejected, err := s.approvalCounts(ctx, w)
+		if err != nil {
+			return nil, err
+		}
+		if err := domain.EvaluateGuard(rejTr.Guard, domain.GuardContext{
+			Item:     s.guardItem(ctx, w, itemFields(w)),
+			Actor:    domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID)},
+			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	a := &domain.Approval{
 		ID:         newID("apr"),
 		WorkItemID: w.ID,
@@ -500,17 +670,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	// Route to rejection step if configured.
 	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {
 		fromStepID := w.CurrentStepID
-		var rejTr *domain.Transition
-		for i := range tmpl.Transitions {
-			tr := &tmpl.Transitions[i]
-			if tr.FromStepID == fromStepID && tr.ToStepID == currentStep.Approval.RejectionStepID && !closesWithoutPublishing(tmpl, tr.ID) {
-				rejTr = tr
-				break
-			}
-		}
 		if rejTr != nil {
 			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, rejTr.ID, hookOverrides{}); err != nil {
-				return nil, fmt.Errorf("rejection recorded but routing blocked: %w", err)
+				return nil, recordedBut("rejection recorded but routing blocked", err)
 			}
 		}
 		if err := s.moveItem(ctx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {

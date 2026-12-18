@@ -45,6 +45,7 @@ type RuleAction struct {
 	UpdateFields *RuleUpdateFields `json:"update_fields,omitempty" yaml:"update_fields,omitempty"`
 	Post         *RulePost         `json:"post,omitempty" yaml:"post,omitempty"`
 	Link         *RuleLink         `json:"link,omitempty" yaml:"link,omitempty"`
+	GateCard     *RuleGateCard     `json:"gate_card,omitempty" yaml:"gate_card,omitempty"`
 	// Optional actions don't fail the run when they fail.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
@@ -101,6 +102,41 @@ type RuleLink struct {
 	To   string `json:"to,omitempty" yaml:"to,omitempty"`
 	// Type is the link's type; default "related".
 	Type string `json:"type,omitempty" yaml:"type,omitempty"`
+}
+
+// RuleGateCard posts a gate card for the source item, which must be at a
+// gate step (typically on item.entered_step): a chat question card whose
+// answer approves or rejects the item as the responder. All strings are
+// templates.
+type RuleGateCard struct {
+	// Channel defaults to the instance's notify channel.
+	Channel string `json:"channel,omitempty" yaml:"channel,omitempty"`
+	// Question defaults to one naming the item and its step.
+	Question string `json:"question,omitempty" yaml:"question,omitempty"`
+	// Options default to a single Approve option with a free-text answer
+	// that rejects.
+	Options []RuleGateCardOption `json:"options,omitempty" yaml:"options,omitempty"`
+	// AllowOther allows a free-text answer, applied as OtherAction
+	// ("approve" or "reject") with the text as the comment.
+	AllowOther  *bool  `json:"allow_other,omitempty" yaml:"allow_other,omitempty"`
+	OtherAction string `json:"other_action,omitempty" yaml:"other_action,omitempty"`
+	// For are the only handles whose answers count; empty is anyone.
+	For []string `json:"for,omitempty" yaml:"for,omitempty"`
+	// AttachmentIDs are chat attachments to show; a value may render to
+	// several IDs separated by commas or spaces. Empty values are skipped.
+	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
+}
+
+// RuleGateCardOption is one option of a RuleGateCard.
+type RuleGateCardOption struct {
+	// ID defaults to the option's letter (A, B, ...).
+	ID    string `json:"id,omitempty" yaml:"id,omitempty"`
+	Label string `json:"label" yaml:"label"`
+	// Action is "approve" or "reject".
+	Action string `json:"action" yaml:"action"`
+	// Transition (key or ID) is the approval transition out of the gate.
+	Transition   string `json:"transition,omitempty" yaml:"transition,omitempty"`
+	AttachmentID string `json:"attachment_id,omitempty" yaml:"attachment_id,omitempty"`
 }
 
 // Rule action item references.
@@ -201,6 +237,9 @@ func (a *RuleAction) Kind() string {
 	}
 	if a.Link != nil {
 		kinds = append(kinds, "link")
+	}
+	if a.GateCard != nil {
+		kinds = append(kinds, "gate_card")
 	}
 	if len(kinds) != 1 {
 		return ""
@@ -344,7 +383,7 @@ func validItemRef(ref string, withLinked, createdOK bool) error {
 func validateAction(a *RuleAction, created bool) error {
 	kind := a.Kind()
 	if kind == "" {
-		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link", ErrValidation)
+		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card", ErrValidation)
 	}
 	switch kind {
 	case "create_item":
@@ -417,6 +456,45 @@ func validateAction(a *RuleAction, created bool) error {
 		}
 		if l.Type != "" && !validVarName(l.Type) {
 			return fmt.Errorf("%w: link.type %q must be a lowercase identifier", ErrValidation, l.Type)
+		}
+	case "gate_card":
+		return validateRuleGateCard(a.GateCard)
+	}
+	return nil
+}
+
+// Gate card limits of rules.
+const maxRuleGateCardOptions = 10
+
+func validateRuleGateCard(g *RuleGateCard) error {
+	switch g.OtherAction {
+	case "", "approve", "reject":
+	default:
+		return fmt.Errorf("%w: gate_card.other_action must be approve or reject, not %q", ErrValidation, g.OtherAction)
+	}
+	if len(g.Options) > maxRuleGateCardOptions {
+		return fmt.Errorf("%w: gate_card has at most %d options", ErrValidation, maxRuleGateCardOptions)
+	}
+	templates := append([]string{g.Channel, g.Question}, g.For...)
+	templates = append(templates, g.AttachmentIDs...)
+	for i, o := range g.Options {
+		if strings.TrimSpace(o.Label) == "" {
+			return fmt.Errorf("%w: gate_card.options[%d].label is required", ErrValidation, i)
+		}
+		switch o.Action {
+		case "approve":
+		case "reject":
+			if o.Transition != "" {
+				return fmt.Errorf("%w: gate_card.options[%d] rejects and takes no transition", ErrValidation, i)
+			}
+		default:
+			return fmt.Errorf("%w: gate_card.options[%d].action must be approve or reject, not %q", ErrValidation, i, o.Action)
+		}
+		templates = append(templates, o.ID, o.Label, o.Transition, o.AttachmentID)
+	}
+	for _, t := range templates {
+		if err := checkTemplate("gate_card", t); err != nil {
+			return err
 		}
 	}
 	return nil

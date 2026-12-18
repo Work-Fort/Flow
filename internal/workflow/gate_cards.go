@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Limits of gate cards.
+const (
+	maxGateCardOptions     = 10
+	maxGateCardQuestion    = 2000
+	maxGateCardLabel       = 200
+	maxGateCardAttachments = 10
+	// gateCardAttachmentTimeout bounds copying one attachment.
+	gateCardAttachmentTimeout = 2 * time.Minute
+)
+
+// CreateGateCardRequest asks Flow to post a gate card for a work item at a
+// gate step.
+type CreateGateCardRequest struct {
+	WorkItemID string
+	// Channel defaults to the instance's notify channel.
+	Channel string
+	// Question defaults to one naming the item and its step.
+	Question string
+	// Options default to a single Approve option, with a free-text answer
+	// that rejects (AllowOther true, OtherAction reject). An option's ID
+	// defaults to its letter (A, B, ...); its TransitionID may be a
+	// transition key and is stored as the ID.
+	Options []domain.GateCardOption
+	// AllowOther and OtherAction: see domain.GateCard. Nil AllowOther is
+	// false, except with the default options.
+	AllowOther  *bool
+	OtherAction string
+	// For, when not empty, are the only handles whose answers count.
+	For []string
+	// AttachmentIDs are chat attachments to show with the question. Flow
+	// downloads and uploads them again (also the options' ones), so it
+	// owns what it posts.
+	AttachmentIDs []string
+	// Actor is who asked, for the audit trail.
+	Actor string
+}
+
+// CreateGateCard posts a question card whose answer approves or rejects the
+// item at its current gate step, supersedes the item's earlier open cards
+// at that step, and stores the card. Errors:
+//   - domain.ErrNotFound if the item does not exist
+//   - domain.ErrNotAtGateStep if the item is not at a gate step
+//   - domain.ErrValidation for bad options, or when no channel resolves
+//   - domain.ErrInvalidState when the chat provider can't post question cards
+func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest) (*domain.GateCard, error) {
+	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
+	if err != nil {
+		return nil, err
+	}
+	step, tmpl, inst, err := s.loadCurrentContext(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	if step == nil || step.Type != domain.StepTypeGate {
+		return nil, domain.ErrNotAtGateStep
+	}
+	asker, ok := s.chat.(domain.ChatQuestions)
+	if s.chat == nil || !ok {
+		return nil, fmt.Errorf("%w: no chat provider that posts question cards is configured", domain.ErrInvalidState)
+	}
+
+	card := &domain.GateCard{
+		ID: newID("gc"), WorkItemID: w.ID, InstanceID: inst.ID, StepID: step.ID,
+		OtherAction: strings.TrimSpace(req.OtherAction), Status: domain.GateCardOpen,
+	}
+	if req.AllowOther != nil {
+		card.AllowOther = *req.AllowOther
+	}
+	if len(req.Options) == 0 {
+		card.Options = []domain.GateCardOption{{ID: "A", Label: "Approve", Action: domain.GateCardApprove}}
+		if req.AllowOther == nil {
+			card.AllowOther = true
+		}
+		if card.OtherAction == "" {
+			card.OtherAction = domain.GateCardReject
+		}
+	} else if card.Options, err = gateCardOptions(tmpl, step, req.Options); err != nil {
+		return nil, err
+	}
+	switch card.OtherAction {
+	case "", domain.GateCardApprove, domain.GateCardReject:
+	default:
+		return nil, fmt.Errorf("%w: other_action must be approve, reject or empty, not %q", domain.ErrValidation, card.OtherAction)
+	}
+	for _, h := range req.For {
+		if h = normalizeHandle(h); h != "" && !slices.Contains(card.AllowedResponders, h) {
+			card.AllowedResponders = append(card.AllowedResponders, h)
+		}
+	}
+
+	card.Channel = strings.TrimPrefix(strings.TrimSpace(req.Channel), "#")
+	if card.Channel == "" {
+		cfg, _ := runtimeConfig(inst)
+		card.Channel = s.workerNotifyChannel(ctx, inst, cfg, w)
+	}
+	if card.Channel == "" {
+		return nil, fmt.Errorf("%w: no channel for the gate card (set channel or the instance's runtime.notify_channel)", domain.ErrValidation)
+	}
+	card.Question = strings.TrimSpace(req.Question)
+	if card.Question == "" {
+		card.Question = fmt.Sprintf("Approve %s at %s?", itemLabel(w), cmpOr(step.Name, step.Key))
+	}
+	if len(card.Question) > maxGateCardQuestion {
+		return nil, fmt.Errorf("%w: question is longer than %d characters", domain.ErrValidation, maxGateCardQuestion)
+	}
+
+	// Flow posts only attachments it owns: copy the caller's.
+	attachments, err := s.copyGateCardAttachments(ctx, card.Channel, req.AttachmentIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range card.Options {
+		o := &card.Options[i]
+		if o.AttachmentID == "" {
+			continue
+		}
+		ids, err := s.copyGateCardAttachments(ctx, card.Channel, []string{o.AttachmentID})
+		if err != nil {
+			return nil, err
+		}
+		o.AttachmentID = ids[0]
+	}
+
+	q := domain.ChatQuestion{
+		Channel: card.Channel, Question: card.Question, AllowOther: card.AllowOther,
+		For: card.AllowedResponders, AttachmentIDs: attachments,
+	}
+	for _, o := range card.Options {
+		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID})
+	}
+	if card.QuestionMessageID, card.QuestionSeq, err = asker.AskQuestion(ctx, q); err != nil {
+		return nil, err
+	}
+	superseded, err := s.store.SupersedeOpenGateCards(ctx, w.ID, step.ID)
+	if err != nil {
+		return nil, err
+	}
+	card.CreatedAt = domain.NormalizeTimestamp(time.Now())
+	if err := s.store.CreateGateCard(ctx, card); err != nil {
+		return nil, err
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{
+		Type: domain.AuditEventGateCardPosted, AgentID: req.Actor, WorkflowID: inst.ID,
+		Payload: mustMarshalJSON(map[string]any{
+			"work_item_id": w.ID, "gate_card_id": card.ID, "step_id": step.ID, "channel": card.Channel,
+			"question_message_id": card.QuestionMessageID, "superseded": superseded,
+		}),
+	})
+	return card, nil
+}
+
+func cmpOr(vals ...string) string { return firstNonEmpty(vals...) }
+
+// normalizeHandle is a chat handle without "@", lowercased.
+func normalizeHandle(h string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(h), "@"))
+}
+
+// gateCardOptions checks the options of a card for the gate step: their
+// IDs (defaulting to letters), labels, actions and transitions.
+func gateCardOptions(tmpl *domain.WorkflowTemplate, step *domain.Step, in []domain.GateCardOption) ([]domain.GateCardOption, error) {
+	if len(in) > maxGateCardOptions {
+		return nil, fmt.Errorf("%w: at most %d options", domain.ErrValidation, maxGateCardOptions)
+	}
+	candidates := approvalCandidates(tmpl, step)
+	out := make([]domain.GateCardOption, 0, len(in))
+	seen := map[string]bool{}
+	for i, o := range in {
+		o.ID, o.Label, o.Action = strings.TrimSpace(o.ID), strings.TrimSpace(o.Label), strings.TrimSpace(o.Action)
+		o.TransitionID, o.AttachmentID = strings.TrimSpace(o.TransitionID), strings.TrimSpace(o.AttachmentID)
+		if o.ID == "" {
+			o.ID = string(rune('A' + i))
+		}
+		if seen[o.ID] {
+			return nil, fmt.Errorf("%w: option id %q is used twice", domain.ErrValidation, o.ID)
+		}
+		seen[o.ID] = true
+		if o.Label == "" || len(o.Label) > maxGateCardLabel {
+			return nil, fmt.Errorf("%w: option %s needs a label of at most %d characters", domain.ErrValidation, o.ID, maxGateCardLabel)
+		}
+		switch o.Action {
+		case domain.GateCardApprove:
+		case domain.GateCardReject:
+			if o.TransitionID != "" {
+				return nil, fmt.Errorf("%w: option %s rejects; a rejection takes the gate's rejection branch, not transition_id", domain.ErrValidation, o.ID)
+			}
+		default:
+			return nil, fmt.Errorf("%w: option %s: action must be approve or reject, not %q", domain.ErrValidation, o.ID, o.Action)
+		}
+		if o.TransitionID != "" {
+			tr := findTransition(tmpl, o.TransitionID)
+			if tr == nil || !slices.Contains(candidates, tr) {
+				return nil, fmt.Errorf("%w: option %s: %q is not an approval transition out of step %s", domain.ErrValidation, o.ID, o.TransitionID, step.Key)
+			}
+			o.TransitionID = tr.ID
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// copyGateCardAttachments downloads each attachment and uploads it again to
+// channel, returning the new IDs in order.
+func (s *Service) copyGateCardAttachments(ctx context.Context, channel string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > maxGateCardAttachments {
+		return nil, fmt.Errorf("%w: at most %d attachments", domain.ErrValidation, maxGateCardAttachments)
+	}
+	down, okD := s.chat.(domain.ChatAttachmentDownloader)
+	up, okU := s.chat.(domain.ChatAttachments)
+	if !okD || !okU {
+		return nil, fmt.Errorf("%w: the chat provider can't copy attachments", domain.ErrInvalidState)
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, fmt.Errorf("%w: empty attachment id", domain.ErrValidation)
+		}
+		newID, err := copyChatAttachment(ctx, down, up, channel, id)
+		if err != nil {
+			return nil, fmt.Errorf("copy attachment %s: %w", id, err)
+		}
+		out = append(out, newID)
+	}
+	return out, nil
+}
+
+func copyChatAttachment(ctx context.Context, down domain.ChatAttachmentDownloader, up domain.ChatAttachments, channel, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gateCardAttachmentTimeout)
+	defer cancel()
+	f, err := down.DownloadAttachment(ctx, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
+			return "", fmt.Errorf("%w: attachment %s can't be read: %w", domain.ErrValidation, id, err)
+		}
+		return "", err
+	}
+	defer f.Body.Close()
+	body, size := io.Reader(f.Body), f.Size
+	if size < 0 {
+		// The upload needs the size: spool the file first.
+		tmp, err := os.CreateTemp("", "flow-gate-card-*")
+		if err != nil {
+			return "", err
+		}
+		defer func() {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}()
+		if size, err = io.Copy(tmp, f.Body); err != nil {
+			return "", err
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		body = tmp
+	}
+	return up.UploadAttachment(ctx, channel, f.Filename, f.ContentType, body, size)
+}
+
+// ListGateCards returns an item's gate cards, newest first.
+func (s *Service) ListGateCards(ctx context.Context, workItemID string) ([]*domain.GateCard, error) {
+	if _, err := s.store.GetWorkItem(ctx, workItemID); err != nil {
+		return nil, err
+	}
+	return s.store.ListGateCardsByWorkItem(ctx, workItemID)
+}
+
+var gateCardAnswers sync.Mutex
+
+// GateCardAnswer is an answer to a question card (Sharkfin's
+// a2ui.responded event).
+type GateCardAnswer struct {
+	QuestionMessageID int64
+	ReplyMessageID    int64
+	Responder         string
+	ResponderType     string
+	SelectedIDs       []string
+	OtherText         string
+}
+
+// Outcomes of AnswerGateCard.
+const (
+	GateCardOutcomeUnknown   = "unknown"   // no card has the question
+	GateCardOutcomeDuplicate = "duplicate" // this answer already resolved it
+	GateCardOutcomeStale     = "stale"     // closed, or the item moved on
+	GateCardOutcomeIgnored   = "ignored"   // no usable choice
+	GateCardOutcomeDenied    = "denied"    // responder or decision refused
+	GateCardOutcomeApproved  = "approved"
+	GateCardOutcomeRejected  = "rejected"
+)
+
+// AnswerGateCard applies an answer to a gate card: as the responder's
+// approval or rejection of the item, so guards, approver roles and
+// self-approval checks apply to the responder. It returns the outcome and
+// an error only when the answer could not be processed (a store failure);
+// refused answers are audited and leave the item where it is.
+func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (string, error) {
+	// Answers are applied one at a time, so two answers can't both act
+	// on the same card.
+	gateCardAnswers.Lock()
+	defer gateCardAnswers.Unlock()
+	card, err := s.store.GetGateCardByMessageID(ctx, ans.QuestionMessageID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return GateCardOutcomeUnknown, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	responder := normalizeHandle(ans.Responder)
+	logger := log.With("gate_card", card.ID, "work_item", card.WorkItemID, "responder", responder, "reply", ans.ReplyMessageID)
+	if card.Status == domain.GateCardResolved && card.ResolvedReplyMessageID == ans.ReplyMessageID {
+		return GateCardOutcomeDuplicate, nil
+	}
+	if card.Status != domain.GateCardOpen {
+		logger.Info("gate card answer ignored: card is not open", "status", card.Status)
+		return GateCardOutcomeStale, nil
+	}
+	w, err := s.store.GetWorkItem(ctx, card.WorkItemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		logger.Info("gate card answer ignored: work item is gone")
+		return GateCardOutcomeStale, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if w.CurrentStepID != card.StepID {
+		logger.Info("gate card answer ignored: work item left the step", "step", w.CurrentStepID)
+		return GateCardOutcomeStale, nil
+	}
+	inst, _ := s.store.GetInstance(ctx, card.InstanceID)
+	deny := func(reason string, detail error) (string, error) {
+		payload := map[string]any{"work_item_id": card.WorkItemID, "gate_card_id": card.ID, "step_id": card.StepID,
+			"responder": responder, "responder_type": ans.ResponderType, "reply_message_id": ans.ReplyMessageID, "reason": reason}
+		if detail != nil {
+			payload["error"] = detail.Error()
+		}
+		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventGateCardDenied, AgentID: responder, WorkflowID: card.InstanceID,
+			Payload: mustMarshalJSON(payload)})
+		logger.Warn("gate card answer refused", "reason", reason, "err", detail)
+		return GateCardOutcomeDenied, nil
+	}
+	if responder == "" {
+		return deny("no responder", nil)
+	}
+	if len(card.AllowedResponders) > 0 && !slices.Contains(card.AllowedResponders, responder) {
+		return deny("responder may not answer this card", nil)
+	}
+
+	var action, transitionID, optionID string
+	comment := strings.TrimSpace(ans.OtherText)
+	switch {
+	case len(ans.SelectedIDs) > 0:
+		o := card.Option(ans.SelectedIDs[0])
+		if o == nil {
+			logger.Info("gate card answer ignored: unknown option", "selected", ans.SelectedIDs)
+			return GateCardOutcomeIgnored, nil
+		}
+		action, transitionID, optionID = o.Action, o.TransitionID, o.ID
+	case comment != "" && card.AllowOther && card.OtherAction != "":
+		action = card.OtherAction
+	default:
+		logger.Info("gate card answer ignored: nothing usable chosen")
+		return GateCardOutcomeIgnored, nil
+	}
+
+	outcome := GateCardOutcomeApproved
+	switch action {
+	case domain.GateCardApprove:
+		_, err = s.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder,
+			Comment: comment, TransitionID: transitionID})
+	case domain.GateCardReject:
+		outcome = GateCardOutcomeRejected
+		_, err = s.RejectItem(ctx, RejectRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder, Comment: comment})
+	default:
+		return deny("unknown action "+action, nil)
+	}
+	// An approval recorded whose advance was blocked (a hook failed) still
+	// resolves the card: approving again retries the advance.
+	if err != nil && !IsRecordedButBlocked(err) {
+		return deny(action+" refused", err)
+	}
+	if err != nil {
+		logger.Warn("gate card decision recorded but the item did not move", "err", err)
+	}
+	if rerr := s.store.ResolveGateCard(ctx, card.ID, ans.ReplyMessageID, responder, time.Now()); rerr != nil {
+		if errors.Is(rerr, domain.ErrInvalidState) {
+			logger.Warn("gate card resolved concurrently", "err", rerr)
+			return outcome, nil
+		}
+		return "", rerr
+	}
+	payload := map[string]any{"work_item_id": card.WorkItemID, "gate_card_id": card.ID, "step_id": card.StepID,
+		"decision": action, "option_id": optionID, "responder": responder, "responder_type": ans.ResponderType,
+		"reply_message_id": ans.ReplyMessageID, "question_message_id": card.QuestionMessageID}
+	if transitionID != "" {
+		payload["transition_id"] = transitionID
+	}
+	if comment != "" {
+		payload["comment"] = comment
+	}
+	if err != nil {
+		payload["error"] = err.Error()
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventGateCardResolved, AgentID: responder, WorkflowID: card.InstanceID,
+		Payload: mustMarshalJSON(payload)})
+	return outcome, nil
+}

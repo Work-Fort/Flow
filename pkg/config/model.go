@@ -186,6 +186,9 @@ type (
 	RuleUpdateFields = domain.RuleUpdateFields
 	RulePost         = domain.RulePost
 	RuleLink         = domain.RuleLink
+	RuleGateCard     = domain.RuleGateCard
+	// RuleGateCardOption is one option of a [RuleGateCard].
+	RuleGateCardOption = domain.RuleGateCardOption
 )
 
 // IntegrationConfig is an adapter configuration of an instance.

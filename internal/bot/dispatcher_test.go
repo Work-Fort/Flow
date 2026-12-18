@@ -376,3 +376,17 @@ func (*fakeStore) IsConfigDeployed(context.Context, domain.ConfigKind, string) (
 	return false, nil
 }
 func (*fakeStore) UnmarkConfigDeployed(context.Context, domain.ConfigKind, string) error { return nil }
+
+func (*fakeStore) CreateGateCard(context.Context, *domain.GateCard) error { return nil }
+func (*fakeStore) GetGateCardByMessageID(context.Context, int64) (*domain.GateCard, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListGateCardsByWorkItem(context.Context, string) ([]*domain.GateCard, error) {
+	return nil, nil
+}
+func (*fakeStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
+	return nil
+}
+func (*fakeStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
+	return 0, nil
+}

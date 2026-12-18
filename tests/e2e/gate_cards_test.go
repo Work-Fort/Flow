@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+// notAgentsGuard keeps the project's agents out of the review gate, as
+// ShowRunner's stp_sv_kaz_review does.
+const notAgentsGuard = `!(actor.agent_id in ["show-lead", "show-dev"])`
+
+type gateCardVM struct {
+	ID                string   `json:"id"`
+	WorkItemID        string   `json:"work_item_id"`
+	StepID            string   `json:"step_id"`
+	Channel           string   `json:"channel"`
+	QuestionMessageID int64    `json:"question_message_id"`
+	QuestionSeq       int64    `json:"question_seq"`
+	AllowOther        bool     `json:"allow_other"`
+	OtherAction       string   `json:"other_action"`
+	AllowedResponders []string `json:"allowed_responders"`
+	Status            string   `json:"status"`
+	ResolvedBy        string   `json:"resolved_by"`
+	Options           []struct {
+		ID           string `json:"id"`
+		Action       string `json:"action"`
+		TransitionID string `json:"transition_id"`
+		AttachmentID string `json:"attachment_id"`
+	} `json:"options"`
+}
+
+// seedReviewGate creates a template with a human-only review gate:
+// draft --submit--> review --publish--> published, --schedule--> scheduled,
+// and the rejection branch --rework--> draft, all guarded by
+// notAgentsGuard. It returns an instance with the given rules.
+func seedReviewGate(t *testing.T, c *harness.Client, key string, rules []any) string {
+	t.Helper()
+	var tpl struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/templates", map[string]any{"name": "Show " + key}, &tpl); err != nil || status != http.StatusCreated {
+		t.Fatalf("create template: status=%d err=%v body=%s", status, err, body)
+	}
+	patch := map[string]any{
+		"steps": []map[string]any{
+			{"id": "stp_draft", "key": "draft", "name": "Draft", "type": "task", "position": 0},
+			{"id": "stp_review", "key": "review", "name": "Kaz review", "type": "gate", "position": 1,
+				"approval": map[string]any{"mode": "any", "required_approvers": 1, "approver_role_id": "", "rejection_step_id": "stp_draft"}},
+			{"id": "stp_published", "key": "published", "name": "Published", "type": "task", "position": 2},
+			{"id": "stp_scheduled", "key": "scheduled", "name": "Scheduled", "type": "task", "position": 3},
+		},
+		"transitions": []map[string]any{
+			{"id": "trn_submit", "key": "submit", "name": "Submit", "from_step_id": "stp_draft", "to_step_id": "stp_review"},
+			{"id": "trn_publish", "key": "publish", "name": "Publish", "from_step_id": "stp_review", "to_step_id": "stp_published", "guard": notAgentsGuard},
+			{"id": "trn_schedule", "key": "schedule", "name": "Schedule", "from_step_id": "stp_review", "to_step_id": "stp_scheduled", "guard": notAgentsGuard},
+			{"id": "trn_rework", "key": "rework", "name": "Rework", "from_step_id": "stp_review", "to_step_id": "stp_draft", "guard": notAgentsGuard},
+		},
+	}
+	if status, body, err := c.PatchJSON("/v1/templates/"+tpl.ID, patch, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("seed template: status=%d err=%v body=%s", status, err, body)
+	}
+	var inst struct {
+		ID string `json:"id"`
+	}
+	body := map[string]any{
+		"template_id": tpl.ID, "team_id": "team-show", "name": key, "key": key,
+		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{"notify_channel": "show"}}},
+	}
+	if rules != nil {
+		body["rules"] = rules
+	}
+	if status, raw, err := c.PostJSON("/v1/instances", body, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d err=%v body=%s", status, err, raw)
+	}
+	return inst.ID
+}
+
+// submitToReview creates an item and moves it to the review gate.
+func submitToReview(t *testing.T, c *harness.Client, instID string, fields map[string]any) string {
+	t.Helper()
+	var wi struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+instID+"/items", map[string]any{"title": "Episode", "fields": fields}, &wi); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d err=%v body=%s", status, err, body)
+	}
+	if status, body, err := c.PostJSON("/v1/items/"+wi.ID+"/transition", map[string]any{"transition_id": "trn_submit", "actor_agent_id": "show-dev"}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("submit: status=%d err=%v body=%s", status, err, body)
+	}
+	return wi.ID
+}
+
+func itemStep(t *testing.T, c *harness.Client, id string) string {
+	t.Helper()
+	var wi struct {
+		CurrentStepID string `json:"current_step_id"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+id, &wi); err != nil || status != http.StatusOK {
+		t.Fatalf("get item: status=%d err=%v body=%s", status, err, body)
+	}
+	return wi.CurrentStepID
+}
+
+type approvalVM struct {
+	AgentID  string `json:"agent_id"`
+	Decision string `json:"decision"`
+	Comment  string `json:"comment"`
+}
+
+func itemApprovals(t *testing.T, c *harness.Client, id string) []approvalVM {
+	t.Helper()
+	var out []approvalVM
+	if status, body, err := c.GetJSON("/v1/items/"+id+"/approvals", &out); err != nil || status != http.StatusOK {
+		t.Fatalf("approvals: status=%d err=%v body=%s", status, err, body)
+	}
+	return out
+}
+
+func gateCards(t *testing.T, c *harness.Client, id string) []gateCardVM {
+	t.Helper()
+	var out []gateCardVM
+	if status, body, err := c.GetJSON("/v1/items/"+id+"/gate-cards", &out); err != nil || status != http.StatusOK {
+		t.Fatalf("gate cards: status=%d err=%v body=%s", status, err, body)
+	}
+	return out
+}
+
+// answer posts Sharkfin's a2ui.responded webhook for a question.
+func answer(t *testing.T, sf *harness.Client, question, reply int64, responder string, selected []string, other string) {
+	t.Helper()
+	if selected == nil {
+		selected = []string{}
+	}
+	payload := map[string]any{
+		"event": "a2ui.responded", "channel_id": 7, "channel_uuid": "00000000-0000-4000-8000-000000000001",
+		"channel_name": "show", "channel_type": "public", "question_message_id": question, "question_seq": 1,
+		"reply_message_id": reply, "reply_seq": reply, "responder": responder, "responder_type": "user",
+		"selected_ids": selected, "responded_at": "2026-12-18T10:00:00Z",
+	}
+	if other != "" {
+		payload["other_text"] = other
+	}
+	if status, body, err := sf.PostJSON("/v1/webhooks/sharkfin", payload, nil); err != nil || status != http.StatusNoContent {
+		t.Fatalf("webhook: status=%d err=%v body=%s", status, err, body)
+	}
+}
+
+func TestGateCards_AnswerFromSharkfin(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	lead := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user"))
+	sf := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("svc-sharkfin", "sharkfin", "Sharkfin", "service"))
+	instID := seedReviewGate(t, lead, "show", nil)
+	wi := submitToReview(t, lead, instID, nil)
+
+	// The agent can't approve its own gate, neither directly ...
+	if status, body, err := lead.PostJSON("/v1/items/"+wi+"/approve", map[string]any{"agent_id": "kaz"}, nil); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("agent approve: status=%d err=%v body=%s", status, err, body)
+	}
+	if status, body, err := lead.PostJSON("/v1/items/"+wi+"/reject", map[string]any{"comment": "nah"}, nil); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("agent reject: status=%d err=%v body=%s", status, err, body)
+	}
+
+	// ... but it can ask Kaz with a card, showing a cut it uploaded.
+	env.Sharkfin.SeedAttachment("att_lead_cut", "cut.mp4", "video/mp4", []byte("cut-bytes"))
+	var card gateCardVM
+	status, body, err := lead.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{
+		"question": "Publish the episode?", "for": []string{"kaz"},
+		"options": []map[string]any{
+			{"label": "Publish now", "action": "approve", "transition_id": "publish", "attachment_id": "att_lead_cut"},
+			{"label": "Schedule", "action": "approve", "transition_id": "trn_schedule"},
+			{"label": "Rework", "action": "reject"},
+		},
+	}, &card)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
+	}
+	qs := env.Sharkfin.Questions()
+	if len(qs) != 1 || card.QuestionMessageID != qs[0].ID || card.Channel != "show" || qs[0].Channel != "show" ||
+		!slices.Equal(qs[0].For, []string{"kaz"}) || len(qs[0].Options) != 3 || card.Options[0].TransitionID != "trn_publish" {
+		t.Fatalf("card = %+v, questions = %+v", card, qs)
+	}
+	ups := env.Sharkfin.Uploads()
+	if len(ups) != 1 || string(ups[0].Body) != "cut-bytes" || ups[0].Filename != "cut.mp4" || qs[0].Options[0].AttachmentID != ups[0].ID {
+		t.Fatalf("attachment not copied: uploads = %+v, question = %+v", ups, qs[0])
+	}
+
+	// Not someone the card is for, then an agent naming itself: refused.
+	answer(t, sf, card.QuestionMessageID, 501, "mallory", []string{"A"}, "")
+	answer(t, sf, card.QuestionMessageID, 502, "show-lead", []string{"B"}, "")
+	if step := itemStep(t, lead, wi); step != "stp_review" || len(itemApprovals(t, lead, wi)) != 0 {
+		t.Fatalf("refused answers acted: step %s", step)
+	}
+
+	// Kaz picks Schedule.
+	answer(t, sf, card.QuestionMessageID, 503, "kaz", []string{"B"}, "")
+	if step := itemStep(t, lead, wi); step != "stp_scheduled" {
+		t.Fatalf("item at %s, want stp_scheduled", step)
+	}
+	// Sharkfin delivering the answer again changes nothing.
+	answer(t, sf, card.QuestionMessageID, 503, "kaz", []string{"B"}, "")
+	if a := itemApprovals(t, lead, wi); len(a) != 1 || a[0].AgentID != "kaz" || a[0].Decision != "approved" {
+		t.Fatalf("approvals = %+v", a)
+	}
+	cards := gateCards(t, lead, wi)
+	if len(cards) != 1 || cards[0].Status != "resolved" || cards[0].ResolvedBy != "kaz" {
+		t.Fatalf("cards = %+v", cards)
+	}
+
+	var audit struct {
+		Events []struct {
+			Type    string `json:"type"`
+			AgentID string `json:"agent_id"`
+		} `json:"events"`
+	}
+	if status, body, err := lead.GetJSON("/v1/audit/_diag/by-workflow/"+instID, &audit); err != nil || status != http.StatusOK {
+		t.Fatalf("audit: status=%d err=%v body=%s", status, err, body)
+	}
+	var got []string
+	for _, e := range audit.Events {
+		got = append(got, e.Type+":"+e.AgentID)
+	}
+	for _, want := range []string{"gate_card_posted:show-lead", "gate_card_denied:mallory", "gate_card_denied:show-lead", "gate_card_resolved:kaz"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("audit lacks %s: %v", want, got)
+		}
+	}
+}
+
+func TestGateCards_FreeTextRejectsAndStaleAnswers(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-kaz", "kaz", "Kaz", "user"))
+	sf := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("svc-sharkfin", "sharkfin", "Sharkfin", "service"))
+	instID := seedReviewGate(t, c, "show", nil)
+
+	// The default card: Approve, or free text that rejects with notes.
+	wi := submitToReview(t, c, instID, nil)
+	var card gateCardVM
+	if status, body, err := c.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{}, &card); err != nil || status != http.StatusCreated {
+		t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
+	}
+	if !card.AllowOther || card.OtherAction != "reject" || len(card.Options) != 1 || card.Options[0].Action != "approve" {
+		t.Fatalf("default card = %+v", card)
+	}
+	answer(t, sf, card.QuestionMessageID, 601, "kaz", nil, "Tighten the cold open.")
+	if step := itemStep(t, c, wi); step != "stp_draft" {
+		t.Fatalf("item at %s, want stp_draft", step)
+	}
+	if a := itemApprovals(t, c, wi); len(a) != 1 || a[0].Decision != "rejected" || a[0].Comment != "Tighten the cold open." {
+		t.Fatalf("approvals = %+v", a)
+	}
+
+	// A card whose item was decided elsewhere is stale; a newer card
+	// supersedes an older one.
+	wi2 := submitToReview(t, c, instID, nil)
+	var old, newer gateCardVM
+	for _, out := range []*gateCardVM{&old, &newer} {
+		if status, body, err := c.PostJSON("/v1/items/"+wi2+"/gate-card", map[string]any{}, out); err != nil || status != http.StatusCreated {
+			t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
+		}
+	}
+	answer(t, sf, old.QuestionMessageID, 701, "kaz", []string{"A"}, "")
+	if step := itemStep(t, c, wi2); step != "stp_review" {
+		t.Fatalf("superseded card moved the item to %s", step)
+	}
+	if status, body, err := c.PostJSON("/v1/items/"+wi2+"/approve", map[string]any{}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("approve: status=%d err=%v body=%s", status, err, body)
+	}
+	answer(t, sf, newer.QuestionMessageID, 702, "kaz", nil, "never mind")
+	if step := itemStep(t, c, wi2); step != "stp_published" || len(itemApprovals(t, c, wi2)) != 1 {
+		t.Fatalf("stale answer acted: step %s", step)
+	}
+	cards := gateCards(t, c, wi2)
+	if len(cards) != 2 || cards[0].Status != "open" || cards[1].Status != "superseded" {
+		t.Fatalf("cards = %+v", cards)
+	}
+	// Answers to questions Flow did not ask are ignored.
+	answer(t, sf, 999999, 703, "kaz", []string{"A"}, "")
+
+	// Only items at a gate get cards.
+	if status, body, err := c.PostJSON("/v1/items/"+wi2+"/gate-card", map[string]any{}, nil); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("card off a gate: status=%d err=%v body=%s", status, err, body)
+	}
+}
+
+func TestGateCards_RuleAction(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user"))
+	sf := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("svc-sharkfin", "sharkfin", "Sharkfin", "service"))
+	rule := map[string]any{
+		"key": "ask-kaz", "on": "item.entered_step", "when": `step == "review"`,
+		"do": []map[string]any{{"gate_card": map[string]any{
+			"question":       "Publish {{item.title}}?",
+			"for":            []string{"{{item.fields.reviewer}}"},
+			"attachment_ids": []string{"{{item.fields.preview}}"},
+			"other_action":   "reject", "allow_other": true,
+			"options": []map[string]any{{"label": "Publish", "action": "approve", "transition": "publish"}},
+		}}},
+	}
+	instID := seedReviewGate(t, c, "show-rules", []any{rule})
+	env.Sharkfin.SeedAttachment("att_poster", "poster.png", "image/png", []byte("png"))
+	wi := submitToReview(t, c, instID, map[string]any{"reviewer": "kaz", "preview": "att_poster"})
+
+	var cards []gateCardVM
+	eventually(t, "gate card", func() bool { cards = gateCards(t, c, wi); return len(cards) == 1 })
+	qs := env.Sharkfin.Questions()
+	if len(qs) != 1 || qs[0].Question != "Publish Episode?" || !slices.Equal(qs[0].For, []string{"kaz"}) || !qs[0].AllowOther ||
+		len(qs[0].AttachmentIDs) != 1 || cards[0].Options[0].TransitionID != "trn_publish" {
+		t.Fatalf("question = %+v, card = %+v", qs, cards[0])
+	}
+	answer(t, sf, cards[0].QuestionMessageID, 801, "kaz", []string{"A"}, "")
+	if step := itemStep(t, c, wi); step != "stp_published" {
+		t.Fatalf("item at %s, want stp_published", step)
+	}
+}

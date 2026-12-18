@@ -2,8 +2,14 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // sharkfinWebhookPayload is the JSON body Sharkfin POSTs to Flow.
@@ -22,7 +28,40 @@ type sharkfinWebhookPayload struct {
 
 	// Legacy field — may be empty on per-identity webhooks.
 	Channel string `json:"channel,omitempty"`
+
+	// a2ui.responded: an answer to a question card Flow posted.
+	ChannelUUID       string   `json:"channel_uuid,omitempty"`
+	QuestionMessageID int64    `json:"question_message_id,omitempty"`
+	QuestionSeq       int64    `json:"question_seq,omitempty"`
+	ReplyMessageID    int64    `json:"reply_message_id,omitempty"`
+	ReplySeq          int64    `json:"reply_seq,omitempty"`
+	Responder         string   `json:"responder,omitempty"`
+	ResponderType     string   `json:"responder_type,omitempty"`
+	SelectedIDs       []string `json:"selected_ids,omitempty"`
+	OtherText         string   `json:"other_text,omitempty"`
+	RespondedAt       string   `json:"responded_at,omitempty"`
 }
+
+// sharkfinEventA2UIResponded is the event of an answer to a question card.
+const sharkfinEventA2UIResponded = "a2ui.responded"
+
+// GateCardAnswerer applies answers to gate cards (workflow.Service).
+type GateCardAnswerer interface {
+	AnswerGateCard(ctx context.Context, ans workflow.GateCardAnswer) (string, error)
+}
+
+// SharkfinWebhookConfig configures the Sharkfin webhook receiver.
+type SharkfinWebhookConfig struct {
+	// Commands receives Flow commands in message metadata; nil parses
+	// them only.
+	Commands CommandHandler
+	// GateCards receives a2ui.responded answers; nil ignores them.
+	GateCards GateCardAnswerer
+}
+
+// gateCardAnswerTimeout bounds applying one answer, which may run the
+// gate's hooks.
+const gateCardAnswerTimeout = 2 * time.Minute
 
 // sharkfinMessageMeta is the sidecar metadata on messages sent with a Flow command.
 type sharkfinMessageMeta struct {
@@ -54,9 +93,45 @@ type CommandHandler func(cmd *FlowCommand)
 // parse-only behaviour). Always responds 204 No Content — Sharkfin does not
 // use the response body.
 func HandleSharkfinWebhook(handler CommandHandler) http.Handler {
+	return HandleSharkfinWebhookWith(SharkfinWebhookConfig{Commands: handler})
+}
+
+// HandleSharkfinWebhookWith returns the POST /v1/webhooks/sharkfin handler:
+// a2ui.responded answers go to cfg.GateCards, Flow commands in message
+// metadata to cfg.Commands. It answers 204 No Content, also for events it
+// ignores or refuses, except 500 when an answer could not be processed (so
+// Sharkfin may deliver it again).
+func HandleSharkfinWebhookWith(cfg SharkfinWebhookConfig) http.Handler {
+	handler := cfg.Commands
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload sharkfinWebhookPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if payload.Event == sharkfinEventA2UIResponded {
+			if cfg.GateCards == nil || payload.QuestionMessageID == 0 {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			// Finish applying the answer even if Sharkfin hangs up.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), gateCardAnswerTimeout)
+			defer cancel()
+			outcome, err := cfg.GateCards.AnswerGateCard(ctx, workflow.GateCardAnswer{
+				QuestionMessageID: payload.QuestionMessageID,
+				ReplyMessageID:    payload.ReplyMessageID,
+				Responder:         payload.Responder,
+				ResponderType:     payload.ResponderType,
+				SelectedIDs:       payload.SelectedIDs,
+				OtherText:         payload.OtherText,
+			})
+			if err != nil {
+				log.Error("sharkfin answer not processed", "question", payload.QuestionMessageID, "reply", payload.ReplyMessageID, "err", err)
+				http.Error(w, "answer not processed", http.StatusInternalServerError)
+				return
+			}
+			log.Debug("sharkfin answer", "question", payload.QuestionMessageID, "reply", payload.ReplyMessageID, "outcome", outcome)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

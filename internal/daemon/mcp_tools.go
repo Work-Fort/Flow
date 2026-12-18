@@ -354,6 +354,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			updated, err := deps.Svc.ApproveItem(ctx, workflow.ApproveRequest{
 				WorkItemID: id,
 				AgentID:    agentID,
+				CallerID:   callerID(ctx),
 				Comment:    comment,
 			})
 			if err != nil {
@@ -382,6 +383,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			updated, err := deps.Svc.RejectItem(ctx, workflow.RejectRequest{
 				WorkItemID: id,
 				AgentID:    agentID,
+				CallerID:   callerID(ctx),
 				Comment:    comment,
 			})
 			if err != nil {

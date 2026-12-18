@@ -444,3 +444,17 @@ func (*minimalFakeStore) IsConfigDeployed(context.Context, domain.ConfigKind, st
 func (*minimalFakeStore) UnmarkConfigDeployed(context.Context, domain.ConfigKind, string) error {
 	return nil
 }
+
+func (*minimalFakeStore) CreateGateCard(context.Context, *domain.GateCard) error { return nil }
+func (*minimalFakeStore) GetGateCardByMessageID(context.Context, int64) (*domain.GateCard, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListGateCardsByWorkItem(context.Context, string) ([]*domain.GateCard, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
+	return nil
+}
+func (*minimalFakeStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
+	return 0, nil
+}

@@ -35,6 +35,26 @@ type SharkfinUpload struct {
 	Body        []byte
 }
 
+// SharkfinQuestion records a question card Flow posted with /ask.
+type SharkfinQuestion struct {
+	ID            int64
+	Seq           int64
+	Channel       string
+	Question      string
+	Options       []SharkfinQuestionOption
+	Multi         bool
+	AllowOther    bool
+	For           []string
+	AttachmentIDs []string
+}
+
+// SharkfinQuestionOption is one option of a SharkfinQuestion.
+type SharkfinQuestionOption struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	AttachmentID string `json:"attachment_id,omitempty"`
+}
+
 // NoticeFault is how the fake mishandles a message.
 type NoticeFault int
 
@@ -66,6 +86,9 @@ type FakeSharkfin struct {
 	nextWebhookSeq atomic.Int64
 	fault          func(body string) NoticeFault
 	uploads        []SharkfinUpload
+	questions      []SharkfinQuestion
+	// seeded are attachments of other identities, by ID.
+	seeded map[string]SharkfinUpload
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
 	MaxUploadBytes int64
 }
@@ -79,6 +102,24 @@ func (s *FakeSharkfin) Uploads() []SharkfinUpload {
 	out := make([]SharkfinUpload, len(s.uploads))
 	copy(out, s.uploads)
 	return out
+}
+
+// Questions returns the question cards Flow posted, in order.
+func (s *FakeSharkfin) Questions() []SharkfinQuestion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]SharkfinQuestion(nil), s.questions...)
+}
+
+// SeedAttachment stores an attachment uploaded by someone else, which Flow
+// can download with GET /api/v1/attachments/{id}.
+func (s *FakeSharkfin) SeedAttachment(id, filename, contentType string, body []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seeded == nil {
+		s.seeded = map[string]SharkfinUpload{}
+	}
+	s.seeded[id] = SharkfinUpload{ID: id, Filename: filename, ContentType: contentType, Body: body}
 }
 
 // Registered reports whether Flow's startup register call was made.
@@ -173,6 +214,31 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			writeJSON(w, http.StatusCreated, map[string]any{"attachment": map[string]any{"id": up.ID, "filename": up.Filename}})
 		case "join":
 			w.WriteHeader(http.StatusNoContent)
+		case "ask":
+			var req struct {
+				Question      string                   `json:"question"`
+				Options       []SharkfinQuestionOption `json:"options"`
+				Multi         bool                     `json:"multi"`
+				AllowOther    bool                     `json:"allow_other"`
+				For           []string                 `json:"for"`
+				AttachmentIDs []string                 `json:"attachment_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if req.Question == "" || len(req.Options) == 0 || len(req.Options) > 10 {
+				http.Error(w, "question and 1 to 10 options are required", http.StatusBadRequest)
+				return
+			}
+			s.mu.Lock()
+			s.nextMessageID++
+			q := SharkfinQuestion{ID: s.nextMessageID, Seq: int64(len(s.questions) + 1), Channel: channel, Question: req.Question,
+				Options: req.Options, Multi: req.Multi, AllowOther: req.AllowOther, For: req.For, AttachmentIDs: req.AttachmentIDs}
+			s.questions = append(s.questions, q)
+			s.mu.Unlock()
+			writeJSON(w, http.StatusCreated, map[string]any{"id": q.ID, "seq": q.Seq, "channel": channel,
+				"channel_uuid": "00000000-0000-4000-8000-000000000001", "body": q.Question, "prompt": map[string]any{}})
 		case "messages":
 			var req struct {
 				Body           string         `json:"body"`
@@ -237,6 +303,25 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		default:
 			http.NotFound(w, r)
 		}
+	})
+
+	mux.HandleFunc("GET /api/v1/attachments/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		s.mu.Lock()
+		a, ok := s.seeded[id]
+		for _, up := range s.uploads {
+			if up.ID == id {
+				a, ok = up, true
+			}
+		}
+		s.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", a.ContentType)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+a.Filename+`"`)
+		_, _ = w.Write(a.Body)
 	})
 
 	mux.HandleFunc("GET /api/v1/media/config", func(w http.ResponseWriter, r *http.Request) {

@@ -416,7 +416,7 @@ these actions*. Triggers are upstream events (`upstream.release.ready`,
 `upstream.pull_request.*`, `upstream.ci.*`, ...), Flow events
 (`item.created`, `item.entered_step`, `gate.approved`, ...) and cron
 schedules; filters are CEL; actions are `create_item`, `transition`,
-`update_fields`, `post` and `link`. A rule runs at most once per event, and
+`update_fields`, `post`, `link` and `gate_card`. A rule runs at most once per event, and
 creates items in another instance only if that instance lists it in
 `accepts_items_from`. See [docs/rules.md](docs/rules.md).
 
@@ -588,6 +588,39 @@ REST: `POST /v1/items/{id}/approve` with `{"commit":"<full-sha>"}`.
 A PR merged outside Flow still closes its item. If its head was not the approved
 commit, Flow records `forge_unapproved_merge` in the audit log and, for instances
 with GitHub events on, warns the Lead once in the project channel.
+
+## Gate cards
+
+A gate card is a Sharkfin question card whose answer approves or rejects a work
+item at a gate step, so a human can decide from chat:
+
+```sh
+flow items gate-card <item-id> --for kaz \
+  --option approve@publish:"Publish now" --option reject:"Send back" --other reject --attachment att_...
+flow items gate-cards <item-id>   # the item's cards, newest first
+```
+
+REST: `POST /v1/items/{id}/gate-card` and `GET /v1/items/{id}/gate-cards`; the
+`gate_card` rule action posts one automatically (say on `item.entered_step`).
+Without options the card has a single Approve option and a free-text answer
+that rejects, the text becoming the comment. A new card supersedes the item's
+open cards at that step. Flow copies the attachments it is given, so it posts
+only attachments it owns.
+
+Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
+(`webhook:receive`). Flow applies it as the responder's approval or rejection:
+the gate's guards, approver role and self-approval checks apply to the
+responder, so a card does not let an agent past a gate whose transitions keep it
+out. Answers from handles outside the card's `for`, answers to superseded or
+resolved cards, and answers after the item left the step change nothing; refused
+answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
+Flow registers its Sharkfin webhook once: it reuses an active one with the same
+URL after a restart.
+
+Approvals and rejections show the approver to guards as `actor.agent_id` (the
+authenticated caller, else `agent_id`). An approval or rejection a transition
+guard denies is refused (422) and not recorded. `flow approve --transition <key>`
+picks the gate's approval transition to take.
 
 ## Closing without publishing
 

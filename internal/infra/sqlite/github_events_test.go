@@ -22,6 +22,17 @@ func TestGitHubEventCursors(t *testing.T) {
 	})
 }
 
+func TestGateCards(t *testing.T) {
+	storetest.RunGateCards(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
+
 func TestRuleRuns(t *testing.T) {
 	storetest.RunRuleRuns(t, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open("")

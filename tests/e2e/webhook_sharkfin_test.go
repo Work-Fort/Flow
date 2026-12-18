@@ -11,11 +11,9 @@ import (
 
 // Posts a flow_command-bearing Sharkfin webhook payload to the
 // production /v1/webhooks/sharkfin endpoint via the spawned daemon.
-// Asserts 204 (parser path) and that the daemon does not propagate
-// command processing into the audit log (production wires
-// HandleSharkfinWebhook(nil) — see internal/daemon/server.go:124).
-// The bot-vocabulary plan will wire a real CommandHandler; this test
-// pins the parse-only contract.
+// Asserts 204 (parser path): Flow commands are only logged; no command
+// acts yet (gate decisions arrive as gate card answers, see
+// gate_cards_test.go).
 func TestSharkfinWebhook_FlowCommand_204(t *testing.T) {
 	env := harness.NewEnv(t)
 	defer env.Cleanup(t)
