@@ -106,8 +106,15 @@ export const workItemsAPI = {
   place: (id: string, body: PlacementBody) => flowAPI.patch<WorkItem>(`/v1/items/${enc(id)}`, body),
   transition: (id: string, transitionId: string, reason?: string) =>
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/transition`, { transition_id: transitionId, reason: reason || undefined }),
-  approve: (id: string, comment?: string) =>
-    flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/approve`, { comment: comment || undefined }),
+  /**
+   * Approves a gate. A non-empty `fieldsPatch` is merged onto the item's fields
+   * (null deletes a key) atomically before it advances.
+   */
+  approve: (id: string, comment?: string, fieldsPatch?: Record<string, unknown>) =>
+    flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/approve`, {
+      comment: comment || undefined,
+      fields_patch: fieldsPatch && Object.keys(fieldsPatch).length > 0 ? fieldsPatch : undefined,
+    }),
   reject: (id: string, comment?: string) =>
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/reject`, { comment: comment || undefined }),
   history: (id: string) => flowAPI.get<WorkItemHistoryEntry[]>(`/v1/items/${enc(id)}/history`),

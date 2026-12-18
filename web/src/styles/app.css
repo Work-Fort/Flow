@@ -589,3 +589,49 @@
 .flow-detail-section > void-banner {
   margin-bottom: var(--void-space-2, 0.5rem);
 }
+
+/* --- Gate approval fields and scheduled wakes --- */
+
+.flow-approval-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3, 0.75rem);
+  max-width: 40rem;
+  margin: 0 0 var(--void-space-3, 0.75rem);
+  padding: var(--void-space-3, 0.75rem);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-md, 0.375rem);
+}
+
+.flow-approval-fields legend {
+  padding: 0 var(--void-space-1, 0.25rem);
+  font-weight: 500;
+}
+
+.flow-approval-hint {
+  font-weight: 400;
+  font-size: var(--void-text-xs, 0.75rem);
+}
+
+.flow-approval-adhoc {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) 1fr auto;
+  gap: var(--void-space-2, 0.5rem);
+  align-items: center;
+}
+
+.flow-approval-adhoc .field-editor-error {
+  grid-column: 1 / -1;
+}
+
+.flow-wake-title,
+.flow-wake-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1, 0.25rem) var(--void-space-2, 0.5rem);
+}
+
+.flow-approval-adhoc input {
+  font: inherit;
+}
