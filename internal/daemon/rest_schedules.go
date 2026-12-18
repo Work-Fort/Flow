@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/schedules"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // capAgentSchedule also grants managing other agents' schedules and wakes.
@@ -47,9 +48,13 @@ type scheduleResponse struct {
 	Labels      map[string]string `json:"labels,omitempty"`
 	Payload     map[string]any    `json:"payload,omitempty"`
 	Metadata    map[string]any    `json:"metadata,omitempty"`
-	CreatedBy   string            `json:"created_by,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	UpdatedAt   time.Time         `json:"updated_at"`
+	// WorkItem is the work item every run creates.
+	WorkItem     *domain.ScheduleWorkItem `json:"work_item,omitempty"`
+	WorkItemID   string                   `json:"work_item_id,omitempty"`
+	OnlyInStepID string                   `json:"only_in_step_id,omitempty"`
+	CreatedBy    string                   `json:"created_by,omitempty"`
+	CreatedAt    time.Time                `json:"created_at"`
+	UpdatedAt    time.Time                `json:"updated_at"`
 }
 
 // formatInterval writes d like a ProtoJSON Duration ("90s", "1.5s").
@@ -77,6 +82,7 @@ func scheduleToResponse(s *domain.Schedule) scheduleResponse {
 		CronExpr: s.CronExpr, Interval: formatInterval(s.Interval), RunAt: s.RunAt, Prompt: s.Prompt, Target: s.Target,
 		Enabled: s.Enabled, NextRunAt: s.NextRunAt, LastFiredAt: s.LastFiredAt, Labels: s.Labels,
 		Payload: objectOf(s.Payload), Metadata: objectOf(s.Metadata),
+		WorkItem: s.WorkItem, WorkItemID: s.WorkItemID, OnlyInStepID: s.OnlyInStepID,
 		CreatedBy: s.CreatedBy, CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 	}
 }
@@ -99,6 +105,11 @@ type scheduleBody struct {
 	Labels     map[string]string `json:"labels,omitempty"`
 	Payload    map[string]any    `json:"payload,omitempty" doc:"Delivered with every firing (as the wake's context)"`
 	Metadata   map[string]any    `json:"metadata,omitempty"`
+	// WorkItem makes every run create a work item before waking the agent.
+	WorkItem      *domain.ScheduleWorkItem `json:"work_item,omitempty" doc:"Create (and log) a work item on every run, before the agent is woken. Title and description may use {{schedule.name}}, {{date}}, {{time}} and {{fired_at}} (UTC). Needs work_item:write on the target instance's project"`
+	ClearWorkItem bool                     `json:"clear_work_item,omitempty" doc:"Stop creating work items (update only)"`
+	WorkItemID    *string                  `json:"work_item_id,omitempty" doc:"Bind the schedule to this work item: it is cancelled when the item reaches a terminal step; empty unbinds"`
+	OnlyInStepID  *string                  `json:"only_in_step_id,omitempty" doc:"With work_item_id: only while the item is at this step; cancelled when it leaves"`
 }
 
 func rawObject(m map[string]any) (json.RawMessage, error) {
@@ -142,6 +153,15 @@ func (b *scheduleBody) apply(s *domain.Schedule) error {
 			s.RunAt = &t
 		}
 	}
+	if b.ClearWorkItem {
+		s.WorkItem = nil
+	}
+	if b.WorkItem != nil {
+		wi := *b.WorkItem
+		s.WorkItem = &wi
+	}
+	set(&s.WorkItemID, b.WorkItemID)
+	set(&s.OnlyInStepID, b.OnlyInStepID)
 	if b.Labels != nil {
 		s.Labels = b.Labels
 		if len(s.Labels) == 0 {
@@ -176,6 +196,7 @@ type (
 		ProjectID  string `query:"project_id"`
 		InstanceID string `query:"instance_id"`
 		Name       string `query:"name"`
+		WorkItemID string `query:"work_item_id" doc:"Only the schedules bound to this work item"`
 		Enabled    string `query:"enabled" enum:"true,false," doc:"true or false; empty lists both"`
 	}
 	scheduleOutput     struct{ Body scheduleResponse }
@@ -251,7 +272,20 @@ func (a *scheduleAPI) scheduleProject(ctx context.Context, s *domain.Schedule) p
 		}
 		return ref
 	}
+	if s.InstanceID == "" && (s.WorkItem != nil || s.WorkItemID != "") {
+		// Only the work item target names a project.
+		return a.itemTarget(ctx, s)
+	}
 	return a.authz.ResolveInstanceProject(ctx, s.InstanceID)
+}
+
+// itemTarget is the project of the work items a schedule creates or is bound
+// to.
+func (a *scheduleAPI) itemTarget(ctx context.Context, s *domain.Schedule) policy.ProjectRef {
+	if s.WorkItemID != "" {
+		return a.authz.ResolveWorkItemProject(ctx, s.WorkItemID)
+	}
+	return a.authz.ResolveInstanceProject(ctx, schedules.EffectiveInstanceID(s))
 }
 
 // allowedOther checks capability (or agent:schedule) on target, for acting on
@@ -280,9 +314,29 @@ func (a *scheduleAPI) canRead(ctx context.Context, s *domain.Schedule) error {
 // schedules without a capability as long as these name no project or
 // instance and send no webhooks; anything else takes schedule:write on the
 // schedule's project.
+//
+// Schedules that create work items, or are bound to one, take both
+// schedule:write and work_item:write on the project of the target instance
+// (or of the bound item), plus schedule:write on the schedule's own project
+// when it names one.
 func (a *scheduleAPI) canWrite(ctx context.Context, s *domain.Schedule) error {
 	if !a.authz.PolicyActive() {
 		return nil
+	}
+	if s.WorkItem != nil || s.WorkItemID != "" {
+		target := a.itemTarget(ctx, s)
+		if err := a.allowedOther(ctx, policy.CapScheduleWrite, target); err != nil {
+			return err
+		}
+		if err := a.authz.Authorize(ctx, "work_item:write", target); err != nil {
+			return err
+		}
+		if s.ProjectID == "" && s.InstanceID == "" {
+			return nil
+		}
+		// The schedule's own project too, so work_item.instance_id cannot
+		// carry a schedule into a project the caller may not schedule in.
+		return a.allowedOther(ctx, policy.CapScheduleWrite, a.scheduleProject(ctx, s))
 	}
 	if isSelf(ctx, s.AgentID) && s.ProjectID == "" && s.InstanceID == "" && !schedules.IsWebhookTarget(s.Target) {
 		return nil
@@ -346,7 +400,7 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		OperationID: "list-schedules", Method: http.MethodGet, Path: "/v1/schedules",
 		Summary: "List the schedules the caller may see", Tags: tags,
 	}, func(ctx context.Context, in *scheduleListInput) (*scheduleListOutput, error) {
-		f := domain.ScheduleFilter{AgentID: in.AgentID, ProjectID: in.ProjectID, InstanceID: in.InstanceID, Name: in.Name}
+		f := domain.ScheduleFilter{AgentID: in.AgentID, ProjectID: in.ProjectID, InstanceID: in.InstanceID, Name: in.Name, WorkItemID: in.WorkItemID}
 		if in.Enabled != "" {
 			v := in.Enabled == "true"
 			f.Enabled = &v
@@ -577,4 +631,15 @@ func (a *scheduleAPI) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// scheduleWorkItems gives the scheduler the work items: reads from the store,
+// creation through the workflow engine (which arms the item's timed wakes).
+type scheduleWorkItems struct {
+	domain.Store
+	svc *workflow.Service
+}
+
+func (w scheduleWorkItems) CreateScheduledWorkItem(ctx context.Context, item *domain.WorkItem) error {
+	return w.svc.CreateScheduledWorkItem(ctx, item)
 }

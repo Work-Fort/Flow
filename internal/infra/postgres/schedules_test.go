@@ -25,3 +25,4 @@ func TestSchedulesSourceMatchesSQLite(t *testing.T) {
 		t.Fatal("internal/infra/postgres/schedules.go differs from internal/infra/sqlite/schedules.go; copy it over and change the package name")
 	}
 }
+func TestScheduleWorkItems(t *testing.T) { storetest.RunScheduleWorkItems(t, openTestStore) }

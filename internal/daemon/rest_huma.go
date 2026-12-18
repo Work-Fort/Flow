@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -85,6 +86,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				NoSelfApproval:    s.Approval.NoSelfApproval,
 			}
 		}
+		sr.TimedWake = s.TimedWake
 		steps[i] = sr
 	}
 	transitions := make([]transitionResponse, len(t.Transitions))
@@ -316,7 +318,12 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 				step := domain.Step{
 					ID: s.ID, TemplateID: input.ID, Key: s.Key,
 					Name: s.Name, Type: domain.StepType(s.Type),
-					Position: s.Position,
+					Position: s.Position, TimedWake: s.TimedWake,
+				}
+				if step.TimedWake != nil {
+					if err := step.TimedWake.Validate(); err != nil {
+						return nil, huma.Error422UnprocessableEntity("step " + strconv.Quote(s.Key) + ": " + err.Error())
+					}
 				}
 				if s.Approval != nil {
 					step.Approval = &domain.ApprovalConfig{
@@ -671,9 +678,13 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckItemAgentProvider(ctx, w.Fields); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := workflow.CheckTimedWake(tmpl, w, w.CurrentStepID); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		if err := store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		svc.ItemCreated(ctx, w)
 		created, err := store.GetWorkItem(ctx, w.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -807,8 +818,11 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckItemAgentProvider(ctx, fields); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
-		updated, err := store.PatchWorkItem(ctx, input.ID, patch)
+		updated, err := svc.PatchWorkItem(ctx, input.ID, patch)
 		if err != nil {
+			if errors.Is(err, domain.ErrValidation) {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
 			return nil, mapDomainErr(err)
 		}
 		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
@@ -1057,6 +1071,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		if input.Body.Commit != nil && input.Body.FieldsPatch != nil {
+			return nil, huma.Error422UnprocessableEntity("fields_patch cannot be combined with commit")
+		}
 		if input.Body.Commit != nil {
 			updated, err := svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
 				WorkItemID: input.ID,
@@ -1075,10 +1092,11 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			callerID = id.CanonicalName()
 		}
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
-			WorkItemID: input.ID,
-			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
-			CallerID:   callerID,
-			Comment:    input.Body.Comment,
+			WorkItemID:  input.ID,
+			AgentID:     resolveActorFromContext(ctx, input.Body.AgentID),
+			CallerID:    callerID,
+			Comment:     input.Body.Comment,
+			FieldsPatch: input.Body.FieldsPatch,
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)

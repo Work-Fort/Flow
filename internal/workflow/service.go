@@ -89,6 +89,10 @@ type ApproveRequest struct {
 	AgentID    string
 	CallerID   string
 	Comment    string
+	// FieldsPatch, when set, is merged onto the item's fields (a null value
+	// deletes a key) as part of the approval, before the item advances, so
+	// that the step it advances to sees them (say, its timed_wake).
+	FieldsPatch map[string]json.RawMessage
 }
 
 // RejectRequest holds all parameters for a rejection decision.
@@ -213,6 +217,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err := domain.EvaluateGuard(tr.Guard, guardCtx); err != nil {
 		return nil, err
 	}
+	if err := CheckTimedWake(tmpl, w, tr.ToStepID); err != nil {
+		return nil, err
+	}
 
 	overridden := req.OverrideWorkCheck && transitionHasAction(tmpl, tr.ID, actionRequireCommits)
 	if overridden {
@@ -285,6 +292,24 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		if err := s.checkActorHasRole(ctx, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
 			return nil, err
 		}
+	}
+
+	if req.FieldsPatch != nil {
+		// Check the fields against every step the approval may advance
+		// the item to before changing anything.
+		next := *w
+		if next.Fields, err = domain.MergeFields(w.Fields, req.FieldsPatch); err != nil {
+			return nil, err
+		}
+		for _, stepID := range append([]string{currentStep.ID}, approvalTargets(tmpl, currentStep)...) {
+			if err := CheckTimedWake(tmpl, &next, stepID); err != nil {
+				return nil, err
+			}
+		}
+		if w, err = s.store.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{FieldsPatch: req.FieldsPatch}); err != nil {
+			return nil, err
+		}
+		s.syncItemSchedules(ctx, tmpl, w, false)
 	}
 
 	a := &domain.Approval{

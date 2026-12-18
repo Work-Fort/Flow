@@ -18,9 +18,9 @@ import (
 
 const scheduleColumns = `id, name, agent_id, project_id, instance_id, cron_expr, interval_ns, run_at,
 	prompt, target, enabled, next_run_at, last_fired_at, labels_json, payload_json, metadata_json,
-	created_by, created_at, updated_at`
+	work_item_json, work_item_id, only_in_step_id, created_by, created_at, updated_at`
 
-const agentWakeColumns = `seq, wake_id, agent_id, schedule_id, name, reason, prompt, fired_at,
+const agentWakeColumns = `seq, wake_id, agent_id, schedule_id, work_item_id, name, reason, prompt, fired_at,
 	labels_json, context_json, acked_at, expires_at, created_at`
 
 func nullTime(t *time.Time) sql.NullTime {
@@ -67,9 +67,17 @@ func scheduleArgs(sc *domain.Schedule) ([]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode labels: %w", err)
 	}
+	workItem := ""
+	if sc.WorkItem != nil {
+		b, err := json.Marshal(sc.WorkItem)
+		if err != nil {
+			return nil, fmt.Errorf("encode work_item: %w", err)
+		}
+		workItem = string(b)
+	}
 	return []any{sc.Name, sc.AgentID, sc.ProjectID, sc.InstanceID, sc.CronExpr, int64(sc.Interval), nullTime(sc.RunAt),
 		sc.Prompt, sc.Target, sc.Enabled, nullTime(sc.NextRunAt), nullTime(sc.LastFiredAt), labels,
-		string(sc.Payload), string(sc.Metadata)}, nil
+		string(sc.Payload), string(sc.Metadata), workItem, sc.WorkItemID, sc.OnlyInStepID}, nil
 }
 
 func (s *Store) CreateSchedule(ctx context.Context, sc *domain.Schedule) error {
@@ -86,7 +94,7 @@ func (s *Store) CreateSchedule(ctx context.Context, sc *domain.Schedule) error {
 	args = append([]any{sc.ID}, args...)
 	args = append(args, sc.CreatedBy, sc.CreatedAt, sc.UpdatedAt)
 	_, err = s.db.ExecContext(ctx, q(`INSERT INTO schedules (`+scheduleColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), args...)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), args...)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: schedule %q", domain.ErrAlreadyExists, sc.ID)
 	}
@@ -106,7 +114,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, sc *domain.Schedule) error {
 	res, err := s.db.ExecContext(ctx, q(`UPDATE schedules SET
 		name = ?, agent_id = ?, project_id = ?, instance_id = ?, cron_expr = ?, interval_ns = ?, run_at = ?,
 		prompt = ?, target = ?, enabled = ?, next_run_at = ?, last_fired_at = ?, labels_json = ?,
-		payload_json = ?, metadata_json = ?, updated_at = ?
+		payload_json = ?, metadata_json = ?, work_item_json = ?, work_item_id = ?, only_in_step_id = ?, updated_at = ?
 		WHERE id = ?`), args...)
 	if err != nil {
 		return fmt.Errorf("update schedule: %w", err)
@@ -132,11 +140,17 @@ func scanSchedule(r rowScanner) (*domain.Schedule, error) {
 	var sc domain.Schedule
 	var interval int64
 	var runAt, next, last sql.NullTime
-	var labels, payload, metadata string
+	var labels, payload, metadata, workItem string
 	if err := r.Scan(&sc.ID, &sc.Name, &sc.AgentID, &sc.ProjectID, &sc.InstanceID, &sc.CronExpr, &interval, &runAt,
 		&sc.Prompt, &sc.Target, &sc.Enabled, &next, &last, &labels, &payload, &metadata,
-		&sc.CreatedBy, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
+		&workItem, &sc.WorkItemID, &sc.OnlyInStepID, &sc.CreatedBy, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if workItem != "" {
+		sc.WorkItem = &domain.ScheduleWorkItem{}
+		if err := json.Unmarshal([]byte(workItem), sc.WorkItem); err != nil {
+			return nil, fmt.Errorf("decode work_item of schedule %q: %w", sc.ID, err)
+		}
 	}
 	sc.Interval = time.Duration(interval)
 	sc.RunAt, sc.NextRunAt, sc.LastFiredAt = timePtr(runAt), timePtr(next), timePtr(last)
@@ -182,6 +196,7 @@ func (s *Store) ListSchedules(ctx context.Context, f domain.ScheduleFilter) ([]*
 	var args []any
 	for _, c := range []struct{ col, val string }{
 		{"agent_id", f.AgentID}, {"project_id", f.ProjectID}, {"instance_id", f.InstanceID}, {"name", f.Name},
+		{"work_item_id", f.WorkItemID},
 	} {
 		if c.val != "" {
 			where = append(where, c.col+" = ?")
@@ -237,14 +252,15 @@ func (s *Store) EnqueueAgentWake(ctx context.Context, w *domain.AgentWake, super
 	defer tx.Rollback() //nolint:errcheck
 	if supersede && w.ScheduleID != "" {
 		if _, err := tx.ExecContext(ctx, q(`UPDATE agent_wakes SET acked_at = ?
-			WHERE agent_id = ? AND schedule_id = ? AND acked_at IS NULL`), now, w.AgentID, w.ScheduleID); err != nil {
+			WHERE agent_id = ? AND schedule_id = ? AND work_item_id = ? AND acked_at IS NULL`),
+			now, w.AgentID, w.ScheduleID, w.WorkItemID); err != nil {
 			return fmt.Errorf("enqueue wake: supersede: %w", err)
 		}
 	}
 	if err := tx.QueryRowContext(ctx, q(`INSERT INTO agent_wakes
-		(wake_id, agent_id, schedule_id, name, reason, prompt, fired_at, labels_json, context_json, acked_at, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) RETURNING seq`),
-		w.WakeID, w.AgentID, w.ScheduleID, w.Name, w.Reason, w.Prompt, w.FiredAt, labels, string(w.Context),
+		(wake_id, agent_id, schedule_id, work_item_id, name, reason, prompt, fired_at, labels_json, context_json, acked_at, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) RETURNING seq`),
+		w.WakeID, w.AgentID, w.ScheduleID, w.WorkItemID, w.Name, w.Reason, w.Prompt, w.FiredAt, labels, string(w.Context),
 		w.ExpiresAt, w.CreatedAt).Scan(&w.Seq); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: wake %q", domain.ErrAlreadyExists, w.WakeID)
@@ -262,7 +278,7 @@ func scanAgentWake(r rowScanner) (*domain.AgentWake, error) {
 	var w domain.AgentWake
 	var labels, wctx string
 	var acked sql.NullTime
-	if err := r.Scan(&w.Seq, &w.WakeID, &w.AgentID, &w.ScheduleID, &w.Name, &w.Reason, &w.Prompt, &w.FiredAt,
+	if err := r.Scan(&w.Seq, &w.WakeID, &w.AgentID, &w.ScheduleID, &w.WorkItemID, &w.Name, &w.Reason, &w.Prompt, &w.FiredAt,
 		&labels, &wctx, &acked, &w.ExpiresAt, &w.CreatedAt); err != nil {
 		return nil, err
 	}

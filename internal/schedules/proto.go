@@ -100,6 +100,10 @@ func WakeFromProto(m *flowv1.AgentWake) *domain.AgentWake {
 	if m.GetFiredAt() != nil {
 		w.FiredAt = m.GetFiredAt().AsTime()
 	}
+	// A wake about a work item carries its ID in the context.
+	if v, ok := m.GetContext().GetFields()["work_item_id"]; ok {
+		w.WorkItemID = v.GetStringValue()
+	}
 	return w
 }
 

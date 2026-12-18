@@ -7,4 +7,5 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
-func TestSchedules(t *testing.T) { storetest.RunSchedules(t, openTestStore) }
+func TestSchedules(t *testing.T)         { storetest.RunSchedules(t, openTestStore) }
+func TestScheduleWorkItems(t *testing.T) { storetest.RunScheduleWorkItems(t, openTestStore) }

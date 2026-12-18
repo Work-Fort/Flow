@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -503,6 +504,14 @@ func (b *builder) checkTemplate(s Source, t Template) {
 		}
 	}
 	for _, st := range t.Steps {
+		if tw := st.TimedWake; tw != nil {
+			if strings.TrimSpace(tw.AtField) == "" {
+				fail("step %q: timed_wake.at_field is required", st.Key)
+			}
+			if tw.DefaultTimeUTC != "" && !hhmm.MatchString(tw.DefaultTimeUTC) {
+				fail("step %q: timed_wake.default_time_utc %q must be HH:MM (24 h, UTC)", st.Key, tw.DefaultTimeUTC)
+			}
+		}
 		a := st.Approval
 		if a == nil {
 			continue
@@ -545,3 +554,6 @@ func (b *builder) checkTemplate(s Source, t Template) {
 		}
 	}
 }
+
+// hhmm matches a 24 h time of day.
+var hhmm = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)

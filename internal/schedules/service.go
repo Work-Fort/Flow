@@ -62,12 +62,17 @@ type Config struct {
 	HTTPClient    *http.Client
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Items lets schedules create work items and be bound to one; nil
+	// refuses such schedules.
+	Items WorkItems
 }
 
 // Service manages schedules and agent wakes.
 type Service struct {
 	cfg       Config
 	deliverWG sync.WaitGroup
+	hooksMu   sync.Mutex
+	onFired   []func(context.Context, FiredRun)
 }
 
 // New returns a Service for cfg.
@@ -116,7 +121,7 @@ func IsWebhookTarget(target string) bool {
 }
 
 // check validates sc for storing.
-func (s *Service) check(sc *domain.Schedule) error {
+func (s *Service) check(ctx context.Context, sc *domain.Schedule) error {
 	sc.Name = strings.TrimSpace(sc.Name)
 	sc.CronExpr = strings.TrimSpace(sc.CronExpr)
 	sc.Target = strings.TrimSpace(sc.Target)
@@ -140,7 +145,7 @@ func (s *Service) check(sc *domain.Schedule) error {
 			return err
 		}
 	}
-	return nil
+	return s.checkWorkItems(ctx, sc)
 }
 
 // Create validates sc, sets its ID (when empty) and first run, and stores it.
@@ -148,7 +153,7 @@ func (s *Service) Create(ctx context.Context, sc *domain.Schedule) error {
 	if sc.ID == "" {
 		sc.ID = newID("sch")
 	}
-	if err := s.check(sc); err != nil {
+	if err := s.check(ctx, sc); err != nil {
 		return err
 	}
 	sc.LastFiredAt = nil
@@ -159,7 +164,7 @@ func (s *Service) Create(ctx context.Context, sc *domain.Schedule) error {
 // Update validates the changed sc, works out its next run again, and stores
 // it. A one-shot that fired is only scheduled again when its run_at changed.
 func (s *Service) Update(ctx context.Context, before, sc *domain.Schedule) error {
-	if err := s.check(sc); err != nil {
+	if err := s.check(ctx, sc); err != nil {
 		return err
 	}
 	if sc.RunAt != nil && (before.RunAt == nil || !before.RunAt.Equal(*sc.RunAt)) {
@@ -299,7 +304,6 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 		log.Debug("schedules: deferred", "schedule", sc.ID, "agent", sc.AgentID, "reason", why)
 		return false, nil
 	}
-	fireIt := decision == ""
 	if sc.NextRunAt == nil {
 		return false, nil
 	}
@@ -308,6 +312,20 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 	if sc.RunAt != nil {
 		enabled, next = false, nil
 	}
+	var run itemRun
+	if decision == "" {
+		var err error
+		if run, err = s.prepareItemRun(ctx, sc); err != nil {
+			return false, err
+		}
+		if run.skip != "" {
+			decision, why = "suppress", run.skip
+		}
+		if run.cancel {
+			enabled, next = false, nil
+		}
+	}
+	fireIt := decision == ""
 	var fired *time.Time
 	if fireIt {
 		fired = &now
@@ -321,27 +339,72 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 		sc.LastFiredAt = fired
 	}
 
+	if run.failed {
+		// The target instance is gone: this run fails, the schedule stays.
+		log.Warn("schedules: run failed", "schedule", sc.ID, "instance", run.instanceID, "reason", why)
+		s.audit(ctx, domain.AuditEventScheduleDeliveryFailed, sc, run, map[string]string{"error": why})
+		return false, nil
+	}
+	if fireIt && sc.WorkItem != nil {
+		item, err := s.createItem(ctx, sc, run.instanceID, dueAt, now)
+		if err != nil {
+			log.Warn("schedules: work item not created", "schedule", sc.ID, "instance", run.instanceID, "err", err)
+			s.audit(ctx, domain.AuditEventScheduleDeliveryFailed, sc, run, map[string]string{"error": "create work item: " + err.Error()})
+			return false, nil
+		}
+		run.item = item
+	}
+
+	var wake *domain.AgentWake
 	if fireIt && sc.AgentID != "" {
-		if _, err := s.EnqueueWake(ctx, &flowv1.AgentWake{
+		itemID := ""
+		if run.item != nil {
+			itemID = run.item.ID
+		}
+		var err error
+		if wake, err = s.EnqueueWake(ctx, &flowv1.AgentWake{
 			AgentId: sc.AgentID, ScheduleId: sc.ID, Name: sc.Name, Reason: domain.WakeReasonSchedule,
-			Prompt: sc.Prompt, Labels: sc.Labels, FiredAt: ts(&now), Context: mustStruct(sc.Payload),
+			Prompt: WakePrompt(sc.Prompt, itemID), Labels: sc.Labels, FiredAt: ts(&now),
+			Context: mustStruct(wakeContext(sc, run, now)),
 		}); err != nil {
 			return false, err
 		}
 	}
 
-	payload, _ := json.Marshal(map[string]string{"schedule_id": sc.ID, "name": sc.Name, "reason": why})
-	ev := &domain.AuditEvent{Type: domain.AuditEventScheduleFired, AgentID: sc.AgentID, Payload: payload}
+	ty := domain.AuditEventScheduleFired
 	if !fireIt {
-		ev.Type = domain.AuditEventScheduleSuppressed
+		ty = domain.AuditEventScheduleSuppressed
 	}
-	if err := s.cfg.Store.RecordAuditEvent(ctx, ev); err != nil {
-		log.Warn("schedules: audit", "schedule", sc.ID, "err", err)
-	}
+	s.audit(ctx, ty, sc, run, map[string]string{"reason": why})
 	if fireIt && IsWebhookTarget(sc.Target) {
 		s.deliver(ctx, sc, now)
 	}
+	if fireIt {
+		s.runFiredHooks(ctx, FiredRun{Schedule: sc, DueAt: dueAt, FiredAt: now, InstanceID: run.instanceID, WorkItem: run.item, Wake: wake})
+	}
 	return fireIt, nil
+}
+
+// audit records an event of a run of sc. The event names the run's workflow
+// instance and work item, so that it shows in the item's timeline.
+func (s *Service) audit(ctx context.Context, ty domain.AuditEventType, sc *domain.Schedule, run itemRun, extra map[string]string) {
+	p := map[string]string{"schedule_id": sc.ID, "name": sc.Name}
+	for k, v := range extra {
+		p[k] = v
+	}
+	if run.item != nil {
+		p["work_item_id"] = run.item.ID
+	} else if sc.WorkItemID != "" {
+		p["work_item_id"] = sc.WorkItemID
+	}
+	if run.instanceID != "" {
+		p["instance_id"] = run.instanceID
+	}
+	payload, _ := json.Marshal(p)
+	ev := &domain.AuditEvent{Type: ty, AgentID: sc.AgentID, WorkflowID: run.instanceID, Payload: payload}
+	if err := s.cfg.Store.RecordAuditEvent(ctx, ev); err != nil {
+		log.Warn("schedules: audit", "schedule", sc.ID, "err", err)
+	}
 }
 
 func mustStruct(raw json.RawMessage) *structpb.Struct {
