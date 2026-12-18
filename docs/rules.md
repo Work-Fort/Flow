@@ -62,7 +62,10 @@ available by name and under `event.`: `trigger`, `type`, `action`, `result`,
 plus `event.id` and `event.backfill`. `item` (and `source`) is the source
 item: `id`, `title`, `priority`, `step` (key), `fields.<name>`, ...;
 `instance` has `id`, `key` and `name`; rule `vars` are available by name and
-under `vars.`. `s.glob("v*")` matches shell patterns (`path.Match`).
+under `vars.`. `s.glob("v*")` matches shell patterns (`path.Match`). A
+filter that fails to evaluate, such as one reading a field the item doesn't
+have, doesn't run the rule: guard optional fields with
+`has(item.fields.kind) && item.fields.kind == "infra"`.
 
 Text values (titles, fields, channels, mentions, messages, transitions) are
 templates: `{{name}}` or `{{a.b.c}}`, with filters `trimPrefix(x)`,

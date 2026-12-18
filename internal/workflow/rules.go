@@ -95,10 +95,14 @@ type ruleEvent struct {
 	Item *domain.WorkItem
 }
 
-// effectiveRules returns the instance's rules and its presets (the
-// release_hook config); a declared rule with a preset's key replaces it.
-func effectiveRules(inst *domain.WorkflowInstance) []domain.InstanceRule {
+// effectiveRules returns the instance's rules for trigger, with its presets
+// (the release_hook config); a declared rule with a preset's key replaces
+// it.
+func effectiveRules(inst *domain.WorkflowInstance, trigger string) []domain.InstanceRule {
 	out := slices.Clone(inst.Rules)
+	if trigger != domain.TriggerReleaseReady {
+		return out
+	}
 	if p, ok := releaseHookPreset(inst); ok && !slices.ContainsFunc(out, func(r domain.InstanceRule) bool { return r.Key == p.Key }) {
 		out = append(out, p)
 	}
@@ -142,7 +146,7 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 		depth, chain = parent.Depth+1, parent.Chain
 	}
 	var jobs []*ruleJob
-	for _, r := range effectiveRules(inst) {
+	for _, r := range effectiveRules(inst, ev.Trigger) {
 		if (only != "" && r.Key != only) || !r.MatchesTrigger(ev.Trigger) {
 			continue
 		}
@@ -159,8 +163,8 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 		scope := s.ruleScope(ctx, inst, &r, ev)
 		ok, err := domain.EvaluateRuleFilter(&r, scope)
 		if err != nil {
+			// Such as a field the item doesn't have; has() guards those.
 			log.Warn("rules: filter failed; rule not run", "instance", inst.ID, "rule", r.Key, "event", ev.ID, "err", err)
-			s.auditRuleSkipped(ctx, inst, r.Key, ev, truncate(err.Error(), 400))
 			continue
 		}
 		if !ok {

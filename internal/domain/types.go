@@ -318,8 +318,8 @@ const (
 	// outcome of one run of an instance rule (see domain.InstanceRule).
 	AuditEventRuleRunSucceeded AuditEventType = "rule_run_succeeded"
 	AuditEventRuleRunFailed    AuditEventType = "rule_run_failed"
-	// AuditEventRuleSkipped records a rule that did not run for an event:
-	// its filter failed to evaluate, or the chain of rules got too deep.
+	// AuditEventRuleSkipped records a rule that did not run for an event
+	// because the chain of rules got too deep.
 	AuditEventRuleSkipped AuditEventType = "rule_skipped"
 	// AuditEventGitHubEventsLost means events expired from the feed before
 	// Flow read them.
