@@ -14,7 +14,7 @@ import (
 
 const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
 	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
-	result_posted, transitioned, settled, created_at, updated_at`
+	result_posted, transitioned, settled, created_at, updated_at, artifact_policy`
 
 func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	if !j.ArtifactsKnown {
@@ -28,6 +28,14 @@ func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	return string(b), err
 }
 
+func nexusPolicyText(j *domain.NexusJob) (string, error) {
+	if j.ArtifactPolicy == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(j.ArtifactPolicy)
+	return string(b), err
+}
+
 func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	now := domain.NormalizeTimestamp(time.Now())
 	if j.CreatedAt.IsZero() {
@@ -38,11 +46,15 @@ func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	if err != nil {
 		return fmt.Errorf("create nexus job: %w", err)
 	}
+	policy, err := nexusPolicyText(j)
+	if err != nil {
+		return fmt.Errorf("create nexus job: %w", err)
+	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
 		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
 		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
-		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt)
+		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
 	}
@@ -61,14 +73,18 @@ func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	if err != nil {
 		return fmt.Errorf("update nexus job: %w", err)
 	}
+	policy, err := nexusPolicyText(j)
+	if err != nil {
+		return fmt.Errorf("update nexus job: %w", err)
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE nexus_jobs SET
 		on_success = $1, on_failure = $2, build = $3, spec = $4, state = $5, error = $6, web_url = $7,
 		artifacts = $8, artifacts_known = $9, artifacts_posted = $10, result_posted = $11,
-		transitioned = $12, settled = $13, updated_at = $14
-		WHERE job_id = $15`,
+		transitioned = $12, settled = $13, updated_at = $14, artifact_policy = $15
+		WHERE job_id = $16`,
 		j.OnSuccess, j.OnFailure, j.Build, string(j.Spec), j.State, j.Error, j.WebURL,
 		arts, j.ArtifactsKnown, j.ArtifactsPosted, j.ResultPosted,
-		j.Transitioned, j.Settled, j.UpdatedAt, j.JobID)
+		j.Transitioned, j.Settled, j.UpdatedAt, policy, j.JobID)
 	if err != nil {
 		return fmt.Errorf("update nexus job: %w", err)
 	}
@@ -80,10 +96,10 @@ func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 
 func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	var j domain.NexusJob
-	var spec, arts string
+	var spec, arts, policy string
 	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
 		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
-		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy); err != nil {
 		return nil, err
 	}
 	if spec != "" {
@@ -92,6 +108,12 @@ func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	if arts != "" {
 		if err := json.Unmarshal([]byte(arts), &j.Artifacts); err != nil {
 			return nil, fmt.Errorf("decode artifacts of nexus job %q: %w", j.JobID, err)
+		}
+	}
+	if policy != "" {
+		j.ArtifactPolicy = &domain.NexusArtifactPolicy{}
+		if err := json.Unmarshal([]byte(policy), j.ArtifactPolicy); err != nil {
+			return nil, fmt.Errorf("decode artifact policy of nexus job %q: %w", j.JobID, err)
 		}
 	}
 	return &j, nil

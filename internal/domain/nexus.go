@@ -4,7 +4,12 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"mime"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -48,6 +53,119 @@ type NexusArtifact struct {
 	SHA256 string `json:"sha256"`
 }
 
+// NexusArtifactPolicy says which artifacts of a Nexus build job Flow attaches
+// to chat. Artifacts it does not attach are posted as a reference.
+type NexusArtifactPolicy struct {
+	// Attach are path.Match globs that opt artifacts in whatever their type.
+	// A glob with a "/" matches the artifact's full name, others its base
+	// name.
+	Attach []string `json:"attach,omitempty"`
+	// AllowTypes are media types to attach: exact ("application/pdf") or a
+	// prefix ("application/*"), case-insensitive.
+	AllowTypes []string `json:"allow_types,omitempty"`
+	// MaxBytes, when above 0, lowers the chat service's upload limit.
+	MaxBytes int64 `json:"max_bytes,omitempty"`
+	// IncludeDefaults also attaches the default types (text, images, JSON,
+	// PDF). Unset, it is true when Attach and AllowTypes are both empty and
+	// false otherwise.
+	IncludeDefaults *bool `json:"include_defaults,omitempty"`
+}
+
+// Validate reports a policy that cannot be applied.
+func (p *NexusArtifactPolicy) Validate() error {
+	if p == nil {
+		return nil
+	}
+	for _, g := range p.Attach {
+		if strings.TrimSpace(g) == "" {
+			return errors.New("artifacts.attach: empty glob")
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("artifacts.attach: bad glob %q: %w", g, err)
+		}
+	}
+	for _, t := range p.AllowTypes {
+		if err := validateAllowType(t); err != nil {
+			return err
+		}
+	}
+	if p.MaxBytes < 0 {
+		return fmt.Errorf("artifacts.max_bytes: %d is negative", p.MaxBytes)
+	}
+	return nil
+}
+
+func validateAllowType(t string) error {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return errors.New("artifacts.allow_types: empty type")
+	}
+	if prefix, ok := strings.CutSuffix(t, "/*"); ok {
+		if prefix == "" || strings.ContainsAny(prefix, "/*;") {
+			return fmt.Errorf("artifacts.allow_types: bad type %q", t)
+		}
+		if _, _, err := mime.ParseMediaType(prefix + "/x"); err != nil {
+			return fmt.Errorf("artifacts.allow_types: bad type %q: %w", t, err)
+		}
+		return nil
+	}
+	mt, params, err := mime.ParseMediaType(t)
+	if err != nil || !strings.Contains(mt, "/") || strings.Contains(mt, "*") || len(params) > 0 {
+		return fmt.Errorf("artifacts.allow_types: bad type %q", t)
+	}
+	return nil
+}
+
+// IncludesDefaults reports whether the default types are attached.
+func (p *NexusArtifactPolicy) IncludesDefaults() bool {
+	if p == nil {
+		return true
+	}
+	if p.IncludeDefaults != nil {
+		return *p.IncludeDefaults
+	}
+	return len(p.Attach) == 0 && len(p.AllowTypes) == 0
+}
+
+// MatchesAttach reports whether an Attach glob matches the artifact name.
+func (p *NexusArtifactPolicy) MatchesAttach(name string) bool {
+	if p == nil {
+		return false
+	}
+	base := path.Base(name)
+	for _, g := range p.Attach {
+		target := base
+		if strings.Contains(g, "/") {
+			target = name
+		}
+		if ok, _ := path.Match(g, target); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesAllowTypes reports whether the media type ct (parameters ignored)
+// is in AllowTypes.
+func (p *NexusArtifactPolicy) MatchesAllowTypes(ct string) bool {
+	if p == nil {
+		return false
+	}
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	for _, t := range p.AllowTypes {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if prefix, ok := strings.CutSuffix(t, "*"); ok && strings.HasSuffix(prefix, "/") {
+			if strings.HasPrefix(mt, prefix) {
+				return true
+			}
+		} else if mt == t {
+			return true
+		}
+	}
+	return false
+}
+
 // NexusJob is a Nexus job Flow submitted for a work item, and how far Flow
 // got with its outcome.
 type NexusJob struct {
@@ -64,6 +182,9 @@ type NexusJob struct {
 	OnFailure string `json:"on_failure,omitempty"`
 	// Build: the job has a build block, so a finished job has artifacts.
 	Build bool `json:"build"`
+	// ArtifactPolicy is the hook's (or the instance's) artifact attach
+	// policy as resolved at submit time; nil uses the defaults.
+	ArtifactPolicy *NexusArtifactPolicy `json:"artifact_policy,omitempty"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`

@@ -46,6 +46,10 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("stored job = %+v", got)
 	}
 
+	if got.ArtifactPolicy != nil {
+		t.Fatalf("policy of a job without one = %+v", got.ArtifactPolicy)
+	}
+
 	got.State, got.WebURL, got.ArtifactsKnown = domain.NexusJobDone, "https://nexus.example/#/job/flow-wi_1-1", true
 	got.Artifacts = []domain.NexusArtifact{{Name: "bin/tool", Bytes: 42, SHA256: "ab"}}
 	got.Transitioned = true
@@ -65,9 +69,30 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("empty artifact list = %+v", empty)
 	}
 
+	// The artifact policy round-trips through create and update.
+	yes := true
+	policy := &domain.NexusArtifactPolicy{Attach: []string{"*.apk", "dist/*.aab"}, AllowTypes: []string{"application/*"}, MaxBytes: 1 << 20, IncludeDefaults: &yes}
+	must(s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-3", WorkItemID: "wi_1", InstanceID: "ins", Seq: 3, WaitStepID: "stp_build",
+		State: domain.NexusJobSubmitting, ArtifactPolicy: policy, Settled: true}))
+	withPolicy, err := s.GetNexusJob(ctx, "flow-wi_1-3")
+	must(err)
+	if !reflect.DeepEqual(withPolicy.ArtifactPolicy, policy) {
+		t.Fatalf("stored policy = %+v, want %+v", withPolicy.ArtifactPolicy, policy)
+	}
+	withPolicy.ArtifactPolicy = &domain.NexusArtifactPolicy{Attach: []string{"*.ipa"}}
+	must(s.UpdateNexusJob(ctx, withPolicy))
+	if again, err := s.GetNexusJob(ctx, "flow-wi_1-3"); err != nil || !reflect.DeepEqual(again.ArtifactPolicy, withPolicy.ArtifactPolicy) {
+		t.Fatalf("updated policy = %+v, %v", again, err)
+	}
+	withPolicy.ArtifactPolicy = nil
+	must(s.UpdateNexusJob(ctx, withPolicy))
+	if again, err := s.GetNexusJob(ctx, "flow-wi_1-3"); err != nil || again.ArtifactPolicy != nil {
+		t.Fatalf("cleared policy = %+v, %v", again, err)
+	}
+
 	list, err := s.ListNexusJobsByWorkItem(ctx, "wi_1")
 	must(err)
-	if len(list) != 2 || list[0].Seq != 1 || list[1].Seq != 2 {
+	if len(list) != 3 || list[0].Seq != 1 || list[1].Seq != 2 || list[2].Seq != 3 {
 		t.Fatalf("jobs of wi_1 = %+v", list)
 	}
 	open1, err := s.ListUnsettledNexusJobs(ctx)
@@ -75,7 +100,7 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	if len(open1) != 1 || open1[0].JobID != "flow-wi_1-1" {
 		t.Fatalf("unsettled = %+v", open1)
 	}
-	if n, err := s.CountNexusJobs(ctx); err != nil || n != 2 {
+	if n, err := s.CountNexusJobs(ctx); err != nil || n != 3 {
 		t.Fatalf("count = %d, %v", n, err)
 	}
 	if err := s.UpdateNexusJob(ctx, &domain.NexusJob{JobID: "nope"}); !errors.Is(err, domain.ErrNotFound) {
