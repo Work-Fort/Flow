@@ -196,6 +196,33 @@ describe('AppShell route sync', () => {
     expect(push).toHaveBeenCalledTimes(1);
   });
 
+  it('resets milestones to the unfocused list on nav click after a deep link and scope switch', async () => {
+    const el = mount('/flow/milestones/ms_1', { route: '/flow/milestones/ms_1' });
+    await tick();
+    act(el, 'scope');
+    expect(url()).toBe('/flow/milestones?scope_type=team&scope_id=t1');
+    // Same screen: URL and view both return to the default unfocused list.
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    // No scope prop: MilestonesView falls back to org:default itself.
+    expect(view(el).getAttribute('data-scope')).toBe('');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+    // From another screen: the stale ms_1 deep link is not re-opened.
+    nav(el, 'agents');
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+  });
+
+  it('does not re-open a milestone deep link when returning via nav', async () => {
+    const el = mount('/flow/milestones/ms_1', { route: '/flow/milestones/ms_1' });
+    await tick();
+    nav(el, 'agents');
+    nav(el, 'milestones');
+    expect(url()).toBe('/flow/milestones');
+    expect(view(el).getAttribute('data-milestone')).toBe('');
+  });
+
   it('does not clobber another service URL', async () => {
     const el = mount('/hive/teams', { route: '/flow/projects' });
     await tick();

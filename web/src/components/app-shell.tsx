@@ -110,6 +110,20 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     window.history.replaceState(window.history.state, '', `${pathname}${q ? `?${q}` : ''}${hash}`);
   }
 
+  /**
+   * Milestones nav click: show the unfocused list in the default scope, so a
+   * stale deep link or user scope change never leaves URL and view apart.
+   * Remounts the view only when it is not already in that state.
+   */
+  function resetMilestones() {
+    const t = milestoneTarget();
+    const v = milestoneView();
+    if (t.scope || t.id || v.scope || v.id) {
+      setMilestoneTarget((cur) => ({ scope: null, id: null, seq: cur.seq + 1 }));
+    }
+    setMilestoneView({ scope: null, id: null });
+  }
+
   let applySeq = 0;
   async function applyTarget(target: FlowNavigationTarget | null) {
     if (!target) return;
@@ -182,7 +196,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                   applySeq++;
                   setScreen(n.screen);
                   if (n.screen === 'work-items') openWorkItem(null);
-                  if (n.screen === 'milestones') setMilestoneView({ scope: milestoneTarget().scope, id: milestoneTarget().id });
+                  if (n.screen === 'milestones') resetMilestones();
                   syncUrl('push');
                 }}
               >
