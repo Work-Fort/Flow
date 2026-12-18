@@ -433,13 +433,38 @@ func TestRouting_FailoverCap(t *testing.T) {
 	}
 }
 
+func TestRouting_StripsExplicitACPModePin(t *testing.T) {
+	f := newRoutingFixture(t, `{"env":{"ADJUTANT_ACP_MODE":"instance-pin"}}`)
+	f.svc.workers.defaults.Env[envACPMode] = "daemon-pin"
+	f.allot.answer = selectID("claude-b:opus")
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+
+	s := f.spec(t, "wi_a")
+	if v, ok := s.Env[envACPMode]; ok {
+		t.Errorf("%s = %q survived routing", envACPMode, v)
+	}
+	if got, want := s.Env[envDispatchProfile], candidateProfile(t, "claude-b:opus"); got != want {
+		t.Errorf("dispatch profile = %s, want %s", got, want)
+	}
+	if s.Env[envAllotAccount] != "claude-b" || s.Image != "adjutant-acp" {
+		t.Errorf("allot account = %q, image = %s", s.Env[envAllotAccount], s.Image)
+	}
+	if _, ok := s.Env["HIVE_PROJECT"]; ok {
+		t.Errorf("HIVE_PROJECT set: %v", s.Env)
+	}
+}
+
 func TestRouting_BackwardCompatible(t *testing.T) {
 	check := func(t *testing.T, f *routingFixture) {
 		t.Helper()
 		f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 		s := f.spec(t, "wi_a")
-		if s.Env[envACPMode] != "claude-agent-acp" || s.Env[envDispatchProfile] != "" || s.Env[envAllotAccount] != "" ||
-			!slices.Equal(s.Shares, []string{"workfort-auth-claude", "tools"}) || s.Image != "acp" || s.Routing != nil {
+		for _, k := range []string{envACPMode, envDispatchProfile, envAllotAccount, "HIVE_PROJECT"} {
+			if v, ok := s.Env[k]; ok {
+				t.Errorf("env[%s] = %q, want unset", k, v)
+			}
+		}
+		if s.Env["FLOW_WORK_ITEM_ID"] != "wi_a" || !slices.Equal(s.Shares, []string{"workfort-auth-claude", "tools"}) || s.Image != "acp" || s.Routing != nil {
 			t.Errorf("spec = %+v", s)
 		}
 		if p := spawnedPayload(t, f.store, "wi_a"); p["candidate_id"] != nil {

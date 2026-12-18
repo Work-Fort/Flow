@@ -28,15 +28,18 @@ const RuntimeAdapterType = "runtime"
 // worker runtime alive when the instance config does not override it.
 var DefaultWorkerSteps = []string{"in_progress"}
 
-// DefaultWorkerEnv is the base environment for every worker VM running the
-// Claude ACP agent. The empty ADJUTANT_SHARKFIN_HANDLE means the worker claims
-// no role handle (such as @combine) at boot; it is still reachable on Sharkfin
-// under its own identity (ADJUTANT_AGENT_NAME), which follows its mentions and
-// DMs while it runs.
+// DefaultWorkerEnv is the base environment for every worker VM. The empty
+// ADJUTANT_SHARKFIN_HANDLE means the worker claims no role handle (such as
+// @combine) at boot; it is still reachable on Sharkfin under its own identity
+// (ADJUTANT_AGENT_NAME), which follows its mentions and DMs while it runs.
+//
+// Flow pins no runtime or model (no ADJUTANT_ACP_MODE): Adjutant hydrates
+// those defaults from Hive provisioning (GET /v1/agents/me/provisioning)
+// unless quota routing supplies ADJUTANT_DISPATCH_PROFILE_JSON or the daemon
+// or instance env sets them explicitly.
 func DefaultWorkerEnv() map[string]string {
 	return map[string]string{
 		"ADJUTANT_SHARKFIN_HANDLE": "",
-		"ADJUTANT_ACP_MODE":        "claude-agent-acp",
 	}
 }
 
@@ -600,7 +603,9 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		var settings map[string]string
 		settings, files = providerEnv(provider)
 		image = d.AgentProviders.APIImage
-		delete(env, "ADJUTANT_ACP_MODE")
+		// An operator's daemon ADJUTANT_ACP_MODE pin must not fight the
+		// local agent provider.
+		delete(env, envACPMode)
 		maps.Copy(env, settings)
 	}
 	maps.Copy(env, cfg.Env)

@@ -238,6 +238,20 @@ func TestAgentProviders_ChangeAppliesToNextWorker(t *testing.T) {
 	}
 }
 
+func TestAgentProviders_StripDaemonACPModePin(t *testing.T) {
+	f := newProviderFixture(t, `{}`)
+	f.svc.workers.defaults.Env["ADJUTANT_ACP_MODE"] = "claude-agent-acp"
+	f.addProvider(t, domain.AgentProviderAnthropic, "p")
+	f.startWith(t, "wi_a", "", `{}`)
+	s := f.spec(t, "wi_a")
+	if v, ok := s.Env["ADJUTANT_ACP_MODE"]; ok {
+		t.Errorf("ADJUTANT_ACP_MODE = %q survived the local provider", v)
+	}
+	if s.Image != "openai" || s.Env["ADJUTANT_PROVIDER"] != "anthropic" {
+		t.Errorf("image %s, provider %q; want the local provider worker", s.Image, s.Env["ADJUTANT_PROVIDER"])
+	}
+}
+
 func TestAgentProviders_NoImage(t *testing.T) {
 	f := newProviderFixture(t, `{}`)
 	f.svc.workers.defaults.AgentProviders.APIImage = ""
@@ -262,8 +276,14 @@ func TestAgentProviders_CredentialsFileWins(t *testing.T) {
 		}
 	}
 	f.startWith(t, "wi_a", "", `{}`)
-	if s := f.spec(t, "wi_a"); s.Image != "acp" || len(s.Secrets) != 0 || s.HostGateway || s.Env["ADJUTANT_ACP_MODE"] == "" {
-		t.Errorf("image %s, %d secrets; want a worker as before", s.Image, len(s.Secrets))
+	s := f.spec(t, "wi_a")
+	if s.Image != "acp" || len(s.Secrets) != 0 || s.HostGateway {
+		t.Errorf("image %s, %d secrets, host gateway %v; want a worker as before", s.Image, len(s.Secrets), s.HostGateway)
+	}
+	for _, k := range []string{"ADJUTANT_PROVIDER", "ADJUTANT_ACP_MODE"} {
+		if v, ok := s.Env[k]; ok {
+			t.Errorf("%s = %q, want unset", k, v)
+		}
 	}
 	if err := f.svc.RemoveAgentProvider(ctx, p.ID, "a"); err != nil {
 		t.Errorf("remove: %v", err)

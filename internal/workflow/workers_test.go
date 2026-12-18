@@ -175,14 +175,20 @@ func TestWorkers_SpawnOnStartTeardownOnReview(t *testing.T) {
 		t.Fatalf("shares = %v", sp.Shares)
 	}
 	wantEnv := map[string]string{
-		"ADJUTANT_SHARKFIN_HANDLE": "", "ADJUTANT_ACP_MODE": "claude-agent-acp",
-		"DAEMON_DEFAULT": "1", "EXTRA": "x",
+		"ADJUTANT_SHARKFIN_HANDLE": "",
+		"DAEMON_DEFAULT":           "1", "EXTRA": "x",
 		"FLOW_WORK_ITEM_ID": "wi_wk", "FLOW_INSTANCE_ID": "ins_wk",
 	}
 	for k, v := range wantEnv {
 		got, ok := sp.Env[k]
 		if !ok || got != v {
 			t.Fatalf("env[%s] = %q (present=%v), want %q", k, got, ok, v)
+		}
+	}
+	// Runtime/model defaults come from Hive provisioning, not a Flow pin.
+	for _, k := range []string{"ADJUTANT_ACP_MODE", "HIVE_PROJECT"} {
+		if v, ok := sp.Env[k]; ok {
+			t.Fatalf("env[%s] = %q, want unset", k, v)
 		}
 	}
 	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerSpawned]; n != 1 {
@@ -200,6 +206,33 @@ func TestWorkers_SpawnOnStartTeardownOnReview(t *testing.T) {
 	}
 	if n := auditTypes(t, f.store, "ins_wk")[domain.AuditEventWorkerTornDown]; n != 1 {
 		t.Fatalf("worker_torn_down audits = %d, want 1", n)
+	}
+}
+
+func TestDefaultWorkerEnv_NoRuntimePin(t *testing.T) {
+	env := DefaultWorkerEnv()
+	if v, ok := env["ADJUTANT_SHARKFIN_HANDLE"]; !ok || v != "" {
+		t.Errorf("ADJUTANT_SHARKFIN_HANDLE = %q (present=%v), want empty", v, ok)
+	}
+	for _, k := range []string{"ADJUTANT_ACP_MODE", "HIVE_PROJECT", "ADJUTANT_DISPATCH_PROFILE_JSON", "ALLOT_ACCOUNT"} {
+		if v, ok := env[k]; ok {
+			t.Errorf("%s = %q, want unset", k, v)
+		}
+	}
+}
+
+func TestWorkers_ExplicitACPModePassesThrough(t *testing.T) {
+	f := newWorkerFixture(t, `{"env":{"ADJUTANT_ACP_MODE":"codex-acp"}}`, `{"combine_repo":"flow"}`, false)
+	f.transition(t, "trn_df_start")
+	if len(f.launcher.spawns) != 1 {
+		t.Fatalf("spawns = %d, want 1", len(f.launcher.spawns))
+	}
+	env := f.launcher.spawns[0].Env
+	if env["ADJUTANT_ACP_MODE"] != "codex-acp" || env["FLOW_WORK_ITEM_ID"] != "wi_wk" || env["FLOW_INSTANCE_ID"] != "ins_wk" {
+		t.Fatalf("env = %v, want the instance ADJUTANT_ACP_MODE pin kept", env)
+	}
+	if _, ok := env["HIVE_PROJECT"]; ok {
+		t.Fatalf("HIVE_PROJECT set: %v", env)
 	}
 }
 
