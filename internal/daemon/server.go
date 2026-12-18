@@ -23,6 +23,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
@@ -56,6 +57,10 @@ type ServerConfig struct {
 	// Sharkfin, when its BaseURL is set, addresses Sharkfin directly
 	// instead of discovering it through Pylon.
 	Sharkfin sharkfininfra.Config
+	// Hive, when its BaseURL is set, addresses Hive directly (identity,
+	// agent pool and agent switches) instead of discovering it through
+	// Pylon. A broken Hive config fails server construction.
+	Hive svcclient.Config
 	// DefaultNotifyChannel, when set, gets the notices for which no channel is
 	// configured, instead of one named after the repository or project.
 	DefaultNotifyChannel string
@@ -163,7 +168,7 @@ func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
 	})
 }
 
-func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service) {
+func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, error) {
 	mux := http.NewServeMux()
 
 	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
@@ -175,19 +180,35 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	var chatAdapter *sharkfininfra.Adapter
 	var pylonHiveURL string
 
-	if cfg.PylonURL != "" {
+	if cfg.Hive.BaseURL != "" {
+		adapter, err := hiveinfra.NewWithConfig(cfg.Hive)
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("init hive identity: %w", err)
+		}
+		identityProvider = adapter
+		hiveAgentClient = adapter
+		agentSwitches = adapter
+		log.Info("hive identity enabled", "mtls", cfg.Hive.ClientCert != "",
+			"token", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile == "" && strings.TrimSpace(cfg.Hive.Token) != "",
+			"token_file", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile != "")
+	}
+
+	// Pylon is asked only for the services not addressed directly.
+	if cfg.PylonURL != "" && (cfg.Hive.BaseURL == "" || cfg.Sharkfin.BaseURL == "") {
 		pylonClient := pylonclient.New(cfg.PylonURL, cfg.ServiceToken)
 		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer startupCancel()
 
-		if hiveSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Hive); err == nil {
-			pylonHiveURL = hiveSvc.BaseURL
-			adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
-			identityProvider = adapter
-			hiveAgentClient = adapter
-			agentSwitches = adapter
-		} else {
-			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
+		if cfg.Hive.BaseURL == "" {
+			if hiveSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Hive); err == nil {
+				pylonHiveURL = hiveSvc.BaseURL
+				adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
+				identityProvider = adapter
+				hiveAgentClient = adapter
+				agentSwitches = adapter
+			} else {
+				log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
+			}
 		}
 
 		if cfg.Sharkfin.BaseURL == "" {
@@ -343,7 +364,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	})
 	mux.Handle("/mcp", mcpHandler)
 
-	return mux, sch, authz, scheduleSvc
+	return mux, sch, authz, scheduleSvc, nil
 }
 
 // nexusService is svc when Nexus is configured, else nil (the receiver then
@@ -393,6 +414,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		PylonURL:                cfg.PylonURL,
 		PylonServices:           cfg.PylonServices,
 		Sharkfin:                cfg.Sharkfin,
+		Hive:                    cfg.Hive,
 		DefaultNotifyChannel:    cfg.DefaultNotifyChannel,
 		WebhookBaseURL:          cfg.WebhookBaseURL,
 		Health:                  cfg.Health,
@@ -422,7 +444,10 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 // NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
 // with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
 func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
-	mux, sch, _, scheduleSvc := buildMux(cfg)
+	mux, sch, _, scheduleSvc, err := buildMux(cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 
 	var keyValidator flowauth.Validator
 	if cfg.Store != nil {

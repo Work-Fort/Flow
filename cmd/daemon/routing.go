@@ -36,7 +36,7 @@ var routingKeys = []string{
 }
 
 func addRoutingFlags(flags *pflag.FlagSet) {
-	flags.String("hive-url", "", "Hive base URL for routing candidates of ephemeral workers (POST /v1/profiles/resolve-candidates); enables quota-aware routing")
+	flags.String("hive-url", "", "Hive base URL, addressed directly with the --hive-* credentials for identity and agent APIs, the wake controller and quota-aware worker routing (overrides Pylon discovery of Hive)")
 	flags.String("hive-token-file", "", "Path to file containing the Hive API key (or set FLOW_HIVE_TOKEN; default: the service token unless Hive mTLS is configured)")
 	flags.String("hive-client-cert", "", "Path to TLS client certificate PEM for Hive mTLS")
 	flags.String("hive-client-key", "", "Path to TLS client private key PEM for Hive mTLS")
@@ -130,6 +130,19 @@ func configured(key string) bool {
 	}
 	_, ok := os.LookupEnv(config.EnvPrefix + "_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_")))
 	return ok
+}
+
+// injectHive addresses Hive directly for identity, agent pool and agent
+// switches when --hive-url is set (overriding Pylon discovery of Hive).
+func injectHive(cfg *flowDaemon.ServerConfig, serviceToken string) error {
+	hiveCfg, err := serviceClientConfig("hive", serviceToken)
+	if err != nil {
+		return err
+	}
+	if hiveCfg.BaseURL != "" {
+		cfg.Hive = hiveCfg
+	}
+	return nil
 }
 
 // injectRouting enables quota-aware worker routing when --hive-url is set.

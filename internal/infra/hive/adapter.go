@@ -7,10 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"strings"
 
 	hiveclient "github.com/Work-Fort/Hive/client"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 // Adapter implements domain.IdentityProvider using the Hive REST API.
@@ -22,6 +27,72 @@ type Adapter struct {
 // "http://127.0.0.1:17000"). token is an OIDC Bearer JWT or hvk_ scoped key.
 func New(baseURL, token string) *Adapter {
 	return &Adapter{client: hiveclient.New(baseURL, token)}
+}
+
+// NewWithConfig creates an Adapter that addresses Hive directly with the
+// svcclient connection settings: TLS 1.3 mTLS client certificates (then no
+// Bearer token is sent), a custom CA bundle, and a Bearer token that is fixed
+// or re-read from TokenFile on every request (so rotation needs no restart).
+func NewWithConfig(cfg svcclient.Config) (*Adapter, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		return nil, errors.New("hive base URL is required")
+	}
+	if (cfg.ClientCert == "") != (cfg.ClientKey == "") {
+		return nil, errors.New("hive client certificate and key must be set together")
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = svcclient.DefaultTimeout
+	}
+	var hc *http.Client
+	var err error
+	if cfg.ClientCert != "" {
+		hc, err = flowauth.NewMTLSHTTPClient(cfg.ClientCert, cfg.ClientKey, cfg.CACert, timeout)
+	} else {
+		hc, err = flowauth.NewHTTPClient(cfg.CACert, timeout)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("hive HTTP client: %w", err)
+	}
+	var bearer string
+	switch tokenFile := strings.TrimSpace(cfg.TokenFile); {
+	case cfg.ClientCert != "":
+		// mTLS authenticates; no Bearer token.
+	case tokenFile != "":
+		base := hc.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		hc.Transport = &tokenFileTransport{path: tokenFile, base: base}
+	default:
+		bearer = strings.TrimSpace(cfg.Token)
+	}
+	return &Adapter{client: hiveclient.New(baseURL, bearer, hiveclient.WithHTTPClient(hc))}, nil
+}
+
+// tokenFileTransport sets Authorization: Bearer from a file re-read on every
+// request.
+type tokenFileTransport struct {
+	path string
+	base http.RoundTripper
+}
+
+func (t *tokenFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	b, err := os.ReadFile(t.path)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("read hive token file: %w", err)
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" {
+		return t.base.RoundTrip(req)
+	}
+	r := req.Clone(req.Context())
+	r.Header.Set("Authorization", "Bearer "+tok)
+	return t.base.RoundTrip(r)
 }
 
 // ResolveAgent fetches the agent and their role assignments from Hive, and
