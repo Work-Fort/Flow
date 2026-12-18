@@ -129,15 +129,15 @@ type CandidateResolver interface {
 
 // QuotaSelectRequest asks Allot to pick one of the candidates.
 type QuotaSelectRequest struct {
-	Project        string             `json:"project"`
-	Priority       string             `json:"priority"`
-	Strategy       string             `json:"strategy"`
+	Project        string             `json:"project,omitempty"`
+	Priority       string             `json:"priority,omitempty"`
+	Strategy       string             `json:"strategy,omitempty"`
 	AvoidColdStart *bool              `json:"avoid_cold_start,omitempty"`
 	Candidates     []RoutingCandidate `json:"candidates"`
 }
 
 // QuotaSelection is Allot's answer. Selected is the opaque ID of the chosen
-// candidate. ResetsAt is zero when Allot did not say when quota returns.
+// candidate (empty when Allot denied). ResetsAt is zero when Allot did not say when quota returns.
 type QuotaSelection struct {
 	Allow    bool
 	Selected string
@@ -150,12 +150,13 @@ type QuotaSelection struct {
 	Ranked json.RawMessage
 }
 
-// UnmarshalJSON accepts resetsAt as an RFC 3339 string or Unix time (seconds,
-// or milliseconds for large values).
+// UnmarshalJSON accepts selected as a candidate summary object (allot-hub
+// v0.26.0+, its id is kept), a bare ID string or null, and resetsAt as an
+// RFC 3339 string or Unix time (seconds, or milliseconds for large values).
 func (q *QuotaSelection) UnmarshalJSON(b []byte) error {
 	var v struct {
 		Allow    bool            `json:"allow"`
-		Selected string          `json:"selected"`
+		Selected json.RawMessage `json:"selected"`
 		Verdict  string          `json:"verdict"`
 		Reason   string          `json:"reason"`
 		ResetsAt json.RawMessage `json:"resetsAt"`
@@ -166,13 +167,44 @@ func (q *QuotaSelection) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
+	selected, err := parseSelectedID(v.Selected)
+	if err != nil {
+		return fmt.Errorf("selected: %w", err)
+	}
 	at, err := parseFlexibleTime(v.ResetsAt)
 	if err != nil {
 		return fmt.Errorf("resetsAt: %w", err)
 	}
-	*q = QuotaSelection{Allow: v.Allow, Selected: v.Selected, Verdict: v.Verdict, Reason: v.Reason, ResetsAt: at,
+	*q = QuotaSelection{Allow: v.Allow, Selected: selected, Verdict: v.Verdict, Reason: v.Reason, ResetsAt: at,
 		Fresh: v.Fresh, Stale: v.Stale, Ranked: v.Ranked}
 	return nil
+}
+
+// parseSelectedID returns the candidate ID of Allot's selected field: the id of
+// a candidate summary object, a bare string, or "" for null or absent.
+func parseSelectedID(raw json.RawMessage) (string, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return "", nil
+	}
+	switch raw[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	case '{':
+		var o struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &o); err != nil {
+			return "", err
+		}
+		return o.ID, nil
+	default:
+		return "", fmt.Errorf("want object, string or null, got %s", raw)
+	}
 }
 
 func parseFlexibleTime(raw json.RawMessage) (time.Time, error) {
