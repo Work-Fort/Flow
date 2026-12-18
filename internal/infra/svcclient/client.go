@@ -97,51 +97,12 @@ func (c *Client) bearer() (string, error) {
 // a 5xx answer wraps domain.ErrRuntimeUnavailable; 404 wraps ErrNotFound,
 // 401/403 ErrPermissionDenied, and 400/422 ErrValidation.
 func (c *Client) PostJSON(ctx context.Context, path string, body, out any) error {
-	b, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshal %s request: %w", c.name, err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(b))
-	if err != nil {
-		return fmt.Errorf("build %s request: %w", c.name, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	tok, err := c.bearer()
+	status, data, err := c.PostJSONWithStatus(ctx, path, body)
 	if err != nil {
 		return err
 	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: %s POST %s: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
-	if err != nil {
-		return fmt.Errorf("%w: %s POST %s: read: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		detail := strings.TrimSpace(string(data))
-		if len(detail) > 512 {
-			detail = detail[:512]
-		}
-		var kind error
-		switch {
-		case resp.StatusCode >= 500:
-			kind = domain.ErrRuntimeUnavailable
-		case resp.StatusCode == http.StatusNotFound:
-			kind = domain.ErrNotFound
-		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
-			kind = domain.ErrPermissionDenied
-		case resp.StatusCode == http.StatusBadRequest, resp.StatusCode == http.StatusUnprocessableEntity:
-			kind = domain.ErrValidation
-		default:
-			kind = errors.New("unexpected status")
-		}
-		return fmt.Errorf("%w: %s POST %s: HTTP %d: %s", kind, c.name, path, resp.StatusCode, detail)
+	if status < 200 || status > 299 {
+		return c.StatusError(path, status, data)
 	}
 	if out == nil {
 		return nil
@@ -150,4 +111,61 @@ func (c *Client) PostJSON(ctx context.Context, path string, body, out any) error
 		return fmt.Errorf("decode %s response: %w", c.name, err)
 	}
 	return nil
+}
+
+// PostJSONWithStatus posts body and returns the answer's status and body,
+// whatever the status, so that callers can decode structured refusals. Only a
+// transport failure is an error (wrapping domain.ErrRuntimeUnavailable).
+func (c *Client) PostJSONWithStatus(ctx context.Context, path string, body any) (int, []byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("marshal %s request: %w", c.name, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(b))
+	if err != nil {
+		return 0, nil, fmt.Errorf("build %s request: %w", c.name, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	tok, err := c.bearer()
+	if err != nil {
+		return 0, nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: %s POST %s: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: %s POST %s: read: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
+	}
+	return resp.StatusCode, data, nil
+}
+
+// StatusError describes a non-2xx answer: 5xx wraps
+// domain.ErrRuntimeUnavailable, 404 ErrNotFound, 401/403 ErrPermissionDenied,
+// and 400/422 ErrValidation.
+func (c *Client) StatusError(path string, status int, data []byte) error {
+	detail := strings.TrimSpace(string(data))
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	var kind error
+	switch {
+	case status >= 500:
+		kind = domain.ErrRuntimeUnavailable
+	case status == http.StatusNotFound:
+		kind = domain.ErrNotFound
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		kind = domain.ErrPermissionDenied
+	case status == http.StatusBadRequest, status == http.StatusUnprocessableEntity:
+		kind = domain.ErrValidation
+	default:
+		kind = errors.New("unexpected status")
+	}
+	return fmt.Errorf("%w: %s POST %s: HTTP %d: %s", kind, c.name, path, status, detail)
 }

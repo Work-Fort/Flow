@@ -168,7 +168,7 @@ func (f *fakeEngine) handler() http.Handler {
 		reply(w, 201, map[string]string{"Id": c.id})
 	})
 	mux.HandleFunc("GET /containers/{ref}/json", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
-		reply(w, 200, map[string]any{"Id": c.id, "State": map[string]any{
+		reply(w, 200, map[string]any{"Id": c.id, "Config": map[string]any{"Labels": c.body.Labels}, "State": map[string]any{
 			"Status": c.status, "Running": c.status == "running", "ExitCode": 3,
 			"StartedAt": "2026-12-15T01:02:03.5Z", "FinishedAt": "0001-01-01T00:00:00Z",
 		}})
