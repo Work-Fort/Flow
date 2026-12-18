@@ -143,6 +143,9 @@ type ApproveInput struct {
 	// FieldsPatch is merged onto the item's fields with the approval (a
 	// null value deletes a key), before the item advances.
 	FieldsPatch map[string]json.RawMessage `json:"fields_patch,omitempty"`
+	// TransitionID is the gate's approval transition (ID or key) to take
+	// once the threshold is met.
+	TransitionID string `json:"transition_id,omitempty"`
 }
 
 // ApproveWorkItem approves a work item at a gate step and returns the item

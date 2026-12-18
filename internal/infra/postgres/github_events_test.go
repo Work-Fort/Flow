@@ -15,6 +15,10 @@ func TestGitHubEventCursors(t *testing.T) {
 	storetest.RunGitHubEventCursors(t, openTestStore)
 }
 
+func TestGateCards(t *testing.T) {
+	storetest.RunGateCards(t, openTestStore)
+}
+
 func TestRuleRuns(t *testing.T) {
 	storetest.RunRuleRuns(t, openTestStore)
 }

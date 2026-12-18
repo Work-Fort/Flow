@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/log"
 
@@ -418,6 +419,8 @@ func (s *Service) runRuleAction(ctx context.Context, inst *domain.WorkflowInstan
 		return s.rulePost(ctx, inst, j, st, i, a.Post)
 	case a.Link != nil:
 		return s.ruleLink(ctx, inst, st, a.Link)
+	case a.GateCard != nil:
+		return s.ruleGateCard(ctx, inst, st, a.GateCard)
 	}
 	return "the action has no kind", false, fmt.Errorf("%w: action %d has no kind", domain.ErrValidation, i)
 }
@@ -933,4 +936,41 @@ func (s *Service) CheckInstanceRules(ctx context.Context, inst *domain.WorkflowI
 		}
 	}
 	return nil
+}
+
+// ruleGateCard posts a gate card for the source item.
+func (s *Service) ruleGateCard(ctx context.Context, inst *domain.WorkflowInstance, st *ruleRunState, g *domain.RuleGateCard) (string, bool, error) {
+	items, reason, err := s.ruleItems(ctx, inst, st, domain.RuleItemSource, "")
+	if err != nil {
+		return reason, ruleRetry(err), err
+	}
+	w := items[0]
+	render := func(t string) string { return strings.TrimSpace(domain.RenderRuleTemplate(t, st.scope)) }
+	req := CreateGateCardRequest{
+		WorkItemID: w.ID, Channel: render(g.Channel), Question: truncate(render(g.Question), maxGateCardQuestion),
+		AllowOther: g.AllowOther, OtherAction: g.OtherAction, Actor: ruleActor(inst),
+	}
+	for _, f := range g.For {
+		req.For = append(req.For, splitRuleList(render(f))...)
+	}
+	for _, a := range g.AttachmentIDs {
+		req.AttachmentIDs = append(req.AttachmentIDs, splitRuleList(render(a))...)
+	}
+	for _, o := range g.Options {
+		req.Options = append(req.Options, domain.GateCardOption{
+			ID: render(o.ID), Label: truncate(render(o.Label), maxGateCardLabel), Action: o.Action,
+			TransitionID: render(o.Transition), AttachmentID: render(o.AttachmentID),
+		})
+	}
+	card, err := s.CreateGateCard(ctx, req)
+	if err != nil {
+		return fmt.Sprintf("couldn't post a gate card for %s: %s", w.ID, mdCode(err.Error(), 200)), ruleRetry(err), err
+	}
+	log.Info("rules: gate card posted", "instance", inst.ID, "work_item", w.ID, "gate_card", card.ID, "channel", card.Channel)
+	return "", false, nil
+}
+
+// splitRuleList splits a rendered list on commas and white space.
+func splitRuleList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }

@@ -382,6 +382,9 @@ type ApproveWorkItemInput struct {
 		// FieldsPatch is merged onto the item's fields with the approval,
 		// before the item advances.
 		FieldsPatch map[string]json.RawMessage `json:"fields_patch,omitempty" doc:"Per-key merge onto the item's fields (a null value deletes the key), applied with the approval before the item advances, so the next step sees them (e.g. its timed_wake). Not with commit."`
+		// TransitionID picks the gate's outgoing transition the
+		// approval takes.
+		TransitionID string `json:"transition_id,omitempty" doc:"Outgoing transition of the gate step the approval takes once the threshold is met (not the rejection branch); its guard must pass for the approver. Not with commit."`
 	}
 }
 
@@ -654,6 +657,66 @@ type approvalResponse struct {
 
 type ApprovalListOutput struct {
 	Body []approvalResponse
+}
+
+// --- gate cards ---
+
+type gateCardOptionBody struct {
+	ID           string `json:"id,omitempty" doc:"Option ID on the card; defaults to its letter (A, B, ...)"`
+	Label        string `json:"label" doc:"Option label"`
+	Action       string `json:"action" enum:"approve,reject" doc:"What choosing the option does"`
+	TransitionID string `json:"transition_id,omitempty" doc:"Approval transition (ID or key) out of the gate step; approve options only"`
+	AttachmentID string `json:"attachment_id,omitempty" doc:"Sharkfin attachment shown with the option; Flow uploads a copy it owns"`
+}
+
+type CreateGateCardInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		Channel       string               `json:"channel,omitempty" doc:"Channel to post in; defaults to the instance's notify channel"`
+		Question      string               `json:"question,omitempty" doc:"Question text; defaults to one naming the item and its step"`
+		Options       []gateCardOptionBody `json:"options,omitempty" doc:"Options (at most 10); default a single Approve option with a free-text answer that rejects"`
+		AllowOther    *bool                `json:"allow_other,omitempty" doc:"Allow a free-text answer, applied as other_action with the text as comment"`
+		OtherAction   string               `json:"other_action,omitempty" doc:"What a free-text answer does: approve, reject or empty (ignored)"`
+		For           []string             `json:"for,omitempty" doc:"Only these handles' answers count"`
+		AttachmentIDs []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question; Flow uploads copies it owns"`
+	}
+}
+
+type gateCardResponse struct {
+	ID                     string                  `json:"id"`
+	WorkItemID             string                  `json:"work_item_id"`
+	InstanceID             string                  `json:"instance_id"`
+	StepID                 string                  `json:"step_id"`
+	Channel                string                  `json:"channel"`
+	QuestionMessageID      int64                   `json:"question_message_id"`
+	QuestionSeq            int64                   `json:"question_seq"`
+	Question               string                  `json:"question"`
+	Options                []domain.GateCardOption `json:"options"`
+	AllowOther             bool                    `json:"allow_other"`
+	OtherAction            string                  `json:"other_action,omitempty"`
+	AllowedResponders      []string                `json:"allowed_responders,omitempty"`
+	Status                 string                  `json:"status"`
+	ResolvedReplyMessageID int64                   `json:"resolved_reply_message_id,omitempty"`
+	ResolvedBy             string                  `json:"resolved_by,omitempty"`
+	ResolvedAt             *time.Time              `json:"resolved_at,omitempty"`
+	CreatedAt              time.Time               `json:"created_at"`
+}
+
+func gateCardToResponse(c *domain.GateCard) gateCardResponse {
+	return gateCardResponse{
+		ID: c.ID, WorkItemID: c.WorkItemID, InstanceID: c.InstanceID, StepID: c.StepID, Channel: c.Channel,
+		QuestionMessageID: c.QuestionMessageID, QuestionSeq: c.QuestionSeq, Question: c.Question, Options: c.Options,
+		AllowOther: c.AllowOther, OtherAction: c.OtherAction, AllowedResponders: c.AllowedResponders, Status: c.Status,
+		ResolvedReplyMessageID: c.ResolvedReplyMessageID, ResolvedBy: c.ResolvedBy, ResolvedAt: c.ResolvedAt, CreatedAt: c.CreatedAt,
+	}
+}
+
+type GateCardOutput struct {
+	Body gateCardResponse
+}
+
+type GateCardListOutput struct {
+	Body []gateCardResponse
 }
 
 // --- agents ---

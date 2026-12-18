@@ -78,6 +78,8 @@ func newItemsCmd() *cobra.Command {
 		newItemsTransitionCmd(opts),
 		newItemsHistoryCmd(opts),
 		newItemsApprovalsCmd(opts),
+		newItemsGateCardCmd(opts),
+		newItemsGateCardsCmd(opts),
 		newItemsLinksCmd(opts),
 		newItemsLinkCmd(opts),
 		newItemsSyncCmd(opts),
@@ -704,7 +706,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile string
+	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -722,6 +724,9 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 				}
 				if set && len(raw) > 0 {
 					payload["fields_patch"] = raw
+				}
+				if transition != "" {
+					payload["transition_id"] = transition
 				}
 			}
 			if agentID != "" {
@@ -762,6 +767,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if approve {
 		cmd.Flags().StringVar(&fieldsPatch, "fields-patch", "", `JSON object merged onto the item's fields with the approval, before it advances (null deletes a key), e.g. '{"publish_at":"2026-12-20"}'`)
 		cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read --fields-patch from file (or - for stdin)")
+		cmd.Flags().StringVar(&transition, "transition", "", "Approval transition (ID or key) out of the gate to take once the threshold is met; its guard must pass for you")
 	}
 	if withCommit {
 		cmd.Short = "Approve a work item at its current gate step, or a new commit on its open GitHub pull request"

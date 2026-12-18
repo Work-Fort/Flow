@@ -165,6 +165,14 @@ func resolveActorFromContext(ctx context.Context, explicit string) string {
 	return "anonymous"
 }
 
+// callerID is the authenticated caller's canonical name, or "".
+func callerID(ctx context.Context) string {
+	if ids := callerIDs(ctx); len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
 // callerIDs returns every name of the authenticated caller, canonical first.
 func callerIDs(ctx context.Context) []string {
 	id, ok := flowauth.IdentityFromContext(ctx)
@@ -986,6 +994,9 @@ func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, ra
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &fields)
 	}
+	if fields == nil { // "fields": null
+		fields = map[string]any{}
+	}
 	if id, ok := flowauth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.CanonicalName()) != "" {
 		caller := strings.TrimSpace(id.CanonicalName())
 		isAR := inst != nil && inst.TemplateID == workflow.BuiltinAccessRequestTemplateID
@@ -1132,6 +1143,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if input.Body.Commit != nil && input.Body.FieldsPatch != nil {
 			return nil, huma.Error422UnprocessableEntity("fields_patch cannot be combined with commit")
 		}
+		if input.Body.Commit != nil && input.Body.TransitionID != "" {
+			return nil, huma.Error422UnprocessableEntity("transition_id cannot be combined with commit")
+		}
 		if input.Body.Commit != nil {
 			updated, err := svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
 				WorkItemID: input.ID,
@@ -1145,16 +1159,13 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
-		var callerID string
-		if id, ok := flowauth.IdentityFromContext(ctx); ok {
-			callerID = id.CanonicalName()
-		}
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
-			WorkItemID:  input.ID,
-			AgentID:     resolveActorFromContext(ctx, input.Body.AgentID),
-			CallerID:    callerID,
-			Comment:     input.Body.Comment,
-			FieldsPatch: input.Body.FieldsPatch,
+			WorkItemID:   input.ID,
+			AgentID:      resolveActorFromContext(ctx, input.Body.AgentID),
+			CallerID:     callerID(ctx),
+			Comment:      input.Body.Comment,
+			FieldsPatch:  input.Body.FieldsPatch,
+			TransitionID: input.Body.TransitionID,
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1175,12 +1186,61 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		updated, err := svc.RejectItem(ctx, workflow.RejectRequest{
 			WorkItemID: input.ID,
 			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
+			CallerID:   callerID(ctx),
 			Comment:    input.Body.Comment,
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-gate-card",
+		Method:        http.MethodPost,
+		Path:          "/v1/items/{id}/gate-card",
+		Summary:       "Post a Sharkfin question card whose answer approves or rejects a work item at its gate step",
+		Description:   "The answer is applied as the responder's approval or rejection, so the gate's guards and approver checks apply to the responder. Earlier open cards of the item at the step are superseded.",
+		Tags:          []string{"Approvals"},
+		DefaultStatus: http.StatusCreated,
+	}, func(ctx context.Context, input *CreateGateCardInput) (*GateCardOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		req := workflow.CreateGateCardRequest{
+			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,
+			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For,
+			AttachmentIDs: input.Body.AttachmentIDs, Actor: resolveActorFromContext(ctx, ""),
+		}
+		for _, o := range input.Body.Options {
+			req.Options = append(req.Options, domain.GateCardOption(o))
+		}
+		card, err := svc.CreateGateCard(ctx, req)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &GateCardOutput{Body: gateCardToResponse(card)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-gate-cards",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/gate-cards",
+		Summary:     "List a work item's gate cards, newest first",
+		Tags:        []string{"Approvals"},
+	}, func(ctx context.Context, input *IDPathInput) (*GateCardListOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		cards, err := svc.ListGateCards(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		resp := make([]gateCardResponse, len(cards))
+		for i, c := range cards {
+			resp[i] = gateCardToResponse(c)
+		}
+		return &GateCardListOutput{Body: resp}, nil
 	})
 
 	huma.Register(api, huma.Operation{

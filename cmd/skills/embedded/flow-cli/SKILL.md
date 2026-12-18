@@ -41,6 +41,8 @@ flow items adopt-pr <instance-id> <pr-number>  # adopt an outside/Dependabot PR 
 flow approve <item-id> --comment "Verified tests"
 flow approve <item-id> --commit <full-sha>  # approve the new head of the open GitHub PR after pushes; the item keeps its step
 flow reject <item-id> --comment "Needs rebase"
+flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them
+flow items gate-cards <item-id>        # the item's gate cards and who resolved them
 flow policy show                       # policy:read
 flow policy groups add-member <group> <principal>   # policy:operate
 flow policy rules list

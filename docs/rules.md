@@ -82,6 +82,7 @@ is the created item.
 | `update_fields` | merges templated `fields` into `item` |
 | `post` | posts `text` to `channel` (default: `instance`'s channel), mentioning `mentions` (omitted: the instance's `notify_mentions`; `[]`: nobody) |
 | `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`) |
+| `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count) and `attachment_ids` (a value may render to several IDs separated by commas or spaces) |
 
 Starting workers stays a property of steps; there are no HTTP actions.
 

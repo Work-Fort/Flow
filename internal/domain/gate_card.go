@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+package domain
+
+import (
+	"context"
+	"io"
+	"time"
+)
+
+// Gate card states.
+const (
+	GateCardOpen       = "open"
+	GateCardResolved   = "resolved"
+	GateCardSuperseded = "superseded"
+)
+
+// Gate card decisions: what choosing an option does to the item.
+const (
+	GateCardApprove = "approve"
+	GateCardReject  = "reject"
+)
+
+// GateCardOption is one choice of a gate card.
+type GateCardOption struct {
+	// ID is the option's ID on the question card ("A", "B", ...).
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	// Action is GateCardApprove or GateCardReject.
+	Action string `json:"action"`
+	// TransitionID, for an approve option, is the outgoing transition of
+	// the gate step the approval takes.
+	TransitionID string `json:"transition_id,omitempty"`
+	// AttachmentID is the chat attachment shown with the option. Flow
+	// owns it: it is re-uploaded from the caller's attachment.
+	AttachmentID string `json:"attachment_id,omitempty"`
+}
+
+// GateCard is a chat question card that approves or rejects a work item at
+// a gate step. Its answer arrives as a chat webhook and is applied as the
+// responder's approval or rejection, so guards and approver checks apply.
+type GateCard struct {
+	ID         string
+	WorkItemID string
+	InstanceID string
+	StepID     string
+	Channel    string
+	// QuestionMessageID is the chat message ID of the question; answers
+	// name it.
+	QuestionMessageID int64
+	QuestionSeq       int64
+	Question          string
+	Options           []GateCardOption
+	// AllowOther allows a free-text answer, applied as OtherAction with
+	// the text as the comment.
+	AllowOther  bool
+	OtherAction string
+	// AllowedResponders, when not empty, are the only handles whose answers
+	// count.
+	AllowedResponders []string
+	// Status is GateCardOpen until the card is answered (resolved) or a
+	// newer card for the same item and step replaces it (superseded).
+	Status                 string
+	ResolvedReplyMessageID int64
+	ResolvedBy             string
+	ResolvedAt             *time.Time
+	CreatedAt              time.Time
+}
+
+// Option returns the option with the given ID, or nil.
+func (c *GateCard) Option(id string) *GateCardOption {
+	for i := range c.Options {
+		if c.Options[i].ID == id {
+			return &c.Options[i]
+		}
+	}
+	return nil
+}
+
+// GateCardStore persists gate cards.
+type GateCardStore interface {
+	// CreateGateCard stores c. It returns ErrAlreadyExists when a card for
+	// the same question message exists.
+	CreateGateCard(ctx context.Context, c *GateCard) error
+	// GetGateCardByMessageID returns ErrNotFound when no card has that
+	// question message.
+	GetGateCardByMessageID(ctx context.Context, questionMessageID int64) (*GateCard, error)
+	// ListGateCardsByWorkItem returns an item's cards, newest first.
+	ListGateCardsByWorkItem(ctx context.Context, workItemID string) ([]*GateCard, error)
+	// ResolveGateCard marks an open card resolved by replyMessageID. It
+	// returns ErrInvalidState when the card is not open, so only one
+	// answer resolves a card.
+	ResolveGateCard(ctx context.Context, id string, replyMessageID int64, resolvedBy string, at time.Time) error
+	// SupersedeOpenGateCards marks the open cards of an item at a step
+	// superseded and returns how many it marked.
+	SupersedeOpenGateCards(ctx context.Context, workItemID, stepID string) (int64, error)
+}
+
+// ChatQuestion is a question card with options to choose from.
+type ChatQuestion struct {
+	Channel  string
+	Question string
+	Options  []ChatQuestionOption
+	// Multi allows several options; AllowOther a free-text answer.
+	Multi      bool
+	AllowOther bool
+	// For, when not empty, are the only handles who may answer.
+	For []string
+	// AttachmentIDs are pending uploads shown with the question.
+	AttachmentIDs []string
+}
+
+// ChatQuestionOption is one option of a ChatQuestion.
+type ChatQuestionOption struct {
+	ID           string
+	Label        string
+	AttachmentID string
+}
+
+// ChatQuestions is implemented by a ChatProvider that can post question
+// cards and whose answers arrive at Flow's chat webhook.
+type ChatQuestions interface {
+	// AskQuestion posts q and returns the question message's ID and its
+	// sequence number in the channel.
+	AskQuestion(ctx context.Context, q ChatQuestion) (messageID, seq int64, err error)
+}
+
+// ChatAttachmentFile is a downloaded chat attachment. Body must be closed.
+type ChatAttachmentFile struct {
+	Body        io.ReadCloser
+	Filename    string
+	ContentType string
+	// Size is -1 when unknown.
+	Size int64
+}
+
+// ChatAttachmentDownloader is implemented by a ChatProvider that can
+// download attachments Flow may read, so it can upload them again as its own.
+type ChatAttachmentDownloader interface {
+	DownloadAttachment(ctx context.Context, id string) (*ChatAttachmentFile, error)
+}

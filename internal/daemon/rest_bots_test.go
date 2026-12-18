@@ -258,3 +258,17 @@ func (*minimalBotStore) HasNexusWebhookEvent(context.Context, string, string) (b
 func (*minimalBotStore) LastNexusWebhookEvent(context.Context, string) (string, error) {
 	return "", nil
 }
+
+func (*minimalBotStore) CreateGateCard(context.Context, *domain.GateCard) error { return nil }
+func (*minimalBotStore) GetGateCardByMessageID(context.Context, int64) (*domain.GateCard, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) ListGateCardsByWorkItem(context.Context, string) ([]*domain.GateCard, error) {
+	return nil, nil
+}
+func (*minimalBotStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
+	return nil
+}
+func (*minimalBotStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
+	return 0, nil
+}

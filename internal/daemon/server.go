@@ -295,7 +295,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
-	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, HandleSharkfinWebhook(nil)))
+	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
+		Commands:  logFlowCommand,
+		GateCards: svc,
+	})))
 	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, HandleCombineWebhookWithStore(cfg.Store, cfg.Store, cfg.Dispatcher, cfg.Store)))
 	mux.Handle("POST /v1/webhooks/github", HandleGitHubWebhook(GitHubWebhookConfig{
 		Secret:     cfg.GitHubWebhookSecret,
@@ -330,6 +333,13 @@ func nexusService(svc *workflow.Service, nexus domain.NexusJobs) *workflow.Servi
 	return svc
 }
 
+// logFlowCommand logs Flow commands received in chat message metadata. No
+// command acts yet: gate decisions arrive only as answers to gate cards,
+// whose responders Sharkfin vouches for.
+func logFlowCommand(cmd *FlowCommand) {
+	log.Info("sharkfin flow command received", "action", cmd.Action, "work_item", cmd.WorkItemID, "from", cmd.FromAgent, "channel", cmd.Channel)
+}
+
 // registerSharkfin registers Flow as a Sharkfin service bot and, when Flow
 // is reachable, its webhook. Failures only disable inbound chat events.
 func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBaseURL string) {
@@ -338,8 +348,12 @@ func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBase
 	}
 	if webhookBaseURL != "" {
 		callbackURL := strings.TrimRight(webhookBaseURL, "/") + "/v1/webhooks/sharkfin"
-		if _, err := a.RegisterWebhook(ctx, callbackURL); err != nil {
+		// Registered once: a webhook kept from an earlier start is reused,
+		// so answers and messages are not delivered twice.
+		if id, created, err := a.EnsureWebhook(ctx, callbackURL); err != nil {
 			log.Warn("sharkfin register webhook failed", "err", err)
+		} else if created {
+			log.Info("sharkfin webhook registered", "id", id)
 		}
 	}
 }

@@ -356,6 +356,16 @@ const (
 	AuditEventMilestoneCompleted AuditEventType = "milestone_completed"
 	AuditEventMilestoneReordered AuditEventType = "milestone_reordered"
 	AuditEventMilestoneDeleted   AuditEventType = "milestone_deleted"
+
+	// AuditEventGateCardPosted: Flow posted a gate card; superseded
+	// cards are named in the payload.
+	AuditEventGateCardPosted AuditEventType = "gate_card_posted"
+	// AuditEventGateCardResolved: an answer to a gate card approved or
+	// rejected its item, attributed to the responder.
+	AuditEventGateCardResolved AuditEventType = "gate_card_resolved"
+	// AuditEventGateCardDenied: an answer to a gate card was refused (the
+	// responder may not answer, or the approval or rejection was denied).
+	AuditEventGateCardDenied AuditEventType = "gate_card_denied"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle
