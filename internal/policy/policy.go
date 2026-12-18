@@ -36,8 +36,10 @@ var KnownCapabilities = map[string]struct{}{
 	CapScheduleRead:   {},
 	CapScheduleWrite:  {},
 	"vocabulary:read": {},
-	"audit:read":      {},
-	"webhook:receive": {},
+	// CapVocabularyWrite allows creating, changing and deleting vocabularies.
+	CapVocabularyWrite: {},
+	"audit:read":       {},
+	"webhook:receive":  {},
 	// forge:merge gates transitions carrying a merge_pr hook (server-side
 	// merge of Flow-opened PRs with Flow's GitHub credentials).
 	"forge:merge": {},
@@ -51,6 +53,9 @@ var KnownCapabilities = map[string]struct{}{
 	CapPolicyOperate:    {},
 	CapPolicySuperAdmin: {},
 }
+
+// CapVocabularyWrite allows creating, changing and deleting vocabularies.
+const CapVocabularyWrite = "vocabulary:write"
 
 // Capabilities for schedules and agent wakes.
 const (

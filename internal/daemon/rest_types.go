@@ -106,6 +106,7 @@ type TemplateListOutput struct {
 }
 
 type CreateTemplateInput struct {
+	ConfigApplyParam
 	Body struct {
 		Name        string          `json:"name" doc:"Template name" minLength:"1"`
 		Key         string          `json:"key,omitempty" doc:"Stable key, unique among templates: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
@@ -115,11 +116,15 @@ type CreateTemplateInput struct {
 }
 
 type PatchTemplateInput struct {
-	ID   string `path:"id"`
+	ID string `path:"id"`
+	ConfigApplyParam
 	Body struct {
 		Name        string `json:"name,omitempty" doc:"Template name"`
 		Key         string `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
 		Description string `json:"description,omitempty" doc:"Template description"`
+		// ClearDescription empties the description (an empty description
+		// leaves it unchanged).
+		ClearDescription bool `json:"clear_description,omitempty" doc:"Set to true to empty the description"`
 		// Steps, when non-nil, REPLACES the template's step set.
 		// Each Step's TemplateID is overwritten with the URL path's id.
 		// Mirrors store.UpdateTemplate's replace-on-write semantics.
@@ -194,6 +199,7 @@ type ListInstancesInput struct {
 }
 
 type CreateInstanceInput struct {
+	ConfigApplyParam
 	Body struct {
 		TemplateID         string                `json:"template_id" doc:"Template ID or key" minLength:"1"`
 		TeamID             string                `json:"team_id" doc:"Team ID" minLength:"1"`
@@ -206,7 +212,8 @@ type CreateInstanceInput struct {
 }
 
 type PatchInstanceInput struct {
-	ID   string `path:"id"`
+	ID string `path:"id"`
+	ConfigApplyParam
 	Body struct {
 		Name               string                `json:"name,omitempty" doc:"Instance name"`
 		Key                string                `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
@@ -445,6 +452,7 @@ type ProjectListOutput struct {
 }
 
 type CreateProjectInput struct {
+	ConfigApplyParam
 	Body struct {
 		Name                 string `json:"name" doc:"Project name" minLength:"1"`
 		Key                  string `json:"key,omitempty" doc:"Stable key, unique among projects: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
@@ -458,7 +466,8 @@ type CreateProjectInput struct {
 }
 
 type PatchProjectInput struct {
-	ID   string `path:"id"`
+	ID string `path:"id"`
+	ConfigApplyParam
 	Body struct {
 		Name          string `json:"name,omitempty" doc:"Project name"`
 		Key           string `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
@@ -469,6 +478,8 @@ type PatchProjectInput struct {
 		RetentionDays *int   `json:"retention_days,omitempty" doc:"Audit log retention in days (nil = permanent)"`
 		// ClearRetentionDays when true resets retention_days to NULL (permanent).
 		ClearRetentionDays bool `json:"clear_retention_days,omitempty" doc:"Set to true to remove the retention window"`
+		ClearDescription   bool `json:"clear_description,omitempty" doc:"Set to true to empty the description"`
+		ClearTemplateID    bool `json:"clear_template_id,omitempty" doc:"Set to true to remove the default template"`
 	}
 }
 
@@ -534,6 +545,35 @@ type VocabularyOutput struct {
 
 type VocabularyListOutput struct {
 	Body []vocabularyResponse
+}
+
+type vocabularyEventInput struct {
+	EventType       string   `json:"event_type" doc:"Event type, unique within the vocabulary" minLength:"1"`
+	MessageTemplate string   `json:"message_template" doc:"Go text/template of the chat message"`
+	MetadataKeys    []string `json:"metadata_keys,omitempty" doc:"Metadata keys the template may use"`
+}
+
+type CreateVocabularyInput struct {
+	ConfigApplyParam
+	Body struct {
+		Name         string                 `json:"name" doc:"Vocabulary name (unique)" minLength:"1"`
+		Key          string                 `json:"key,omitempty" doc:"Stable key, unique among vocabularies: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
+		Description  string                 `json:"description,omitempty" doc:"Vocabulary description"`
+		ReleaseEvent string                 `json:"release_event,omitempty" doc:"Event type that marks a release"`
+		Events       []vocabularyEventInput `json:"events,omitempty" doc:"The vocabulary's events"`
+	}
+}
+
+type PatchVocabularyInput struct {
+	ID string `path:"id" doc:"ID or key"`
+	ConfigApplyParam
+	Body struct {
+		Name         *string                 `json:"name,omitempty" doc:"Vocabulary name. Omit to keep it."`
+		Key          *string                 `json:"key,omitempty" doc:"New stable key. Omit to keep it."`
+		Description  *string                 `json:"description,omitempty" doc:"Description; empty clears it. Omit to keep it."`
+		ReleaseEvent *string                 `json:"release_event,omitempty" doc:"Release event; empty clears it. Omit to keep it."`
+		Events       *[]vocabularyEventInput `json:"events,omitempty" doc:"Replacement events. Omit to keep them."`
+	}
 }
 
 // --- audit ---

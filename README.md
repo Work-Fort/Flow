@@ -669,9 +669,35 @@ policy:
   transitions, hooks, events, groups or rules are marked destructive. Every kind
   is managed in full; the policy only when declared. A fresh export plans to
   nothing.
+- `config.Apply(ctx, apiClient, plan, opts)` carries the plan out in that
+  order and stops at the first error, returning what it applied and the
+  failed action. Before any write it refuses deletes (unless
+  `AllowDeletes`), removals of sub-objects (unless `AllowDestructive`),
+  removing a step that holds work items, deleting an instance with items, and
+  changing an instance's template, project or team. Steps and transitions keep
+  their IDs, so work items stay put. Applying and planning again shows no
+  changes.
 
-`flow config export` and `flow config plan -f <file-or-dir>` are the CLI on top
-(see `flow config --help`). Both only read; applying a plan comes next.
+`flow config export`, `flow config plan -f <file-or-dir>` and
+`flow config apply -f <file-or-dir> [--yes] [--allow-deletes]
+[--allow-destructive] [--skip-policy]` are the CLI on top (see
+`flow config --help`).
+
+**Deployed objects and hand edits.** Apply's writes carry
+`X-Flow-Config-Apply: true`, which needs `policy:operate`; Flow then marks the
+object as deployed from config files (declared objects that already match are
+marked through `POST /v1/config/deployed`). Updating or deleting a marked
+project, vocabulary, template or instance by hand (REST, UI, CLI, MCP) needs
+`policy:operate` or `policy:super_admin`, or returns 403. Such edits persist
+and show as drift in the next plan. With no policy active, everyone may edit.
+The policy is applied as one `PUT /v1/policy` revision (`policy:super_admin`).
+
+Endpoints added for apply: `POST/PATCH/DELETE /v1/vocabularies[/{id}]`
+(`vocabulary:write`), `DELETE /v1/instances/{id}` (409 while it has work
+items), `clear_description` on template and project patches and
+`clear_template_id` on project patches. Template patches now update steps and
+transitions in place by ID: dropping a step that holds work items, or a step
+or transition that history refers to, returns 409.
 
 ## Reference lookup
 

@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -31,17 +32,18 @@ func newConfigCmd() *cobra.Command {
 	opts := &cliOptions{}
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Flow config as code: export the live configuration and plan changes (read-only)",
+		Short: "Flow config as code: export the live configuration, plan and apply changes",
 		Long: `Flow config as code (pkg/config).
 
 Projects, vocabularies, workflow templates, instances and the policy are
 declared in YAML or JSON files and identified by key. "export" writes the live
 configuration in that form; "plan" compares files with the live configuration
 and lists the creates, updates and deletes that would make it match. Both are
-read-only: they never write to Flow.`,
+read-only. "apply" carries the plan out and marks what it writes as deployed
+from config files; hand edits of such objects need policy:operate.`,
 	}
 	opts.bindPersistentFlags(cmd)
-	cmd.AddCommand(newConfigExportCmd(opts), newConfigPlanCmd(opts))
+	cmd.AddCommand(newConfigExportCmd(opts), newConfigPlanCmd(opts), newConfigApplyCmd(opts))
 	return cmd
 }
 
@@ -205,4 +207,164 @@ func useColor(mode string, w io.Writer) (bool, error) {
 		return err == nil && info.Mode()&os.ModeCharDevice != 0, nil
 	}
 	return false, fmt.Errorf("--color must be auto, always or never, not %q", mode)
+}
+
+func newConfigApplyCmd(opts *cliOptions) *cobra.Command {
+	var (
+		files                       []string
+		colorMode                   string
+		allowDeletes, allowDestruct bool
+		includePol, skipPol         bool
+		yes                         bool
+	)
+	cmd := &cobra.Command{
+		Use:   "apply -f <file-or-dir> [-f ...]",
+		Short: "Make the live configuration match config files",
+		Long: `Load config files, plan them against the live configuration (as "flow
+config plan" does), print the plan and carry it out: creates and updates in
+dependency order (vocabularies, templates, projects, instances, policy), then
+deletes in reverse order. Apply stops at the first error and reports what it
+applied.
+
+Nothing is written unless the plan is confirmed: type "yes" at the prompt, or
+pass --yes (--auto-approve) for scripts. --json needs --yes.
+
+Refused before anything is written:
+  - deletes, unless --allow-deletes (or --allow-destructive);
+  - updates that remove steps, transitions, hooks, integration configs,
+    vocabulary events, policy groups or rules, unless --allow-destructive;
+  - removing a step that holds work items, or deleting an instance that has
+    work items (never allowed);
+  - changing an instance's template, project or team.
+
+Flow marks every object apply writes, and every declared object that already
+matches, as deployed from config files. Writes need policy:operate (or
+policy:super_admin); hand edits of marked objects need it too, and show as
+drift in the next plan. The policy is applied when the files declare it
+(--skip-policy leaves it alone) and is replaced in one revision, which needs
+policy:super_admin.
+
+Exit status: 0 on success (also with nothing to change), 1 on errors or when
+the plan is refused or not confirmed.`,
+		Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if len(files) == 0 {
+				return errors.New("at least one -f/--file is required")
+			}
+			if includePol && skipPol {
+				return errors.New("--include-policy and --skip-policy are mutually exclusive")
+			}
+			if opts.JSON && !yes {
+				return errors.New("--json needs --yes: there is no prompt in JSON mode")
+			}
+			desired, err := flowconfig.Load(files...)
+			if err != nil {
+				return err
+			}
+			if skipPol {
+				desired.Policy = nil
+			}
+			if includePol && desired.Policy == nil {
+				return errors.New("--include-policy: the files declare no policy")
+			}
+			mode := flowconfig.PolicySkip
+			if desired.Policy != nil {
+				mode = flowconfig.PolicyInclude
+			}
+			client, err := opts.apiClientTimeout(c, 60*time.Second)
+			if err != nil {
+				return err
+			}
+			live, err := flowconfig.Export(c.Context(), client, flowconfig.ExportOptions{Policy: mode})
+			if err != nil {
+				return err
+			}
+			plan, err := flowconfig.Plan(desired, live.Config)
+			if err != nil {
+				return err
+			}
+			out := c.OutOrStdout()
+			color := false
+			if !opts.JSON {
+				if color, err = useColor(colorMode, out); err != nil {
+					return err
+				}
+				if err := plan.WriteText(out, flowconfig.TextOptions{Color: color}); err != nil {
+					return err
+				}
+			}
+			if !plan.Empty() && !yes {
+				_, _ = fmt.Fprint(out, "\nApply these changes? Only 'yes' is accepted: ")
+				answer, _ := bufio.NewReader(c.InOrStdin()).ReadString('\n')
+				if strings.TrimSpace(answer) != "yes" {
+					return &ExitCodeError{Code: 1, Msg: "apply cancelled: nothing was changed"}
+				}
+			}
+			res, applyErr := flowconfig.Apply(c.Context(), client, plan, flowconfig.ApplyOptions{
+				AllowDeletes: allowDeletes, AllowDestructive: allowDestruct,
+			})
+			if opts.JSON {
+				type jsonOut struct {
+					Plan   *flowconfig.PlanResult  `json:"plan"`
+					Result *flowconfig.ApplyResult `json:"result"`
+					Error  string                  `json:"error,omitempty"`
+				}
+				o := jsonOut{Plan: plan, Result: res}
+				if applyErr != nil {
+					o.Error = applyErr.Error()
+				}
+				if err := writeJSONValue(out, o); err != nil {
+					return err
+				}
+				if applyErr != nil {
+					return &ExitCodeError{Code: 1}
+				}
+				return nil
+			}
+			writeApplyResult(out, res, color)
+			if applyErr != nil {
+				return applyErr
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVarP(&files, "file", "f", nil, "Config file or directory (repeatable)")
+	cmd.Flags().StringVar(&colorMode, "color", "auto", "Color the text output: auto, always or never")
+	cmd.Flags().BoolVar(&allowDeletes, "allow-deletes", false, "Allow deleting objects the files no longer declare")
+	cmd.Flags().BoolVar(&allowDestruct, "allow-destructive", false, "Allow deletes and updates that remove sub-objects (steps, transitions, hooks, events, groups, rules)")
+	cmd.Flags().BoolVar(&includePol, "include-policy", false, "Fail unless the files declare the policy")
+	cmd.Flags().BoolVar(&skipPol, "skip-policy", false, "Leave the policy alone even if the files declare it")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Apply without asking for confirmation")
+	cmd.Flags().BoolVar(&yes, "auto-approve", false, "Same as --yes")
+	return cmd
+}
+
+func writeApplyResult(w io.Writer, res *flowconfig.ApplyResult, color bool) {
+	if res == nil {
+		return
+	}
+	paint := func(code, s string) string {
+		if !color {
+			return s
+		}
+		return "\x1b[" + code + "m" + s + "\x1b[0m"
+	}
+	if len(res.Applied) > 0 || res.Failed != nil {
+		_, _ = fmt.Fprintln(w)
+	}
+	for _, a := range res.Applied {
+		id := ""
+		if a.ID != "" {
+			id = " (" + a.ID + ")"
+		}
+		_, _ = fmt.Fprintf(w, "%s %s %s %q%s\n", paint("32", "applied:"), a.Op, a.Kind, a.Key, id)
+	}
+	if f := res.Failed; f != nil {
+		_, _ = fmt.Fprintf(w, "%s %s %s %q: %s\n", paint("31", "failed:"), f.Op, f.Kind, f.Key, f.Error)
+	}
+	if res.Failed == nil {
+		_, _ = fmt.Fprintf(w, "\nApply complete: %d applied, %d marked as deployed from config files.\n", len(res.Applied), len(res.Marked))
+	} else {
+		_, _ = fmt.Fprintf(w, "\nApply stopped: %d applied before the failure; the rest was not attempted.\n", len(res.Applied))
+	}
 }

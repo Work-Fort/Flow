@@ -366,3 +366,14 @@ func (*fakeStore) HasNexusWebhookEvent(context.Context, string, string) (bool, e
 	return false, nil
 }
 func (*fakeStore) LastNexusWebhookEvent(context.Context, string) (string, error) { return "", nil }
+
+func (*fakeStore) UpdateVocabulary(context.Context, *domain.Vocabulary) error { return nil }
+func (*fakeStore) DeleteVocabulary(context.Context, string) error             { return nil }
+func (*fakeStore) DeleteInstance(context.Context, string) error               { return nil }
+func (*fakeStore) MarkConfigDeployed(context.Context, domain.ConfigKind, string, string) error {
+	return nil
+}
+func (*fakeStore) IsConfigDeployed(context.Context, domain.ConfigKind, string) (bool, error) {
+	return false, nil
+}
+func (*fakeStore) UnmarkConfigDeployed(context.Context, domain.ConfigKind, string) error { return nil }

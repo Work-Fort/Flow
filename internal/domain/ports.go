@@ -193,6 +193,8 @@ type Store interface {
 	AgentNetworkStore
 	ScheduleStore
 	MilestoneStore
+	ConfigObjectStore
+	ConfigDeploymentStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
@@ -576,4 +578,43 @@ type IdentityProvider interface {
 
 	// GetAgentRoles returns the roles assigned to the given agent.
 	GetAgentRoles(ctx context.Context, agentID string) ([]IdentityRole, error)
+}
+
+// ConfigKind is a kind of object that config files declare and "flow config
+// apply" deploys.
+type ConfigKind string
+
+// The kinds config files deploy (the policy has its own revision history).
+const (
+	ConfigKindProject    ConfigKind = "project"
+	ConfigKindVocabulary ConfigKind = "vocabulary"
+	ConfigKindTemplate   ConfigKind = "template"
+	ConfigKindInstance   ConfigKind = "instance"
+)
+
+// ConfigObjectStore holds the writes config as code needs beyond the
+// per-kind stores.
+type ConfigObjectStore interface {
+	// UpdateVocabulary replaces a vocabulary's name, description, release
+	// event, key (when non-empty) and events.
+	UpdateVocabulary(ctx context.Context, v *Vocabulary) error
+	// DeleteVocabulary deletes a vocabulary and its events. It fails with
+	// ErrHasDependencies while a project uses it.
+	DeleteVocabulary(ctx context.Context, id string) error
+	// DeleteInstance deletes a workflow instance and its integration
+	// configs. It fails with ErrHasDependencies while the instance has work
+	// items, so no item is ever orphaned.
+	DeleteInstance(ctx context.Context, id string) error
+}
+
+// ConfigDeploymentStore records which objects were deployed from config
+// files. Hand edits of such objects need policy:operate.
+type ConfigDeploymentStore interface {
+	// MarkConfigDeployed marks an object as deployed from files, by actor,
+	// now. Marking again updates the time and actor.
+	MarkConfigDeployed(ctx context.Context, kind ConfigKind, objectID, actor string) error
+	// IsConfigDeployed reports whether an object is marked.
+	IsConfigDeployed(ctx context.Context, kind ConfigKind, objectID string) (bool, error)
+	// UnmarkConfigDeployed removes the mark (when the object is deleted).
+	UnmarkConfigDeployed(ctx context.Context, kind ConfigKind, objectID string) error
 }
