@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
-function routes(opts: { instanceUI?: unknown; templateUI?: unknown } = {}) {
-  const items = [
+function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: ReturnType<typeof workItem>[]; milestones?: unknown[] } = {}) {
+  const items = opts.items ?? [
     workItem(),
     workItem({ id: 'wi_2', title: 'Write tests', current_step_id: 'stp_doing', priority: 'high' }),
   ];
@@ -14,7 +14,17 @@ function routes(opts: { instanceUI?: unknown; templateUI?: unknown } = {}) {
       return { body: [{ ...instance, ui_config: opts.instanceUI ?? null }, { ...instance, id: 'ins_other', project_id: 'prj_2' }] };
     }
     if (c.url === '/v1/templates/tpl_1') return { body: { ...template, ui_config: opts.templateUI ?? null } };
-    if (c.url === '/v1/instances/ins_1/items' && c.method === 'GET') return { body: items };
+    if (c.url === '/v1/instances/ins_1/items?include_icebox=true' && c.method === 'GET') return { body: items };
+    if (c.url.startsWith('/v1/milestones?') && c.method === 'GET') {
+      const q = new URLSearchParams(c.url.split('?')[1]);
+      return { body: (opts.milestones ?? []).filter((m) => (m as { scope_type: string }).scope_type === q.get('scope_type')) };
+    }
+    if (c.url.startsWith('/v1/items/') && c.method === 'PATCH') {
+      const id = c.url.slice('/v1/items/'.length);
+      const it = items.find((i) => i.id === id)!;
+      Object.assign(it, c.body);
+      return { body: it };
+    }
     if (c.url === '/v1/instances/ins_1/items' && c.method === 'POST') {
       const created = workItem({ id: 'wi_new', ...(c.body as object) });
       items.push(created);
@@ -51,7 +61,7 @@ describe('Workspace', () => {
     await tick();
     expect(el.querySelector('table')).not.toBeNull();
     const headers = Array.from(el.querySelectorAll('th')).map((th) => th.textContent);
-    expect(headers).toEqual(['Title', 'Step', 'Requirements']);
+    expect(headers).toEqual(['Title', 'Step', 'Requirements', 'Plan']);
     expect(el.textContent).toContain('a, b');
 
     click(el.querySelector('table .flow-link'));

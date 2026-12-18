@@ -8,12 +8,14 @@ import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
 import { matchesQuery } from '../lib/item-columns';
+import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
 import { fetchInstances, type Instance } from '../stores/instances';
+import { fetchInstanceMilestones } from '../stores/milestones';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
-import { PRIORITIES, workItemsAPI, type CreateWorkItemBody, type WorkItem } from '../stores/work-items';
+import { PRIORITIES, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
 
 interface Props {
   projectId?: string | null;
@@ -25,22 +27,26 @@ interface Props {
 }
 
 const VIEW_PREF_PREFIX = 'flow.workspace.view.';
+const SCOPE_PREF_PREFIX = 'flow.workspace.scope.';
 
-function readViewPref(instanceId: string): string | null {
+function readPref(key: string): string | null {
   try {
-    return globalThis.localStorage?.getItem(VIEW_PREF_PREFIX + instanceId) ?? null;
+    return globalThis.localStorage?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
-function writeViewPref(instanceId: string, view: string) {
+function writePref(key: string, value: string) {
   try {
-    globalThis.localStorage?.setItem(VIEW_PREF_PREFIX + instanceId, view);
+    globalThis.localStorage?.setItem(key, value);
   } catch {
     // Storage may be unavailable (privacy mode); the toggle still applies for this session.
   }
 }
+
+const readViewPref = (instanceId: string) => readPref(VIEW_PREF_PREFIX + instanceId);
+const writeViewPref = (instanceId: string, view: string) => writePref(VIEW_PREF_PREFIX + instanceId, view);
 
 export function Workspace(props: Props) {
   const registry = () => props.registry ?? defaultViewRegistry;
@@ -66,8 +72,30 @@ export function Workspace(props: Props) {
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
   const [items, { mutate: mutateItems, refetch: refetchItems }] = createResource(
     () => instance()?.id,
-    (id) => workItemsAPI.listByInstance(id)
+    (id) => workItemsAPI.listByInstance(id, { include_icebox: true })
   );
+  const [milestones, { refetch: refetchMilestones }] = createResource(
+    () => instance() ?? undefined,
+    (inst) => fetchInstanceMilestones(inst)
+  );
+  const activeMilestones = createMemo(() => (milestones() ?? []).filter((m) => m.status === 'active'));
+
+  // Board scope: active milestones (default) or everything; remembered per instance.
+  const [scope, setScope] = createSignal<'active' | 'all'>(() => {
+    const id = selectedId();
+    return id && readPref(SCOPE_PREF_PREFIX + id) === 'all' ? 'all' : 'active';
+  });
+  function chooseScope(next: 'active' | 'all') {
+    setScope(next);
+    const inst = selectedId();
+    if (inst) writePref(SCOPE_PREF_PREFIX + inst, next);
+  }
+
+  async function place(item: WorkItem, body: PlacementBody) {
+    const next = await workItemsAPI.place(item.id, body);
+    mutateItems((prev) => (prev ?? []).map((i) => (i.id === next.id ? { ...next, horizon: undefined } : i)));
+    await refetchItems();
+  }
 
   const steps = createMemo(() => orderedSteps(template()));
   const instanceConfig = createMemo(() => parseUIConfig(instance()?.ui_config));
@@ -119,6 +147,7 @@ export function Workspace(props: Props) {
     mutateItems((prev) => [...(prev ?? []), created]);
     setCreateOpen(false);
     void refetchItems();
+    void refetchMilestones();
   }
 
   function selectInstance(id: string) {
@@ -161,6 +190,28 @@ export function Workspace(props: Props) {
             <option value="">All priorities</option>
             <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
           </select>
+          <Show when={activeView() === 'kanban' && activeMilestones().length > 0}>
+            <div class="view-shell-switcher flow-board-scope" role="group" aria-label="Board scope">
+              <void-button
+                size="sm"
+                variant={scope() === 'active' ? 'filled' : 'outline'}
+                aria-pressed={scope() === 'active' ? 'true' : 'false'}
+                data-scope="active"
+                onClick={() => chooseScope('active')}
+              >
+                Active milestones
+              </void-button>
+              <void-button
+                size="sm"
+                variant={scope() === 'all' ? 'filled' : 'outline'}
+                aria-pressed={scope() === 'all' ? 'true' : 'false'}
+                data-scope="all"
+                onClick={() => chooseScope('all')}
+              >
+                All
+              </void-button>
+            </div>
+          </Show>
         </>
       }
       actions={
@@ -195,12 +246,18 @@ export function Workspace(props: Props) {
           items={filtered()}
           config={config()}
           openItem={(item: WorkItem) => props.onOpenItem(item, instance()!)}
+          planning={{ milestones: milestones() ?? [], scope: scope(), place }}
         />
       </Show>
       <QuickCreateDialog
         open={createOpen()}
         instanceName={instance()?.name}
         hints={config().field_hints}
+        milestones={milestones() ?? []}
+        firstItemOf={(milestoneId, bucket) =>
+          (items() ?? []).filter((i) => (bucket === 'icebox' ? i.bucket === 'icebox' : i.bucket !== 'icebox' && (i.milestone_id ?? '') === milestoneId))
+            .sort(compareRank)[0]?.id
+        }
         onSubmit={createItem}
         onClose={() => setCreateOpen(false)}
       />

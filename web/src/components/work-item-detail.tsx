@@ -5,6 +5,9 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
 import { FlowAPIError } from '../client';
+import { errorText } from '../lib/errors';
+import { compareRank, isBelowCutlineStarted, isStartTransition, itemHorizon } from '../lib/planning';
+import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
 import { useBusy } from '../lib/busy';
 import { buildCombineLinks, openCombineRoute } from '../lib/combine-links';
 import { diffFields } from '../lib/fields';
@@ -18,6 +21,7 @@ import {
   workItemsAPI,
   type ExternalLink,
   type PatchWorkItemBody,
+  type PlacementBody,
   type Priority,
   type WorkItem,
 } from '../stores/work-items';
@@ -62,18 +66,6 @@ export function buildPatch(w: WorkItem, d: Draft): PatchWorkItemBody | null {
   return body;
 }
 
-function errorText(err: unknown): string {
-  if (err instanceof FlowAPIError) {
-    try {
-      const parsed = JSON.parse(err.message) as { detail?: string; title?: string };
-      return parsed.detail || parsed.title || err.message;
-    } catch {
-      return err.message;
-    }
-  }
-  return err instanceof Error ? err.message : String(err);
-}
-
 export function WorkItemDetail(props: Props) {
   const [item, { mutate: setItem, refetch: refetchItem }] = createResource(
     () => props.itemId,
@@ -92,6 +84,7 @@ export function WorkItemDetail(props: Props) {
       }
     }
   );
+  const [milestones] = createResource(() => instance() ?? undefined, (inst) => fetchInstanceMilestones(inst));
   const { history } = createWorkItemHistoryStore(() => item()?.id ?? null, () => item()?.current_step_id);
 
   const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
@@ -176,6 +169,37 @@ export function WorkItemDetail(props: Props) {
     return fromList.length > 0 ? fromList : item()?.external_links ?? [];
   };
   const combine = createMemo(() => buildCombineLinks(item(), instance(), allLinks()));
+
+  // Planning: milestone, bucket and rank.
+  const milestoneById = createMemo(() => new Map((milestones() ?? []).map((m) => [m.id, m])));
+  const openMilestones = () => (milestones() ?? []).filter((m) => m.status !== 'completed');
+  const iced = () => item()?.bucket === 'icebox';
+  const currentMilestone = () => {
+    const id = item()?.milestone_id;
+    return id ? milestoneById().get(id) : undefined;
+  };
+  const horizon = () => (item() ? itemHorizon(item()!, milestoneById()) : 'unassigned');
+  const belowCutline = () => !!item() && isBelowCutlineStarted(template(), item()!, milestoneById());
+  const planLocked = () => busy() || dirty();
+
+  function place(body: PlacementBody) {
+    return act(() => workItemsAPI.place(item()!.id, body));
+  }
+
+  /** Moves the item to the top or bottom of its milestone/bucket group. */
+  async function placeAtEdge(edge: 'top' | 'bottom') {
+    const w = item();
+    if (!w) return;
+    await act(async () => {
+      const q = w.bucket === 'icebox' ? { bucket: 'icebox' as const } : w.milestone_id ? { milestone_id: w.milestone_id } : { horizon: 'unassigned' as const };
+      const group = ((await workItemsAPI.listByInstance(w.instance_id, q)) ?? []).filter((i) => i.id !== w.id).sort(compareRank);
+      if (group.length === 0) return w;
+      return workItemsAPI.place(
+        w.id,
+        edge === 'top' ? { before_item_id: group[0].id } : { after_item_id: group[group.length - 1].id }
+      );
+    });
+  }
   const hasCodeLinks = () => combine().routes.length > 0 || combine().external.length > 0;
 
   return (
@@ -202,6 +226,14 @@ export function WorkItemDetail(props: Props) {
           </void-badge>
           <Show when={currentStep()?.type === 'gate'}>
             <void-badge size="sm" color="notice">gate</void-badge>
+          </Show>
+          <Show when={iced()}>
+            <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
+          </Show>
+          <Show when={belowCutline()}>
+            <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
+              below cutline
+            </void-badge>
           </Show>
         </div>
 
@@ -307,10 +339,77 @@ export function WorkItemDetail(props: Props) {
           </void-actions>
         </form>
 
+        <section class="flow-detail-section" aria-label="Planning">
+          <h3>Planning</h3>
+          <div class="flow-plan-row">
+            <label class="flow-form-label">
+              Milestone
+              <select
+                name="milestone_id"
+                data-action="move-milestone"
+                disabled={planLocked() || iced()}
+                onChange={(e: Event) => void place({ milestone_id: (e.target as HTMLSelectElement).value, bucket: 'backlog' })}
+              >
+                <option value="" selected={!currentMilestone() || currentMilestone()!.status === 'completed'}>Unassigned</option>
+                <For each={openMilestones()}>
+                  {(m) => (
+                    <option value={m.id} selected={m.id === item()!.milestone_id}>
+                      {milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''} · {m.scope_type}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+            <div class="flow-form-label">
+              Rank
+              <span class="flow-plan-rank">
+                <void-badge size="sm" variant="outline" data-testid="horizon">
+                  {iced() ? 'icebox' : currentMilestone() ? `${milestoneLabel(currentMilestone()!)} · ${horizon()}` : 'unassigned'}
+                </void-badge>
+                <void-button size="sm" variant="outline" data-action="rank-top" disabled={planLocked()} onClick={() => void placeAtEdge('top')}>
+                  Top
+                </void-button>
+                <void-button size="sm" variant="outline" data-action="rank-bottom" disabled={planLocked()} onClick={() => void placeAtEdge('bottom')}>
+                  Bottom
+                </void-button>
+              </span>
+            </div>
+            <div class="flow-form-label">
+              Icebox
+              <Show
+                when={iced()}
+                fallback={
+                  <void-button size="sm" variant="outline" data-action="icebox" disabled={planLocked()} onClick={() => void place({ bucket: 'icebox' })}>
+                    Move to icebox
+                  </void-button>
+                }
+              >
+                <void-button size="sm" variant="filled" color="info" data-action="unicebox" disabled={planLocked()} onClick={() => void place({ bucket: 'backlog' })}>
+                  Un-icebox
+                </void-button>
+              </Show>
+            </div>
+          </div>
+          <Show when={dirty()}>
+            <p class="flow-muted">Save or discard your edits before re-planning this item.</p>
+          </Show>
+        </section>
+
         <section class="flow-detail-section" aria-label="Workflow actions">
           <h3>Move</h3>
           <Show when={dirty()}>
             <p class="flow-muted">Save or discard your edits before moving this item.</p>
+          </Show>
+          <Show when={iced() && transitions().some((tr) => isStartTransition(template(), tr))}>
+            <void-banner color="info" data-testid="icebox-guard">
+              <void-banner-title>This item is in the icebox</void-banner-title>
+              <void-banner-description>Un-icebox it before starting work on it.</void-banner-description>
+              <void-banner-actions>
+                <void-button size="sm" variant="filled" data-action="guard-unicebox" disabled={planLocked()} onClick={() => void place({ bucket: 'backlog' })}>
+                  Un-icebox
+                </void-button>
+              </void-banner-actions>
+            </void-banner>
           </Show>
           <input
             type="text"
@@ -346,7 +445,8 @@ export function WorkItemDetail(props: Props) {
                 <void-button
                   variant="outline"
                   data-transition={tr.id}
-                  disabled={busy() || dirty() || (requiresReason(template(), tr.id) && !comment().trim())}
+                  disabled={busy() || dirty() || (requiresReason(template(), tr.id) && !comment().trim()) || (iced() && isStartTransition(template(), tr))}
+                  title={iced() && isStartTransition(template(), tr) ? 'Un-icebox this item before starting it' : undefined}
                   onClick={() => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()))}
                 >
                   {tr.name || tr.key} → {sName(tr.to_step_id)}

@@ -5,7 +5,18 @@
 import type { Component } from 'solid-js';
 import type { UIConfig } from './ui-config';
 import type { Step, Template, Transition } from '../stores/templates';
-import type { WorkItem } from '../stores/work-items';
+import type { Milestone } from '../stores/milestones';
+import type { PlacementBody, WorkItem } from '../stores/work-items';
+
+/** Planning context shared with views when milestones are available. */
+export interface WorkspacePlanning {
+  /** Milestones accepting the instance's items, in stack order. */
+  milestones: Milestone[];
+  /** Board scope: only items of active milestones, or everything. */
+  scope: 'active' | 'all';
+  /** Moves an item between milestones/buckets or within its group. */
+  place: (item: WorkItem, body: PlacementBody) => Promise<void>;
+}
 
 export interface WorkspaceViewProps {
   template: Template;
@@ -14,6 +25,7 @@ export interface WorkspaceViewProps {
   items: WorkItem[];
   config: UIConfig;
   openItem: (item: WorkItem) => void;
+  planning?: WorkspacePlanning;
 }
 
 export interface WorkspaceViewDefinition {

@@ -8,6 +8,7 @@ import type { WorkItem } from '../stores/work-items';
 import type { Instance } from '../stores/instances';
 import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
+import { MilestonesView, type MilestoneScope } from './milestones-view';
 import { ProjectCreateDialog } from './project-create-dialog';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
@@ -21,6 +22,7 @@ export function AppShell(props: { connected: boolean; route?: string }) {
   const [selectedWorkItemId, setSelectedWorkItemId] = createSignal<string | null>(null);
   const [selectedWorkItem, setSelectedWorkItem] = createSignal<WorkItem | null>(null);
   const [selectedInstanceId, setSelectedInstanceId] = createSignal<string | null>(null);
+  const [milestoneTarget, setMilestoneTarget] = createSignal<{ scope: MilestoneScope | null; id: string | null; seq: number }>({ scope: null, id: null, seq: 0 });
 
   function openWorkItem(id: string | null, item?: WorkItem | null) {
     setSelectedWorkItemId(id);
@@ -38,6 +40,10 @@ export function AppShell(props: { connected: boolean; route?: string }) {
       setSelectedProject(null);
       openWorkItem(null);
       return;
+    }
+    if (target.screen === 'milestones') {
+      const scope = target.scopeType && target.scopeId ? { scope_type: target.scopeType, scope_id: target.scopeId } : null;
+      setMilestoneTarget((t) => ({ scope, id: target.milestoneId ?? null, seq: t.seq + 1 }));
     }
     if (target.instanceId) setSelectedInstanceId(target.instanceId);
     if (target.workItemId) {
@@ -81,6 +87,9 @@ export function AppShell(props: { connected: boolean; route?: string }) {
         </void-button>
         <void-button variant={screen() === 'work-items' ? 'filled' : 'outline'} onClick={() => setScreen('work-items')}>
           Work Items
+        </void-button>
+        <void-button variant={screen() === 'milestones' ? 'filled' : 'outline'} data-nav="milestones" onClick={() => setScreen('milestones')}>
+          Milestones
         </void-button>
         <void-button variant={screen() === 'agents' ? 'filled' : 'outline'} onClick={() => setScreen('agents')}>
           Agents
@@ -149,6 +158,22 @@ export function AppShell(props: { connected: boolean; route?: string }) {
                 initial={selectedWorkItem()}
                 onBack={() => openWorkItem(null)}
                 onChanged={(wi) => setSelectedWorkItem(wi)}
+              />
+            )}
+          </Show>
+        </Show>
+
+        <Show when={screen() === 'milestones'}>
+          <Show when={milestoneTarget()} keyed>
+            {(t) => (
+              <MilestonesView
+                scope={t.scope ?? (selectedProject() ? { scope_type: 'project', scope_id: selectedProject()!.id } : null)}
+                milestoneId={t.id}
+                onOpenItem={(wi: WorkItem) => {
+                  setSelectedInstanceId(wi.instance_id);
+                  openWorkItem(wi.id, wi);
+                  setScreen('work-items');
+                }}
               />
             )}
           </Show>

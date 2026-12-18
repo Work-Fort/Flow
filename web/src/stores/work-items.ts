@@ -5,6 +5,9 @@ import { flowAPI } from '../client';
 export type Priority = 'critical' | 'high' | 'normal' | 'low';
 export const PRIORITIES: readonly Priority[] = ['critical', 'high', 'normal', 'low'];
 
+export type Bucket = 'backlog' | 'icebox';
+export type Horizon = 'active' | 'planned' | 'unassigned' | 'completed' | 'icebox';
+
 export interface ExternalLink {
   id: string;
   work_item_id: string;
@@ -26,6 +29,13 @@ export interface WorkItem {
   external_links?: ExternalLink[];
   /** The only PR head Flow may merge (read-only; set by approval). */
   approved_commit?: string;
+  /** Milestone the item is planned in; absent when unassigned. */
+  milestone_id?: string;
+  bucket?: Bucket;
+  /** Order within the item's milestone and bucket, ascending. */
+  rank?: number;
+  /** Stack band; only set by instance listings. */
+  horizon?: Horizon;
   created_at: string;
   updated_at: string;
 }
@@ -41,7 +51,17 @@ export interface WorkItemHistoryEntry {
   timestamp: string;
 }
 
-export interface CreateWorkItemBody {
+/** Where a work item sits in the plan. At most one of rank/before/after. */
+export interface PlacementBody {
+  /** Milestone to plan the item in; on PATCH, an empty string unassigns it. */
+  milestone_id?: string;
+  bucket?: Bucket;
+  rank?: number;
+  before_item_id?: string;
+  after_item_id?: string;
+}
+
+export interface CreateWorkItemBody extends PlacementBody {
   title: string;
   description?: string;
   priority?: Priority;
@@ -49,7 +69,14 @@ export interface CreateWorkItemBody {
   fields?: Record<string, unknown>;
 }
 
-export interface PatchWorkItemBody {
+export interface ListItemsQuery {
+  milestone_id?: string;
+  bucket?: Bucket;
+  horizon?: 'active' | 'planned' | 'unassigned' | 'icebox' | 'all';
+  include_icebox?: boolean;
+}
+
+export interface PatchWorkItemBody extends PlacementBody {
   title?: string;
   description?: string;
   priority?: Priority;
@@ -62,11 +89,21 @@ export interface PatchWorkItemBody {
 const enc = encodeURIComponent;
 
 export const workItemsAPI = {
-  listByInstance: (instanceId: string) => flowAPI.get<WorkItem[]>(`/v1/instances/${enc(instanceId)}/items`),
+  listByInstance: (instanceId: string, q: ListItemsQuery = {}) => {
+    const params = new URLSearchParams();
+    if (q.milestone_id) params.set('milestone_id', q.milestone_id);
+    if (q.bucket) params.set('bucket', q.bucket);
+    if (q.horizon) params.set('horizon', q.horizon);
+    if (q.include_icebox) params.set('include_icebox', 'true');
+    const qs = params.toString();
+    return flowAPI.get<WorkItem[]>(`/v1/instances/${enc(instanceId)}/items${qs ? `?${qs}` : ''}`);
+  },
   get: (id: string) => flowAPI.get<WorkItem>(`/v1/items/${enc(id)}`),
   create: (instanceId: string, body: CreateWorkItemBody) =>
     flowAPI.post<WorkItem>(`/v1/instances/${enc(instanceId)}/items`, body),
   patch: (id: string, body: PatchWorkItemBody) => flowAPI.patch<WorkItem>(`/v1/items/${enc(id)}`, body),
+  /** Moves an item between milestones/buckets or within its group. */
+  place: (id: string, body: PlacementBody) => flowAPI.patch<WorkItem>(`/v1/items/${enc(id)}`, body),
   transition: (id: string, transitionId: string, reason?: string) =>
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/transition`, { transition_id: transitionId, reason: reason || undefined }),
   approve: (id: string, comment?: string) =>
