@@ -3,7 +3,6 @@ package sharkfin
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -54,87 +53,83 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 }
 
 // DownloadAttachment implements domain.ChatAttachmentDownloader with
-// GET /api/v1/attachments/{id}. Sharkfin answers with the file, or with JSON
-// naming a short-lived URL of it, which is then fetched.
+// Sharkfin's two-step download: POST /api/v1/attachments/urls names a
+// short-lived URL of the file (proxy: true asks for Sharkfin's own /media
+// URL), which is then fetched.
 func (a *Adapter) DownloadAttachment(ctx context.Context, id string) (*domain.ChatAttachmentFile, error) {
 	c := a.client
-	if c.initErr != nil {
-		return nil, fmt.Errorf("sharkfin client: %w", c.initErr)
+	req := struct {
+		IDs         []string `json:"ids"`
+		Disposition string   `json:"disposition"`
+		Proxy       bool     `json:"proxy"`
+	}{IDs: []string{id}, Disposition: "attachment", Proxy: true}
+	var out struct {
+		URLs map[string]struct {
+			URL          string `json:"url"`
+			URLExpiresAt string `json:"url_expires_at"`
+		} `json:"urls"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/v1/attachments/urls", req, &out); err != nil {
+		return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
+	}
+	// Sharkfin leaves out attachments that don't exist or that this identity
+	// may not read.
+	ref, ok := out.URLs[id]
+	if !ok || ref.URL == "" {
+		return nil, fmt.Errorf("%w: sharkfin download %s: attachment has no url", domain.ErrNotFound, id)
+	}
+	target, err := c.resolve(ref.URL)
+	if err != nil {
+		return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create sharkfin download: %w", err)
+	}
+	// The URL is signed; the key goes only to Sharkfin itself.
+	if c.sameOrigin(target) {
+		c.authorize(hreq)
 	}
 	// The file may take longer than the API timeout: the caller's context
 	// bounds it instead.
 	hc := *c.http
 	hc.Timeout = 0
-	get := func(target string, auth bool) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if err != nil {
-			return nil, fmt.Errorf("create sharkfin download: %w", err)
-		}
-		if auth {
-			c.authorize(req)
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			defer resp.Body.Close()
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-			err := fmt.Errorf("sharkfin download %s: HTTP %d: %s", id, resp.StatusCode, strings.TrimSpace(string(msg)))
-			switch resp.StatusCode {
-			case http.StatusNotFound:
-				return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
-			case http.StatusForbidden, http.StatusUnauthorized:
-				return nil, fmt.Errorf("%w: %w", domain.ErrPermissionDenied, err)
-			}
-			return nil, err
-		}
-		return resp, nil
-	}
-	resp, err := get(c.baseURL+"/api/v1/attachments/"+url.PathEscape(id), true)
+	resp, err := hc.Do(hreq)
 	if err != nil {
+		return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		err := fmt.Errorf("sharkfin download %s: HTTP %d: %s", id, resp.StatusCode, strings.TrimSpace(string(msg)))
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+		case http.StatusForbidden, http.StatusUnauthorized:
+			return nil, fmt.Errorf("%w: %w", domain.ErrPermissionDenied, err)
+		}
 		return nil, err
 	}
-	filename, ctype := "", resp.Header.Get("Content-Type")
-	if mt, _, _ := mime.ParseMediaType(ctype); mt == "application/json" {
-		var meta struct {
-			URL         string `json:"url"`
-			Filename    string `json:"filename"`
-			ContentType string `json:"content_type"`
-			Attachment  *struct {
-				URL         string `json:"url"`
-				Filename    string `json:"filename"`
-				ContentType string `json:"content_type"`
-			} `json:"attachment"`
-		}
-		err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta)
-		_ = resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("sharkfin download %s: decode answer: %w", id, err)
-		}
-		if meta.Attachment != nil {
-			meta.URL, meta.Filename, meta.ContentType = meta.Attachment.URL, meta.Attachment.Filename, meta.Attachment.ContentType
-		}
-		if meta.URL == "" {
-			return nil, fmt.Errorf("sharkfin download %s: answer has no url", id)
-		}
-		target, err := c.resolve(meta.URL)
-		if err != nil {
-			return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
-		}
-		// The URL is signed; the key goes only to Sharkfin itself.
-		if resp, err = get(target, strings.HasPrefix(target, c.baseURL+"/")); err != nil {
-			return nil, err
-		}
-		filename = meta.Filename
-		ctype = firstNonEmpty(meta.ContentType, resp.Header.Get("Content-Type"))
-	}
-	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil && params["filename"] != "" {
-		filename = firstNonEmpty(filename, params["filename"])
+	filename := ""
+	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
+		filename = params["filename"]
 	}
 	return &domain.ChatAttachmentFile{
-		Body: resp.Body, Filename: firstNonEmpty(filename, id), ContentType: ctype, Size: resp.ContentLength,
+		Body: resp.Body, Filename: firstNonEmpty(filename, id), ContentType: resp.Header.Get("Content-Type"), Size: resp.ContentLength,
 	}, nil
+}
+
+// sameOrigin reports whether target has Sharkfin's scheme and host.
+func (c *restClient) sameOrigin(target string) bool {
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host)
 }
 
 // resolve makes a URL Sharkfin returned absolute.
