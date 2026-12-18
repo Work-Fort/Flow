@@ -150,11 +150,14 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 3. The worker gets the chosen candidate's `profile` verbatim in `ADJUTANT_DISPATCH_PROFILE_JSON`, its Allot account
    in `ALLOT_ACCOUNT`, and no `ADJUTANT_ACP_MODE`. Its image is `image_by_runtime[<profile runtime>]` from the
    `runtime` config, else from `--nexus-vm-image-by-runtime`, else the usual image.
-4. Of the credential shares only the chosen one is mounted: for `credential_source: auth_share` the share named by
-   `credential_ref` (or `credential_source_shares[<credential_ref>]`), for `secret` none unless
-   `credential_source_shares` maps it. The credential shares of the other candidates are dropped from `shares`;
-   `routing_shares` replaces `shares` for routed workers. Candidates whose share `--worker-resource-projects` refuses
-   are skipped.
+4. Of the credential shares only the chosen one is mounted. A candidate's share is
+   `credential_source_shares[<credential_ref>]` from the `runtime` config, else the daemon's
+   `--nexus-credential-source-shares` entry (`<credential_ref>=<share>,...`), else for `credential_source: auth_share`
+   the `credential_ref` itself, else none; an entry of `""` in the `runtime` config means none. The credential shares
+   of the other candidates are dropped from the base shares: `routing_shares` from the `runtime` config, else the
+   daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `--nexus-worker-shares`.
+   Candidates whose share `--worker-resource-projects` refuses are skipped; `--nexus-routing-shares` stay allowed
+   like `--nexus-worker-shares`, credential shares do not.
 
 `worker_spawned` records `candidate_id`, `provider`, `account`, `group`, `model`, `runtime`, `tier`, `strategy`,
 `verdict`, `fresh`, `stale`, `reason` and `excluded_candidates`.

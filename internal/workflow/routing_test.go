@@ -549,3 +549,81 @@ func TestRouting_NoCandidatesFails(t *testing.T) {
 		t.Errorf("info = %+v", info)
 	}
 }
+
+func TestRouting_DaemonRoutingShares(t *testing.T) {
+	for name, tc := range map[string]struct {
+		instance string
+		daemon   []string
+		want     []string
+	}{
+		// claude-a wins (Allot unconfigured): its credential share is appended.
+		"no default":       {`{}`, nil, []string{"tools", "workfort-auth-claude"}},
+		"daemon default":   {`{}`, []string{"workfort-tools", "workfort-auth-claude-b"}, []string{"workfort-tools", "workfort-auth-claude"}},
+		"daemon empty":     {`{}`, []string{}, []string{"workfort-auth-claude"}},
+		"instance wins":    {`{"routing_shares":["inst"]}`, []string{"workfort-tools"}, []string{"inst", "workfort-auth-claude"}},
+		"instance empty":   {`{"routing_shares":[]}`, []string{"workfort-tools"}, []string{"workfort-auth-claude"}},
+		"instance shares":  {`{"shares":["own"]}`, nil, []string{"own", "workfort-auth-claude"}},
+		"default over own": {`{"shares":["own"]}`, []string{"workfort-tools"}, []string{"workfort-tools", "workfort-auth-claude"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRoutingFixture(t, tc.instance)
+			f.svc.workers.defaults.Routing.Selector = nil
+			f.svc.workers.defaults.RoutingShares = tc.daemon
+			f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+			if s := f.spec(t, "wi_a"); !slices.Equal(s.Shares, tc.want) {
+				t.Errorf("shares = %v, want %v", s.Shares, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouting_DaemonCredentialSourceShares(t *testing.T) {
+	for name, tc := range map[string]struct {
+		instance string
+		want     []string
+	}{
+		"daemon default":      {`{}`, []string{"tools", "daemon-or-share"}},
+		"instance overrides":  {`{"credential_source_shares":{"openrouter-key":"inst-or-share"}}`, []string{"tools", "inst-or-share"}},
+		"instance suppresses": {`{"credential_source_shares":{"openrouter-key":""}}`, []string{"tools"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRoutingFixture(t, tc.instance)
+			f.svc.workers.defaults.CredentialSourceShares = map[string]string{"openrouter-key": "daemon-or-share"}
+			f.allot.answer = selectID("or:opus")
+			f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+			if s := f.spec(t, "wi_a"); !slices.Equal(s.Shares, tc.want) {
+				t.Errorf("shares = %v, want %v", s.Shares, tc.want)
+			}
+		})
+	}
+
+	// A daemon default share for another candidate is not mounted for the
+	// winner, and an empty daemon entry suppresses an auth_share's own share.
+	f := newRoutingFixture(t, `{}`)
+	f.svc.workers.defaults.CredentialSourceShares = map[string]string{"workfort-auth-claude-b": "", "openrouter-key": "or-share"}
+	f.allot.answer = selectID("claude-b:opus")
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	if s := f.spec(t, "wi_a"); !slices.Equal(s.Shares, []string{"tools"}) {
+		t.Errorf("shares = %v", s.Shares)
+	}
+}
+
+func TestRouting_DaemonCredentialSourceSharesFilterCandidates(t *testing.T) {
+	f := newRoutingFixture(t, `{}`)
+	res, err := domain.ParseWorkerResources("share:daemon-or-share=prj_other",
+		[]string{"workfort-auth-claude", "workfort-auth-claude-b", "inst-or-share"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.workers.defaults.Resources = res
+	f.svc.workers.defaults.CredentialSourceShares = map[string]string{"openrouter-key": "daemon-or-share"}
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	wantIDs(t, "offered", f.allot.offered(t), "claude-a:opus", "claude-b:opus")
+
+	// The instance's entry wins over the daemon's for the check too.
+	g := newRoutingFixture(t, `{"credential_source_shares":{"openrouter-key":"inst-or-share"}}`)
+	g.svc.workers.defaults.Resources = res
+	g.svc.workers.defaults.CredentialSourceShares = map[string]string{"openrouter-key": "daemon-or-share"}
+	g.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	wantIDs(t, "offered", g.allot.offered(t), "claude-a:opus", "claude-b:opus", "or:opus")
+}

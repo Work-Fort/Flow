@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
+	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	allotinfra "github.com/Work-Fort/Flow/internal/infra/allot"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
@@ -20,11 +21,18 @@ import (
 // imageByRuntimeKey maps routed candidates' runtimes to worker images.
 const imageByRuntimeKey = "nexus-vm-image-by-runtime"
 
+// routingSharesKey replaces --nexus-worker-shares for routed workers.
+// It has no viper default: unset and "" (no shares) differ.
+const routingSharesKey = "nexus-routing-shares"
+
+// credentialSourceSharesKey maps credential refs to the shares holding them.
+const credentialSourceSharesKey = "nexus-credential-source-shares"
+
 // routingKeys are the flags of quota-aware worker routing.
 var routingKeys = []string{
 	"hive-url", "hive-token-file", "hive-client-cert", "hive-client-key", "hive-ca-cert",
 	"allot-url", "allot-token-file", "allot-client-cert", "allot-client-key", "allot-ca-cert",
-	imageByRuntimeKey,
+	imageByRuntimeKey, routingSharesKey, credentialSourceSharesKey,
 }
 
 func addRoutingFlags(flags *pflag.FlagSet) {
@@ -39,6 +47,8 @@ func addRoutingFlags(flags *pflag.FlagSet) {
 	flags.String("allot-client-key", "", "Path to TLS client private key PEM for Allot mTLS")
 	flags.String("allot-ca-cert", "", "Path to PEM CA bundle for verifying Allot")
 	flags.String(imageByRuntimeKey, "", "Worker image per routed runtime: comma-separated <runtime>=<image> entries (an instance's runtime.image_by_runtime overrides them; default: --nexus-vm-image)")
+	flags.String(routingSharesKey, "", "Comma-separated Nexus host shares attached to routed workers instead of --nexus-worker-shares, plus the chosen candidate's credential share (an instance's runtime.routing_shares overrides it; set to \"\" for none; default: --nexus-worker-shares)")
+	flags.String(credentialSourceSharesKey, "", "Host share holding each routing credential: comma-separated <credential_ref>=<share> entries (an instance's runtime.credential_source_shares overrides them; default: an auth_share candidate's credential_ref)")
 }
 
 // serviceClientConfig reads the --<name>-* flags. fallbackToken is used when
@@ -69,19 +79,57 @@ func serviceClientConfig(name, fallbackToken string) (svcclient.Config, error) {
 
 // parseImageByRuntime parses <runtime>=<image> entries.
 func parseImageByRuntime(raw string) (map[string]string, error) {
+	return parsePairs(imageByRuntimeKey, raw, "<runtime>=<image>")
+}
+
+// parsePairs parses comma-separated <key>=<value> entries of flag key; what
+// names the parts in errors.
+func parsePairs(key, raw, what string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, entry := range splitList(raw) {
-		rt, img, ok := strings.Cut(entry, "=")
-		rt, img = strings.TrimSpace(rt), strings.TrimSpace(img)
-		if !ok || rt == "" || img == "" {
-			return nil, fmt.Errorf("--%s: %q is not <runtime>=<image>", imageByRuntimeKey, entry)
+		k, v, ok := strings.Cut(entry, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return nil, fmt.Errorf("--%s: %q is not %s", key, entry, what)
 		}
-		out[rt] = img
+		out[k] = v
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// parseCredentialSourceShares parses <credential_ref>=<share> entries.
+func parseCredentialSourceShares(raw string) (map[string]string, error) {
+	return parsePairs(credentialSourceSharesKey, raw, "<credential_ref>=<share>")
+}
+
+// routingShares reads --nexus-routing-shares: nil when unset, empty (not nil)
+// when set to "".
+func routingShares() ([]string, error) {
+	if !configured(routingSharesKey) {
+		return nil, nil
+	}
+	raw, ok := viper.Get(routingSharesKey).(string)
+	if !ok {
+		return nil, fmt.Errorf("%s must be one comma-separated string", routingSharesKey)
+	}
+	shares := splitList(raw)
+	if shares == nil {
+		shares = []string{}
+	}
+	return shares, nil
+}
+
+// configured reports whether key is set by flag, config file or environment,
+// including an empty FLOW_* variable (which viper.IsSet does not see).
+func configured(key string) bool {
+	if viper.IsSet(key) {
+		return true
+	}
+	_, ok := os.LookupEnv(config.EnvPrefix + "_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_")))
+	return ok
 }
 
 // injectRouting enables quota-aware worker routing when --hive-url is set.
@@ -91,6 +139,20 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 		return err
 	}
 	cfg.WorkerDefaults.ImageByRuntime = images
+	credShares, err := parseCredentialSourceShares(viper.GetString(credentialSourceSharesKey))
+	if err != nil {
+		return err
+	}
+	cfg.WorkerDefaults.CredentialSourceShares = credShares
+	baseShares, err := routingShares()
+	if err != nil {
+		return err
+	}
+	cfg.WorkerDefaults.RoutingShares = baseShares
+	if baseShares != nil || credShares != nil {
+		log.Info("routing share defaults", "routing_shares", baseShares, "routing_shares_set", baseShares != nil,
+			"credential_source_shares", credShares)
+	}
 
 	hiveCfg, err := serviceClientConfig("hive", serviceToken)
 	if err != nil {
