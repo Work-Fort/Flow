@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/spf13/viper"
+
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
+	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
+)
+
+func resetWakeViper(t *testing.T) {
+	t.Helper()
+	t.Cleanup(viper.Reset)
+	viper.Reset()
+	viper.Set("wake-controller", true)
+	viper.Set("wake-cooldown", 30*time.Second)
+}
+
+func TestInjectWakeControllerDisabled(t *testing.T) {
+	resetWakeViper(t)
+	viper.Set("wake-controller", false)
+	viper.Set("hive-url", "https://hive.example")
+	var cfg flowDaemon.ServerConfig
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WakeController || cfg.AgentWaker != nil || cfg.WakeHiveFallback {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+}
+
+func TestInjectWakeControllerPylonFallback(t *testing.T) {
+	resetWakeViper(t)
+	viper.Set("wake-cooldown", 7*time.Second)
+	var cfg flowDaemon.ServerConfig
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WakeController || cfg.AgentWaker != nil || !cfg.WakeHiveFallback || cfg.WakeCooldown != 7*time.Second {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	viper.Set("wake-cooldown", -time.Second)
+	if err := injectWakeController(&cfg, "svc"); err == nil {
+		t.Fatal("negative cooldown accepted")
+	}
+}
+
+func TestInjectWakeControllerLocal(t *testing.T) {
+	resetWakeViper(t)
+	viper.Set("worker-runtime", "local")
+	viper.Set("hive-url", "https://hive.example") // ignored in local mode
+	drv, err := docker.New(docker.Config{MaxWorkers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := flowDaemon.ServerConfig{Workers: drv}
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AgentWaker != domain.AgentWaker(drv) || cfg.WakeHiveFallback {
+		t.Fatalf("waker = %T, fallback %v", cfg.AgentWaker, cfg.WakeHiveFallback)
+	}
+}
+
+func TestInjectWakeControllerHiveToken(t *testing.T) {
+	resetWakeViper(t)
+	var auth, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, path = r.Header.Get("Authorization"), r.URL.Path
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"status":"waking"}`)
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "hive-token")
+	if err := os.WriteFile(tokenFile, []byte("hive-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.Set("hive-url", srv.URL)
+	viper.Set("hive-token-file", tokenFile)
+	var cfg flowDaemon.ServerConfig
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	wc, ok := cfg.AgentWaker.(*hiveinfra.WakeClient)
+	if !ok || cfg.WakeHiveFallback {
+		t.Fatalf("waker = %T", cfg.AgentWaker)
+	}
+	res, err := wc.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "agent-a"})
+	if err != nil || res.Status != domain.WakeStatusWaking {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if auth != "Bearer hive-key" || path != "/v1/agents/agent-a/wake" {
+		t.Fatalf("auth %q path %s", auth, path)
+	}
+
+	viper.Set("hive-token-file", "")
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.AgentWaker.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "a"}); err != nil || auth != "Bearer svc" {
+		t.Fatalf("service token fallback: auth %q err %v", auth, err)
+	}
+}
+
+func TestInjectWakeControllerHiveMTLS(t *testing.T) {
+	resetWakeViper(t)
+	dir := t.TempDir()
+	certFile, keyFile := writeSelfSigned(t, dir)
+	var auth string
+	var peerCerts int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, peerCerts = r.Header.Get("Authorization"), len(r.TLS.PeerCertificates)
+		_, _ = io.WriteString(w, `{"status":"already_running"}`)
+	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+	caFile := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	viper.Set("hive-url", srv.URL)
+	viper.Set("hive-client-cert", certFile)
+	viper.Set("hive-client-key", keyFile)
+	viper.Set("hive-ca-cert", caFile)
+	var cfg flowDaemon.ServerConfig
+	if err := injectWakeController(&cfg, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := cfg.AgentWaker.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "a"})
+	if err != nil || res.Status != domain.WakeStatusAlreadyRunning {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if auth != "" || peerCerts != 1 {
+		t.Fatalf("auth %q (no token under mTLS), peer certs %d", auth, peerCerts)
+	}
+
+	viper.Set("hive-client-key", "")
+	if err := injectWakeController(&cfg, "svc"); err == nil {
+		t.Fatal("cert without key accepted")
+	}
+}
+
+func writeSelfSigned(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "flow"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile := filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile
+}

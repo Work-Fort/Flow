@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package wakecontroller wakes persistent agents when someone mentions them
+// while they are offline. It follows Sharkfin's wake event stream and asks an
+// AgentWaker (Hive in cluster mode, the local container engine in local mode)
+// to start the mentioned agent.
+//
+// It is deliberately separate from the ephemeral worker launcher (work-item
+// workers) and from internal/schedules (timed wakes).
+package wakecontroller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Defaults of Config.
+const (
+	DefaultCooldown         = 30 * time.Second
+	DefaultReconnectMin     = time.Second
+	DefaultReconnectMax     = 30 * time.Second
+	DefaultDeniedBackoff    = 30 * time.Second
+	DefaultFailureMin       = 5 * time.Second
+	DefaultFailureMax       = 5 * time.Minute
+	DefaultNegativeCooldown = 30 * time.Second
+	DefaultRetryAfterMin    = 5 * time.Second
+	DefaultRetryAfterMax    = 5 * time.Minute
+	DefaultNoticeInterval   = 5 * time.Minute
+	DefaultWakeTimeout      = 30 * time.Second
+)
+
+// WaitingEmoji is the reaction on a mention whose agent is being woken.
+const WaitingEmoji = "⏳"
+
+// workerTargetPrefix starts the Sharkfin identities of ephemeral work-item
+// workers, which are not persistent agents.
+const workerTargetPrefix = "worker-wi-"
+
+// EventStream follows Sharkfin's wake events (sharkfin.Adapter).
+type EventStream interface {
+	StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error
+}
+
+// Chat gives feedback in the channel of a mention (sharkfin.Adapter).
+type Chat interface {
+	AddReaction(ctx context.Context, channel string, seq int64, emoji string) error
+	PostNotice(ctx context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error)
+}
+
+// WorkerRestarter restarts the ephemeral worker behind a worker-wi-* target.
+// Without one, such targets are skipped.
+type WorkerRestarter interface {
+	RestartWorker(ctx context.Context, ev domain.OfflineMentionEvent) (domain.WakeAgentResult, error)
+}
+
+// Config configures a Controller. Zero durations take the defaults.
+type Config struct {
+	Stream EventStream
+	Waker  domain.AgentWaker
+	// Chat, when set, gets reactions and notices.
+	Chat Chat
+	// Restarter, when set, handles worker-wi-* targets.
+	Restarter WorkerRestarter
+
+	// Cooldown suppresses new wakes of a target after a successful one.
+	Cooldown time.Duration
+	// ReconnectMin and ReconnectMax bound the stream's reconnect backoff;
+	// DeniedBackoff is the least wait after the stream was refused.
+	ReconnectMin, ReconnectMax, DeniedBackoff time.Duration
+	// FailureMin and FailureMax bound a target's backoff after failures.
+	FailureMin, FailureMax time.Duration
+	// NegativeCooldown follows disabled and not_wakeable answers.
+	NegativeCooldown time.Duration
+	// RetryAfterMin and RetryAfterMax clamp a capacity_exceeded retry_after.
+	RetryAfterMin, RetryAfterMax time.Duration
+	// NoticeInterval is the least time between two notices for one target in
+	// one channel.
+	NoticeInterval time.Duration
+	// WakeTimeout bounds one wake call.
+	WakeTimeout time.Duration
+
+	// Now and Sleep replace the clock in tests.
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) error
+}
+
+// targetState is the wake state of one target.
+type targetState struct {
+	inFlight bool
+	// until is when the next wake may be tried.
+	until time.Time
+	// waking is set while a successful wake's cooldown runs.
+	waking   bool
+	failures int
+}
+
+// Controller is the Wake Controller.
+type Controller struct {
+	cfg Config
+
+	mu      sync.Mutex
+	targets map[string]*targetState
+	notices map[string]time.Time
+
+	wg sync.WaitGroup
+}
+
+// New builds a Controller.
+func New(cfg Config) (*Controller, error) {
+	if cfg.Stream == nil || cfg.Waker == nil {
+		return nil, errors.New("wake controller needs an event stream and a waker")
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.Cooldown, DefaultCooldown)
+	def(&cfg.ReconnectMin, DefaultReconnectMin)
+	def(&cfg.ReconnectMax, DefaultReconnectMax)
+	def(&cfg.DeniedBackoff, DefaultDeniedBackoff)
+	def(&cfg.FailureMin, DefaultFailureMin)
+	def(&cfg.FailureMax, DefaultFailureMax)
+	def(&cfg.NegativeCooldown, DefaultNegativeCooldown)
+	def(&cfg.RetryAfterMin, DefaultRetryAfterMin)
+	def(&cfg.RetryAfterMax, DefaultRetryAfterMax)
+	def(&cfg.NoticeInterval, DefaultNoticeInterval)
+	def(&cfg.WakeTimeout, DefaultWakeTimeout)
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleep
+	}
+	return &Controller{cfg: cfg, targets: map[string]*targetState{}, notices: map[string]time.Time{}}, nil
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// Run follows the wake stream until ctx ends, reconnecting with backoff, and
+// returns once every wake it started has finished.
+func (c *Controller) Run(ctx context.Context) {
+	defer c.wg.Wait()
+	backoff := c.cfg.ReconnectMin
+	for {
+		connected := c.cfg.Now()
+		received := false
+		err := c.cfg.Stream.StreamWakeEvents(ctx, func(ev domain.OfflineMentionEvent) error {
+			received = true
+			c.Handle(ctx, ev)
+			return nil
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		// A stream that delivered events, or stayed up for a while, was
+		// healthy: start over from the shortest wait.
+		if received || c.cfg.Now().Sub(connected) >= c.cfg.ReconnectMax {
+			backoff = c.cfg.ReconnectMin
+		}
+		delay := jitter(backoff)
+		// A refused stream (closed wake policy) or a Sharkfin without wake
+		// events will not change soon: do not hammer it.
+		denied := errors.Is(err, domain.ErrPermissionDenied) || errors.Is(err, domain.ErrNotFound)
+		if denied && delay < c.cfg.DeniedBackoff {
+			delay = c.cfg.DeniedBackoff
+		}
+		if denied {
+			log.Warn("wake controller: sharkfin refused the wake stream (wake policy or version)", "err", err, "retry_in", delay)
+		} else {
+			log.Info("wake controller: wake stream ended, reconnecting", "err", err, "retry_in", delay)
+		}
+		if c.cfg.Sleep(ctx, delay) != nil {
+			return
+		}
+		backoff = min(backoff*2, c.cfg.ReconnectMax)
+	}
+}
+
+// jitter returns a duration between d/2 and d.
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	half := d / 2
+	return half + rand.N(d-half+1) //nolint:gosec // backoff jitter needs no crypto
+}
+
+// WaitInflight returns once no wake call is running.
+func (c *Controller) WaitInflight() { c.wg.Wait() }
+
+// Handle acts on one event: it starts a wake of the mentioned agent unless
+// the target is skipped, a wake is running or the target is cooling down.
+func (c *Controller) Handle(ctx context.Context, ev domain.OfflineMentionEvent) {
+	target := strings.TrimSpace(ev.Target)
+	logger := eventLogger(ev)
+	switch {
+	case target == "":
+		return
+	case ev.TargetType != "" && ev.TargetType != "agent":
+		logger.Debug("wake controller: skipped non-agent target", "target_type", ev.TargetType)
+		return
+	case strings.HasPrefix(target, workerTargetPrefix) && c.cfg.Restarter == nil:
+		logger.Debug("wake controller: skipped worker target")
+		return
+	}
+
+	c.mu.Lock()
+	st := c.targets[target]
+	if st == nil {
+		st = &targetState{}
+		c.targets[target] = st
+	}
+	now := c.cfg.Now()
+	switch {
+	case st.inFlight:
+		c.mu.Unlock()
+		logger.Debug("wake controller: wake already in flight, coalesced")
+		c.reactAsync(ctx, ev)
+		return
+	case now.Before(st.until):
+		waking, until := st.waking, st.until
+		c.mu.Unlock()
+		logger.Debug("wake controller: target cooling down", "until", until)
+		if waking {
+			c.reactAsync(ctx, ev)
+		}
+		return
+	}
+	st.inFlight = true
+	c.mu.Unlock()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.wake(ctx, target, ev)
+	}()
+}
+
+func eventLogger(ev domain.OfflineMentionEvent) *log.Logger {
+	return log.With("target", ev.Target, "channel", ev.Channel, "seq", ev.Seq, "from", ev.From)
+}
+
+// wake runs one wake call and records its outcome.
+func (c *Controller) wake(ctx context.Context, target string, ev domain.OfflineMentionEvent) {
+	logger := eventLogger(ev)
+	wctx, cancel := context.WithTimeout(ctx, c.cfg.WakeTimeout)
+	var (
+		res domain.WakeAgentResult
+		err error
+	)
+	if strings.HasPrefix(target, workerTargetPrefix) {
+		res, err = c.cfg.Restarter.RestartWorker(wctx, ev)
+	} else {
+		res, err = c.cfg.Waker.WakeAgent(wctx, domain.WakeAgentRequest{
+			AgentID:     target,
+			Reason:      domain.WakeReasonMention,
+			Channel:     ev.Channel,
+			MessageID:   ev.MessageID,
+			RequestedBy: ev.From,
+		})
+	}
+	cancel()
+	if ctx.Err() != nil {
+		c.finish(target, func(st *targetState) {})
+		return
+	}
+
+	now := c.cfg.Now()
+	if err != nil {
+		var delay time.Duration
+		c.finish(target, func(st *targetState) { delay = c.fail(st, now) })
+		logger.Warn("wake controller: wake failed", "err", err, "retry_in", delay)
+		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d; Flow will try again on a mention after %s.",
+			target, ev.Channel, ev.Seq, roundDuration(delay)))
+		return
+	}
+
+	logger = logger.With("status", res.Status, "recreated", res.Recreated, "nexus_vm_id", res.NexusVMID)
+	switch res.Status {
+	case domain.WakeStatusWaking:
+		c.finish(target, func(st *targetState) {
+			st.failures, st.waking, st.until = 0, true, now.Add(c.cfg.Cooldown)
+		})
+		logger.Info("wake controller: waking agent")
+		c.react(ctx, ev)
+	case domain.WakeStatusAlreadyRunning:
+		c.finish(target, func(st *targetState) {
+			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.Cooldown)
+		})
+		logger.Info("wake controller: agent already running")
+	case domain.WakeStatusDisabled, domain.WakeStatusNotWakeable:
+		c.finish(target, func(st *targetState) {
+			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.NegativeCooldown)
+		})
+		logger.Debug("wake controller: agent not wakeable, skipped")
+	case domain.WakeStatusCapacityExceeded:
+		delay := min(max(res.RetryAfter, c.cfg.RetryAfterMin), c.cfg.RetryAfterMax)
+		c.finish(target, func(st *targetState) { st.waking, st.until = false, now.Add(delay) })
+		logger.Warn("wake controller: wake capacity exceeded", "retry_in", delay)
+		c.notice(ctx, target, ev, fmt.Sprintf("No capacity to wake `%s` for #%s#%d right now; mention it again in about %s.",
+			target, ev.Channel, ev.Seq, roundDuration(delay)))
+	default: // locked, nexus_unavailable, drive_attached and unknown statuses
+		var delay time.Duration
+		c.finish(target, func(st *targetState) { delay = c.fail(st, now) })
+		logger.Warn("wake controller: wake refused", "reason", res.Error, "retry_in", delay)
+		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d (%s); Flow will try again on a mention after %s.",
+			target, ev.Channel, ev.Seq, strings.ReplaceAll(string(res.Status), "_", " "), roundDuration(delay)))
+	}
+}
+
+// fail records a transient failure and returns the target's backoff.
+func (c *Controller) fail(st *targetState, now time.Time) time.Duration {
+	delay := c.cfg.FailureMin
+	for i := 0; i < st.failures && delay < c.cfg.FailureMax; i++ {
+		delay *= 2
+	}
+	delay = min(delay, c.cfg.FailureMax)
+	st.failures++
+	st.waking, st.until = false, now.Add(delay)
+	return delay
+}
+
+// finish ends target's wake call after update.
+func (c *Controller) finish(target string, update func(*targetState)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.targets[target]
+	update(st)
+	st.inFlight = false
+}
+
+// reactAsync reacts without holding up the event stream.
+func (c *Controller) reactAsync(ctx context.Context, ev domain.OfflineMentionEvent) {
+	if c.cfg.Chat == nil {
+		return
+	}
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.react(ctx, ev)
+	}()
+}
+
+// react adds the waiting reaction to the mention, best effort.
+func (c *Controller) react(ctx context.Context, ev domain.OfflineMentionEvent) {
+	if c.cfg.Chat == nil || ev.Channel == "" || ev.Seq <= 0 {
+		return
+	}
+	if err := c.cfg.Chat.AddReaction(ctx, ev.Channel, ev.Seq, WaitingEmoji); err != nil {
+		eventLogger(ev).Warn("wake controller: reaction failed", "err", err)
+	}
+}
+
+// notice posts content in the mention's channel unless a notice for the same
+// target was posted there within NoticeInterval. The notice mentions nobody,
+// so it can never set off another wake.
+func (c *Controller) notice(ctx context.Context, target string, ev domain.OfflineMentionEvent, content string) {
+	if c.cfg.Chat == nil || ev.Channel == "" {
+		return
+	}
+	key := target + "\x00" + ev.Channel
+	now := c.cfg.Now()
+	c.mu.Lock()
+	if last, ok := c.notices[key]; ok && now.Sub(last) < c.cfg.NoticeInterval {
+		c.mu.Unlock()
+		return
+	}
+	c.notices[key] = now
+	c.mu.Unlock()
+	if _, err := c.cfg.Chat.PostNotice(ctx, domain.ChatNotice{Channel: ev.Channel, Content: content, Mentions: []string{}}); err != nil {
+		eventLogger(ev).Warn("wake controller: notice failed", "err", err)
+	}
+}
+
+// roundDuration renders d for chat, to whole seconds.
+func roundDuration(d time.Duration) string {
+	return d.Round(time.Second).String()
+}

@@ -154,6 +154,7 @@ func NewCmd() *cobra.Command {
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
 	addScheduleFlags(flags)
 	addRoutingFlags(flags)
+	addWakeFlags(flags)
 	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
 	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
@@ -183,6 +184,7 @@ func NewCmd() *cobra.Command {
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
 	bindKeys = append(bindKeys, routingKeys...)
+	bindKeys = append(bindKeys, wakeKeys...)
 	for _, svc := range localKeyServices {
 		prefix := "local-" + svc.name
 		bindKeys = append(bindKeys, prefix+"-url", prefix+"-admin-key-file", prefix+"-key-scopes")
@@ -481,6 +483,9 @@ func run() error {
 		return err
 	}
 	if err := injectRouting(&serverCfg, serviceToken); err != nil {
+		return err
+	}
+	if err := injectWakeController(&serverCfg, serviceToken); err != nil {
 		return err
 	}
 

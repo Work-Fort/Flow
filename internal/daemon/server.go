@@ -105,6 +105,14 @@ type ServerConfig struct {
 	// ScheduleWebhookSigner signs the schedule.fired webhooks of schedules
 	// with an http(s) target; nil refuses such targets.
 	ScheduleWebhookSigner *stdwebhook.Verifier
+
+	// WakeController enables the mention-triggered Wake Controller, which
+	// needs Sharkfin, BackgroundCtx and a waker: AgentWaker or, with
+	// WakeHiveFallback, the Hive that Pylon discovered.
+	WakeController   bool
+	WakeCooldown     time.Duration
+	AgentWaker       domain.AgentWaker
+	WakeHiveFallback bool
 }
 
 type storeKeyLookup struct {
@@ -165,6 +173,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	var hiveAgentClient domain.HiveAgentClient
 	var agentSwitches domain.AgentSwitchReader
 	var chatAdapter *sharkfininfra.Adapter
+	var pylonHiveURL string
 
 	if cfg.PylonURL != "" {
 		pylonClient := pylonclient.New(cfg.PylonURL, cfg.ServiceToken)
@@ -172,6 +181,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		defer startupCancel()
 
 		if hiveSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Hive); err == nil {
+			pylonHiveURL = hiveSvc.BaseURL
 			adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
 			identityProvider = adapter
 			hiveAgentClient = adapter
@@ -226,6 +236,17 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.BackgroundCtx != nil {
 		svc.StartNexus(cfg.BackgroundCtx)
+	}
+
+	if cfg.BackgroundCtx != nil {
+		if ctrl, err := newWakeController(cfg, chatAdapter, pylonHiveURL); err != nil {
+			log.Warn("wake controller disabled", "err", err)
+		} else if ctrl != nil {
+			go ctrl.Run(cfg.BackgroundCtx)
+			if cfg.Drains != nil {
+				cfg.Drains.Add(ctrl.WaitInflight)
+			}
+		}
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {
@@ -389,6 +410,10 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WakeTTL:                 cfg.WakeTTL,
 		WakeKeepAlive:           cfg.WakeKeepAlive,
 		ScheduleWebhookSigner:   cfg.ScheduleWebhookSigner,
+		WakeController:          cfg.WakeController,
+		WakeCooldown:            cfg.WakeCooldown,
+		AgentWaker:              cfg.AgentWaker,
+		WakeHiveFallback:        cfg.WakeHiveFallback,
 	})
 	return mainSrv, sch
 }
