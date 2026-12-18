@@ -84,11 +84,11 @@ func TestAgentProviders_WorkerPerKind(t *testing.T) {
 			}
 		}
 	}
-	check("wi_a", "key-work", map[string]string{"ADJUTANT_PROVIDER": "anthropic", "ADJUTANT_ANTHROPIC_MODEL": "model-work",
-		"ADJUTANT_ANTHROPIC_API_KEY_FILE": "/run/workfort/provider/api-key"})
-	check("wi_b", "key-mac", map[string]string{"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_OPENAI_MODEL": "model-mac",
-		"ADJUTANT_OPENAI_BASE_URL": "http://localhost:1/mac", "ADJUTANT_OPENAI_API_KEY_FILE": "/run/workfort/provider/api-key"})
-	check("wi_c", "key-mac2", map[string]string{"ADJUTANT_OPENAI_MODEL": "other", "ADJUTANT_OPENAI_BASE_URL": "http://localhost:1/mac2"})
+	check("wi_a", "key-work", map[string]string{"ADJUTANT_PROVIDER": "anthropic", "ADJUTANT_NATIVE_MODEL": "model-work",
+		"ADJUTANT_NATIVE_API_KEY_FILE": "/run/workfort/provider/api-key"})
+	check("wi_b", "key-mac", map[string]string{"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_NATIVE_MODEL": "model-mac",
+		"ADJUTANT_NATIVE_BASE_URL": "http://localhost:1/mac", "ADJUTANT_NATIVE_API_KEY_FILE": "/run/workfort/provider/api-key"})
+	check("wi_c", "key-mac2", map[string]string{"ADJUTANT_NATIVE_MODEL": "other", "ADJUTANT_NATIVE_BASE_URL": "http://localhost:1/mac2"})
 	if got := len(f.l.status); got != 3 {
 		t.Errorf("%d workers running, want 3", got)
 	}
@@ -96,17 +96,17 @@ func TestAgentProviders_WorkerPerKind(t *testing.T) {
 
 func TestProviderEnv_OptionalFiles(t *testing.T) {
 	env, files := providerEnv(&domain.AgentProvider{Kind: domain.AgentProviderOpenAICompatible, Model: "m", BaseURL: "http://h"})
-	if _, ok := env["ADJUTANT_OPENAI_API_KEY_FILE"]; ok || len(files) != 0 {
+	if _, ok := env["ADJUTANT_NATIVE_API_KEY_FILE"]; ok || len(files) != 0 {
 		t.Errorf("keyless: %v, %d files", env, len(files))
 	}
 	for auth, want := range map[domain.AgentProviderAuth]string{domain.AgentProviderAuthAPIKey: "x-api-key", domain.AgentProviderAuthBearer: "bearer"} {
 		env, files = providerEnv(&domain.AgentProvider{Kind: domain.AgentProviderAnthropic, Model: "m", BaseURL: "http://gw", Auth: auth})
-		if _, ok := env["ADJUTANT_ANTHROPIC_API_KEY_FILE"]; ok || len(files) != 0 || env["ADJUTANT_ANTHROPIC_AUTH_SCHEME"] != want {
+		if _, ok := env["ADJUTANT_NATIVE_API_KEY_FILE"]; ok || len(files) != 0 || env["ADJUTANT_ANTHROPIC_AUTH_SCHEME"] != want {
 			t.Errorf("%s: %v, %d files", auth, env, len(files))
 		}
 	}
 	for kind, name := range map[domain.AgentProviderKind]string{
-		domain.AgentProviderOpenAICompatible: "ADJUTANT_OPENAI_TLS_CA", domain.AgentProviderAnthropic: "ADJUTANT_ANTHROPIC_TLS_CA",
+		domain.AgentProviderOpenAICompatible: "ADJUTANT_NATIVE_TLS_CA", domain.AgentProviderAnthropic: "ADJUTANT_NATIVE_TLS_CA",
 	} {
 		env, files = providerEnv(&domain.AgentProvider{Kind: kind, Model: "m", Secret: "k", CACert: "pem"})
 		if env[name] != "/run/workfort/provider/ca.pem" || len(files) != 2 || files[1].Data.Reveal() != "pem" {
@@ -243,7 +243,7 @@ func TestAgentProviders_NoImage(t *testing.T) {
 	f.svc.workers.defaults.AgentProviders.APIImage = ""
 	f.addProvider(t, domain.AgentProviderAnthropic, "p")
 	f.startWith(t, "wi_a", "", `{}`)
-	if info := f.info(t, "wi_a"); info.State != "spawn_failed" || !strings.Contains(info.LastSpawnError, "--local-openai-worker-image") {
+	if info := f.info(t, "wi_a"); info.State != "spawn_failed" || !strings.Contains(info.LastSpawnError, "--local-native-worker-image") {
 		t.Errorf("info = %+v", info)
 	}
 	wantIDs(t, "attempts", f.ll.attempts)

@@ -422,17 +422,20 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 	spec = s.workerSpec(cfg, inst, item, p)
 	spec.KeepWorkspace = keep
 	if spec.Image == "" {
-		return spec, fmt.Errorf("%w: no worker image for %s providers; set --local-openai-worker-image", domain.ErrValidation, p.Kind)
+		return spec, fmt.Errorf("%w: no worker image for %s providers; set --local-native-worker-image", domain.ErrValidation, p.Kind)
 	}
 	return s.withNetwork(ctx, spec)
 }
 
-// providerEnv returns the settings of adjutant-openai for a provider. Secrets
-// are only referred to by path.
+// providerEnv returns the settings of adjutant-native for a provider. The
+// ADJUTANT_NATIVE_* variables are the same for every provider kind; only the
+// Anthropic auth scheme is protocol-specific. Secrets are only referred to by
+// path.
 func providerEnv(p *domain.AgentProvider) (map[string]string, []domain.WorkerSecret) {
-	provider, prefix := "openai-compatible", "ADJUTANT_OPENAI_"
+	const prefix = "ADJUTANT_NATIVE_"
+	provider := "openai-compatible"
 	if p.Kind == domain.AgentProviderAnthropic {
-		provider, prefix = "anthropic", "ADJUTANT_ANTHROPIC_"
+		provider = "anthropic"
 	}
 	env := map[string]string{
 		"ADJUTANT_PROVIDER": provider,
@@ -442,9 +445,9 @@ func providerEnv(p *domain.AgentProvider) (map[string]string, []domain.WorkerSec
 		"ADJUTANT_LOCAL_MODE": "true",
 	}
 	if p.Kind == domain.AgentProviderAnthropic {
-		env[prefix+"AUTH_SCHEME"] = "x-api-key"
+		env["ADJUTANT_ANTHROPIC_AUTH_SCHEME"] = "x-api-key"
 		if p.Auth == domain.AgentProviderAuthBearer {
-			env[prefix+"AUTH_SCHEME"] = "bearer"
+			env["ADJUTANT_ANTHROPIC_AUTH_SCHEME"] = "bearer"
 		}
 	}
 	var files []domain.WorkerSecret

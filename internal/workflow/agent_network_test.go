@@ -87,7 +87,7 @@ func TestAgentNetwork_Workers(t *testing.T) {
 	f.startWith(t, "wi_own", "", `{"agent_provider":"own"}`)
 	s := f.spec(t, "wi_own")
 	wantNetworkFiles(t, s, "", "pem")
-	if s.Env["ADJUTANT_OPENAI_TLS_CA"] != "/run/workfort/provider/ca.pem" || s.Secrets[0].Data.Reveal() != "own-pem" {
+	if s.Env["ADJUTANT_NATIVE_TLS_CA"] != "/run/workfort/provider/ca.pem" || s.Secrets[0].Data.Reveal() != "own-pem" {
 		t.Errorf("the provider's certificates are missing: %v", s.Env)
 	}
 }

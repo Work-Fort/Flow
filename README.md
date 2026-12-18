@@ -54,7 +54,8 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-<service>-url` | Base URL of `sharkfin`, `hive` or `combine`, also passed to workers as `<SERVICE>_URL`. |
 | `--local-<service>-admin-key-file` | Admin key that mints worker keys on that service. |
 | `--local-<service>-key-scopes` | Scopes for those keys. Required with an admin key. |
-| `--local-openai-worker-image` | Image of workers that use an agent provider (`adjutant-openai`). |
+| `--local-native-worker-image` | Image of workers that use an agent provider (`adjutant-native`). |
+| `--local-openai-worker-image` | Deprecated: fallback for `--local-native-worker-image` when that is unset. |
 | `--local-worker-image` | Image of all other workers (`adjutant-acp`). |
 | `--local-model-credentials-file` | Model credentials copied into each worker. Switches agent providers off, see below. |
 
@@ -76,7 +77,7 @@ Flow sets these variables for the keys. They hold paths and addresses, never a k
 Variables in an instance's `runtime` setting `env` win. If it sets `GIT_CONFIG_COUNT`, Flow leaves out all its git
 settings.
 
-Flow tells Hive which runtime a worker's key is for: `openai` with an agent provider, otherwise `acp`. This needs a
+Flow tells Hive which runtime a worker's key is for: `native` with an agent provider, otherwise `acp`. This needs a
 Hive version that accepts `runtime` in `POST /v1/api-keys`. Hive v0.24.0 and older refuse it, and workers then do
 not start.
 
@@ -164,7 +165,7 @@ released with the workspace kept, and starts again at once on the next candidate
 when every candidate is used up, it waits as above; once the wait ends every candidate may be tried again.
 
 ```json
-{"routing_agent": "flow-dev", "image_by_runtime": {"openai": "ghcr.io/work-fort/adjutant-openai:v0.54.0"},
+{"routing_agent": "flow-dev", "image_by_runtime": {"native": "ghcr.io/work-fort/adjutant-native:v0.57.0"},
  "credential_source_shares": {"openrouter": "openrouter-key"}}
 ```
 

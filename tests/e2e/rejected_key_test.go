@@ -39,7 +39,7 @@ func TestLocalWorker_RejectedKey(t *testing.T) {
 		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+state),
 		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
 			"--worker-runtime=local", "--seed-file", writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL),
-			"--local-engine-socket", sock, "--local-openai-worker-image", seedWorkerImg,
+			"--local-engine-socket", sock, "--local-native-worker-image", seedWorkerImg,
 			"--worker-liveness-interval=200ms")) // and the default spawn grace
 	defer env.Cleanup(t)
 	human := harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "workfort-local", nil))

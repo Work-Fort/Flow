@@ -148,7 +148,7 @@ func TestHTTPKeyMinter(t *testing.T) {
 		t.Error("the runtime was sent to a service that does not know it")
 	}
 	m.cfg.SendRuntime = true
-	for _, rt := range []string{runtimeACP, runtimeOpenAI} {
+	for _, rt := range []string{runtimeACP, runtimeNative} {
 		if _, err := m.Mint(t.Context(), testPrincipal, rt); err != nil || posted["runtime"] != rt {
 			t.Errorf("runtime %s: posted %v, %v", rt, posted, err)
 		}

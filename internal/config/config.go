@@ -131,6 +131,7 @@ func InitViper() {
 	viper.SetDefault("local-engine-socket", "/run/workfort/engine.sock")
 	viper.SetDefault("local-network", "workfort-local")
 	viper.SetDefault("local-worker-image", "")
+	viper.SetDefault("local-native-worker-image", "")
 	viper.SetDefault("local-openai-worker-image", "")
 	viper.SetDefault("local-tools-volume", "workfort-tools")
 	viper.SetDefault("local-tools-mount", "/opt/workfort/tools")

@@ -322,7 +322,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	env := harness.NewEnv(t,
 		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+state),
 		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
-			"--worker-runtime=local", "--seed-file", seedPath, "--local-engine-socket", sock, "--local-openai-worker-image", seedWorkerImg))
+			"--worker-runtime=local", "--seed-file", seedPath, "--local-engine-socket", sock, "--local-native-worker-image", seedWorkerImg))
 	defer env.Cleanup(t)
 
 	as := func(sub, username string) *harness.Client {
@@ -433,8 +433,8 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_OPENAI_BASE_URL=http://localhost:11434/v1", "ADJUTANT_OPENAI_MODEL=qwen",
-		"ADJUTANT_OPENAI_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
+		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_NATIVE_BASE_URL=http://localhost:11434/v1", "ADJUTANT_NATIVE_MODEL=qwen",
+		"ADJUTANT_NATIVE_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
 		"ADJUTANT_PROXY_FILE=/run/workfort/network/proxy.env", "ADJUTANT_EXTRA_CA_FILE=/run/workfort/network/extra-ca.pem",
 		"SHARKFIN_URL=" + peerSrv.URL + "/sharkfin", "HIVE_URL=" + peerSrv.URL + "/hive", "COMBINE_URL=" + peerSrv.URL + "/combine",
 		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "SHARKFIN_TOKEN_FILE=/run/workfort/keys/sharkfin",
@@ -448,7 +448,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 	peer.mu.Lock()
 	mints := maps.Clone(peer.mints)
 	peer.mu.Unlock()
-	if want := map[string]string{"/combine/api/v1/api-keys": "", "/hive/v1/api-keys": "openai", "/sharkfin/api/v1/api-keys": ""}; !maps.Equal(mints, want) {
+	if want := map[string]string{"/combine/api/v1/api-keys": "", "/hive/v1/api-keys": "native", "/sharkfin/api/v1/api-keys": ""}; !maps.Equal(mints, want) {
 		t.Errorf("runtimes by mint path = %v, want %v", mints, want)
 	}
 
