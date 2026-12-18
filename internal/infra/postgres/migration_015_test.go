@@ -5,10 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
+	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
 // TestMigration015_CarriesOverPublishedCommit checks that items published
@@ -41,7 +43,7 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, q := range []string{
+	for _, q := range append(slices.Clone(storetest.ForgetMilestones),
 		`ALTER TABLE work_items DROP COLUMN approved_commit`,
 		`DROP INDEX workflow_instances_key_idx`,
 		`DROP INDEX workflow_templates_key_idx`,
@@ -65,7 +67,7 @@ func TestMigration015_CarriesOverPublishedCommit(t *testing.T) {
 		`ALTER TABLE worker_spawn_queue DROP COLUMN keep_workspace`,
 		`ALTER TABLE worker_teardowns DROP COLUMN keep_workspace`,
 		`DELETE FROM goose_db_version WHERE version_id >= 15`,
-	} {
+	) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

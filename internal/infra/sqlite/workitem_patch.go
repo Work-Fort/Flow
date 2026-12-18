@@ -44,9 +44,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	var w domain.WorkItem
 	var fieldsStr string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, created_at, updated_at
+		`SELECT `+workItemColumns+`
 		FROM work_items WHERE id = ?`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}

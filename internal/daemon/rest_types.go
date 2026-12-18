@@ -229,6 +229,10 @@ type workItemResponse struct {
 	Fields          json.RawMessage        `json:"fields,omitempty"`
 	ApprovedCommit  string                 `json:"approved_commit,omitempty" doc:"The only pull request head Flow may merge (read-only; set by approval)"`
 	ExternalLinks   []externalLinkResponse `json:"external_links,omitempty"`
+	MilestoneID     string                 `json:"milestone_id,omitempty" doc:"Milestone the item is planned in; empty when unassigned"`
+	Bucket          string                 `json:"bucket" doc:"backlog or icebox" enum:"backlog,icebox"`
+	Rank            int64                  `json:"rank" doc:"Order within the item's milestone and bucket, ascending"`
+	Horizon         string                 `json:"horizon,omitempty" doc:"Stack band in instance listings: active (above the cutline), planned, unassigned, completed or icebox"`
 	CreatedAt       time.Time              `json:"created_at"`
 	UpdatedAt       time.Time              `json:"updated_at"`
 }
@@ -270,6 +274,13 @@ type ListWorkItemsInput struct {
 	StepID   string `query:"step_id" doc:"Filter by step ID"`
 	AgentID  string `query:"agent_id" doc:"Filter by agent ID"`
 	Priority string `query:"priority" doc:"Filter by priority"`
+	// Planning filters; items come in the default stack order: active
+	// milestones by position, the active cutline, planned milestones by
+	// position, unassigned backlog, icebox; then by rank.
+	MilestoneID   string `query:"milestone_id" doc:"Filter by milestone ID"`
+	Bucket        string `query:"bucket" doc:"Filter by bucket" enum:"backlog,icebox,"`
+	Horizon       string `query:"horizon" doc:"Stack band: active, planned, unassigned, icebox, or all (every band including the icebox); default: all but the icebox" enum:"active,planned,unassigned,icebox,all,"`
+	IncludeIcebox bool   `query:"include_icebox" doc:"Add icebox items at the end of the default listing"`
 }
 
 type CreateWorkItemInput struct {
@@ -280,6 +291,11 @@ type CreateWorkItemInput struct {
 		AssignedAgentID string          `json:"assigned_agent_id,omitempty" doc:"Assigned agent ID"`
 		Priority        string          `json:"priority,omitempty" doc:"Priority" enum:"critical,high,normal,low"`
 		Fields          json.RawMessage `json:"fields,omitempty" doc:"Structured metadata fields"`
+		MilestoneID     string          `json:"milestone_id,omitempty" doc:"Milestone to plan the item in (must accept items of this instance)"`
+		Bucket          string          `json:"bucket,omitempty" doc:"backlog (default) or icebox; icebox items have no milestone" enum:"backlog,icebox"`
+		Rank            *int64          `json:"rank,omitempty" doc:"Explicit rank; default: last in its milestone and bucket"`
+		BeforeItemID    string          `json:"before_item_id,omitempty" doc:"Place right before this item of the same milestone and bucket"`
+		AfterItemID     string          `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
 	}
 }
 
@@ -295,6 +311,11 @@ type PatchWorkItemInput struct {
 		// ExpectedUpdatedAt enables optimistic concurrency: the update
 		// is refused with 409 when it does not match the stored item.
 		ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty" doc:"Optimistic concurrency guard: the item's current updated_at; a mismatch returns 409 Conflict without changes"`
+		MilestoneID       *string    `json:"milestone_id,omitempty" doc:"Milestone to plan the item in (moves it to the backlog); empty string unassigns it"`
+		Bucket            *string    `json:"bucket,omitempty" doc:"backlog or icebox; icebox removes the item from its milestone" enum:"backlog,icebox"`
+		Rank              *int64     `json:"rank,omitempty" doc:"Explicit rank"`
+		BeforeItemID      string     `json:"before_item_id,omitempty" doc:"Place right before this item of the same milestone and bucket"`
+		AfterItemID       string     `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
 	}
 }
 

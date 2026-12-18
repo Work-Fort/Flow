@@ -4,6 +4,7 @@ package sqlite_test
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -20,8 +21,9 @@ func TestMigration024_KeyBackfill(t *testing.T) {
 	}
 	defer db.Close()
 	forget := func(t *testing.T) {
-		// Migrations 025 (Nexus jobs) and 026 (schedules) run again too, so drop what they created.
-		qs := append([]string{`DROP TABLE nexus_jobs`, `DROP TABLE nexus_webhook_events`, `DROP TABLE agent_wakes`, `DROP TABLE schedules`}, storetest.ForgetObjectKeys...)
+		// Migrations 025 (Nexus jobs), 026 (schedules) and 027 (milestones) run again too, so drop what they created.
+		qs := append(slices.Clone(storetest.ForgetMilestones), `DROP TABLE nexus_jobs`, `DROP TABLE nexus_webhook_events`, `DROP TABLE agent_wakes`, `DROP TABLE schedules`)
+		qs = append(qs, storetest.ForgetObjectKeys...)
 		for _, q := range append(qs, `DELETE FROM goose_db_version WHERE version_id >= 24`) {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatalf("%s: %v", q, err)

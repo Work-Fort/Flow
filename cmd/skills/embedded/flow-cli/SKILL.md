@@ -51,6 +51,25 @@ flow policy import permissions.hujson  # policy:super_admin; prints "warnings" f
 
 A policy rule's `project` is `*`, `self`, a project name (patterns such as `app-*` allowed) or a project ID (`prj_...`, exact only; patterns never match IDs). Rules by ID had no effect up to v0.41.0. In tests for `flow policy check`, give both `project` (the name) and `project_id`: it cannot look either up, and warns when one is missing that the policy has rules for.
 
+## Milestones, Cutline and Icebox
+
+Milestones belong to a scope: a `project` (ID or key), a `team` (ID) or the `org` (always `default`). Several milestones of a scope can be active at once; active and planned milestones each have a strict rank (`#1`, `#2`, ...). `flow items list` shows an instance's items in stack order: active milestones by rank, the **active cutline**, planned milestones by rank, the unassigned backlog, then (with `--include-icebox`) the icebox; within each, by item rank.
+
+```sh
+flow milestones create m1 --scope project --scope-id <project> [--active] [--target-date 2027-01-31]
+flow milestones list [--scope project --scope-id <project>] [--status active]
+flow milestones activate <milestone-id> [--position 1]   # default: last active; never demotes the others
+flow milestones reorder <id>... --scope project --scope-id <project> [--status planned]  # every active (or planned) milestone of the scope
+flow milestones complete <milestone-id> [--carry-over <id>] [--promote-next | --no-promote]
+flow milestones items <milestone-id>                      # across instances, by rank
+flow milestones update <milestone-id> --name "..." | delete <milestone-id>
+flow items create <instance> --title T --milestone <id> [--before <item> | --after <item>]
+flow items update <item> --icebox | --unicebox | --milestone <id> | --clear-milestone | --before <item> | --after <item>
+flow items list <instance> [--active | --horizon planned|unassigned|icebox|all] [--milestone <id>] [--include-icebox]
+```
+
+`complete` moves the milestone's open items (not at a final step) to the top of `--carry-over`, by default the next active milestone of the scope, else the first planned one, else the unassigned backlog. It promotes the first planned milestone only when no active one remains, unless `--promote-next` or `--no-promote` says otherwise. Icebox items never have a milestone and are never moved; an icebox item cannot enter an `in_progress` step until it is taken out (`--unicebox`). Templates can guard on `item.milestone_status`, `item.milestone_position`, `item.milestone_key`, `item.bucket` and `item.rank`. Project milestones need `work_item:read`/`work_item:write` on their project; team and org milestones need them on `*`.
+
 ## Ephemeral Workers
 
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.

@@ -35,6 +35,9 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		for _, q := range ForgetObjectKeys {
 			exec(q)
 		}
+		for _, q := range ForgetMilestones {
+			exec(q)
+		}
 		exec(`DROP TABLE sent_back_commits`)
 		exec(`DROP TABLE worker_logs`)
 		exec(`DROP TABLE release_hook_deliveries`)

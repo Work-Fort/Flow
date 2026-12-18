@@ -141,8 +141,18 @@ type WorkItem struct {
 	// WorkItemPatch.ApprovedCommit writes it.
 	ApprovedCommit string         `json:"approved_commit,omitempty"`
 	ExternalLinks  []ExternalLink `json:"external_links,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
+	// MilestoneID is the milestone the item is planned in; empty when
+	// unassigned. An icebox item never has one.
+	MilestoneID string `json:"milestone_id,omitempty"`
+	// Bucket is backlog or icebox.
+	Bucket Bucket `json:"bucket"`
+	// Rank orders items within their (milestone, bucket) group, ascending.
+	Rank int64 `json:"rank"`
+	// Horizon is the band of the default stack the item is in; only stacked
+	// listings set it.
+	Horizon   WorkItemHorizon `json:"horizon,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 // SentBackCommit is the tip a work item's Combine branch had when the item was
@@ -305,6 +315,12 @@ const (
 	// AuditEventAgentNetworkUpdated names the changed network settings and the
 	// actor, never the values.
 	AuditEventAgentNetworkUpdated AuditEventType = "agent_network_updated"
+	// Milestone events name the milestone, its scope and the actor.
+	AuditEventMilestoneCreated   AuditEventType = "milestone_created"
+	AuditEventMilestoneActivated AuditEventType = "milestone_activated"
+	AuditEventMilestoneCompleted AuditEventType = "milestone_completed"
+	AuditEventMilestoneReordered AuditEventType = "milestone_reordered"
+	AuditEventMilestoneDeleted   AuditEventType = "milestone_deleted"
 )
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

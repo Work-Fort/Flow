@@ -139,6 +139,10 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("description", mcp.Description("Work item description")),
 			mcp.WithString("assigned_agent_id", mcp.Description("Assigned agent ID")),
 			mcp.WithString("priority", mcp.Description("Priority: critical, high, normal, low")),
+			mcp.WithString("milestone_id", mcp.Description("Milestone to plan the item in (must accept items of this instance)")),
+			mcp.WithString("bucket", mcp.Description("backlog (default) or icebox; icebox items have no milestone")),
+			mcp.WithString("before_item_id", mcp.Description("Place right before this item of the same milestone and bucket")),
+			mcp.WithString("after_item_id", mcp.Description("Place right after this item of the same milestone and bucket")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
@@ -181,9 +185,20 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				CurrentStepID:   firstStep.ID,
 				AssignedAgentID: assignedAgentID,
 				Priority:        priority,
+				MilestoneID:     req.GetString("milestone_id", ""),
+				Bucket:          domain.Bucket(req.GetString("bucket", "")),
+			}
+			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", "")}
+			if err := placement.Validate(); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if err := deps.Store.CreateWorkItem(ctx, w); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("create work item failed: %v", err)), nil
+			}
+			if !placement.Empty() {
+				if _, err := deps.Store.PlaceWorkItem(ctx, w.ID, placement); err != nil {
+					return mcp.NewToolResultError(fmt.Sprintf("place work item failed: %v", err)), nil
+				}
 			}
 			created, err := deps.Store.GetWorkItem(ctx, w.ID)
 			if err != nil {
@@ -196,11 +211,15 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// list_work_items
 	s.AddTool(
 		mcp.NewTool("list_work_items",
-			mcp.WithDescription("List work items for an instance."),
+			mcp.WithDescription("List work items for an instance in stack order: active milestones by rank (above the cutline), planned milestones, unassigned backlog, icebox; then by item rank. Each item's horizon names its band."),
 			mcp.WithString("instance_id", mcp.Required(), mcp.Description("Instance ID or key")),
 			mcp.WithString("step_id", mcp.Description("Filter by step ID")),
 			mcp.WithString("agent_id", mcp.Description("Filter by agent ID")),
 			mcp.WithString("priority", mcp.Description("Filter by priority")),
+			mcp.WithString("milestone_id", mcp.Description("Filter by milestone ID")),
+			mcp.WithString("bucket", mcp.Description("Filter by bucket: backlog or icebox")),
+			mcp.WithString("horizon", mcp.Description("Stack band: active, planned, unassigned, icebox, or all; default: all but the icebox")),
+			mcp.WithBoolean("include_icebox", mcp.Description("Add icebox items at the end of the default listing")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
@@ -211,7 +230,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			agentID := req.GetString("agent_id", "")
 			priorityStr := req.GetString("priority", "")
 
-			items, err := deps.Store.ListWorkItems(ctx, instanceID, stepID, agentID, domain.Priority(priorityStr))
+			items, err := deps.Store.ListWorkItemsStacked(ctx, domain.WorkItemFilter{
+				InstanceID: instanceID, StepID: stepID, AgentID: agentID, Priority: domain.Priority(priorityStr),
+				MilestoneID: req.GetString("milestone_id", ""), Bucket: domain.Bucket(req.GetString("bucket", "")),
+				Horizon: domain.WorkItemHorizon(req.GetString("horizon", "")), IncludeIcebox: req.GetBool("include_icebox", false),
+			})
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list work items failed: %v", err)), nil
 			}
@@ -602,4 +625,6 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			return jsonResult(v)
 		},
 	)
+
+	registerMilestoneTools(s, deps)
 }

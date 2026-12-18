@@ -27,6 +27,7 @@ func Commands() []*cobra.Command {
 		newTemplatesCmd(),
 		newInstancesCmd(),
 		newItemsCmd(),
+		newMilestonesCmd(),
 		newWorkersCmd(),
 		newApproveCmd(),
 		newRejectCmd(),
