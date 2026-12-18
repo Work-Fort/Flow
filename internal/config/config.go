@@ -96,6 +96,15 @@ func InitViper() {
 	viper.SetDefault("sharkfin-client-cert", "")
 	viper.SetDefault("sharkfin-client-key", "")
 	viper.SetDefault("sharkfin-ca-cert", "")
+	for _, svc := range []string{"hive", "allot"} {
+		viper.SetDefault(svc+"-url", "")
+		viper.SetDefault(svc+"-token", "")
+		viper.SetDefault(svc+"-token-file", "")
+		viper.SetDefault(svc+"-client-cert", "")
+		viper.SetDefault(svc+"-client-key", "")
+		viper.SetDefault(svc+"-ca-cert", "")
+	}
+	viper.SetDefault("nexus-vm-image-by-runtime", "")
 	viper.SetDefault("worker-liveness-interval", 30*time.Second)
 	viper.SetDefault("worker-spawn-grace", 2*time.Minute)
 	viper.SetDefault("webhook-base-url", "")

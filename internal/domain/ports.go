@@ -442,6 +442,12 @@ type WorkerSpec struct {
 	// KeepWorkspace starts the worker in the workspace that an earlier worker of
 	// the item left. Only a WorkerReleaser supports it.
 	KeepWorkspace bool
+	// ExcludedCandidates are routing candidate IDs that ran out of quota for
+	// this item; routing skips them. Launchers ignore it.
+	ExcludedCandidates []string
+	// Routing is the candidate routing chose, nil without routing. Launchers
+	// ignore it.
+	Routing *WorkerRouting
 	// Secrets are files only the worker can read. Only the local runtime
 	// supports them.
 	Secrets []WorkerSecret
@@ -563,6 +569,10 @@ type ProviderTester interface {
 // WorkerExitSignInRejected is the exit code of a worker whose model provider
 // refused its API key or sign-in.
 const WorkerExitSignInRejected = 77
+
+// WorkerExitLimitReached is the exit code of a worker that stopped because its
+// account's rate limit or quota is used up. Its work is not handed in.
+const WorkerExitLimitReached = 80
 
 // IdentityProvider resolves agents and roles from an external identity service.
 // It is an optional dependency — if nil, role checks are skipped.

@@ -116,13 +116,17 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(),
 		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
+		ExcludedCandidates: spec.ExcludedCandidates,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}
 	}
 	var unusable unusableProviderError
+	var budget *budgetWaitError
 	if errors.As(cause, &unusable) {
 		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
+	} else if errors.As(cause, &budget) {
+		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitBudget, budget.Error(), budget.retryAt(now)
 	} else if cause != nil {
 		s.noteSpawnAttempt(q, cause)
 	}
@@ -200,6 +204,15 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
 			"⚠️ Flow worker for %s has not started %s after it was requested, and it is not waiting for a free slot or an agent provider. Flow keeps trying; this notice is not repeated.\nStatus: `flow items worker inspect %s` · Start again: `flow items worker restart %s`",
 			itemLabel(item), s.workers.now().Sub(q.QueuedAt).Round(time.Minute), item.ID, item.ID))
+		return
+	case domain.SpawnWaitBudget:
+		kept := ""
+		if q.KeepWorkspace {
+			kept = " Its workspace is kept."
+		}
+		s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: %s. Flow starts it again at %s, when quota is expected back; no action is needed.%s\nStatus: `flow items worker inspect %s` · Start now: `flow items worker restart %s`",
+			itemLabel(item), q.LastError, q.NextRetryAt.UTC().Format(time.RFC3339), kept, item.ID, item.ID))
 		return
 	case domain.SpawnWaitProvider:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
@@ -312,6 +325,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 			if s.workers.ownsStart(q) {
 				continue // running now
 			}
+		}
+		if q.WaitingFor == domain.SpawnWaitBudget && q.NextRetryAt.After(s.workers.now()) {
+			continue // no quota before then; it holds nobody back
 		}
 		if s.waitsForProvider(ctx, q, blocked) {
 			continue
@@ -445,6 +461,11 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 
 	base := s.workerSpec(cfg, inst, item, nil)
 	base.KeepWorkspace = q.KeepWorkspace
+	base.ExcludedCandidates = q.ExcludedCandidates
+	if q.WaitingFor == domain.SpawnWaitBudget {
+		// The quota wait is over: accounts that ran out may have been reset.
+		base.ExcludedCandidates = nil
+	}
 	spec, err := s.currentSpec(ctx, base)
 	var unusable unusableProviderError
 	if errors.As(err, &unusable) { // changed since the pass looked
@@ -454,6 +475,16 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	if err != nil && !errors.Is(err, domain.ErrValidation) {
 		log.Warn("queued worker start: agent provider lookup", "work_item", q.WorkItemID, "err", err)
 		return spawnDropped // still stored; tried again on the next pass
+	}
+	var routeErr error
+	if err == nil {
+		spec, routeErr = s.routeSpec(ctx, spec)
+		var budget *budgetWaitError
+		if errors.As(routeErr, &budget) {
+			s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
+			return spawnDropped // holds nobody back
+		}
+		err = routeErr
 	}
 	var h domain.WorkerHandle
 	var removeErr error
@@ -496,7 +527,14 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		// a higher limit) must not cost the item its place.
 		q.Attempts > 0 && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// A leftover start may have a worker running there.
-		leftover && errors.Is(err, domain.ErrRuntimeUnavailable):
+		leftover && errors.Is(err, domain.ErrRuntimeUnavailable),
+		// Hive could not be asked for the routing candidates.
+		routeErr != nil && errors.Is(err, domain.ErrRuntimeUnavailable):
+		if q.WaitingFor == domain.SpawnWaitBudget {
+			// From now on it waits for a slot or for Hive, not for quota.
+			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
+		}
+		q.ExcludedCandidates = base.ExcludedCandidates
 		s.noteSpawnAttempt(q, err)
 		log.Debug("queued worker still waiting", "work_item", q.WorkItemID, "attempt", q.Attempts, "next_retry_at", q.NextRetryAt, "err", err)
 		storeCtx := context.WithoutCancel(ctx)

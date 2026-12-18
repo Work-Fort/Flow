@@ -399,6 +399,9 @@ const (
 	// stopped. It waits for nothing: the record only makes the start survive
 	// a restart, after which the reconciler runs it again.
 	SpawnWaitStart SpawnWait = "starting"
+	// SpawnWaitBudget waits until a routing candidate has quota again
+	// (NextRetryAt is when Allot expects it).
+	SpawnWaitBudget SpawnWait = "budget"
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.
@@ -425,6 +428,9 @@ type QueuedSpawn struct {
 	Notified bool
 	// KeepWorkspace makes the worker continue in the item's old workspace.
 	KeepWorkspace bool
+	// ExcludedCandidates are routing candidate IDs that ran out of quota for
+	// the item; they are skipped until a budget wait expires.
+	ExcludedCandidates []string
 }
 
 // PolicyRevision is one immutable version of the runtime authorization policy.

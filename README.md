@@ -135,6 +135,41 @@ drive, including another project's secrets.
   read drives. A drive whose lookup fails is never cloned.
 - Images, networks and the choice of node are not limited. The setting has no effect on local workers.
 
+#### Quota-aware routing
+
+With `--hive-url` set, each Nexus worker start picks one account/model out of several. Flow stays blind to policy,
+tiers and quota: Hive filters and orders the candidates, Allot chooses one.
+
+1. Flow asks Hive for the candidates of the instance's routing agent (`POST /v1/profiles/resolve-candidates`, body
+   `{"agent": ..., "model": ...}`). The agent is `routing_agent` in the `runtime` config, by default `<repo>-dev`;
+   `model` is the item's or instance's `agent_model`, if set. A Hive 404 starts the worker without routing.
+2. It sends the candidates as Hive returned them, minus those the item already used up, to Allot (`POST /v1/select`
+   with `project`, `priority`, `strategy` and `avoid_cold_start` when Hive set it). Without `--allot-url`, or when
+   Allot fails, Flow takes Hive's first candidate (`verdict: fail_open`).
+3. The worker gets the chosen candidate's `profile` verbatim in `ADJUTANT_DISPATCH_PROFILE_JSON`, its Allot account
+   in `ALLOT_ACCOUNT`, and no `ADJUTANT_ACP_MODE`. Its image is `image_by_runtime[<profile runtime>]` from the
+   `runtime` config, else from `--nexus-vm-image-by-runtime`, else the usual image.
+4. Of the credential shares only the chosen one is mounted: for `credential_source: auth_share` the share named by
+   `credential_ref` (or `credential_source_shares[<credential_ref>]`), for `secret` none unless
+   `credential_source_shares` maps it. The credential shares of the other candidates are dropped from `shares`;
+   `routing_shares` replaces `shares` for routed workers. Candidates whose share `--worker-resource-projects` refuses
+   are skipped.
+
+`worker_spawned` records `candidate_id`, `provider`, `account`, `group`, `model`, `runtime`, `tier`, `strategy`,
+`verdict`, `fresh`, `stale`, `reason` and `excluded_candidates`.
+
+When Allot allows none (`allow: false`), the start waits (`waiting_for_budget`) until Allot's `resetsAt`, or 15 minutes
+when it gives none, with one notice. A worker that exits with code 80 (its account's limit is used up) has its VM
+released with the workspace kept, and starts again at once on the next candidate. After 8 such failovers in a row, or
+when every candidate is used up, it waits as above; once the wait ends every candidate may be tried again.
+
+```json
+{"routing_agent": "flow-dev", "image_by_runtime": {"openai": "ghcr.io/work-fort/adjutant-openai:v0.54.0"},
+ "credential_source_shares": {"openrouter": "openrouter-key"}}
+```
+
+`"routing": false` turns routing off for an instance. Without `--hive-url`, workers start as before.
+
 #### Worker logs
 
 `flow items worker logs <item>` prints the live log of an item's worker. This and the following apply to both
