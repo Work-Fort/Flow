@@ -223,7 +223,7 @@ func checkSpec(spec domain.WorkerSpec) error {
 			return err
 		}
 	}
-	return nil
+	return checkSignIn(spec.SignIn)
 }
 
 // SpawnWorker starts workfort-adjutant-<work item> with a fresh workspace
@@ -268,7 +268,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	}
 
 	if spec.KeepWorkspace {
-		err = d.removeContainer(ctx, container)
+		err = errors.Join(d.removeContainer(ctx, container), d.removeSessionVolumes(ctx, spec.WorkItemID))
 	} else {
 		err = d.removeResources(ctx, spec.WorkItemID)
 	}
@@ -334,8 +334,16 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 		return "", fmt.Errorf("create workspace volume: %w", err)
 	}
 
+	var signInMounts []mount
+	var ownedDirs []string
+	if spec.SignIn != nil {
+		if signInMounts, ownedDirs, err = d.prepareSignIn(ctx, spec, &undo); err != nil {
+			return "", err
+		}
+	}
+
 	undo = append(undo, func(ctx context.Context) error { return d.removeContainer(ctx, container) })
-	id, err := d.createContainer(ctx, container, d.containerBody(spec, image, workspace, labels))
+	id, err := d.createContainer(ctx, container, d.containerBody(spec, image, workspace, labels, signInMounts))
 	if err != nil {
 		return "", fmt.Errorf("create worker container from %s: %w", image, err)
 	}
@@ -348,22 +356,33 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
-	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), uid, gid); err != nil {
+	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), ownedDirs, uid, gid); err != nil {
 		return "", err
 	}
 	return id, nil
 }
 
-// startContainer copies secrets into a created container and starts it.
-func (d *Driver) startContainer(ctx context.Context, id string, secrets []secretFile, uid, gid int) error {
-	if len(secrets) > 0 {
-		archive, err := secretArchive(secrets, uid, gid)
-		if err != nil {
-			return fmt.Errorf("build secret archive: %w", err)
-		}
-		if err := d.engine.do(ctx, http.MethodPut, "/containers/"+id+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
-			return fmt.Errorf("copy secrets into worker container: %w", err)
-		}
+// copyArchive copies secrets into a created container and gives the volumes
+// mounted at ownedDirs to uid:gid.
+func (d *Driver) copyArchive(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, uid, gid int) error {
+	if len(secrets) == 0 && len(ownedDirs) == 0 {
+		return nil
+	}
+	archive, err := secretArchive(secrets, ownedDirs, uid, gid)
+	if err != nil {
+		return fmt.Errorf("build secret archive: %w", err)
+	}
+	if err := d.engine.do(ctx, http.MethodPut, "/containers/"+id+"/archive", url.Values{"path": {"/"}}, "application/x-tar", bytes.NewReader(archive), nil); err != nil {
+		return fmt.Errorf("copy secrets into worker container: %w", err)
+	}
+	return nil
+}
+
+// startContainer copies secrets into a created container, gives it the volumes
+// at ownedDirs, and starts it.
+func (d *Driver) startContainer(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, uid, gid int) error {
+	if err := d.copyArchive(ctx, id, secrets, ownedDirs, uid, gid); err != nil {
+		return err
 	}
 	if err := d.engine.post(ctx, "/containers/"+id+"/start", nil, nil, nil); err != nil {
 		return fmt.Errorf("start worker container: %w", err)
@@ -388,11 +407,30 @@ func (d *Driver) createContainer(ctx context.Context, name string, body createCo
 	return created.ID, err
 }
 
-func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string) createContainerBody {
+// prepareSignIn creates the volumes of a worker's sign-in and returns their
+// mounts and the directories that must be the worker's. Its undo removes the
+// worker's session volumes; the shared sign-in volume always stays.
+func (d *Driver) prepareSignIn(ctx context.Context, spec domain.WorkerSpec, undo *[]func(context.Context) error) ([]mount, []string, error) {
+	mounts, isolated, dirs := signInMounts(spec.SignIn, sessionPrefix(spec.WorkItemID))
+	if err := d.createVolume(ctx, spec.SignIn.Volume, signInVolumeLabels(spec.AgentProviderID)); err != nil {
+		return nil, nil, fmt.Errorf("sign-in volume: %w", err)
+	}
+	*undo = append(*undo, func(ctx context.Context) error { return d.removeSessionVolumes(ctx, spec.WorkItemID) })
+	labels := map[string]string{labelLocal: "1", labelWorkItem: spec.WorkItemID, labelSession: "1"}
+	for _, name := range isolated {
+		if err := d.createVolume(ctx, name, labels); err != nil {
+			return nil, nil, fmt.Errorf("session volume: %w", err)
+		}
+	}
+	return mounts, dirs, nil
+}
+
+func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, labels map[string]string, signIn []mount) createContainerBody {
 	mounts := []mount{{Type: "volume", Source: workspace, Target: workspaceMount}}
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
+	mounts = append(mounts, signIn...)
 	return d.baseBody(spec, image, d.workerEnv(spec.Env), mounts, labels)
 }
 
@@ -500,18 +538,24 @@ func (d *Driver) TeardownWorker(ctx context.Context, workItemID, _ string) error
 	return errors.Join(d.removeResources(ctx, workItemID), d.revokeKeys(ctx, workItemID))
 }
 
-// ReleaseWorker is TeardownWorker without removing the workspace volume.
+// ReleaseWorker is TeardownWorker without removing the workspace volume. A
+// worker's session volumes are removed all the same.
 func (d *Driver) ReleaseWorker(ctx context.Context, workItemID, _ string) error {
 	if err := checkWorkItemID(workItemID); err != nil {
 		return err
 	}
 	container, _ := resourceNames(workItemID)
-	return errors.Join(d.removeContainer(ctx, container), d.revokeKeys(ctx, workItemID))
+	return errors.Join(d.removeContainer(ctx, container), d.removeSessionVolumes(ctx, workItemID), d.revokeKeys(ctx, workItemID))
 }
 
+// removeResources removes a work item's container and its volumes, but never a
+// sign-in volume. Session volumes go after the container, which holds them.
 func (d *Driver) removeResources(ctx context.Context, workItemID string) error {
 	container, workspace := resourceNames(workItemID)
-	return errors.Join(d.removeContainer(ctx, container), d.removeVolume(ctx, workspace))
+	if err := d.removeContainer(ctx, container); err != nil {
+		return errors.Join(err, d.removeVolume(ctx, workspace))
+	}
+	return errors.Join(d.removeVolume(ctx, workspace), d.removeSessionVolumes(ctx, workItemID))
 }
 
 // StopWorker stops a work item's container and leaves it, with its log, for

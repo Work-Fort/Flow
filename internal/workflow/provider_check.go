@@ -99,9 +99,19 @@ func (s *Service) TestAgentProvider(ctx context.Context, id, model, actor string
 func (s *Service) providerTestSpec(ctx context.Context, p *domain.AgentProvider) (domain.WorkerSpec, error) {
 	d := s.workers.defaults
 	env, files := providerEnv(p)
+	image := d.AgentProviders.APIImage
+	if p.Kind.IsSignIn() {
+		image = d.Image
+		if image == "" {
+			return domain.WorkerSpec{}, fmt.Errorf("%w: no worker image for %s providers; set --local-worker-image", domain.ErrValidation, p.Kind)
+		}
+	}
 	return s.withNetwork(ctx, domain.WorkerSpec{
-		Image: d.AgentProviders.APIImage, Env: env, Secrets: files,
+		Image: image, Env: env, Secrets: files,
 		NetworkID: d.NetworkID, HostGateway: true, WorkerSizing: d.WorkerSizing,
+		// Before anyone has signed in, the isolated subfolders' parents do not
+		// exist, and no worker runs that could share session records anyway.
+		SignIn: signInWorker(p, p.Status == domain.AgentProviderReady),
 	})
 }
 
@@ -111,9 +121,13 @@ func (s *Service) providerTestSpec(ctx context.Context, p *domain.AgentProvider)
 func (s *Service) recordProviderTest(ctx context.Context, p *domain.AgentProvider, t *ProviderTest, actor string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.workers.testLimits.record)
 	defer cancel()
+	rejected := domain.AgentProviderKeyRejected
+	if p.Kind.IsSignIn() {
+		rejected = domain.AgentProviderSignInRequired
+	}
 	status, known := map[domain.ProviderTestResult]domain.AgentProviderStatus{
 		domain.ProviderTestOK:             domain.AgentProviderReady,
-		domain.ProviderTestSignInRejected: domain.AgentProviderKeyRejected,
+		domain.ProviderTestSignInRejected: rejected,
 	}[t.Result]
 	if known {
 		changed, err := s.store.SetAgentProviderStatus(ctx, p.ID, p.Generation, status)

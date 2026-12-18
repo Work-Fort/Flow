@@ -187,6 +187,54 @@ func RunAgentProviders(t *testing.T, open func(t *testing.T) domain.Store) {
 		status("a", domain.AgentProviderReady)
 	})
 
+	t.Run("sign-in", func(t *testing.T) {
+		s := open(t)
+		p := &domain.AgentProvider{ID: "si", Name: "claude-sub", Kind: domain.AgentProviderClaude, Model: "m"}
+		if err := s.CreateAgentProvider(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Status != domain.AgentProviderSignInRequired {
+			t.Fatalf("new sign-in provider status = %s, want %s", p.Status, domain.AgentProviderSignInRequired)
+		}
+		got, err := s.GetAgentProvider(ctx, "si")
+		if err != nil || got.Status != domain.AgentProviderSignInRequired || got.Generation != 0 {
+			t.Fatalf("get = %+v, %v", got, err)
+		}
+		name, model := "claude-renamed", "m2"
+		got, err = s.UpdateAgentProvider(ctx, "si", &domain.AgentProviderPatch{Name: &name, Model: &model})
+		if err != nil || got.Status != domain.AgentProviderSignInRequired || got.Generation != 0 || got.Name != name || got.Model != model {
+			t.Fatalf("update = %+v, %v; want status and generation unchanged", got, err)
+		}
+		before := got.UpdatedAt
+		got, err = s.MarkAgentProviderSignedIn(ctx, "si")
+		if err != nil || got.Status != domain.AgentProviderReady || got.Generation != 1 || !got.UpdatedAt.After(before) || !got.StatusChangedAt.Equal(got.UpdatedAt) {
+			t.Fatalf("signed in = %+v, %v", got, err)
+		}
+		if stored, err := s.GetAgentProvider(ctx, "si"); err != nil || stored.Status != domain.AgentProviderReady || stored.Generation != 1 || !stored.UpdatedAt.Equal(got.UpdatedAt) {
+			t.Fatalf("stored = %+v, %v", stored, err)
+		}
+		if changed, err := s.SetAgentProviderStatus(ctx, "si", 1, domain.AgentProviderSignInRequired); err != nil || !changed {
+			t.Fatalf("rejected sign-in: %v, %v", changed, err)
+		}
+		model = "m3"
+		if got, err = s.UpdateAgentProvider(ctx, "si", &domain.AgentProviderPatch{Model: &model}); err != nil || got.Status != domain.AgentProviderSignInRequired || got.Generation != 1 {
+			t.Fatalf("update after rejection = %+v, %v; want sign_in_required kept", got, err)
+		}
+		if got, err = s.MarkAgentProviderSignedIn(ctx, "si"); err != nil || got.Generation != 2 || got.Status != domain.AgentProviderReady {
+			t.Fatalf("signed in again = %+v, %v", got, err)
+		}
+		create(t, s, "key")
+		if _, err := s.MarkAgentProviderSignedIn(ctx, "key"); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("API-key provider signed in: %v", err)
+		}
+		if k, err := s.GetAgentProvider(ctx, "key"); err != nil || k.Generation != 1 || k.Status != domain.AgentProviderReady {
+			t.Fatalf("API-key provider = %+v, %v", k, err)
+		}
+		if _, err := s.MarkAgentProviderSignedIn(ctx, "missing"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("missing provider signed in: %v", err)
+		}
+	})
+
 	t.Run("default and delete", func(t *testing.T) {
 		s := open(t)
 		create(t, s, "a", "b")

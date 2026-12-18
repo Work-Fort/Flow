@@ -344,6 +344,14 @@ const (
 	// AuditEventAgentProviderKeyRejected means a worker found out that the
 	// provider refuses its API key.
 	AuditEventAgentProviderKeyRejected AuditEventType = "agent_provider_key_rejected"
+	// AuditEventAgentProviderSignedIn means someone reported that they signed
+	// a sign-in provider in, which starts a new generation.
+	AuditEventAgentProviderSignedIn AuditEventType = "agent_provider_signed_in"
+	// AuditEventAgentProviderSignInRequired means a worker of a sign-in
+	// provider found its sign-in rejected or missing (exit code 77). It names
+	// the work item and the generation, which allows one requeue per item and
+	// sign-in.
+	AuditEventAgentProviderSignInRequired AuditEventType = "agent_provider_sign_in_required"
 	// AuditEventAgentProviderTested names the provider, its kind, the model, the
 	// actor and the result.
 	AuditEventAgentProviderTested AuditEventType = "agent_provider_tested"
@@ -440,6 +448,7 @@ const (
 	SpawnWaitSlot        SpawnWait = ""             // a free VM slot
 	SpawnWaitProvider    SpawnWait = "provider"     // an agent provider that does not exist yet
 	SpawnWaitProviderKey SpawnWait = "provider_key" // a new key for a provider that rejected its own
+	SpawnWaitSignIn      SpawnWait = "sign_in"      // a sign-in for a sign-in provider that has none
 	// SpawnWaitStart marks a start that is running or was running when Flow
 	// stopped. It waits for nothing: the record only makes the start survive
 	// a restart, after which the reconciler runs it again.
@@ -450,7 +459,9 @@ const (
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.
-func (w SpawnWait) ForProvider() bool { return w == SpawnWaitProvider || w == SpawnWaitProviderKey }
+func (w SpawnWait) ForProvider() bool {
+	return w == SpawnWaitProvider || w == SpawnWaitProviderKey || w == SpawnWaitSignIn
+}
 
 // QueuedSpawn is a worker start waiting for a free VM slot on a runtime node,
 // or for an agent provider, or a start in progress (SpawnWaitStart).

@@ -34,23 +34,25 @@ type agentProviderResponse struct {
 	IsDefault bool      `json:"is_default"`
 	HasSecret bool      `json:"has_secret"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key; test it to find out. key_rejected: the provider rejected the key, and work that uses it waits until secret, base_url, auth or ca_cert changes or a test succeeds. More values may be added."`
+	Status    string    `json:"status" doc:"ready: the provider is set up. It does not mean that the provider accepts the key or sign-in; test it to find out. key_rejected: the provider rejected the key, and work that uses it waits until secret, base_url, auth or ca_cert changes or a test succeeds. sign_in_required: a sign-in provider has no sign-in, or its sign-in was rejected; work that uses it waits until someone reports a sign-in (POST /v1/agent-providers/{id}/signed-in) or a test succeeds. More values may be added."`
 
 	StatusChangedAt time.Time `json:"status_changed_at"`
+	VolumeName      string    `json:"volume_name,omitempty" doc:"Sign-in providers only: the container volume that holds the sign-in, shared by all workers of the provider. Sign in with the vendor's CLI in it; Flow never reads it"`
 }
 
 func agentProviderToResponse(p *domain.AgentProvider) agentProviderResponse {
 	return agentProviderResponse{
 		ID: p.ID, Name: p.Name, Kind: string(p.Kind), Model: p.Model, BaseURL: p.BaseURL, Auth: string(p.Auth),
 		IsDefault: p.IsDefault, HasSecret: p.Secret != "", UpdatedAt: p.UpdatedAt.UTC(), Status: string(p.Status), StatusChangedAt: p.StatusChangedAt.UTC(),
+		VolumeName: p.SignInVolumeName(),
 	}
 }
 
 // agentProviderBody is the body of a create or update request.
 type agentProviderBody struct {
 	Name    *string `json:"name,omitempty" doc:"Unique name; work items and instances refer to it"`
-	Kind    *string `json:"kind,omitempty" doc:"anthropic or openai_compatible; cannot be changed"`
-	Secret  *string `json:"secret,omitempty" doc:"API key; never returned. Required for anthropic without a custom base_url. Leave it out of an update to keep the stored one"`
+	Kind    *string `json:"kind,omitempty" doc:"API-key kinds: anthropic or openai_compatible. Sign-in kinds, which take only name, kind and model and start as sign_in_required: claude, antigravity or github_copilot. Cannot be changed"`
+	Secret  *string `json:"secret,omitempty" doc:"API key; never returned. Required for anthropic without a custom base_url; refused for sign-in kinds. Leave it out of an update to keep the stored one"`
 	Model   *string `json:"model,omitempty"`
 	BaseURL *string `json:"base_url,omitempty" doc:"Required for openai_compatible"`
 	Auth    *string `json:"auth,omitempty" doc:"Only for anthropic: api_key (default) sends the key as x-api-key, bearer as Authorization: Bearer"`
@@ -247,8 +249,18 @@ func registerAgentProviderRoutes(api huma.API, svc *workflow.Service, authz *Aut
 			return respond(svc.SetDefaultAgentProvider(ctx, in.Body.ID, resolveActorFromContext(ctx, "")))
 		})
 
+	signedIn := op("mark-agent-provider-signed-in", http.MethodPost, one+"/signed-in", "Report that a sign-in provider is signed in")
+	signedIn.Description = "For sign-in kinds (claude, antigravity, github_copilot) after someone signed in with the vendor's CLI in the provider's volume. " +
+		"Starts a new generation with status ready, and the work that waited for the sign-in starts again. 422 for other kinds; 409 while --local-model-credentials-file is set. " + signedIn.Description
+	huma.Register(api, signedIn, func(ctx context.Context, in *IDPathInput) (*agentProviderOutput, error) {
+		if err := require(ctx, policy.CapProviderManage); err != nil {
+			return nil, err
+		}
+		return respond(svc.MarkAgentProviderSignedIn(ctx, in.ID, resolveActorFromContext(ctx, "")))
+	})
+
 	test := op("test-agent-provider", http.MethodPost, one+"/test", "Test an agent provider with one tiny request")
-	test.Description = "Answers within 100 seconds, with status 200 whatever the result. ok sets the provider's status to ready and sign_in_rejected to key_rejected, unless its settings changed during the test. " +
+	test.Description = "Answers within 100 seconds, with status 200 whatever the result. ok sets the provider's status to ready, and sign_in_rejected to key_rejected (sign_in_required for sign-in kinds), unless its settings changed during the test. " +
 		"409 while another test of the same provider runs. " + test.Description
 	test.Middlewares = huma.Middlewares{withResponseController}
 	huma.Register(api, test, func(ctx context.Context, in *agentProviderTestInput) (*agentProviderTestOutput, error) {

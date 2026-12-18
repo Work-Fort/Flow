@@ -65,7 +65,7 @@ func (s *Store) CreateAgentProvider(ctx context.Context, p *domain.AgentProvider
 		p.IsDefault = others == 0
 		p.CreatedAt = domain.NormalizeTimestamp(time.Now())
 		p.UpdatedAt = p.CreatedAt
-		p.Status, p.StatusChangedAt = domain.AgentProviderReady, p.CreatedAt
+		p.Status, p.StatusChangedAt = p.Kind.InitialStatus(), p.CreatedAt
 		_, err := tx.ExecContext(ctx, `INSERT INTO agent_providers (`+agentProviderCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.ID, p.Name, string(p.Kind), p.Model, p.BaseURL, string(p.Auth), p.CACert, p.Secret.Reveal(), p.Generation, string(p.Status), p.StatusChangedAt, p.IsDefault, p.CreatedAt, p.UpdatedAt)
 		if isUniqueViolation(err) {
@@ -149,6 +149,31 @@ func (s *Store) SetAgentProviderStatus(ctx context.Context, id string, generatio
 		return false, fmt.Errorf("set agent provider status: %w", err)
 	}
 	return n > 0, nil
+}
+
+// MarkAgentProviderSignedIn implements domain.AgentProviderStore.
+func (s *Store) MarkAgentProviderSignedIn(ctx context.Context, id string) (*domain.AgentProvider, error) {
+	var p *domain.AgentProvider
+	err := s.agentProviderTx(ctx, func(tx *sql.Tx) (err error) {
+		if p, err = getAgentProvider(ctx, tx, id); err != nil {
+			return err
+		}
+		if !p.Kind.IsSignIn() {
+			return fmt.Errorf("%w: agent provider %q is a %s provider, which has no sign-in", domain.ErrValidation, p.Name, p.Kind)
+		}
+		p.UpdatedAt = domain.NextUpdatedAt(p.UpdatedAt)
+		p.Generation++
+		p.Status, p.StatusChangedAt = domain.AgentProviderReady, p.UpdatedAt
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_providers SET generation = generation + 1, status = ?, status_changed_at = ?, updated_at = ? WHERE id = ?`,
+			string(p.Status), p.StatusChangedAt, p.UpdatedAt, id); err != nil {
+			return fmt.Errorf("mark agent provider signed in: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // DeleteAgentProvider implements domain.AgentProviderStore.
