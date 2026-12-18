@@ -541,6 +541,21 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
   (`GET /api/v1/media/config`) that are text, images, JSON or PDF are attached; others get a reference (name, bytes,
   sha256) to fetch with `nexus artifacts <job> -o DIR`. When the job ends, Flow posts the result with the item ID,
   the job ID and its Nexus link (when Nexus has a `public_url`), pinging `notify_mentions`.
+- `artifacts` (in the hook's config, or as a default for every hook in the instance's `nexus` config; the hook's
+  replaces the instance's) changes which artifacts are attached, for binaries such as an APK:
+
+  ```json
+  "artifacts": {"attach": ["*.apk", "dist/*.aab"], "allow_types": ["application/pdf", "image/*"],
+                "max_bytes": 52428800, "include_defaults": true}
+  ```
+
+  `attach` are globs (`path.Match`; one with a `/` matches the full name, others the base name) whose artifacts are
+  attached whatever their type. `allow_types` are media types (exact or `type/*`) attached by their sniffed type,
+  where a zip or unknown binary takes the type of its extension (`.apk` is
+  `application/vnd.android.package-archive`, which Flow also gives Sharkfin). `max_bytes` lowers Sharkfin's upload
+  limit. `include_defaults` keeps the default types (text, images, JSON, PDF) too; it defaults to true only when
+  neither `attach` nor `allow_types` is given. With only `attach` globs, other artifacts are not even downloaded.
+  The policy is kept with the job when it is submitted; an invalid one fails the submit (`last_hook_error`).
 - `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
   the same ID, and handles any ended job as its events would have.
 

@@ -112,3 +112,50 @@ func TestClient(t *testing.T) {
 		t.Fatalf("submit request = %q", seen[0])
 	}
 }
+
+// TestClient_OpenArtifactFollowsMemberRedirect: Nexus (v0.50.0) answers an
+// artifact of a job that ran on a member with a same-origin 307 to its
+// peer proxy; the client follows it and keeps its bearer token.
+func TestClient_OpenArtifactFollowsMemberRedirect(t *testing.T) {
+	var seen []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
+		http.Redirect(w, r, "/v1/peers/member-1/v1/jobs/m-1/artifacts/content?name="+r.URL.Query().Get("name"), http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("GET /v1/peers/member-1/v1/jobs/m-1/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer nxk_one" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("apk-bytes"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("nxk_one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(Config{BaseURL: srv.URL, TokenFile: tokenFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := c.OpenArtifact(context.Background(), "flow-wi_1-1", "app.apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(b) != "apk-bytes" {
+		t.Fatalf("artifact = %q (requests %v)", b, seen)
+	}
+	want := []string{
+		"/v1/jobs/flow-wi_1-1/artifacts/content?name=app.apk Bearer nxk_one",
+		"/v1/peers/member-1/v1/jobs/m-1/artifacts/content?name=app.apk Bearer nxk_one",
+	}
+	if len(seen) != 2 || seen[0] != want[0] || seen[1] != want[1] {
+		t.Fatalf("requests = %q, want %q", seen, want)
+	}
+}

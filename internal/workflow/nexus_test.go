@@ -29,6 +29,7 @@ type fakeNexus struct {
 	submitErr error
 	replays   []string
 	getCalls  int
+	opened    []string // artifact names OpenArtifact was called for
 }
 
 func newFakeNexus() *fakeNexus {
@@ -73,6 +74,7 @@ func (f *fakeNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus
 func (f *fakeNexus) OpenArtifact(_ context.Context, id, name string) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.opened = append(f.opened, name)
 	b, ok := f.files[id+"/"+name]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -111,6 +113,7 @@ type fakeChat struct {
 	mu        sync.Mutex
 	notices   []domain.ChatNotice
 	uploads   map[string][]byte
+	types     map[string]string // content type by uploaded filename
 	maxUpload int64
 	failPosts int
 }
@@ -138,7 +141,7 @@ func (c *fakeChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.C
 func (c *fakeChat) MediaConfig(context.Context) (*domain.ChatMediaConfig, error) {
 	return &domain.ChatMediaConfig{Enabled: true, MaxUploadBytes: c.maxUpload, MaxAttachments: 10}, nil
 }
-func (c *fakeChat) UploadAttachment(_ context.Context, _, filename, _ string, r io.Reader, size int64) (string, error) {
+func (c *fakeChat) UploadAttachment(_ context.Context, _, filename, contentType string, r io.Reader, size int64) (string, error) {
 	b, err := io.ReadAll(r)
 	if err != nil || int64(len(b)) != size {
 		return "", fmt.Errorf("upload: read %d of %d bytes: %v", len(b), size, err)
@@ -150,6 +153,10 @@ func (c *fakeChat) UploadAttachment(_ context.Context, _, filename, _ string, r 
 	}
 	id := fmt.Sprintf("att_%d_%s", len(c.uploads)+1, filename)
 	c.uploads[id] = b
+	if c.types == nil {
+		c.types = map[string]string{}
+	}
+	c.types[filename] = contentType
 	return id, nil
 }
 

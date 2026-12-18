@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -114,6 +115,9 @@ type nexusHookConfig struct {
 	// the job ends done, or failed or cancelled. Empty takes none.
 	OnSuccess string `json:"on_success"`
 	OnFailure string `json:"on_failure"`
+	// Artifacts says which of the job's artifacts are attached to chat;
+	// it replaces the instance's policy. Nil inherits it.
+	Artifacts *domain.NexusArtifactPolicy `json:"artifacts,omitempty"`
 }
 
 // nexusInstanceConfig is an instance's "nexus" integration config.
@@ -123,6 +127,21 @@ type nexusInstanceConfig struct {
 	// Job holds defaults for every job of the instance; a hook's job
 	// document overrides them key by key.
 	Job json.RawMessage `json:"job"`
+	// Artifacts is the artifact attach policy of hooks that have none.
+	Artifacts *domain.NexusArtifactPolicy `json:"artifacts,omitempty"`
+}
+
+// nexusArtifactPolicy resolves a hook's artifact policy: its own, else the
+// instance's, else nil (the defaults). An invalid policy is an error.
+func nexusArtifactPolicy(inst *domain.WorkflowInstance, cfg nexusHookConfig) (*domain.NexusArtifactPolicy, error) {
+	p := cfg.Artifacts
+	if p == nil {
+		p = nexusInstance(inst).Artifacts
+	}
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func nexusInstance(inst *domain.WorkflowInstance) nexusInstanceConfig {
@@ -259,14 +278,18 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 	for _, j := range existing {
 		seq = max(seq, j.Seq+1)
 	}
+	policy, policyErr := nexusArtifactPolicy(inst, cfg)
 	var job *domain.NexusJob
 	for range 3 {
 		jobID := nexusJobID(item.ID, seq)
 		spec, build, specErr := buildNexusJobSpec(inst, cfg, item, jobID)
+		if specErr == nil && policyErr != nil {
+			spec, specErr = nil, policyErr
+		}
 		job = &domain.NexusJob{
 			JobID: jobID, WorkItemID: item.ID, InstanceID: item.InstanceID, Seq: seq,
 			WaitStepID: rec.ToStepID, OnSuccess: strings.TrimSpace(cfg.OnSuccess), OnFailure: strings.TrimSpace(cfg.OnFailure),
-			Build: build, Spec: spec, State: domain.NexusJobSubmitting,
+			Build: build, Spec: spec, ArtifactPolicy: policy, State: domain.NexusJobSubmitting,
 		}
 		if specErr != nil {
 			job.State, job.Error = domain.NexusJobSubmitFailed, specErr.Error()
@@ -803,15 +826,40 @@ func attachableType(ct string) bool {
 		strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "application/pdf")
 }
 
+// apkContentType is the media type of Android packages. Sharkfin keeps the
+// type Flow gives for them, which its own sniffing cannot tell from a zip.
+const apkContentType = "application/vnd.android.package-archive"
+
+// artifactContentType is the media type of an artifact: sniffed from its
+// head, and for a zip or an unknown binary, taken from its file extension
+// when that names a type.
+func artifactContentType(name string, head []byte) string {
+	sniffed := http.DetectContentType(head)
+	mt, _, _ := strings.Cut(sniffed, ";")
+	if mt != "application/zip" && mt != "application/octet-stream" {
+		return sniffed
+	}
+	ext := strings.ToLower(path.Ext(name))
+	if ext == ".apk" {
+		return apkContentType
+	}
+	if byExt := mime.TypeByExtension(ext); byExt != "" {
+		if clean, _, err := mime.ParseMediaType(byExt); err == nil && clean != "" {
+			return clean
+		}
+	}
+	return sniffed
+}
+
 // artifactName is an artifact's name as it can be shown in chat.
 func artifactName(name string) string {
 	return strings.ReplaceAll(cleanText(name, 200), "`", "'")
 }
 
 // postNexusArtifacts copies the job's artifacts into chat: each one the chat
-// service takes (within its size limit, not a binary) as an attachment, the
-// others as a reference for `nexus artifacts`. Only a failure to post
-// returns an error.
+// service takes (within its size limit and the job's artifact policy, see
+// domain.NexusArtifactPolicy) as an attachment, the others as a reference
+// for `nexus artifacts`. Only a failure to post returns an error.
 func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob) error {
 	channel := s.nexusChannel(ctx, inst, item)
 	if s.chat == nil || channel == "" {
@@ -831,12 +879,19 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 			}
 		}
 	}
+	policy := j.ArtifactPolicy
+	if policy != nil && policy.MaxBytes > 0 && policy.MaxBytes < limit {
+		limit = policy.MaxBytes
+	}
+	// With only globs to opt in, an artifact no glob matches is never
+	// attached, so it is not downloaded either.
+	globsOnly := !policy.IncludesDefaults() && len(policy.AllowTypes) == 0
 	var ids, lines []string
 	refs := 0
 	for _, a := range j.Artifacts {
 		line := fmt.Sprintf("- `%s`: %d bytes, sha256 %s", artifactName(a.Name), a.Bytes, cleanText(a.SHA256, 64))
-		if limit > 0 && len(ids) < maxN && a.Bytes <= limit {
-			id, why := s.copyNexusArtifact(ctx, att, channel, j.JobID, a, limit)
+		if limit > 0 && len(ids) < maxN && a.Bytes <= limit && (!globsOnly || policy.MatchesAttach(a.Name)) {
+			id, why := s.copyNexusArtifact(ctx, att, channel, j.JobID, a, limit, policy)
 			if id != "" {
 				ids = append(ids, id)
 				lines = append(lines, line+" (attached)")
@@ -861,9 +916,9 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 }
 
 // copyNexusArtifact streams one artifact from Nexus to a temporary file,
-// checking its size and sha256, and uploads it to chat unless it is a
-// binary. It returns the attachment ID, or why it was not attached.
-func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachments, channel, jobID string, a domain.NexusArtifact, limit int64) (string, string) {
+// checking its size and sha256, and uploads it to chat when the policy
+// takes it. It returns the attachment ID, or why it was not attached.
+func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachments, channel, jobID string, a domain.NexusArtifact, limit int64, policy *domain.NexusArtifactPolicy) (string, string) {
 	ctx, cancel := context.WithTimeout(ctx, nexusArtifactTimeout)
 	defer cancel()
 	rc, err := s.nexus.client.OpenArtifact(ctx, jobID, a.Name)
@@ -899,8 +954,11 @@ func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachme
 		return "", "copy failed"
 	}
 	hn, _ := io.ReadFull(f, head)
-	ct := http.DetectContentType(head[:hn])
-	if !attachableType(ct) {
+	ct := artifactContentType(a.Name, head[:hn])
+	// The defaults go by the sniffed content alone, so that a binary is
+	// not attached for its file name.
+	if !policy.MatchesAttach(a.Name) && !policy.MatchesAllowTypes(ct) &&
+		(!policy.IncludesDefaults() || !attachableType(http.DetectContentType(head[:hn]))) {
 		return "", ""
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
