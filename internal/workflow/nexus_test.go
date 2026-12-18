@@ -116,6 +116,8 @@ type fakeChat struct {
 	types     map[string]string // content type by uploaded filename
 	maxUpload int64
 	failPosts int
+	// onUpload, when set, runs at the start of each upload.
+	onUpload func()
 }
 
 func (c *fakeChat) PostMessage(context.Context, string, string, json.RawMessage) (int64, error) {
@@ -141,7 +143,13 @@ func (c *fakeChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.C
 func (c *fakeChat) MediaConfig(context.Context) (*domain.ChatMediaConfig, error) {
 	return &domain.ChatMediaConfig{Enabled: true, MaxUploadBytes: c.maxUpload, MaxAttachments: 10}, nil
 }
-func (c *fakeChat) UploadAttachment(_ context.Context, _, filename, contentType string, r io.Reader, size int64) (string, error) {
+func (c *fakeChat) UploadAttachment(ctx context.Context, _, filename, contentType string, r io.Reader, size int64) (string, error) {
+	if c.onUpload != nil {
+		c.onUpload()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("upload: %w", err)
+	}
 	b, err := io.ReadAll(r)
 	if err != nil || int64(len(b)) != size {
 		return "", fmt.Errorf("upload: read %d of %d bytes: %v", len(b), size, err)
@@ -490,6 +498,97 @@ func TestNexus_SubmitFailureAndSync(t *testing.T) {
 	item, moved, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID)
 	if err != nil || !moved || item.CurrentStepID != stepOK || !jobs[0].Settled {
 		t.Fatalf("sync after the end: item=%+v moved=%t jobs=%+v err=%v", item, moved, jobs, err)
+	}
+}
+
+func TestNexus_SupersededSubmitFailureIsNotRetried(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("422 bad spec one")
+	f.move(t, "trn_start")
+	const old, latest = "flow-wi_abc123-1", "flow-wi_abc123-2"
+	if j := f.job(t, old); j.State != domain.NexusJobSubmitFailed || j.Settled {
+		t.Fatalf("job 1 = %+v", j)
+	}
+
+	// The item is sent round again: job 2 replaces job 1.
+	f.nexus.submitErr = nil
+	f.move(t, "trn_back")
+	f.move(t, "trn_start")
+	if j := f.job(t, old); !j.Settled {
+		t.Fatalf("superseded job 1 not settled: %+v", j)
+	}
+	if j := f.job(t, latest); j.State != "pending" {
+		t.Fatalf("job 2 = %+v", j)
+	}
+
+	// Sync reads job 2 and leaves job 1 alone.
+	if _, _, _, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if len(f.nexus.submitted) != 1 || f.nexus.submitted[0]["id"] != latest {
+		t.Fatalf("submitted = %v", f.nexus.submitted)
+	}
+	if e := stringField(f.itemNow(t).Fields, "last_hook_error"); e != "" {
+		t.Fatalf("last_hook_error = %q", e)
+	}
+}
+
+func TestNexus_SyncSettlesSupersededSubmitFailures(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("422 bad spec one")
+	f.move(t, "trn_start")
+	const old, latest = "flow-wi_abc123-1", "flow-wi_abc123-2"
+	f.nexus.submitErr = nil
+	f.move(t, "trn_back")
+	f.move(t, "trn_start")
+	// An item recorded before superseded jobs were settled at submit.
+	if _, err := f.svc.updateNexusJob(context.Background(), old, func(j *domain.NexusJob) { j.Settled = false }); err != nil {
+		t.Fatal(err)
+	}
+
+	f.nexus.submitErr = errors.New("would resubmit")
+	if _, _, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil || len(jobs) != 2 {
+		t.Fatalf("sync = %+v, %v", jobs, err)
+	}
+	if j := f.job(t, old); !j.Settled || j.State != domain.NexusJobSubmitFailed {
+		t.Fatalf("job 1 = %+v", j)
+	}
+	if len(f.nexus.submitted) != 1 || f.nexus.submitted[0]["id"] != latest {
+		t.Fatalf("submitted = %v", f.nexus.submitted)
+	}
+	if e := stringField(f.itemNow(t).Fields, "last_hook_error"); strings.Contains(e, old) || strings.Contains(e, "would resubmit") {
+		t.Fatalf("last_hook_error = %q", e)
+	}
+}
+
+func TestNexus_SyncSettleOutlivesTheCaller(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	a := f.nexus.artifact(job, "app.apk", bytes.Repeat([]byte("x"), 1024))
+	f.nexus.finish(job, "done", []domain.NexusArtifact{a})
+
+	// The caller goes away while the artifact is uploaded.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.chat.onUpload = cancel
+	_, _, _, _ = f.svc.SyncNexusJobs(ctx, f.item.ID)
+
+	if ctx.Err() == nil {
+		t.Fatal("upload never ran")
+	}
+	if len(f.chat.uploads) != 1 {
+		t.Fatalf("uploads = %d, want 1", len(f.chat.uploads))
+	}
+	notices := f.chat.all()
+	if len(notices) != 2 || len(notices[0].AttachmentIDs) != 1 {
+		t.Fatalf("notices = %+v", notices)
+	}
+	if j := f.job(t, job); !j.Settled {
+		t.Fatalf("job = %+v", j)
+	}
+	if w := f.itemNow(t); w.CurrentStepID != stepOK {
+		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepOK)
 	}
 }
 

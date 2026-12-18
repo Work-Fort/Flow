@@ -1091,6 +1091,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Path:        "/v1/items/{id}/sync",
 		Summary:     "Read the item's Nexus jobs once (submitting again a job that failed to submit) or its linked GitHub PR, and reconcile work item state",
 		Tags:        []string{"WorkItems"},
+		Middlewares: huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *IDPathInput) (*SyncWorkItemOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
@@ -1098,6 +1099,9 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		if hasJobs, err := svc.HasNexusJobs(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		} else if hasJobs {
+			// Settling a job copies its artifacts, which can take far longer
+			// than the server's write timeout.
+			extendDeadlines(ctx, workflow.NexusSyncBudget)
 			updated, transitioned, jobs, err := svc.SyncNexusJobs(ctx, input.ID)
 			if updated == nil {
 				return nil, mapDomainErr(err)
