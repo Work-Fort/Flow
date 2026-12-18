@@ -486,7 +486,7 @@ func TestSpawnWithProvider(t *testing.T) {
 }
 
 func TestMintersLearnTheRuntime(t *testing.T) {
-	for provider, want := range map[string]string{"": "acp", "work": "openai"} {
+	for provider, want := range map[string]string{"": "acp", "work": "native"} {
 		_, sock := newFakeEngine(t)
 		m := newFakeMinter("hive")
 		d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{m} })

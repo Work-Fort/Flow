@@ -97,7 +97,7 @@ func TestLocalRuntimeDefaults(t *testing.T) {
 	}
 	cfg, err := inject(t, localEnv(t, map[string]string{
 		"FLOW_LOCAL_WORKER_IMAGE":            "adjutant",
-		"FLOW_LOCAL_OPENAI_WORKER_IMAGE":     "adjutant-openai",
+		"FLOW_LOCAL_NATIVE_WORKER_IMAGE":     "adjutant-native",
 		"FLOW_LOCAL_FLOW_URL":                "http://flow:17200",
 		"FLOW_LOCAL_SHARKFIN_URL":            "http://sharkfin:16000",
 		"FLOW_LOCAL_SHARKFIN_ADMIN_KEY_FILE": keyFile,
@@ -113,11 +113,36 @@ func TestLocalRuntimeDefaults(t *testing.T) {
 	if d.Image != "adjutant" || d.NetworkID != "workfort-local" || d.WorkerSizing != (domain.WorkerSizing{Cores: 2, MemoryGiB: 4}) {
 		t.Errorf("defaults = %+v", d)
 	}
-	if p := d.AgentProviders; p == nil || p.APIImage != "adjutant-openai" || p.CredentialsFile {
+	if p := d.AgentProviders; p == nil || p.APIImage != "adjutant-native" || p.CredentialsFile {
 		t.Errorf("agent providers = %+v", p)
 	}
 	if want := map[string]string{"FLOW_URL": "http://flow:17200", "SHARKFIN_URL": "http://sharkfin:16000"}; !maps.Equal(d.Env, want) {
 		t.Errorf("env = %v", d.Env)
+	}
+}
+
+func TestLocalRuntimeNativeImage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"native":         {map[string]string{"FLOW_LOCAL_NATIVE_WORKER_IMAGE": "adjutant-native"}, "adjutant-native"},
+		"legacy":         {map[string]string{"FLOW_LOCAL_OPENAI_WORKER_IMAGE": "adjutant-openai"}, "adjutant-openai"},
+		"native wins":    {map[string]string{"FLOW_LOCAL_NATIVE_WORKER_IMAGE": "adjutant-native", "FLOW_LOCAL_OPENAI_WORKER_IMAGE": "adjutant-openai"}, "adjutant-native"},
+		"blank native":   {map[string]string{"FLOW_LOCAL_NATIVE_WORKER_IMAGE": " ", "FLOW_LOCAL_OPENAI_WORKER_IMAGE": "adjutant-openai"}, "adjutant-openai"},
+		"neither is set": {map[string]string{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{"FLOW_LOCAL_WORKER_IMAGE": "adjutant"}
+			maps.Copy(env, tc.env)
+			cfg, err := inject(t, localEnv(t, env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.WorkerDefaults.AgentProviders.APIImage; got != tc.want {
+				t.Errorf("APIImage = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

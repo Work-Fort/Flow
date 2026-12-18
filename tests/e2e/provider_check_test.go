@@ -29,7 +29,7 @@ func TestProviderTest(t *testing.T) {
 		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+state),
 		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=",
 			"--worker-runtime=local", "--seed-file", writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL),
-			"--local-engine-socket", sock, "--local-openai-worker-image", seedWorkerImg))
+			"--local-engine-socket", sock, "--local-native-worker-image", seedWorkerImg))
 	defer env.Cleanup(t)
 	human := harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "workfort-local", nil))
 
@@ -74,7 +74,7 @@ func TestProviderTest(t *testing.T) {
 	if first.files["/run/workfort/provider/api-key"] != key || !strings.Contains(first.files["/run/workfort/network/proxy.env"], "HTTPS_PROXY=http://proxy.invalid:3128\n") || len(first.files) != 2 {
 		t.Errorf("%d files", len(first.files))
 	}
-	if !slices.Contains(first.Env, "ADJUTANT_OPENAI_MODEL=qwen") || !slices.Contains(second.Env, "ADJUTANT_OPENAI_MODEL=other") {
+	if !slices.Contains(first.Env, "ADJUTANT_NATIVE_MODEL=qwen") || !slices.Contains(second.Env, "ADJUTANT_NATIVE_MODEL=other") {
 		t.Errorf("env = %v and %v", first.Env, second.Env)
 	}
 	for _, v := range first.Env {

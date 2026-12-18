@@ -37,12 +37,12 @@ type KeyMinter interface {
 // Agent runtimes of a worker, as Hive names them.
 const (
 	runtimeACP    = "acp"    // adjutant-acp
-	runtimeOpenAI = "openai" // adjutant-openai, which agent providers need
+	runtimeNative = "native" // adjutant-native, which agent providers need
 )
 
 func workerRuntime(spec domain.WorkerSpec) string {
 	if spec.AgentProvider != "" {
-		return runtimeOpenAI
+		return runtimeNative
 	}
 	return runtimeACP
 }

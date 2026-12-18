@@ -87,7 +87,8 @@ func NewCmd() *cobra.Command {
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
 	flags.String("local-network", docker.DefaultNetwork, "Container network local workers join")
 	flags.String("local-worker-image", "", "OCI image of adjutant-acp for local workers (an instance's runtime config may override it)")
-	flags.String("local-openai-worker-image", "", "OCI image of adjutant-openai, for local workers whose agent provider has an API key (an instance's runtime config may override it)")
+	flags.String("local-native-worker-image", "", "OCI image of adjutant-native, for local workers whose agent provider has an API key (an instance's runtime config may override it)")
+	flags.String("local-openai-worker-image", "", "Deprecated: use --local-native-worker-image. Fallback image of local workers whose agent provider has an API key")
 	flags.String("local-tools-volume", docker.DefaultToolsVolume, "Volume with agent tool binaries, mounted read-only into local workers (empty disables it)")
 	flags.String("local-tools-mount", docker.DefaultToolsMount, "Where --local-tools-volume is mounted in local workers")
 	flags.Int("local-max-workers", docker.DefaultMaxWorkers, "Maximum number of concurrently running local workers")
@@ -166,7 +167,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-image", "nexus-worker-shares", workerResourcesKey,
 		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
-		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
+		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-native-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",

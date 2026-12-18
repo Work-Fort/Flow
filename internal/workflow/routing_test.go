@@ -19,7 +19,7 @@ import (
 const hiveCandidates = `{"agent_id":"agt_1","canonical_model":"opus","strategy":"drain_soonest_reset","candidates":[
  {"id":"claude-a:opus","tier":"subscription","credential_source":"auth_share","allot":{"provider":"anthropic","account":"claude-a","group":"max"},"profile":{"account":"claude-a","account_kind":"subscription","runtime":"claude-acp","harness":"claude","provider":"anthropic","model":"opus","credential_ref":"workfort-auth-claude","settings":{"effort":"high"},"future_profile_field":"keep"},"future_field":"keep-me"},
  {"id":"claude-b:opus","tier":"subscription","credential_source":"auth_share","allot":{"provider":"anthropic","account":"claude-b","group":"max"},"profile":{"account":"claude-b","runtime":"claude-acp","provider":"anthropic","model":"opus","credential_ref":"workfort-auth-claude-b"}},
- {"id":"or:opus","tier":"overflow","credential_source":"secret","allot":{"provider":"openrouter","account":"or","group":"payg"},"profile":{"account":"or","runtime":"openai","provider":"openrouter","model":"anthropic/claude-opus","base_url":"https://or.example","credential_ref":"openrouter-key"}}]}`
+ {"id":"or:opus","tier":"overflow","credential_source":"secret","allot":{"provider":"openrouter","account":"or","group":"payg"},"profile":{"account":"or","runtime":"native","provider":"openrouter","model":"anthropic/claude-opus","base_url":"https://or.example","credential_ref":"openrouter-key"}}]}`
 
 type fakeResolver struct {
 	mu   sync.Mutex
@@ -142,7 +142,7 @@ func (f *routingFixture) restartFlow(async bool) {
 	f.svc.workers.defaults = WorkerDefaults{Image: "acp", Shares: []string{"workfort-auth-claude", "tools"},
 		Env:            map[string]string{"FLOW_URL": "http://flow"},
 		Routing:        &RoutingDefaults{Resolver: f.hive, Selector: f.allot},
-		ImageByRuntime: map[string]string{"openai": "adjutant-openai", "claude-acp": "adjutant-acp"}}
+		ImageByRuntime: map[string]string{"native": "adjutant-native", "claude-acp": "adjutant-acp"}}
 }
 
 // spawnedPayload returns the latest worker_spawned payload of an item.
@@ -237,11 +237,11 @@ func TestRouting_AvoidColdStartIsForwarded(t *testing.T) {
 }
 
 func TestRouting_OverflowSecretCandidate(t *testing.T) {
-	f := newRoutingFixture(t, `{"image_by_runtime":{"openai":"instance-openai"}}`)
+	f := newRoutingFixture(t, `{"image_by_runtime":{"native":"instance-native"}}`)
 	f.allot.answer = selectID("or:opus")
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	s := f.spec(t, "wi_a")
-	if !slices.Equal(s.Shares, []string{"tools"}) || s.Image != "instance-openai" || s.Env[envAllotAccount] != "or" {
+	if !slices.Equal(s.Shares, []string{"tools"}) || s.Image != "instance-native" || s.Env[envAllotAccount] != "or" {
 		t.Errorf("shares = %v, image = %s, env = %v", s.Shares, s.Image, s.Env)
 	}
 	if p := spawnedPayload(t, f.store, "wi_a"); p["tier"] != "overflow" || p["candidate_id"] != "or:opus" {
@@ -252,7 +252,7 @@ func TestRouting_OverflowSecretCandidate(t *testing.T) {
 	g := newRoutingFixture(t, `{"credential_source_shares":{"openrouter-key":"or-secret-share"},"routing_shares":["tools2"]}`)
 	g.allot.answer = selectID("or:opus")
 	g.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
-	if s := g.spec(t, "wi_a"); !slices.Equal(s.Shares, []string{"tools2", "or-secret-share"}) || s.Image != "adjutant-openai" {
+	if s := g.spec(t, "wi_a"); !slices.Equal(s.Shares, []string{"tools2", "or-secret-share"}) || s.Image != "adjutant-native" {
 		t.Errorf("shares = %v, image = %s", s.Shares, s.Image)
 	}
 }
@@ -417,7 +417,7 @@ func TestRouting_FailoverCap(t *testing.T) {
 	f := newRoutingFixture(t, `{}`)
 	var cands []string
 	for i := range maxRoutingFailovers + 2 {
-		cands = append(cands, fmt.Sprintf(`{"id":"acct-%d:m","tier":"subscription","credential_source":"secret","allot":{"provider":"p","account":"acct-%d","group":"g"},"profile":{"runtime":"openai","model":"m"}}`, i, i))
+		cands = append(cands, fmt.Sprintf(`{"id":"acct-%d:m","tier":"subscription","credential_source":"secret","allot":{"provider":"p","account":"acct-%d","group":"g"},"profile":{"runtime":"native","model":"m"}}`, i, i))
 	}
 	f.hive.set = `{"strategy":"s","candidates":[` + strings.Join(cands, ",") + `]}`
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
@@ -488,7 +488,7 @@ func TestRouting_LocalProvidersUntouched(t *testing.T) {
 	if len(hive.reqs) != 0 {
 		t.Errorf("hive was asked in local mode: %+v", hive.reqs)
 	}
-	if s := f.spec(t, "wi_a"); s.AgentProvider != "work" || s.Env["ADJUTANT_ANTHROPIC_MODEL"] != "m2" || s.Routing != nil {
+	if s := f.spec(t, "wi_a"); s.AgentProvider != "work" || s.Env["ADJUTANT_NATIVE_MODEL"] != "m2" || s.Routing != nil {
 		t.Errorf("spec = %+v", s)
 	}
 }

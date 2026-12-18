@@ -101,13 +101,19 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 		return fmt.Errorf("--local-* flags: %w", err)
 	}
 	cfg.Workers = drv
+	// --local-openai-worker-image is a deprecated fallback until every
+	// deployment sets --local-native-worker-image.
+	apiImage := viperTrimmed("local-native-worker-image")
+	if apiImage == "" {
+		apiImage = viperTrimmed("local-openai-worker-image")
+	}
 	cfg.WorkerDefaults = workflow.WorkerDefaults{
 		Image:        dcfg.Image,
 		Env:          localWorkerEnv(stored),
 		NetworkID:    dcfg.Network,
 		WorkerSizing: sizing,
 		AgentProviders: &workflow.AgentProviderConfig{
-			APIImage:        viperTrimmed("local-openai-worker-image"),
+			APIImage:        apiImage,
 			CredentialsFile: dcfg.ModelCredentialsFile != "",
 		},
 	}
@@ -130,7 +136,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 	for _, m := range minters {
 		services = append(services, m.Service())
 	}
-	log.Info("local worker runtime enabled", "socket", dcfg.SocketPath, "network", dcfg.Network, "image", dcfg.Image, "openai_image", cfg.WorkerDefaults.AgentProviders.APIImage,
+	log.Info("local worker runtime enabled", "socket", dcfg.SocketPath, "network", dcfg.Network, "image", dcfg.Image, "native_image", cfg.WorkerDefaults.AgentProviders.APIImage,
 		"max_workers", dcfg.MaxWorkers, "key_services", services)
 	return nil
 }

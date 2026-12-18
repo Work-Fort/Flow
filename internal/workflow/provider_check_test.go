@@ -128,8 +128,8 @@ func TestProviderTest_Spec(t *testing.T) {
 	}
 	s := ft.specs[0]
 	if want := map[string]string{
-		"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_OPENAI_MODEL": "other", "ADJUTANT_LOCAL_MODE": "true",
-		"ADJUTANT_OPENAI_BASE_URL": "http://localhost:1/mac", "ADJUTANT_OPENAI_API_KEY_FILE": providerKeyPath, "ADJUTANT_PROXY_FILE": proxyFilePath,
+		"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_NATIVE_MODEL": "other", "ADJUTANT_LOCAL_MODE": "true",
+		"ADJUTANT_NATIVE_BASE_URL": "http://localhost:1/mac", "ADJUTANT_NATIVE_API_KEY_FILE": providerKeyPath, "ADJUTANT_PROXY_FILE": proxyFilePath,
 	}; !maps.Equal(s.Env, want) {
 		t.Errorf("env = %v", s.Env)
 	}
