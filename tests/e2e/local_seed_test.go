@@ -45,10 +45,18 @@ type localEngine struct {
 	owners  map[string]int    // user IDs by path
 	started bool
 
-	starts   int
-	exitCode *int           // set once the worker has exited
-	volumes  map[string]int // number of the creation, by name
-	created  int            // volumes created so far
+	starts    int
+	exitCode  *int                         // set once the worker has exited
+	volumes   map[string]int               // number of the creation, by name
+	volLabels map[string]map[string]string // by name
+	created   int                          // volumes created so far
+	mounts    []string                     // the worker's, as source:target
+	owned     map[string]int               // user IDs of the worker's directories, by path
+
+	// inits are the sign-in volumes that a container, which never ran, gave
+	// to the worker's user, as path:uid. initLive is such a container.
+	inits    []string
+	initLive bool
 
 	test     *providerTestContainer // nil when there is none
 	tests    []*providerTestContainer
@@ -144,7 +152,7 @@ func startLocalEngine(t *testing.T) (*localEngine, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &localEngine{volumes: map[string]int{}}
+	e := &localEngine{volumes: map[string]int{}, volLabels: map[string]map[string]string{}}
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: e}}
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -169,20 +177,65 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/images/"):
 		reply(http.StatusOK, `{"Config":{"User":"1000:1000"}}`)
 	case path == "/volumes/create":
-		var b struct{ Name string }
+		var b struct {
+			Name   string
+			Labels map[string]string
+		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		if e.volumes[b.Name] == 0 {
 			e.created++
 			e.volumes[b.Name] = e.created
+			e.volLabels[b.Name] = b.Labels
 		}
 		reply(http.StatusCreated, `{}`)
-	case path == "/containers/json":
+	case path == "/volumes" && r.Method == http.MethodGet:
+		var f struct{ Label []string }
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)
 		list := []map[string]any{}
-		if e.test != nil && strings.Contains(r.URL.Query().Get("filters"), testLabel) {
+		for name, labels := range e.volLabels {
+			match := true
+			for _, l := range f.Label {
+				k, v, hasValue := strings.Cut(l, "=")
+				got, ok := labels[k]
+				match = match && ok && (!hasValue || got == v)
+			}
+			if _, exists := e.volumes[name]; match && exists {
+				list = append(list, map[string]any{"Name": name, "Labels": labels})
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"Volumes": list})
+		reply(http.StatusOK, string(body))
+	case path == "/containers/json":
+		var f struct{ Volume []string }
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)
+		list := []map[string]any{}
+		switch {
+		case len(f.Volume) > 0:
+			for _, m := range e.mounts {
+				if e.started && strings.HasPrefix(m, f.Volume[0]+":") {
+					list = append(list, map[string]any{"Id": "cid", "Names": []string{"/worker"}})
+				}
+			}
+		case e.test != nil && strings.Contains(r.URL.Query().Get("filters"), testLabel):
 			list = append(list, map[string]any{"Id": "tid", "Labels": e.test.Labels})
 		}
 		body, _ := json.Marshal(list)
 		reply(http.StatusOK, string(body))
+	case path == "/containers/create" && strings.HasPrefix(r.URL.Query().Get("name"), "workfort-signin-init-"):
+		e.initLive = true
+		reply(http.StatusCreated, `{"Id":"iid"}`)
+	case path == "/containers/iid/archive":
+		for tr := tar.NewReader(r.Body); ; {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			e.inits = append(e.inits, fmt.Sprintf("/%s:%d", h.Name, h.Uid))
+		}
+		reply(http.StatusOK, `{}`)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/workfort-signin-init-"):
+		e.initLive = false
+		w.WriteHeader(http.StatusNoContent)
 	case path == "/containers/create" && strings.HasPrefix(r.URL.Query().Get("name"), "workfort-provider-test-"):
 		e.test = &providerTestContainer{files: map[string]string{}}
 		_ = json.NewDecoder(r.Body).Decode(e.test)
@@ -192,13 +245,19 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Image      string
 			Env        []string
-			HostConfig struct{ ExtraHosts []string }
+			HostConfig struct {
+				ExtraHosts []string
+				Mounts     []struct{ Source, Target string }
+			}
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		e.image, e.env, e.hosts = b.Image, b.Env, b.HostConfig.ExtraHosts
+		e.image, e.env, e.hosts, e.mounts = b.Image, b.Env, b.HostConfig.ExtraHosts, nil
+		for _, m := range b.HostConfig.Mounts {
+			e.mounts = append(e.mounts, m.Source+":"+m.Target)
+		}
 		reply(http.StatusCreated, `{"Id":"cid"}`)
 	case path == "/containers/cid/archive":
-		e.secrets, e.owners = map[string]string{}, map[string]int{}
+		e.secrets, e.owners, e.owned = map[string]string{}, map[string]int{}, map[string]int{}
 		tr := tar.NewReader(r.Body)
 		for {
 			h, err := tr.Next()
@@ -206,6 +265,9 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			data, _ := io.ReadAll(tr)
+			if h.Typeflag == tar.TypeDir {
+				e.owned["/"+h.Name] = h.Uid
+			}
 			e.secrets["/"+h.Name], e.owners["/"+h.Name] = string(data), h.Uid
 		}
 		reply(http.StatusOK, `{}`)
@@ -214,7 +276,13 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.starts++
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/volumes/"):
-		delete(e.volumes, strings.TrimPrefix(path, "/volumes/"))
+		name := strings.TrimPrefix(path, "/volumes/")
+		if e.started && slices.ContainsFunc(e.mounts, func(m string) bool { return strings.HasPrefix(m, name+":") }) {
+			reply(http.StatusConflict, `{"message":"volume is in use"}`)
+			return
+		}
+		delete(e.volumes, name)
+		delete(e.volLabels, name)
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(path, "/stop") && e.started:
 		w.WriteHeader(http.StatusNotModified)

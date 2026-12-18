@@ -63,9 +63,12 @@ func TestAgentProviderPatch(t *testing.T) {
 		"bearer gateway":      {"anthropic", m{"name": "work", "model": "claude", "secret": key, "url": "https://gw.example", "auth": "bearer"}, ""},
 		"keyless gateway":     {"anthropic", m{"name": "work", "model": "claude", "url": "http://localhost:8080"}, ""},
 		"local":               {"openai_compatible", m{"name": "My Mac", "model": "qwen3:32b", "url": "http://localhost:11434/v1"}, ""},
-		"antigravity":         {"antigravity", m{}, "not supported yet"},
-		"copilot":             {"github_copilot", m{}, "not supported yet"},
-		"claude":              {"claude", m{}, "kind must be"},
+		"sign-in, secret":     {"claude", m{"name": "n", "model": "c", "secret": key}, "do not accept a secret"},
+		"sign-in, url":        {"antigravity", m{"name": "n", "model": "c", "url": "http://h"}, "not base_url"},
+		"sign-in, auth":       {"github_copilot", m{"name": "n", "model": "c", "auth": "bearer"}, "not auth"},
+		"sign-in, ca":         {"claude", m{"name": "n", "model": "c", "ca": cert}, "not ca_cert"},
+		"sign-in, no model":   {"claude", m{"name": "n"}, "model is required"},
+		"unknown kind":        {"gemini", m{}, "kind must be"},
 		"no kind":             {"", m{}, "kind must be"},
 		"no name":             {"anthropic", m{"model": "c", "secret": key}, "name is required"},
 		"name like an id":     {"anthropic", m{"name": "prv_1", "model": "c", "secret": key}, "name must not start"},
@@ -121,6 +124,63 @@ func TestAgentProviderPatch(t *testing.T) {
 				t.Error("formatting reveals the secret")
 			}
 		})
+	}
+}
+
+func TestAgentProvider_SignInKinds(t *testing.T) {
+	for _, kind := range []AgentProviderKind{AgentProviderClaude, AgentProviderAntigravity, AgentProviderGitHubCopilot} {
+		t.Run(string(kind), func(t *testing.T) {
+			name, model := "sub", "m"
+			p := &AgentProvider{ID: "prv_1", Kind: kind}
+			if err := (&AgentProviderPatch{Name: &name, Model: &model}).Apply(p); err != nil {
+				t.Fatal(err)
+			}
+			if !kind.IsSignIn() || kind.InitialStatus() != AgentProviderSignInRequired || p.SignInVolumeName() != "workfort-signin-prv_1" {
+				t.Errorf("sign-in = %v, initial status = %s, volume = %q", kind.IsSignIn(), kind.InitialStatus(), p.SignInVolumeName())
+			}
+			si, ok := kind.SignIn()
+			if !ok || si.ACPMode == "" || si.ModelEnv == "" || !strings.HasPrefix(si.Mount, "/state/") || len(si.IsolatedSubfolders) == 0 {
+				t.Errorf("settings = %+v, %v", si, ok)
+			}
+			// Renaming or a new model does not make a new generation or change
+			// the status: only signing in does.
+			p.Status = AgentProviderSignInRequired
+			name, model = "renamed", "m2"
+			if err := (&AgentProviderPatch{Name: &name, Model: &model}).Apply(p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Generation != 0 || p.Status != AgentProviderSignInRequired || p.Name != name || p.Model != model {
+				t.Errorf("after update = %+v", p)
+			}
+		})
+	}
+	for _, kind := range []AgentProviderKind{AgentProviderAnthropic, AgentProviderOpenAICompatible} {
+		p := &AgentProvider{ID: "prv_1", Kind: kind}
+		if _, ok := kind.SignIn(); ok || kind.IsSignIn() || kind.InitialStatus() != AgentProviderReady || p.SignInVolumeName() != "" {
+			t.Errorf("%s is treated as a sign-in kind", kind)
+		}
+	}
+}
+
+func TestAgentProvider_SignInTable(t *testing.T) {
+	want := map[AgentProviderKind][3]string{
+		AgentProviderClaude:        {"claude", "ANTHROPIC_MODEL", "/state/claude"},
+		AgentProviderAntigravity:   {"agy", "AGY_CLI_MODEL", "/state/gemini"},
+		AgentProviderGitHubCopilot: {"copilot", "COPILOT_MODEL", "/state/copilot"},
+	}
+	for kind, w := range want {
+		si, _ := kind.SignIn()
+		if got := [3]string{si.ACPMode, si.ModelEnv, si.Mount}; got != w {
+			t.Errorf("%s = %v, want %v", kind, got, w)
+		}
+		for _, sub := range si.IsolatedSubfolders {
+			if strings.HasPrefix(sub, "/") || strings.Contains(sub, "..") {
+				t.Errorf("%s: subfolder %q must be relative", kind, sub)
+			}
+		}
+	}
+	if c, _ := AgentProviderGitHubCopilot.SignIn(); c.Env["ADJUTANT_COPILOT_CONFIG_DIR"] != "/state/copilot" {
+		t.Errorf("copilot env = %v", c.Env)
 	}
 }
 

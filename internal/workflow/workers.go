@@ -602,13 +602,18 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	if provider != nil {
 		var settings map[string]string
 		settings, files = providerEnv(provider)
-		image = d.AgentProviders.APIImage
+		if !provider.Kind.IsSignIn() {
+			image = d.AgentProviders.APIImage // sign-in kinds run adjutant-acp
+		}
 		// An operator's daemon ADJUTANT_ACP_MODE pin must not fight the
 		// local agent provider.
 		delete(env, envACPMode)
 		maps.Copy(env, settings)
 	}
 	maps.Copy(env, cfg.Env)
+	if provider != nil && provider.Kind.IsSignIn() {
+		stripSignInEnv(env, provider)
+	}
 	env["FLOW_WORK_ITEM_ID"] = item.ID
 	env["FLOW_INSTANCE_ID"] = item.InstanceID
 
@@ -640,6 +645,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	}
 	if provider != nil {
 		spec.AgentProvider, spec.AgentProviderID, spec.AgentProviderGeneration = provider.Name, provider.ID, provider.Generation
+		spec.SignIn = signInWorker(provider, true)
 	}
 	return spec
 }

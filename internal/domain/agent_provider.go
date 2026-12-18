@@ -17,9 +17,12 @@ import (
 type AgentProviderKind string
 
 const (
+	// API-key kinds: workers run adjutant-native with the stored key.
 	AgentProviderAnthropic        AgentProviderKind = "anthropic"
 	AgentProviderOpenAICompatible AgentProviderKind = "openai_compatible"
-	// Known, but refused for now: they need a sign-in instead of an API key.
+	// Sign-in kinds: workers run the vendor's own CLI under adjutant-acp, which
+	// signs in, and refreshes its sign-in, in a volume that Flow never reads.
+	AgentProviderClaude        AgentProviderKind = "claude"
 	AgentProviderAntigravity   AgentProviderKind = "antigravity"
 	AgentProviderGitHubCopilot AgentProviderKind = "github_copilot"
 )
@@ -27,12 +30,92 @@ const (
 // Validate accepts the kinds that can be added.
 func (k AgentProviderKind) Validate() error {
 	switch k {
-	case AgentProviderAnthropic, AgentProviderOpenAICompatible:
+	case AgentProviderAnthropic, AgentProviderOpenAICompatible, AgentProviderClaude, AgentProviderAntigravity, AgentProviderGitHubCopilot:
 		return nil
-	case AgentProviderAntigravity, AgentProviderGitHubCopilot:
-		return fmt.Errorf("%w: kind %s is not supported yet", ErrValidation, k)
 	}
-	return fmt.Errorf("%w: kind must be %s or %s", ErrValidation, AgentProviderAnthropic, AgentProviderOpenAICompatible)
+	return fmt.Errorf("%w: kind must be one of %s, %s, %s, %s or %s", ErrValidation,
+		AgentProviderAnthropic, AgentProviderOpenAICompatible, AgentProviderClaude, AgentProviderAntigravity, AgentProviderGitHubCopilot)
+}
+
+// IsSignIn reports whether workers of this kind use a sign-in instead of an
+// API key.
+func (k AgentProviderKind) IsSignIn() bool {
+	_, ok := signInKinds[k]
+	return ok
+}
+
+// InitialStatus is the status of a new provider of this kind: a sign-in
+// provider is not usable until someone has signed in.
+func (k AgentProviderKind) InitialStatus() AgentProviderStatus {
+	if k.IsSignIn() {
+		return AgentProviderSignInRequired
+	}
+	return AgentProviderReady
+}
+
+// SignIn returns how workers of a sign-in kind run; ok is false for API-key
+// kinds.
+func (k AgentProviderKind) SignIn() (s SignInSettings, ok bool) {
+	s, ok = signInKinds[k]
+	return s, ok
+}
+
+// SignInSettings say how a worker of a sign-in kind runs. Flow never reads
+// what is in the sign-in volume.
+type SignInSettings struct {
+	// ACPMode is the worker's ADJUTANT_ACP_MODE.
+	ACPMode string
+	// ModelEnv names the variable that chooses the model.
+	ModelEnv string
+	// Mount is where the provider's shared, writable sign-in volume is.
+	Mount string
+	// IsolatedSubfolders, relative to Mount, get a fresh volume per worker so
+	// that workers sharing a sign-in never share session records.
+	IsolatedSubfolders []string
+	// Env is added to the worker's environment.
+	Env map[string]string
+}
+
+// signInKinds is the one table of the sign-in kinds (agreed with Adjutant in
+// #flow#1051). Everything else that is in the volume stays shared.
+var signInKinds = map[AgentProviderKind]SignInSettings{
+	AgentProviderClaude: {
+		ACPMode: "claude", ModelEnv: "ANTHROPIC_MODEL", Mount: "/state/claude",
+		IsolatedSubfolders: []string{"projects", "sessions", "session-env", "shell-snapshots"},
+	},
+	AgentProviderAntigravity: {
+		ACPMode: "agy", ModelEnv: "AGY_CLI_MODEL", Mount: "/state/gemini",
+		IsolatedSubfolders: []string{
+			"antigravity-cli/brain", "antigravity-cli/conversations", "antigravity-cli/annotations",
+			"antigravity-cli/implicit", "antigravity-cli/log", "antigravity-cli/crashes", "config/projects",
+		},
+	},
+	AgentProviderGitHubCopilot: {
+		ACPMode: "copilot", ModelEnv: "COPILOT_MODEL", Mount: "/state/copilot",
+		IsolatedSubfolders: []string{"session-state", "logs"},
+		Env:                map[string]string{"ADJUTANT_COPILOT_CONFIG_DIR": "/state/copilot"},
+	},
+}
+
+// SignInStrippedEnv are variables that would make a worker overwrite the shared
+// sign-in with a file of its own. Workers of sign-in providers never get them.
+var SignInStrippedEnv = []string{
+	"ADJUTANT_CLAUDE_CREDENTIALS_FILE",
+	"ADJUTANT_GEMINI_TOKEN_FILE",
+	"ADJUTANT_COPILOT_GITHUB_TOKEN_FILE",
+	"COPILOT_GITHUB_TOKEN",
+}
+
+// SignInVolumePrefix starts the name of every sign-in volume.
+const SignInVolumePrefix = "workfort-signin-"
+
+// SignInVolumeName returns the provider's sign-in volume, or "" for API-key
+// kinds.
+func (a *AgentProvider) SignInVolumeName() string {
+	if !a.Kind.IsSignIn() {
+		return ""
+	}
+	return SignInVolumePrefix + a.ID
 }
 
 // AgentProviderAuth says how a worker sends the API key to an anthropic
@@ -52,6 +135,9 @@ const (
 	// that it has not rejected it since the last change or successful test.
 	AgentProviderReady       AgentProviderStatus = "ready"
 	AgentProviderKeyRejected AgentProviderStatus = "key_rejected"
+	// AgentProviderSignInRequired means that a sign-in provider has no sign-in,
+	// or that its sign-in was rejected.
+	AgentProviderSignInRequired AgentProviderStatus = "sign_in_required"
 )
 
 // ProviderTestResult is the outcome of testing an agent provider.
@@ -167,8 +253,10 @@ func (p *AgentProviderPatch) Apply(a *AgentProvider) error {
 	if p.Secret != nil {
 		next.Secret = *p.Secret
 	}
-	// The same key counts as new: the account behind it may work again.
-	if p.Secret != nil || next.BaseURL != a.BaseURL || next.Auth != a.Auth || next.CACert != a.CACert {
+	// The same key counts as new: the account behind it may work again. A
+	// sign-in provider has nothing of that kind: only signing in again makes a
+	// new generation.
+	if !next.Kind.IsSignIn() && (p.Secret != nil || next.BaseURL != a.BaseURL || next.Auth != a.Auth || next.CACert != a.CACert) {
 		next.Generation++
 		next.Status = AgentProviderReady
 	}
@@ -192,6 +280,9 @@ func (a *AgentProvider) validate() error {
 	if err := ValidateAgentModel(a.Model); err != nil {
 		return err
 	}
+	if a.Kind.IsSignIn() {
+		return a.validateSignIn()
+	}
 	if a.BaseURL != "" {
 		if err := checkProviderURL(a.BaseURL); err != nil {
 			return err
@@ -210,6 +301,22 @@ func (a *AgentProvider) validate() error {
 		return fmt.Errorf("%w: secret is required for %s without a custom base_url", ErrValidation, a.Kind)
 	}
 	return checkAPIKey(a.Secret.Reveal())
+}
+
+// validateSignIn refuses the settings that only API-key kinds have.
+func (a *AgentProvider) validateSignIn() error {
+	if a.Secret != "" {
+		return fmt.Errorf("%w: %s providers do not accept a secret; sign in with the vendor's CLI instead", ErrValidation, a.Kind)
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{{"base_url", a.BaseURL != ""}, {"auth", a.Auth != ""}, {"ca_cert", a.CACert != ""}} {
+		if f.set {
+			return fmt.Errorf("%w: %s providers take only name, kind and model, not %s; company proxy and certificates come from /v1/agent-network", ErrValidation, a.Kind, f.name)
+		}
+	}
+	return nil
 }
 
 // usesAnthropicAPI reports whether a valid BaseURL means Anthropic's own API.

@@ -9,7 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/log"
 
@@ -97,10 +100,54 @@ func (s *Service) AddAgentProvider(ctx context.Context, kind domain.AgentProvide
 	if err := settings.Apply(p); err != nil {
 		return nil, err
 	}
+	vols := s.signInVolumes()
+	if si := signInWorker(p, false); si != nil && vols != nil {
+		if err := vols.CreateSignInVolume(ctx, p.ID, *si); err != nil {
+			s.removeSignInVolume(ctx, vols, si.Volume) // it may exist in part
+			return nil, fmt.Errorf("create sign-in volume: %w", err)
+		}
+	}
 	if err := s.store.CreateAgentProvider(ctx, p); err != nil {
+		if v := p.SignInVolumeName(); v != "" && vols != nil {
+			s.removeSignInVolume(ctx, vols, v)
+		}
 		return nil, err
 	}
 	s.agentProviderChanged(ctx, domain.AuditEventAgentProviderAdded, p, actor)
+	return p, nil
+}
+
+// signInVolumes returns the runtime's sign-in volumes, or nil if it keeps none.
+func (s *Service) signInVolumes() domain.SignInVolumeManager {
+	if s.workers == nil {
+		return nil
+	}
+	v, _ := s.workers.launcher.(domain.SignInVolumeManager)
+	return v
+}
+
+// removeSignInVolume removes a sign-in volume whose provider is gone, or never
+// came to be. A failure leaves the volume, which carries Flow's labels, behind.
+func (s *Service) removeSignInVolume(ctx context.Context, vols domain.SignInVolumeManager, volume string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := vols.RemoveSignInVolume(ctx, volume); err != nil {
+		log.Warn("sign-in volume not removed", "volume", volume, "err", err)
+	}
+}
+
+// MarkAgentProviderSignedIn records that someone signed a sign-in provider in.
+// That starts a new generation, which is ready, and the work that waited for the
+// sign-in starts again.
+func (s *Service) MarkAgentProviderSignedIn(ctx context.Context, id, actor string) (*domain.AgentProvider, error) {
+	if err := s.requireProviderChanges(); err != nil {
+		return nil, err
+	}
+	p, err := s.store.MarkAgentProviderSignedIn(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.agentProviderChanged(ctx, domain.AuditEventAgentProviderSignedIn, p, actor)
 	return p, nil
 }
 
@@ -158,8 +205,17 @@ func (s *Service) RemoveAgentProvider(ctx context.Context, id, actor string) err
 	if err := s.requireUnreferenced(ctx, p.Name, p.ID, p.Name); err != nil {
 		return err
 	}
+	volume, vols := p.SignInVolumeName(), s.signInVolumes()
+	if volume != "" && vols != nil {
+		if err := vols.CheckSignInVolumeUnused(ctx, volume); err != nil {
+			return err
+		}
+	}
 	if err := s.store.DeleteAgentProvider(ctx, id); err != nil {
 		return err
+	}
+	if volume != "" && vols != nil {
+		s.removeSignInVolume(ctx, vols, volume)
 	}
 	s.agentProviderChanged(ctx, domain.AuditEventAgentProviderRemoved, p, actor)
 	return nil
@@ -179,11 +235,17 @@ func spawnedProvider(spawned *domain.AuditEvent) (id string, generation int64) {
 }
 
 // requeueRejectedWorker handles the death of a worker whose provider rejected
-// its key: the item keeps its workspace and waits for a new key, or starts again
-// at once if the provider has changed since the worker started. It runs on the
-// item's op queue.
+// its key or sign-in: the item keeps its workspace and waits for a new key or
+// sign-in, or starts again at once if the provider has changed since the worker
+// started. It runs on the item's op queue.
 func (s *Service) requeueRejectedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, p deathPayload, providerID string, generation int64) {
-	marked, err := s.store.SetAgentProviderStatus(ctx, providerID, generation, domain.AgentProviderKeyRejected)
+	prov, perr := s.store.GetAgentProvider(ctx, providerID)
+	signIn := perr == nil && prov.Kind.IsSignIn()
+	status, event := domain.AgentProviderKeyRejected, domain.AuditEventAgentProviderKeyRejected
+	if signIn {
+		status, event = domain.AgentProviderSignInRequired, domain.AuditEventAgentProviderSignInRequired
+	}
+	marked, err := s.store.SetAgentProviderStatus(ctx, providerID, generation, status)
 	if err != nil {
 		log.Warn("agent provider not marked as rejected; will retry", "work_item", item.ID, "err", err)
 		return // nothing is recorded yet, so the sweep comes back
@@ -205,17 +267,45 @@ func (s *Service) requeueRejectedWorker(ctx context.Context, inst *domain.Workfl
 	}
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerExited, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
-	log.Warn("agent provider rejected the key of a worker", "work_item", item.ID, "agent_provider", providerID, "replaced_meanwhile", cause == nil)
-	if marked {
-		payload := map[string]any{"agent_provider_id": providerID, "work_item_id": item.ID}
-		if prov, err := s.store.GetAgentProvider(ctx, providerID); err == nil {
+	log.Warn("agent provider rejected the key or sign-in of a worker", "work_item", item.ID, "agent_provider", providerID, "replaced_meanwhile", cause == nil)
+	// A sign-in's event is recorded for every requeue, because it limits them.
+	if marked || signIn {
+		payload := map[string]any{"agent_provider_id": providerID, "work_item_id": item.ID, "generation": generation}
+		if perr == nil {
 			payload["name"], payload["kind"] = prov.Name, prov.Kind
 		}
-		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventAgentProviderKeyRejected, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
+		s.recordAudit(ctx, inst, domain.AuditEvent{Type: event, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
 	}
 	s.spawnQueued(ctx, inst, q, "", cause)
 	_ = s.attemptTeardown(ctx, inst, rec, "")
 	s.retryQueuedSpawns(spawnWake{}) // also tells the other waiting items
+}
+
+// mayRequeueRejected reports whether a worker that exited because its provider
+// rejected its key or sign-in is requeued. For a sign-in provider that happens
+// once per work item and sign-in (generation), so that a worker that keeps
+// reporting a rejected sign-in cannot loop: the next time is a crash.
+func (s *Service) mayRequeueRejected(ctx context.Context, inst *domain.WorkflowInstance, itemID, providerID string, generation int64) bool {
+	prov, err := s.store.GetAgentProvider(ctx, providerID)
+	if err != nil || !prov.Kind.IsSignIn() {
+		return true
+	}
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: inst.ID, EventType: string(domain.AuditEventAgentProviderSignInRequired)})
+	if err != nil {
+		log.Warn("earlier sign-in requeues not read; treating the exit as a crash", "work_item", itemID, "err", err)
+		return false
+	}
+	for _, e := range events {
+		var p struct {
+			ProviderID string `json:"agent_provider_id"`
+			WorkItemID string `json:"work_item_id"`
+			Generation int64  `json:"generation"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.WorkItemID == itemID && p.ProviderID == providerID && p.Generation == generation {
+			return false
+		}
+	}
+	return true
 }
 
 // agentProviderChanged records a change and retries the starts that wait for a
@@ -356,6 +446,17 @@ func (e *rejectedKeyError) Error() string {
 	return fmt.Sprintf("agent provider %q rejected its API key", e.name)
 }
 
+// signInRequiredError means that the sign-in provider to use has no sign-in,
+// or that its sign-in was rejected. Work waits for it and never moves to another
+// provider.
+type signInRequiredError struct{ name string }
+
+func (e *signInRequiredError) waitsFor() domain.SpawnWait { return domain.SpawnWaitSignIn }
+
+func (e *signInRequiredError) Error() string {
+	return fmt.Sprintf("agent provider %q needs a sign-in", e.name)
+}
+
 func (e *missingProviderError) Error() string {
 	if e.ref == "" {
 		return "no agent provider is set up"
@@ -415,14 +516,21 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 	if err != nil {
 		return spec, err
 	}
-	if p.Status == domain.AgentProviderKeyRejected {
+	switch p.Status {
+	case domain.AgentProviderKeyRejected:
 		return spec, &rejectedKeyError{name: p.Name}
+	case domain.AgentProviderSignInRequired:
+		return spec, &signInRequiredError{name: p.Name}
 	}
 	keep := spec.KeepWorkspace
 	spec = s.workerSpec(cfg, inst, item, p)
 	spec.KeepWorkspace = keep
 	if spec.Image == "" {
-		return spec, fmt.Errorf("%w: no worker image for %s providers; set --local-native-worker-image", domain.ErrValidation, p.Kind)
+		flag := "--local-native-worker-image"
+		if p.Kind.IsSignIn() {
+			flag = "--local-worker-image"
+		}
+		return spec, fmt.Errorf("%w: no worker image for %s providers; set %s", domain.ErrValidation, p.Kind, flag)
 	}
 	return s.withNetwork(ctx, spec)
 }
@@ -432,6 +540,9 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 // Anthropic auth scheme is protocol-specific. Secrets are only referred to by
 // path.
 func providerEnv(p *domain.AgentProvider) (map[string]string, []domain.WorkerSecret) {
+	if si, ok := p.Kind.SignIn(); ok {
+		return signInEnv(p, si), nil
+	}
 	const prefix = "ADJUTANT_NATIVE_"
 	provider := "openai-compatible"
 	if p.Kind == domain.AgentProviderAnthropic {
@@ -463,4 +574,45 @@ func providerEnv(p *domain.AgentProvider) (map[string]string, []domain.WorkerSec
 		files = append(files, domain.WorkerSecret{Path: providerCAPath, Data: domain.Secret(p.CACert)})
 	}
 	return env, files
+}
+
+// signInEnv returns the settings of adjutant-acp for a sign-in provider. There
+// are no secrets: the vendor's CLI finds its sign-in in the mounted volume.
+func signInEnv(p *domain.AgentProvider, si domain.SignInSettings) map[string]string {
+	env := map[string]string{
+		envACPMode:  si.ACPMode,
+		si.ModelEnv: p.Model,
+		// Lets Adjutant know that it runs on the local runtime.
+		"ADJUTANT_LOCAL_MODE": "true",
+	}
+	maps.Copy(env, si.Env)
+	return env
+}
+
+// stripSignInEnv removes, from the final environment of a sign-in provider's
+// worker, what would make it overwrite the shared sign-in, and puts back the
+// provider's own settings.
+func stripSignInEnv(env map[string]string, p *domain.AgentProvider) {
+	for _, k := range domain.SignInStrippedEnv {
+		delete(env, k)
+	}
+	if si, ok := p.Kind.SignIn(); ok {
+		maps.Copy(env, signInEnv(p, si))
+	}
+}
+
+// signInWorker returns how a worker of p mounts its sign-in, or nil for an
+// API-key provider. isolated is false where the isolated subfolders must not be
+// mounted: the engine would create their parents, as root, in a volume that
+// nobody has signed in to yet.
+func signInWorker(p *domain.AgentProvider, isolated bool) *domain.WorkerSignIn {
+	si, ok := p.Kind.SignIn()
+	if !ok {
+		return nil
+	}
+	w := &domain.WorkerSignIn{Volume: p.SignInVolumeName(), Mount: si.Mount}
+	if isolated {
+		w.IsolatedSubfolders = slices.Clone(si.IsolatedSubfolders)
+	}
+	return w
 }

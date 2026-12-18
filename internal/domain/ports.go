@@ -154,6 +154,10 @@ type AgentProviderStore interface {
 	// generation, and reports whether that is news. It does nothing if the
 	// provider is gone or has a newer generation.
 	SetAgentProviderStatus(ctx context.Context, id string, generation int64, status AgentProviderStatus) (bool, error)
+	// MarkAgentProviderSignedIn atomically starts a new generation of a
+	// sign-in provider, which is ready, and returns the result. It returns
+	// ErrValidation for an API-key provider.
+	MarkAgentProviderSignedIn(ctx context.Context, id string) (*AgentProvider, error)
 	// DeleteAgentProvider returns ErrHasDependencies for the default while
 	// there are others.
 	DeleteAgentProvider(ctx context.Context, id string) error
@@ -455,7 +459,37 @@ type WorkerSpec struct {
 	// HostGateway makes the host reachable as host.docker.internal on the
 	// local runtime.
 	HostGateway bool
+	// SignIn mounts a sign-in provider's volume; nil for every other worker.
+	// Only the local runtime supports it.
+	SignIn *WorkerSignIn
 	WorkerSizing
+}
+
+// WorkerSignIn says how a worker of a sign-in provider mounts its sign-in. The
+// runtime never reads what is in the volumes.
+type WorkerSignIn struct {
+	// Volume is the provider's sign-in volume, shared by all of its workers and
+	// mounted writable at Mount, so that the vendor's CLI can refresh it.
+	Volume string
+	Mount  string
+	// IsolatedSubfolders, relative to Mount, each get a fresh volume of their
+	// own per worker, writable by the worker's user and removed with the
+	// worker.
+	IsolatedSubfolders []string
+}
+
+// SignInVolumeManager is an optional WorkerLauncher extension for runtimes
+// that keep sign-in volumes.
+type SignInVolumeManager interface {
+	// CreateSignInVolume creates providerID's sign-in volume, writable by the
+	// worker image's user at signIn.Mount. It succeeds if the volume exists.
+	CreateSignInVolume(ctx context.Context, providerID string, signIn WorkerSignIn) error
+	// CheckSignInVolumeUnused returns ErrHasDependencies while a container
+	// uses the volume.
+	CheckSignInVolumeUnused(ctx context.Context, volume string) error
+	// RemoveSignInVolume removes the volume. It succeeds if there is none, and
+	// returns ErrHasDependencies while a container uses it.
+	RemoveSignInVolume(ctx context.Context, volume string) error
 }
 
 // WorkerSecretsDir is where a local worker's secret files are.

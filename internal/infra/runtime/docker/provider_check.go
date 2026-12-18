@@ -21,7 +21,10 @@ import (
 const defaultTestCleanupWait = 5 * time.Second
 
 // TestProvider implements domain.ProviderTester. The container gets the limited
-// rights of a worker, but no keys, volumes or tools. It never pulls the image.
+// rights of a worker, but no keys or workspace. A test of a sign-in provider
+// also gets the tools, which run the vendor's CLI, and the sign-in volume, with
+// fresh volumes of its own for the isolated subfolders that the spec names. It
+// never pulls the image.
 func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit time.Duration) (exitCode int, err error) {
 	if err := checkSpec(spec); err != nil {
 		return 0, err
@@ -44,15 +47,30 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 	name := "workfort-provider-test-" + strings.ToLower(rand.Text())
 	d.tests.Store(name, nil)
 	// Before the container is created: a call that failed may have taken effect.
-	defer d.cleanUpTest(ctx, name)
+	defer d.cleanUpTest(ctx, name, spec.SignIn != nil)
 
-	body := d.baseBody(spec, image, spec.Env, []mount{}, map[string]string{labelLocal: "1", labelProviderTest: name})
+	labels := map[string]string{labelLocal: "1", labelProviderTest: name}
+	mounts := []mount{}
+	var ownedDirs []string
+	if si := spec.SignIn; si != nil {
+		if d.cfg.ToolsVolume != "" {
+			mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
+		}
+		signIn, isolated, dirs := signInMounts(si, name)
+		for _, v := range isolated {
+			if err := d.createVolume(ctx, v, labels); err != nil {
+				return 0, fmt.Errorf("provider test volume: %w", err)
+			}
+		}
+		mounts, ownedDirs = append(mounts, signIn...), dirs
+	}
+	body := d.baseBody(spec, image, spec.Env, mounts, labels)
 	body.Cmd = []string{"--check"}
 	id, err := d.createContainer(ctx, name, body)
 	if err != nil {
 		return 0, fmt.Errorf("create provider test container from %s: %w", image, err)
 	}
-	if err := d.startContainer(ctx, id, specSecrets(spec), uid, gid); err != nil {
+	if err := d.startContainer(ctx, id, specSecrets(spec), ownedDirs, uid, gid); err != nil {
 		return 0, err
 	}
 
@@ -76,9 +94,10 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 	return *exit.StatusCode, nil
 }
 
-// cleanUpTest removes a test's container, and with it its secret files. It
-// returns after testCleanupWait at the latest; the sweep takes over on failure.
-func (d *Driver) cleanUpTest(ctx context.Context, name string) {
+// cleanUpTest removes a test's container, and with it its secret files, and
+// then its volumes. It returns after testCleanupWait at the latest; the sweep
+// takes over on failure.
+func (d *Driver) cleanUpTest(ctx context.Context, name string, volumes bool) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -88,6 +107,10 @@ func (d *Driver) cleanUpTest(ctx context.Context, name string) {
 		defer cancel()
 		if err := d.forceRemove(ctx, name); err != nil {
 			log.Warn("provider test container not removed; will retry", "container", name, "err", err)
+			return
+		}
+		if volumes {
+			d.removeTestVolumes(ctx, name)
 		}
 	}()
 	wait := time.NewTimer(d.testCleanupWait)
@@ -119,6 +142,34 @@ func (d *Driver) SweepProviderTests(ctx context.Context) error {
 			continue
 		}
 		errs = append(errs, d.forceRemove(ctx, c.ID))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err // their volumes are still in use
+	}
+	return d.sweepTestVolumes(ctx)
+}
+
+// sweepTestVolumes removes the volumes of provider tests that are over.
+func (d *Driver) sweepTestVolumes(ctx context.Context) error {
+	filters, err := json.Marshal(map[string][]string{"label": {labelLocal + "=1", labelProviderTest}})
+	if err != nil {
+		return err
+	}
+	var found struct {
+		Volumes []struct {
+			Name   string            `json:"Name"`
+			Labels map[string]string `json:"Labels"`
+		} `json:"Volumes"`
+	}
+	if err := d.engine.get(ctx, "/volumes", url.Values{"filters": {string(filters)}}, &found); err != nil {
+		return fmt.Errorf("list provider test volumes: %w", err)
+	}
+	var errs []error
+	for _, v := range found.Volumes {
+		if _, running := d.tests.Load(v.Labels[labelProviderTest]); running {
+			continue
+		}
+		errs = append(errs, d.removeVolume(ctx, v.Name))
 	}
 	return errors.Join(errs...)
 }

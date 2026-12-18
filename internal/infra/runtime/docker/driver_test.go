@@ -59,6 +59,26 @@ type fakeEngine struct {
 	release chan struct{}
 	// wait is the answer to a wait for a container; empty leaves it running.
 	wait string
+	// strictVolumes refuses to remove a volume that a container mounts, as
+	// real engines do.
+	strictVolumes bool
+}
+
+// mounts reports whether c mounts volume.
+func (c *fakeContainer) mounts(volume string) bool {
+	return slices.ContainsFunc(c.body.HostConfig.Mounts, func(m mount) bool { return m.Source == volume })
+}
+
+// matchLabels reports whether labels has every filter ("key" or "key=value").
+func matchLabels(labels map[string]string, filters []string) bool {
+	for _, l := range filters {
+		k, v, hasValue := strings.Cut(l, "=")
+		got, ok := labels[k]
+		if !ok || (hasValue && got != v) {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *fakeEngine) set(change func()) {
@@ -129,24 +149,41 @@ func (f *fakeEngine) handler() http.Handler {
 		f.volumes[b.Name] = b.Labels
 		reply(w, 201, b)
 	})
+	mux.HandleFunc("GET /volumes", func(w http.ResponseWriter, r *http.Request) {
+		var filters struct{ Label []string }
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+		out := []map[string]any{}
+		for name, labels := range f.volumes {
+			if matchLabels(labels, filters.Label) {
+				out = append(out, map[string]any{"Name": name, "Labels": labels})
+			}
+		}
+		reply(w, 200, map[string]any{"Volumes": out})
+	})
 	mux.HandleFunc("DELETE /volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := f.volumes[r.PathValue("name")]; !ok {
 			notFound(w)
 			return
 		}
+		if f.strictVolumes {
+			for _, c := range f.containers {
+				if c.mounts(r.PathValue("name")) {
+					reply(w, 409, map[string]string{"message": "volume is in use"})
+					return
+				}
+			}
+		}
 		delete(f.volumes, r.PathValue("name"))
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
-		var filters struct{ Label []string }
+		var filters struct{ Label, Volume []string }
 		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
 		out := []map[string]any{}
 		for name, c := range f.containers {
-			match := c.status == "running" || r.URL.Query().Get("all") == "1"
-			for _, l := range filters.Label {
-				k, v, hasValue := strings.Cut(l, "=")
-				got, ok := c.body.Labels[k]
-				match = match && ok && (!hasValue || got == v)
+			match := (c.status == "running" || r.URL.Query().Get("all") == "1") && matchLabels(c.body.Labels, filters.Label)
+			for _, v := range filters.Volume {
+				match = match && c.mounts(v)
 			}
 			if match {
 				out = append(out, map[string]any{"Id": c.id, "Names": []string{"/" + name}, "Labels": c.body.Labels})

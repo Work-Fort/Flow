@@ -117,3 +117,43 @@ func TestCLI_ProvidersTest(t *testing.T) {
 		t.Errorf("the client gives up after %s", providerTestTimeout)
 	}
 }
+
+func TestCLI_SignInProviders(t *testing.T) {
+	var last string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := map[string]any{"id": "prv_1", "name": "claude", "kind": "claude", "model": "opus", "status": "sign_in_required",
+			"volume_name": "workfort-signin-prv_1", "status_changed_at": "2026-12-16T01:02:03Z"}
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]any{p})
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		last = r.Method + " " + r.URL.Path + " " + strings.TrimSpace(string(body))
+		if strings.HasSuffix(r.URL.Path, "/signed-in") {
+			p["status"] = "ready"
+		}
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer srv.Close()
+	tok := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tok, []byte("flk_x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := runCLI(t, srv.URL, tok, "providers", "add", "claude", "--kind", "claude", "--model", "opus")
+	if err != nil || last != `POST /v1/agent-providers {"kind":"claude","model":"opus","name":"claude"}` ||
+		!strings.Contains(out, "workfort-signin-prv_1") || !strings.Contains(out, "flow providers signed-in claude") {
+		t.Errorf("add: %q, request %q, %v", out, last, err)
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "providers", "signed-in", "claude")
+	if err != nil || last != "POST /v1/agent-providers/prv_1/signed-in " || !strings.Contains(out, "Signed in claude (prv_1)") || strings.Contains(out, "sign_in_required") {
+		t.Errorf("signed-in: %q, request %q, %v", out, last, err)
+	}
+	out, _, err = runCLI(t, srv.URL, tok, "providers", "list")
+	if err != nil || !strings.Contains(out, "VOLUME") || !strings.Contains(out, "workfort-signin-prv_1") {
+		t.Errorf("list = %q, %v", out, err)
+	}
+	if _, _, err := runCLI(t, srv.URL, tok, "providers", "signed-in", "other"); err == nil {
+		t.Error("signed-in of an unknown provider succeeded")
+	}
+}

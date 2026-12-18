@@ -25,6 +25,11 @@ const WorkerStateWaiting = "waiting_for_slot"
 // worker waits for the agent provider it has to use.
 const WorkerStateWaitingProvider = "waiting_for_provider"
 
+// WorkerStateWaitingSignIn is the WorkerInfo state of a work item whose worker
+// waits for someone to sign its sign-in provider in. It never moves to another
+// provider.
+const WorkerStateWaitingSignIn = "waiting_for_sign_in"
+
 // WorkerStateStartPending is the WorkerInfo state of a work item whose worker
 // start is running, or was running when Flow stopped and is run again.
 const WorkerStateStartPending = "start_pending"
@@ -191,6 +196,15 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 	}
 	channel := s.workerNotifyChannel(ctx, inst, cfg, item)
 	switch q.WaitingFor {
+	case domain.SpawnWaitSignIn:
+		kept := ""
+		if q.KeepWorkspace {
+			kept = " Its workspace is kept."
+		}
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as someone has signed in.%s\nSign in with the vendor's CLI in the provider's volume, then: in the app, or `flow providers signed-in <name>` · Status: `flow items worker inspect %s`",
+			itemLabel(item), q.LastError, kept, item.ID))
+		return
 	case domain.SpawnWaitProviderKey:
 		kept := ""
 		if q.KeepWorkspace {
@@ -390,8 +404,8 @@ func (s *Service) waitsForProvider(ctx context.Context, q *domain.QueuedSpawn, b
 func (s *Service) noteUnusableProvider(ctx context.Context, q *domain.QueuedSpawn, unusable unusableProviderError) {
 	ctx = context.WithoutCancel(ctx)
 	if q.WaitingFor != unusable.waitsFor() || q.LastError != unusable.Error() {
-		if q.WaitingFor != unusable.waitsFor() && unusable.waitsFor() == domain.SpawnWaitProviderKey {
-			q.Notified = false // an earlier notice did not ask for a new key
+		if w := unusable.waitsFor(); q.WaitingFor != w && (w == domain.SpawnWaitProviderKey || w == domain.SpawnWaitSignIn) {
+			q.Notified = false // an earlier notice did not ask for a new key or sign-in
 		}
 		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 		// Due at any time: looking for the provider again is cheap.

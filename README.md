@@ -98,7 +98,7 @@ again as soon as it is back:
 
 `flow items worker inspect` and `flow workers list` show such a start as `start_pending`, from the moment it is
 requested until Flow has stored its outcome. If a worker has not started 5 minutes after it was requested, and does not
-wait for a free slot (`waiting_for_slot`) or an agent provider (`waiting_for_provider`), Flow posts one notice in the
+wait for a free slot (`waiting_for_slot`), an agent provider (`waiting_for_provider`) or a sign-in (`waiting_for_sign_in`), Flow posts one notice in the
 item's notify channel.
 
 #### Nexus shares and drives
@@ -196,8 +196,8 @@ normally.
 
 #### Agent providers
 
-An agent provider is a model service and the API key workers use for it. Flow stores providers in its database and
-gives each local worker the one it needs.
+An agent provider is a model service and the API key or sign-in workers use for it. Flow stores providers in its
+database and gives each local worker the one it needs.
 
 ```sh
 flow providers add work --kind anthropic --model <model> --secret-file key.txt
@@ -217,7 +217,7 @@ Responses, logs and audit events never contain the key.
 
 | Field | Rule |
 |-------|------|
-| `kind` | `anthropic` or `openai_compatible`. Cannot change. Claude subscription sign-ins are refused. |
+| `kind` | `anthropic` or `openai_compatible` with an API key, or the sign-in kinds `claude`, `antigravity` and `github_copilot` (see [Sign-in providers](#sign-in-providers)). Cannot change. Claude subscription sign-ins are refused as a `secret`. |
 | `model` | Required. |
 | `secret` | The API key or token, one line. Required for `anthropic`, unless `base_url` is a custom server that needs none. |
 | `auth` | Only for `anthropic`. `api_key` (default) sends the key as `x-api-key`; `bearer` sends it as `Authorization: Bearer`, which many gateways expect. `openai_compatible` always uses bearer. |
@@ -259,7 +259,7 @@ in the body, sends one tiny request to the provider and says whether its key, UR
 | `result` | Meaning |
 |----------|---------|
 | `ok` | The model answered. Sets the provider's `status` to `ready`, which starts work that waited for a new key. |
-| `sign_in_rejected` | The key was refused, or the provider needs one and has none. Sets `status` to `key_rejected`. |
+| `sign_in_rejected` | The key was refused, or the provider needs one and has none. Sets `status` to `key_rejected` (`sign_in_required` for sign-in providers). |
 | `model_not_found` | The provider does not offer this model to this account. |
 | `unreachable` | No connection: DNS, network, TLS or certificate. |
 | `limit_reached` | Rate limit, used-up quota or overloaded provider. |
@@ -279,6 +279,53 @@ in the body, sends one tiny request to the provider and says whether its key, UR
 
 While `--local-model-credentials-file` is set, it wins: workers start without a provider, and adding or changing
 providers is refused.
+
+##### Sign-in providers
+
+The kinds `claude`, `antigravity` and `github_copilot` use an account that someone signs in to with the vendor's own
+CLI, instead of an API key. Their workers run `adjutant-acp` (`--local-worker-image`) with the CLI from the tools
+volume, not `adjutant-native`.
+
+```sh
+flow providers add claude-team --kind claude --model <model>
+# Sign in with the vendor's CLI in the volume that the command printed, then:
+flow providers signed-in claude-team
+```
+
+- **Only `name`, `kind` and `model`.** `secret`, `base_url`, `auth` and `ca_cert` are refused (422). The company proxy
+  and certificates come from [`/v1/agent-network`](#company-proxy-and-certificates), as for every worker.
+- **One volume per provider.** Adding one creates the volume `workfort-signin-<id>`, reported as `volume_name`, with
+  the label `dev.workfort.local=1`, writable by the worker image's user. Every worker of that provider mounts it
+  writable, so that the vendor's CLI refreshes its own sign-in there. Flow never reads, copies, stores or refreshes a
+  sign-in. Workers of other providers never see it; two accounts of the same kind have two volumes.
+- **`sign_in_required` until someone signs in.** A new sign-in provider has the `status` `sign_in_required`, and work
+  that would start with it waits as `waiting_for_sign_in`, with one chat notice per item. It never moves to another
+  provider. `flow providers signed-in <name or ID>`, or `POST /v1/agent-providers/{id}/signed-in` (needs
+  `provider:manage`), sets the status to `ready` and starts the waiting work. So does a test with the result `ok`.
+  Renaming the provider or changing its model leaves the status as it is.
+- **Rejected sign-in.** When a worker exits with code 77, the provider's `status` becomes `sign_in_required` and the
+  work waits again as `waiting_for_sign_in` in its old workspace. This happens once per work item and sign-in: if the
+  same sign-in is rejected again for the same item, that is a crash and is not retried. A test with the result
+  `sign_in_rejected` also sets `sign_in_required`.
+- **Session records stay apart.** The vendor's session records are in folders of their own, one fresh volume per
+  worker, removed with the worker. Everything else in the volume, such as the sign-in itself and the settings, is shared.
+
+| `kind` | `ADJUTANT_ACP_MODE` | Model variable | Mounted at | Per-worker folders |
+|--------|---------------------|----------------|------------|--------------------|
+| `claude` | `claude` | `ANTHROPIC_MODEL` | `/state/claude` | `projects`, `sessions`, `session-env`, `shell-snapshots` |
+| `antigravity` | `agy` | `AGY_CLI_MODEL` | `/state/gemini` | `antigravity-cli/{brain,conversations,annotations,implicit,log,crashes}`, `config/projects` |
+| `github_copilot` | `copilot` | `COPILOT_MODEL` | `/state/copilot` | `session-state`, `logs` |
+
+- **Testing** works as for other providers, with the image of `--local-worker-image`, the tools volume and the
+  sign-in volume. Before anyone has signed in, the test mounts no per-worker folders, so that nothing is created in the
+  empty volume; afterwards it gets fresh ones of its own, removed with the test.
+- **Deleting** is also refused (409) while a worker or test container uses the volume. Afterwards the volume is
+  removed.
+- **Worker image.** Adjutant `v0.50.0` or later is needed for `github_copilot` (its `--check` and guard hook), and a
+  release after `v0.60.0` for an image that has `/state/copilot` already; Flow makes the volumes writable either way.
+- Workers of sign-in providers never get `ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`,
+  `ADJUTANT_COPILOT_GITHUB_TOKEN_FILE` or `COPILOT_GITHUB_TOKEN`, even when the daemon or instance sets them, so that
+  nothing overwrites the shared sign-in.
 
 #### Company proxy and certificates
 
@@ -308,7 +355,7 @@ The same is available as `GET` and `PUT /v1/agent-network`. Reading needs `provi
   `no_proxy` for each worker. `GET` shows only what you entered.
 - **Delivery.** Workers get `/run/workfort/network/proxy.env` (path in `ADJUTANT_PROXY_FILE`) when a proxy is set, and
   `/run/workfort/network/extra-ca.pem` (path in `ADJUTANT_EXTRA_CA_FILE`) when there are certificates. Flow alone sets
-  these two variables. They need a worker image that supports them. The agent can read the proxy password, because
+  these two variables. They need Adjutant `v0.37.0` or later in the worker image. The agent can read the proxy password, because
   its commands use the proxy. Running workers keep what they started with.
 - **Flow's GitHub requests** use these settings as soon as any of them is set, and then ignore the proxy variables of
   Flow's own container. `--github-ca-cert` keeps working. Flow's connections to Combine, Sharkfin, Hive and Pylon

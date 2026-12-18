@@ -31,6 +31,7 @@ type providerVM struct {
 	Status    string    `json:"status"`
 
 	StatusChangedAt time.Time `json:"status_changed_at"`
+	VolumeName      string    `json:"volume_name,omitempty"`
 }
 
 func newProvidersCmd() *cobra.Command {
@@ -41,7 +42,7 @@ func newProvidersCmd() *cobra.Command {
 	}
 	opts.bindPersistentFlags(cmd)
 	cmd.AddCommand(newProvidersListCmd(opts), newProvidersAddCmd(opts), newProvidersUpdateCmd(opts),
-		newProvidersDeleteCmd(opts), newProvidersSetDefaultCmd(opts), newProvidersTestCmd(opts))
+		newProvidersDeleteCmd(opts), newProvidersSetDefaultCmd(opts), newProvidersTestCmd(opts), newProvidersSignedInCmd(opts))
 	return cmd
 }
 
@@ -64,10 +65,10 @@ func newProvidersListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tMODEL\tBASE_URL\tDEFAULT\tSECRET\tSTATUS\tSTATUS_SINCE")
+			_, _ = fmt.Fprintln(tw, "ID\tNAME\tKIND\tMODEL\tBASE_URL\tDEFAULT\tSECRET\tSTATUS\tSTATUS_SINCE\tVOLUME")
 			for _, p := range list {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					p.ID, p.Name, p.Kind, p.Model, p.BaseURL, strconv.FormatBool(p.IsDefault), strconv.FormatBool(p.HasSecret), p.Status, fmtTime(&p.StatusChangedAt))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					p.ID, p.Name, p.Kind, p.Model, p.BaseURL, strconv.FormatBool(p.IsDefault), strconv.FormatBool(p.HasSecret), p.Status, fmtTime(&p.StatusChangedAt), p.VolumeName)
 			}
 			return tw.Flush()
 		},
@@ -135,22 +136,36 @@ func writeProvider(c *cobra.Command, opts *cliOptions, client *flowclient.APICli
 	if opts.JSON {
 		return writeJSONBytes(c.OutOrStdout(), raw)
 	}
-	_, err = fmt.Fprintf(c.OutOrStdout(), "%s %s (%s)\n", done, p.Name, p.ID)
+	if _, err = fmt.Fprintf(c.OutOrStdout(), "%s %s (%s)\n", done, p.Name, p.ID); err != nil {
+		return err
+	}
+	if p.VolumeName != "" && p.Status == "sign_in_required" {
+		_, err = fmt.Fprintf(c.OutOrStdout(), "Status: sign_in_required. Sign in with the vendor's CLI in the volume %s, then run: flow providers signed-in %s\n", p.VolumeName, p.Name)
+	}
 	return err
 }
 
 // findProvider returns the ID of the provider with the given ID or name.
 func findProvider(c *cobra.Command, client *flowclient.APIClient, ref string) (string, error) {
-	var list []providerVM
-	if _, err := client.DoJSON(c.Context(), http.MethodGet, providersPath, nil, &list); err != nil {
+	p, err := lookupProvider(c, client, ref)
+	if err != nil {
 		return "", err
 	}
-	for _, p := range list {
-		if p.ID == ref || p.Name == ref {
-			return p.ID, nil
+	return p.ID, nil
+}
+
+// lookupProvider returns the provider with the given ID or name.
+func lookupProvider(c *cobra.Command, client *flowclient.APIClient, ref string) (*providerVM, error) {
+	var list []providerVM
+	if _, err := client.DoJSON(c.Context(), http.MethodGet, providersPath, nil, &list); err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if p := &list[i]; p.ID == ref || p.Name == ref {
+			return p, nil
 		}
 	}
-	return "", fmt.Errorf("no agent provider has the ID or name %q", ref)
+	return nil, fmt.Errorf("no agent provider has the ID or name %q", ref)
 }
 
 func newProvidersAddCmd(opts *cliOptions) *cobra.Command {
@@ -159,8 +174,12 @@ func newProvidersAddCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add an agent provider; the first one becomes the default",
-		Long:  "Add an agent provider; the first one becomes the default.\nThe API key is read from --secret-file. Leave that out for a server that needs no key.",
-		Args:  cobra.ExactArgs(1),
+		Long: "Add an agent provider; the first one becomes the default.\n" +
+			"The API key is read from --secret-file. Leave that out for a server that needs no key.\n" +
+			"Sign-in kinds (claude, antigravity, github_copilot) take no key, URL or certificates: they start as\n" +
+			"sign_in_required with a volume of their own. Sign in with the vendor's CLI in that volume, then run\n" +
+			"flow providers signed-in <name>.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			body, err := f.body(c)
 			if err != nil {
@@ -175,7 +194,7 @@ func newProvidersAddCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	f.bind(cmd)
-	cmd.Flags().StringVar(&kind, "kind", "", "anthropic or openai_compatible")
+	cmd.Flags().StringVar(&kind, "kind", "", "anthropic, openai_compatible, claude, antigravity or github_copilot")
 	_ = cmd.MarkFlagRequired("kind")
 	return cmd
 }
@@ -285,6 +304,14 @@ var providerTestHints = map[string]string{
 	"failed":           "Check that the worker image is on Flow's machine and has Adjutant v0.35.0 or later, that the base URL is a model API and that the model supports tools.",
 }
 
+// signInTestHints replace providerTestHints for sign-in kinds.
+var signInTestHints = map[string]string{
+	"ok":               "The sign-in and the model work.",
+	"sign_in_rejected": "There is no sign-in, or it was rejected. Sign in with the vendor's CLI in the provider's volume, then run: flow providers signed-in <name>",
+	"unreachable":      "No connection to the vendor. Check the proxy and certificates (flow network get).",
+	"failed":           "Check that the worker image (--local-worker-image) is on Flow's machine and recent enough for this kind, and that the tools volume is set up.",
+}
+
 func newProvidersTestCmd(opts *cliOptions) *cobra.Command {
 	var model string
 	cmd := &cobra.Command{
@@ -297,10 +324,11 @@ func newProvidersTestCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id, err := findProvider(c, client, args[0])
+			p, err := lookupProvider(c, client, args[0])
 			if err != nil {
 				return err
 			}
+			id := p.ID
 			body := map[string]any{}
 			if c.Flags().Changed("model") {
 				body["model"] = model
@@ -317,7 +345,11 @@ func newProvidersTestCmd(opts *cliOptions) *cobra.Command {
 			if opts.JSON {
 				err = writeJSONBytes(c.OutOrStdout(), raw)
 			} else {
-				_, err = fmt.Fprintf(c.OutOrStdout(), "%s (model %s, %.1fs)\n%s\n", t.Result, t.Model, float64(t.DurationMS)/1000, providerTestHints[t.Result])
+				hint := providerTestHints[t.Result]
+				if h, ok := signInTestHints[t.Result]; ok && p.VolumeName != "" {
+					hint = h
+				}
+				_, err = fmt.Fprintf(c.OutOrStdout(), "%s (model %s, %.1fs)\n%s\n", t.Result, t.Model, float64(t.DurationMS)/1000, hint)
 			}
 			if err == nil && t.Result != "ok" {
 				err = fmt.Errorf("provider test result: %s", t.Result)
@@ -327,4 +359,25 @@ func newProvidersTestCmd(opts *cliOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&model, "model", "", "Test this model instead of the provider's")
 	return cmd
+}
+
+func newProvidersSignedInCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "signed-in <id-or-name>",
+		Short: "Report that a sign-in provider is signed in",
+		Long: "Report that someone signed a sign-in provider (claude, antigravity, github_copilot) in with the vendor's CLI\n" +
+			"in its volume. The provider becomes ready, and the work that waited for the sign-in starts again.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			id, err := findProvider(c, client, args[0])
+			if err != nil {
+				return err
+			}
+			return writeProvider(c, opts, client, http.MethodPost, providersPath+"/"+url.PathEscape(id)+"/signed-in", nil, "Signed in")
+		},
+	}
 }

@@ -37,11 +37,13 @@ type KeyMinter interface {
 // Agent runtimes of a worker, as Hive names them.
 const (
 	runtimeACP    = "acp"    // adjutant-acp
-	runtimeNative = "native" // adjutant-native, which agent providers need
+	runtimeNative = "native" // adjutant-native, which API-key providers need
 )
 
+// workerRuntime is adjutant-native for API-key providers. Sign-in providers run
+// the vendor's CLI under adjutant-acp, like workers without a provider.
 func workerRuntime(spec domain.WorkerSpec) string {
-	if spec.AgentProvider != "" {
+	if spec.AgentProvider != "" && spec.SignIn == nil {
 		return runtimeNative
 	}
 	return runtimeACP
@@ -94,8 +96,10 @@ func (d *Driver) revokeKeys(ctx context.Context, workItemID string) error {
 }
 
 // secretArchive builds a tar, rooted at /, of the files (0400) and their
-// parent directories from secretsRoot down (0700), all owned by uid:gid.
-func secretArchive(files []secretFile, uid, gid int) ([]byte, error) {
+// parent directories from secretsRoot down (0700), all owned by uid:gid. It also
+// holds ownedDirs (signInDirMode), which are mount points: the engine gives the
+// volumes mounted there to uid:gid without reading or changing what is in them.
+func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte, error) {
 	dirs := map[string]bool{}
 	for _, f := range files {
 		for dir := path.Dir(f.path); strings.HasPrefix(dir, secretsRoot); dir = path.Dir(dir) {
@@ -110,6 +114,15 @@ func secretArchive(files []secretFile, uid, gid int) ([]byte, error) {
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeDir, Name: strings.TrimPrefix(dir, "/") + "/",
 			Mode: 0o700, Uid: uid, Gid: gid, ModTime: now,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	// Given in mount order, which puts each volume before those inside it.
+	for _, dir := range ownedDirs {
+		if err := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeDir, Name: strings.TrimPrefix(dir, "/") + "/",
+			Mode: signInDirMode, Uid: uid, Gid: gid, ModTime: now,
 		}); err != nil {
 			return nil, err
 		}

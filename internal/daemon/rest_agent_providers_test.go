@@ -103,6 +103,87 @@ func (e *providersEnv) do(user string, status int, method, path string, body any
 
 type obj = map[string]any
 
+// signInLauncher is a stub launcher that keeps sign-in volumes.
+type signInLauncher struct {
+	*stub.Driver
+	volumes map[string]string // volume -> mount
+	inUse   map[string]bool
+}
+
+func (l *signInLauncher) CreateSignInVolume(_ context.Context, _ string, si domain.WorkerSignIn) error {
+	l.volumes[si.Volume] = si.Mount
+	return nil
+}
+
+func (l *signInLauncher) CheckSignInVolumeUnused(_ context.Context, volume string) error {
+	if l.inUse[volume] {
+		return domain.ErrHasDependencies
+	}
+	return nil
+}
+
+func (l *signInLauncher) RemoveSignInVolume(_ context.Context, volume string) error {
+	delete(l.volumes, volume)
+	return nil
+}
+
+func TestAgentProviderRoutes_SignIn(t *testing.T) {
+	l := &signInLauncher{Driver: stub.New(), volumes: map[string]string{}, inUse: map[string]bool{}}
+	e := newProvidersEnvWith(t, l, &workflow.AgentProviderConfig{APIImage: "img"})
+	const root = "/v1/agent-providers"
+
+	key := e.do("manager", 201, "POST", root, obj{"name": "key", "kind": "anthropic", "secret": "zz-secret", "model": "claude"})
+	if _, ok := key["volume_name"]; ok {
+		t.Errorf("API-key provider has a volume: %v", key)
+	}
+	for _, kind := range []string{"claude", "antigravity", "github_copilot"} {
+		p := e.do("manager", 201, "POST", root, obj{"name": kind, "kind": kind, "model": "m"})
+		id := p["id"].(string)
+		if p["status"] != "sign_in_required" || p["volume_name"] != "workfort-signin-"+id || p["has_secret"] != false {
+			t.Errorf("%s created = %v", kind, p)
+		}
+		if _, ok := l.volumes["workfort-signin-"+id]; !ok {
+			t.Errorf("%s: volume not created: %v", kind, l.volumes)
+		}
+		// Renaming keeps it waiting for a sign-in.
+		if got := e.do("manager", 200, "PATCH", root+"/"+id, obj{"name": kind + "-2", "model": "m2"}); got["status"] != "sign_in_required" {
+			t.Errorf("%s patched = %v", kind, got)
+		}
+		e.do("manager", 422, "PATCH", root+"/"+id, obj{"secret": "zz-secret"})
+		e.do("reader", 403, "POST", root+"/"+id+"/signed-in", nil)
+		got := e.do("manager", 200, "POST", root+"/"+id+"/signed-in", nil)
+		if got["status"] != "ready" || got["volume_name"] != "workfort-signin-"+id || got["name"] != kind+"-2" {
+			t.Errorf("%s signed in = %v", kind, got)
+		}
+	}
+	e.do("manager", 422, "POST", root+"/"+key["id"].(string)+"/signed-in", nil)
+	e.do("manager", 404, "POST", root+"/prv_x/signed-in", nil)
+
+	claude := e.do("manager", 201, "POST", root, obj{"name": "claude-b", "kind": "claude", "model": "m"})
+	id, volume := claude["id"].(string), claude["volume_name"].(string)
+	l.inUse[volume] = true
+	e.do("manager", 409, "DELETE", root+"/"+id, nil)
+	if _, ok := l.volumes[volume]; !ok {
+		t.Error("volume removed while in use")
+	}
+	e.do("reader", 200, "GET", root+"/"+id, nil)
+	l.inUse[volume] = false
+	e.do("manager", 204, "DELETE", root+"/"+id, nil)
+	if _, ok := l.volumes[volume]; ok {
+		t.Error("volume not removed with its provider")
+	}
+	if strings.Contains(e.seen.String(), "zz-secret") {
+		t.Error("a response contains the secret")
+	}
+}
+
+func TestAgentProviderRoutes_SignedInNeedsProviders(t *testing.T) {
+	e := newProvidersEnv(t, &workflow.AgentProviderConfig{APIImage: "img", CredentialsFile: true})
+	e.do("manager", 409, "POST", "/v1/agent-providers/prv_x/signed-in", nil)
+	e = newProvidersEnv(t, nil)
+	e.do("manager", 409, "POST", "/v1/agent-providers/prv_x/signed-in", nil)
+}
+
 func TestAgentProviderRoutes(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -126,8 +207,8 @@ func TestAgentProviderRoutes(t *testing.T) {
 		body any
 		want string
 	}{
-		"antigravity":     {obj{"name": "n", "kind": "antigravity", "secret": secret}, "not supported yet"},
-		"copilot":         {obj{"name": "n", "kind": "github_copilot", "secret": secret}, "not supported yet"},
+		"antigravity":     {obj{"name": "n", "kind": "antigravity", "model": "m", "secret": secret}, "do not accept a secret"},
+		"copilot":         {obj{"name": "n", "kind": "github_copilot", "model": "m", "base_url": "http://h"}, "not base_url"},
 		"unknown kind":    {obj{"name": "n", "kind": secret}, "kind must be"},
 		"subscription":    {obj{"name": "n", "kind": "anthropic", "model": "m", "secret": "sk-ant-oat01-" + secret}, "subscription"},
 		"missing url":     {obj{"name": "n", "kind": "openai_compatible", "model": "m", "secret": secret}, "base_url"},

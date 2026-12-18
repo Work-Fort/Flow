@@ -174,7 +174,7 @@ type WorkerInfo struct {
 	StepKey       string `json:"step_key,omitempty"`
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
-	// one of not_spawned, waiting_for_slot, waiting_for_provider,
+	// one of not_spawned, waiting_for_slot, waiting_for_provider, waiting_for_sign_in,
 	// waiting_for_budget (no model quota until spawn_queue.next_retry_at), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
@@ -351,6 +351,8 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 	starting := false
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
 		switch {
+		case q.WaitingFor == domain.SpawnWaitSignIn:
+			waiting = WorkerStateWaitingSignIn
 		case q.WaitingFor.ForProvider():
 			waiting = WorkerStateWaitingProvider
 		case q.WaitingFor == domain.SpawnWaitStart:
@@ -863,7 +865,8 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	p.NotifyChannel = s.workerNotifyChannel(ctx, inst, cfg, item)
 
 	signInRejected := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitSignInRejected
-	if id, generation := spawnedProvider(h.spawned); signInRejected && !missing && id != "" && s.workers.releaser != nil {
+	if id, generation := spawnedProvider(h.spawned); signInRejected && !missing && id != "" && s.workers.releaser != nil &&
+		s.mayRequeueRejected(ctx, inst, itemID, id, generation) {
 		s.requeueRejectedWorker(ctx, inst, cfg, item, p, id, generation)
 		return
 	}
