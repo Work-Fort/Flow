@@ -69,13 +69,30 @@ type StepApproval struct {
 
 // Step is a step of a [Template].
 type Step struct {
-	ID         string        `json:"id"`
-	TemplateID string        `json:"template_id"`
-	Key        string        `json:"key"`
-	Name       string        `json:"name"`
-	Type       string        `json:"type"`
-	Position   int           `json:"position"`
-	Approval   *StepApproval `json:"approval,omitempty"`
+	ID         string         `json:"id"`
+	TemplateID string         `json:"template_id"`
+	Key        string         `json:"key"`
+	Name       string         `json:"name"`
+	Type       string         `json:"type"`
+	Position   int            `json:"position"`
+	Approval   *StepApproval  `json:"approval,omitempty"`
+	TimedWake  *StepTimedWake `json:"timed_wake,omitempty"`
+}
+
+// StepTimedWake arms a one-shot wake of a work item at its step, at the time
+// a field of the item holds.
+type StepTimedWake struct {
+	// AtField is the item field with the wake time (RFC 3339, or
+	// YYYY-MM-DD when DefaultTimeUTC is set).
+	AtField string `json:"at_field"`
+	// DefaultTimeUTC (HH:MM) is the time of day bare dates resolve to.
+	DefaultTimeUTC string `json:"default_time_utc,omitempty"`
+	// AgentID is the agent to wake; empty is the item's assignee.
+	AgentID string `json:"agent_id,omitempty"`
+	Prompt  string `json:"prompt,omitempty"`
+	// OnlyInStep (default true) cancels the wake when the item leaves the
+	// step.
+	OnlyInStep *bool `json:"only_in_step,omitempty"`
 }
 
 // Transition is a transition of a [Template].

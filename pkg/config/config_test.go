@@ -91,7 +91,9 @@ func liveFlow() *fakeReader {
 					{ID: "stp_b", Key: "review", Name: "Review", Type: "gate", Position: 1, Approval: &client.StepApproval{
 						Mode: "any", RequiredApprovers: 1, ApproverRoleID: "role-reviewer", RejectionStepID: "stp_a",
 					}},
-					{ID: "stp_a", Key: "todo", Name: "To Do", Type: "task", Position: 0},
+					{ID: "stp_a", Key: "todo", Name: "To Do", Type: "task", Position: 0, TimedWake: &client.StepTimedWake{
+						AtField: "due_at", DefaultTimeUTC: "09:00", AgentID: "agent-x", Prompt: "Due: {{item.title}}",
+					}},
 					{ID: "stp_c", Key: "done", Name: "Done", Type: "task", Position: 2},
 				},
 				Transitions: []client.Transition{
@@ -360,13 +362,15 @@ templates:
       - {key: a, name: A, type: task}
       - {key: a, name: A2, type: task}
       - {key: g, name: G, type: bogus, approval: {mode: most, required_approvers: 1, rejection_step: zz}}
+      - {key: w, name: W, type: task, timed_wake: {at_field: "", default_time_utc: "9am"}}
     transitions:
       - {key: x, name: X, from: a, to: nowhere}
       - {key: x, name: X2, from: a, to: g}
     integration_hooks:
       - {transition: missing, adapter_type: sharkfin, action: post}
 `, []string{`steps: key "a" is declared more than once`, `type "bogus"`, `approval.mode "most"`, `rejection_step "zz"`,
-			`to "nowhere" is not a step`, `transitions: key "x" is declared more than once`, `transition "missing" is not a transition`}},
+			`to "nowhere" is not a step`, `transitions: key "x" is declared more than once`, `transition "missing" is not a transition`,
+			`step "w": timed_wake.at_field is required`, `timed_wake.default_time_utc "9am"`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

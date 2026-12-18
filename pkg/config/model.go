@@ -95,6 +95,24 @@ type Step struct {
 	Type     string    `json:"type" yaml:"type"`
 	Position int       `json:"position" yaml:"position"`
 	Approval *Approval `json:"approval,omitempty" yaml:"approval,omitempty"`
+	// TimedWake arms a wake of an item while it is at the step.
+	TimedWake *TimedWake `json:"timed_wake,omitempty" yaml:"timed_wake,omitempty"`
+}
+
+// TimedWake arms a one-shot wake of a work item at its step, at the time a
+// field of the item holds.
+type TimedWake struct {
+	// AtField is the item field with the wake time (RFC 3339, or
+	// YYYY-MM-DD when DefaultTimeUTC is set).
+	AtField string `json:"at_field" yaml:"at_field"`
+	// DefaultTimeUTC (HH:MM) is the time of day bare dates resolve to.
+	DefaultTimeUTC string `json:"default_time_utc,omitempty" yaml:"default_time_utc,omitempty"`
+	// AgentID is the agent to wake; empty is the item's assignee.
+	AgentID string `json:"agent_id,omitempty" yaml:"agent_id,omitempty"`
+	Prompt  string `json:"prompt,omitempty" yaml:"prompt,omitempty"`
+	// OnlyInStep (default true) cancels the wake when the item leaves the
+	// step.
+	OnlyInStep *bool `json:"only_in_step,omitempty" yaml:"only_in_step,omitempty"`
 }
 
 // Approval is the approval configuration of a gate step.

@@ -36,6 +36,7 @@ type stepResponse struct {
 	Type       string                `json:"type"`
 	Position   int                   `json:"position"`
 	Approval   *stepApprovalResponse `json:"approval,omitempty"`
+	TimedWake  *domain.StepTimedWake `json:"timed_wake,omitempty"`
 }
 
 type stepApprovalResponse struct {
@@ -149,6 +150,8 @@ type stepInput struct {
 	Type     string             `json:"type" enum:"task,gate" doc:"Step type"`
 	Position int                `json:"position" doc:"Display order"`
 	Approval *stepApprovalInput `json:"approval,omitempty"`
+	// TimedWake arms a one-shot wake of an item while it is at the step.
+	TimedWake *domain.StepTimedWake `json:"timed_wake,omitempty" doc:"Arm a one-shot wake at the time held in a work item field (at_field; RFC 3339, or YYYY-MM-DD with default_time_utc HH:MM) while the item is at this step"`
 }
 
 type stepApprovalInput struct {
@@ -345,6 +348,9 @@ type ApproveWorkItemInput struct {
 		AgentID string  `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
 		Comment string  `json:"comment,omitempty" doc:"Approval comment"`
 		Commit  *string `json:"commit,omitempty" doc:"Full SHA of the linked GitHub PR's current head. Approves that commit for merging while the PR is open, instead of approving a gate step; the item keeps its step. Refused for the item's own worker."`
+		// FieldsPatch is merged onto the item's fields with the approval,
+		// before the item advances.
+		FieldsPatch map[string]json.RawMessage `json:"fields_patch,omitempty" doc:"Per-key merge onto the item's fields (a null value deletes the key), applied with the approval before the item advances, so the next step sees them (e.g. its timed_wake). Not with commit."`
 	}
 }
 

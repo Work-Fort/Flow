@@ -37,6 +37,8 @@ type StepFile struct {
 	Type     string        `json:"type"`
 	Position int           `json:"position"`
 	Approval *ApprovalFile `json:"approval,omitempty"`
+	// TimedWake arms a wake of an item at the step (see domain.StepTimedWake).
+	TimedWake *domain.StepTimedWake `json:"timed_wake,omitempty"`
 }
 
 type ApprovalFile struct {
@@ -130,6 +132,12 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 			Name:       sf.Name,
 			Type:       domain.StepType(sf.Type),
 			Position:   sf.Position,
+			TimedWake:  sf.TimedWake,
+		}
+		if step.TimedWake != nil {
+			if err := step.TimedWake.Validate(); err != nil {
+				return nil, fmt.Errorf("step %q: %w", sf.Key, err)
+			}
 		}
 		if sf.Approval != nil {
 			rejectionStepID := ""

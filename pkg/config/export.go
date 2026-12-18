@@ -204,6 +204,12 @@ func exportTemplate(t *client.Template) (Template, error) {
 	}
 	for _, s := range t.Steps {
 		st := Step{Key: s.Key, Name: s.Name, Type: s.Type, Position: s.Position}
+		if tw := s.TimedWake; tw != nil {
+			st.TimedWake = &TimedWake{
+				AtField: tw.AtField, DefaultTimeUTC: tw.DefaultTimeUTC, AgentID: tw.AgentID,
+				Prompt: tw.Prompt, OnlyInStep: tw.OnlyInStep,
+			}
+		}
 		if a := s.Approval; a != nil {
 			st.Approval = &Approval{
 				Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,

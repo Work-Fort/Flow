@@ -391,6 +391,12 @@ func templatePatch(t *Template, live *client.Template) (client.TemplatePatch, er
 	steps := make([]client.StepInput, 0, len(t.Steps))
 	for _, s := range t.Steps {
 		in := client.StepInput{ID: newStepIDs[s.Key], Key: s.Key, Name: s.Name, Type: s.Type, Position: s.Position}
+		if tw := s.TimedWake; tw != nil {
+			in.TimedWake = &client.StepTimedWake{
+				AtField: tw.AtField, DefaultTimeUTC: tw.DefaultTimeUTC, AgentID: tw.AgentID,
+				Prompt: tw.Prompt, OnlyInStep: tw.OnlyInStep,
+			}
+		}
 		if ap := s.Approval; ap != nil {
 			in.Approval = &client.StepApprovalInput{
 				Mode: ap.Mode, RequiredApprovers: ap.RequiredApprovers,

@@ -193,8 +193,14 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := placement.Validate(); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			if err := workflow.CheckTimedWake(tmpl, w, w.CurrentStepID); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			if err := deps.Store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("create work item failed: %v", err)), nil
+			}
+			if deps.Svc != nil {
+				deps.Svc.ItemCreated(ctx, w)
 			}
 			created, err := deps.Store.GetWorkItem(ctx, w.ID)
 			if err != nil {
@@ -487,9 +493,15 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get work item failed: %v", err)), nil
 			}
-			w.AssignedAgentID = agentID
-			if err := deps.Store.UpdateWorkItem(ctx, w); err != nil {
-				return mcp.NewToolResultError(fmt.Sprintf("update work item failed: %v", err)), nil
+			if deps.Svc != nil {
+				if _, err := deps.Svc.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{AssignedAgentID: &agentID}); err != nil {
+					return mcp.NewToolResultError(fmt.Sprintf("update work item failed: %v", err)), nil
+				}
+			} else {
+				w.AssignedAgentID = agentID
+				if err := deps.Store.UpdateWorkItem(ctx, w); err != nil {
+					return mcp.NewToolResultError(fmt.Sprintf("update work item failed: %v", err)), nil
+				}
 			}
 			updated, err := deps.Store.GetWorkItem(ctx, w.ID)
 			if err != nil {

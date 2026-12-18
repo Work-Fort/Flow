@@ -704,7 +704,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile, commit string
+	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -714,7 +714,16 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 			if err != nil {
 				return err
 			}
-			payload := map[string]string{}
+			payload := map[string]any{}
+			if approve {
+				raw, set, err := readJSONInput(fieldsPatch, fieldsPatchFile, c.Flags().Changed("fields-patch"), c.Flags().Changed("fields-patch-file"), c.InOrStdin())
+				if err != nil {
+					return err
+				}
+				if set && len(raw) > 0 {
+					payload["fields_patch"] = raw
+				}
+			}
 			if agentID != "" {
 				payload["agent_id"] = agentID
 			}
@@ -750,6 +759,10 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Reviewer/approver ID (defaults to caller identity)")
 	cmd.Flags().StringVar(&comment, "comment", "", "Decision comment")
 	cmd.Flags().StringVar(&commentFile, "comment-file", "", "Read comment from file (or - for stdin)")
+	if approve {
+		cmd.Flags().StringVar(&fieldsPatch, "fields-patch", "", `JSON object merged onto the item's fields with the approval, before it advances (null deletes a key), e.g. '{"publish_at":"2026-12-20"}'`)
+		cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read --fields-patch from file (or - for stdin)")
+	}
 	if withCommit {
 		cmd.Short = "Approve a work item at its current gate step, or a new commit on its open GitHub pull request"
 		cmd.Long = `Approve a work item at its current gate step.

@@ -54,12 +54,51 @@ type Schedule struct {
 	Labels      map[string]string
 	// Payload is delivered with every firing; Metadata is not. Both are JSON
 	// objects or nil.
-	Payload   json.RawMessage
-	Metadata  json.RawMessage
-	CreatedBy string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Payload  json.RawMessage
+	Metadata json.RawMessage
+	// WorkItem, when set, makes every run create (and log) a work item
+	// before the agent is woken.
+	WorkItem *ScheduleWorkItem
+	// WorkItemID binds the schedule to one work item: it fires for that item
+	// and is cancelled when the item reaches a terminal step.
+	WorkItemID string
+	// OnlyInStepID, with WorkItemID, limits the schedule to the time the item
+	// is at this step: it is cancelled when the item leaves it.
+	OnlyInStepID string
+	CreatedBy    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
+
+// ScheduleWorkItem is the work item a schedule creates on every run. Title
+// and Description may use {{schedule.name}}, {{date}} (YYYY-MM-DD, UTC),
+// {{time}} (HH:MM, UTC) and {{fired_at}} (RFC 3339).
+type ScheduleWorkItem struct {
+	// InstanceID is the workflow instance the item is created in; empty is
+	// the schedule's InstanceID.
+	InstanceID  string `json:"instance_id,omitempty"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	// Priority defaults to normal.
+	Priority string `json:"priority,omitempty"`
+	// AssignedTo defaults to the schedule's agent.
+	AssignedTo string `json:"assigned_to,omitempty"`
+	// Fields are set on the item, with schedule_id, schedule_name and
+	// fired_at.
+	Fields map[string]any `json:"fields,omitempty"`
+	// SkipIfOpen skips a run (no item, no wake) while an item this schedule
+	// created is still open in the target instance.
+	SkipIfOpen bool `json:"skip_if_open,omitempty"`
+}
+
+// Labels of the schedules Flow manages itself.
+const (
+	// ScheduleLabelManaged marks a schedule Flow manages; its value says why.
+	ScheduleLabelManaged = "flow.managed"
+	// ScheduleManagedTimedWake is the value of ScheduleLabelManaged on the
+	// schedules a template step's timed_wake arms.
+	ScheduleManagedTimedWake = "timed_wake"
+)
 
 // ScheduleFilter selects schedules; empty fields match everything.
 type ScheduleFilter struct {
@@ -67,6 +106,7 @@ type ScheduleFilter struct {
 	ProjectID  string
 	InstanceID string
 	Name       string
+	WorkItemID string
 	Enabled    *bool
 }
 
@@ -78,6 +118,9 @@ type AgentWake struct {
 	WakeID     string
 	AgentID    string
 	ScheduleID string
+	// WorkItemID is the work item the wake is for, if any. Pending wakes of
+	// one schedule only replace each other when they are for the same item.
+	WorkItemID string
 	Name       string
 	Reason     string
 	Prompt     string
@@ -113,7 +156,8 @@ type ScheduleStore interface {
 
 	// EnqueueAgentWake stores w and sets its Seq and CreatedAt. When
 	// supersede is set and w has a ScheduleID, the pending wakes of the same
-	// agent and schedule are acknowledged first, so that one stays pending.
+	// agent, schedule and work item (none counts as one) are acknowledged
+	// first, so that one stays pending.
 	EnqueueAgentWake(ctx context.Context, w *AgentWake, supersede bool) error
 	// GetAgentWake returns ErrNotFound when there is no such wake.
 	GetAgentWake(ctx context.Context, wakeID string) (*AgentWake, error)

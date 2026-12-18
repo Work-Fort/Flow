@@ -99,12 +99,13 @@ type StepApprovalInput struct {
 // StepInput is a step as template updates take it. The ID is chosen by the
 // client; keep a step's ID to update it in place.
 type StepInput struct {
-	ID       string             `json:"id"`
-	Key      string             `json:"key"`
-	Name     string             `json:"name"`
-	Type     string             `json:"type"`
-	Position int                `json:"position"`
-	Approval *StepApprovalInput `json:"approval,omitempty"`
+	ID        string             `json:"id"`
+	Key       string             `json:"key"`
+	Name      string             `json:"name"`
+	Type      string             `json:"type"`
+	Position  int                `json:"position"`
+	Approval  *StepApprovalInput `json:"approval,omitempty"`
+	TimedWake *StepTimedWake     `json:"timed_wake,omitempty"`
 }
 
 // TransitionInput is a transition as template updates take it.

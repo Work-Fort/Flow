@@ -63,6 +63,9 @@ type Step struct {
 	Type       StepType        `json:"type"`
 	Position   int             `json:"position"`
 	Approval   *ApprovalConfig `json:"approval,omitempty"`
+	// TimedWake, when set, arms a one-shot wake of the item at the time a
+	// field of the item names, while the item is at this step.
+	TimedWake *StepTimedWake `json:"timed_wake,omitempty"`
 }
 
 type ApprovalConfig struct {

@@ -263,13 +263,17 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
 
-	scheduleSvc := schedules.New(schedules.Config{
+	scheduleCfg := schedules.Config{
 		Store:         cfg.Store,
 		Switches:      agentSwitches,
 		WakeTTL:       cfg.WakeTTL,
 		TickInterval:  cfg.ScheduleTickInterval,
 		WebhookSigner: cfg.ScheduleWebhookSigner,
-	})
+	}
+	if cfg.Store != nil {
+		scheduleCfg.Items = scheduleWorkItems{Store: cfg.Store, svc: svc}
+	}
+	scheduleSvc := schedules.New(scheduleCfg)
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
 	if cfg.BackgroundCtx != nil && cfg.ScheduleTickInterval >= 0 && cfg.Store != nil {
 		go scheduleSvc.Run(cfg.BackgroundCtx)

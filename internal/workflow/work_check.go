@@ -90,6 +90,9 @@ const sentBackTipTimeout = 10 * time.Second
 // it first records the tip of its branch, before a worker can push or hand in
 // again. Not being able to record it never stops the move.
 func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, toStepID string) error {
+	if err := CheckTimedWake(tmpl, item, toStepID); err != nil {
+		return err
+	}
 	if cfg, ok := s.sendsBack(ctx, tmpl, item, toStepID); ok {
 		if err := s.recordSentBackCommit(ctx, inst, cfg, item); err != nil {
 			log.Warn("could not record the commit that was sent back; the next hand-in is not checked for new commits since then", "work_item", item.ID, "err", err)
@@ -98,7 +101,11 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 		}
 	}
 	item.CurrentStepID = toStepID
-	return s.store.UpdateWorkItem(ctx, item)
+	if err := s.store.UpdateWorkItem(ctx, item); err != nil {
+		return err
+	}
+	s.syncItemSchedules(ctx, tmpl, item, true)
+	return nil
 }
 
 // sendsBack reports whether moving item to toStepID returns it to a step it was

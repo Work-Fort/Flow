@@ -183,6 +183,7 @@ func (f *fakeFlow) UpdateTemplate(ctx context.Context, ref string, in client.Tem
 				st.Approval = &client.StepApproval{Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,
 					ApproverRoleID: a.ApproverRoleID, RejectionStepID: a.RejectionStepID, NoSelfApproval: a.NoSelfApproval}
 			}
+			st.TimedWake = s.TimedWake
 			t.Steps = append(t.Steps, st)
 		}
 	}
@@ -440,7 +441,7 @@ func TestApply_FromScratchThenNoChanges(t *testing.T) {
 			Steps: []Step{
 				{Key: "queued", Name: "Queued", Type: "task", Position: 0},
 				{Key: "check", Name: "Check", Type: "gate", Position: 1, Approval: &Approval{Mode: "any", RequiredApprovers: 1, ApproverRoleID: "r", RejectionStep: "queued"}},
-				{Key: "done", Name: "Done", Type: "task", Position: 2},
+				{Key: "done", Name: "Done", Type: "task", Position: 2, TimedWake: &TimedWake{AtField: "publish_at", DefaultTimeUTC: "14:00", OnlyInStep: new(bool)}},
 			},
 			Transitions: []Transition{
 				{Key: "start", Name: "Start", From: "queued", To: "check"},

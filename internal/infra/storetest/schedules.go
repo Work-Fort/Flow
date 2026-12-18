@@ -243,3 +243,116 @@ func RunSchedules(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 	}
 }
+
+// RunScheduleWorkItems runs the contract tests of the work item settings of
+// schedules, of wakes about work items and of template steps' timed_wake.
+func RunScheduleWorkItems(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runAt := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+
+	creates := &domain.Schedule{
+		ID: "sch_items", Name: "standup", AgentID: "agent-a", InstanceID: "ins", CronExpr: "0 9 * * *", Enabled: true,
+		WorkItem: &domain.ScheduleWorkItem{
+			InstanceID: "ins_other", Title: "Standup {{date}}", Description: "d", Priority: "high", AssignedTo: "agent-b",
+			Fields: map[string]any{"k": "v", "n": float64(2)}, SkipIfOpen: true,
+		},
+	}
+	must(s.CreateSchedule(ctx, creates))
+	bound := &domain.Schedule{ID: "sch_bound", Name: "publish", AgentID: "agent-a", InstanceID: "ins", RunAt: &runAt,
+		Enabled: true, NextRunAt: &runAt, WorkItemID: "wi_1", OnlyInStepID: "stp_sched"}
+	must(s.CreateSchedule(ctx, bound))
+	must(s.CreateSchedule(ctx, &domain.Schedule{ID: "sch_bound2", AgentID: "agent-a", RunAt: &runAt, WorkItemID: "wi_1"}))
+	must(s.CreateSchedule(ctx, &domain.Schedule{ID: "sch_other", AgentID: "agent-a", RunAt: &runAt, WorkItemID: "wi_2"}))
+
+	got, err := s.GetSchedule(ctx, "sch_items")
+	must(err)
+	if !reflect.DeepEqual(got.WorkItem, creates.WorkItem) || got.WorkItemID != "" || got.OnlyInStepID != "" {
+		t.Fatalf("work_item = %+v", got.WorkItem)
+	}
+	got, err = s.GetSchedule(ctx, "sch_bound")
+	must(err)
+	if got.WorkItem != nil || got.WorkItemID != "wi_1" || got.OnlyInStepID != "stp_sched" {
+		t.Fatalf("bound schedule = %+v", got)
+	}
+	list, err := s.ListSchedules(ctx, domain.ScheduleFilter{WorkItemID: "wi_1"})
+	must(err)
+	if len(list) != 2 || list[0].ID != "sch_bound" || list[1].ID != "sch_bound2" {
+		t.Fatalf("schedules of wi_1 = %v", ids(list))
+	}
+
+	// Updates write and clear the settings.
+	got.WorkItemID, got.OnlyInStepID = "wi_2", ""
+	must(s.UpdateSchedule(ctx, got))
+	creates.WorkItem = nil
+	must(s.UpdateSchedule(ctx, creates))
+	if got, _ := s.GetSchedule(ctx, "sch_bound"); got.WorkItemID != "wi_2" || got.OnlyInStepID != "" {
+		t.Fatalf("updated bound schedule = %+v", got)
+	}
+	if got, _ := s.GetSchedule(ctx, "sch_items"); got.WorkItem != nil {
+		t.Fatalf("cleared work_item = %+v", got.WorkItem)
+	}
+
+	// A schedule's pending wakes only replace each other when they are about
+	// the same work item (or none).
+	exp := time.Now().Add(time.Hour)
+	wake := func(id, item string) *domain.AgentWake {
+		return &domain.AgentWake{WakeID: id, AgentID: "agent-w", ScheduleID: "sch_items", WorkItemID: item,
+			Reason: domain.WakeReasonSchedule, FiredAt: time.Now(), ExpiresAt: exp}
+	}
+	must(s.EnqueueAgentWake(ctx, wake("wak_a1", "wi_a"), true))
+	must(s.EnqueueAgentWake(ctx, wake("wak_b1", "wi_b"), true))
+	must(s.EnqueueAgentWake(ctx, wake("wak_n1", ""), true))
+	must(s.EnqueueAgentWake(ctx, wake("wak_n2", ""), true))
+	must(s.EnqueueAgentWake(ctx, wake("wak_a2", "wi_a"), true))
+	pending, err := s.ListPendingAgentWakes(ctx, "agent-w", 0, time.Now())
+	must(err)
+	var pend []string
+	for _, w := range pending {
+		pend = append(pend, w.WakeID+"/"+w.WorkItemID)
+	}
+	if !reflect.DeepEqual(pend, []string{"wak_b1/wi_b", "wak_n2/", "wak_a2/wi_a"}) {
+		t.Fatalf("pending wakes = %v", pend)
+	}
+	if w, err := s.GetAgentWake(ctx, "wak_a1"); err != nil || w.AckedAt == nil || w.WorkItemID != "wi_a" {
+		t.Fatalf("superseded wake = %+v, %v", w, err)
+	}
+
+	// A template step keeps its timed_wake.
+	off := false
+	tw := &domain.StepTimedWake{AtField: "publish_at", DefaultTimeUTC: "14:00", AgentID: "agent-p", Prompt: "go {{work_item_id}}", OnlyInStep: &off}
+	tmpl := &domain.WorkflowTemplate{ID: "tpl_tw", Name: "tw", Steps: []domain.Step{
+		{ID: "stp_tw_a", TemplateID: "tpl_tw", Key: "a", Name: "A", Type: domain.StepTypeTask, Position: 0, TimedWake: tw},
+		{ID: "stp_tw_b", TemplateID: "tpl_tw", Key: "b", Name: "B", Type: domain.StepTypeTask, Position: 1},
+	}}
+	must(s.CreateTemplate(ctx, tmpl))
+	stored, err := s.GetTemplate(ctx, "tpl_tw")
+	must(err)
+	if !reflect.DeepEqual(stored.Steps[0].TimedWake, tw) || stored.Steps[1].TimedWake != nil {
+		t.Fatalf("timed_wake = %+v / %+v", stored.Steps[0].TimedWake, stored.Steps[1].TimedWake)
+	}
+	if step, err := s.GetStep(ctx, "stp_tw_a"); err != nil || !reflect.DeepEqual(step.TimedWake, tw) {
+		t.Fatalf("GetStep timed_wake = %+v, %v", step, err)
+	}
+	// Updates move it.
+	stored.Steps[0].TimedWake, stored.Steps[1].TimedWake = nil, &domain.StepTimedWake{AtField: "due"}
+	must(s.UpdateTemplate(ctx, stored))
+	stored, err = s.GetTemplate(ctx, "tpl_tw")
+	must(err)
+	if stored.Steps[0].TimedWake != nil || stored.Steps[1].TimedWake == nil || stored.Steps[1].TimedWake.AtField != "due" {
+		t.Fatalf("updated timed_wake = %+v / %+v", stored.Steps[0].TimedWake, stored.Steps[1].TimedWake)
+	}
+}
+
+func ids(list []*domain.Schedule) []string {
+	var out []string
+	for _, sc := range list {
+		out = append(out, sc.ID)
+	}
+	return out
+}
