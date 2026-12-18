@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -115,9 +113,10 @@ func TestLocalWorker_RejectedKey(t *testing.T) {
 		t.Errorf("%d starts after the crash, want 2", starts)
 	}
 
-	logs, err := os.ReadFile(filepath.Join(state, "flow", "debug.log"))
-	if err != nil {
-		t.Fatal(err)
+	// The daemon logs to stderr by default (--log-output=auto).
+	logs := env.Daemon.Logs()
+	if len(logs) == 0 {
+		t.Fatal("the daemon logged nothing to stderr")
 	}
 	for _, key := range []string{badKey, goodKey} {
 		if bytes.Contains(logs, []byte(key)) {

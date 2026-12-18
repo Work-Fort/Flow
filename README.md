@@ -853,6 +853,19 @@ mise run build
 ./build/flow daemon
 ```
 
+#### Logs
+
+Flow writes structured JSON logs at `--log-level` (default `debug`). `--log-output` (env `FLOW_LOG_OUTPUT`, config key
+`log-output`) picks where they go:
+
+- `auto` (default): stderr for `flow daemon`, so container runtimes collect them; `$XDG_STATE_HOME/flow/debug.log` for
+  every other command, which keeps CLI output clean.
+- `stderr`: stderr only; `debug.log` is not created.
+- `file`: `$XDG_STATE_HOME/flow/debug.log` only.
+- `both`: stderr and `debug.log`.
+
+The daemon's listener lines (`listening on ...`) stay on stdout.
+
 ### Connect via MCP
 
 ```bash
