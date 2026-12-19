@@ -124,6 +124,10 @@ type ServerConfig struct {
 	// that Scope subscribes to GET /v1/notifications/subscribe. The stream
 	// is served either way.
 	AdvertiseNotificationPath bool
+
+	// Media stores work item attachments and signs their /media playback
+	// URLs; a zero value disables attachments.
+	Media workflow.MediaConfig
 }
 
 // notificationStore is a store that writes the notification stream
@@ -287,6 +291,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.Nexus != nil {
 		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID)
 	}
+	svc = svc.WithMedia(cfg.Media)
 
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
@@ -356,6 +361,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
+	registerMediaRoutes(api, mux, svc, authz)
 
 	scheduleCfg := schedules.Config{
 		Store:         cfg.Store,
@@ -483,6 +489,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WakeHiveFallback:        cfg.WakeHiveFallback,
 
 		AdvertiseNotificationPath: cfg.AdvertiseNotificationPath,
+		Media:                     cfg.Media,
 	})
 	return mainSrv, sch
 }

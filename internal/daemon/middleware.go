@@ -14,6 +14,8 @@ func publicPathSkip(protected http.Handler, unprotected http.Handler) http.Handl
 		case r.URL.Path == "/v1/health",
 			r.URL.Path == "/v1/webhooks/github",
 			r.URL.Path == "/v1/webhooks/nexus",
+			// Signed media: the URL's HMAC signature is the capability.
+			strings.HasPrefix(r.URL.Path, "/media/") && (r.Method == http.MethodGet || r.Method == http.MethodHead),
 			strings.HasPrefix(r.URL.Path, "/ui/"),
 			r.URL.Path == "/openapi",
 			strings.HasPrefix(r.URL.Path, "/docs"):

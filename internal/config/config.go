@@ -187,6 +187,9 @@ func InitViper() {
 	viper.SetDefault("audit-s3-credentials-file", "")
 	viper.SetDefault("audit-s3-access-key", "")
 	viper.SetDefault("audit-s3-secret-key", "")
+	viper.SetDefault("media-signing-secret", "")
+	viper.SetDefault("media-s3-access-key", "")
+	viper.SetDefault("media-s3-secret-key", "")
 
 	// CLI / mcp-bridge defaults
 	viper.SetDefault("url", "")

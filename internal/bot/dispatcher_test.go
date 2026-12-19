@@ -406,3 +406,29 @@ func (*fakeStore) DismissNotifications(context.Context, domain.NotificationDismi
 func (*fakeStore) ListNotifications(context.Context, domain.NotificationQuery) ([]*domain.Notification, error) {
 	return nil, nil
 }
+
+func (*fakeStore) CreateWorkItemAttachment(context.Context, *domain.WorkItemAttachment) error {
+	return nil
+}
+
+func (*fakeStore) GetWorkItemAttachment(context.Context, string) (*domain.WorkItemAttachment, error) {
+	return nil, domain.ErrNotFound
+}
+
+func (*fakeStore) ListWorkItemAttachments(context.Context, string) ([]*domain.WorkItemAttachment, error) {
+	return nil, nil
+}
+
+func (*fakeStore) DeleteWorkItemAttachment(context.Context, string) error { return nil }
+
+func (*fakeStore) CreateWorkItemComment(context.Context, *domain.WorkItemComment) error { return nil }
+
+func (*fakeStore) GetWorkItemComment(context.Context, string) (*domain.WorkItemComment, error) {
+	return nil, domain.ErrNotFound
+}
+
+func (*fakeStore) ListWorkItemComments(context.Context, string) ([]*domain.WorkItemComment, error) {
+	return nil, nil
+}
+
+func (*fakeStore) UpdateWorkItemComment(context.Context, *domain.WorkItemComment) error { return nil }

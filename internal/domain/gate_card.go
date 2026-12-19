@@ -138,3 +138,29 @@ type ChatAttachmentFile struct {
 type ChatAttachmentDownloader interface {
 	DownloadAttachment(ctx context.Context, id string) (*ChatAttachmentFile, error)
 }
+
+// ChatQuestionResolution closes a question card that was decided outside
+// chat (in Flow itself).
+type ChatQuestionResolution struct {
+	Channel string
+	// Seq is the question's sequence number in Channel; when 0, MessageID
+	// names the question.
+	Seq       int64
+	MessageID int64
+	Summary   string
+	// ResolvedBy is the handle of who decided.
+	ResolvedBy string
+	// Choices are the option IDs the decision corresponds to, if any.
+	Choices []string
+	// Silent resolves without notifying the channel.
+	Silent bool
+	// Source names who resolved it ("flow"), so that the resulting
+	// a2ui.responded webhook can be told from a real answer.
+	Source string
+}
+
+// ChatQuestionResolver is implemented by a ChatProvider that can close
+// question cards. Resolving a card that is already closed is no error.
+type ChatQuestionResolver interface {
+	ResolveQuestion(ctx context.Context, r ChatQuestionResolution) error
+}

@@ -282,3 +282,33 @@ func (*minimalBotStore) DismissNotifications(context.Context, domain.Notificatio
 func (*minimalBotStore) ListNotifications(context.Context, domain.NotificationQuery) ([]*domain.Notification, error) {
 	return nil, nil
 }
+
+func (*minimalBotStore) CreateWorkItemAttachment(context.Context, *domain.WorkItemAttachment) error {
+	return nil
+}
+
+func (*minimalBotStore) GetWorkItemAttachment(context.Context, string) (*domain.WorkItemAttachment, error) {
+	return nil, domain.ErrNotFound
+}
+
+func (*minimalBotStore) ListWorkItemAttachments(context.Context, string) ([]*domain.WorkItemAttachment, error) {
+	return nil, nil
+}
+
+func (*minimalBotStore) DeleteWorkItemAttachment(context.Context, string) error { return nil }
+
+func (*minimalBotStore) CreateWorkItemComment(context.Context, *domain.WorkItemComment) error {
+	return nil
+}
+
+func (*minimalBotStore) GetWorkItemComment(context.Context, string) (*domain.WorkItemComment, error) {
+	return nil, domain.ErrNotFound
+}
+
+func (*minimalBotStore) ListWorkItemComments(context.Context, string) ([]*domain.WorkItemComment, error) {
+	return nil, nil
+}
+
+func (*minimalBotStore) UpdateWorkItemComment(context.Context, *domain.WorkItemComment) error {
+	return nil
+}

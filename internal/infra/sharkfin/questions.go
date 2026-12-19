@@ -3,11 +3,13 @@ package sharkfin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -172,4 +174,42 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+var _ domain.ChatQuestionResolver = (*Adapter)(nil)
+
+// ResolveQuestion implements domain.ChatQuestionResolver with
+// POST /api/v1/channels/{channel}/messages/{seq}/a2ui-resolve (or
+// POST /api/v1/messages/{id}/a2ui-resolve without a seq). A card that is
+// already resolved (409 Conflict) is no error.
+func (a *Adapter) ResolveQuestion(ctx context.Context, r domain.ChatQuestionResolution) error {
+	return a.ResolveA2UI(ctx, r)
+}
+
+// ResolveA2UI closes a question card: see ResolveQuestion.
+func (a *Adapter) ResolveA2UI(ctx context.Context, r domain.ChatQuestionResolution) error {
+	var path string
+	switch {
+	case r.Channel != "" && r.Seq > 0:
+		path = "/api/v1/channels/" + url.PathEscape(r.Channel) + "/messages/" + strconv.FormatInt(r.Seq, 10) + "/a2ui-resolve"
+	case r.MessageID > 0:
+		path = "/api/v1/messages/" + strconv.FormatInt(r.MessageID, 10) + "/a2ui-resolve"
+	default:
+		return fmt.Errorf("%w: sharkfin a2ui-resolve: no question message", domain.ErrValidation)
+	}
+	body := struct {
+		Summary    string   `json:"summary"`
+		ResolvedBy string   `json:"resolved_by,omitempty"`
+		Silent     bool     `json:"silent"`
+		Choices    []string `json:"choices,omitempty"`
+		Source     string   `json:"source,omitempty"`
+	}{Summary: r.Summary, ResolvedBy: r.ResolvedBy, Silent: r.Silent, Choices: r.Choices, Source: r.Source}
+	err := a.client.do(ctx, http.MethodPost, path, body, nil)
+	if errors.Is(err, domain.ErrInvalidState) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("sharkfin a2ui-resolve: %w", err)
+	}
+	return nil
 }

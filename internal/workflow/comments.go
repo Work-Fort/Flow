@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// Limits of comments.
+const (
+	maxCommentBody        = 20000
+	maxCommentAttachments = 20
+	// commentExcerpt is how much of a comment its chat notice shows.
+	commentExcerpt = 280
+	// maxCommentMentions caps the handles a comment's notice pings.
+	maxCommentMentions = 20
+)
+
+// CreateCommentRequest adds a comment to a work item's discussion.
+type CreateCommentRequest struct {
+	WorkItemID        string
+	AuthorPrincipal   string
+	AuthorDisplayName string
+	Body              string
+	AttachmentIDs     []string
+	// Kind defaults to domain.CommentKindComment.
+	Kind string
+	// NotifySharkfin posts a notice of the comment to the item's Sharkfin
+	// channel, pinging its requester, assignee and the handles the body
+	// mentions, so their agents wake.
+	NotifySharkfin bool
+}
+
+// CommentNotice says where a comment's chat notice went.
+type CommentNotice struct {
+	Channel   string
+	MessageID int64
+	Mentions  []string
+	// Error is why the notice was not posted, if it was not.
+	Error string
+}
+
+// CreateComment stores a comment and, when asked, posts its notice. Errors:
+//   - domain.ErrNotFound if the item does not exist
+//   - domain.ErrValidation for an empty or oversized comment, or attachments
+//     that are not the item's
+func (s *Service) CreateComment(ctx context.Context, req CreateCommentRequest) (*domain.WorkItemComment, *CommentNotice, error) {
+	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
+	if err != nil {
+		return nil, nil, err
+	}
+	kind := cmpOr(strings.TrimSpace(req.Kind), domain.CommentKindComment)
+	switch kind {
+	case domain.CommentKindComment, domain.CommentKindReview, domain.CommentKindSystem:
+	default:
+		return nil, nil, fmt.Errorf("%w: kind must be comment, review or system, not %q", domain.ErrValidation, kind)
+	}
+	body := strings.TrimSpace(req.Body)
+	ids, err := s.checkCommentAttachments(ctx, w.ID, req.AttachmentIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkCommentBody(body, ids); err != nil {
+		return nil, nil, err
+	}
+	c := &domain.WorkItemComment{
+		ID: newID("cmt"), WorkItemID: w.ID, AuthorPrincipal: strings.TrimSpace(req.AuthorPrincipal),
+		AuthorDisplayName: cleanText(req.AuthorDisplayName, 200), Body: body, AttachmentIDs: ids, Kind: kind,
+		CreatedAt: domain.NormalizeTimestamp(time.Now()),
+	}
+	if err := s.store.CreateWorkItemComment(ctx, c); err != nil {
+		return nil, nil, err
+	}
+	var notice *CommentNotice
+	if req.NotifySharkfin {
+		notice = s.notifyComment(ctx, w, c)
+	}
+	return c, notice, nil
+}
+
+func checkCommentBody(body string, ids []string) error {
+	if body == "" && len(ids) == 0 {
+		return fmt.Errorf("%w: a comment needs a body or attachments", domain.ErrValidation)
+	}
+	if len(body) > maxCommentBody {
+		return fmt.Errorf("%w: body is longer than %d characters", domain.ErrValidation, maxCommentBody)
+	}
+	return nil
+}
+
+// checkCommentAttachments refuses attachments that are not the item's.
+func (s *Service) checkCommentAttachments(ctx context.Context, workItemID string, in []string) ([]string, error) {
+	if len(in) > maxCommentAttachments {
+		return nil, fmt.Errorf("%w: at most %d attachments", domain.ErrValidation, maxCommentAttachments)
+	}
+	var out []string
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if id == "" || slices.Contains(out, id) {
+			continue
+		}
+		if _, err := s.GetAttachment(ctx, workItemID, id); err != nil {
+			return nil, fmt.Errorf("%w: attachment %s is not an attachment of %s", domain.ErrValidation, id, workItemID)
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// ListComments returns a work item's comments, oldest first, deleted ones
+// included (callers show them as deleted).
+func (s *Service) ListComments(ctx context.Context, workItemID string) ([]*domain.WorkItemComment, error) {
+	if _, err := s.store.GetWorkItem(ctx, workItemID); err != nil {
+		return nil, err
+	}
+	return s.store.ListWorkItemComments(ctx, workItemID)
+}
+
+// getComment returns a comment of a work item.
+func (s *Service) getComment(ctx context.Context, workItemID, commentID string) (*domain.WorkItemComment, error) {
+	c, err := s.store.GetWorkItemComment(ctx, commentID)
+	if err != nil {
+		return nil, err
+	}
+	if c.WorkItemID != workItemID {
+		return nil, fmt.Errorf("%w: comment %s", domain.ErrNotFound, commentID)
+	}
+	return c, nil
+}
+
+// UpdateCommentRequest edits a comment.
+type UpdateCommentRequest struct {
+	WorkItemID string
+	CommentID  string
+	// Body and AttachmentIDs, when set, replace the comment's.
+	Body          *string
+	AttachmentIDs *[]string
+	// Caller is the authenticated caller; only the author may edit.
+	Caller string
+}
+
+// UpdateComment edits a comment. Errors:
+//   - domain.ErrNotFound if the item has no such comment
+//   - domain.ErrPermissionDenied unless the caller wrote it
+//   - domain.ErrInvalidState for a deleted comment
+func (s *Service) UpdateComment(ctx context.Context, req UpdateCommentRequest) (*domain.WorkItemComment, error) {
+	c, err := s.getComment(ctx, req.WorkItemID, req.CommentID)
+	if err != nil {
+		return nil, err
+	}
+	if !sameHandle(c.AuthorPrincipal, req.Caller) {
+		return nil, fmt.Errorf("%w: only the author may edit a comment", domain.ErrPermissionDenied)
+	}
+	if c.DeletedAt != nil {
+		return nil, fmt.Errorf("%w: comment %s is deleted", domain.ErrInvalidState, c.ID)
+	}
+	if req.Body != nil {
+		c.Body = strings.TrimSpace(*req.Body)
+	}
+	if req.AttachmentIDs != nil {
+		if c.AttachmentIDs, err = s.checkCommentAttachments(ctx, c.WorkItemID, *req.AttachmentIDs); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkCommentBody(c.Body, c.AttachmentIDs); err != nil {
+		return nil, err
+	}
+	now := domain.NormalizeTimestamp(time.Now())
+	c.EditedAt = &now
+	if err := s.store.UpdateWorkItemComment(ctx, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// DeleteComment marks a comment deleted. The author or a project admin may
+// delete it; deleting a deleted comment changes nothing. Errors:
+//   - domain.ErrNotFound if the item has no such comment
+//   - domain.ErrPermissionDenied for anyone else
+func (s *Service) DeleteComment(ctx context.Context, workItemID, commentID, caller string, admin bool) (*domain.WorkItemComment, error) {
+	c, err := s.getComment(ctx, workItemID, commentID)
+	if err != nil {
+		return nil, err
+	}
+	if !admin && !sameHandle(c.AuthorPrincipal, caller) {
+		return nil, fmt.Errorf("%w: only the author or a project admin may delete a comment", domain.ErrPermissionDenied)
+	}
+	if c.DeletedAt != nil {
+		return c, nil
+	}
+	now := domain.NormalizeTimestamp(time.Now())
+	c.DeletedAt = &now
+	if err := s.store.UpdateWorkItemComment(ctx, c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func sameHandle(a, b string) bool {
+	a, b = normalizeHandle(a), normalizeHandle(b)
+	return a != "" && a == b
+}
+
+// mentionPattern finds @handles in a comment body.
+var mentionPattern = regexp.MustCompile(`(?:^|[^\w@/.])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
+
+// bodyMentions returns the handles a body mentions, in order, once each.
+func bodyMentions(body string) []string {
+	var out []string
+	for _, m := range mentionPattern.FindAllStringSubmatch(body, -1) {
+		h := strings.ToLower(strings.TrimRight(m[1], "._-"))
+		if h != "" && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// commentMentions are the handles a comment's notice pings: the item's
+// requester and assignee and the handles the body mentions, not the author.
+func commentMentions(w *domain.WorkItem, c *domain.WorkItemComment) []string {
+	var out []string
+	add := func(h string) {
+		h = normalizeHandle(h)
+		if h == "" || sameHandle(h, c.AuthorPrincipal) || slices.Contains(out, h) || len(out) >= maxCommentMentions {
+			return
+		}
+		out = append(out, h)
+	}
+	add(stringField(w.Fields, "requester"))
+	add(w.AssignedAgentID)
+	for _, h := range bodyMentions(c.Body) {
+		add(h)
+	}
+	return out
+}
+
+// notifyComment posts the notice of a new comment to the item's channel.
+func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *domain.WorkItemComment) *CommentNotice {
+	inst, _ := s.store.GetInstance(ctx, w.InstanceID)
+	n := &CommentNotice{Channel: s.commentChannel(ctx, inst, w), Mentions: commentMentions(w, c)}
+	if s.chat == nil || n.Channel == "" {
+		n.Error = "no chat provider or channel"
+		log.Info("comment notice not posted (no chat provider or channel)", "work_item", w.ID, "comment", c.ID)
+		return n
+	}
+	author := cmpOr(c.AuthorDisplayName, c.AuthorPrincipal, "someone")
+	text := fmt.Sprintf("💬 %s commented on %s", mdCode(author, 100), itemLabel(w))
+	if c.Kind == domain.CommentKindReview {
+		text = fmt.Sprintf("📝 %s reviewed %s", mdCode(author, 100), itemLabel(w))
+	}
+	if excerpt := cleanText(c.Body, commentExcerpt); excerpt != "" {
+		text += ":\n> " + excerpt
+	}
+	if k := len(c.AttachmentIDs); k > 0 {
+		text += fmt.Sprintf("\n📎 %d attachment(s)", k)
+	}
+	res, err := s.postNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
+		Channel: n.Channel, Content: text, Mentions: n.Mentions, IdempotencyKey: noticeKey("comment:"+c.ID, n.Channel),
+	}, map[string]any{"work_item_id": w.ID, "comment_id": c.ID})
+	if err != nil {
+		n.Error = err.Error()
+		log.Warn("comment notice failed", "work_item", w.ID, "comment", c.ID, "channel", n.Channel, "err", err)
+		return n
+	}
+	n.MessageID = res.MessageID
+	return n
+}
+
+// commentChannel is where a comment's notice goes: the item's linked
+// Sharkfin channel, else its notify channel.
+func (s *Service) commentChannel(ctx context.Context, inst *domain.WorkflowInstance, w *domain.WorkItem) string {
+	if l := s.SharkfinLink(ctx, w); l != nil && l.Channel != "" {
+		return l.Channel
+	}
+	cfg, _ := runtimeConfig(inst)
+	return s.workerNotifyChannel(ctx, inst, cfg, w)
+}
+
+// SharkfinLink is the Sharkfin message a work item is discussed at.
+type SharkfinLink struct {
+	Channel string
+	// Seq is the message's sequence number in the channel; 0 links the
+	// channel only.
+	Seq int64
+	// Source is "fields" (sharkfin_channel and sharkfin_seq) or
+	// "gate_card".
+	Source     string
+	GateCardID string
+}
+
+// SharkfinLink returns the item's linked Sharkfin message: the
+// sharkfin_channel and sharkfin_seq fields, else its newest open gate card,
+// else its newest gate card. Nil when there is none.
+func (s *Service) SharkfinLink(ctx context.Context, w *domain.WorkItem) *SharkfinLink {
+	if ch := strings.TrimPrefix(strings.TrimSpace(stringField(w.Fields, "sharkfin_channel")), "#"); ch != "" {
+		l := &SharkfinLink{Channel: ch, Source: "fields"}
+		switch v := decodeFieldsMap(w.Fields)["sharkfin_seq"].(type) {
+		case float64:
+			l.Seq = int64(v)
+		case string:
+			l.Seq, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		}
+		return l
+	}
+	cards, err := s.store.ListGateCardsByWorkItem(ctx, w.ID)
+	if err != nil || len(cards) == 0 {
+		return nil
+	}
+	pick := cards[0]
+	for _, c := range cards {
+		if c.Status == domain.GateCardOpen {
+			pick = c
+			break
+		}
+	}
+	return &SharkfinLink{Channel: pick.Channel, Seq: pick.QuestionSeq, Source: "gate_card", GateCardID: pick.ID}
+}

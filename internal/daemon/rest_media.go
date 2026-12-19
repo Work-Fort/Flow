@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/media"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// uploadTimeout bounds reading one attachment upload, past the server's
+// short request read timeout.
+const uploadTimeout = 30 * time.Minute
+
+// mediaStreamTimeout bounds writing one /media answer, past the server's
+// write timeout, so that long videos can be streamed.
+const mediaStreamTimeout = 2 * time.Hour
+
+// --- attachment types ---
+
+type attachmentResponse struct {
+	ID                   string    `json:"id"`
+	WorkItemID           string    `json:"work_item_id"`
+	Filename             string    `json:"filename"`
+	ContentType          string    `json:"content_type"`
+	SizeBytes            int64     `json:"size_bytes"`
+	Source               string    `json:"source" doc:"upload, sharkfin or nexus"`
+	SharkfinAttachmentID string    `json:"sharkfin_attachment_id,omitempty"`
+	CreatedBy            string    `json:"created_by,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	URL                  string    `json:"url,omitempty" doc:"Signed inline playback URL (relative to Flow's base URL); needs no Authorization"`
+	DownloadURL          string    `json:"download_url,omitempty" doc:"Signed download URL (Content-Disposition: attachment)"`
+	URLExpiresAt         time.Time `json:"url_expires_at,omitzero"`
+}
+
+func attachmentToResponse(svc *workflow.Service, a *domain.WorkItemAttachment, ttl time.Duration) attachmentResponse {
+	r := attachmentResponse{
+		ID: a.ID, WorkItemID: a.WorkItemID, Filename: a.Filename, ContentType: a.ContentType, SizeBytes: a.SizeBytes,
+		Source: a.Source, SharkfinAttachmentID: a.SharkfinAttachmentID, CreatedBy: a.CreatedBy, CreatedAt: a.CreatedAt,
+	}
+	r.URL, r.URLExpiresAt = svc.AttachmentURL(a, ttl, "")
+	r.DownloadURL, _ = svc.AttachmentURL(a, ttl, media.DispositionAttachment)
+	return r
+}
+
+type AttachmentOutput struct {
+	Body attachmentResponse
+}
+
+type AttachmentListOutput struct {
+	Body []attachmentResponse
+}
+
+type AttachmentPathInput struct {
+	ID           string `path:"id" doc:"Work item ID"`
+	AttachmentID string `path:"att_id" doc:"Attachment ID"`
+}
+
+type AttachmentURLInput struct {
+	ID           string `path:"id" doc:"Work item ID"`
+	AttachmentID string `path:"att_id" doc:"Attachment ID"`
+	Disposition  string `query:"disposition" enum:"inline,attachment," doc:"attachment for a download URL"`
+	TTLSeconds   int    `query:"ttl_seconds" minimum:"0" doc:"URL lifetime (default the daemon's, at most 86400)"`
+}
+
+type signedURL struct {
+	URL          string    `json:"url"`
+	URLExpiresAt time.Time `json:"url_expires_at"`
+}
+
+type AttachmentURLOutput struct {
+	Body signedURL
+}
+
+type MintAttachmentURLsInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		IDs         []string `json:"ids,omitempty" doc:"Attachments to mint URLs for (default all of the item's)"`
+		Disposition string   `json:"disposition,omitempty" enum:"inline,attachment," doc:"attachment for download URLs"`
+		TTLSeconds  int      `json:"ttl_seconds,omitempty" minimum:"0" doc:"URL lifetime (default the daemon's, at most 86400)"`
+	}
+}
+
+type MintAttachmentURLsOutput struct {
+	Body struct {
+		URLs map[string]signedURL `json:"urls" doc:"By attachment ID; unknown IDs are left out"`
+	}
+}
+
+func dispositionOf(s string) string {
+	if s == media.DispositionAttachment {
+		return media.DispositionAttachment
+	}
+	return ""
+}
+
+// --- comment types ---
+
+type commentResponse struct {
+	ID                string               `json:"id"`
+	WorkItemID        string               `json:"work_item_id"`
+	AuthorPrincipal   string               `json:"author_principal"`
+	AuthorDisplayName string               `json:"author_display_name,omitempty"`
+	Body              string               `json:"body"`
+	AttachmentIDs     []string             `json:"attachment_ids"`
+	Attachments       []attachmentResponse `json:"attachments,omitempty" doc:"The comment's attachments with signed URLs"`
+	Kind              string               `json:"kind" doc:"comment, review or system"`
+	CreatedAt         time.Time            `json:"created_at"`
+	EditedAt          *time.Time           `json:"edited_at,omitempty"`
+	DeletedAt         *time.Time           `json:"deleted_at,omitempty"`
+	Deleted           bool                 `json:"deleted"`
+	// SharkfinNotice is set on a created comment whose notice was asked for.
+	SharkfinNotice *commentNoticeResponse `json:"sharkfin_notice,omitempty" doc:"Where the comment's Sharkfin notice went, when one was asked for"`
+}
+
+type commentNoticeResponse struct {
+	Channel   string   `json:"channel,omitempty"`
+	MessageID int64    `json:"message_id,omitempty"`
+	Mentions  []string `json:"mentions,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// commentToResponse renders c; atts are the item's attachments by ID.
+func commentToResponse(svc *workflow.Service, c *domain.WorkItemComment, atts map[string]*domain.WorkItemAttachment) commentResponse {
+	r := commentResponse{
+		ID: c.ID, WorkItemID: c.WorkItemID, AuthorPrincipal: c.AuthorPrincipal, AuthorDisplayName: c.AuthorDisplayName,
+		Body: c.Body, AttachmentIDs: c.AttachmentIDs, Kind: c.Kind, CreatedAt: c.CreatedAt, EditedAt: c.EditedAt,
+		DeletedAt: c.DeletedAt, Deleted: c.DeletedAt != nil,
+	}
+	if r.Deleted {
+		r.Body, r.AttachmentIDs = "", nil
+	}
+	if r.AttachmentIDs == nil {
+		r.AttachmentIDs = []string{}
+	}
+	for _, id := range r.AttachmentIDs {
+		if a, ok := atts[id]; ok {
+			r.Attachments = append(r.Attachments, attachmentToResponse(svc, a, 0))
+		}
+	}
+	return r
+}
+
+func attachmentsByID(ctx context.Context, svc *workflow.Service, workItemID string) map[string]*domain.WorkItemAttachment {
+	out := map[string]*domain.WorkItemAttachment{}
+	list, err := svc.ListAttachments(ctx, workItemID)
+	if err != nil {
+		return out
+	}
+	for _, a := range list {
+		out[a.ID] = a
+	}
+	return out
+}
+
+type CommentOutput struct {
+	Body commentResponse
+}
+
+type CommentListOutput struct {
+	Body []commentResponse
+}
+
+type CreateCommentInput struct {
+	ID   string `path:"id" doc:"Work item ID"`
+	Body struct {
+		Body              string   `json:"body,omitempty" doc:"Markdown text; @handles are pinged in the Sharkfin notice"`
+		AttachmentIDs     []string `json:"attachment_ids,omitempty" doc:"Attachments of the item to show with the comment"`
+		Kind              string   `json:"kind,omitempty" enum:"comment,review," doc:"Default comment"`
+		AuthorDisplayName string   `json:"author_display_name,omitempty"`
+		NotifySharkfin    *bool    `json:"notify_sharkfin,omitempty" doc:"Post a notice to the item's Sharkfin channel (default true)"`
+	}
+}
+
+type CommentPathInput struct {
+	ID        string `path:"id" doc:"Work item ID"`
+	CommentID string `path:"cmt_id" doc:"Comment ID"`
+}
+
+type UpdateCommentInput struct {
+	ID        string `path:"id" doc:"Work item ID"`
+	CommentID string `path:"cmt_id" doc:"Comment ID"`
+	Body      struct {
+		Body          *string   `json:"body,omitempty"`
+		AttachmentIDs *[]string `json:"attachment_ids,omitempty"`
+	}
+}
+
+// --- routes ---
+
+func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service, authz *AuthzService) {
+	mux.Handle("POST /v1/items/{id}/attachments", handleAttachmentUpload(svc, authz))
+	mux.Handle("GET "+media.PathPrefix+"{att_id}", handleSignedMedia(svc))
+	mux.Handle("HEAD "+media.PathPrefix+"{att_id}", handleSignedMedia(svc))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-work-item-attachments",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/attachments",
+		Summary:     "List a work item's attachments with short-lived signed playback URLs",
+		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment.",
+		Tags:        []string{"Attachments"},
+	}, func(ctx context.Context, input *IDPathInput) (*AttachmentListOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		list, err := svc.ListAttachments(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := make([]attachmentResponse, len(list))
+		for i, a := range list {
+			out[i] = attachmentToResponse(svc, a, 0)
+		}
+		return &AttachmentListOutput{Body: out}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-work-item-attachment",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/attachments/{att_id}",
+		Summary:     "Get a work item attachment with short-lived signed playback URLs",
+		Tags:        []string{"Attachments"},
+	}, func(ctx context.Context, input *AttachmentPathInput) (*AttachmentOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		a, err := svc.GetAttachment(ctx, input.ID, input.AttachmentID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &AttachmentOutput{Body: attachmentToResponse(svc, a, 0)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-work-item-attachment-url",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/attachments/{att_id}/url",
+		Summary:     "Mint a fresh signed playback URL of an attachment",
+		Tags:        []string{"Attachments"},
+	}, func(ctx context.Context, input *AttachmentURLInput) (*AttachmentURLOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		a, err := svc.GetAttachment(ctx, input.ID, input.AttachmentID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		u, exp := svc.AttachmentURL(a, time.Duration(input.TTLSeconds)*time.Second, dispositionOf(input.Disposition))
+		return &AttachmentURLOutput{Body: signedURL{URL: u, URLExpiresAt: exp}}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "mint-work-item-attachment-urls",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/attachments/urls",
+		Summary:     "Mint fresh signed playback URLs of a work item's attachments",
+		Tags:        []string{"Attachments"},
+	}, func(ctx context.Context, input *MintAttachmentURLsInput) (*MintAttachmentURLsOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		list, err := svc.ListAttachments(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		want := map[string]bool{}
+		for _, id := range input.Body.IDs {
+			want[strings.TrimSpace(id)] = true
+		}
+		out := &MintAttachmentURLsOutput{}
+		out.Body.URLs = map[string]signedURL{}
+		ttl := time.Duration(input.Body.TTLSeconds) * time.Second
+		for _, a := range list {
+			if len(want) > 0 && !want[a.ID] {
+				continue
+			}
+			u, exp := svc.AttachmentURL(a, ttl, dispositionOf(input.Body.Disposition))
+			out.Body.URLs[a.ID] = signedURL{URL: u, URLExpiresAt: exp}
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "delete-work-item-attachment",
+		Method:        http.MethodDelete,
+		Path:          "/v1/items/{id}/attachments/{att_id}",
+		Summary:       "Delete a work item attachment and its bytes",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Attachments"},
+	}, func(ctx context.Context, input *AttachmentPathInput) (*struct{}, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteAttachment(ctx, input.ID, input.AttachmentID); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return nil, nil
+	})
+
+	// --- comments ---
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-work-item-comments",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/comments",
+		Summary:     "List a work item's discussion, oldest first (deleted comments keep their place, without body)",
+		Tags:        []string{"Comments"},
+	}, func(ctx context.Context, input *IDPathInput) (*CommentListOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		list, err := svc.ListComments(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		atts := attachmentsByID(ctx, svc, input.ID)
+		out := make([]commentResponse, len(list))
+		for i, c := range list {
+			out[i] = commentToResponse(svc, c, atts)
+		}
+		return &CommentListOutput{Body: out}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "create-work-item-comment",
+		Method:        http.MethodPost,
+		Path:          "/v1/items/{id}/comments",
+		Summary:       "Comment on a work item",
+		Description:   "With notify_sharkfin (default true) a compact notice goes to the item's linked Sharkfin channel, pinging its requester, assignee and the @handles in the body, so their agents wake.",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Comments"},
+	}, func(ctx context.Context, input *CreateCommentInput) (*CommentOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		notify := input.Body.NotifySharkfin == nil || *input.Body.NotifySharkfin
+		c, notice, err := svc.CreateComment(ctx, workflow.CreateCommentRequest{
+			WorkItemID: input.ID, AuthorPrincipal: resolveActorFromContext(ctx, ""), AuthorDisplayName: input.Body.AuthorDisplayName,
+			Body: input.Body.Body, AttachmentIDs: input.Body.AttachmentIDs, Kind: input.Body.Kind, NotifySharkfin: notify,
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := &CommentOutput{}
+		out.Body = commentToResponse(svc, c, attachmentsByID(ctx, svc, input.ID))
+		if notice != nil {
+			out.Body.SharkfinNotice = &commentNoticeResponse{Channel: notice.Channel, MessageID: notice.MessageID, Mentions: notice.Mentions, Error: notice.Error}
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "update-work-item-comment",
+		Method:      http.MethodPatch,
+		Path:        "/v1/items/{id}/comments/{cmt_id}",
+		Summary:     "Edit a comment (its author only)",
+		Tags:        []string{"Comments"},
+	}, func(ctx context.Context, input *UpdateCommentInput) (*CommentOutput, error) {
+		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		c, err := svc.UpdateComment(ctx, workflow.UpdateCommentRequest{
+			WorkItemID: input.ID, CommentID: input.CommentID, Body: input.Body.Body, AttachmentIDs: input.Body.AttachmentIDs,
+			Caller: resolveActorFromContext(ctx, ""),
+		})
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := &CommentOutput{}
+		out.Body = commentToResponse(svc, c, attachmentsByID(ctx, svc, input.ID))
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-work-item-comment",
+		Method:      http.MethodDelete,
+		Path:        "/v1/items/{id}/comments/{cmt_id}",
+		Summary:     "Delete a comment (its author or a project admin, project:write)",
+		Description: "The comment keeps its place in the discussion, marked deleted, without body.",
+		Tags:        []string{"Comments"},
+	}, func(ctx context.Context, input *CommentPathInput) (*CommentOutput, error) {
+		project := authz.ResolveWorkItemProject(ctx, input.ID)
+		if err := requireAuthz(ctx, authz, "work_item:write", project); err != nil {
+			return nil, err
+		}
+		admin := authz.Authorize(ctx, "project:write", project) == nil
+		c, err := svc.DeleteComment(ctx, input.ID, input.CommentID, resolveActorFromContext(ctx, ""), admin)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		out := &CommentOutput{}
+		out.Body = commentToResponse(svc, c, nil)
+		return out, nil
+	})
+}
+
+// writeProblem writes a Huma-style problem answer.
+func writeProblem(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(status), "status": status, "detail": msg})
+}
+
+// writeDomainError answers with the status mapDomainErr gives err.
+func writeDomainError(w http.ResponseWriter, err error) {
+	var se huma.StatusError
+	if errors.As(mapDomainErr(err), &se) {
+		writeProblem(w, se.GetStatus(), se.Error())
+		return
+	}
+	writeProblem(w, http.StatusInternalServerError, "internal error")
+}
+
+// handleAttachmentUpload is POST /v1/items/{id}/attachments: a multipart
+// file part, a raw body named by ?filename=, or JSON naming a Sharkfin
+// attachment to copy. It streams the file instead of buffering it.
+func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		id := r.PathValue("id")
+		if !authz.AuthorizeHTTP(w, r, "work_item:write", authz.ResolveWorkItemProject(ctx, id)) {
+			return
+		}
+		if !svc.MediaEnabled() {
+			writeProblem(w, http.StatusConflict, "work item attachments are not configured")
+			return
+		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(uploadTimeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout))
+		actor := resolveActorFromContext(ctx, "")
+		mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		var (
+			a   *domain.WorkItemAttachment
+			err error
+		)
+		switch {
+		case mt == "application/json":
+			var body struct {
+				SharkfinAttachmentID string `json:"sharkfin_attachment_id"`
+			}
+			if derr := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); derr != nil || strings.TrimSpace(body.SharkfinAttachmentID) == "" {
+				writeProblem(w, http.StatusBadRequest, `JSON body must be {"sharkfin_attachment_id": "att_..."}`)
+				return
+			}
+			a, err = svc.AttachSharkfinAttachment(ctx, id, body.SharkfinAttachmentID, actor)
+		case mt == "multipart/form-data":
+			a, err = uploadMultipart(svc, w, r, id, actor)
+			if a == nil && err == nil {
+				return
+			}
+		default:
+			name := r.URL.Query().Get("filename")
+			if strings.TrimSpace(name) == "" {
+				writeProblem(w, http.StatusBadRequest, "upload multipart/form-data with a file part, JSON with sharkfin_attachment_id, or a raw body with ?filename=")
+				return
+			}
+			size := r.ContentLength
+			if max := svc.MaxAttachmentBytes(); size > max {
+				writeProblem(w, http.StatusRequestEntityTooLarge, "attachment is too large")
+				return
+			}
+			a, err = svc.AddAttachment(ctx, workflow.AddAttachmentRequest{
+				WorkItemID: id, Filename: name, ContentType: r.Header.Get("Content-Type"), Body: r.Body, Size: size, CreatedBy: actor,
+			})
+		}
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(attachmentToResponse(svc, a, 0))
+	})
+}
+
+// uploadMultipart stores the first file part of a multipart upload. It
+// answers itself (and returns nil, nil) when there is no file part.
+func uploadMultipart(svc *workflow.Service, w http.ResponseWriter, r *http.Request, id, actor string) (*domain.WorkItemAttachment, error) {
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "bad multipart body: "+err.Error())
+		return nil, nil
+	}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			writeProblem(w, http.StatusBadRequest, "multipart body has no file part")
+			return nil, nil
+		}
+		if err != nil {
+			writeProblem(w, http.StatusBadRequest, "bad multipart body: "+err.Error())
+			return nil, nil
+		}
+		if part.FileName() == "" {
+			_ = part.Close()
+			continue
+		}
+		defer part.Close()
+		return svc.AddAttachment(r.Context(), workflow.AddAttachmentRequest{
+			WorkItemID: id, Filename: part.FileName(), ContentType: part.Header.Get("Content-Type"), Body: part, Size: -1, CreatedBy: actor,
+		})
+	}
+}
+
+// handleSignedMedia is GET and HEAD /media/{att_id}?exp=&sig=[&disposition=]:
+// the HMAC signature and expiry are the capability, so it needs no
+// Authorization. It answers 403 for an expired or bad signature.
+func handleSignedMedia(svc *workflow.Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		disposition := q.Get("disposition")
+		if disposition != "" && disposition != media.DispositionAttachment {
+			http.Error(w, "bad disposition", http.StatusBadRequest)
+			return
+		}
+		store, obj, err := svc.MediaObject(r.Context(), r.PathValue("att_id"), q.Get("exp"), q.Get("sig"), disposition)
+		switch {
+		case errors.Is(err, media.ErrExpired):
+			http.Error(w, "media url expired", http.StatusForbidden)
+			return
+		case errors.Is(err, media.ErrBadSignature):
+			http.Error(w, "media url signature is invalid", http.StatusForbidden)
+			return
+		case errors.Is(err, domain.ErrNotFound):
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		case err != nil:
+			log.Error("media lookup failed", "attachment", r.PathValue("att_id"), "err", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(mediaStreamTimeout))
+		store.Serve(w, r, obj)
+	})
+}
+
+// sharkfinLinkResponse is the Sharkfin message a work item is discussed at.
+type sharkfinLinkResponse struct {
+	Channel    string `json:"channel"`
+	Seq        int64  `json:"seq,omitempty"`
+	URL        string `json:"url" doc:"Relative Sharkfin link: /chat?channel=<channel>&seq=<seq>"`
+	Source     string `json:"source" doc:"fields (sharkfin_channel/sharkfin_seq) or gate_card"`
+	GateCardID string `json:"gate_card_id,omitempty"`
+}
+
+func sharkfinLinkToResponse(l *workflow.SharkfinLink) *sharkfinLinkResponse {
+	if l == nil {
+		return nil
+	}
+	u := "/chat?channel=" + url.QueryEscape(l.Channel)
+	if l.Seq > 0 {
+		u += "&seq=" + strconv.FormatInt(l.Seq, 10)
+	}
+	return &sharkfinLinkResponse{Channel: l.Channel, Seq: l.Seq, URL: u, Source: l.Source, GateCardID: l.GateCardID}
+}

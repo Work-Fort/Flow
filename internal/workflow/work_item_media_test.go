@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: Apache-2.0
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/media"
+)
+
+// resolvingChat is a gate chat that also closes question cards.
+type resolvingChat struct {
+	*gateChat
+	rmu      sync.Mutex
+	resolved []domain.ChatQuestionResolution
+	resolveE error
+}
+
+func (c *resolvingChat) ResolveQuestion(_ context.Context, r domain.ChatQuestionResolution) error {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	c.resolved = append(c.resolved, r)
+	return c.resolveE
+}
+
+func (c *resolvingChat) resolutions() []domain.ChatQuestionResolution {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	return slices.Clone(c.resolved)
+}
+
+func withTestMedia(t *testing.T, svc *Service, max int64) {
+	t.Helper()
+	store, err := media.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := media.NewSigner([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WithMedia(MediaConfig{Store: store, Signer: signer, MaxUploadBytes: max})
+}
+
+func TestAttachments(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	w := f.item(t, "wi_1", "")
+	if _, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Body: strings.NewReader("x"), Size: 1}); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("without media: %v", err)
+	}
+	withTestMedia(t, f.svc, 64)
+
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 8)...)
+	a, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "../shots/frame.png", Body: bytes.NewReader(png), Size: -1, CreatedBy: "kaz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Filename != "frame.png" || a.ContentType != "image/png" || a.SizeBytes != int64(len(png)) || a.Source != domain.AttachmentSourceUpload ||
+		a.StorageKey != w.ID+"/"+a.ID || !strings.HasPrefix(a.ID, "att_") {
+		t.Fatalf("attachment = %+v", a)
+	}
+	if _, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "big.bin", Body: bytes.NewReader(make([]byte, 65)), Size: -1}); !errors.Is(err, ErrAttachmentTooLarge) {
+		t.Fatalf("too large (unknown size): %v", err)
+	}
+	if _, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "big.bin", Body: bytes.NewReader(make([]byte, 65)), Size: 65}); !errors.Is(err, ErrAttachmentTooLarge) {
+		t.Fatalf("too large: %v", err)
+	}
+	if _, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: "wi_none", Filename: "x", Body: strings.NewReader("x"), Size: 1}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing item: %v", err)
+	}
+
+	// A copy of a Sharkfin attachment, of unknown size.
+	sf, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_sf_stream", "kaz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.Source != domain.AttachmentSourceSharkfin || sf.SharkfinAttachmentID != "att_sf_stream" || sf.Filename != "att_sf_stream.png" ||
+		sf.SizeBytes != int64(len("data-att_sf_stream")) {
+		t.Fatalf("sharkfin copy = %+v", sf)
+	}
+	if _, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_missing", "kaz"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("unreadable sharkfin attachment: %v", err)
+	}
+
+	list, err := f.svc.ListAttachments(ctx, w.ID)
+	if err != nil || len(list) != 2 || list[0].ID != a.ID || list[1].ID != sf.ID {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+
+	// Signed URLs resolve to the object; tampering does not.
+	raw, exp := f.svc.AttachmentURL(a, time.Minute, "")
+	if time.Until(exp) > time.Minute+time.Second || !strings.HasPrefix(raw, "/media/"+a.ID+"?") {
+		t.Fatalf("url = %q, %v", raw, exp)
+	}
+	u, _ := url.Parse(raw)
+	store, obj, err := f.svc.MediaObject(ctx, a.ID, u.Query().Get("exp"), u.Query().Get("sig"), "")
+	if err != nil || obj.Key != a.StorageKey || obj.Filename != "frame.png" || obj.ContentType != "image/png" {
+		t.Fatalf("media object = %+v, %v", obj, err)
+	}
+	rc, err := store.Open(ctx, obj.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, png) {
+		t.Fatalf("stored = %q", got)
+	}
+	if _, _, err := f.svc.MediaObject(ctx, sf.ID, u.Query().Get("exp"), u.Query().Get("sig"), ""); !errors.Is(err, media.ErrBadSignature) {
+		t.Fatalf("other attachment: %v", err)
+	}
+
+	if _, err := f.svc.GetAttachment(ctx, "wi_other", a.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("attachment of another item: %v", err)
+	}
+	if err := f.svc.DeleteAttachment(ctx, w.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Open(ctx, obj.Key); !errors.Is(err, media.ErrNotFound) {
+		t.Fatalf("bytes kept after delete: %v", err)
+	}
+	if _, _, err := f.svc.MediaObject(ctx, a.ID, u.Query().Get("exp"), u.Query().Get("sig"), ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deleted attachment: %v", err)
+	}
+}
+
+func TestComments(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	withTestMedia(t, f.svc, 1<<20)
+	w := f.item(t, "wi_1", `{"requester":"flow-lead"}`)
+	w.AssignedAgentID = "flow-dev"
+	if err := f.store.UpdateWorkItem(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	att, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "a.txt", Body: strings.NewReader("hi"), Size: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz"}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("empty comment: %v", err)
+	}
+	if _, _, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "x", AttachmentIDs: []string{"att_nope"}}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("foreign attachment: %v", err)
+	}
+	if _, _, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "x", Kind: "rant"}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad kind: %v", err)
+	}
+
+	// Without a gate card the notice goes to the instance's notify channel.
+	c, notice, err := f.svc.CreateComment(ctx, CreateCommentRequest{
+		WorkItemID: w.ID, AuthorPrincipal: "kaz", AuthorDisplayName: "Kaz",
+		Body: "Audio pops at 0:42, @ShowRunner-Lead and @flow-dev. Mail me@kaz.codes, ping @kaz.", AttachmentIDs: []string{att.ID},
+		NotifySharkfin: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Kind != domain.CommentKindComment || !slices.Equal(c.AttachmentIDs, []string{att.ID}) {
+		t.Fatalf("comment = %+v", c)
+	}
+	wantMentions := []string{"flow-lead", "flow-dev", "showrunner-lead"}
+	if notice == nil || notice.Channel != "show" || !slices.Equal(notice.Mentions, wantMentions) || notice.Error != "" {
+		t.Fatalf("notice = %+v", notice)
+	}
+	notices := f.chat.notices
+	if len(notices) != 1 || !slices.Equal(notices[0].Mentions, wantMentions) || !strings.Contains(notices[0].Content, w.ID) ||
+		!strings.Contains(notices[0].Content, "Audio pops") || notices[0].IdempotencyKey == "" {
+		t.Fatalf("chat notices = %+v", notices)
+	}
+
+	// With a gate card, the notice goes to the card's channel.
+	if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Channel: "review-room"}); err != nil {
+		t.Fatal(err)
+	}
+	_, notice, err = f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "flow-lead", Body: "ack", Kind: domain.CommentKindReview, NotifySharkfin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notice.Channel != "review-room" || !slices.Equal(notice.Mentions, []string{"flow-dev"}) {
+		t.Fatalf("gate card notice = %+v", notice)
+	}
+	if l := f.svc.SharkfinLink(ctx, w); l == nil || l.Channel != "review-room" || l.Seq != 11 || l.Source != "gate_card" {
+		t.Fatalf("link = %+v", l)
+	}
+	// Without notify_sharkfin, nothing is posted.
+	before := len(f.chat.notices)
+	if _, notice, err = f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "quiet"}); err != nil || notice != nil {
+		t.Fatalf("quiet comment: %v, %v", notice, err)
+	}
+	if len(f.chat.notices) != before {
+		t.Fatal("quiet comment was posted")
+	}
+
+	// Only the author edits; the author or an admin deletes.
+	body := "Audio fixed"
+	if _, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: w.ID, CommentID: c.ID, Body: &body, Caller: "flow-lead"}); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("edit by another: %v", err)
+	}
+	edited, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: w.ID, CommentID: c.ID, Body: &body, Caller: "@Kaz"})
+	if err != nil || edited.Body != body || edited.EditedAt == nil {
+		t.Fatalf("edit = %+v, %v", edited, err)
+	}
+	if _, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: "wi_other", CommentID: c.ID, Body: &body, Caller: "kaz"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("edit via another item: %v", err)
+	}
+	if _, err := f.svc.DeleteComment(ctx, w.ID, c.ID, "flow-lead", false); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("delete by another: %v", err)
+	}
+	del, err := f.svc.DeleteComment(ctx, w.ID, c.ID, "flow-lead", true)
+	if err != nil || del.DeletedAt == nil {
+		t.Fatalf("admin delete = %+v, %v", del, err)
+	}
+	if again, err := f.svc.DeleteComment(ctx, w.ID, c.ID, "kaz", false); err != nil || !again.DeletedAt.Equal(*del.DeletedAt) {
+		t.Fatalf("delete again = %+v, %v", again, err)
+	}
+	if _, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: w.ID, CommentID: c.ID, Body: &body, Caller: "kaz"}); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("edit deleted: %v", err)
+	}
+	list, err := f.svc.ListComments(ctx, w.ID)
+	if err != nil || len(list) != 3 || list[0].ID != c.ID || list[0].DeletedAt == nil {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+}
+
+func TestSharkfinLink_Fields(t *testing.T) {
+	f := newGateCardFixture(t)
+	w := f.item(t, "wi_1", `{"sharkfin_channel":"#flow","sharkfin_seq":42}`)
+	l := f.svc.SharkfinLink(context.Background(), w)
+	if l == nil || l.Channel != "flow" || l.Seq != 42 || l.Source != "fields" {
+		t.Fatalf("link = %+v", l)
+	}
+	if l := f.svc.SharkfinLink(context.Background(), &domain.WorkItem{ID: "wi_none"}); l != nil {
+		t.Fatalf("unlinked = %+v", l)
+	}
+}
+
+func TestBodyMentions(t *testing.T) {
+	got := bodyMentions("@a hi @B.c, not mail@x.io or path/@y, (@z) @a again @end.")
+	if want := []string{"a", "b.c", "z", "end"}; !slices.Equal(got, want) {
+		t.Fatalf("mentions = %v, want %v", got, want)
+	}
+}
+
+func TestGateCardClosedWhenDecidedInFlow(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	chat := &resolvingChat{gateChat: f.chat}
+	f.svc.WithChat(chat)
+
+	// Approved in Flow: the open card is closed in chat and in Flow.
+	w := f.item(t, "wi_1", "")
+	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Options: []domain.GateCardOption{
+		{Label: "Publish", Action: domain.GateCardApprove, TransitionID: "publish"},
+		{Label: "Schedule", Action: domain.GateCardApprove, TransitionID: "schedule"},
+		{Label: "Rework", Action: domain.GateCardReject},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: "kaz", CallerID: "kaz", TransitionID: "schedule"}); err != nil {
+		t.Fatal(err)
+	}
+	res := chat.resolutions()
+	if len(res) != 1 {
+		t.Fatalf("resolutions = %+v", res)
+	}
+	r := res[0]
+	if r.Channel != "show" || r.Seq != card.QuestionSeq || r.MessageID != card.QuestionMessageID || r.Source != GateCardSourceFlow ||
+		!r.Silent || r.ResolvedBy != "kaz" || !slices.Equal(r.Choices, []string{"B"}) || !strings.Contains(r.Summary, "Approved in Flow by @kaz") ||
+		!strings.Contains(r.Summary, "Scheduled") {
+		t.Fatalf("resolution = %+v", r)
+	}
+	cards, _ := f.store.ListGateCardsByWorkItem(ctx, w.ID)
+	if cards[0].Status != domain.GateCardResolved || cards[0].ResolvedBy != "kaz" {
+		t.Fatalf("card = %+v", cards[0])
+	}
+	if evs := f.audits(t, domain.AuditEventGateCardResolved); len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"source":"flow"`) {
+		t.Fatalf("audits = %+v", evs)
+	}
+
+	// Rejected in Flow, and chat fails: the card still closes in Flow.
+	chat.resolveE = errors.New("sharkfin down")
+	w2 := f.item(t, "wi_2", "")
+	if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w2.ID, Options: []domain.GateCardOption{
+		{Label: "Publish", Action: domain.GateCardApprove}, {Label: "Rework", Action: domain.GateCardReject},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RejectItem(ctx, RejectRequest{WorkItemID: w2.ID, AgentID: "kaz", CallerID: "kaz", Comment: "redo"}); err != nil {
+		t.Fatal(err)
+	}
+	res = chat.resolutions()
+	if len(res) != 2 || !slices.Equal(res[1].Choices, []string{"B"}) || !strings.HasPrefix(res[1].Summary, "Rejected in Flow") {
+		t.Fatalf("resolutions = %+v", res)
+	}
+	cards, _ = f.store.ListGateCardsByWorkItem(ctx, w2.ID)
+	if cards[0].Status != domain.GateCardResolved {
+		t.Fatalf("card after failed chat close = %+v", cards[0])
+	}
+	chat.resolveE = nil
+
+	// Answered in chat: the answer resolves the card; Flow does not close
+	// it again.
+	w3 := f.item(t, "wi_3", "")
+	c3, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w3.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := f.svc.AnswerGateCard(ctx, GateCardAnswer{QuestionMessageID: c3.QuestionMessageID, ReplyMessageID: 9001, Responder: "kaz", SelectedIDs: []string{"A"}})
+	if err != nil || outcome != GateCardOutcomeApproved {
+		t.Fatalf("answer = %s, %v", outcome, err)
+	}
+	if res := chat.resolutions(); len(res) != 2 {
+		t.Fatalf("answered card closed from Flow: %+v", res[2:])
+	}
+	cards, _ = f.store.ListGateCardsByWorkItem(ctx, w3.ID)
+	if cards[0].Status != domain.GateCardResolved || cards[0].ResolvedReplyMessageID != 9001 {
+		t.Fatalf("answered card = %+v", cards[0])
+	}
+}

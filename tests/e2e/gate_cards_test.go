@@ -275,9 +275,13 @@ func TestGateCards_FreeTextRejectsAndStaleAnswers(t *testing.T) {
 	if step := itemStep(t, c, wi2); step != "stp_published" || len(itemApprovals(t, c, wi2)) != 1 {
 		t.Fatalf("stale answer acted: step %s", step)
 	}
+	// Approving in Flow closed the open card (in Sharkfin too).
 	cards := gateCards(t, c, wi2)
-	if len(cards) != 2 || cards[0].Status != "open" || cards[1].Status != "superseded" {
+	if len(cards) != 2 || cards[0].Status != "resolved" || cards[1].Status != "superseded" {
 		t.Fatalf("cards = %+v", cards)
+	}
+	if res := env.Sharkfin.Resolutions(); len(res) != 1 || res[0].Source != "flow" {
+		t.Fatalf("resolutions = %+v", res)
 	}
 	// Answers to questions Flow did not ask are ignored.
 	answer(t, sf, 999999, 703, "kaz", []string{"A"}, "")

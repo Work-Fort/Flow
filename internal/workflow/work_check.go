@@ -100,11 +100,13 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 			s.forgetSentBackCommit(ctx, item.ID)
 		}
 	}
+	fromStepID := item.CurrentStepID
 	item.CurrentStepID = toStepID
 	if err := s.store.UpdateWorkItem(ctx, item); err != nil {
 		return err
 	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
+	s.closeLeftGateCards(ctx, tmpl, inst, item, fromStepID)
 	return nil
 }
 

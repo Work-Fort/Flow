@@ -556,6 +556,10 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
   limit. `include_defaults` keeps the default types (text, images, JSON, PDF) too; it defaults to true only when
   neither `attach` nor `allow_types` is given. With only `attach` globs, other artifacts are not even downloaded.
   The policy is kept with the job when it is submitted; an invalid one fails the submit (`last_hook_error`).
+  `"attach_to_work_item": true` also stores the artifacts the policy takes as attachments of the work item
+  (`source: nexus`, see Attachments and comments), from the same download as the Sharkfin upload, so they play
+  from Flow's `/media` URLs; the notice marks them `(on the work item)`. A settle that runs again does not attach
+  them twice.
 - `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
   the same ID, and handles any ended job as its events would have.
 
@@ -643,6 +647,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
+| `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
+| `list_work_item_comments` | List a work item's discussion, oldest first |
 
 ## Approved commits
 
@@ -692,10 +698,70 @@ answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
 Flow registers its Sharkfin webhook once: it reuses an active one with the same
 URL after a restart.
 
+A gate decided in Flow itself (approved, rejected or transitioned out, by REST,
+MCP, the CLI or a rule) closes the item's open cards at that step: Flow calls
+Sharkfin's `POST /api/v1/channels/{channel}/messages/{seq}/a2ui-resolve` with a
+summary, the decider as `resolved_by`, the matching option as `choices`,
+`silent: true` and `source: "flow"` (a card Sharkfin already resolved, 409, is
+fine), marks the card resolved and audits `gate_card_resolved` with
+`source: flow`; the item's notification stream dismisses as for any step change.
+Flow ignores `a2ui.responded` webhooks with `source: "flow"`, the echo of its own
+resolutions. `GET /v1/items/{id}` shows the item's linked Sharkfin message as
+`sharkfin` (`channel`, `seq`, `url` `/chat?channel=<channel>&seq=<seq>`, `source`):
+the `sharkfin_channel`/`sharkfin_seq` fields, else its newest open gate card,
+else its newest gate card.
+
 Approvals and rejections show the approver to guards as `actor.agent_id` (the
 authenticated caller, else `agent_id`). An approval or rejection a transition
 guard denies is refused (422) and not recorded. `flow approve --transition <key>`
 picks the gate's approval transition to take.
+
+## Attachments and comments
+
+Work items carry files (renders, screenshots, logs) and a discussion. Flow keeps
+the bytes in its media store: by default files under `<state-dir>/media`, so no
+new flag is needed, or an S3-compatible bucket.
+
+```sh
+flow items attach <item-id> ./render.mp4          # or --sharkfin att_... to copy a Sharkfin attachment
+flow items attachments <item-id>
+flow items comment <item-id> "Audio pops at 0:42 @showrunner-lead" [--kind review] [--attachment att_...] [--no-notify]
+flow items comments <item-id>
+```
+
+| Endpoint | Capability | |
+|---|---|---|
+| `POST /v1/items/{id}/attachments` | `work_item:write` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to copy a Sharkfin attachment Flow may read. Streams; `413` above `--media-max-upload-bytes`. |
+| `GET /v1/items/{id}/attachments`, `GET .../attachments/{att_id}` | `work_item:read` | Metadata with signed `url` (inline), `download_url` and `url_expires_at`. |
+| `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
+| `DELETE .../attachments/{att_id}` | `work_item:write` | Deletes the attachment and its bytes. |
+| `GET`/`POST /v1/items/{id}/comments` | `work_item:read`/`:write` | List (oldest first) or add (`body`, `attachment_ids`, `kind` `comment` or `review`, `notify_sharkfin` default true). |
+| `PATCH`/`DELETE /v1/items/{id}/comments/{cmt_id}` | `work_item:write` | Edit (the author only) or delete (the author, or `project:write` on the item's project). A deleted comment keeps its place, without body. |
+
+Playback goes through `GET` and `HEAD /media/{att_id}?exp=<unix>&sig=<hex>[&disposition=attachment]`,
+relative to Flow's base URL like Sharkfin's signed media, so Scope's loopback
+proxy passes it as a signed media path. It needs no `Authorization`: the
+HMAC-SHA256 signature over the attachment, expiry and disposition is the
+capability, checked in constant time; an expired or altered URL gets `403`. It
+answers with `Accept-Ranges: bytes`, `Range`/`If-Range` (`206`), a strong `ETag`
+and `If-None-Match` (`304`), `X-Content-Type-Options: nosniff` and a sandboxing
+`Content-Security-Policy`, from disk or streamed from the bucket, so
+`<video src>` and `<img src>` can seek. The signing secret survives restarts.
+
+A comment with `notify_sharkfin` posts a compact notice to the item's linked
+Sharkfin channel (see Gate cards; else its notify channel): the `wi_*` ID, an
+excerpt and the attachment count, pinging the item's `requester`, its assignee
+and the `@handles` in the body (not the author), so their agents wake. The
+answer's `sharkfin_notice` says where it went or why not.
+
+| Flag | |
+|---|---|
+| `--media-dir` | Where files are kept without a bucket (default `<state-dir>/media`). |
+| `--media-signing-secret-file` | The secret signing `/media` URLs (or `FLOW_MEDIA_SIGNING_SECRET`). Default `<state-dir>/media-signing.key`, created (`0600`) on the first start. Never logged. |
+| `--media-url-ttl` | Lifetime of signed URLs (default `15m`). |
+| `--media-max-upload-bytes` | Size limit of one attachment (default 2 GiB). |
+| `--media-s3-endpoint`, `--media-s3-bucket`, `--media-s3-prefix`, `--media-s3-region`, `--media-s3-ca-cert` | Keep files in an S3-compatible bucket (path-style, default prefix `flow-media/`). Playback still streams through Flow's `/media`. |
+| `--media-s3-credentials-file` | YAML/JSON `access_key` and `secret_key` (or `FLOW_MEDIA_S3_ACCESS_KEY` and `FLOW_MEDIA_S3_SECRET_KEY`). |
 
 ## Closing without publishing
 
@@ -1127,6 +1193,7 @@ cmd/
   mcp-bridge/    -- stdio-to-HTTP MCP bridge
   admin/         -- CLI admin commands
 domain/          -- Core types, port interfaces, business rules
+media/           -- Work item attachment store (disk or S3) and signed /media URLs
 infra/
   combine/       -- Combine Git forge adapter
   github/        -- GitHub Git forge adapter (future)

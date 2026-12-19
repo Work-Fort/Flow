@@ -58,6 +58,51 @@ type SharkfinQuestionOption struct {
 }
 
 // NoticeFault is how the fake mishandles a message.
+// SharkfinResolution is a question card closed through a2ui-resolve.
+type SharkfinResolution struct {
+	Channel    string
+	Seq        string
+	MessageID  string
+	Summary    string   `json:"summary"`
+	ResolvedBy string   `json:"resolved_by"`
+	Silent     bool     `json:"silent"`
+	Choices    []string `json:"choices"`
+	Source     string   `json:"source"`
+}
+
+// Resolutions returns the question cards closed through a2ui-resolve, in
+// order (repeats answered 409 included).
+func (s *FakeSharkfin) Resolutions() []SharkfinResolution {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]SharkfinResolution(nil), s.resolutions...)
+}
+
+// resolve records an a2ui-resolve call; a card already resolved answers
+// 409 Conflict, as Sharkfin does.
+func (s *FakeSharkfin) resolve(w http.ResponseWriter, r *http.Request, channel, seq, id string) {
+	var res SharkfinResolution
+	if err := json.NewDecoder(r.Body).Decode(&res); err != nil || res.Summary == "" {
+		http.Error(w, "summary is required", http.StatusBadRequest)
+		return
+	}
+	res.Channel, res.Seq, res.MessageID = channel, seq, id
+	key := channel + "#" + seq + "/" + id
+	s.mu.Lock()
+	if s.resolvedCards == nil {
+		s.resolvedCards = map[string]bool{}
+	}
+	seen := s.resolvedCards[key]
+	s.resolvedCards[key] = true
+	s.resolutions = append(s.resolutions, res)
+	s.mu.Unlock()
+	if seen {
+		http.Error(w, "already resolved", http.StatusConflict)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resolved": true})
+}
+
 type NoticeFault int
 
 const (
@@ -89,6 +134,8 @@ type FakeSharkfin struct {
 	fault          func(body string) NoticeFault
 	uploads        []SharkfinUpload
 	questions      []SharkfinQuestion
+	resolutions    []SharkfinResolution
+	resolvedCards  map[string]bool
 	// seeded are attachments of other identities, by ID.
 	seeded map[string]SharkfinUpload
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
@@ -201,6 +248,10 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		}
 		channel := parts[0]
 		action := parts[1]
+		if seq, ok := strings.CutSuffix(strings.TrimPrefix(action, "messages/"), "/a2ui-resolve"); ok && strings.HasPrefix(action, "messages/") {
+			s.resolve(w, r, channel, seq, "")
+			return
+		}
 		switch action {
 		case "attachments":
 			body, err := io.ReadAll(r.Body)
@@ -321,6 +372,10 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 	}
 
 	// Like Sharkfin, the fake leaves unknown IDs out of urls.
+	mux.HandleFunc("POST /api/v1/messages/{id}/a2ui-resolve", func(w http.ResponseWriter, r *http.Request) {
+		s.resolve(w, r, "", "", r.PathValue("id"))
+	})
+
 	mux.HandleFunc("POST /api/v1/attachments/urls", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			IDs         []string `json:"ids"`

@@ -951,17 +951,22 @@ func artifactName(name string) string {
 // postNexusArtifacts copies the job's artifacts into chat: each one the chat
 // service takes (within its size limit and the job's artifact policy, see
 // domain.NexusArtifactPolicy) as an attachment, the others as a reference
-// for `nexus artifacts`. Only a failure to post returns an error.
+// for `nexus artifacts`. With the policy's attach_to_work_item, the artifacts
+// it takes are also stored as attachments of the work item, from the same
+// download. Only a failure to post returns an error.
 func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob) error {
 	channel := s.nexusChannel(ctx, inst, item)
-	if s.chat == nil || channel == "" {
+	chatOK := s.chat != nil && channel != ""
+	policy := j.ArtifactPolicy
+	toItem := policy != nil && policy.AttachToWorkItem && s.media != nil
+	if !chatOK && !toItem {
 		log.Info("nexus artifacts not posted (no chat provider or channel)", "work_item", item.ID, "job", j.JobID)
 		return nil
 	}
 	var limit int64
 	maxN := 0
 	att, ok := s.chat.(domain.ChatAttachments)
-	if ok {
+	if chatOK && ok {
 		if mc, err := att.MediaConfig(ctx); err != nil {
 			log.Warn("chat media config not read; artifacts are posted as references", "err", err)
 		} else if mc.Enabled {
@@ -971,9 +976,21 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 			}
 		}
 	}
-	policy := j.ArtifactPolicy
 	if policy != nil && policy.MaxBytes > 0 && policy.MaxBytes < limit {
 		limit = policy.MaxBytes
+	}
+	itemLimit := int64(0)
+	var have []*domain.WorkItemAttachment
+	if toItem {
+		itemLimit = s.media.MaxUploadBytes
+		if policy.MaxBytes > 0 && policy.MaxBytes < itemLimit {
+			itemLimit = policy.MaxBytes
+		}
+		var err error
+		if have, err = s.store.ListWorkItemAttachments(ctx, item.ID); err != nil {
+			log.Warn("work item attachments not read; nexus artifacts are not attached to it", "work_item", item.ID, "err", err)
+			toItem = false
+		}
 	}
 	// With only globs to opt in, an artifact no glob matches is never
 	// attached, so it is not downloaded either.
@@ -982,19 +999,34 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 	refs := 0
 	for _, a := range j.Artifacts {
 		line := fmt.Sprintf("- `%s`: %d bytes, sha256 %s", artifactName(a.Name), a.Bytes, cleanText(a.SHA256, 64))
-		if limit > 0 && len(ids) < maxN && a.Bytes <= limit && (!globsOnly || policy.MatchesAttach(a.Name)) {
-			id, why := s.copyNexusArtifact(ctx, att, channel, j.JobID, a, limit, policy)
-			if id != "" {
-				ids = append(ids, id)
+		taken := !globsOnly || policy.MatchesAttach(a.Name)
+		cp := nexusArtifactCopy{jobID: j.JobID, artifact: a, policy: policy}
+		if chatOK && limit > 0 && len(ids) < maxN && a.Bytes <= limit && taken {
+			cp.att, cp.channel = att, channel
+		}
+		if toItem && a.Bytes <= itemLimit && taken && !hasNexusAttachment(have, j.JobID, a) {
+			cp.item = item
+		}
+		if cp.att != nil || cp.item != nil {
+			res := s.copyNexusArtifact(ctx, cp)
+			if res.itemAttachment != nil {
+				have = append(have, res.itemAttachment)
+				line += " (on the work item)"
+			}
+			if res.chatID != "" {
+				ids = append(ids, res.chatID)
 				lines = append(lines, line+" (attached)")
 				continue
 			}
-			if why != "" {
-				line += " (" + why + ")"
+			if res.why != "" {
+				line += " (" + res.why + ")"
 			}
 		}
 		refs++
 		lines = append(lines, line)
+	}
+	if !chatOK {
+		return nil
 	}
 	text := fmt.Sprintf("📦 Artifacts of %s for %s:\n%s", nexusJobRef(j), itemLabel(item), strings.Join(lines, "\n"))
 	if refs > 0 {
@@ -1007,43 +1039,78 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 	return err
 }
 
+// nexusAttachmentCreator is the created_by of the work item attachments of
+// a Nexus job's artifacts.
+func nexusAttachmentCreator(jobID string) string { return "nexus:" + jobID }
+
+// hasNexusAttachment reports whether the artifact was already attached to
+// the work item (a settle that is run again).
+func hasNexusAttachment(have []*domain.WorkItemAttachment, jobID string, a domain.NexusArtifact) bool {
+	for _, h := range have {
+		if h.Source == domain.AttachmentSourceNexus && h.CreatedBy == nexusAttachmentCreator(jobID) &&
+			h.Filename == cleanFilename(a.Name) && h.SizeBytes == a.Bytes {
+			return true
+		}
+	}
+	return false
+}
+
+// nexusArtifactCopy is where one artifact goes: to chat when att is set, to
+// the work item when item is set.
+type nexusArtifactCopy struct {
+	jobID    string
+	artifact domain.NexusArtifact
+	policy   *domain.NexusArtifactPolicy
+	att      domain.ChatAttachments
+	channel  string
+	item     *domain.WorkItem
+}
+
+type nexusArtifactCopyResult struct {
+	chatID         string
+	why            string
+	itemAttachment *domain.WorkItemAttachment
+}
+
 // copyNexusArtifact streams one artifact from Nexus to a temporary file,
-// checking its size and sha256, and uploads it to chat when the policy
-// takes it. It returns the attachment ID, or why it was not attached.
-func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachments, channel, jobID string, a domain.NexusArtifact, limit int64, policy *domain.NexusArtifactPolicy) (string, string) {
+// checking its size and sha256, and, when the policy takes it, uploads it to
+// chat and stores it on the work item. It returns the chat attachment ID or
+// why it was not attached, and the work item attachment.
+func (s *Service) copyNexusArtifact(ctx context.Context, cp nexusArtifactCopy) nexusArtifactCopyResult {
+	jobID, a, policy := cp.jobID, cp.artifact, cp.policy
 	ctx, cancel := context.WithTimeout(ctx, nexusArtifactTimeout)
 	defer cancel()
 	rc, err := s.nexus.client.OpenArtifact(ctx, jobID, a.Name)
 	if err != nil {
 		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
 		if errors.Is(err, domain.ErrNotFound) {
-			return "", "no longer in Nexus"
+			return nexusArtifactCopyResult{why: "no longer in Nexus"}
 		}
-		return "", "copy failed"
+		return nexusArtifactCopyResult{why: "copy failed"}
 	}
 	defer rc.Close()
 	f, err := os.CreateTemp("", "flow-nexus-artifact-*")
 	if err != nil {
 		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		return "", "copy failed"
+		return nexusArtifactCopyResult{why: "copy failed"}
 	}
 	defer func() {
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 	}()
 	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(rc, limit+1))
+	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(rc, a.Bytes+1))
 	if err != nil {
 		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		return "", "copy failed"
+		return nexusArtifactCopyResult{why: "copy failed"}
 	}
 	if n != a.Bytes || !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), a.SHA256) {
 		log.Warn("nexus artifact does not match its size or sha256; not attached", "job", jobID, "artifact", a.Name, "bytes", n)
-		return "", "copy did not match its sha256"
+		return nexusArtifactCopyResult{why: "copy did not match its sha256"}
 	}
 	head := make([]byte, 512)
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", "copy failed"
+		return nexusArtifactCopyResult{why: "copy failed"}
 	}
 	hn, _ := io.ReadFull(f, head)
 	ct := artifactContentType(a.Name, head[:hn])
@@ -1051,17 +1118,37 @@ func (s *Service) copyNexusArtifact(ctx context.Context, att domain.ChatAttachme
 	// not attached for its file name.
 	if !policy.MatchesAttach(a.Name) && !policy.MatchesAllowTypes(ct) &&
 		(!policy.IncludesDefaults() || !attachableType(http.DetectContentType(head[:hn]))) {
-		return "", ""
+		return nexusArtifactCopyResult{}
+	}
+	var res nexusArtifactCopyResult
+	if cp.item != nil {
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			wa, err := s.AddAttachment(ctx, AddAttachmentRequest{
+				WorkItemID: cp.item.ID, Filename: a.Name, ContentType: ct, Body: f, Size: n,
+				CreatedBy: nexusAttachmentCreator(jobID), Source: domain.AttachmentSourceNexus,
+			})
+			if err != nil {
+				log.Warn("nexus artifact not attached to the work item", "job", jobID, "artifact", a.Name, "work_item", cp.item.ID, "err", err)
+			} else {
+				res.itemAttachment = wa
+			}
+		}
+	}
+	if cp.att == nil {
+		return res
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", "copy failed"
+		res.why = "copy failed"
+		return res
 	}
-	id, err := att.UploadAttachment(ctx, channel, path.Base(a.Name), ct, f, n)
+	id, err := cp.att.UploadAttachment(ctx, cp.channel, path.Base(a.Name), ct, f, n)
 	if err != nil {
 		log.Warn("nexus artifact not uploaded to chat", "job", jobID, "artifact", a.Name, "err", err)
-		return "", "upload failed"
+		res.why = "upload failed"
+		return res
 	}
-	return id, ""
+	res.chatID = id
+	return res
 }
 
 // --- start and sync ---

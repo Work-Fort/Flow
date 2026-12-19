@@ -43,3 +43,7 @@ func TestMigration031_RuleRuns(t *testing.T) {
 func TestNotifications(t *testing.T) {
 	storetest.RunNotifications(t, openTestStore)
 }
+
+func TestWorkItemMedia(t *testing.T) {
+	storetest.RunWorkItemMedia(t, openTestStore)
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -40,6 +41,9 @@ type sharkfinWebhookPayload struct {
 	SelectedIDs       []string `json:"selected_ids,omitempty"`
 	OtherText         string   `json:"other_text,omitempty"`
 	RespondedAt       string   `json:"responded_at,omitempty"`
+	// Source names who resolved a card without answering it ("flow" when
+	// Flow closed it itself).
+	Source string `json:"source,omitempty"`
 }
 
 // sharkfinEventA2UIResponded is the event of an answer to a question card.
@@ -111,6 +115,13 @@ func HandleSharkfinWebhookWith(cfg SharkfinWebhookConfig) http.Handler {
 		}
 
 		if payload.Event == sharkfinEventA2UIResponded {
+			// Flow's own resolutions (a gate decided in Flow) echo back:
+			// they are not answers.
+			if strings.EqualFold(strings.TrimSpace(payload.Source), workflow.GateCardSourceFlow) {
+				log.Debug("sharkfin answer ignored: resolved by flow", "question", payload.QuestionMessageID)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			if cfg.GateCards == nil || payload.QuestionMessageID == 0 {
 				w.WriteHeader(http.StatusNoContent)
 				return

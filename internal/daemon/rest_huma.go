@@ -34,6 +34,8 @@ func mapDomainErr(err error) error {
 	// itself being missing or forbidden.
 	case errors.Is(err, domain.ErrHookFailed):
 		return huma.NewError(http.StatusBadGateway, err.Error())
+	case errors.Is(err, workflow.ErrAttachmentTooLarge):
+		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, domain.ErrHandInRefused):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
@@ -844,7 +846,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &WorkItemOutput{Body: workItemToResponse(w)}, nil
+		resp := workItemToResponse(w)
+		resp.Sharkfin = sharkfinLinkToResponse(svc.SharkfinLink(ctx, w))
+		return &WorkItemOutput{Body: resp}, nil
 	})
 
 	huma.Register(api, huma.Operation{

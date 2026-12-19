@@ -299,3 +299,45 @@ func TestArtifactContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestNexusArtifacts_AttachToWorkItem(t *testing.T) {
+	ctx := context.Background()
+	f := newNexusFixture(t, policyHook(`{"attach_to_work_item":true}`))
+	withTestMedia(t, f.svc, 1<<20)
+	run := f.runArtifacts(t, mixedArtifacts(t))
+	want := []string{"doc.pdf", "report.txt", "result.json", "shot.png"}
+	if !slices.Equal(run.attached, want) {
+		t.Fatalf("chat attached = %v, want %v", run.attached, want)
+	}
+	// Each artifact was downloaded once, for chat and the work item.
+	opened := slices.Compact(slices.Clone(run.opened))
+	if len(opened) != len(run.opened) {
+		t.Fatalf("artifacts downloaded twice: %v", run.opened)
+	}
+	atts, err := f.store.ListWorkItemAttachments(ctx, f.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, a := range atts {
+		if a.Source != domain.AttachmentSourceNexus || a.CreatedBy != "nexus:flow-wi_abc123-1" {
+			t.Fatalf("attachment = %+v", a)
+		}
+		names = append(names, a.Filename)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, want) {
+		t.Fatalf("work item attachments = %v, want %v", names, want)
+	}
+	if !strings.Contains(run.notice.Content, "(on the work item)") {
+		t.Fatalf("notice = %q", run.notice.Content)
+	}
+
+	// Without the flag, nothing is attached to the work item.
+	g := newNexusFixture(t, policyHook(""))
+	withTestMedia(t, g.svc, 1<<20)
+	g.runArtifacts(t, mixedArtifacts(t))
+	if atts, _ := g.store.ListWorkItemAttachments(ctx, g.item.ID); len(atts) != 0 {
+		t.Fatalf("attached without the flag: %+v", atts)
+	}
+}

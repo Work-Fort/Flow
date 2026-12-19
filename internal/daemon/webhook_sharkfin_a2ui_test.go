@@ -57,3 +57,21 @@ func TestSharkfinWebhook_A2UIResponded(t *testing.T) {
 		t.Fatalf("no answerer: %d", code)
 	}
 }
+
+// A resolution Flow made itself (source "flow") echoes back as
+// a2ui.responded; it is not an answer.
+func TestSharkfinWebhook_A2UIRespondedFromFlowIgnored(t *testing.T) {
+	ans := &fakeAnswerer{}
+	h := daemon.HandleSharkfinWebhookWith(daemon.SharkfinWebhookConfig{GateCards: ans})
+	for _, src := range []string{"flow", "Flow"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/webhooks/sharkfin", strings.NewReader(
+			`{"event":"a2ui.responded","question_message_id":123,"reply_message_id":131,"responder":"kaz","selected_ids":["A"],"source":"`+src+`"}`)))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("status = %d", w.Code)
+		}
+	}
+	if len(ans.got) != 0 {
+		t.Fatalf("flow's own resolution applied: %+v", ans.got)
+	}
+}
