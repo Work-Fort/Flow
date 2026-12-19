@@ -939,6 +939,37 @@ asked is woken. Any chat `post_message` hook may do the same with
 `{{item.title}}`, `{{item.priority}}` and `{{item.fields.<key>}}` (empty when
 missing), and `{{if item.fields.<key>}}...{{end}}`.
 
+### Notification stream
+
+`GET /v1/notifications/subscribe` is a WebSocket stream of the caller's
+notifications in the `workfort.common.v1` shapes Scope reads (bell entries,
+desktop toasts, deep links, auto-dismiss and the launcher badge). It takes the
+usual credentials (`Authorization: Bearer` OIDC token or API key, or a client
+certificate; `401` without an identity) and the query
+`since=<id>&ping_interval=60s&pong_timeout=150s&dismiss=true` (`since` falls
+back to the `Last-Event-ID` header, then `0`).
+
+Frames are JSON text messages:
+
+| Frame | When |
+|-------|------|
+| `{"id":"42","channel":"wi_…","title","body","urgency":"active","route":"/flow/work-items/wi_…?project_id=…","sent_at","metadata":{"work_item_id","project_id","instance_id","action","step_id"}}` | A `Notification`: an item was created, moved or (re)assigned at a step that is not terminal, and is assigned to the caller (`action` `assigned`), or waits at a gate for the approver role the caller holds and they may still decide (`approval`: `work_item:write`, not decided yet, not refused by `no_self_approval`). A gate with neither (like the dual-forge publish gate) notifies nobody. |
+| `{"type":"dismiss","channel":"wi_…","up_to_id":"42"}` | A `NotificationDismissed` (only with `dismiss=true`): the item's notifications up to `up_to_id` are done, because it moved to another step (terminal or not), was reassigned away from the caller, or the caller approved or rejected it. |
+| `{"type":"badge","count":N}` | After the replay, and whenever a frame changed it: the caller's `total_count` of `GET /v1/me/action-summary`. |
+| `{"type":"ping"}` | Every `ping_interval`; answer `{"type":"pong"}` (any message counts). Silence for `pong_timeout` closes the stream. |
+
+`channel` is the work item ID, `id` a monotonic number. On connect Flow
+replays, with `since=0`, the notifications not yet dismissed, else every frame
+after `since` (so a reconnecting client receives the dismisses it missed),
+then the badge. Every frame is checked against the caller's
+`work_item:read` on the item's project. A client that falls far behind is
+closed with status 1013; it reconnects with the last `id` it saw.
+
+The stream is always served. `--advertise-notification-path`
+(`FLOW_ADVERTISE_NOTIFICATION_PATH=true`, default off) adds
+`"notification_path": "/v1/notifications/subscribe"` to `/ui/health`, which
+makes Scope subscribe (never to `ws_paths`).
+
 ## Scope UI
 
 `web/` is the Flow remote for Scope (`@workfort/flow-ui`, SolidJS on

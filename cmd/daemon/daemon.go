@@ -28,6 +28,7 @@ import (
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
@@ -152,6 +153,7 @@ func NewCmd() *cobra.Command {
 	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
+	flags.Bool("advertise-notification-path", false, "Advertise the notification stream (GET /v1/notifications/subscribe) as notification_path in /ui/health, so Scope subscribes to it; the stream is served either way (or set FLOW_ADVERTISE_NOTIFICATION_PATH)")
 	addScheduleFlags(flags)
 	addRoutingFlags(flags)
 	addWakeFlags(flags)
@@ -179,7 +181,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
-		"github-events-interval",
+		"github-events-interval", "advertise-notification-path",
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
@@ -378,6 +380,9 @@ func run() error {
 	if auditSink != nil {
 		defer auditSink.Close()
 	}
+	// Every writer of work items (the server, the reconcilers) shares one
+	// notification stream.
+	activeStore = notifications.WrapStore(activeStore)
 
 	if err := importLocalSeed(context.Background(), activeStore); err != nil {
 		return err
@@ -474,6 +479,8 @@ func run() error {
 		Forges:                  forges,
 		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
+
+		AdvertiseNotificationPath: viper.GetBool("advertise-notification-path"),
 	}
 	if err := injectNexusJobs(&serverCfg, serviceToken); err != nil {
 		return err

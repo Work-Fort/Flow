@@ -25,8 +25,10 @@ const (
 // (the caller passes fs.Sub(web.Dist, "dist") for the embedded
 // case, or a testing fs in tests). When fsys has no remoteEntry.js,
 // /ui/health returns 503 — Scope's ServiceTracker treats that as
-// "service reachable, UI not built".
-func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string) {
+// "service reachable, UI not built". advertiseNotifications sets the
+// manifest's notification_path to Flow's notification stream (never one of
+// its ws_paths: Pylon and Scope connect to it themselves).
+func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool) {
 	hasRemoteEntry := fileExists(fsys, "remoteEntry.js")
 	ver := strings.TrimSpace(version)
 	if ver == "" {
@@ -55,6 +57,10 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string) {
 	}
 	if uiHash != "" {
 		m.UiHash = &uiHash
+	}
+	if advertiseNotifications {
+		path := NotificationPath
+		m.NotificationPath = &path
 	}
 	body, err := wire.Marshal(m)
 	if err != nil {

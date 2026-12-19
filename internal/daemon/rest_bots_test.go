@@ -272,3 +272,13 @@ func (*minimalBotStore) ResolveGateCard(context.Context, string, int64, string, 
 func (*minimalBotStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
 	return 0, nil
 }
+
+func (*minimalBotStore) CreateNotification(context.Context, *domain.Notification) error { return nil }
+
+func (*minimalBotStore) DismissNotifications(context.Context, domain.NotificationDismissFilter, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (*minimalBotStore) ListNotifications(context.Context, domain.NotificationQuery) ([]*domain.Notification, error) {
+	return nil, nil
+}
