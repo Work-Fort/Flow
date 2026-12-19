@@ -32,6 +32,21 @@ func splitCSV(s string) []string {
 // tag overrides this with the env-gated stub injector.
 func injectStubRuntime(_ *flowDaemon.ServerConfig) {}
 
+// defaultNexusWorkerEnv returns a fresh base env for Nexus worker VMs. A
+// worker's work drive is a clone of a Lead's live <project>-state drive, so
+// transcripts and Allot cursors stay in per-VM /tmp dirs instead of the
+// cloned /state ones: the worker never re-scans historical Lead transcripts
+// or leaves dead cursor paths behind. CLAUDE_CONFIG_DIR is deliberately not
+// set: Adjutant exports only the active provider's dir. Instance runtime.env
+// overrides these.
+func defaultNexusWorkerEnv() map[string]string {
+	return map[string]string{
+		"ADJUTANT_CLAUDE_CONFIG_DIR": "/tmp/claude",
+		"ADJUTANT_GEMINI_DIR":        "/tmp/gemini",
+		"ALLOT_STATE_DIR":            "/tmp/allot-state",
+	}
+}
+
 // injectNexusRuntime constructs the Nexus RuntimeDriver when one or more Nexus
 // endpoints (or --nexus-config-dir) are configured. When empty, cfg.Runtime
 // remains nil and /v1/runtime/_diag/* returns 503 (operator opt-in).
@@ -101,6 +116,7 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 	cfg.WorkerDefaults = workflow.WorkerDefaults{
 		Image:  ncfg.VMImage,
 		Shares: splitCSV(viper.GetString("nexus-worker-shares")),
+		Env:    defaultNexusWorkerEnv(),
 
 		Resources:    ncfg.Resources,
 		NetworkID:    strings.TrimSpace(viper.GetString("nexus-network")),
