@@ -148,9 +148,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, o
 
 // job is the part of Nexus's job record (GET /v1/jobs/{id}) Flow reads.
 type job struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Error string `json:"error"`
+	ID    string            `json:"id"`
+	State string            `json:"state"`
+	Error string            `json:"error"`
+	Links map[string]string `json:"links"`
 	Spec  struct {
 		Build json.RawMessage `json:"build"`
 	} `json:"spec"`
@@ -168,6 +169,7 @@ func (j *job) status() *domain.NexusJobStatus {
 	st := &domain.NexusJobStatus{
 		ID: j.ID, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail,
 		Build: len(j.Spec.Build) > 0 && string(j.Spec.Build) != "null",
+		Links: j.Links,
 	}
 	if b := j.Run.Build; b != nil {
 		st.Build = true
