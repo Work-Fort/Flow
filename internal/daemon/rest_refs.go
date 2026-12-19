@@ -96,6 +96,7 @@ type refResolver struct {
 	instances map[string]*domain.WorkflowInstance
 	templates map[string]*refTemplate
 	projects  map[string]policy.ProjectRef
+	repos     map[string]instanceRepos // see prLink
 }
 
 func newRefResolver(store domain.Store, authz *AuthzService) *refResolver {
