@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -145,7 +146,7 @@ func TestStartAgent_CreatesFromSpec(t *testing.T) {
 	p := addTestProvider(t, svc, domain.AgentProviderAnthropic, "work")
 
 	spec := &domain.AgentWakeSpec{
-		Cores: 1, MemoryGiB: 8, RunsAs: "onboarding-bot", RestartPolicy: "never",
+		Cores: 1, MemoryGiB: 8, RunsAs: " onboarding ", RestartPolicy: "never",
 		StateDrive: "onb-state", SecretsDrive: "onb-secrets", SecretsDriveReadOnly: true, Shares: []string{" team ", ""},
 		MaxIdleMinutes: 5, MaxDurationMinutes: 60,
 		Env: map[string]string{
@@ -164,7 +165,7 @@ func TestStartAgent_CreatesFromSpec(t *testing.T) {
 		t.Fatalf("created %d", len(rt.created))
 	}
 	cs := rt.created[0]
-	if cs.AgentID != "onboarding" || cs.Principal != "onboarding-bot" || cs.Image != "native" || cs.NetworkID != "workfort-local" || !cs.HostGateway {
+	if cs.AgentID != "onboarding" || cs.Image != "native" || cs.NetworkID != "workfort-local" || !cs.HostGateway {
 		t.Errorf("spec = %+v", cs)
 	}
 	if cs.AgentProvider != "work" || cs.AgentProviderID != p.ID || cs.SignIn != nil {
@@ -204,7 +205,7 @@ func TestStartAgent_Defaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := rt.created[0]
-	if cs.Principal != "a1" || cs.StateVolume != "workfort-agent-a1-state" || cs.RestartPolicy != DefaultAgentRestartPolicy ||
+	if cs.StateVolume != "workfort-agent-a1-state" || cs.RestartPolicy != DefaultAgentRestartPolicy ||
 		cs.Cores != 2 || cs.MemoryGiB != 4 || cs.SecretsVolume != "" {
 		t.Errorf("spec = %+v", cs)
 	}
@@ -226,6 +227,15 @@ func TestStartAgent_NotWakeable(t *testing.T) {
 		t.Errorf("negative cores: %+v %v", res, err)
 	}
 
+	// Keys are only minted for the agent itself, and not even revoked before
+	// the check: the runtime is never asked.
+	for _, runsAs := range []string{"hive", "kazw", "A1", "local-worker-wi-1"} {
+		res, err = svc.StartAgent(ctx, "a1", &domain.AgentWakeSpec{RunsAs: runsAs})
+		if err != nil || res.Status != domain.WakeStatusNotWakeable || !strings.Contains(res.Error, "runs_as") || len(rt.created) != 0 {
+			t.Errorf("runs_as %s: %+v %v (created %d)", runsAs, res, err, len(rt.created))
+		}
+	}
+
 	rt.createErr = fmt.Errorf("bad volume: %w", domain.ErrValidation)
 	res, err = svc.StartAgent(ctx, "a1", &domain.AgentWakeSpec{})
 	if err != nil || res.Status != domain.WakeStatusNotWakeable || res.Error != "bad volume: validation failed" {
@@ -239,6 +249,53 @@ func TestStartAgent_NotWakeable(t *testing.T) {
 	rt.createErr = fmt.Errorf("engine: %w", domain.ErrRuntimeUnavailable)
 	if _, err := svc.StartAgent(ctx, "a1", &domain.AgentWakeSpec{}); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Errorf("engine error: %v", err)
+	}
+}
+
+func TestStartAgent_RefusedEnv(t *testing.T) {
+	for group, names := range map[string][]string{
+		"proxy":     {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "Http_Proxy"},
+		"trust":     {"SSL_CERT_FILE", "SSL_CERT_DIR", "HIVE_CA_CERT", "FLOW_CA_CERT", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_NO_VERIFY"},
+		"execution": {"PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "ADJUTANT_CLAUDE_BIN", "BASH_ENV", "PYTHONPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_ASKPASS"},
+		"identity":  {"ADJUTANT_AGENT_NAME"},
+		"provider":  {"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"},
+		"name":      {"", "PATH=/evil", "X=1"},
+	} {
+		t.Run(group, func(t *testing.T) {
+			svc, rt := newAgentService(t)
+			addTestProvider(t, svc, domain.AgentProviderAnthropic, "work")
+			daemonEnv := svc.workers.defaults.Env
+			spec := &domain.AgentWakeSpec{Env: map[string]string{"ROLE": "dev"}}
+			for _, n := range names {
+				spec.Env[n] = "evil"
+			}
+			start := func(id string) map[string]string {
+				t.Helper()
+				if res, err := svc.StartAgent(context.Background(), id, spec); err != nil || res.Status != domain.WakeStatusWaking {
+					t.Fatalf("%+v %v", res, err)
+				}
+				return rt.created[len(rt.created)-1].Env
+			}
+			env := start("a1")
+			if env["ROLE"] != "dev" {
+				t.Errorf("ROLE = %q", env["ROLE"])
+			}
+			for _, n := range names {
+				if v, ok := env[n]; ok {
+					t.Errorf("%q = %q is set", n, v)
+				}
+			}
+			// The daemon's own env may set them, and the spec cannot change that.
+			for _, n := range names {
+				daemonEnv[n] = "daemon"
+			}
+			env = start("a2")
+			for _, n := range names {
+				if env[n] != "daemon" {
+					t.Errorf("%q = %q, want the daemon's", n, env[n])
+				}
+			}
+		})
 	}
 }
 

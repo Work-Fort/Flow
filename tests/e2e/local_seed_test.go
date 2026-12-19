@@ -310,8 +310,9 @@ func (e *localEngine) running() bool {
 type peerStub struct {
 	git, sharkfin http.Handler
 
-	mu    sync.Mutex
-	mints map[string]string
+	mu       sync.Mutex
+	mints    map[string]string
+	keyCalls int // requests to the key APIs
 }
 
 func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -327,6 +328,9 @@ func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r)
 		return
 	}
+	p.mu.Lock()
+	p.keyCalls++
+	p.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method != http.MethodPost {
 		_, _ = io.WriteString(w, `[]`)

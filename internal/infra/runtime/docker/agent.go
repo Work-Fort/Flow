@@ -9,7 +9,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/charmbracelet/log"
 
@@ -26,6 +25,14 @@ const (
 	agentSharesRoot   = "/mnt/shares"
 )
 
+// labelShare marks the volumes that persistent agents may share. labelLocal is
+// not enough: sign-in and workspace volumes have it too.
+const labelShare = "dev.workfort.share"
+
+// reservedVolumePrefix starts the names of the volumes of Local WorkFort:
+// workspaces, sign-ins, sessions, tools and the agents' default volumes.
+const reservedVolumePrefix = "workfort-"
+
 // agentRestartPolicies are the engine's restart policies.
 var agentRestartPolicies = []string{"no", "always", "unless-stopped", "on-failure"}
 
@@ -40,9 +47,6 @@ func agentSessionPrefix(agentID string) string { return agentContainerPrefix + a
 func checkAgentSpec(spec domain.AgentContainerSpec) error {
 	if !workItemIDRe.MatchString(spec.AgentID) {
 		return fmt.Errorf("agent ID %q is not a valid container name: %w", spec.AgentID, domain.ErrValidation)
-	}
-	if spec.Principal == "" || strings.ContainsFunc(spec.Principal, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
-		return fmt.Errorf("invalid agent principal %q: %w", spec.Principal, domain.ErrValidation)
 	}
 	if strings.TrimSpace(spec.Image) == "" {
 		return fmt.Errorf("no agent image: %w", domain.ErrValidation)
@@ -99,8 +103,11 @@ func (d *Driver) CreateAgent(ctx context.Context, spec domain.AgentContainerSpec
 	if spec.RootSize != "" || spec.IdleTimeoutSec > 0 || spec.MaxDurationSec > 0 {
 		log.Warn("local agent runtime does not enforce root_size, max_idle_minutes or max_duration_minutes", "agent", spec.AgentID)
 	}
+	if err := d.prepareAgentVolumes(ctx, spec); err != nil {
+		return domain.WakeAgentResult{}, err
+	}
 	// Best effort, as for workers: a service may not know the identity yet.
-	if err := d.revokeKeysOf(ctx, spec.Principal); err != nil {
+	if err := d.revokeKeysOf(ctx, spec.AgentID); err != nil {
 		log.Debug("revoke stale agent keys before create", "agent", spec.AgentID, "err", err)
 	}
 	id, err := d.launchAgent(ctx, spec)
@@ -110,8 +117,96 @@ func (d *Driver) CreateAgent(ctx context.Context, spec domain.AgentContainerSpec
 	return domain.WakeAgentResult{Status: domain.WakeStatusWaking, AgentID: spec.AgentID, NexusVMID: id}, nil
 }
 
+// agentVolume is a volume that a wake spec names, with what it is used for.
+type agentVolume struct {
+	use, name string
+	labels    map[string]string
+	// owner is the label, with its value, that an existing volume must have.
+	owner string
+}
+
+// agentVolumes lists the volumes that spec names.
+func agentVolumes(spec domain.AgentContainerSpec) []agentVolume {
+	own := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
+	vols := []agentVolume{{use: "state volume", name: spec.StateVolume, labels: own, owner: labelAgent}}
+	if spec.SecretsVolume != "" {
+		vols = append(vols, agentVolume{use: "secrets volume", name: spec.SecretsVolume, labels: own, owner: labelAgent})
+	}
+	for _, s := range spec.Shares {
+		vols = append(vols, agentVolume{use: "share", name: s, labels: map[string]string{labelLocal: "1", labelShare: "1"}, owner: labelShare})
+	}
+	return vols
+}
+
+// checkAgentVolumeName refuses names that Flow or the local services use.
+// Creating such a volume before its owner does would hand the owner a volume
+// that the agent can read and write.
+func (d *Driver) checkAgentVolumeName(agentID string, v agentVolume) error {
+	own := agentContainerName(agentID)
+	if v.owner == labelAgent && (v.name == own+"-state" || v.name == own+"-secrets") {
+		return nil
+	}
+	if strings.HasPrefix(v.name, reservedVolumePrefix) || v.name == d.cfg.ToolsVolume {
+		return fmt.Errorf("%s %q has a reserved name: %w", v.use, v.name, domain.ErrValidation)
+	}
+	return nil
+}
+
+// prepareAgentVolumes creates the volumes that spec names. The names come from
+// a wake spec, which may be another agent's work, and the engine returns an
+// existing volume as it is, so only volumes whose labels show that they are the
+// agent's own, or shares, are accepted.
+func (d *Driver) prepareAgentVolumes(ctx context.Context, spec domain.AgentContainerSpec) error {
+	vols := agentVolumes(spec)
+	exists := make([]bool, len(vols))
+	// All are checked first, so that a refused spec creates nothing.
+	for i, v := range vols {
+		if err := d.checkAgentVolumeName(spec.AgentID, v); err != nil {
+			return err
+		}
+		var err error
+		if exists[i], err = d.checkAgentVolume(ctx, v); err != nil {
+			return err
+		}
+	}
+	for i, v := range vols {
+		if exists[i] {
+			continue
+		}
+		if err := d.createVolume(ctx, v.name, v.labels); err != nil {
+			return err
+		}
+		// Someone else may have created it since the first check.
+		if ok, err := d.checkAgentVolume(ctx, v); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("%s %q disappeared after it was created: %w", v.use, v.name, domain.ErrRuntimeUnavailable)
+		}
+	}
+	return nil
+}
+
+// checkAgentVolume reports whether v exists, and fails if it exists and is not
+// v's to use.
+func (d *Driver) checkAgentVolume(ctx context.Context, v agentVolume) (bool, error) {
+	var found struct {
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := d.engine.get(ctx, "/volumes/"+v.name, nil, &found); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("inspect volume %s: %w", v.name, err)
+	}
+	if found.Labels[v.owner] != v.labels[v.owner] {
+		return false, fmt.Errorf("%s %q already exists and is not labelled %s=%s: %w", v.use, v.name, v.owner, v.labels[v.owner], domain.ErrValidation)
+	}
+	return true, nil
+}
+
 // launchAgent creates and starts the agent's container, undoing its own steps
-// on failure. Volumes stay: they hold the agent's state.
+// on failure. Volumes stay: they hold the agent's state. The volumes that spec
+// names must have been prepared.
 func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec) (_ string, err error) {
 	name := agentContainerName(spec.AgentID)
 	var undo []func(context.Context) error
@@ -140,23 +235,14 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	}
 
 	labels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
-	if err = d.createVolume(ctx, spec.StateVolume, labels); err != nil {
-		return "", err
-	}
 	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount}}
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
 	if spec.SecretsVolume != "" {
-		if err = d.createVolume(ctx, spec.SecretsVolume, labels); err != nil {
-			return "", err
-		}
 		mounts = append(mounts, mount{Type: "volume", Source: spec.SecretsVolume, Target: agentSecretsMount, ReadOnly: spec.SecretsReadOnly})
 	}
 	for _, s := range spec.Shares {
-		if err = d.createVolume(ctx, s, map[string]string{labelLocal: "1"}); err != nil {
-			return "", err
-		}
 		mounts = append(mounts, mount{Type: "volume", Source: s, Target: path.Join(agentSharesRoot, s)})
 	}
 	var ownedDirs []string
@@ -184,8 +270,8 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 		return "", fmt.Errorf("create agent container from %s: %w", spec.Image, err)
 	}
 
-	undo = append(undo, func(ctx context.Context) error { return d.revokeKeysOf(ctx, spec.Principal) })
-	secrets, err := d.mintKeysFor(ctx, spec.Principal, agentRuntime(spec.AgentProvider, spec.SignIn))
+	undo = append(undo, func(ctx context.Context) error { return d.revokeKeysOf(ctx, spec.AgentID) })
+	secrets, err := d.mintKeysFor(ctx, spec.AgentID, agentRuntime(spec.AgentProvider, spec.SignIn))
 	if err != nil {
 		return "", err
 	}

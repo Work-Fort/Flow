@@ -147,8 +147,18 @@ func (f *fakeEngine) handler() http.Handler {
 	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
 		var b createVolumeBody
 		_ = json.NewDecoder(r.Body).Decode(&b)
-		f.volumes[b.Name] = b.Labels
-		reply(w, 201, b)
+		if _, ok := f.volumes[b.Name]; !ok { // an existing volume stays as it is
+			f.volumes[b.Name] = b.Labels
+		}
+		reply(w, 201, map[string]any{"Name": b.Name, "Labels": f.volumes[b.Name]})
+	})
+	mux.HandleFunc("GET /volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
+		labels, ok := f.volumes[r.PathValue("name")]
+		if !ok {
+			notFound(w)
+			return
+		}
+		reply(w, 200, map[string]any{"Name": r.PathValue("name"), "Labels": labels})
 	})
 	mux.HandleFunc("GET /volumes", func(w http.ResponseWriter, r *http.Request) {
 		var filters struct{ Label []string }

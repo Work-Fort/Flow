@@ -16,7 +16,6 @@ import (
 func testAgentSpec() domain.AgentContainerSpec {
 	return domain.AgentContainerSpec{
 		AgentID:       "onboarding",
-		Principal:     "onboarding",
 		Image:         testImage,
 		Env:           map[string]string{"FLOW_URL": "http://flow:17200", "ROLE": "onboarding"},
 		Secrets:       []domain.WorkerSecret{{Path: "/run/workfort/provider/api-key", Data: "provider-secret"}},
@@ -137,6 +136,91 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
+func TestCreateAgentRefusesForeignVolumes(t *testing.T) {
+	state := func(s *domain.AgentContainerSpec, v string) { s.StateVolume = v }
+	secrets := func(s *domain.AgentContainerSpec, v string) { s.SecretsVolume = v }
+	share := func(s *domain.AgentContainerSpec, v string) { s.Shares = []string{"team", v} }
+	own := map[string]string{labelLocal: "1", labelAgent: "onboarding"}
+	for name, tc := range map[string]struct {
+		set    func(*domain.AgentContainerSpec, string)
+		volume string
+		labels map[string]string // nil: the volume does not exist
+	}{
+		"state: other agent":        {state, "other-state", map[string]string{labelLocal: "1", labelAgent: "other"}},
+		"state: service data":       {state, "hive-data", map[string]string{labelLocal: "1"}},
+		"state: no labels":          {state, "someone", map[string]string{}},
+		"state: share":              {state, "team-share", map[string]string{labelLocal: "1", labelShare: "1"}},
+		"state: default, foreign":   {state, "workfort-agent-onboarding-state", map[string]string{labelLocal: "1"}},
+		"secrets: other agent":      {secrets, "other-secrets", map[string]string{labelLocal: "1", labelAgent: "other"}},
+		"secrets: service data":     {secrets, "hive-data", map[string]string{labelLocal: "1"}},
+		"share: other agent":        {share, "other-state", map[string]string{labelLocal: "1", labelAgent: "other"}},
+		"share: own state":          {share, "my-state", own},
+		"share: labelLocal only":    {share, "hive-data", map[string]string{labelLocal: "1"}},
+		"share: workspace":          {share, "workfort-ws-wi_1", map[string]string{labelLocal: "1", labelWorkItem: "wi_1"}},
+		"share: sign-in":            {share, "workfort-signin-ap_1", signInVolumeLabels("ap_1")},
+		"state: future workspace":   {state, "workfort-ws-wi_1", nil},
+		"secrets: future sign-in":   {secrets, "workfort-signin-ap_1", nil},
+		"share: future state":       {share, "workfort-agent-other-state", nil},
+		"state: future state":       {state, "workfort-agent-onboarding-b-state", nil},
+		"share: tools, not created": {share, "my-tools", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, sock := newFakeEngine(t)
+			m := newFakeMinter("flow")
+			m.live["onboarding"] = 1
+			d := newTestDriver(t, sock, func(c *Config) {
+				c.Minters = []KeyMinter{m}
+				c.ToolsVolume = "my-tools"
+			})
+			volumes := 0
+			if tc.labels != nil {
+				f.volumes[tc.volume] = tc.labels
+				volumes = 1
+			}
+			spec := testAgentSpec()
+			tc.set(&spec, tc.volume)
+			_, err := d.CreateAgent(t.Context(), spec)
+			if !errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), tc.volume) {
+				t.Fatalf("err = %v", err)
+			}
+			if len(f.containers) != 0 || len(f.volumes) != volumes {
+				t.Errorf("created: containers %v, volumes %v", f.containers, f.volumes)
+			}
+			if m.minted != 0 || m.live["onboarding"] != 1 {
+				t.Errorf("keys changed: minted %d, live %v", m.minted, m.live)
+			}
+		})
+	}
+}
+
+func TestCreateAgentReusesOwnVolumes(t *testing.T) {
+	f, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	spec := testAgentSpec()
+	spec.StateVolume, spec.SecretsVolume, spec.Shares = "onb-state", "workfort-agent-onboarding-secrets", []string{"team"}
+	if _, err := d.CreateAgent(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if l := f.volumes["team"]; l[labelShare] != "1" || l[labelAgent] != "" {
+		t.Errorf("share labels = %v", l)
+	}
+	for _, v := range []string{"onb-state", "workfort-agent-onboarding-secrets"} {
+		if l := f.volumes[v]; l[labelAgent] != "onboarding" || l[labelShare] != "" {
+			t.Errorf("%s labels = %v", v, l)
+		}
+	}
+	// The container is removed by hand; its volumes are still the agent's.
+	delete(f.containers, "workfort-agent-onboarding")
+	if res, err := d.CreateAgent(t.Context(), spec); err != nil || res.Status != domain.WakeStatusWaking {
+		t.Fatalf("recreate: %+v %v", res, err)
+	}
+	// Another agent may use the share, but not the state.
+	spec.AgentID, spec.StateVolume, spec.SecretsVolume = "other", "workfort-agent-other-state", ""
+	if _, err := d.CreateAgent(t.Context(), spec); err != nil {
+		t.Fatalf("share with another agent: %v", err)
+	}
+}
+
 func TestCreateAgentSignIn(t *testing.T) {
 	f, sock := newFakeEngine(t)
 	d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{newFakeMinter("hive")} })
@@ -190,7 +274,6 @@ func TestCreateAgentValidation(t *testing.T) {
 	d := newTestDriver(t, sock, nil)
 	for name, mutate := range map[string]func(*domain.AgentContainerSpec){
 		"agent id":       func(s *domain.AgentContainerSpec) { s.AgentID = "../x" },
-		"principal":      func(s *domain.AgentContainerSpec) { s.Principal = "a b" },
 		"image":          func(s *domain.AgentContainerSpec) { s.Image = " " },
 		"sizing":         func(s *domain.AgentContainerSpec) { s.Cores = -1 },
 		"secret path":    func(s *domain.AgentContainerSpec) { s.Secrets[0].Path = "/etc/passwd" },

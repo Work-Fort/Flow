@@ -9,7 +9,8 @@ import (
 // GET /v1/agents/{id}/wake-spec) that the local runtime uses. Hive's other
 // fields (node_url, node_id, vm_name, network_id, tags, root_size,
 // stopped_ttl_sec, ...) belong to Nexus and are ignored, as are fields Hive
-// adds later. Env holds no secrets: credentials come from Flow's agent
+// adds later. Hive checks only the format of a wake spec, and whoever writes it
+// may be another agent, so all of it is untrusted input. Env holds no secrets: credentials come from Flow's agent
 // providers, as for workers.
 type AgentWakeSpec struct {
 	StateDrive           string            `json:"state_drive,omitempty"`
@@ -29,11 +30,10 @@ type AgentWakeSpec struct {
 // persistent agent's container. Flow builds it from the agent's wake spec and
 // its own agent provider and network settings.
 type AgentContainerSpec struct {
+	// AgentID is also the identity whose service keys the agent gets.
 	AgentID string
-	// Principal is the identity whose service keys the agent gets.
-	Principal string
-	Image     string
-	Env       map[string]string
+	Image   string
+	Env     map[string]string
 	// Secrets are files only the agent can read.
 	Secrets []WorkerSecret
 	// SignIn mounts a sign-in provider's volume; nil otherwise.
@@ -47,11 +47,13 @@ type AgentContainerSpec struct {
 	AgentProviderID         string
 	AgentProviderGeneration int64
 	// StateVolume and SecretsVolume are named volumes that persist across
-	// restarts; SecretsVolume may be empty.
+	// restarts; SecretsVolume may be empty. An existing volume is only used if
+	// it was created for this agent.
 	StateVolume     string
 	SecretsVolume   string
 	SecretsReadOnly bool
-	// Shares are named volumes shared with other containers.
+	// Shares are named volumes shared with other persistent agents. An existing
+	// volume is only used if it was created as a share.
 	Shares []string
 	// RestartPolicy is the engine's: no, always, unless-stopped or on-failure.
 	RestartPolicy string

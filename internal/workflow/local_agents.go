@@ -95,6 +95,11 @@ func (s *Service) StopAgent(ctx context.Context, agentID string) error {
 // a worker gets: the default agent provider's settings and secrets, the
 // company network settings, the daemon's worker env and sizing.
 func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *domain.AgentWakeSpec) (domain.AgentContainerSpec, error) {
+	// Flow mints service keys for the agent and first revokes its old ones, so
+	// another identity here would be taken over.
+	if r := strings.TrimSpace(ws.RunsAs); r != "" && r != agentID {
+		return domain.AgentContainerSpec{}, fmt.Errorf("%w: runs_as %q is not the agent's own ID", domain.ErrValidation, r)
+	}
 	d := s.workers.defaults
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
@@ -125,7 +130,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		if agentEnvAllowed(k) {
 			env[k] = v
 		} else {
-			log.Warn("wake spec env variable ignored: Flow sets it", "agent", agentID, "name", k)
+			log.Warn("wake spec env variable ignored: not allowed in a wake spec", "agent", agentID, "name", k)
 		}
 	}
 	if provider != nil && provider.Kind.IsSignIn() {
@@ -156,7 +161,6 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	}
 	cs := domain.AgentContainerSpec{
 		AgentID:         agentID,
-		Principal:       cmp.Or(strings.TrimSpace(ws.RunsAs), agentID),
 		Image:           image,
 		Env:             network.Env,
 		Secrets:         network.Secrets,
@@ -176,22 +180,39 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	return cs, nil
 }
 
+// Env variables that a wake spec may not set, in upper case. Whoever writes a
+// wake spec may be another agent, so it must not choose
+//   - where Flow's secrets go: the service addresses that keys and git
+//     credentials are sent to, the key and secret files, the agent provider's
+//     address and auth, and any proxy on the way;
+//   - which certificates are trusted;
+//   - what is executed: the search path, the loader, interpreter and shell
+//     start-up, and the programs that git and adjutant run;
+//   - who the agent is, or the work item variables of workers.
+var (
+	agentEnvDenied = slices.Concat(workerServiceVars, domain.SignInStrippedEnv, []string{
+		"ADJUTANT_PROVIDER", "ADJUTANT_AGENT_NAME", proxyFileVar, extraCAVar,
+		"NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
+		"PATH", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
+		"GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_EDITOR", "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
+	})
+	agentEnvDeniedPrefixes = []string{
+		"GIT_CONFIG_", "GIT_SSH", "GIT_SSL_", "ADJUTANT_NATIVE_", "ADJUTANT_ANTHROPIC_",
+		"FLOW_WORK_ITEM_", "FLOW_INSTANCE_", "SSL_CERT_", "LD_",
+	}
+	agentEnvDeniedSuffixes = []string{"_TOKEN_FILE", "_PROXY", "_CA_CERT", "_CA_BUNDLE", "_BASE_URL"}
+)
+
 // agentEnvAllowed reports whether a wake spec may set the env variable name.
-// Whoever writes a wake spec may be another agent, so it must not choose where
-// Flow's secrets go: the service addresses that keys and git credentials are
-// sent to, the key and secret files, the agent provider's address and auth,
-// and the work item variables of workers.
+// Case is ignored, because the proxy variables work in either.
 func agentEnvAllowed(name string) bool {
-	if slices.Contains(workerServiceVars, name) || slices.Contains(domain.SignInStrippedEnv, name) {
-		return false
-	}
-	for _, p := range []string{"GIT_CONFIG_", "ADJUTANT_NATIVE_", "ADJUTANT_ANTHROPIC_", "FLOW_WORK_ITEM_", "FLOW_INSTANCE_"} {
-		if strings.HasPrefix(name, p) {
-			return false
-		}
-	}
-	return name != "" && !strings.HasSuffix(name, "_TOKEN_FILE") && name != "ADJUTANT_PROVIDER" &&
-		name != proxyFileVar && name != extraCAVar
+	n := strings.ToUpper(name)
+	return n != "" && !slices.Contains(agentEnvDenied, n) &&
+		!slices.ContainsFunc(agentEnvDeniedPrefixes, func(p string) bool { return strings.HasPrefix(n, p) }) &&
+		!slices.ContainsFunc(agentEnvDeniedSuffixes, func(p string) bool { return strings.HasSuffix(n, p) }) &&
+		!(strings.HasPrefix(n, "ADJUTANT_") && strings.HasSuffix(n, "_BIN")) &&
+		// "A=B" as a name would set A.
+		!strings.ContainsAny(n, "=\x00")
 }
 
 // agentContainerPrefix starts the names of persistent agent containers and of

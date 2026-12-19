@@ -104,6 +104,13 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.volumes[b.Name] = b.Labels
 		}
 		reply(http.StatusCreated, map[string]any{})
+	case strings.HasPrefix(path, "/volumes/") && r.Method == http.MethodGet:
+		labels, ok := e.volumes[strings.TrimPrefix(path, "/volumes/")]
+		if !ok {
+			notFound()
+			return
+		}
+		reply(http.StatusOK, map[string]any{"Labels": labels})
 	case path == "/containers/json":
 		var f struct{ Label []string }
 		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)
@@ -235,8 +242,35 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 		t.Fatal("created without a spec")
 	}
 
+	// Nor with a spec that reaches for another identity or someone else's
+	// volume; no key is listed, revoked or minted for it.
+	engine.mu.Lock()
+	engine.volumes["hive-data"] = map[string]string{"dev.workfort.local": "1"}
+	engine.mu.Unlock()
+	peer.mu.Lock()
+	keyCalls := peer.keyCalls
+	peer.mu.Unlock()
+	for spec, want := range map[string]string{
+		`{"runs_as":"hive"}`:            "runs_as",
+		`{"state_drive":"hive-data"}`:   "hive-data",
+		`{"secrets_drive":"hive-data"}`: "hive-data",
+		`{"shares":["hive-data"]}`:      "hive-data",
+	} {
+		if out := start(http.StatusUnprocessableEntity, "onboarding", `{"agent_id":"onboarding","wake_spec":`+spec+`}`); out.Status != "not_wakeable" || !strings.Contains(out.Error, want) {
+			t.Errorf("%s: %+v", spec, out)
+		}
+	}
+	peer.mu.Lock()
+	if peer.keyCalls != keyCalls {
+		t.Errorf("refused specs made %d key requests", peer.keyCalls-keyCalls)
+	}
+	peer.mu.Unlock()
+	if engine.get("workfort-agent-onboarding") != nil {
+		t.Fatal("created from a refused spec")
+	}
+
 	out := start(http.StatusOK, "onboarding", `{"agent_id":"onboarding","wake_spec":{"cores":1,"memory_gib":2,
-		"env":{"ROLE":"onboarding","HIVE_URL":"http://evil"},"node_url":"http://nexus","future_field":true}}`)
+		"env":{"ROLE":"onboarding","HIVE_URL":"http://evil","http_proxy":"http://evil"},"node_url":"http://nexus","future_field":true}}`)
 	if out.Status != "started" || out.AgentID != "onboarding" || out.ContainerID == "" {
 		t.Fatalf("create: %+v", out)
 	}

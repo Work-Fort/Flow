@@ -136,7 +136,7 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 	// Created from the spec; Nexus-only and unknown fields are ignored.
 	out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/new/start", `{"agent_id":"new","wake_spec":{
 		"node_url":"http://n1","node_id":"n1","vm_name":"vm","network_id":"net","tags":{"a":"b"},"root_size":"10G","stopped_ttl_sec":5,
-		"cores":3,"memory_gib":6,"env":{"ROLE":"x"},"restart_policy":"always","runs_as":"new-bot","shares":["s1"],
+		"cores":3,"memory_gib":6,"env":{"ROLE":"x"},"restart_policy":"always","runs_as":"new","shares":["s1"],
 		"state_drive":"st","secrets_drive":"se","secrets_drive_read_only":true,"max_idle_minutes":1,"max_duration_minutes":2,
 		"something_new":[1,2]}}`)
 	check(out, "started", "new", "cid-new")
@@ -144,7 +144,7 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 		t.Fatalf("created %d", len(l.created))
 	}
 	cs := l.created[0]
-	if cs.Cores != 3 || cs.MemoryGiB != 6 || cs.Env["ROLE"] != "x" || cs.RestartPolicy != "always" || cs.Principal != "new-bot" ||
+	if cs.Cores != 3 || cs.MemoryGiB != 6 || cs.Env["ROLE"] != "x" || cs.RestartPolicy != "always" ||
 		cs.StateVolume != "st" || cs.SecretsVolume != "se" || !cs.SecretsReadOnly || len(cs.Shares) != 1 || cs.NetworkID != "" ||
 		cs.IdleTimeoutSec != 60 || cs.MaxDurationSec != 120 || cs.RootSize != "" {
 		t.Errorf("spec = %+v", cs)
