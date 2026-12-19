@@ -203,3 +203,51 @@ func TestInjectHive(t *testing.T) {
 		t.Error("missing hive token file accepted")
 	}
 }
+
+func TestInjectRouting_AllotHubURL(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	for _, hive := range []string{"", "https://hive.example"} {
+		viper.Reset()
+		viper.Set("hive-url", hive)
+		var cfg flowDaemon.ServerConfig
+		if err := injectRouting(&cfg, "svc"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := cfg.WorkerDefaults.Env[allotHubURLEnv]; ok {
+			t.Errorf("hive=%q without --allot-url: env = %v", hive, cfg.WorkerDefaults.Env)
+		}
+
+		viper.Set("allot-url", "https://allot.example/")
+		if err := injectRouting(&cfg, "svc"); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.WorkerDefaults.Env[allotHubURLEnv]; got != "https://allot.example" {
+			t.Errorf("hive=%q: ALLOT_HUB_URL = %q, want trimmed allot URL", hive, got)
+		}
+
+		shared := map[string]string{allotHubURLEnv: "https://custom.example", "OTHER": "1"}
+		cfg = flowDaemon.ServerConfig{}
+		cfg.WorkerDefaults.Env = shared
+		if err := injectRouting(&cfg, "svc"); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.WorkerDefaults.Env[allotHubURLEnv]; got != "https://custom.example" {
+			t.Errorf("hive=%q: existing ALLOT_HUB_URL overwritten: %q", hive, got)
+		}
+
+		shared = map[string]string{"OTHER": "1"}
+		cfg = flowDaemon.ServerConfig{}
+		cfg.WorkerDefaults.Env = shared
+		if err := injectRouting(&cfg, "svc"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := shared[allotHubURLEnv]; ok || cfg.WorkerDefaults.Env["OTHER"] != "1" {
+			t.Errorf("hive=%q: shared map mutated or other env lost: shared=%v env=%v", hive, shared, cfg.WorkerDefaults.Env)
+		}
+
+		viper.Set("allot-client-cert", "/c.pem")
+		if err := injectRouting(&cfg, "svc"); err == nil {
+			t.Errorf("hive=%q: allot cert without key accepted", hive)
+		}
+	}
+}
