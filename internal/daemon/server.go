@@ -65,10 +65,14 @@ type ServerConfig struct {
 	// DefaultNotifyChannel, when set, gets the notices for which no channel is
 	// configured, instead of one named after the repository or project.
 	DefaultNotifyChannel string
-	WebhookBaseURL       string
-	Health               *HealthService
-	Store                domain.Store
-	Runtime              domain.RuntimeDriver
+	// ProjectChatChannel, when set, gets the vocabulary bot messages of every
+	// project, and Flow creates no Sharkfin channel for new projects (the
+	// seeded Sharkfin key may not create channels).
+	ProjectChatChannel string
+	WebhookBaseURL     string
+	Health             *HealthService
+	Store              domain.Store
+	Runtime            domain.RuntimeDriver
 	// Workers launches ephemeral per-work-item worker VMs for instances with
 	// a "runtime" integration config; nil disables the feature.
 	Workers domain.WorkerLauncher
@@ -319,7 +323,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	if cfg.Dispatcher == nil && chatAdapter != nil {
-		cfg.Dispatcher = botpkg.New(cfg.Store, chatAdapter)
+		cfg.Dispatcher = botpkg.New(cfg.Store, chatAdapter).WithChannel(cfg.ProjectChatChannel)
 	}
 
 	if cfg.Chat == nil && chatAdapter != nil {
@@ -353,7 +357,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerSchedulerAndAuditDiagRoutes(api, sch, cfg.Store, authz)
 	registerVocabularyRoutes(api, cfg.Store, authz)
 	registerConfigDeployRoutes(api, cfg.Store, authz)
-	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat, authz)
+	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat, cfg.ProjectChatChannel == "", authz)
 	registerBotKeyRoutes(api, cfg.Store, cfg.BotKeysDir, authz)
 	registerKeyRoutes(api, cfg.Store, authz)
 	registerAgentRoutes(api, hiveAgentClient, authz)
@@ -469,6 +473,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Sharkfin:                cfg.Sharkfin,
 		Hive:                    cfg.Hive,
 		DefaultNotifyChannel:    cfg.DefaultNotifyChannel,
+		ProjectChatChannel:      cfg.ProjectChatChannel,
 		WebhookBaseURL:          cfg.WebhookBaseURL,
 		Health:                  cfg.Health,
 		Store:                   cfg.Store,

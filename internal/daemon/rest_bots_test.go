@@ -82,7 +82,7 @@ func newBotTestMux(t *testing.T, store domain.Store) *http.ServeMux {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
 	keysDir := t.TempDir()
-	registerProjectRoutes(api, store, keysDir, nil, nil)
+	registerProjectRoutes(api, store, keysDir, nil, true, nil)
 	registerBotKeyRoutes(api, store, keysDir, nil)
 	return mux
 }

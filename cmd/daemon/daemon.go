@@ -214,8 +214,8 @@ func resolveServiceToken() (string, error) {
 	return strings.TrimSpace(viper.GetString("service-token")), nil
 }
 
-// seededNotifyChannel gets the notices that name no channel when the Sharkfin
-// connection comes from the seed. A new install has no other channel, and Flow
+// seededNotifyChannel gets the notices that name no channel, and the project
+// bot messages, when the Sharkfin connection comes from the seed. A new install has no other channel, and Flow
 // may not create any there.
 const seededNotifyChannel = "general"
 
@@ -522,6 +522,7 @@ func run() error {
 	}
 	if _, _, ok := seededConnection(localSettings, "sharkfin"); ok {
 		serverCfg.DefaultNotifyChannel = seededNotifyChannel
+		serverCfg.ProjectChatChannel = seededNotifyChannel
 	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {

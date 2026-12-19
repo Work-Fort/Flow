@@ -18,16 +18,24 @@ import (
 )
 
 type Dispatcher struct {
-	store domain.Store
-	chat  domain.ChatProvider
+	store   domain.Store
+	chat    domain.ChatProvider
+	channel string
 }
 
 func New(store domain.Store, chat domain.ChatProvider) *Dispatcher {
 	return &Dispatcher{store: store, chat: chat}
 }
 
+// WithChannel sends every project's messages to channel instead of the
+// project's own channel. An empty channel keeps the per-project channels.
+func (d *Dispatcher) WithChannel(channel string) *Dispatcher {
+	d.channel = channel
+	return d
+}
+
 // Dispatch renders an event for the given project and posts it to
-// the project's Sharkfin channel. Returns nil if the chat provider
+// the project's Sharkfin channel (or the one set with WithChannel). Returns nil if the chat provider
 // is nil (chat disabled) so callers don't need to nil-check.
 func (d *Dispatcher) Dispatch(ctx context.Context, projectID, eventType string, ctxData domain.VocabularyContext) error {
 	if d.chat == nil {
@@ -46,7 +54,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, projectID, eventType string, 
 	if err != nil {
 		return err
 	}
-	if _, err := d.chat.PostMessage(ctx, p.ChannelName, text, meta); err != nil {
+	channel := p.ChannelName
+	if d.channel != "" {
+		channel = d.channel
+	}
+	if _, err := d.chat.PostMessage(ctx, channel, text, meta); err != nil {
 		return fmt.Errorf("chat post for project %s: %w", projectID, err)
 	}
 	return nil

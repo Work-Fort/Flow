@@ -453,6 +453,11 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		}
 	}
 	inGeneral(1, "is waiting")
+	// The seeded key may not create channels: a new project asks for none.
+	expect(t, human, http.StatusCreated, "POST", "/v1/projects", map[string]any{"name": "app", "channel_name": "app"}, nil)
+	if c := chat.Channels(); len(c) != 0 {
+		t.Errorf("channels created for a project: %+v", c)
+	}
 	// The proxy does not exist: everything that still works goes around it.
 	_, _, caPath := writeE2ETestCA(t, t.TempDir(), "company")
 	ca, err := os.ReadFile(caPath)

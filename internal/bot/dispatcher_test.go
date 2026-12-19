@@ -272,6 +272,24 @@ func TestDispatcher_KnownEvent_RendersAndPosts(t *testing.T) {
 	}
 }
 
+func TestDispatcher_WithChannel_PostsToSharedChannel(t *testing.T) {
+	store, _ := newTestStore()
+	chat := &stubChat{}
+	d := bot.New(store, chat).WithChannel("general")
+
+	err := d.Dispatch(context.Background(), "prj_test", "task_assigned", domain.VocabularyContext{
+		WorkItem:  &domain.WorkItem{Title: "Fix the bug"},
+		AgentName: "agent-1",
+		Role:      "developer",
+	})
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if len(chat.messages) != 1 || chat.messages[0].Channel != "general" {
+		t.Fatalf("messages = %+v, want one in general", chat.messages)
+	}
+}
+
 func TestDispatcher_UnknownEvent_ReturnsErrEventNotInVocabulary(t *testing.T) {
 	store, _ := newTestStore()
 	chat := &stubChat{}
