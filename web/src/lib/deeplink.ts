@@ -1,6 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Screen = 'projects' | 'work-items' | 'milestones' | 'agents' | 'audit';
+export type Screen = 'inbox' | 'projects' | 'work-items' | 'milestones' | 'agents' | 'audit';
+
+/**
+ * Facets of the cross-project issue queue (`/flow/inbox`, `/flow/work-items`),
+ * kept in the URL under the same names `GET /v1/items` takes.
+ */
+export interface QueueFilters {
+  q?: string;
+  assignee?: string;
+  project_id?: string;
+  instance_id?: string;
+  template_id?: string;
+  priority?: string;
+  state?: string;
+  action_kind?: string;
+  sort?: string;
+  offset?: string;
+}
+
+/** Queue facets in URL order. */
+export const QUEUE_FILTER_KEYS = [
+  'q',
+  'assignee',
+  'project_id',
+  'instance_id',
+  'template_id',
+  'priority',
+  'state',
+  'action_kind',
+  'sort',
+  'offset',
+] as const satisfies readonly (keyof QueueFilters)[];
+
+/** Legacy aliases accepted on read. */
+const FILTER_ALIASES: Partial<Record<keyof QueueFilters, string>> = { project_id: 'project', instance_id: 'instance' };
+
+/** The facets set in `params` (blank values dropped). */
+export function readQueueFilters(params: URLSearchParams): QueueFilters {
+  const out: QueueFilters = {};
+  for (const k of QUEUE_FILTER_KEYS) {
+    const alias = FILTER_ALIASES[k];
+    const v = (params.get(k) ?? (alias ? params.get(alias) : null))?.trim();
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+/** The set facets of `f`, in URL order. */
+export function queueFilterEntries(f: QueueFilters | undefined): [keyof QueueFilters, string][] {
+  const out: [keyof QueueFilters, string][] = [];
+  for (const k of QUEUE_FILTER_KEYS) {
+    const v = f?.[k];
+    if (v) out.push([k, v]);
+  }
+  return out;
+}
 
 export interface DeepLinkDetail {
   rawRoute?: string;
@@ -19,6 +74,12 @@ export interface FlowNavigationTarget {
   /** Milestone scope (`project`, `team` or `org`) for the milestones screen. */
   scopeType?: 'project' | 'team' | 'org';
   scopeId?: string;
+  /** Work items: the per-instance board instead of the cross-project queue. */
+  board?: boolean;
+  /** Inbox / work-item queue facets. */
+  filters?: QueueFilters;
+  /** Inbox / work-item queue: the item open in the slide-over drawer. */
+  drawerItemId?: string;
 }
 
 /**
@@ -26,11 +87,16 @@ export interface FlowNavigationTarget {
  * optional project/work-item ID.
  *
  * Supported routes (with optional `/forts/<fort>` prefix):
- *   - `/flow` | `/flow/projects`
+ *   - `/flow` | `/flow/inbox` (Action Queue, the landing screen; queue facets
+ *     and `?item=<id>` for the open drawer)
+ *   - `/flow/projects`
  *   - `/flow/projects/<id>`
- *   - `/flow/projects/<id>/work-items`
- *   - `/flow/work-items` (optional `?project=<id>` or `?project_id=<id>`,
- *     and `?instance=<id>` or `?instance_id=<id>`)
+ *   - `/flow/projects/<id>/work-items` (the project's board)
+ *   - `/flow/work-items` (cross-project issue queue: queue facets such as
+ *     `?project_id=`, `?instance_id=`, `?assignee=`, `?q=`, plus `?item=<id>`;
+ *     `?project=` / `?instance=` are accepted aliases)
+ *   - `/flow/work-items?view=board` (per-instance board, optional
+ *     `?project_id=<id>` and `?instance_id=<id>`)
  *   - `/flow/work-items/<id>` (optional `?project_id=<id>`; canonical
  *     form returned by `POST /v1/refs`)
  *   - `/flow/milestones` (optional `?scope_type=<project|team|org>` and
@@ -66,18 +132,30 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
   const queryProject = params.get('project_id') ?? params.get('project') ?? undefined;
   const queryInstance = params.get('instance_id') ?? params.get('instance') ?? undefined;
 
+  const queue = (screen: 'inbox' | 'work-items'): FlowNavigationTarget => {
+    const target: FlowNavigationTarget = { screen, filters: readQueueFilters(params) };
+    const item = params.get('item')?.trim();
+    if (item) target.drawerItemId = item;
+    return target;
+  };
+
   switch (sub) {
     case '':
+    case 'inbox':
+      return queue('inbox');
     case 'projects': {
       const projectId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
       if (projectId && segments[3] === 'work-items') {
-        return { screen: 'work-items', projectId };
+        return { screen: 'work-items', board: true, projectId };
       }
       return { screen: 'projects', projectId };
     }
     case 'work-items': {
-      const workItemId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
-      const target: FlowNavigationTarget = { screen: 'work-items', projectId: queryProject, workItemId };
+      if (segments[2]) {
+        return { screen: 'work-items', projectId: queryProject, workItemId: decodeURIComponent(segments[2]) };
+      }
+      if (params.get('view') !== 'board') return queue('work-items');
+      const target: FlowNavigationTarget = { screen: 'work-items', board: true, projectId: queryProject };
       if (queryInstance) target.instanceId = queryInstance;
       return target;
     }
@@ -131,14 +209,20 @@ function withQuery(path: string, params: [string, string | undefined | null][]):
  */
 export function formatFlowRoute(base: string, target: FlowNavigationTarget): string {
   const enc = encodeURIComponent;
+  const queue = (path: string) =>
+    withQuery(path, [...queueFilterEntries(target.filters), ['item', target.drawerItemId]]);
   switch (target.screen) {
+    case 'inbox':
+      return queue(`${base}/inbox`);
     case 'projects':
       return target.projectId ? `${base}/projects/${enc(target.projectId)}` : `${base}/projects`;
     case 'work-items':
       if (target.workItemId) {
         return withQuery(`${base}/work-items/${enc(target.workItemId)}`, [['project_id', target.projectId]]);
       }
+      if (!target.board) return queue(`${base}/work-items`);
       return withQuery(`${base}/work-items`, [
+        ['view', 'board'],
         ['project_id', target.projectId],
         ['instance_id', target.instanceId],
       ]);

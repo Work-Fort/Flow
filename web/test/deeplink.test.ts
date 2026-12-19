@@ -4,11 +4,12 @@ import { formatFlowRoute, parseFlowRoute, parseDeepLinkEvent, type FlowNavigatio
 
 describe('parseFlowRoute', () => {
   it('parses root and project routes with or without fort prefix', () => {
-    expect(parseFlowRoute('/flow')).toEqual({ screen: 'projects', projectId: undefined });
+    expect(parseFlowRoute('/flow')).toEqual({ screen: 'inbox', filters: {} });
     expect(parseFlowRoute('/flow/projects')).toEqual({ screen: 'projects', projectId: undefined });
     expect(parseFlowRoute('/flow/projects/proj-1')).toEqual({ screen: 'projects', projectId: 'proj-1' });
     expect(parseFlowRoute('/forts/main/flow/projects/proj-2/work-items')).toEqual({
       screen: 'work-items',
+      board: true,
       projectId: 'proj-2',
     });
   });
@@ -19,20 +20,21 @@ describe('parseFlowRoute', () => {
       projectId: 'prj_1',
       workItemId: 'wi_abc',
     });
+    expect(parseFlowRoute('/flow/work-items?view=board&project_id=prj_1&instance_id=ins_9')).toEqual({
+      screen: 'work-items',
+      board: true,
+      projectId: 'prj_1',
+      instanceId: 'ins_9',
+    });
+    // Without view=board the same facets filter the cross-project queue.
     expect(parseFlowRoute('/flow/work-items?project_id=prj_1&instance_id=ins_9')).toEqual({
       screen: 'work-items',
-      projectId: 'prj_1',
-      workItemId: undefined,
-      instanceId: 'ins_9',
+      filters: { project_id: 'prj_1', instance_id: 'ins_9' },
     });
   });
 
   it('parses work-items routes and query params', () => {
-    expect(parseFlowRoute('/flow/work-items')).toEqual({
-      screen: 'work-items',
-      projectId: undefined,
-      workItemId: undefined,
-    });
+    expect(parseFlowRoute('/flow/work-items')).toEqual({ screen: 'work-items', filters: {} });
     expect(parseFlowRoute('/flow/work-items/wi-42?project_id=proj-9')).toEqual({
       screen: 'work-items',
       projectId: 'proj-9',
@@ -40,8 +42,7 @@ describe('parseFlowRoute', () => {
     });
     expect(parseFlowRoute('/forts/dev/flow/work-items?project=proj-3')).toEqual({
       screen: 'work-items',
-      projectId: 'proj-3',
-      workItemId: undefined,
+      filters: { project_id: 'proj-3' },
     });
   });
 
@@ -93,10 +94,19 @@ describe('formatFlowRoute', () => {
   const targets: [FlowNavigationTarget, string][] = [
     [{ screen: 'projects' }, '/projects'],
     [{ screen: 'projects', projectId: 'prj 1' }, '/projects/prj%201'],
-    [{ screen: 'work-items' }, '/work-items'],
-    [{ screen: 'work-items', projectId: 'prj_1' }, '/work-items?project_id=prj_1'],
-    [{ screen: 'work-items', projectId: 'prj_1', instanceId: 'ins_9' }, '/work-items?project_id=prj_1&instance_id=ins_9'],
-    [{ screen: 'work-items', instanceId: 'ins_9' }, '/work-items?instance_id=ins_9'],
+    [{ screen: 'inbox', filters: {} }, '/inbox'],
+    [{ screen: 'inbox', filters: { action_kind: 'approval', sort: 'due_asc' } }, '/inbox?action_kind=approval&sort=due_asc'],
+    [{ screen: 'inbox', filters: { assignee: 'me' }, drawerItemId: 'wi_7' }, '/inbox?assignee=me&item=wi_7'],
+    [{ screen: 'work-items', filters: {} }, '/work-items'],
+    [
+      { screen: 'work-items', filters: { q: 'fix bug', assignee: 'unassigned', project_id: 'prj_1', priority: 'high', state: 'closed', offset: '25' } },
+      '/work-items?q=fix+bug&assignee=unassigned&project_id=prj_1&priority=high&state=closed&offset=25',
+    ],
+    [{ screen: 'work-items', filters: { instance_id: 'ins_9', template_id: 'tpl_1' }, drawerItemId: 'wi_1' }, '/work-items?instance_id=ins_9&template_id=tpl_1&item=wi_1'],
+    [{ screen: 'work-items', board: true }, '/work-items?view=board'],
+    [{ screen: 'work-items', board: true, projectId: 'prj_1' }, '/work-items?view=board&project_id=prj_1'],
+    [{ screen: 'work-items', board: true, projectId: 'prj_1', instanceId: 'ins_9' }, '/work-items?view=board&project_id=prj_1&instance_id=ins_9'],
+    [{ screen: 'work-items', board: true, instanceId: 'ins_9' }, '/work-items?view=board&instance_id=ins_9'],
     [{ screen: 'work-items', workItemId: 'wi_abc' }, '/work-items/wi_abc'],
     [{ screen: 'work-items', workItemId: 'wi/abc', projectId: 'prj_1' }, '/work-items/wi%2Fabc?project_id=prj_1'],
     [{ screen: 'milestones' }, '/milestones'],
@@ -127,5 +137,39 @@ describe('formatFlowRoute', () => {
 
   it('omits the default org scope', () => {
     expect(formatFlowRoute('/flow', { screen: 'milestones', scopeType: 'org', scopeId: 'default' })).toBe('/flow/milestones');
+  });
+});
+
+describe('queue routes', () => {
+  it('parses /flow/inbox facets, legacy aliases and the drawer item', () => {
+    expect(parseFlowRoute('/forts/main/flow/inbox?assignee=me&action_kind=approval&item=wi_3')).toEqual({
+      screen: 'inbox',
+      filters: { assignee: 'me', action_kind: 'approval' },
+      drawerItemId: 'wi_3',
+    });
+    expect(parseFlowRoute('/flow/work-items?instance=ins_1&q=%20crash%20&sort=priority_desc&offset=50')).toEqual({
+      screen: 'work-items',
+      filters: { instance_id: 'ins_1', q: 'crash', sort: 'priority_desc', offset: '50' },
+    });
+  });
+
+  it('drops blank facets and ignores unknown params', () => {
+    expect(parseFlowRoute('/flow/inbox?q=&assignee=&foo=bar')).toEqual({ screen: 'inbox', filters: {} });
+  });
+
+  it('keeps one-shot jump params out of the parsed target', () => {
+    expect(parseFlowRoute('/flow/inbox?seq=4&priority=low')).toEqual({ screen: 'inbox', filters: { priority: 'low' } });
+  });
+
+  it('parses deep-link events for the inbox and work item detail', () => {
+    expect(parseDeepLinkEvent({ serviceRoute: '/flow', path: '/flow/inbox', search: '?state=all' })).toEqual({
+      screen: 'inbox',
+      filters: { state: 'all' },
+    });
+    expect(parseDeepLinkEvent({ rawRoute: '/flow/work-items/wi_9?project_id=prj_2' })).toEqual({
+      screen: 'work-items',
+      projectId: 'prj_2',
+      workItemId: 'wi_9',
+    });
   });
 });

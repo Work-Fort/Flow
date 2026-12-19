@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flush } from 'solid-js';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
+import { resetPrincipalsCache } from '../../src/stores/principals';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
 function routes(
@@ -74,6 +76,42 @@ describe('WorkItemDetail', () => {
       expected_updated_at: '2026-01-02T00:00:00Z',
     });
     expect(el.textContent).toContain('Saved');
+  });
+
+  it('assigns a person or agent through the principal picker', async () => {
+    resetPrincipalsCache();
+    const calls = routes();
+    const fetchFn = globalThis.fetch as unknown as { getMockImplementation: () => (u: string, i?: RequestInit) => Promise<Response> };
+    const base = fetchFn.getMockImplementation();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) =>
+        url === '/v1/principals'
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  available: true,
+                  principals: [
+                    { kind: 'user', principal: 'sub-1', username: 'ada', display_name: 'Ada', enabled: true },
+                    { kind: 'agent', principal: 'agt_1', username: 'bot', display_name: 'Bot', enabled: true },
+                  ],
+                })
+              )
+            )
+          : base(url, init)
+      )
+    );
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    const picker = el.querySelector('void-combobox[data-assignee-picker]')!;
+    expect(Array.from(picker.querySelectorAll('void-option-group-label')).map((l) => l.textContent)).toEqual(['Humans', 'Agents']);
+    picker.dispatchEvent(new CustomEvent('void-change', { detail: { value: 'agt_1' } }));
+    flush();
+    click(button(el, '[data-action="save"]'));
+    await tick();
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ assigned_agent_id: 'agt_1', expected_updated_at: '2026-01-02T00:00:00Z' });
+    resetPrincipalsCache();
   });
 
   it('prompts a reload on 409 Conflict', async () => {

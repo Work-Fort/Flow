@@ -4,6 +4,7 @@
 // approvals, links and history.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
+import { AssigneePicker, usePrincipals } from './assignee-picker';
 import { FlowAPIError } from '../client';
 import { errorText } from '../lib/errors';
 import { compareRank, isBelowCutlineStarted, isStartTransition, itemHorizon } from '../lib/planning';
@@ -44,6 +45,8 @@ interface Props {
   onBack: () => void;
   /** Link target of the "Work Items" breadcrumb. */
   backHref?: string;
+  /** Text of that breadcrumb (default "Work Items"). */
+  backLabel?: string;
   onChanged?: (item: WorkItem) => void;
 }
 
@@ -108,6 +111,7 @@ export function WorkItemDetail(props: Props) {
   const [milestones] = createResource(() => instance() ?? undefined, (inst) => fetchInstanceMilestones(inst));
   const { history } = createWorkItemHistoryStore(() => item()?.id ?? null, () => item()?.current_step_id);
 
+  const principals = usePrincipals();
   const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
 
   const currentStep = () => template()?.steps?.find((s) => s.id === item()?.current_step_id);
@@ -284,7 +288,7 @@ export function WorkItemDetail(props: Props) {
                   props.onBack();
                 }}
               >
-                Work Items
+                {props.backLabel ?? 'Work Items'}
               </a>
             </void-breadcrumbs-item>
             <void-breadcrumbs-item aria-current="page">{props.itemId}</void-breadcrumbs-item>
@@ -388,13 +392,12 @@ export function WorkItemDetail(props: Props) {
                   </void-select>
                 </void-field>
                 <void-field label="Assignee">
-                  <void-input
-                    name="assigned_agent_id"
-                    placeholder="Unassigned"
+                  <AssigneePicker
                     value={draft()!.assigned_agent_id}
+                    directory={principals()}
                     disabled={busy()}
-                    ref={listen('void-input', (e: Event) => update('assigned_agent_id', eventValue(e)))}
-                  ></void-input>
+                    onChange={(v) => update('assigned_agent_id', v)}
+                  />
                 </void-field>
               </void-split>
 

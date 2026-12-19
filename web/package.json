@@ -13,8 +13,8 @@
   },
   "dependencies": {
     "@solidjs/web": "^2.0.5",
-    "@voidable/theme": "0.40.0",
-    "@voidable/ui": "0.40.0",
+    "@voidable/theme": "0.44.2",
+    "@voidable/ui": "0.44.2",
     "solid-js": "^2.0.5"
   },
   "devDependencies": {

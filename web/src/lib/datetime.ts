@@ -47,3 +47,21 @@ export function formatDateTime(iso: string | null | undefined, opts: FormatOptio
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
   return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
 }
+
+/**
+ * Formats an ISO 8601 timestamp compactly for dense tables: month, day and
+ * time, plus the year when it is not the current one, without the zone.
+ * Returns the input unchanged when it does not parse.
+ */
+export function formatShortDateTime(iso: string | null | undefined, opts: FormatOptions & { now?: Date } = {}): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const hourCycle = opts.hourCycle ?? hourCyclePreference();
+  const fmt: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+  if (opts.timeZone) fmt.timeZone = opts.timeZone;
+  const year = (x: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: opts.timeZone }).format(x);
+  if (year(d) !== year(opts.now ?? new Date())) fmt.year = 'numeric';
+  if (hourCycle) fmt.hourCycle = hourCycle;
+  return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
+}

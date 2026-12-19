@@ -8,12 +8,16 @@ import {
   parseFlowRoute,
   type DeepLinkDetail,
   type FlowNavigationTarget,
+  type QueueFilters,
   type Screen,
 } from '../lib/deeplink';
+import { createResource } from '../lib/resource';
+import { searchAPI, type SearchEntry } from '../stores/search';
 import { createProjectsStore, type Project } from '../stores/projects';
 import { createVocabulariesStore } from '../stores/vocabularies';
 import type { WorkItem } from '../stores/work-items';
 import type { Instance } from '../stores/instances';
+import { ActionQueue, type QueueNavigation } from './action-queue';
 import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
 import { MilestonesView, type MilestoneScope } from './milestones-view';
@@ -24,6 +28,7 @@ import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
 
 const NAV: { screen: Screen; label: string; path: string }[] = [
+  { screen: 'inbox', label: 'Action Queue', path: 'inbox' },
   { screen: 'projects', label: 'Projects', path: 'projects' },
   { screen: 'work-items', label: 'Work Items', path: 'work-items' },
   { screen: 'milestones', label: 'Milestones', path: 'milestones' },
@@ -32,7 +37,17 @@ const NAV: { screen: Screen; label: string; path: string }[] = [
 ];
 
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
-  const [screen, setScreen] = createSignal<Screen>('projects');
+  const [screen, setScreen] = createSignal<Screen>('inbox');
+  // Cross-project issue queue (Action Queue / All Issues): facets and the
+  // item open in its drawer. `board` shows the per-instance workspace instead.
+  const [queueFilters, setQueueFilters] = createSignal<QueueFilters>({});
+  const [drawerItemId, setDrawerItemId] = createSignal<string | null>(null);
+  const [board, setBoard] = createSignal(false);
+  // Screen the detail view's "back" returns to.
+  const [detailFrom, setDetailFrom] = createSignal<Screen>('work-items');
+  const [summary, { refetch: refetchSummary }] = createResource(() =>
+    searchAPI.actionSummary().catch(() => undefined)
+  );
   const [selectedProject, setSelectedProject] = createSignal<Project | null>(null);
   const [selectedWorkItemId, setSelectedWorkItemId] = createSignal<string | null>(null);
   const [selectedWorkItem, setSelectedWorkItem] = createSignal<WorkItem | null>(null);
@@ -63,11 +78,15 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     const s = screen();
     const projectId = selectedProject()?.id;
     switch (s) {
+      case 'inbox':
+        return { screen: s, filters: queueFilters(), drawerItemId: drawerItemId() ?? undefined };
       case 'projects':
         return { screen: s, projectId };
       case 'work-items': {
         const workItemId = selectedWorkItemId() ?? undefined;
-        return { screen: s, projectId, workItemId, instanceId: workItemId ? undefined : selectedInstanceId() ?? undefined };
+        if (workItemId) return { screen: s, projectId, workItemId };
+        if (!board()) return { screen: s, filters: queueFilters(), drawerItemId: drawerItemId() ?? undefined };
+        return { screen: s, board: true, projectId, instanceId: selectedInstanceId() ?? undefined };
       }
       case 'milestones': {
         const v = milestoneView();
@@ -138,9 +157,19 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       setMilestoneView({ scope, id: target.milestoneId ?? null });
       return;
     }
+    if (target.screen === 'inbox' || (target.screen === 'work-items' && !target.board && !target.workItemId)) {
+      setBoard(false);
+      openWorkItem(null);
+      setQueueFilters(target.filters ?? {});
+      setDrawerItemId(target.drawerItemId ?? null);
+      return;
+    }
+    setDrawerItemId(null);
     if (target.screen === 'work-items') {
+      setBoard(!!target.board);
       setSelectedInstanceId(target.instanceId ?? null);
       // The detail view loads the item itself; open it immediately.
+      if (target.workItemId && !selectedWorkItemId()) setDetailFrom('work-items');
       openWorkItem(target.workItemId ?? null);
     } else if (target.screen === 'projects') {
       openWorkItem(null);
@@ -159,6 +188,45 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       // Non-fatal if project is missing or caller is unauthorized.
     }
   }
+
+  /** Applies a change made inside the issue queue and reflects it in the URL. */
+  function navigateQueue(change: QueueNavigation, mode: 'push' | 'replace') {
+    applySeq++;
+    if (change.mode) {
+      setScreen(change.mode === 'needs' ? 'inbox' : 'work-items');
+      setBoard(false);
+      openWorkItem(null);
+    }
+    if (change.filters) setQueueFilters(change.filters);
+    if (change.drawerItemId !== undefined) setDrawerItemId(change.drawerItemId);
+    syncUrl(mode);
+  }
+
+  /** Opens an item's full detail page from the queue. */
+  function openDetailFromQueue(id: string, entry?: SearchEntry) {
+    applySeq++;
+    setDetailFrom(screen());
+    setDrawerItemId(null);
+    setBoard(false);
+    if (entry) setSelectedInstanceId(entry.instance_id);
+    openWorkItem(id);
+    setScreen('work-items');
+    syncUrl('push');
+  }
+
+  /** Leaves the detail view for the screen it was opened from. */
+  function backFromDetail() {
+    openWorkItem(null);
+    if (detailFrom() === 'inbox') setScreen('inbox');
+    setDetailFrom('work-items');
+    syncUrl('push');
+  }
+  const detailBackHref = () =>
+    detailFrom() === 'inbox'
+      ? `${base()}/inbox`
+      : formatFlowRoute(base(), board() ? { screen: 'work-items', board: true, instanceId: selectedInstanceId() ?? undefined } : { screen: 'work-items' });
+  const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Work Items' : 'All Issues');
+  const queueShown = () => screen() === 'inbox' || (screen() === 'work-items' && !board() && !selectedWorkItemId());
 
   onSettled(() => {
     void applyTarget(parseFlowRoute(props.route ?? `${window.location.pathname}${window.location.search}`));
@@ -195,12 +263,23 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                   e.preventDefault();
                   applySeq++;
                   setScreen(n.screen);
-                  if (n.screen === 'work-items') openWorkItem(null);
+                  if (n.screen === 'inbox' || n.screen === 'work-items') {
+                    openWorkItem(null);
+                    setBoard(false);
+                    // From a project, the issue list starts filtered to it.
+                    const p = n.screen === 'work-items' ? selectedProject()?.id : undefined;
+                    setQueueFilters(p ? { project_id: p } : {});
+                    setDrawerItemId(null);
+                  }
                   if (n.screen === 'milestones') resetMilestones();
                   syncUrl('push');
                 }}
               >
                 {n.label}
+                <Show when={n.screen === 'inbox' && (summary()?.total_count ?? 0) > 0}>
+                  {' '}
+                  <void-badge size="sm" color="notice" data-count="nav">{summary()!.total_count}</void-badge>
+                </Show>
               </a>
             )}
           </For>
@@ -248,7 +327,26 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           </Show>
         </Show>
 
-        <Show when={screen() === 'work-items'}>
+        <Show when={queueShown()}>
+          <ActionQueue
+            mode={screen() === 'inbox' ? 'needs' : 'all'}
+            filters={queueFilters()}
+            drawerItemId={drawerItemId()}
+            summary={summary()}
+            onNavigate={navigateQueue}
+            onSummaryChanged={() => void refetchSummary()}
+            itemHref={(id, projectId) => formatFlowRoute(base(), { screen: 'work-items', workItemId: id, projectId })}
+            onOpenDetail={openDetailFromQueue}
+            onOpenBoard={() => {
+              const f = queueFilters();
+              const target: FlowNavigationTarget = { screen: 'work-items', board: true, projectId: f.project_id, instanceId: f.instance_id };
+              void applyTarget(target);
+              syncUrl('push', target);
+            }}
+          />
+        </Show>
+
+        <Show when={screen() === 'work-items' && (board() || selectedWorkItemId())}>
           <Show
             when={selectedWorkItemId()}
             keyed
@@ -260,6 +358,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
                 itemHref={itemHref}
                 onOpenItem={(wi: WorkItem, inst: Instance) => {
+                  setDetailFrom('work-items');
                   setSelectedInstanceId(inst.id);
                   openWorkItem(wi.id, wi);
                   syncUrl('push');
@@ -271,9 +370,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               <WorkItemDetail
                 itemId={id}
                 initial={selectedWorkItem()}
-                onBack={() => { openWorkItem(null); syncUrl('push'); }}
-                backHref={`${base()}/work-items`}
-                onChanged={(wi) => setSelectedWorkItem(wi)}
+                onBack={backFromDetail}
+                backHref={detailBackHref()}
+                backLabel={detailBackLabel()}
+                onChanged={(wi) => { setSelectedWorkItem(wi); void refetchSummary(); }}
               />
             )}
           </Show>
@@ -292,6 +392,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 }}
                 onOpenItem={(wi: WorkItem) => {
                   setSelectedInstanceId(wi.instance_id);
+                  setBoard(true);
+                  setDetailFrom('work-items');
                   openWorkItem(wi.id, wi);
                   setScreen('work-items');
                   syncUrl('push');

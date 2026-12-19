@@ -133,7 +133,7 @@ describe('busy flag: work item detail', () => {
     routes();
     await open('/flow/work-items/wi_1');
     input(field('void-input[name="title"]'), 'Renamed');
-    click(Array.from(el.querySelectorAll('void-breadcrumbs a')).find((a) => a.textContent?.trim() === 'Work Items'));
+    click(Array.from(el.querySelectorAll('void-breadcrumbs a')).find((a) => a.textContent?.trim() === 'All Issues'));
     expect(isBusy()).toBe(false);
   });
 });
@@ -162,7 +162,7 @@ describe('busy flag: dialogs', () => {
 
   it('covers quick-create', async () => {
     routes();
-    await open('/flow/work-items');
+    await open('/flow/work-items?view=board');
     click(field('[data-action="new-item"]'));
     expect(isBusy()).toBe(true);
     click(inDialog('New item', 'Cancel'));
