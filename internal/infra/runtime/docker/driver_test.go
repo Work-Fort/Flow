@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -374,7 +375,7 @@ func TestSpawnFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (domain.WorkerHandle{VMName: testContainer, VMID: "cid1", Node: "local", WorkDrive: testVolume}); h != want {
+	if want := (domain.WorkerHandle{VMName: testContainer, VMID: "cid1", Node: "local", WorkDrive: testVolume}); !reflect.DeepEqual(h, want) {
 		t.Errorf("handle = %+v", h)
 	}
 
@@ -548,7 +549,7 @@ func TestSpawnReusesRunningWorker(t *testing.T) {
 	}
 	f.calls = nil
 	second, err := d.SpawnWorker(t.Context(), testSpec())
-	if err != nil || second != first {
+	if err != nil || !reflect.DeepEqual(second, first) {
 		t.Errorf("second = %+v, %v", second, err)
 	}
 	if len(f.calls) != 1 || m.minted != 1 {

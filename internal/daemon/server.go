@@ -75,6 +75,9 @@ type ServerConfig struct {
 	// BackgroundCtx, when set, runs the worker teardown reconciler until it ends.
 	BackgroundCtx             context.Context
 	TeardownReconcileInterval time.Duration
+	// NexusDeviceRetryDelay is the first wait before a Nexus job whose
+	// remote device is leased is submitted again (0 keeps the default).
+	NexusDeviceRetryDelay time.Duration
 	// WorkerLivenessInterval is the worker liveness sweep period (<= 0
 	// disables it); WorkerSpawnGrace is how long a fresh worker is left alone.
 	WorkerLivenessInterval time.Duration
@@ -289,7 +292,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	if cfg.Nexus != nil {
-		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID)
+		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
 	svc = svc.WithMedia(cfg.Media)
 

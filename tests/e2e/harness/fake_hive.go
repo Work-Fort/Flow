@@ -78,6 +78,23 @@ type FakeHive struct {
 	claimCalls   int
 	releaseCalls int
 	renewCalls   int
+	// principals is the principal directory; nil answers 404 like an older
+	// Hive.
+	principals []HivePrincipal
+}
+
+// HivePrincipal is an entry of GET /v1/directory/principals.
+type HivePrincipal struct {
+	Kind      string `json:"kind"`
+	Principal string `json:"principal"`
+	Username  string `json:"username"`
+}
+
+// SetPrincipals sets the principal directory.
+func (h *FakeHive) SetPrincipals(p ...HivePrincipal) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.principals = p
 }
 
 // NewFakeHive returns an empty FakeHive. Use AddAgent / AddRole to seed.
@@ -121,6 +138,18 @@ func (h *FakeHive) RenewCalls() int   { h.mu.RLock(); defer h.mu.RUnlock(); retu
 // stop function.
 func (h *FakeHive) Start() (baseURL string, stop func()) {
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /v1/directory/principals", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		list := h.principals
+		h.mu.RUnlock()
+		if list == nil {
+			writeHiveError(w, http.StatusNotFound, "not found")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"principals": list})
+	})
 
 	mux.HandleFunc("POST /v1/agents/claim", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

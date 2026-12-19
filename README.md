@@ -182,6 +182,35 @@ when every candidate is used up, it waits as above; once the wait ends every can
 
 `"routing": false` turns routing off for an instance. Without `--hive-url`, workers start as before.
 
+#### Remote devices
+
+A worker VM or Nexus job can get a remote device, such as an ADB phone that Scope tunnels from someone's laptop.
+`remote_devices` in the `runtime` config, or the work item field of the same name (the item wins; `[]` turns the
+config's list off for the item), lists selectors:
+
+```json
+{"worker_identity": ["app-dev"], "remote_devices": [{"kind": "adb", "owner": "requester"}]}
+```
+
+- `owner` is the device owner's OIDC subject. `"requester"` (or no owner) stands for the item's `requester` field,
+  which Flow resolves to that person's subject through Hive's principal directory; when it can't, the start fails with
+  a notice. `serial` is optional: without it, Nexus picks one of the owner's devices.
+- Flow sends the selectors as `remote_devices` on `POST /v1/vms` (worker VMs) and `POST /v1/jobs` (`submit_job` hooks
+  whose job document has no `remote_devices` of its own), with `principal`: the Hive agent the worker runs as
+  (`routing_agent`, else the single `worker_identity`, else `<repo>-dev`, resolved to its agent ID when Hive knows
+  it). Nexus checks `device:use` with Hive, leases the device, and releases it when the VM stops or the job exits.
+  Flow makes no lease calls and keeps no device state. An item without selectors sends neither field.
+- If the device is already leased (409), the worker start waits (`waiting_for_device`) and is tried again on later
+  worker start passes, with a single notice. If there is no matching device (404) or Hive refuses (403), the start
+  fails with a notice right away.
+- A `submit_job` job works the same way: on a 409 the job is kept as `waiting_for_device`, the item gets a single
+  notice and no `last_hook_error`, and Flow submits the job again by itself (after `--nexus-device-retry-delay`,
+  default 15s, doubling up to 5m) for as long as the item stays in the job's step; a restart resumes the retries.
+  A 404 or 403 fails the submit at once and records `last_hook_error`, like any failed submit.
+- `remote_device_attached` and `remote_device_released` audit events, and system comments in the item's timeline,
+  record each lease with the details Nexus returns.
+- The `adbkey` is mounted like any other host share: add it to `shares`.
+
 #### Worker logs
 
 `flow items worker logs <item>` prints the live log of an item's worker. This and the following apply to both

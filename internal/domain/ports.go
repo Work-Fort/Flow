@@ -472,6 +472,12 @@ type WorkerSpec struct {
 	// SignIn mounts a sign-in provider's volume; nil for every other worker.
 	// Only the local runtime supports it.
 	SignIn *WorkerSignIn
+	// RemoteDevices are the devices Nexus leases to the worker VM, with
+	// resolved owners; empty for most workers. Only Nexus supports them.
+	RemoteDevices []RemoteDeviceSelector
+	// Principal is the Hive agent the worker runs as. Nexus checks
+	// device:use for it; it is only set with RemoteDevices.
+	Principal string
 	WorkerSizing
 }
 
@@ -558,6 +564,9 @@ type WorkerHandle struct {
 	Node         string `json:"node"`
 	WorkDrive    string `json:"work_drive"`
 	SecretsDrive string `json:"secrets_drive"`
+	// RemoteDevices are the leases Nexus reported for the worker's remote
+	// devices.
+	RemoteDevices []RemoteDeviceLease `json:"remote_devices,omitempty"`
 }
 
 // WorkerLauncher spawns and tears down ephemeral per-work-item workers. It is

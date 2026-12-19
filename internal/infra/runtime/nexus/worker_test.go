@@ -29,7 +29,10 @@ type statefulNexus struct {
 	failures map[string]bool
 	// refuseVM, when set, is the 403 detail that answers POST /v1/vms.
 	refuseVM string
-	lastVM   map[string]any // last POST /v1/vms body
+	// deviceStatus, when set, answers a POST /v1/vms that asks for
+	// remote_devices (409 leased, 404 no device, 403 denied).
+	deviceStatus int
+	lastVM       map[string]any // last POST /v1/vms body
 	// stopBodies are the bodies of the stop requests; stopLog is what a VM
 	// prints when it is asked to stop.
 	stopBodies []string
@@ -191,10 +194,23 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "already exists", http.StatusConflict)
 			return
 		}
+		devices, _ := b["remote_devices"].([]any)
+		if len(devices) > 0 && n.deviceStatus != 0 {
+			http.Error(w, "remote device refused", n.deviceStatus)
+			return
+		}
 		n.lastVM = b
 		v := &fakeVM{ID: n.id("vm_"), Name: name, State: "created"}
 		n.vms[name] = v
-		writeJSON(http.StatusCreated, map[string]string{"id": v.ID})
+		answer := map[string]any{"id": v.ID}
+		if len(devices) > 0 {
+			sel, _ := devices[0].(map[string]any)
+			answer["remote_devices"] = []map[string]any{{
+				"device_id": "rdev_1", "kind": sel["kind"], "owner": sel["owner"], "serial": "R5CT",
+				"label": "Pixel 5", "lease": map[string]any{"lease_id": "lse_1", "leased_at": "2026-12-19T20:00:00Z"},
+			}}
+		}
+		writeJSON(http.StatusCreated, answer)
 	case len(parts) == 3 && parts[1] == "vms" && r.Method == http.MethodGet:
 		v := n.vm(parts[2])
 		if v == nil {
@@ -683,5 +699,73 @@ func TestWorker_StopKeepsLogUntilTeardown(t *testing.T) {
 	}
 	if len(n.stopBodies) != 3 {
 		t.Errorf("stops = %d, want 3", len(n.stopBodies))
+	}
+}
+
+func TestWorker_RemoteDevices(t *testing.T) {
+	devices := []domain.RemoteDeviceSelector{{Kind: "adb", Owner: "sub-kaz"}}
+	t.Run("without devices nothing is sent", func(t *testing.T) {
+		n := newStatefulNexus(t, "flow-state", "flow-secrets")
+		spec := workerSpec("")
+		spec.Principal = "agt_flow_dev" // ignored without devices
+		h, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"remote_devices", "principal"} {
+			if _, sent := n.lastVM[k]; sent {
+				t.Errorf("%s sent without remote devices: %v", k, n.lastVM[k])
+			}
+		}
+		if h.RemoteDevices != nil {
+			t.Errorf("handle leases = %+v", h.RemoteDevices)
+		}
+	})
+	t.Run("devices and principal are sent and the lease is read", func(t *testing.T) {
+		n := newStatefulNexus(t, "flow-state", "flow-secrets")
+		spec := workerSpec("")
+		spec.RemoteDevices, spec.Principal = devices, "agt_flow_dev"
+		h, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(n.lastVM["remote_devices"])
+		if string(got) != `[{"kind":"adb","owner":"sub-kaz"}]` || n.lastVM["principal"] != "agt_flow_dev" {
+			t.Fatalf("remote_devices = %s, principal = %v", got, n.lastVM["principal"])
+		}
+		if len(h.RemoteDevices) != 1 {
+			t.Fatalf("leases = %+v", h.RemoteDevices)
+		}
+		l := h.RemoteDevices[0]
+		if l.DeviceID != "rdev_1" || l.LeaseID != "lse_1" || l.Serial != "R5CT" || l.Owner != "sub-kaz" || l.LeasedAt == nil {
+			t.Fatalf("lease = %+v", l)
+		}
+	})
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{http.StatusConflict, domain.ErrRemoteDeviceBusy},
+		{http.StatusNotFound, domain.ErrRemoteDeviceNotFound},
+		{http.StatusForbidden, domain.ErrRemoteDeviceDenied},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			// Two nodes: a missing device must not read as a node to skip.
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			other := newStatefulNexus(t, "flow-state", "flow-secrets")
+			n.deviceStatus, other.deviceStatus = tc.status, tc.status
+			spec := workerSpec("")
+			spec.RemoteDevices, spec.Principal = devices, "agt_flow_dev"
+			_, err := New(Config{BaseURLs: []string{n.srv.URL, other.srv.URL}}).SpawnWorker(context.Background(), spec)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrWorkerCapacity) {
+				t.Fatalf("err = %v must not read as a placement or capacity error", err)
+			}
+			if len(n.vms) != 0 || len(n.drives) != 2 || len(other.drives) != 2 {
+				t.Fatalf("leftovers: vms=%d drives=%d/%d", len(n.vms), len(n.drives), len(other.drives))
+			}
+		})
 	}
 }

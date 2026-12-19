@@ -83,6 +83,7 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-webhook-id", "", "Flow's Nexus webhook subscription ID (wh_...), owned by Flow's Nexus identity; Flow asks it for a replay at start")
 	flags.String("nexus-webhook-secret-file", "", "Path to the whsec_ secret of the Nexus webhook subscription (or set FLOW_NEXUS_WEBHOOK_SECRET)")
 	flags.Duration("nexus-webhook-tolerance", stdwebhook.DefaultTolerance, "How far a Nexus webhook-timestamp may be from Flow's clock")
+	flags.Duration("nexus-device-retry-delay", workflow.DefaultNexusDeviceRetryDelay, "First wait before Flow submits again a Nexus job whose remote device is leased (409); it doubles after each busy answer, up to 5m")
 	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus, local (Docker/Podman), or empty to use Nexus when it is configured")
 	flags.String("seed-file", config.DefaultSeedFile, "Local-mode seed (workfort.local-seed/v1), imported on the first start with --worker-runtime=local")
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
@@ -169,7 +170,7 @@ func NewCmd() *cobra.Command {
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"nexus-vm-image", "nexus-worker-shares", workerResourcesKey,
-		"nexus-teardown-reconcile-interval", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
+		"nexus-teardown-reconcile-interval", "nexus-device-retry-delay", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
 		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-native-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
@@ -509,6 +510,7 @@ func run() error {
 
 	serverCfg.BackgroundCtx = rootCtx
 	serverCfg.TeardownReconcileInterval = viper.GetDuration("nexus-teardown-reconcile-interval")
+	serverCfg.NexusDeviceRetryDelay = viper.GetDuration("nexus-device-retry-delay")
 	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
 	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
 	serverCfg.RuleScheduleInterval = viper.GetDuration("rule-schedule-interval")

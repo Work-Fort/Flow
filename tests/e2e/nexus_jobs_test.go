@@ -31,6 +31,11 @@ type nexusJobsFake struct {
 	artifacts map[string][]map[string]any
 	files     map[string][]byte
 	replays   []string
+	// refuse is the statuses the next job submits answer with, in order,
+	// without taking the job (409: the remote device is leased; 404: no
+	// such device; 403: device:use denied).
+	refuse  []int
+	refused int
 }
 
 func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
@@ -45,6 +50,13 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 		id, _ := doc["id"].(string)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if len(f.refuse) > 0 {
+			code := f.refuse[0]
+			f.refuse = f.refuse[1:]
+			f.refused++
+			http.Error(w, `{"title":"remote device refused"}`, code)
+			return
+		}
 		if _, ok := f.states[id]; ok {
 			http.Error(w, `{"title":"a job with this id already exists; ids are never reused"}`, http.StatusConflict)
 			return

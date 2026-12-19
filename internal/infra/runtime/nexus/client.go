@@ -66,8 +66,32 @@ func (d *Driver) doWith(client *http.Client, req *http.Request) (*http.Response,
 // detail tells them apart.
 const vmQuotaDetail = "vm count quota exceeded"
 
+// httpStatusError keeps the HTTP status of a failed Nexus call next to the
+// domain-aware error, for callers that read a status in their own way (such
+// as a remote device attach on VM create).
+type httpStatusError struct {
+	code int
+	err  error
+}
+
+func (e httpStatusError) Error() string { return e.err.Error() }
+func (e httpStatusError) Unwrap() error { return e.err }
+
+// statusCode returns the HTTP status of a failed Nexus call, or 0.
+func statusCode(err error) int {
+	var se httpStatusError
+	if errors.As(err, &se) {
+		return se.code
+	}
+	return 0
+}
+
 // statusErr maps a non-2xx response to a domain-aware error.
 func (d *Driver) statusErr(resp *http.Response) error {
+	return httpStatusError{code: resp.StatusCode, err: d.statusErrBody(resp)}
+}
+
+func (d *Driver) statusErrBody(resp *http.Response) error {
 	const maxBody = 4096
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	bodyStr := strings.TrimSpace(string(body))

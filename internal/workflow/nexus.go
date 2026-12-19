@@ -65,6 +65,14 @@ type nexusState struct {
 	// webBase resolves relative job links (domain.NexusWebBase).
 	webBase     string
 	retryDelays []time.Duration
+	// deviceRetry is the delay schedule of a job waiting for a leased
+	// remote device; deviceWaiting has the jobs whose retry loop runs.
+	deviceRetry   deviceRetryBackoff
+	deviceWaiting map[string]bool
+	deviceWG      sync.WaitGroup
+	// baseCtx is Flow's background context (StartNexus); the device retry
+	// loops end with it.
+	baseCtx context.Context
 
 	mu       sync.Mutex
 	rowLocks map[string]*sync.Mutex
@@ -85,6 +93,7 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionID string) *Ser
 	s.nexus = &nexusState{
 		client: client, subscriptionID: subscriptionID, retryDelays: nexusRetryDelays,
 		rowLocks: map[string]*sync.Mutex{}, settling: map[string]*settleRun{},
+		deviceRetry: defaultDeviceRetryBackoff, deviceWaiting: map[string]bool{},
 	}
 	if wb, ok := client.(domain.NexusWebBase); ok {
 		s.nexus.webBase = wb.WebBaseURL()
@@ -283,10 +292,18 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		seq = max(seq, j.Seq+1)
 	}
 	policy, policyErr := nexusArtifactPolicy(inst, cfg)
+	rcfg, _ := runtimeConfig(inst)
+	devices, principal, devErr := s.resolveRemoteDevices(ctx, rcfg, inst, item)
 	var job *domain.NexusJob
 	for range 3 {
 		jobID := nexusJobID(item.ID, seq)
 		spec, build, specErr := buildNexusJobSpec(inst, cfg, item, jobID)
+		if specErr == nil && devErr != nil {
+			spec, specErr = nil, fmt.Errorf("remote_devices: %w", devErr)
+		}
+		if specErr == nil {
+			spec, specErr = withJobRemoteDevices(spec, devices, principal)
+		}
 		if specErr == nil && policyErr != nil {
 			spec, specErr = nil, policyErr
 		}
@@ -324,16 +341,29 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob) {
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
+	asked := jobRemoteDevices(job.Spec)
 	st, err := s.nexus.client.SubmitJob(sctx, job.Spec)
+	submitted := err == nil
 	if errors.Is(err, domain.ErrAlreadyExists) {
+		submitErr := err
 		st, err = s.nexus.client.GetJob(sctx, job.JobID)
+		if len(asked) > 0 && errors.Is(err, domain.ErrNotFound) {
+			// The 409 was not about the job ID: the device is leased.
+			err = fmt.Errorf("%w: %s", domain.ErrRemoteDeviceBusy, submitErr.Error())
+		}
+	} else if len(asked) > 0 {
+		err = jobRemoteDeviceError(err)
+	}
+	if errors.Is(err, domain.ErrRemoteDeviceBusy) {
+		s.nexusDeviceBusy(ctx, inst, item, job, err)
+		return
 	}
 	if err != nil {
 		s.nexusSubmitFailed(ctx, inst, item, job, err)
 		return
 	}
 	updated, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
-		if j.State == domain.NexusJobSubmitting || j.State == domain.NexusJobSubmitFailed {
+		if nexusJobUnsubmitted(j.State) {
 			j.State, j.Error = st.State, ""
 		}
 		j.Build = j.Build || st.Build
@@ -351,6 +381,15 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 	})
 	s.clearHookError(ctx, item)
 	s.recordNexusOnItem(ctx, item, updated)
+	if submitted && len(asked) > 0 {
+		leases := st.RemoteDevices
+		if len(leases) == 0 {
+			for _, a := range asked {
+				leases = append(leases, domain.RemoteDeviceLease{Kind: a.Kind, Owner: a.Owner, Serial: a.Serial})
+			}
+		}
+		s.recordRemoteDeviceAttach(ctx, inst, item.ID, item.InstanceID, job.JobID, "", leases)
+	}
 	if domain.NexusJobTerminal(updated.State) {
 		// A job that had already ended (a submit repeated after its end).
 		s.settleNexusJobAsync(ctx, job.JobID)
@@ -741,6 +780,10 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 	if !terminal {
 		return nil
 	}
+	if !j.ResultPosted && len(jobRemoteDevices(j.Spec)) > 0 {
+		// Nexus released the job's remote devices when it exited.
+		s.recordRemoteDeviceRelease(ctx, inst, item.ID, item.InstanceID, j.JobID)
+	}
 	if !j.ResultPosted {
 		if err := s.postNexusResult(ctx, inst, item, j); err != nil {
 			return err
@@ -769,6 +812,9 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 // in the audit log that its outcome was not acted on.
 func (s *Service) settleStaleNexusJob(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob, why string) error {
 	terminal := domain.NexusJobTerminal(j.State)
+	if terminal && len(jobRemoteDevices(j.Spec)) > 0 {
+		s.recordRemoteDeviceRelease(ctx, inst, item.ID, item.InstanceID, j.JobID)
+	}
 	log.Info("nexus job settlement skipped", "work_item", item.ID, "job", j.JobID, "state", j.State, "why", why)
 	if !j.Transitioned {
 		key := ""
@@ -1160,6 +1206,9 @@ func (s *Service) StartNexus(ctx context.Context) {
 	if s.nexus == nil {
 		return
 	}
+	s.nexus.mu.Lock()
+	s.nexus.baseCtx = ctx
+	s.nexus.mu.Unlock()
 	s.nexus.wg.Add(1)
 	go func() {
 		defer s.nexus.wg.Done()
@@ -1188,6 +1237,9 @@ func (s *Service) StartNexus(ctx context.Context) {
 		for _, j := range jobs {
 			if domain.NexusJobTerminal(j.State) || j.ArtifactsKnown {
 				s.settleNexusJobAsync(ctx, j.JobID)
+			}
+			if j.State == domain.NexusJobWaitingDevice {
+				s.retryNexusDeviceJob(j.JobID)
 			}
 		}
 	}()
@@ -1241,7 +1293,7 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 			}
 			continue
 		}
-		if j.State == domain.NexusJobSubmitFailed || j.State == domain.NexusJobSubmitting {
+		if nexusJobUnsubmitted(j.State) {
 			if len(j.Spec) == 0 {
 				errs = append(errs, fmt.Errorf("%s: %s", j.JobID, j.Error))
 				continue

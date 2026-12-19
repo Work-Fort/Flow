@@ -27,9 +27,12 @@ type fakeNexus struct {
 	jobs      map[string]*domain.NexusJobStatus
 	files     map[string][]byte // artifact content by "job/name"
 	submitErr error
-	replays   []string
-	getCalls  int
-	opened    []string // artifact names OpenArtifact was called for
+	// busy makes that many job submits answer 409 without taking the job,
+	// as Nexus does when the job's remote device is leased.
+	busy     int
+	replays  []string
+	getCalls int
+	opened   []string // artifact names OpenArtifact was called for
 }
 
 func newFakeNexus() *fakeNexus {
@@ -41,6 +44,10 @@ func (f *fakeNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.
 	defer f.mu.Unlock()
 	if f.submitErr != nil {
 		return nil, f.submitErr
+	}
+	if f.busy > 0 {
+		f.busy--
+		return nil, fmt.Errorf("%w: device leased", domain.ErrAlreadyExists)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(spec, &doc); err != nil {
