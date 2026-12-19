@@ -507,3 +507,26 @@ func TestWorkerTeardownStore_TokenGuard(t *testing.T) {
 		t.Fatalf("record = %+v", got)
 	}
 }
+
+func TestWorkers_AllotHubURLDefaultAndOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtimeCfg, want string
+	}{
+		{"daemon default", `{"node_url":"http://n1"}`, "https://allot.example"},
+		{"instance override", `{"node_url":"http://n1","env":{"ALLOT_HUB_URL":"https://other.example"}}`, "https://other.example"},
+		{"instance clear", `{"node_url":"http://n1","env":{"ALLOT_HUB_URL":""}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWorkerFixture(t, tc.runtimeCfg, `{"combine_repo":"flow"}`, false)
+			f.svc.workers.defaults.Env["ALLOT_HUB_URL"] = "https://allot.example"
+			f.transition(t, "trn_df_start")
+			if len(f.launcher.spawns) != 1 {
+				t.Fatalf("spawns = %d, want 1", len(f.launcher.spawns))
+			}
+			got, ok := f.launcher.spawns[0].Env["ALLOT_HUB_URL"]
+			if !ok || got != tc.want {
+				t.Fatalf("ALLOT_HUB_URL = %q (present=%v), want %q", got, ok, tc.want)
+			}
+		})
+	}
+}

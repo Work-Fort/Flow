@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 
@@ -41,7 +42,7 @@ func addRoutingFlags(flags *pflag.FlagSet) {
 	flags.String("hive-client-cert", "", "Path to TLS client certificate PEM for Hive mTLS")
 	flags.String("hive-client-key", "", "Path to TLS client private key PEM for Hive mTLS")
 	flags.String("hive-ca-cert", "", "Path to PEM CA bundle for verifying Hive")
-	flags.String("allot-url", "", "Allot base URL for quota-aware candidate selection (POST /v1/select); without it workers take Hive's first candidate")
+	flags.String("allot-url", "", "Allot base URL for quota-aware candidate selection (POST /v1/select); without it workers take Hive's first candidate; also defaults ALLOT_HUB_URL in worker VM env (overridable via runtime.env)")
 	flags.String("allot-token-file", "", "Path to file containing the Allot API key (or set FLOW_ALLOT_TOKEN)")
 	flags.String("allot-client-cert", "", "Path to TLS client certificate PEM for Allot mTLS")
 	flags.String("allot-client-key", "", "Path to TLS client private key PEM for Allot mTLS")
@@ -145,6 +146,29 @@ func injectHive(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	return nil
 }
 
+// allotHubURLEnv is the worker env var Adjutant's allot-push post-turn hook
+// reads to report usage to Allot.
+const allotHubURLEnv = "ALLOT_HUB_URL"
+
+// defaultAllotHubURL defaults ALLOT_HUB_URL in the worker VM env to the
+// daemon's --allot-url unless the daemon worker env already sets it. The map
+// is cloned so a caller-shared map is never mutated; instance runtime.env
+// still overrides (or clears) it per worker.
+func defaultAllotHubURL(cfg *flowDaemon.ServerConfig, allotURL string) {
+	if allotURL == "" {
+		return
+	}
+	if _, ok := cfg.WorkerDefaults.Env[allotHubURLEnv]; ok {
+		return
+	}
+	env := maps.Clone(cfg.WorkerDefaults.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	env[allotHubURLEnv] = strings.TrimRight(allotURL, "/")
+	cfg.WorkerDefaults.Env = env
+}
+
 // injectRouting enables quota-aware worker routing when --hive-url is set.
 func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	images, err := parseImageByRuntime(viper.GetString(imageByRuntimeKey))
@@ -171,6 +195,11 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if err != nil {
 		return err
 	}
+	allotCfg, err := serviceClientConfig("allot", "")
+	if err != nil {
+		return err
+	}
+	defaultAllotHubURL(cfg, allotCfg.BaseURL)
 	if hiveCfg.BaseURL == "" {
 		return nil
 	}
@@ -180,10 +209,6 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	}
 	routing := &workflow.RoutingDefaults{Resolver: resolver}
 
-	allotCfg, err := serviceClientConfig("allot", "")
-	if err != nil {
-		return err
-	}
 	if allotCfg.BaseURL != "" {
 		if routing.Selector, err = allotinfra.New(allotCfg); err != nil {
 			return fmt.Errorf("init allot client: %w", err)
