@@ -34,6 +34,8 @@ type Service struct {
 	defaultNotifyChannel string
 	// principals: see WithPrincipals.
 	principals domain.PrincipalDirectory
+	// media: see WithMedia.
+	media *MediaConfig
 }
 
 // CurrentStepID returns the step work item id is at.
@@ -267,7 +269,8 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	if err := s.moveItem(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
+	moveCtx := withGateDecision(ctx, gateDecision{actor: transitionActor(req), transitionID: tr.ID})
+	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
 		return nil, err
 	}
 
@@ -459,7 +462,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				fromStepID := w.CurrentStepID
-				if err := s.moveItem(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
+				moveCtx := withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardApprove, transitionID: chosen.ID})
+				if err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID); err != nil {
 					return nil, err
 				}
 				h := &domain.TransitionHistory{
@@ -698,7 +702,11 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				return nil, recordedBut("rejection recorded but routing blocked", err)
 			}
 		}
-		if err := s.moveItem(ctx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
+		moveCtx := withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardReject})
+		if rejTr != nil {
+			moveCtx = withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardReject, transitionID: rejTr.ID})
+		}
+		if err := s.moveItem(moveCtx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
 			return nil, err
 		}
 		if rejTr != nil {
@@ -805,7 +813,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 		}
 		if tr != nil {
 			fromStep := w.CurrentStepID
-			if err := s.moveItem(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
+			if err := s.moveItem(withGateDecision(ctx, gateDecision{actor: triggeredBy, transitionID: tr.ID}), tmpl, inst, w, tr.ToStepID); err != nil {
 				return nil, false, err
 			}
 			actor := strings.TrimSpace(triggeredBy)

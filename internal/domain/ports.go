@@ -201,6 +201,7 @@ type Store interface {
 	RuleRunStore
 	GateCardStore
 	NotificationStore
+	WorkItemMediaStore
 	PolicyStore
 	LocalSeedStore
 	AgentProviderStore

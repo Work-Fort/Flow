@@ -387,6 +387,8 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	}
 
 	outcome := GateCardOutcomeApproved
+	// The answer resolves this card itself; it is not closed from Flow.
+	ctx = withAnsweringGateCard(ctx, card.ID)
 	switch action {
 	case domain.GateCardApprove:
 		_, err = s.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder,
@@ -427,4 +429,127 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventGateCardResolved, AgentID: responder, WorkflowID: card.InstanceID,
 		Payload: mustMarshalJSON(payload)})
 	return outcome, nil
+}
+
+// gateCardResolveTimeout bounds closing one card in chat.
+const gateCardResolveTimeout = 10 * time.Second
+
+// GateCardSourceFlow marks cards Flow closed itself, and the chat webhooks
+// that result from it.
+const GateCardSourceFlow = "flow"
+
+// gateDecision is who moved an item and how, for closing its open gate
+// cards when it leaves the gate.
+type gateDecision struct {
+	actor    string
+	decision string // GateCardApprove, GateCardReject or "" (a transition)
+	// transitionID is the transition taken, if known.
+	transitionID string
+}
+
+type gateDecisionKey struct{}
+
+type answeringGateCardKey struct{}
+
+// withGateDecision records on ctx who moves the item and how.
+func withGateDecision(ctx context.Context, d gateDecision) context.Context {
+	return context.WithValue(ctx, gateDecisionKey{}, d)
+}
+
+func gateDecisionFrom(ctx context.Context) gateDecision {
+	d, _ := ctx.Value(gateDecisionKey{}).(gateDecision)
+	return d
+}
+
+// withAnsweringGateCard marks ctx as applying a chat answer to card id: the
+// card is resolved by the answer, not closed from Flow.
+func withAnsweringGateCard(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, answeringGateCardKey{}, id)
+}
+
+// closeLeftGateCards closes the open gate cards of an item at the step it
+// just left: in chat (Sharkfin's a2ui-resolve, so the card shows the
+// outcome and can no longer be answered) and in Flow.
+func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, fromStepID string) {
+	if fromStepID == "" || fromStepID == item.CurrentStepID {
+		return
+	}
+	cards, err := s.store.ListGateCardsByWorkItem(ctx, item.ID)
+	if err != nil {
+		log.Warn("gate cards of a moved item not read; open cards stay open", "work_item", item.ID, "err", err)
+		return
+	}
+	skip, _ := ctx.Value(answeringGateCardKey{}).(string)
+	d := gateDecisionFrom(ctx)
+	actor := normalizeHandle(d.actor)
+	toName := item.CurrentStepID
+	if st := findStep(tmpl, item.CurrentStepID); st != nil {
+		toName = cmpOr(st.Name, st.Key)
+	}
+	resolver, _ := s.chat.(domain.ChatQuestionResolver)
+	for _, card := range cards {
+		if card.Status != domain.GateCardOpen || card.StepID != fromStepID || card.ID == skip {
+			continue
+		}
+		verb := "Moved"
+		switch d.decision {
+		case domain.GateCardApprove:
+			verb = "Approved"
+		case domain.GateCardReject:
+			verb = "Rejected"
+		}
+		summary := verb + " in Flow"
+		if actor != "" {
+			summary += " by @" + actor
+		}
+		summary += ": " + item.ID + " moved to " + toName
+		chatErr := ""
+		if resolver != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateCardResolveTimeout)
+			err := resolver.ResolveQuestion(rctx, domain.ChatQuestionResolution{
+				Channel: card.Channel, Seq: card.QuestionSeq, MessageID: card.QuestionMessageID,
+				Summary: summary, ResolvedBy: actor, Choices: gateCardChoices(card, d), Silent: true, Source: GateCardSourceFlow,
+			})
+			cancel()
+			if err != nil {
+				chatErr = err.Error()
+				log.Warn("gate card not closed in chat", "gate_card", card.ID, "work_item", item.ID, "err", err)
+			}
+		}
+		if err := s.store.ResolveGateCard(ctx, card.ID, 0, cmpOr(actor, GateCardSourceFlow), time.Now()); err != nil && !errors.Is(err, domain.ErrInvalidState) {
+			log.Warn("gate card not marked resolved", "gate_card", card.ID, "err", err)
+			continue
+		}
+		payload := map[string]any{"work_item_id": item.ID, "gate_card_id": card.ID, "step_id": card.StepID,
+			"to_step_id": item.CurrentStepID, "decision": d.decision, "responder": actor, "source": GateCardSourceFlow,
+			"question_message_id": card.QuestionMessageID}
+		if chatErr != "" {
+			payload["chat_error"] = chatErr
+		}
+		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventGateCardResolved, AgentID: actor, WorkflowID: card.InstanceID,
+			Payload: mustMarshalJSON(payload)})
+	}
+}
+
+// gateCardChoices are the card's options matching a decision made in Flow.
+func gateCardChoices(card *domain.GateCard, d gateDecision) []string {
+	if d.decision == "" {
+		return nil
+	}
+	var fallback string
+	for _, o := range card.Options {
+		if o.Action != d.decision {
+			continue
+		}
+		if d.transitionID != "" && o.TransitionID == d.transitionID {
+			return []string{o.ID}
+		}
+		if fallback == "" && (o.TransitionID == "" || d.transitionID == "") {
+			fallback = o.ID
+		}
+	}
+	if fallback == "" {
+		return nil
+	}
+	return []string{fallback}
 }

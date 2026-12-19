@@ -190,3 +190,50 @@ func TestEnsureWebhook(t *testing.T) {
 		t.Fatalf("again = %q %v %v (%d)", id, created, err, registered)
 	}
 }
+
+func TestResolveA2UI(t *testing.T) {
+	var paths []string
+	var bodies []map[string]any
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.EscapedPath())
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		if r.Header.Get("Authorization") != "Bearer sfk_x" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	a := NewWithConfig(Config{BaseURL: srv.URL, APIKey: "sfk_x"})
+	ctx := context.Background()
+	r := domain.ChatQuestionResolution{Channel: "show room", Seq: 45, MessageID: 123, Summary: "Approved in Flow by @kaz",
+		ResolvedBy: "kaz", Choices: []string{"A"}, Silent: true, Source: "flow"}
+	if err := a.ResolveA2UI(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"summary": "Approved in Flow by @kaz", "resolved_by": "kaz", "silent": true, "choices": []any{"A"}, "source": "flow"}
+	if paths[0] != "POST /api/v1/channels/show%20room/messages/45/a2ui-resolve" || !reflect.DeepEqual(bodies[0], want) {
+		t.Fatalf("request = %s %v", paths[0], bodies[0])
+	}
+	// Without a seq the message ID names the card.
+	r.Seq = 0
+	if err := a.ResolveQuestion(ctx, r); err != nil || paths[1] != "POST /api/v1/messages/123/a2ui-resolve" {
+		t.Fatalf("by id = %s, %v", paths[1], err)
+	}
+	// Already resolved is no error; other failures are.
+	status = http.StatusConflict
+	if err := a.ResolveA2UI(ctx, r); err != nil {
+		t.Fatalf("conflict: %v", err)
+	}
+	status = http.StatusInternalServerError
+	if err := a.ResolveA2UI(ctx, r); err == nil {
+		t.Fatal("server error accepted")
+	}
+	if err := a.ResolveA2UI(ctx, domain.ChatQuestionResolution{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("no message: %v", err)
+	}
+}

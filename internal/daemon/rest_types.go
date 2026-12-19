@@ -274,8 +274,10 @@ type workItemResponse struct {
 	Bucket          string                 `json:"bucket" doc:"backlog or icebox" enum:"backlog,icebox"`
 	Rank            int64                  `json:"rank" doc:"Order within the item's milestone and bucket, ascending"`
 	Horizon         string                 `json:"horizon,omitempty" doc:"Stack band in instance listings: active (above the cutline), planned, unassigned, completed or icebox"`
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
+	// Sharkfin is set by GET /v1/items/{id} only.
+	Sharkfin  *sharkfinLinkResponse `json:"sharkfin,omitempty" doc:"Linked Sharkfin message (GET /v1/items/{id} only), for an Open in Sharkfin link"`
+	CreatedAt time.Time             `json:"created_at"`
+	UpdatedAt time.Time             `json:"updated_at"`
 }
 
 type historyResponse struct {

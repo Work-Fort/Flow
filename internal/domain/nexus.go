@@ -69,6 +69,10 @@ type NexusArtifactPolicy struct {
 	// PDF). Unset, it is true when Attach and AllowTypes are both empty and
 	// false otherwise.
 	IncludeDefaults *bool `json:"include_defaults,omitempty"`
+	// AttachToWorkItem also stores the artifacts the policy takes as
+	// attachments of the work item (source "nexus"), from the same download
+	// as the chat upload, so they play from Flow's /media URLs.
+	AttachToWorkItem bool `json:"attach_to_work_item,omitempty"`
 }
 
 // Validate reports a policy that cannot be applied.

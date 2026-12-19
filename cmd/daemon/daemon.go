@@ -155,6 +155,7 @@ func NewCmd() *cobra.Command {
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
 	flags.Bool("advertise-notification-path", false, "Advertise the notification stream (GET /v1/notifications/subscribe) as notification_path in /ui/health, so Scope subscribes to it; the stream is served either way (or set FLOW_ADVERTISE_NOTIFICATION_PATH)")
 	addScheduleFlags(flags)
+	addMediaFlags(flags)
 	addRoutingFlags(flags)
 	addWakeFlags(flags)
 	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
@@ -185,6 +186,7 @@ func NewCmd() *cobra.Command {
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
+	bindKeys = append(bindKeys, mediaKeys...)
 	bindKeys = append(bindKeys, routingKeys...)
 	bindKeys = append(bindKeys, wakeKeys...)
 	for _, svc := range localKeyServices {
@@ -486,6 +488,9 @@ func run() error {
 		return err
 	}
 	if err := injectSchedules(&serverCfg); err != nil {
+		return err
+	}
+	if err := injectMedia(&serverCfg); err != nil {
 		return err
 	}
 	injectStubRuntime(&serverCfg)
