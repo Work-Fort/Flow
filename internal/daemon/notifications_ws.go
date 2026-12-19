@@ -297,14 +297,16 @@ func (s *notifyStream) replay(ctx context.Context) (int64, error) {
 	}
 }
 
-// deliver sends n when it is for the subscriber.
+// deliver sends n when it is for the subscriber and reports whether n
+// concerns them. A dismiss for the subscriber is reported even when dismiss
+// frames are off (dismiss=false), so the badge still refreshes.
 func (s *notifyStream) deliver(ctx context.Context, f *notifyFilter, n *domain.Notification) (bool, error) {
-	if n.Kind == domain.NotificationKindDismiss && !s.params.dismiss {
-		return false, nil
-	}
 	ok, err := f.allows(ctx, n)
 	if err != nil || !ok {
 		return false, err
+	}
+	if n.Kind == domain.NotificationKindDismiss && !s.params.dismiss {
+		return true, nil
 	}
 	frame, err := notificationFrame(n)
 	if err != nil {

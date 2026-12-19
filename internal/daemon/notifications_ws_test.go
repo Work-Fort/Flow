@@ -273,6 +273,29 @@ func TestNotificationStreamAssignAndComplete(t *testing.T) {
 	fresh.quiet(100 * time.Millisecond)
 }
 
+// Without dismiss=true the dismiss frame is withheld but the badge still
+// follows the caller's action count.
+func TestNotificationStreamBadgeWithoutDismiss(t *testing.T) {
+	e := newNotifyEnv(t)
+	ctx := context.Background()
+	n0 := e.badgeOf(annIdentity)
+	ann := e.dial("ann", "since=0&dismiss=false")
+	expectBadge(t, ann.next(), n0)
+
+	if err := e.ns.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_nd", InstanceID: "ins_ha", Title: "Sign it",
+		CurrentStepID: "stp_ha_open", AssignedAgentID: "ann", Priority: domain.PriorityHigh}); err != nil {
+		t.Fatal(err)
+	}
+	expectNotificationFrame(t, ann.next(), "wi_nd", "assigned")
+	expectBadge(t, ann.next(), n0+1)
+
+	if _, err := e.svc.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_nd", TransitionID: "trn_ha_complete", CallerIDs: []string{"ann"}}); err != nil {
+		t.Fatal(err)
+	}
+	expectBadge(t, ann.next(), n0)
+	ann.quiet(100 * time.Millisecond)
+}
+
 func TestNotificationStreamReplaysActive(t *testing.T) {
 	e := newNotifyEnv(t)
 	ctx := context.Background()
