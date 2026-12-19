@@ -350,6 +350,9 @@ func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, erro
 func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
+func (*fakeStore) ClaimRuleCooldown(context.Context, string, string, string, time.Time, time.Duration) (bool, error) {
+	return true, nil
+}
 func (*fakeStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) { return false, nil }
 func (*fakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error        { return nil }
 func (*fakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {

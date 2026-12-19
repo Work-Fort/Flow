@@ -93,6 +93,9 @@ type ServerConfig struct {
 	// RuleScheduleInterval is how often the schedule rules of instances
 	// are checked; 0 disables them.
 	RuleScheduleInterval time.Duration
+	// StaleSweepInterval is how often the item.stale rules of instances
+	// are checked; 0 disables them.
+	StaleSweepInterval time.Duration
 	// Drains, when set, collects background work (rule runs) that a
 	// graceful shutdown waits for.
 	Drains                  *Drains
@@ -303,6 +306,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
+		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
 	}
 	if cfg.Drains != nil {
 		cfg.Drains.Add(svc.WaitRules)

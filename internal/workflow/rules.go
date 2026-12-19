@@ -94,17 +94,38 @@ type ruleEvent struct {
 	Fields map[string]any
 	// Item is the event's source work item, if any.
 	Item *domain.WorkItem
+	// Subject is what rule cooldowns count per; empty is Item's ID.
+	Subject string
+	// WIP and Ready are the wip and ready of instance.idle.
+	WIP   int
+	Ready []any
+}
+
+// subject returns what cooldowns of the event count per.
+func (ev *ruleEvent) subject() string {
+	if ev.Subject == "" && ev.Item != nil {
+		return ev.Item.ID
+	}
+	return ev.Subject
 }
 
 // effectiveRules returns the instance's rules for trigger, with its presets
-// (the release_hook config); a declared rule with a preset's key replaces
-// it.
+// (the release_hook config and the wake presets); a declared rule with a
+// preset's key replaces it. Disabled rules are included: callers skip them.
 func effectiveRules(inst *domain.WorkflowInstance, trigger string) []domain.InstanceRule {
 	out := slices.Clone(inst.Rules)
+	declared := func(key string) bool {
+		return slices.ContainsFunc(inst.Rules, func(r domain.InstanceRule) bool { return r.Key == key })
+	}
+	for _, p := range wakePresets(inst) {
+		if p.MatchesTrigger(trigger) && !declared(p.Key) {
+			out = append(out, p)
+		}
+	}
 	if trigger != domain.TriggerReleaseReady {
 		return out
 	}
-	if p, ok := releaseHookPreset(inst); ok && !slices.ContainsFunc(out, func(r domain.InstanceRule) bool { return r.Key == p.Key }) {
+	if p, ok := releaseHookPreset(inst); ok && !declared(p.Key) {
 		out = append(out, p)
 	}
 	return out
@@ -122,7 +143,7 @@ type ruleJob struct {
 // emitRuleEvent fires the instance's rules for a Flow event and starts the
 // runs. Failures are logged: the event itself already happened.
 func (s *Service) emitRuleEvent(ctx context.Context, inst *domain.WorkflowInstance, ev ruleEvent) {
-	if inst == nil || (len(inst.Rules) == 0 && !hasReleaseHook(inst)) {
+	if !hasRules(inst) {
 		return
 	}
 	launch, err := s.fireRules(ctx, inst, ev, "")
@@ -148,7 +169,10 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 	}
 	var jobs []*ruleJob
 	for _, r := range effectiveRules(inst, ev.Trigger) {
-		if (only != "" && r.Key != only) || !r.MatchesTrigger(ev.Trigger) {
+		if r.Disabled || (only != "" && r.Key != only) || !r.MatchesTrigger(ev.Trigger) {
+			continue
+		}
+		if ev.Trigger == domain.TriggerInstanceIdle && ev.WIP >= r.IdleFloor() {
 			continue
 		}
 		id := inst.ID + "/" + r.Key
@@ -170,6 +194,16 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 		}
 		if !ok {
 			continue
+		}
+		if cd := r.CooldownDuration(); cd > 0 {
+			fresh, err := s.store.ClaimRuleCooldown(ctx, inst.ID, r.Key, ev.subject(), time.Now().UTC(), cd)
+			if err != nil {
+				return nil, err
+			}
+			if !fresh {
+				log.Debug("rules: rule in its cooldown; not run", "instance", inst.ID, "rule", r.Key, "event", ev.ID, "subject", ev.subject())
+				continue
+			}
 		}
 		run := &domain.RuleRun{InstanceID: inst.ID, RuleKey: r.Key, EventID: ev.ID, Trigger: ev.Trigger, Depth: depth}
 		claimed, err := s.store.ClaimRuleRun(ctx, run)
@@ -222,6 +256,15 @@ func (s *Service) ruleScope(ctx context.Context, inst *domain.WorkflowInstance, 
 	scope["vars"] = vars
 	scope["instance"] = map[string]any{"id": inst.ID, "key": inst.Key, "name": inst.Name}
 	scope["rule"] = map[string]any{"key": r.Key}
+	ready := ev.Ready
+	if ready == nil {
+		ready = []any{}
+	}
+	scope[domain.RuleVarWIP], scope[domain.RuleVarReady] = int64(ev.WIP), ready
+	if ev.Trigger == domain.TriggerInstanceIdle {
+		event["floor"] = r.IdleFloor()
+		scope["floor"] = event["floor"]
+	}
 	src := s.itemScope(ctx, ev.Item)
 	scope["source"], scope["item"], scope["created"] = src, src, map[string]any{}
 	scope["error"] = map[string]any{}
@@ -421,6 +464,8 @@ func (s *Service) runRuleAction(ctx context.Context, inst *domain.WorkflowInstan
 		return s.ruleLink(ctx, inst, st, a.Link)
 	case a.GateCard != nil:
 		return s.ruleGateCard(ctx, inst, st, a.GateCard)
+	case a.RestartWorker != nil:
+		return s.ruleRestartWorker(ctx, inst, st)
 	}
 	return "the action has no kind", false, fmt.Errorf("%w: action %d has no kind", domain.ErrValidation, i)
 }
@@ -638,6 +683,12 @@ func (s *Service) ruleUpdateFields(ctx context.Context, inst *domain.WorkflowIns
 }
 
 func (s *Service) rulePost(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob, st *ruleRunState, i int, p *domain.RulePost) (string, bool, error) {
+	// Wake presets are on by default: where they have nowhere to post,
+	// they stay quiet instead of failing.
+	quiet := isWakePreset(j.rule.Preset)
+	if s.chat == nil && quiet {
+		return "", false, nil
+	}
 	if s.chat == nil {
 		return "no chat provider is configured", false, fmt.Errorf("%w: no chat provider", domain.ErrInvalidState)
 	}
@@ -655,6 +706,10 @@ func (s *Service) rulePost(ctx context.Context, inst *domain.WorkflowInstance, j
 	if channel == "" {
 		cfg, _ := runtimeConfig(target)
 		channel = s.workerNotifyChannel(ctx, target, cfg, &domain.WorkItem{})
+	}
+	if channel == "" && quiet {
+		log.Debug("rules: no channel for a wake preset; not posted", "instance", target.ID, "rule", j.rule.Key)
+		return "", false, nil
 	}
 	if channel == "" {
 		return "no channel for the message", false, fmt.Errorf("%w: no channel resolves", domain.ErrValidation)
@@ -715,12 +770,8 @@ func (s *Service) ruleLink(ctx context.Context, inst *domain.WorkflowInstance, s
 		return "an item can't be linked to itself", false, fmt.Errorf("%w: self link", domain.ErrValidation)
 	}
 	typ := cmp.Or(l.Type, domain.DefaultRuleLinkType)
-	for _, pair := range [][2]string{{from.ID, to.ID}, {to.ID, from.ID}} {
-		if err := s.store.UpsertExternalLink(ctx, &domain.ExternalLink{
-			WorkItemID: pair[0], ServiceType: typ, Adapter: domain.RuleLinkAdapter, ExternalID: pair[1],
-		}); err != nil {
-			return "the link could not be saved", true, err
-		}
+	if err := s.LinkItems(ctx, from.ID, to.ID, typ); err != nil {
+		return "the link could not be saved", true, err
 	}
 	return "", false, nil
 }
@@ -776,7 +827,7 @@ func (s *Service) ruleItemCreated(ctx context.Context, w *domain.WorkItem) {
 // emitTransitionRuleEvents fires item.left_step and item.entered_step for
 // a committed transition.
 func (s *Service) emitTransitionRuleEvents(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, rec *domain.TransitionHistory) {
-	if inst == nil || (len(inst.Rules) == 0 && !hasReleaseHook(inst)) {
+	if !hasRules(inst) {
 		return
 	}
 	transition := rec.TransitionID
@@ -802,7 +853,7 @@ func (s *Service) emitTransitionRuleEvents(ctx context.Context, tmpl *domain.Wor
 // emitGateRuleEvent fires gate.approved or gate.rejected for a recorded
 // approval decision.
 func (s *Service) emitGateRuleEvent(ctx context.Context, inst *domain.WorkflowInstance, tmpl *domain.WorkflowTemplate, a *domain.Approval) {
-	if inst == nil || (len(inst.Rules) == 0 && !hasReleaseHook(inst)) {
+	if !hasRules(inst) {
 		return
 	}
 	trigger := domain.TriggerGateApproved
@@ -860,7 +911,7 @@ func (s *Service) FireRuleSchedules(ctx context.Context, from, to time.Time) {
 		}
 		var due []dueRule
 		for _, r := range inst.Rules {
-			if r.On != domain.TriggerSchedule {
+			if r.On != domain.TriggerSchedule || r.Disabled {
 				continue
 			}
 			sch, err := domain.ParseCron(r.Schedule)
@@ -974,4 +1025,22 @@ func (s *Service) ruleGateCard(ctx context.Context, inst *domain.WorkflowInstanc
 // splitRuleList splits a rendered list on commas and white space.
 func splitRuleList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+}
+
+// LinkItems links two work items both ways with a link of type typ (adapter
+// flow); the reverse link has the inverse type (blocks <-> blocked_by).
+func (s *Service) LinkItems(ctx context.Context, fromID, toID, typ string) error {
+	if fromID == toID {
+		return fmt.Errorf("%w: an item can't be linked to itself", domain.ErrValidation)
+	}
+	typ = cmp.Or(typ, domain.DefaultRuleLinkType)
+	for _, l := range []domain.ExternalLink{
+		{WorkItemID: fromID, ServiceType: typ, Adapter: domain.RuleLinkAdapter, ExternalID: toID},
+		{WorkItemID: toID, ServiceType: domain.InverseLinkType(typ), Adapter: domain.RuleLinkAdapter, ExternalID: fromID},
+	} {
+		if err := s.store.UpsertExternalLink(ctx, &l); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -471,7 +471,7 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&adapter, "adapter", "", "Forge adapter name (combine, github)")
-	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch)")
+	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch); with --adapter flow and another item's ID: related, blocks or blocked_by")
 	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42)")
 	cmd.Flags().StringVar(&linkURL, "link-url", "", "Canonical web URL")
 	_ = cmd.MarkFlagRequired("adapter")

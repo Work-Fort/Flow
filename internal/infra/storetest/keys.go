@@ -328,6 +328,7 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // notifications, 035 work item media and comments, 036 milestone links),
 // for tests that rerun migrations from before them.
 var ForgetMilestones = []string{
+	`DROP TABLE rule_cooldowns`,
 	`DROP INDEX idx_milestone_links_child`,
 	`DROP TABLE milestone_links`,
 	`DROP INDEX idx_work_item_comments_item`,

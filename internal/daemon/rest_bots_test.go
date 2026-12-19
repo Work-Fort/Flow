@@ -227,6 +227,9 @@ func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog
 func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
+func (*minimalBotStore) ClaimRuleCooldown(context.Context, string, string, string, time.Time, time.Duration) (bool, error) {
+	return true, nil
+}
 func (*minimalBotStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) {
 	return false, nil
 }

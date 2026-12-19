@@ -66,6 +66,24 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("list = %d, %v", len(runs), err)
 	}
 
+	// Cooldowns: a rule fires for a subject at most once per cooldown.
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	claim := func(rule, subject string, at time.Time, want bool) {
+		t.Helper()
+		if ok, err := s.ClaimRuleCooldown(ctx, "ins_1", rule, subject, at, time.Hour); err != nil || ok != want {
+			t.Fatalf("cooldown %s/%s at %s = %v, %v; want %v", rule, subject, at.Format(time.TimeOnly), ok, err, want)
+		}
+	}
+	claim("r", "wi_a", t0, true)
+	claim("r", "wi_a", t0.Add(59*time.Minute), false)
+	claim("r", "wi_b", t0.Add(time.Minute), true)
+	claim("r2", "wi_a", t0.Add(time.Minute), true)
+	claim("r", "", t0, true)
+	claim("r", "wi_a", t0.Add(time.Hour), true)
+	// The refused claim did not move the cooldown; the granted one did.
+	claim("r", "wi_a", t0.Add(119*time.Minute), false)
+	claim("r", "wi_a", t0.Add(2*time.Hour), true)
+
 	// Instance rules and accepts_items_from round-trip; nil leaves them.
 	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_r", Name: "t", Version: 1,
 		Steps: []domain.Step{{ID: "stp_r", TemplateID: "tpl_r", Key: "k", Name: "S", Type: domain.StepTypeTask}}}))
@@ -107,7 +125,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 // postgres selects $n placeholders; reopen opens it again, migrating.
 func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t *testing.T) domain.Store) {
 	ctx := context.Background()
-	for _, q := range append(slices.Clone(ForgetMilestones[:16]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
+	for _, q := range append(slices.Clone(ForgetMilestones[:17]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

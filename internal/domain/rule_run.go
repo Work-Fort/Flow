@@ -48,6 +48,11 @@ type RuleRunStore interface {
 	GetRuleRun(ctx context.Context, instanceID, ruleKey, eventID string) (*RuleRun, error)
 	// ListRuleRuns returns an instance's most recent runs, newest first.
 	ListRuleRuns(ctx context.Context, instanceID string, limit int) ([]*RuleRun, error)
+	// ClaimRuleCooldown records that the rule of the instance fires for
+	// subject at now and returns true, unless it last fired for subject
+	// less than cooldown before now: then it returns false and changes
+	// nothing.
+	ClaimRuleCooldown(ctx context.Context, instanceID, ruleKey, subject string, now time.Time, cooldown time.Duration) (bool, error)
 }
 
 // RuleOrigin identifies the rule run whose actions caused an event. Events

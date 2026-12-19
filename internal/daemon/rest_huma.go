@@ -981,8 +981,31 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			ExternalID:  input.Body.ExternalID,
 			URL:         input.Body.URL,
 		}
+		// Links between work items of the reserved types blocks and
+		// blocked_by name an existing item and are kept both ways.
+		reverse := link.Adapter == domain.RuleLinkAdapter &&
+			(link.ServiceType == domain.LinkTypeBlocks || link.ServiceType == domain.LinkTypeBlockedBy)
+		if reverse {
+			if link.ExternalID == input.ID {
+				return nil, huma.Error422UnprocessableEntity("an item can't block itself")
+			}
+			if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, link.ExternalID)); err != nil {
+				return nil, err
+			}
+			if _, err := store.GetWorkItem(ctx, link.ExternalID); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		}
 		if err := store.UpsertExternalLink(ctx, link); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if reverse {
+			if err := store.UpsertExternalLink(ctx, &domain.ExternalLink{
+				WorkItemID: link.ExternalID, ServiceType: domain.InverseLinkType(link.ServiceType),
+				Adapter: domain.RuleLinkAdapter, ExternalID: input.ID,
+			}); err != nil {
+				return nil, mapDomainErr(err)
+			}
 		}
 		return &ExternalLinkOutput{Body: externalLinkResponse{
 			ID: link.ID, WorkItemID: link.WorkItemID, ServiceType: link.ServiceType,

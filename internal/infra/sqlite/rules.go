@@ -145,3 +145,22 @@ func (s *Store) ListRuleRuns(ctx context.Context, instanceID string, limit int) 
 	}
 	return out, rows.Err()
 }
+
+// ClaimRuleCooldown records that a rule fires for subject unless it fired for
+// it less than cooldown ago.
+func (s *Store) ClaimRuleCooldown(ctx context.Context, instanceID, ruleKey, subject string, now time.Time, cooldown time.Duration) (bool, error) {
+	at := now.UnixMilli()
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO rule_cooldowns (instance_id, rule_key, subject, fired_at_ms) VALUES (?, ?, ?, ?)
+		ON CONFLICT (instance_id, rule_key, subject) DO UPDATE SET fired_at_ms = excluded.fired_at_ms
+		WHERE rule_cooldowns.fired_at_ms <= ?`,
+		instanceID, ruleKey, subject, at, at-cooldown.Milliseconds())
+	if err != nil {
+		return false, fmt.Errorf("claim rule cooldown: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("claim rule cooldown: %w", err)
+	}
+	return n == 1, nil
+}

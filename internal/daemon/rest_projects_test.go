@@ -406,6 +406,9 @@ func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLo
 func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalFakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
+func (*minimalFakeStore) ClaimRuleCooldown(context.Context, string, string, string, time.Time, time.Duration) (bool, error) {
+	return true, nil
+}
 func (*minimalFakeStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) {
 	return false, nil
 }
