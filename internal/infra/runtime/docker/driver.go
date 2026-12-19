@@ -176,9 +176,15 @@ type hostConfig struct {
 	ExtraHosts  []string `json:"ExtraHosts,omitempty"`
 	NanoCpus    int64    `json:"NanoCpus"`
 	Memory      int64    `json:"Memory"`
+	// RestartPolicy is only set for persistent agents.
+	RestartPolicy *restartPolicy `json:"RestartPolicy,omitempty"`
 	// CapDrop and SecurityOpt are set by createContainer alone.
 	CapDrop     []string `json:"CapDrop"`
 	SecurityOpt []string `json:"SecurityOpt"`
+}
+
+type restartPolicy struct {
+	Name string `json:"Name"`
 }
 
 type networkingConfig struct {

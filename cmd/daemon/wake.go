@@ -12,6 +12,7 @@ import (
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 )
 
@@ -24,10 +25,11 @@ func addWakeFlags(flags *pflag.FlagSet) {
 }
 
 // injectWakeController picks the Wake Controller's waker. It runs after
-// injectWorkerRuntime: in local mode the container engine wakes agents; in
+// injectWorkerRuntime: in local mode the container engine wakes agents, and
+// creates missing agent containers from their Hive wake specs; in
 // cluster mode Hive does, at --hive-url (with the --hive-* credentials) or
 // else where Pylon finds it.
-func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string) error {
+func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
 	cfg.WakeController = viper.GetBool("wake-controller")
 	cfg.WakeCooldown = viper.GetDuration("wake-cooldown")
 	if !cfg.WakeController {
@@ -37,12 +39,15 @@ func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string) err
 		return errors.New("--wake-cooldown must not be negative")
 	}
 	if viperTrimmed("worker-runtime") == workerRuntimeLocal {
-		waker, ok := cfg.Workers.(domain.AgentWaker)
-		if !ok {
+		if _, ok := cfg.Workers.(domain.AgentRuntime); !ok {
 			log.Warn("wake controller: the local worker runtime cannot wake agents; disabled")
 			return nil
 		}
-		cfg.AgentWaker = waker
+		specs, err := localWakeSpecSource(serviceToken, stored)
+		if err != nil {
+			return err
+		}
+		cfg.LocalAgentWake, cfg.AgentWakeSpecs = true, specs
 		return nil
 	}
 	hiveCfg, err := serviceClientConfig("hive", serviceToken)
@@ -59,4 +64,26 @@ func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string) err
 	}
 	cfg.AgentWaker = wc
 	return nil
+}
+
+// localWakeSpecSource reads wake specs from the Hive at --hive-url (with the
+// --hive-* credentials) or else the seeded Hive peer. Without either it is nil,
+// and the Hive that Pylon finds, if any, is used.
+func localWakeSpecSource(serviceToken string, stored *domain.LocalSettings) (domain.AgentWakeSpecSource, error) {
+	hiveCfg, err := serviceClientConfig("hive", serviceToken)
+	if err != nil {
+		return nil, err
+	}
+	if hiveCfg.BaseURL == "" {
+		rootURL, key, ok := seededConnection(stored, "hive")
+		if !ok {
+			return nil, nil
+		}
+		hiveCfg = svcclient.Config{Name: "hive", BaseURL: rootURL, Token: key}
+	}
+	c, err := hiveinfra.NewWakeSpecClient(hiveCfg)
+	if err != nil {
+		return nil, fmt.Errorf("init hive wake spec client: %w", err)
+	}
+	return c, nil
 }

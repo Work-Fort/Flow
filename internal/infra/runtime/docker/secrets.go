@@ -43,7 +43,11 @@ const (
 // workerRuntime is adjutant-native for API-key providers. Sign-in providers run
 // the vendor's CLI under adjutant-acp, like workers without a provider.
 func workerRuntime(spec domain.WorkerSpec) string {
-	if spec.AgentProvider != "" && spec.SignIn == nil {
+	return agentRuntime(spec.AgentProvider, spec.SignIn)
+}
+
+func agentRuntime(provider string, signIn *domain.WorkerSignIn) string {
+	if provider != "" && signIn == nil {
 		return runtimeNative
 	}
 	return runtimeACP
@@ -72,10 +76,14 @@ func specSecrets(spec domain.WorkerSpec) []secretFile {
 }
 
 func (d *Driver) mintKeys(ctx context.Context, spec domain.WorkerSpec) ([]secretFile, error) {
-	principal := workerPrincipal(spec.WorkItemID)
+	return d.mintKeysFor(ctx, workerPrincipal(spec.WorkItemID), workerRuntime(spec))
+}
+
+// mintKeysFor mints one key per minter for principal, whose agent runs runtime.
+func (d *Driver) mintKeysFor(ctx context.Context, principal, runtime string) ([]secretFile, error) {
 	files := make([]secretFile, 0, len(d.cfg.Minters))
 	for _, m := range d.cfg.Minters {
-		key, err := m.Mint(ctx, principal, workerRuntime(spec))
+		key, err := m.Mint(ctx, principal, runtime)
 		if err != nil {
 			return nil, fmt.Errorf("mint %s key for %s: %w", m.Service(), principal, err)
 		}
@@ -85,7 +93,11 @@ func (d *Driver) mintKeys(ctx context.Context, spec domain.WorkerSpec) ([]secret
 }
 
 func (d *Driver) revokeKeys(ctx context.Context, workItemID string) error {
-	principal := workerPrincipal(workItemID)
+	return d.revokeKeysOf(ctx, workerPrincipal(workItemID))
+}
+
+// revokeKeysOf revokes every key of principal on every minter's service.
+func (d *Driver) revokeKeysOf(ctx context.Context, principal string) error {
 	var errs []error
 	for _, m := range d.cfg.Minters {
 		if err := m.Revoke(ctx, principal); err != nil {
