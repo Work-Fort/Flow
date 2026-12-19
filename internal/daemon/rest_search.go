@@ -47,31 +47,35 @@ type SearchWorkItemsInput struct {
 	StepType      string `query:"step_type" doc:"Only items at a step of this type"`
 	StepID        string `query:"step_id" doc:"Only items at these steps (comma-separated IDs or keys)"`
 	Sort          string `query:"sort" doc:"Order of the items (after the q ranking): updated_desc (default), priority_desc, created_desc or due_asc (fields.due_at, items without one last)"`
+	PRRepo        string `query:"pr_repo" doc:"Only items whose pr link is in one of these repositories (comma-separated, case-insensitive): its forge repo (owner/name) or its Combine repo"`
+	PRNumber      string `query:"pr_number" doc:"Only items whose pr link has one of these pull request numbers (comma-separated)"`
+	HasPR         bool   `query:"has_pr" doc:"Only items with a pr link: a GitHub pull request, or a Combine branch before it is published"`
 }
 
 type workItemSearchEntry struct {
-	ID              string     `json:"id"`
-	Title           string     `json:"title"`
-	InstanceID      string     `json:"instance_id"`
-	InstanceName    string     `json:"instance_name"`
-	ProjectID       string     `json:"project_id,omitempty"`
-	ProjectName     string     `json:"project_name,omitempty"`
-	TemplateID      string     `json:"template_id,omitempty"`
-	TemplateKey     string     `json:"template_key,omitempty"`
-	CurrentStepID   string     `json:"current_step_id"`
-	Status          string     `json:"status,omitempty" doc:"Name of the current step"`
-	Tone            string     `json:"tone,omitempty" enum:"neutral,info,success,warning,danger"`
-	StepType        string     `json:"step_type,omitempty" enum:"task,gate"`
-	IsTerminal      bool       `json:"is_terminal" doc:"The current step has no outgoing transitions"`
-	AssignedAgentID string     `json:"assigned_agent_id,omitempty"`
-	ActionKind      string     `json:"action_kind" doc:"What the item waits for from the caller, if anything"`
-	Priority        string     `json:"priority"`
-	Requester       string     `json:"requester,omitempty" doc:"fields.requester"`
-	DueAt           string     `json:"due_at,omitempty" doc:"fields.due_at"`
-	ActionURLsCount int        `json:"action_urls_count,omitempty" doc:"Number of fields.action_urls"`
-	URL             string     `json:"url"`
-	CreatedAt       *time.Time `json:"created_at,omitempty"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID              string          `json:"id"`
+	Title           string          `json:"title"`
+	InstanceID      string          `json:"instance_id"`
+	InstanceName    string          `json:"instance_name"`
+	ProjectID       string          `json:"project_id,omitempty"`
+	ProjectName     string          `json:"project_name,omitempty"`
+	TemplateID      string          `json:"template_id,omitempty"`
+	TemplateKey     string          `json:"template_key,omitempty"`
+	CurrentStepID   string          `json:"current_step_id"`
+	Status          string          `json:"status,omitempty" doc:"Name of the current step"`
+	Tone            string          `json:"tone,omitempty" enum:"neutral,info,success,warning,danger"`
+	StepType        string          `json:"step_type,omitempty" enum:"task,gate"`
+	IsTerminal      bool            `json:"is_terminal" doc:"The current step has no outgoing transitions"`
+	AssignedAgentID string          `json:"assigned_agent_id,omitempty"`
+	ActionKind      string          `json:"action_kind" doc:"What the item waits for from the caller, if anything"`
+	Priority        string          `json:"priority"`
+	Requester       string          `json:"requester,omitempty" doc:"fields.requester"`
+	DueAt           string          `json:"due_at,omitempty" doc:"fields.due_at"`
+	ActionURLsCount int             `json:"action_urls_count,omitempty" doc:"Number of fields.action_urls"`
+	URL             string          `json:"url"`
+	CreatedAt       *time.Time      `json:"created_at,omitempty"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	PR              *workItemPRLink `json:"pr,omitempty" doc:"Pull request the item is linked to; absent when it has neither a pull request nor a Combine branch"`
 }
 
 // SearchWorkItemsOutput is the response of GET /v1/items.
@@ -146,7 +150,8 @@ type itemSearchParams struct {
 	Q, ProjectID, InstanceID, TemplateID, Assignee string
 	ActionKind, Priority, State, StepType, StepID  string
 	Sort                                           string
-	NeedsMyAction                                  bool
+	PRRepo, PRNumber                               string
+	NeedsMyAction, HasPR                           bool
 	Limit, Offset                                  int
 }
 
@@ -155,6 +160,7 @@ func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
 		Q: in.Q, ProjectID: in.ProjectID, InstanceID: in.InstanceID, TemplateID: in.TemplateID,
 		Assignee: in.Assignee, ActionKind: in.ActionKind, Priority: in.Priority, State: in.State,
 		StepType: in.StepType, StepID: in.StepID, Sort: in.Sort, NeedsMyAction: in.NeedsMyAction,
+		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR,
 		Limit: in.Limit, Offset: in.Offset,
 	}
 }
@@ -413,8 +419,12 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 	if err := validateSearch(&p); err != nil {
 		return nil, err
 	}
+	prf, err := prFilterOf(p)
+	if err != nil {
+		return nil, err
+	}
 	// No stored ID or title contains NUL, and Postgres rejects it in a query.
-	if hasNUL(p.Q, p.ProjectID, p.InstanceID, p.TemplateID, p.Assignee, p.StepID) {
+	if hasNUL(p.Q, p.ProjectID, p.InstanceID, p.TemplateID, p.Assignee, p.StepID, p.PRRepo) {
 		return res, nil
 	}
 	x.setCaller(ctx)
@@ -435,6 +445,40 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 	}
 	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
 	if !x.assigneeFilter(ctx, p.Assignee, &f) {
+		return res, nil
+	}
+
+	if !p.NeedsMyAction && prf != nil {
+		// The pr link depends on the instance's integrations, so the PR
+		// filters run here, over every other match.
+		f.Unlimited = true
+		items, err := x.store.SearchWorkItems(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		var kept []*domain.WorkItem
+		for _, wi := range items {
+			ok, err := x.r.keepPR(ctx, prf, wi)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				kept = append(kept, wi)
+			}
+		}
+		res.Total = len(kept)
+		for i := p.Offset; i < len(kept) && i < p.Offset+p.Limit; i++ {
+			kind, err := x.actionKind(ctx, sc, kept[i])
+			if err != nil {
+				return nil, err
+			}
+			entry, err := x.r.searchEntry(ctx, kept[i])
+			if err != nil {
+				return nil, err
+			}
+			entry.ActionKind = kind
+			res.Items = append(res.Items, entry)
+		}
 		return res, nil
 	}
 
@@ -473,6 +517,15 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 		case p.ActionKind == actionKindAssigned && !m.assigned:
 		case p.ActionKind == actionKindApproval && !m.approval:
 		default:
+			if prf != nil {
+				ok, err := x.r.keepPR(ctx, prf, m.item)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+			}
 			kept = append(kept, m)
 		}
 	}
@@ -652,6 +705,9 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (wor
 	entry.DueAt, _ = fields["due_at"].(string)
 	if urls, ok := fields["action_urls"].([]any); ok {
 		entry.ActionURLsCount = len(urls)
+	}
+	if entry.PR, err = r.prLink(ctx, inst.ID, fields); err != nil {
+		return workItemSearchEntry{}, err
 	}
 	project, err := r.project(ctx, inst.ProjectID)
 	if err != nil {

@@ -984,6 +984,9 @@ by ID or key; an unknown or unreadable one returns no items):
 | `state` | `open` (the step has outgoing transitions), `closed` or `all`; default `open` with `needs_my_action`, else `all` |
 | `step_type`, `step_id` | Only items at steps of this type (`task`, `gate`) or these steps |
 | `sort` | `updated_desc` (default), `priority_desc`, `created_desc`, `due_asc` (`fields.due_at`, items without one last) |
+| `has_pr` | `true`: only items with a `pr` link (below) |
+| `pr_repo` | Only items whose `pr` link is in one of these repos (case-insensitive): its forge `repo` (`owner/name`) or its `combine_repo` |
+| `pr_number` | Only items whose `pr` link has one of these pull request numbers |
 | `limit`, `offset` | Page: `limit` defaults to 15 (1 to 200) |
 
 The answer is `{"items": [...], "total": n}`, `total` counting every match.
@@ -992,7 +995,15 @@ Each item has `id`, `title`, `instance_id`, `instance_name`, `project_id`,
 `tone` (as in `POST /v1/refs`), `step_type`, `is_terminal`,
 `assigned_agent_id`, `action_kind` (what it waits for from the caller:
 `assigned`, `approval`, `both` or empty), `priority`, `requester`, `due_at`,
-`action_urls_count`, `url` (the same deep link), `created_at` and `updated_at`.
+`action_urls_count`, `url` (the same deep link), `created_at` and `updated_at`,
+and `pr` when it is linked to a pull request or a Combine branch:
+`{"forge": "github", "repo", "number", "url", "state", "combine_repo",
+"combine_branch"}`, from the item's `github_pr_number`, `github_pr_url`,
+`github_pr_state`, `combine_repo` and `combine_branch` fields, with `repo` from
+`github_repo` or the instance's `github` integration (and `combine_repo` from
+its `combine` integration when the field is empty). Before publish only the
+Combine fields are set. `?needs_my_action=true&has_pr=true` lists the caller's
+inbox to join with a PR list on (`repo`, `number`).
 `GET /v1/me/action-summary` counts the caller's inbox with the same predicate:
 `{"assigned_count", "approval_count", "total_count"}`. The CLI is `flow items
 search` (`flow items inbox` for `--needs-my-action`), the MCP tool

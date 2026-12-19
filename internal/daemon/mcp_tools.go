@@ -626,7 +626,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// search_work_items: the cross-project filters of GET /v1/items.
 	s.AddTool(
 		mcp.NewTool("search_work_items",
-			mcp.WithDescription("Search work items across the projects the caller may read, with the filters of GET /v1/items (needs_my_action is the caller's inbox). Returns {items, total}."),
+			mcp.WithDescription("Search work items across the projects the caller may read, with the filters of GET /v1/items (needs_my_action is the caller's inbox). Returns {items, total}; each item has a pr object when it is linked to a pull request or Combine branch."),
 			mcp.WithString("q", mcp.Description("Work item ID (exact or prefix), title or description substring")),
 			mcp.WithString("assignee", mcp.Description("Comma-separated: me, unassigned, or a principal or username")),
 			mcp.WithBoolean("needs_my_action", mcp.Description("Only open items assigned to the caller or waiting for their approval at a gate that targets them")),
@@ -639,6 +639,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("step_type", mcp.Description("task or gate")),
 			mcp.WithString("step_id", mcp.Description("Comma-separated step IDs or keys")),
 			mcp.WithString("sort", mcp.Description("updated_desc (default), priority_desc, created_desc or due_asc")),
+			mcp.WithString("pr_repo", mcp.Description("Comma-separated repositories of the item's pr link: forge repo (owner/name) or Combine repo")),
+			mcp.WithString("pr_number", mcp.Description("Comma-separated pull request numbers of the item's pr link")),
+			mcp.WithBoolean("has_pr", mcp.Description("Only items with a pr link (a GitHub pull request, or a Combine branch before publish)")),
 			mcp.WithNumber("limit", mcp.Description("Maximum number of items (default 15, at most 200)")),
 			mcp.WithNumber("offset", mcp.Description("Number of matching items to skip")),
 		),
@@ -653,6 +656,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				TemplateID: req.GetString("template_id", ""), Priority: req.GetString("priority", ""),
 				State: req.GetString("state", ""), StepType: req.GetString("step_type", ""),
 				StepID: req.GetString("step_id", ""), Sort: req.GetString("sort", ""),
+				PRRepo: req.GetString("pr_repo", ""), PRNumber: req.GetString("pr_number", ""),
+				HasPR: req.GetBool("has_pr", false),
 				Limit: req.GetInt("limit", searchDefaultLimit), Offset: req.GetInt("offset", 0),
 			})
 			if err != nil {

@@ -43,11 +43,13 @@ var itemSearchFlags = []struct{ flag, param, usage string }{
 	{"step-type", "step_type", "task or gate"},
 	{"step", "step_id", "Comma-separated step IDs or keys"},
 	{"sort", "sort", "updated_desc (default), priority_desc, created_desc or due_asc"},
+	{"pr-repo", "pr_repo", "Comma-separated repositories of the linked PR (forge owner/name or Combine repo)"},
+	{"pr-number", "pr_number", "Comma-separated numbers of the linked PR"},
 }
 
 func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 	values := make([]string, len(itemSearchFlags))
-	var needsMyAction bool
+	var needsMyAction, hasPR bool
 	var limit, offset int
 	cmd := &cobra.Command{
 		Use:     "search",
@@ -63,6 +65,9 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 			}
 			if needsMyAction || c.CalledAs() == "inbox" {
 				q.Set("needs_my_action", "true")
+			}
+			if hasPR {
+				q.Set("has_pr", "true")
 			}
 			if c.Flags().Changed("limit") {
 				q.Set("limit", strconv.Itoa(limit))
@@ -107,6 +112,7 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 		cmd.Flags().StringVar(&values[i], f.flag, "", f.usage)
 	}
 	cmd.Flags().BoolVar(&needsMyAction, "needs-my-action", false, "Only open items assigned to you or waiting for your approval")
+	cmd.Flags().BoolVar(&hasPR, "has-pr", false, "Only items linked to a pull request or Combine branch")
 	cmd.Flags().IntVar(&limit, "limit", 15, "Maximum number of items (at most 200)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of matching items to skip")
 	return cmd
