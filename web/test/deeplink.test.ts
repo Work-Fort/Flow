@@ -26,6 +26,19 @@ describe('parseFlowRoute', () => {
       projectId: 'prj_1',
       instanceId: 'ins_9',
     });
+    // The instance URL form of /v1/refs, with and without a project.
+    expect(parseFlowRoute('/flow/work-items?view=board&instance_id=ins_9&project_id=prj_1')).toEqual({
+      screen: 'work-items',
+      board: true,
+      projectId: 'prj_1',
+      instanceId: 'ins_9',
+    });
+    expect(parseFlowRoute('/flow/work-items?view=board&instance_id=ins_9')).toEqual({
+      screen: 'work-items',
+      board: true,
+      projectId: undefined,
+      instanceId: 'ins_9',
+    });
     // Without view=board the same facets filter the cross-project queue.
     expect(parseFlowRoute('/flow/work-items?project_id=prj_1&instance_id=ins_9')).toEqual({
       screen: 'work-items',
