@@ -102,4 +102,5 @@ func KeyCandidate(base string, n int) string {
 var BuiltinTemplateKeys = map[string]string{
 	"tpl_builtin_access_request":  "access-request",
 	"tpl_builtin_dual_forge_sdlc": "dual-forge-sdlc",
+	"tpl_builtin_human_action":    "human-action",
 }

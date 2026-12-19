@@ -146,6 +146,39 @@ func (c *Client) PostJSONWithStatus(ctx context.Context, path string, body any) 
 	return resp.StatusCode, data, nil
 }
 
+// GetWithStatus sends a GET with the extra header and returns the answer's
+// status, header and body, whatever the status. Only a transport failure is
+// an error (wrapping domain.ErrRuntimeUnavailable).
+func (c *Client) GetWithStatus(ctx context.Context, path string, header http.Header) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("build %s request: %w", c.name, err)
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	req.Header.Set("Accept", "application/json")
+	tok, err := c.bearer()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("%w: %s GET %s: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("%w: %s GET %s: read: %v", domain.ErrRuntimeUnavailable, c.name, path, err)
+	}
+	return resp.StatusCode, resp.Header, data, nil
+}
+
 // StatusError describes a non-2xx answer: 5xx wraps
 // domain.ErrRuntimeUnavailable, 404 ErrNotFound, 401/403 ErrPermissionDenied,
 // and 400/422 ErrValidation.

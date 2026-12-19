@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -76,6 +77,11 @@ func RunWorkItemSearch(t *testing.T, open func(t *testing.T) domain.Store) {
 			t.Errorf("item = %+v", w)
 		}
 	})
+
+	// Last: open may reset a shared database (Postgres).
+	t.Run("Facets", func(t *testing.T) {
+		runFacetSearch(t, open(t))
+	})
 }
 
 func seedSearch(t *testing.T, s domain.Store) {
@@ -116,4 +122,101 @@ func seedSearch(t *testing.T, s domain.Store) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// runFacetSearch runs the filter, sort, offset and count contract tests.
+func runFacetSearch(t *testing.T, s domain.Store) {
+	ctx := context.Background()
+	if err := s.CreateTemplate(ctx, &domain.WorkflowTemplate{
+		ID: "tpl_fac", Name: "tpl fac", Version: 1,
+		Steps: []domain.Step{
+			{ID: "stp_fac_a", TemplateID: "tpl_fac", Key: "a", Name: "A", Type: domain.StepTypeTask, Position: 0},
+			{ID: "stp_fac_b", TemplateID: "tpl_fac", Key: "b", Name: "B", Type: domain.StepTypeGate, Position: 1},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateInstance(ctx, &domain.WorkflowInstance{
+		ID: "ins_fac", TemplateID: "tpl_fac", TemplateVersion: 1, TeamID: "team", Name: "fac",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	for i, w := range []struct {
+		id, assignee, step, desc, fields string
+		priority                         domain.Priority
+	}{
+		// Newest first by updated_at; created_at runs the other way.
+		{"wi_f1", "alice", "stp_fac_a", "", `{"due_at":"2026-03-02T00:00:00Z"}`, domain.PriorityLow},
+		{"wi_f2", "", "stp_fac_b", "needle in description", `{}`, domain.PriorityCritical},
+		{"wi_f3", "bob", "stp_fac_a", "", `{"due_at":"2026-03-01T00:00:00Z"}`, domain.PriorityHigh},
+		{"wi_f4", "alice", "stp_fac_b", "", `{"due_at":""}`, domain.PriorityNormal},
+	} {
+		if err := s.CreateWorkItem(ctx, &domain.WorkItem{
+			ID: w.id, InstanceID: "ins_fac", Title: "facet " + w.id, Description: w.desc,
+			CurrentStepID: w.step, AssignedAgentID: w.assignee, Priority: w.priority, Fields: json.RawMessage(w.fields),
+			CreatedAt: base.Add(time.Duration(i) * time.Hour), UpdatedAt: base.Add(-time.Duration(i) * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inst := []string{"ins_fac"}
+	for _, tc := range []struct {
+		name string
+		f    domain.WorkItemSearchFilter
+		want []string
+	}{
+		{"Assignee", domain.WorkItemSearchFilter{AssigneeIDs: []string{"alice"}}, []string{"wi_f1", "wi_f4"}},
+		{"AssigneeMany", domain.WorkItemSearchFilter{AssigneeIDs: []string{"alice", "bob"}}, []string{"wi_f1", "wi_f3", "wi_f4"}},
+		{"Unassigned", domain.WorkItemSearchFilter{Unassigned: true}, []string{"wi_f2"}},
+		{"AssigneeOrUnassigned", domain.WorkItemSearchFilter{AssigneeIDs: []string{"bob"}, Unassigned: true}, []string{"wi_f2", "wi_f3"}},
+		{"Priority", domain.WorkItemSearchFilter{Priorities: []string{"critical", "low"}}, []string{"wi_f1", "wi_f2"}},
+		{"Steps", domain.WorkItemSearchFilter{FilterSteps: true, StepIDs: []string{"stp_fac_b"}}, []string{"wi_f2", "wi_f4"}},
+		{"NoSteps", domain.WorkItemSearchFilter{FilterSteps: true}, []string{}},
+		{"ActionAssigneeOrStep", domain.WorkItemSearchFilter{FilterAction: true, ActionAssigneeIDs: []string{"bob"}, ActionStepIDs: []string{"stp_fac_b"}}, []string{"wi_f2", "wi_f3", "wi_f4"}},
+		{"ActionNothing", domain.WorkItemSearchFilter{FilterAction: true}, []string{}},
+		{"Combined", domain.WorkItemSearchFilter{AssigneeIDs: []string{"alice"}, FilterSteps: true, StepIDs: []string{"stp_fac_a"}}, []string{"wi_f1"}},
+		{"SortPriority", domain.WorkItemSearchFilter{Sort: domain.SortPriorityDesc}, []string{"wi_f2", "wi_f3", "wi_f4", "wi_f1"}},
+		{"SortCreated", domain.WorkItemSearchFilter{Sort: domain.SortCreatedDesc}, []string{"wi_f4", "wi_f3", "wi_f2", "wi_f1"}},
+		{"SortDue", domain.WorkItemSearchFilter{Sort: domain.SortDueAsc}, []string{"wi_f3", "wi_f1", "wi_f2", "wi_f4"}},
+		{"Offset", domain.WorkItemSearchFilter{Offset: 1, Limit: 2}, []string{"wi_f2", "wi_f3"}},
+		{"Unlimited", domain.WorkItemSearchFilter{Unlimited: true, Limit: 0, Offset: 3}, []string{"wi_f1", "wi_f2", "wi_f3", "wi_f4"}},
+		{"Description", domain.WorkItemSearchFilter{Query: "NEEDLE"}, []string{"wi_f2"}},
+		{"QueryWithSort", domain.WorkItemSearchFilter{Query: "facet", Sort: domain.SortPriorityDesc}, []string{"wi_f2", "wi_f3", "wi_f4", "wi_f1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.f
+			f.InstanceIDs = inst
+			if f.Limit == 0 && !f.Unlimited {
+				f.Limit = 50
+			}
+			got, err := s.SearchWorkItems(ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]string, 0, len(got))
+			for _, w := range got {
+				ids = append(ids, w.ID)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Errorf("got %v, want %v", ids, tc.want)
+			}
+			n, err := s.CountWorkItems(ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCount := len(tc.want)
+			if tc.name == "Offset" {
+				wantCount = 4
+			}
+			if n != wantCount {
+				t.Errorf("count = %d, want %d", n, wantCount)
+			}
+		})
+	}
+	t.Run("CountNoInstances", func(t *testing.T) {
+		if n, err := s.CountWorkItems(ctx, domain.WorkItemSearchFilter{}); err != nil || n != 0 {
+			t.Errorf("count = %d, %v", n, err)
+		}
+	})
 }

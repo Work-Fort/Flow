@@ -152,7 +152,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			}
 			title := req.GetString("title", "")
 			description := req.GetString("description", "")
-			assignedAgentID := req.GetString("assigned_agent_id", "")
+			assignedAgentID := deps.Svc.NormalizeAssignee(ctx, req.GetString("assigned_agent_id", ""))
 			priorityStr := req.GetString("priority", "")
 
 			inst, err := deps.Store.GetInstance(ctx, instanceID)
@@ -309,6 +309,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				OverrideWorkCheck: req.GetBool("override_work_check", false),
 				OverrideChecks:    overrideChecks,
 				CallerIDs:         callerIDs(ctx),
+				CallerGroups:      callerGroups(ctx),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProject(ctx, id))
 				},
@@ -356,6 +357,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				AgentID:    agentID,
 				CallerID:   callerID(ctx),
 				Comment:    comment,
+				AuthMethod: callerAuthMethod(ctx),
+				Groups:     callerGroups(ctx),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -385,6 +388,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				AgentID:    agentID,
 				CallerID:   callerID(ctx),
 				Comment:    comment,
+				AuthMethod: callerAuthMethod(ctx),
+				Groups:     callerGroups(ctx),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -614,6 +619,45 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return jsonResult(items)
+		},
+	)
+
+	// search_work_items: the cross-project filters of GET /v1/items.
+	s.AddTool(
+		mcp.NewTool("search_work_items",
+			mcp.WithDescription("Search work items across the projects the caller may read, with the filters of GET /v1/items (needs_my_action is the caller's inbox). Returns {items, total}."),
+			mcp.WithString("q", mcp.Description("Work item ID (exact or prefix), title or description substring")),
+			mcp.WithString("assignee", mcp.Description("Comma-separated: me, unassigned, or a principal or username")),
+			mcp.WithBoolean("needs_my_action", mcp.Description("Only open items assigned to the caller or waiting for their approval at a gate that targets them")),
+			mcp.WithString("action_kind", mcp.Description("assigned or approval (implies needs_my_action)")),
+			mcp.WithString("project_id", mcp.Description("Comma-separated project IDs or keys")),
+			mcp.WithString("instance_id", mcp.Description("Comma-separated instance IDs or keys")),
+			mcp.WithString("template_id", mcp.Description("Comma-separated template IDs or keys")),
+			mcp.WithString("priority", mcp.Description("Comma-separated: critical, high, normal, low")),
+			mcp.WithString("state", mcp.Description("open, closed or all (default open with needs_my_action, else all)")),
+			mcp.WithString("step_type", mcp.Description("task or gate")),
+			mcp.WithString("step_id", mcp.Description("Comma-separated step IDs or keys")),
+			mcp.WithString("sort", mcp.Description("updated_desc (default), priority_desc, created_desc or due_asc")),
+			mcp.WithNumber("limit", mcp.Description("Maximum number of items (default 15, at most 200)")),
+			mcp.WithNumber("offset", mcp.Description("Number of matching items to skip")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := deps.Authz.RequireIdentity(ctx); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			res, err := newItemSearcher(deps.Store, deps.Svc, deps.Authz).search(ctx, itemSearchParams{
+				Q: req.GetString("q", ""), Assignee: req.GetString("assignee", ""),
+				NeedsMyAction: req.GetBool("needs_my_action", false), ActionKind: req.GetString("action_kind", ""),
+				ProjectID: req.GetString("project_id", ""), InstanceID: req.GetString("instance_id", ""),
+				TemplateID: req.GetString("template_id", ""), Priority: req.GetString("priority", ""),
+				State: req.GetString("state", ""), StepType: req.GetString("step_type", ""),
+				StepID: req.GetString("step_id", ""), Sort: req.GetString("sort", ""),
+				Limit: req.GetInt("limit", searchDefaultLimit), Offset: req.GetInt("offset", 0),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(map[string]any{"items": res.Items, "total": res.Total})
 		},
 	)
 

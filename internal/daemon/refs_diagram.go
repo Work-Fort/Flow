@@ -28,13 +28,20 @@ const (
 	maxMermaidChars = 10_000
 )
 
-var negativeStepWords = []string{"denied", "rejected", "revoked", "failed", "cancelled", "canceled"}
+var negativeStepWords = []string{"denied", "declined", "rejected", "revoked", "failed", "cancelled", "canceled"}
+
+// actionStepIDs are steps that wait for someone's action although they are
+// a template's first task step (warning, not neutral).
+var actionStepIDs = map[string]bool{"stp_ha_open": true}
 
 // blockedLabelTokens are sequences Sharkfin's pre-render blocklist refuses.
 var blockedLabelTokens = regexp.MustCompile(`(?i)!\[|@\{|url\(|image-set\(|@import|themecss|%%\{|\$\$`)
 
 // refTemplate is a template indexed for reference resolution.
 type refTemplate struct {
+	id          string
+	key         string
+	full        *domain.WorkflowTemplate
 	name        string
 	ordered     []domain.Step // by position
 	steps       map[string]domain.Step
@@ -45,6 +52,9 @@ type refTemplate struct {
 
 func newRefTemplate(t *domain.WorkflowTemplate) *refTemplate {
 	tpl := &refTemplate{
+		id:          t.ID,
+		key:         t.Key,
+		full:        t,
 		name:        t.Name,
 		ordered:     slices.Clone(t.Steps),
 		steps:       make(map[string]domain.Step, len(t.Steps)),
@@ -64,7 +74,7 @@ func newRefTemplate(t *domain.WorkflowTemplate) *refTemplate {
 // stepTone derives a tone from where a step sits in the template topology.
 func (t *refTemplate) stepTone(step domain.Step) string {
 	switch {
-	case step.Type == domain.StepTypeGate:
+	case step.Type == domain.StepTypeGate, actionStepIDs[step.ID]:
 		return toneWarning
 	case len(t.ordered) > 0 && t.ordered[0].ID == step.ID:
 		return toneNeutral

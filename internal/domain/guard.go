@@ -31,6 +31,10 @@ type GuardItem struct {
 type GuardActor struct {
 	RoleID  string `json:"role_id"`
 	AgentID string `json:"agent_id"`
+	// Groups are the caller's identity groups (OIDC groups claim, or the
+	// groups an mTLS/key identity carries); guards see them as
+	// actor.groups, an empty list when unknown.
+	Groups []string `json:"groups"`
 }
 
 type GuardApproval struct {
@@ -63,6 +67,9 @@ func EvaluateGuard(expression string, ctx GuardContext) error {
 	prg, err := env.Program(ast)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidGuard, err)
+	}
+	if ctx.Actor.Groups == nil {
+		ctx.Actor.Groups = []string{}
 	}
 	data, _ := json.Marshal(ctx)
 	var vars map[string]any
