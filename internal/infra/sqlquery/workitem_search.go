@@ -48,7 +48,7 @@ type Dialect struct {
 var SQLiteDialect = Dialect{DueAt: `json_extract(fields, '$.due_at')`}
 
 // PostgresDialect is the Dialect of the Postgres store.
-var PostgresDialect = Dialect{DueAt: `(fields::json ->> 'due_at')`}
+var PostgresDialect = Dialect{DueAt: `(NULLIF(fields, '')::json ->> 'due_at')`}
 
 func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")

@@ -91,3 +91,50 @@ func (s *Service) AssigneeAliases(ctx context.Context, who string) []string {
 	}
 	return out
 }
+
+// CallerAliases returns ids followed by the directory aliases of each: for an
+// entry whose principal is the id, or the only entry whose username is the id
+// (case-insensitively), its principal and username. The order of ids is kept,
+// so ids[0] stays first.
+func (s *Service) CallerAliases(ctx context.Context, ids []string) []string {
+	out := make([]string, 0, len(ids))
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		for _, o := range out {
+			if o == v {
+				return
+			}
+		}
+		out = append(out, v)
+	}
+	for _, id := range ids {
+		add(id)
+	}
+	list := s.listPrincipals(ctx)
+	if len(list) == 0 {
+		return out
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		var byName []domain.Principal
+		found := false
+		for _, p := range list {
+			if p.Principal == id {
+				add(p.Principal)
+				add(p.Username)
+				found = true
+			} else if strings.EqualFold(p.Username, strings.TrimSpace(id)) {
+				byName = append(byName, p)
+			}
+		}
+		if !found && len(byName) == 1 {
+			add(byName[0].Principal)
+			add(byName[0].Username)
+		}
+	}
+	return out
+}

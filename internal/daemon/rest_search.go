@@ -261,6 +261,9 @@ func (x *itemSearcher) setCaller(ctx context.Context) {
 			ids = append(ids, v)
 		}
 	}
+	// An item assigned by username may be stored under the caller's
+	// directory principal; match it as the caller's too. ids[0] stays first.
+	ids = x.svc.CallerAliases(ctx, ids)
 	x.caller = workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups}
 	x.check = x.svc.NewActionChecker(x.caller)
 }
@@ -541,20 +544,26 @@ func (x *itemSearcher) actionItems(ctx context.Context, sc *searchScope, tpls ma
 
 // match decides what wi waits for from the caller.
 func (x *itemSearcher) match(ctx context.Context, sc *searchScope, wi *domain.WorkItem) (actionMatch, error) {
-	m := actionMatch{item: wi, assigned: x.check.IsAssigned(wi)}
+	m := actionMatch{item: wi}
 	inst, err := x.r.instance(ctx, wi.InstanceID)
 	if err != nil {
 		return m, err
 	}
-	if !sc.writable[inst.ID] {
-		return m, nil
-	}
 	tpl, err := x.r.template(ctx, inst.TemplateID)
 	if errors.Is(err, domain.ErrNotFound) {
+		m.assigned = x.check.IsAssigned(wi)
 		return m, nil
 	}
 	if err != nil {
 		return m, err
+	}
+	// Items at a terminal step wait for nothing.
+	if !tpl.hasOutgoing[wi.CurrentStepID] {
+		return m, nil
+	}
+	m.assigned = x.check.IsAssigned(wi)
+	if !sc.writable[inst.ID] {
+		return m, nil
 	}
 	if step, ok := tpl.steps[wi.CurrentStepID]; !ok || step.Type != domain.StepTypeGate {
 		return m, nil
@@ -566,17 +575,6 @@ func (x *itemSearcher) match(ctx context.Context, sc *searchScope, wi *domain.Wo
 // actionKind is what wi waits for from the caller ("" for nothing). Items at
 // a terminal step wait for nothing.
 func (x *itemSearcher) actionKind(ctx context.Context, sc *searchScope, wi *domain.WorkItem) (string, error) {
-	inst, err := x.r.instance(ctx, wi.InstanceID)
-	if err != nil {
-		return "", err
-	}
-	if tpl, err := x.r.template(ctx, inst.TemplateID); err == nil {
-		if !tpl.hasOutgoing[wi.CurrentStepID] {
-			return "", nil
-		}
-	} else if !errors.Is(err, domain.ErrNotFound) {
-		return "", err
-	}
 	m, err := x.match(ctx, sc, wi)
 	if err != nil {
 		return "", err

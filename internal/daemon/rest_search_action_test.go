@@ -16,6 +16,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -23,9 +25,9 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// ann may write alpha and only read beta.
+// ann may write alpha and only read beta; the agent flow-lead may write alpha.
 const actionPolicy = `{"flow": [
-	{"project": "alpha", "principals": ["ann"], "capabilities": ["work_item:read", "work_item:write"]},
+	{"project": "alpha", "principals": ["ann", "flow-lead"], "capabilities": ["work_item:read", "work_item:write"]},
 	{"project": "beta", "principals": ["ann"], "capabilities": ["work_item:read"]},
 	{"project": "*", "principals": ["root"], "capabilities": ["work_item:read", "work_item:write"]}
 ]}`
@@ -46,6 +48,8 @@ type actionEnv struct {
 	t     *testing.T
 	store domain.Store
 	mux   *http.ServeMux
+	svc   *workflow.Service
+	authz *AuthzService
 }
 
 // newActionEnv seeds, besides seedSearchStore's items:
@@ -129,7 +133,7 @@ func newActionEnv(t *testing.T, dir domain.PrincipalDirectory) *actionEnv {
 	registerPrincipalRoutes(api, svc, authz)
 	registerWorkItemRoutes(api, store, svc, authz)
 	registerApprovalRoutes(api, store, svc, authz)
-	return &actionEnv{t: t, store: store, mux: mux}
+	return &actionEnv{t: t, store: store, mux: mux, svc: svc, authz: authz}
 }
 
 func (e *actionEnv) do(id *flowauth.Identity, method, path, body string) (int, []byte) {
@@ -425,6 +429,75 @@ func TestWorkItems_AssigneeNormalized(t *testing.T) {
 	}
 	// The creator becomes the requester of a human-action item.
 	got, err := e.store.GetWorkItem(context.Background(), id)
+	if err != nil || !strings.Contains(string(got.Fields), `"requester":"ann"`) {
+		t.Errorf("fields = %s, %v", got.Fields, err)
+	}
+}
+
+// An mTLS agent known by its username finds its items that the directory
+// normalized to its principal.
+func TestSearchWorkItems_CallerPrincipalAliases(t *testing.T) {
+	dir := &fakeDirectory{list: []domain.Principal{
+		{Kind: "user", Principal: "sub-ann", Username: "ann"},
+		{Kind: "agent", Principal: "agt_flow", Username: "flow-lead"},
+	}}
+	e := newActionEnv(t, dir)
+	agent := flowauth.Identity{Subject: "flow-lead", Username: "flow-lead", AuthMethod: "mtls"}
+	body := `{"title":"ask the lead","assigned_agent_id":"flow-lead"}`
+	status, resp := e.do(&annIdentity, http.MethodPost, "/v1/instances/ins_ha/items", body)
+	var w workItemResponse
+	if status != http.StatusCreated || json.Unmarshal(resp, &w) != nil || w.AssignedAgentID != "agt_flow" {
+		t.Fatalf("create: %d %s", status, resp)
+	}
+	for _, q := range []string{"assignee=me", "assignee=flow-lead", "needs_my_action=true"} {
+		items, _ := e.search(agent, q+"&instance_id=ins_ha")
+		if !slices.Equal(entryIDs(items), []string{w.ID}) {
+			t.Errorf("%s = %v, want [%s]", q, entryIDs(items), w.ID)
+		}
+	}
+	status, resp = e.do(&agent, http.MethodGet, "/v1/me/action-summary", "")
+	var sum actionSummary
+	if status != http.StatusOK || json.Unmarshal(resp, &sum) != nil || sum != (actionSummary{AssignedCount: 1, TotalCount: 1}) {
+		t.Errorf("summary = %d %s", status, resp)
+	}
+}
+
+// needs_my_action never lists items at a terminal step, whatever the state.
+func TestSearchWorkItems_NeedsMyActionExcludesTerminal(t *testing.T) {
+	e := newActionEnv(t, nil)
+	for _, state := range []string{"all", "closed"} {
+		items, _ := e.search(annIdentity, "needs_my_action=true&limit=50&state="+state)
+		for _, it := range items {
+			if it.IsTerminal || it.ID == "wi_ha_done" {
+				t.Errorf("state=%s lists terminal item %s (action_kind %q)", state, it.ID, it.ActionKind)
+			}
+		}
+	}
+	items, _ := e.search(annIdentity, "assignee=me&state=all&instance_id=ins_ha")
+	for _, it := range items {
+		if it.ID == "wi_ha_done" && it.ActionKind != "" {
+			t.Errorf("terminal item action_kind = %q", it.ActionKind)
+		}
+	}
+}
+
+// MCP create_work_item records the creator as the requester.
+func TestMCPCreateWorkItem_Requester(t *testing.T) {
+	e := newActionEnv(t, nil)
+	tools := server.NewMCPServer("test", "1.0")
+	RegisterTools(tools, MCPDeps{Store: e.store, Svc: e.svc, Authz: e.authz})
+	var req mcp.CallToolRequest
+	req.Params.Arguments = map[string]any{"instance_id": "ins_ha", "title": "Sign this"}
+	ctx := flowauth.ContextWithIdentity(context.Background(), annIdentity)
+	res, err := tools.GetTool("create_work_item").Handler(ctx, req)
+	if err != nil || res.IsError {
+		t.Fatalf("create_work_item: %v %+v", err, res)
+	}
+	var w domain.WorkItem
+	if err := json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &w); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.store.GetWorkItem(context.Background(), w.ID)
 	if err != nil || !strings.Contains(string(got.Fields), `"requester":"ann"`) {
 		t.Errorf("fields = %s, %v", got.Fields, err)
 	}
