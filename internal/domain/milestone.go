@@ -71,6 +71,13 @@ type Milestone struct {
 	UpdatedAt   time.Time          `json:"updated_at"`
 }
 
+// MilestoneLinks are the milestones directly linked below (children) and
+// above (parents) a milestone.
+type MilestoneLinks struct {
+	Children []*Milestone `json:"children"`
+	Parents  []*Milestone `json:"parents"`
+}
+
 // MilestoneFilter selects milestones; empty fields match everything.
 type MilestoneFilter struct {
 	ScopeType MilestoneScopeType
@@ -330,8 +337,19 @@ type MilestoneStore interface {
 	// scope. ids must name exactly those milestones.
 	ReorderMilestones(ctx context.Context, scopeType MilestoneScopeType, scopeID string, status MilestoneStatus, ids []string) ([]*Milestone, error)
 	// ListMilestoneItems returns the items of a milestone, across instances,
-	// by rank.
-	ListMilestoneItems(ctx context.Context, id string) ([]*WorkItem, error)
+	// by rank, created_at, id. includeLinked adds the items of every milestone
+	// linked below it, transitively (each item once).
+	ListMilestoneItems(ctx context.Context, id string, includeLinked bool) ([]*WorkItem, error)
+	// LinkMilestone links child below parent. ErrNotFound if either is
+	// missing, ErrValidation for a self-link or a link that would close a
+	// cycle, ErrAlreadyExists if the link exists.
+	LinkMilestone(ctx context.Context, parentID, childID string) error
+	// UnlinkMilestone removes the link; ErrNotFound if there is none.
+	UnlinkMilestone(ctx context.Context, parentID, childID string) error
+	// ListLinkedMilestones returns the milestones directly linked below
+	// (children) and above (parents) id, each in ListMilestones order.
+	// ErrNotFound if id is missing.
+	ListLinkedMilestones(ctx context.Context, id string) (children, parents []*Milestone, err error)
 	// ListWorkItemsStacked lists an instance's items in the default stack
 	// order: active milestones by position, planned milestones by position,
 	// unassigned backlog, icebox; within each, by rank, created_at, id.

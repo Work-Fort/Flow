@@ -155,3 +155,48 @@ func itemFields(w *domain.WorkItem) map[string]any {
 	}
 	return fields
 }
+
+// linkAudit is a link event of parent, naming the child.
+func linkAudit(parent, child *domain.Milestone, ty domain.AuditEventType, actor string) domain.AuditEvent {
+	return milestoneAudit(parent, ty, actor, map[string]any{
+		"child_milestone_id":  child.ID,
+		"child_milestone_key": child.Key,
+		"child_scope_type":    child.ScopeType,
+		"child_scope_id":      child.ScopeID,
+	})
+}
+
+// LinkMilestone links child below parent, so parent's item rollup includes
+// child's items.
+func (s *Service) LinkMilestone(ctx context.Context, parentID, childID, actor string) error {
+	if err := s.store.LinkMilestone(ctx, parentID, childID); err != nil {
+		return err
+	}
+	parent, err := s.store.GetMilestone(ctx, parentID)
+	if err != nil {
+		return nil
+	}
+	child, err := s.store.GetMilestone(ctx, childID)
+	if err != nil {
+		return nil
+	}
+	s.recordMilestoneAudit(ctx, parent, linkAudit(parent, child, domain.AuditEventMilestoneLinked, actor))
+	return nil
+}
+
+// UnlinkMilestone removes the link of child below parent.
+func (s *Service) UnlinkMilestone(ctx context.Context, parentID, childID, actor string) error {
+	parent, err := s.store.GetMilestone(ctx, parentID)
+	if err != nil {
+		return err
+	}
+	child, childErr := s.store.GetMilestone(ctx, childID)
+	if err := s.store.UnlinkMilestone(ctx, parentID, childID); err != nil {
+		return err
+	}
+	if childErr != nil {
+		child = &domain.Milestone{ID: childID}
+	}
+	s.recordMilestoneAudit(ctx, parent, linkAudit(parent, child, domain.AuditEventMilestoneUnlinked, actor))
+	return nil
+}

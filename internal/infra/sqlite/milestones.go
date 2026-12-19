@@ -287,8 +287,7 @@ func (s *Store) ListMilestones(ctx context.Context, f domain.MilestoneFilter) ([
 		query += ` AND status = ?`
 		args = append(args, string(f.Status))
 	}
-	query += ` ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 ELSE 2 END,
-		scope_type, scope_id, position, completed_at DESC, created_at, id`
+	query += milestoneOrder
 	rows, err := s.db.QueryContext(ctx, q(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list milestones: %w", err)
@@ -606,18 +605,6 @@ func (s *Store) CompleteMilestone(ctx context.Context, id string, req domain.Com
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	return res, nil
-}
-
-func (s *Store) ListMilestoneItems(ctx context.Context, id string) ([]*domain.WorkItem, error) {
-	if _, err := getMilestone(ctx, s.db, id, false); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.QueryContext(ctx, q(`SELECT `+workItemColumns+` FROM work_items
-		WHERE milestone_id = ? ORDER BY rank, created_at, id`), id)
-	if err != nil {
-		return nil, fmt.Errorf("list milestone items: %w", err)
-	}
-	return collectWorkItems(rows)
 }
 
 // stackBand is the band of the default stack an item is in: 0 active

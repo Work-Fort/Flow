@@ -325,9 +325,11 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // (milestones and icebox) and later ones (028 config deployments, 029
 // excluded routing candidates, 030 scheduled items and timed wakes, 031
 // rules, 032 gate cards, 033 nexus job artifact policy, 034
-// notifications, 035 work item media and comments), for tests that rerun
-// migrations from before them.
+// notifications, 035 work item media and comments, 036 milestone links),
+// for tests that rerun migrations from before them.
 var ForgetMilestones = []string{
+	`DROP INDEX idx_milestone_links_child`,
+	`DROP TABLE milestone_links`,
 	`DROP INDEX idx_work_item_comments_item`,
 	`DROP TABLE work_item_comments`,
 	`DROP INDEX idx_work_item_attachments_item`,

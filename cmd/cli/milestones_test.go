@@ -37,6 +37,8 @@ func TestCLI_MilestonesAndItemPlanning(t *testing.T) {
 				{"id": "wi_a", "horizon": "active", "milestone_id": "mst_1", "title": "A"},
 				{"id": "wi_b", "horizon": "planned", "milestone_id": "mst_2", "title": "B"},
 			})
+		case strings.HasSuffix(r.URL.Path, "/links"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"children": []any{milestone}, "parents": []any{}})
 		case strings.HasPrefix(r.URL.Path, "/v1/milestones"):
 			_ = json.NewEncoder(w).Encode(milestone)
 		default:
@@ -93,6 +95,32 @@ func TestCLI_MilestonesAndItemPlanning(t *testing.T) {
 	out = run("milestones", "items", "mst_1")
 	if !strings.Contains(out, "-- active cutline --") {
 		t.Fatalf("items output has no cutline: %q", out)
+	}
+	if got := last().query; got != "" {
+		t.Fatalf("items query = %q, want none (linked items by default)", got)
+	}
+	run("milestones", "items", "mst_1", "--direct")
+	if got := last().query; got != "include_linked=false" {
+		t.Fatalf("items --direct query = %q", got)
+	}
+	out = run("milestones", "link", "mst_ga", "mst_1")
+	if c := last(); c.method != http.MethodPost || c.path != "/v1/milestones/mst_ga/links" {
+		t.Fatalf("link = %+v", c)
+	}
+	wantBody(map[string]any{"child_milestone_id": "mst_1"})
+	if !strings.Contains(out, "linked mst_1 below mst_ga") {
+		t.Fatalf("link output = %q", out)
+	}
+	run("milestones", "unlink", "mst_ga", "mst_1")
+	if c := last(); c.method != http.MethodDelete || c.path != "/v1/milestones/mst_ga/links/mst_1" {
+		t.Fatalf("unlink = %+v", c)
+	}
+	out = run("milestones", "links", "mst_ga")
+	if c := last(); c.method != http.MethodGet || c.path != "/v1/milestones/mst_ga/links" {
+		t.Fatalf("links = %+v", c)
+	}
+	if !strings.Contains(out, "Parents:\n  (none)") || !strings.Contains(out, "Children:") || !strings.Contains(out, "mst_1") {
+		t.Fatalf("links output = %q", out)
 	}
 
 	run("items", "create", "ins", "--title", "T", "--milestone", "mst_1", "--after", "wi_a")

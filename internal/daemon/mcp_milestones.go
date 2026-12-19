@@ -173,4 +173,100 @@ func registerMilestoneTools(s *server.MCPServer, deps MCPDeps) {
 			return jsonResult(list)
 		},
 	)
+
+	readable := func(ctx context.Context, list []*domain.Milestone) []*domain.Milestone {
+		out := make([]*domain.Milestone, 0, len(list))
+		for _, m := range list {
+			if deps.Authz.Authorize(ctx, "work_item:read", milestoneTarget(ctx, deps.Authz, m.ScopeType, m.ScopeID)) == nil {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	links := func(ctx context.Context, id string) (*mcp.CallToolResult, error) {
+		children, parents, err := deps.Store.ListLinkedMilestones(ctx, id)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("list milestone links failed: %v", err)), nil
+		}
+		return jsonResult(&domain.MilestoneLinks{Children: readable(ctx, children), Parents: readable(ctx, parents)})
+	}
+
+	s.AddTool(
+		mcp.NewTool("list_milestone_items",
+			mcp.WithDescription("List the work items of a milestone across instances, by rank. By default includes the items of every milestone linked below it (transitively), each item once; items in projects you cannot read are left out."),
+			mcp.WithString("milestone_id", mcp.Required(), mcp.Description("Milestone ID")),
+			mcp.WithBoolean("include_linked", mcp.Description("Include items of linked child milestones (default true); false lists only the milestone's own items")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("milestone_id", "")
+			if _, err := authorizeMilestone(ctx, "work_item:read", id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			items, err := deps.Store.ListMilestoneItems(ctx, id, req.GetBool("include_linked", true))
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("list milestone items failed: %v", err)), nil
+			}
+			out := make([]workItemResponse, 0, len(items))
+			for _, w := range items {
+				if deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveInstanceProject(ctx, w.InstanceID)) != nil {
+					continue
+				}
+				out = append(out, workItemToResponse(w))
+			}
+			return jsonResult(out)
+		},
+	)
+
+	s.AddTool(
+		mcp.NewTool("list_milestone_links",
+			mcp.WithDescription("List the milestones directly linked below (children) and above (parents) a milestone; ones you cannot read are left out."),
+			mcp.WithString("milestone_id", mcp.Required(), mcp.Description("Milestone ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("milestone_id", "")
+			if _, err := authorizeMilestone(ctx, "work_item:read", id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return links(ctx, id)
+		},
+	)
+
+	s.AddTool(
+		mcp.NewTool("link_milestone",
+			mcp.WithDescription("Link a child milestone (any project, team or org scope) below a parent milestone, so the parent's item rollup includes the child's items. Needs write on the parent and read on the child; cycles are refused."),
+			mcp.WithString("milestone_id", mcp.Required(), mcp.Description("Parent milestone ID")),
+			mcp.WithString("child_milestone_id", mcp.Required(), mcp.Description("Child milestone ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id, child := req.GetString("milestone_id", ""), req.GetString("child_milestone_id", "")
+			if _, err := authorizeMilestone(ctx, "work_item:write", id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if _, err := authorizeMilestone(ctx, "work_item:read", child); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if err := deps.Svc.LinkMilestone(ctx, id, child, actor(ctx)); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("link milestone failed: %v", err)), nil
+			}
+			return links(ctx, id)
+		},
+	)
+
+	s.AddTool(
+		mcp.NewTool("unlink_milestone",
+			mcp.WithDescription("Remove the link of a child milestone below a parent milestone. Needs write on the parent."),
+			mcp.WithString("milestone_id", mcp.Required(), mcp.Description("Parent milestone ID")),
+			mcp.WithString("child_milestone_id", mcp.Required(), mcp.Description("Child milestone ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id, child := req.GetString("milestone_id", ""), req.GetString("child_milestone_id", "")
+			if _, err := authorizeMilestone(ctx, "work_item:write", id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if err := deps.Svc.UnlinkMilestone(ctx, id, child, actor(ctx)); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("unlink milestone failed: %v", err)), nil
+			}
+			return links(ctx, id)
+		},
+	)
 }

@@ -49,6 +49,9 @@ func newMilestonesCmd() *cobra.Command {
 		newMilestonesCompleteCmd(opts),
 		newMilestonesReorderCmd(opts),
 		newMilestonesItemsCmd(opts),
+		newMilestonesLinkCmd(opts),
+		newMilestonesUnlinkCmd(opts),
+		newMilestonesLinksCmd(opts),
 	)
 	return cmd
 }
@@ -318,17 +321,22 @@ func newMilestonesReorderCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newMilestonesItemsCmd(opts *cliOptions) *cobra.Command {
-	return &cobra.Command{
+	var direct bool
+	cmd := &cobra.Command{
 		Use:   "items <milestone-id>",
-		Short: "List a milestone's work items across instances, by rank",
+		Short: "List a milestone's work items across instances, by rank, including those of linked milestones",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
 			}
+			path := "/v1/milestones/" + url.PathEscape(args[0]) + "/items"
+			if direct {
+				path += "?include_linked=false"
+			}
 			var items []workItemVM
-			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/milestones/"+url.PathEscape(args[0])+"/items", nil, &items)
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, path, nil, &items)
 			if err != nil {
 				return err
 			}
@@ -336,6 +344,103 @@ func newMilestonesItemsCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			return writeItemTable(c, items)
+		},
+	}
+	cmd.Flags().BoolVar(&direct, "direct", false, "List only the milestone's own items, not those of linked milestones")
+	return cmd
+}
+
+type milestoneLinksVM struct {
+	Children []milestoneVM `json:"children"`
+	Parents  []milestoneVM `json:"parents"`
+}
+
+func writeMilestoneLinks(c *cobra.Command, opts *cliOptions, raw []byte, links milestoneLinksVM) error {
+	if opts.JSON {
+		return writeJSONBytes(c.OutOrStdout(), raw)
+	}
+	out := c.OutOrStdout()
+	for _, sec := range []struct {
+		title string
+		list  []milestoneVM
+	}{{"Parents", links.Parents}, {"Children", links.Children}} {
+		if _, err := fmt.Fprintf(out, "%s:\n", sec.title); err != nil {
+			return err
+		}
+		if len(sec.list) == 0 {
+			if _, err := fmt.Fprintln(out, "  (none)"); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := writeMilestones(c, sec.list); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newMilestonesLinkCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "link <parent-id> <child-id>",
+		Short: "Link a child milestone (any project, team or org) below a parent; the parent's items roll up the child's",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var links milestoneLinksVM
+			raw, err := client.DoJSON(c.Context(), http.MethodPost, "/v1/milestones/"+url.PathEscape(args[0])+"/links",
+				map[string]any{"child_milestone_id": args[1]}, &links)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "linked %s below %s\n", args[1], args[0])
+			return err
+		},
+	}
+}
+
+func newMilestonesUnlinkCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "unlink <parent-id> <child-id>",
+		Short: "Remove the link of a child milestone below a parent",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			if _, err := client.DoJSON(c.Context(), http.MethodDelete,
+				"/v1/milestones/"+url.PathEscape(args[0])+"/links/"+url.PathEscape(args[1]), nil, nil); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "unlinked %s from %s\n", args[1], args[0])
+			return err
+		},
+	}
+}
+
+func newMilestonesLinksCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "links <milestone-id>",
+		Short: "List the milestones linked directly above (parents) and below (children) a milestone",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var links milestoneLinksVM
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/milestones/"+url.PathEscape(args[0])+"/links", nil, &links)
+			if err != nil {
+				return err
+			}
+			return writeMilestoneLinks(c, opts, raw, links)
 		},
 	}
 }
