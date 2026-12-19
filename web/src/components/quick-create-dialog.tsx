@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createSignal, For, Show } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
+import { AssigneePicker, usePrincipals } from './assignee-picker';
 import { useBusy } from '../lib/busy';
 import type { FieldHint } from '../lib/ui-config';
 import { milestoneLabel, type Milestone } from '../stores/milestones';
@@ -24,6 +25,8 @@ export function QuickCreateDialog(props: Props) {
   const [title, setTitle] = createSignal('');
   const [description, setDescription] = createSignal('');
   const [priority, setPriority] = createSignal<Priority>('normal');
+  const [assignee, setAssignee] = createSignal('');
+  const principals = usePrincipals();
   const [fields, setFields] = createSignal<Record<string, unknown>>({});
   const [milestoneId, setMilestoneId] = createSignal('');
   const [icebox, setIcebox] = createSignal(false);
@@ -39,6 +42,7 @@ export function QuickCreateDialog(props: Props) {
     setTitle('');
     setDescription('');
     setPriority('normal');
+    setAssignee('');
     setFields({});
     setMilestoneId('');
     setIcebox(false);
@@ -61,6 +65,7 @@ export function QuickCreateDialog(props: Props) {
         title: title().trim(),
         description: description().trim() || undefined,
         priority: priority(),
+        assigned_agent_id: assignee() || undefined,
         fields: Object.keys(f).length > 0 ? f : undefined,
         milestone_id: mid || undefined,
         bucket: icebox() ? 'icebox' : undefined,
@@ -115,6 +120,9 @@ export function QuickCreateDialog(props: Props) {
                     <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
                   </select>
                 </void-select>
+              </void-field>
+              <void-field label="Assignee">
+                <AssigneePicker value={assignee()} directory={principals()} onChange={setAssignee} />
               </void-field>
               <void-stack gap="inside" role="group" aria-label="Planning">
                 <void-split>

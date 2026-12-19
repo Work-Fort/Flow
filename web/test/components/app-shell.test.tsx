@@ -52,9 +52,29 @@ vi.mock('../../src/components/workspace', () => ({
     </div>
   ),
 }));
+vi.mock('../../src/components/action-queue', () => ({
+  ActionQueue: (p: {
+    mode: string;
+    filters: Record<string, string>;
+    drawerItemId: string | null;
+    onNavigate: (change: Record<string, unknown>, history: 'push' | 'replace') => void;
+    onOpenDetail: (id: string, entry?: unknown) => void;
+    onOpenBoard: () => void;
+  }) => (
+    <div data-view="queue" data-mode={p.mode} data-filters={new URLSearchParams(p.filters).toString()} data-drawer={p.drawerItemId ?? ''}>
+      <button data-action="mode-all" onClick={() => p.onNavigate({ mode: 'all', drawerItemId: null }, 'push')} />
+      <button data-action="mode-needs" onClick={() => p.onNavigate({ mode: 'needs', drawerItemId: null }, 'push')} />
+      <button data-action="filter" onClick={() => p.onNavigate({ filters: { ...p.filters, priority: 'high' } }, 'replace')} />
+      <button data-action="drawer" onClick={() => p.onNavigate({ drawerItemId: 'wi_5' }, 'push')} />
+      <button data-action="close-drawer" onClick={() => p.onNavigate({ drawerItemId: null }, 'push')} />
+      <button data-action="detail" onClick={() => p.onOpenDetail('wi_5', { id: 'wi_5', instance_id: 'ins_5' })} />
+      <button data-action="board" onClick={() => p.onOpenBoard()} />
+    </div>
+  ),
+}));
 vi.mock('../../src/components/work-item-detail', () => ({
-  WorkItemDetail: (p: { itemId: string; onBack: () => void }) => (
-    <div data-view="item" data-item={p.itemId}>
+  WorkItemDetail: (p: { itemId: string; onBack: () => void; backLabel?: string }) => (
+    <div data-view="item" data-item={p.itemId} data-back={p.backLabel ?? ''}>
       <button data-action="back" onClick={() => p.onBack()} />
     </div>
   ),
@@ -170,16 +190,16 @@ describe('AppShell route sync', () => {
   });
 
   it('syncs work item open/back and replaces on instance switch', async () => {
-    const el = mount('/flow/work-items', { route: '/flow/work-items' });
+    const el = mount('/flow/work-items?view=board', { route: '/flow/work-items?view=board' });
     await tick();
     act(el, 'instance');
-    expect(url()).toBe('/flow/work-items?instance_id=ins_2');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_2');
     expect(replace).toHaveBeenCalledTimes(1);
     expect(push).not.toHaveBeenCalled();
     act(el, 'open');
     expect(url()).toBe('/flow/work-items/wi_1');
     act(el, 'back');
-    expect(url()).toBe('/flow/work-items?instance_id=ins_1');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_1');
     expect(push).toHaveBeenCalledTimes(2);
   });
 
@@ -237,16 +257,17 @@ describe('AppShell route sync', () => {
     act(el, 'select');
     nav(el, 'work-items');
     expect(url()).toBe('/flow/work-items?project_id=prj_1');
-    expect(view(el).getAttribute('data-project')).toBe('prj_1');
-    act(el, 'open');
-    expect(url()).toBe('/flow/work-items/wi_1?project_id=prj_1');
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+    expect(view(el).getAttribute('data-filters')).toBe('project_id=prj_1');
+    act(el, 'detail');
+    expect(url()).toBe('/flow/work-items/wi_5?project_id=prj_1');
     push.mockClear();
     replace.mockClear();
 
     await back();
     expect(url()).toBe('/flow/work-items?project_id=prj_1');
-    expect(view(el).getAttribute('data-view')).toBe('workspace');
-    expect(view(el).getAttribute('data-instance')).toBe('');
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+    expect(view(el).getAttribute('data-mode')).toBe('all');
 
     await back();
     expect(view(el).getAttribute('data-view')).toBe('project-detail');
@@ -258,5 +279,96 @@ describe('AppShell route sync', () => {
 
     expect(push).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
+  });
+});
+
+describe('AppShell action queue routing', () => {
+  it('lands on the Action Queue at /flow', async () => {
+    const el = mount('/flow', { route: '/flow' });
+    await tick();
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+    expect(view(el).getAttribute('data-mode')).toBe('needs');
+    expect(el.querySelector('a[data-nav="inbox"]')!.getAttribute('aria-current')).toBe('page');
+    expect(Array.from(el.querySelectorAll('a[data-nav]')).map((a) => a.getAttribute('data-nav'))).toEqual([
+      'inbox',
+      'projects',
+      'work-items',
+      'milestones',
+      'agents',
+      'audit',
+    ]);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('restores facets and the drawer from the URL', async () => {
+    const el = mount('/flow/inbox?assignee=me&item=wi_3', { route: '/flow/inbox?assignee=me&item=wi_3' });
+    await tick();
+    expect(view(el).getAttribute('data-filters')).toBe('assignee=me');
+    expect(view(el).getAttribute('data-drawer')).toBe('wi_3');
+  });
+
+  it('syncs mode, facets and the drawer to the URL', async () => {
+    const el = mount('/flow/inbox', { route: '/flow/inbox' });
+    await tick();
+    act(el, 'filter');
+    expect(url()).toBe('/flow/inbox?priority=high');
+    expect(replace).toHaveBeenCalledTimes(1);
+    act(el, 'drawer');
+    expect(url()).toBe('/flow/inbox?priority=high&item=wi_5');
+    expect(view(el).getAttribute('data-drawer')).toBe('wi_5');
+    act(el, 'close-drawer');
+    expect(url()).toBe('/flow/inbox?priority=high');
+    act(el, 'mode-all');
+    expect(url()).toBe('/flow/work-items?priority=high');
+    expect(view(el).getAttribute('data-mode')).toBe('all');
+    expect(el.querySelector('a[data-nav="work-items"]')!.getAttribute('aria-current')).toBe('page');
+    act(el, 'mode-needs');
+    expect(url()).toBe('/flow/inbox?priority=high');
+  });
+
+  it('closes the drawer on Back', async () => {
+    const el = mount('/flow/inbox', { route: '/flow/inbox' });
+    await tick();
+    act(el, 'drawer');
+    expect(url()).toBe('/flow/inbox?item=wi_5');
+    await back();
+    expect(url()).toBe('/flow/inbox');
+    expect(view(el).getAttribute('data-drawer')).toBe('');
+  });
+
+  it('opens the full detail from the queue and returns to it', async () => {
+    const el = mount('/flow/inbox?assignee=me', { route: '/flow/inbox?assignee=me' });
+    await tick();
+    act(el, 'detail');
+    expect(url()).toBe('/flow/work-items/wi_5');
+    expect(view(el).getAttribute('data-view')).toBe('item');
+    expect(view(el).getAttribute('data-back')).toBe('Action Queue');
+    act(el, 'back');
+    expect(url()).toBe('/flow/inbox?assignee=me');
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+  });
+
+  it('opens the board for the queue facets', async () => {
+    const el = mount('/flow/work-items?instance_id=ins_4', { route: '/flow/work-items?instance_id=ins_4' });
+    await tick();
+    act(el, 'board');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_4');
+    expect(view(el).getAttribute('data-view')).toBe('workspace');
+    expect(view(el).getAttribute('data-instance')).toBe('ins_4');
+    nav(el, 'work-items');
+    expect(url()).toBe('/flow/work-items');
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+  });
+
+  it('applies workfort:deep-link events to the queue', async () => {
+    const el = mount('/flow/projects', { route: '/flow/projects' });
+    await tick();
+    window.dispatchEvent(
+      new CustomEvent('workfort:deep-link', { detail: { serviceRoute: '/flow', path: '/flow/inbox', search: '?action_kind=approval' } })
+    );
+    await tick();
+    flush();
+    expect(view(el).getAttribute('data-view')).toBe('queue');
+    expect(view(el).getAttribute('data-filters')).toBe('action_kind=approval');
   });
 });
