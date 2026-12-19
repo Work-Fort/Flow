@@ -35,24 +35,33 @@ type RuleRun struct {
 	UpdatedAt time.Time
 }
 
+// RuleCooldown is the cooldown a rule run is claimed under.
+type RuleCooldown struct {
+	// Subject is what the cooldown counts per: a work item ID, or "".
+	Subject string
+	// Now is when the rule fires.
+	Now time.Time
+	// Period is the least time between two runs for the subject.
+	Period time.Duration
+}
+
 // RuleRunStore records rule runs. Migration 031 carried the release hook
 // deliveries over as runs of the release_hook rule.
 type RuleRunStore interface {
 	// ClaimRuleRun records r as pending and returns true, or returns false
 	// and changes nothing when a run of the same rule of the same instance
-	// for the same event is already recorded, whatever its state.
-	ClaimRuleRun(ctx context.Context, r *RuleRun) (bool, error)
+	// for the same event is already recorded, whatever its state. With a
+	// cooldown (cd not nil) it also returns false and changes nothing when
+	// the rule last fired for cd.Subject less than cd.Period before cd.Now,
+	// and otherwise records, together with the run, that it fires at
+	// cd.Now.
+	ClaimRuleRun(ctx context.Context, r *RuleRun, cd *RuleCooldown) (bool, error)
 	// FinishRuleRun saves the status, attempts, error and items of r.
 	FinishRuleRun(ctx context.Context, r *RuleRun) error
 	// GetRuleRun returns ErrNotFound when none is recorded.
 	GetRuleRun(ctx context.Context, instanceID, ruleKey, eventID string) (*RuleRun, error)
 	// ListRuleRuns returns an instance's most recent runs, newest first.
 	ListRuleRuns(ctx context.Context, instanceID string, limit int) ([]*RuleRun, error)
-	// ClaimRuleCooldown records that the rule of the instance fires for
-	// subject at now and returns true, unless it last fired for subject
-	// less than cooldown before now: then it returns false and changes
-	// nothing.
-	ClaimRuleCooldown(ctx context.Context, instanceID, ruleKey, subject string, now time.Time, cooldown time.Duration) (bool, error)
 }
 
 // RuleOrigin identifies the rule run whose actions caused an event. Events

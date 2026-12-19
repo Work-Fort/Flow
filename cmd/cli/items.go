@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Work-Fort/Flow/internal/workflow"
+	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
 type externalLinkVM struct {
@@ -89,6 +90,7 @@ func newItemsCmd() *cobra.Command {
 		newItemsAttachmentsCmd(opts),
 		newItemsLinksCmd(opts),
 		newItemsLinkCmd(opts),
+		newItemsUnlinkCmd(opts),
 		newItemsSyncCmd(opts),
 		newItemsUpdatePRCmd(opts),
 		newItemsClosePRCmd(opts),
@@ -474,6 +476,33 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch); with --adapter flow and another item's ID: related, blocks or blocked_by")
 	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42)")
 	cmd.Flags().StringVar(&linkURL, "link-url", "", "Canonical web URL")
+	_ = cmd.MarkFlagRequired("adapter")
+	_ = cmd.MarkFlagRequired("type")
+	_ = cmd.MarkFlagRequired("external-id")
+	return cmd
+}
+
+func newItemsUnlinkCmd(opts *cliOptions) *cobra.Command {
+	var in flowclient.ItemLinkInput
+	cmd := &cobra.Command{
+		Use:   "unlink <item-id>",
+		Short: "Remove a link from a work item (a link between items is removed from both)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			api, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			if err := api.UnlinkItem(c.Context(), args[0], in); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "unlinked %s/%s %s from %s\n", in.Adapter, in.ServiceType, in.ExternalID, args[0])
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&in.Adapter, "adapter", "", "Adapter name of the link (flow, combine, github)")
+	cmd.Flags().StringVar(&in.ServiceType, "type", "", "Type of the link (blocks, blocked_by, related, issue, pull_request, branch)")
+	cmd.Flags().StringVar(&in.ExternalID, "external-id", "", "External identifier of the link; with --adapter flow, the other item's ID")
 	_ = cmd.MarkFlagRequired("adapter")
 	_ = cmd.MarkFlagRequired("type")
 	_ = cmd.MarkFlagRequired("external-id")

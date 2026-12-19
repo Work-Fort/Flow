@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	daemon "github.com/Work-Fort/Flow/internal/daemon"
@@ -147,5 +149,94 @@ func TestGitHubWebhook_FailClosedAuthAndPRMergeCloseout(t *testing.T) {
 	hist, _ := store.GetTransitionHistory(ctx, wi.ID)
 	if len(hist) == 0 || hist[len(hist)-1].TriggeredBy != "system:github-webhook" {
 		t.Fatalf("history = %+v", hist)
+	}
+}
+
+// noticeChat records posted notices as "<channel>: <content>".
+type noticeChat struct {
+	domain.ChatProvider
+	mu    sync.Mutex
+	posts []string
+}
+
+func (c *noticeChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.posts = append(c.posts, n.Channel+": "+n.Content)
+	return &domain.ChatNoticeResult{}, nil
+}
+
+// A merge the GitHub webhook reports fires the wake rules: the merged item
+// was the last active one, and the last blocker of another.
+func TestGitHubWebhook_MergeFiresWakeRules(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := workflow.SeedBuiltinTemplates(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateInstance(ctx, &domain.WorkflowInstance{
+		ID: "ins_wake", TemplateID: workflow.BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1, TeamID: "t", Name: "wake",
+		IntegrationConfigs: []domain.IntegrationConfig{
+			{ID: "ic_gh", InstanceID: "ins_wake", AdapterType: "github", Config: json.RawMessage(`{"repo":"org/pub","auto_close_on_pr_merge":true}`)},
+			{ID: "ic_chat", InstanceID: "ins_wake", AdapterType: "chat", Config: json.RawMessage(`{"channel":"wake-chan"}`)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, wi := range []*domain.WorkItem{
+		{ID: "wi_merged", Title: "PR Item", CurrentStepID: "stp_df_github_pr_open", Fields: json.RawMessage(`{"github_repo":"org/pub","github_pr_number":55}`)},
+		{ID: "wi_next", Title: "Next Item", CurrentStepID: "stp_df_triage"},
+	} {
+		wi.InstanceID, wi.Priority = "ins_wake", domain.PriorityNormal
+		if err := store.CreateWorkItem(ctx, wi); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.UpsertExternalLink(ctx, &domain.ExternalLink{WorkItemID: "wi_merged", ServiceType: "pull_request", Adapter: "github", ExternalID: "org/pub#55"}); err != nil {
+		t.Fatal(err)
+	}
+	chat := &noticeChat{}
+	svc := workflow.New(store, nil).WithChat(chat)
+	if err := svc.LinkItems(ctx, "wi_next", "wi_merged", domain.LinkTypeBlockedBy); err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"action":       "closed",
+		"repository":   map[string]any{"full_name": "org/pub"},
+		"pull_request": map[string]any{"number": 55, "state": "closed", "merged": true, "html_url": "https://github.com/org/pub/pull/55"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/github", bytes.NewReader(body))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-Hub-Signature-256", signGitHubPayload("sec", body))
+	w := httptest.NewRecorder()
+	daemon.HandleGitHubWebhook(daemon.GitHubWebhookConfig{Secret: "sec", Store: store, Service: svc}).ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", w.Code)
+	}
+	svc.WaitRules()
+
+	chat.mu.Lock()
+	defer chat.mu.Unlock()
+	for _, want := range [][]string{{"is now unblocked", "wi_next", "wi_merged"}, {"has no active work", "wi_next"}} {
+		n := 0
+		for _, p := range chat.posts {
+			if !strings.HasPrefix(p, "wake-chan: ") || !strings.Contains(p, want[0]) {
+				continue
+			}
+			n++
+			for _, s := range want[1:] {
+				if !strings.Contains(p, s) {
+					t.Errorf("post %q doesn't name %s", p, s)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d posts with %q, want 1: %q", n, want[0], chat.posts)
+		}
 	}
 }

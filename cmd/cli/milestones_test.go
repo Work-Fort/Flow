@@ -123,6 +123,14 @@ func TestCLI_MilestonesAndItemPlanning(t *testing.T) {
 		t.Fatalf("links output = %q", out)
 	}
 
+	out = run("items", "unlink", "wi_x", "--adapter", "flow", "--type", "blocked_by", "--external-id", "wi_a")
+	if c := last(); c.method != http.MethodDelete || c.path != "/v1/items/wi_x/links" || c.query != "adapter=flow&external_id=wi_a&service_type=blocked_by" {
+		t.Fatalf("items unlink = %+v", c)
+	}
+	if !strings.Contains(out, "unlinked flow/blocked_by wi_a from wi_x") {
+		t.Fatalf("items unlink output = %q", out)
+	}
+
 	run("items", "create", "ins", "--title", "T", "--milestone", "mst_1", "--after", "wi_a")
 	wantBody(map[string]any{"after_item_id": "wi_a", "milestone_id": "mst_1", "priority": "normal", "title": "T"})
 	run("items", "create", "ins", "--title", "T", "--icebox")

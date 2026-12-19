@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+package postgres
+
+// This file is identical in the sqlite and postgres packages except for the
+// package clause: queries go through q().
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// itemLinkTx runs fn in a transaction that is serialised with every other
+// change of links between items, so concurrent links can't close a cycle
+// that neither sees alone.
+func (s *Store) itemLinkTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockMilestoneScope(ctx, tx, "work_item_links", "graph"); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// LinkWorkItems saves a link between two items in both directions.
+func (s *Store) LinkWorkItems(ctx context.Context, link *domain.ExternalLink) error {
+	if link.Adapter != domain.RuleLinkAdapter {
+		return fmt.Errorf("%w: links between items have the adapter %s", domain.ErrValidation, domain.RuleLinkAdapter)
+	}
+	if link.WorkItemID == link.ExternalID {
+		return fmt.Errorf("%w: an item can't be linked to itself", domain.ErrValidation)
+	}
+	return s.itemLinkTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range []string{link.WorkItemID, link.ExternalID} {
+			var one int
+			err := tx.QueryRowContext(ctx, q(`SELECT 1 FROM work_items WHERE id = ?`), id).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: work_item %s", domain.ErrNotFound, id)
+			}
+			if err != nil {
+				return fmt.Errorf("check linked work_item: %w", err)
+			}
+		}
+		if blocker, blocked, ok := link.BlockedPair(); ok {
+			g, err := blockGraph(ctx, tx)
+			if err != nil {
+				return err
+			}
+			// The link closes a cycle if the blocked item already blocks
+			// the blocker.
+			if path := g.Path(blocked, blocker); path != nil {
+				return fmt.Errorf("%w: %s can't block %s, the links would form a cycle: %s", domain.ErrValidation,
+					blocker, blocked, strings.Join(append(path, blocked), " blocks "))
+			}
+		}
+		if err := upsertExternalLink(ctx, tx, link); err != nil {
+			return err
+		}
+		inverse := link.Inverse()
+		return upsertExternalLink(ctx, tx, &inverse)
+	})
+}
+
+// DeleteExternalLink removes a link; one between items in both directions.
+func (s *Store) DeleteExternalLink(ctx context.Context, link *domain.ExternalLink) error {
+	return s.itemLinkTx(ctx, func(tx *sql.Tx) error {
+		links := []domain.ExternalLink{*link}
+		if link.Adapter == domain.RuleLinkAdapter {
+			links = append(links, link.Inverse())
+		}
+		var deleted int64
+		for _, l := range links {
+			res, err := tx.ExecContext(ctx, q(`DELETE FROM external_links
+				WHERE work_item_id = ? AND adapter = ? AND service_type = ? AND external_id = ?`),
+				l.WorkItemID, l.Adapter, l.ServiceType, l.ExternalID)
+			if err != nil {
+				return fmt.Errorf("delete external_link: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("delete external_link: %w", err)
+			}
+			deleted += n
+		}
+		if deleted == 0 {
+			return fmt.Errorf("%w: %s link %s of work_item %s to %s", domain.ErrNotFound, link.Adapter, link.ServiceType, link.WorkItemID, link.ExternalID)
+		}
+		return nil
+	})
+}
+
+// GetBlockGraph reads the blocking links between existing items.
+func (s *Store) GetBlockGraph(ctx context.Context) (*domain.BlockGraph, error) {
+	return blockGraph(ctx, s.db)
+}
+
+func blockGraph(ctx context.Context, db queryer) (*domain.BlockGraph, error) {
+	rows, err := db.QueryContext(ctx, q(`SELECT id, work_item_id, service_type, adapter, external_id, url
+		FROM external_links l WHERE adapter = ? AND service_type IN (?, ?)
+		AND EXISTS (SELECT 1 FROM work_items w WHERE w.id = l.external_id) ORDER BY id`),
+		domain.RuleLinkAdapter, domain.LinkTypeBlocks, domain.LinkTypeBlockedBy)
+	if err != nil {
+		return nil, fmt.Errorf("list blocking links: %w", err)
+	}
+	defer rows.Close()
+	links, err := scanExternalLinks(rows)
+	if err != nil {
+		return nil, err
+	}
+	return domain.NewBlockGraph(links), nil
+}

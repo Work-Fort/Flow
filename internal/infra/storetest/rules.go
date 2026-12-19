@@ -5,8 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,14 +25,14 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("get missing run: %v", err)
 	}
 	r := &domain.RuleRun{InstanceID: "ins_1", RuleKey: "r", EventID: "ev1", Trigger: domain.TriggerItemCreated, Depth: 2}
-	if ok, err := s.ClaimRuleRun(ctx, r); err != nil || !ok {
+	if ok, err := s.ClaimRuleRun(ctx, r, nil); err != nil || !ok {
 		t.Fatalf("first claim = %v, %v", ok, err)
 	}
 	for _, again := range []*domain.RuleRun{
 		{InstanceID: "ins_1", RuleKey: "r", EventID: "ev1"},
 		{InstanceID: "ins_1", RuleKey: "r", EventID: "ev1", Trigger: "schedule"},
 	} {
-		if ok, err := s.ClaimRuleRun(ctx, again); err != nil || ok {
+		if ok, err := s.ClaimRuleRun(ctx, again, nil); err != nil || ok {
 			t.Fatalf("second claim = %v, %v", ok, err)
 		}
 	}
@@ -39,7 +42,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		{InstanceID: "ins_1", RuleKey: "r2", EventID: "ev1"},
 		{InstanceID: "ins_1", RuleKey: "r", EventID: "ev2"},
 	} {
-		if ok, err := s.ClaimRuleRun(ctx, other); err != nil || !ok {
+		if ok, err := s.ClaimRuleRun(ctx, other, nil); err != nil || !ok {
 			t.Fatalf("claim %+v = %v, %v", other, ok, err)
 		}
 	}
@@ -55,7 +58,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 	if err != nil || got.Status != domain.RuleRunFailed || got.Attempts != 3 || got.Error != "target not found" || !slices.Equal(got.ItemIDs, []string{"wi_a", "wi_b"}) {
 		t.Fatalf("finished run = %+v, %v", got, err)
 	}
-	if ok, err := s.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: "ins_1", RuleKey: "r", EventID: "ev1"}); err != nil || ok {
+	if ok, err := s.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: "ins_1", RuleKey: "r", EventID: "ev1"}, nil); err != nil || ok {
 		t.Fatalf("claim after finish = %v, %v", ok, err)
 	}
 	if err := s.FinishRuleRun(ctx, &domain.RuleRun{InstanceID: "ins_9", RuleKey: "r", EventID: "x", Status: domain.RuleRunSucceeded}); !errors.Is(err, domain.ErrNotFound) {
@@ -66,23 +69,59 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("list = %d, %v", len(runs), err)
 	}
 
-	// Cooldowns: a rule fires for a subject at most once per cooldown.
-	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	claim := func(rule, subject string, at time.Time, want bool) {
+	// Cooldowns: a rule fires for a subject at most once per cooldown. Each
+	// claim is of its own event unless it names one.
+	t0 := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	claimFor := func(rule, subject, event string, at time.Duration, want bool) {
 		t.Helper()
-		if ok, err := s.ClaimRuleCooldown(ctx, "ins_1", rule, subject, at, time.Hour); err != nil || ok != want {
-			t.Fatalf("cooldown %s/%s at %s = %v, %v; want %v", rule, subject, at.Format(time.TimeOnly), ok, err, want)
+		run := &domain.RuleRun{InstanceID: "ins_cd", RuleKey: rule, EventID: event}
+		cd := &domain.RuleCooldown{Subject: subject, Now: t0.Add(at), Period: 6 * time.Hour}
+		_, before := s.GetRuleRun(ctx, "ins_cd", rule, event)
+		if ok, err := s.ClaimRuleRun(ctx, run, cd); err != nil || ok != want {
+			t.Fatalf("claim %s/%s of %s at %s = %v, %v; want %v", rule, subject, event, at, ok, err, want)
+		}
+		// A refused claim of a new event leaves no run.
+		if _, err := s.GetRuleRun(ctx, "ins_cd", rule, event); !want && errors.Is(before, domain.ErrNotFound) && !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("refused claim of %s left a run: %v", event, err)
 		}
 	}
-	claim("r", "wi_a", t0, true)
-	claim("r", "wi_a", t0.Add(59*time.Minute), false)
-	claim("r", "wi_b", t0.Add(time.Minute), true)
-	claim("r2", "wi_a", t0.Add(time.Minute), true)
-	claim("r", "", t0, true)
-	claim("r", "wi_a", t0.Add(time.Hour), true)
-	// The refused claim did not move the cooldown; the granted one did.
-	claim("r", "wi_a", t0.Add(119*time.Minute), false)
-	claim("r", "wi_a", t0.Add(2*time.Hour), true)
+	claimFor("r", "wi_a", "a1", 0, true)
+	claimFor("r", "wi_a", "a2", 6*time.Hour-time.Minute, false)
+	claimFor("r", "wi_b", "b1", time.Minute, true)
+	claimFor("r2", "wi_a", "a1", time.Minute, true)
+	claimFor("r", "", "none", 0, true)
+	// The refused claim did not move the cooldown, and its event can still
+	// fire; the granted one moved it.
+	claimFor("r", "wi_a", "a2", 6*time.Hour, true)
+	claimFor("r", "wi_a", "a3", 12*time.Hour-time.Minute, false)
+
+	// A sweep sends the same event again and again: once handled, it never
+	// touches the cooldown, so a new exit is not held back by it.
+	claimFor("worker_exited", "wi_w", "exit-0:00", 0, true)
+	claimFor("worker_exited", "wi_w", "exit-0:00", 6*time.Hour+15*time.Minute, false)
+	claimFor("worker_exited", "wi_w", "exit-6:30", 6*time.Hour+30*time.Minute, true)
+
+	// Of concurrent events for one subject, one fires.
+	var wg sync.WaitGroup
+	var fired atomic.Int32
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := s.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: "ins_cd", RuleKey: "race", EventID: fmt.Sprint("ev", i)},
+				&domain.RuleCooldown{Subject: "wi_a", Now: t0, Period: time.Hour})
+			if err != nil {
+				t.Errorf("concurrent claim: %v", err)
+			}
+			if ok {
+				fired.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if fired.Load() != 1 {
+		t.Errorf("%d concurrent events fired within one cooldown, want 1", fired.Load())
+	}
 
 	// Instance rules and accepts_items_from round-trip; nil leaves them.
 	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_r", Name: "t", Version: 1,
@@ -147,7 +186,7 @@ func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t 
 		if err != nil || r.Status != want.status || r.Trigger != domain.TriggerReleaseReady || r.Attempts != 1 {
 			t.Errorf("%s/%s after migration = %+v, %v", want.inst, want.ev, r, err)
 		}
-		if ok, err := again.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: want.inst, RuleKey: "release_hook", EventID: want.ev}); err != nil || ok {
+		if ok, err := again.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: want.inst, RuleKey: "release_hook", EventID: want.ev}, nil); err != nil || ok {
 			t.Errorf("%s/%s claimed again after migration: %v, %v", want.inst, want.ev, ok, err)
 		}
 	}

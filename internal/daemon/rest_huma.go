@@ -968,12 +968,6 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Attach or update an external forge link on a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *UpsertExternalLinkInput) (*ExternalLinkOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
-			return nil, err
-		}
-		if _, err := store.GetWorkItem(ctx, input.ID); err != nil {
-			return nil, mapDomainErr(err)
-		}
 		link := &domain.ExternalLink{
 			WorkItemID:  input.ID,
 			ServiceType: input.Body.ServiceType,
@@ -981,29 +975,27 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			ExternalID:  input.Body.ExternalID,
 			URL:         input.Body.URL,
 		}
-		// Links between work items of the reserved types blocks and
-		// blocked_by name an existing item and are kept both ways.
-		reverse := link.Adapter == domain.RuleLinkAdapter &&
-			(link.ServiceType == domain.LinkTypeBlocks || link.ServiceType == domain.LinkTypeBlockedBy)
-		if reverse {
-			if link.ExternalID == input.ID {
-				return nil, huma.Error422UnprocessableEntity("an item can't block itself")
-			}
-			if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, link.ExternalID)); err != nil {
-				return nil, err
-			}
-			if _, err := store.GetWorkItem(ctx, link.ExternalID); err != nil {
-				return nil, mapDomainErr(err)
-			}
+		_, _, blocking := link.BlockedPair()
+		ownCap, otherCap := itemLinkCapabilities(link)
+		if err := requireAuthz(ctx, authz, ownCap, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
 		}
-		if err := store.UpsertExternalLink(ctx, link); err != nil {
+		if _, err := store.GetWorkItem(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if reverse {
-			if err := store.UpsertExternalLink(ctx, &domain.ExternalLink{
-				WorkItemID: link.ExternalID, ServiceType: domain.InverseLinkType(link.ServiceType),
-				Adapter: domain.RuleLinkAdapter, ExternalID: input.ID,
-			}); err != nil {
+		if !blocking {
+			if err := store.UpsertExternalLink(ctx, link); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		} else {
+			// Blocking links name an existing item and are kept both ways.
+			if err := requireAuthz(ctx, authz, otherCap, authz.ResolveWorkItemProject(ctx, link.ExternalID)); err != nil {
+				return nil, err
+			}
+			if err := store.LinkWorkItems(ctx, link); err != nil {
+				if errors.Is(err, domain.ErrValidation) {
+					return nil, huma.Error422UnprocessableEntity(err.Error())
+				}
 				return nil, mapDomainErr(err)
 			}
 		}
@@ -1012,6 +1004,57 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Adapter: link.Adapter, ExternalID: link.ExternalID, URL: link.URL,
 		}}, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "delete-work-item-link",
+		Method:        http.MethodDelete,
+		Path:          "/v1/items/{id}/links",
+		Summary:       "Remove a link from a work item; a link between work items in both directions",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"WorkItems"},
+	}, func(ctx context.Context, input *DeleteExternalLinkInput) (*struct{}, error) {
+		link := &domain.ExternalLink{
+			WorkItemID: input.ID, ServiceType: input.ServiceType, Adapter: input.Adapter, ExternalID: input.ExternalID,
+		}
+		ownCap, otherCap := itemLinkCapabilities(link)
+		if link.Adapter == domain.RuleLinkAdapter {
+			_, err := store.GetWorkItem(ctx, link.ExternalID)
+			switch {
+			case errors.Is(err, domain.ErrNotFound):
+				// The other item is gone: only this one is left to protect.
+				ownCap, otherCap = "work_item:write", ""
+			case err != nil:
+				return nil, mapDomainErr(err)
+			}
+		}
+		if err := requireAuthz(ctx, authz, ownCap, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if otherCap != "" {
+			if err := requireAuthz(ctx, authz, otherCap, authz.ResolveWorkItemProject(ctx, link.ExternalID)); err != nil {
+				return nil, err
+			}
+		}
+		if err := store.DeleteExternalLink(ctx, link); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return nil, nil
+	})
+}
+
+// itemLinkCapabilities returns the capabilities a caller needs to add or
+// remove link: own on its work item and other on the item it names ("" when
+// it names none). A blocking link changes the blocked item, so that needs
+// write and the blocker only read, whichever of them the link is on.
+func itemLinkCapabilities(link *domain.ExternalLink) (own, other string) {
+	const read, write = "work_item:read", "work_item:write"
+	switch {
+	case link.Adapter != domain.RuleLinkAdapter:
+		return write, ""
+	case link.ServiceType == domain.LinkTypeBlocks:
+		return read, write
+	}
+	return write, read
 }
 
 func toDomainIntegrationConfigs(instID string, in []integrationConfigIO) []domain.IntegrationConfig {

@@ -90,6 +90,8 @@ type ruleEvent struct {
 	// ID identifies the event among the events of its trigger.
 	ID      string
 	Trigger string
+	// At is when the event happened, for cooldowns; zero is now.
+	At time.Time
 	// Fields are the event's fields (see domain.RuleEventFields).
 	Fields map[string]any
 	// Item is the event's source work item, if any.
@@ -107,6 +109,14 @@ func (ev *ruleEvent) subject() string {
 		return ev.Item.ID
 	}
 	return ev.Subject
+}
+
+// at returns when the event happened.
+func (ev *ruleEvent) at() time.Time {
+	if ev.At.IsZero() {
+		return time.Now().UTC()
+	}
+	return ev.At
 }
 
 // effectiveRules returns the instance's rules for trigger, with its presets
@@ -195,22 +205,17 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 		if !ok {
 			continue
 		}
-		if cd := r.CooldownDuration(); cd > 0 {
-			fresh, err := s.store.ClaimRuleCooldown(ctx, inst.ID, r.Key, ev.subject(), time.Now().UTC(), cd)
-			if err != nil {
-				return nil, err
-			}
-			if !fresh {
-				log.Debug("rules: rule in its cooldown; not run", "instance", inst.ID, "rule", r.Key, "event", ev.ID, "subject", ev.subject())
-				continue
-			}
-		}
 		run := &domain.RuleRun{InstanceID: inst.ID, RuleKey: r.Key, EventID: ev.ID, Trigger: ev.Trigger, Depth: depth}
-		claimed, err := s.store.ClaimRuleRun(ctx, run)
+		var cooldown *domain.RuleCooldown
+		if period := r.CooldownDuration(); period > 0 {
+			cooldown = &domain.RuleCooldown{Subject: ev.subject(), Now: ev.at(), Period: period}
+		}
+		claimed, err := s.store.ClaimRuleRun(ctx, run, cooldown)
 		if err != nil {
 			return nil, err
 		}
 		if !claimed {
+			log.Debug("rules: event already handled, or rule in its cooldown; not run", "instance", inst.ID, "rule", r.Key, "event", ev.ID, "subject", ev.subject())
 			continue
 		}
 		jobs = append(jobs, &ruleJob{rule: r, run: run, ev: ev, scope: scope,
@@ -771,7 +776,10 @@ func (s *Service) ruleLink(ctx context.Context, inst *domain.WorkflowInstance, s
 	}
 	typ := cmp.Or(l.Type, domain.DefaultRuleLinkType)
 	if err := s.LinkItems(ctx, from.ID, to.ID, typ); err != nil {
-		return "the link could not be saved", true, err
+		if errors.Is(err, domain.ErrValidation) {
+			return "the link was refused: " + mdCode(err.Error(), 300), false, err
+		}
+		return "the link could not be saved", ruleRetry(err), err
 	}
 	return "", false, nil
 }
@@ -1028,19 +1036,10 @@ func splitRuleList(s string) []string {
 }
 
 // LinkItems links two work items both ways with a link of type typ (adapter
-// flow); the reverse link has the inverse type (blocks <-> blocked_by).
+// flow); the reverse link has the inverse type (blocks <-> blocked_by). A
+// blocking link that would close a cycle is refused.
 func (s *Service) LinkItems(ctx context.Context, fromID, toID, typ string) error {
-	if fromID == toID {
-		return fmt.Errorf("%w: an item can't be linked to itself", domain.ErrValidation)
-	}
-	typ = cmp.Or(typ, domain.DefaultRuleLinkType)
-	for _, l := range []domain.ExternalLink{
-		{WorkItemID: fromID, ServiceType: typ, Adapter: domain.RuleLinkAdapter, ExternalID: toID},
-		{WorkItemID: toID, ServiceType: domain.InverseLinkType(typ), Adapter: domain.RuleLinkAdapter, ExternalID: fromID},
-	} {
-		if err := s.store.UpsertExternalLink(ctx, &l); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.store.LinkWorkItems(ctx, &domain.ExternalLink{
+		WorkItemID: fromID, ServiceType: cmp.Or(typ, domain.DefaultRuleLinkType), Adapter: domain.RuleLinkAdapter, ExternalID: toID,
+	})
 }

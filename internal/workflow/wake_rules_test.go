@@ -4,7 +4,9 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -227,6 +229,73 @@ func TestWake_StaleFiresOncePerSpell(t *testing.T) {
 	got := f.postsWith("STALE")
 	if len(got) != 1 || !strings.Contains(got[0], "STALE wi_r at review for 2h 0m (step)") {
 		t.Fatalf("stale posts = %v, want one for wi_r", got)
+	}
+}
+
+// A sweep that sends an event already handled again must not renew the
+// cooldown and hold back the next worker exit.
+func TestWake_HandledEventKeepsCooldown(t *testing.T) {
+	ctx := context.Background()
+	f := newRulesFixture(t)
+	inst := f.addInstance(t, "app", nil, domain.InstanceRule{
+		Key: "exited", On: domain.TriggerItemStale, After: "15m", Cooldown: "6h", When: `reason == "worker_exited"`,
+		Do: postAction("EXITED {{idle_since}}"),
+	})
+	w := f.newItem(t, "ins_app", "wi_w", "")
+	t0 := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	sweep := func(exit, at time.Duration, want int) {
+		t.Helper()
+		f.svc.fireStale(ctx, inst, rulesOn(inst, domain.TriggerItemStale), w, domain.StaleReasonWorkerExited, t0.Add(exit), t0.Add(at), nil)
+		f.svc.WaitRules()
+		if got := f.postsWith("EXITED"); len(got) != want {
+			t.Fatalf("posts at %s = %v, want %d", at, got, want)
+		}
+	}
+	second := 6*time.Hour + 30*time.Minute
+	sweep(0, 15*time.Minute, 1)
+	sweep(0, 6*time.Hour+15*time.Minute, 1)
+	sweep(second, second+15*time.Minute, 2)
+	// An exit within the cooldown is reported once the cooldown is over.
+	third := 8 * time.Hour
+	sweep(third, third+15*time.Minute, 2)
+	if _, err := f.store.GetRuleRun(ctx, inst.ID, "exited", "item.stale:wi_w:worker_exited:"+strconv.FormatInt(t0.Add(third).UnixMilli(), 10)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("run refused by the cooldown: %v, want none recorded", err)
+	}
+	sweep(third, second+6*time.Hour+15*time.Minute, 3)
+}
+
+func TestWake_RemovingTheLastBlockerMakesTheItemReady(t *testing.T) {
+	ctx := context.Background()
+	f := newRulesFixture(t)
+	f.addInstance(t, "app", nil, domain.InstanceRule{Key: "unblocked", On: domain.TriggerItemUnblocked, Do: postAction("UNBLOCKED {{item.id}}")})
+	f.newItem(t, "ins_app", "wi_a", "")
+	f.newItem(t, "ins_app", "wi_b", "")
+	ready := func(want ...string) {
+		t.Helper()
+		items, err := f.svc.readyItems(ctx, mustTemplate(t, f), wakeInstance(t, f, "ins_app"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, w := range items {
+			ids = append(ids, w.ID)
+		}
+		if !slices.Equal(ids, want) {
+			t.Fatalf("ready = %v, want %v", ids, want)
+		}
+	}
+	if err := f.svc.LinkItems(ctx, "wi_b", "wi_a", domain.LinkTypeBlockedBy); err != nil {
+		t.Fatal(err)
+	}
+	ready("wi_a")
+	if err := f.store.DeleteExternalLink(ctx, &domain.ExternalLink{WorkItemID: "wi_a", Adapter: domain.RuleLinkAdapter,
+		ServiceType: domain.LinkTypeBlocks, ExternalID: "wi_b"}); err != nil {
+		t.Fatal(err)
+	}
+	ready("wi_a", "wi_b")
+	f.svc.WaitRules()
+	if got := f.postsWith("UNBLOCKED"); len(got) != 0 {
+		t.Errorf("removing a link fired item.unblocked: %v", got)
 	}
 }
 

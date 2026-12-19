@@ -86,8 +86,14 @@ model) having to look.
 - **Blocking links** are work item links of adapter `flow` with type
   `blocks` (the external ID is the item it blocks) or `blocked_by` (the item
   blocking it). `flow items link <id> --adapter flow --type blocked_by
-  --external-id <blocker>` and the `link` rule action write the reverse link
-  too. A deleted blocker no longer blocks.
+  --external-id <blocker>` and the `link` rule action save both directions
+  together; `flow items unlink` with the same flags (`DELETE
+  /v1/items/{id}/links?adapter=flow&service_type=blocked_by&external_id=<blocker>`)
+  removes both, from either item. Both need `work_item:write` on the
+  **blocked** item and `work_item:read` on the blocker, whichever item the
+  command names. A link that would close a cycle is refused (422, naming the
+  items). An item whose last open blocker is unlinked is ready again, without
+  an `item.unblocked` event. A deleted blocker no longer blocks.
 - **`item.unblocked`** fires in the unblocked item's instance with the event
   fields `blocker`, `blocker_title`, `step` and `actor`.
 - **`item.stale`** rules need `after` (a duration such as `24h`). The event
@@ -100,7 +106,10 @@ model) having to look.
   activity or a new worker exit starts another.
 - **`cooldown`** (any rule, a duration from `1m` to `2160h`) is the least time
   between two runs of the rule for the same subject: the source item (for
-  `instance.idle`, the top ready item; without one, the instance).
+  `instance.idle`, the top ready item; without one, the instance). Only a run
+  starts it: an event already handled doesn't renew it. An event that comes
+  within the cooldown leaves no run; `item.stale` tries again on every sweep,
+  so it fires once the cooldown is over if the item is still stale.
 - **`restart_worker: {}`** restarts the source item's worker, at most once per
   stay of the item at its step, so a worker that keeps exiting is not
   restarted in a loop (a second attempt fails the run, which posts its
@@ -187,7 +196,7 @@ in the instance's channel instead.
 | `transition` | moves `item` (`source`, `created`, or `linked`: the items linked to the source, of `link_type`, that are at the transition's from-step) through `transition` (key or ID) |
 | `update_fields` | merges templated `fields` into `item` |
 | `post` | posts `text` to `channel` (default: `instance`'s channel), mentioning `mentions` (omitted: the instance's `notify_mentions`; `[]`: nobody) |
-| `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`; `blocks` and `blocked_by` write the inverse type back) |
+| `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`; `blocks` and `blocked_by` write the inverse type back, and one that would close a cycle fails the run) |
 | `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
 | `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count) and `attachment_ids` (a value may render to several IDs separated by commas or spaces) |
 

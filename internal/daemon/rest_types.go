@@ -416,6 +416,13 @@ type UpsertExternalLinkInput struct {
 	}
 }
 
+type DeleteExternalLinkInput struct {
+	ID          string `path:"id" doc:"Work item ID"`
+	Adapter     string `query:"adapter" required:"true" minLength:"1" doc:"Adapter name of the link (flow, combine, github)"`
+	ServiceType string `query:"service_type" required:"true" minLength:"1" doc:"Type of the link (blocks, blocked_by, related, pull_request, ...)"`
+	ExternalID  string `query:"external_id" required:"true" minLength:"1" doc:"External identifier of the link; for adapter flow, the other work item's ID"`
+}
+
 type UpdateWorkItemPRInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {

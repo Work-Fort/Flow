@@ -64,6 +64,19 @@ type WorkItemStore interface {
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)
 
 	UpsertExternalLink(ctx context.Context, link *ExternalLink) error
+	// LinkWorkItems saves a link between two items (adapter
+	// RuleLinkAdapter, the other item as external ID) in both directions
+	// or not at all. It returns ErrNotFound if an item is missing and
+	// ErrValidation for a self link, or for a blocks or blocked_by link
+	// that would close a cycle.
+	LinkWorkItems(ctx context.Context, link *ExternalLink) error
+	// DeleteExternalLink removes the link with the item, adapter, type and
+	// external ID of link; a link between items in both directions, however
+	// many are stored. It returns ErrNotFound if there is none.
+	DeleteExternalLink(ctx context.Context, link *ExternalLink) error
+	// GetBlockGraph returns the blocks/blocked_by links between existing
+	// items, including those stored in one direction only.
+	GetBlockGraph(ctx context.Context) (*BlockGraph, error)
 	ListExternalLinks(ctx context.Context, workItemID string) ([]ExternalLink, error)
 	FindWorkItemByExternalLink(ctx context.Context, adapter, serviceType, externalID string) (*WorkItem, error)
 	ListExternalLinksByAdapter(ctx context.Context, adapter, serviceType string) ([]ExternalLink, error)

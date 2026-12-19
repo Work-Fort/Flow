@@ -149,43 +149,6 @@ func readyPriority(p domain.Priority) int {
 	return 2
 }
 
-// blockGraph holds the blocks/blocked_by links between items.
-type blockGraph struct {
-	// blockers maps an item to the items blocking it.
-	blockers map[string][]string
-	// blocked maps an item to the items it blocks.
-	blocked map[string][]string
-}
-
-func (g *blockGraph) add(blocker, blocked string) {
-	if blocker == "" || blocked == "" || blocker == blocked || slices.Contains(g.blockers[blocked], blocker) {
-		return
-	}
-	g.blockers[blocked] = append(g.blockers[blocked], blocker)
-	g.blocked[blocker] = append(g.blocked[blocker], blocked)
-}
-
-// loadBlockGraph reads every blocks and blocked_by link between items. A link
-// written in one direction only counts as well.
-func (s *Service) loadBlockGraph(ctx context.Context) (*blockGraph, error) {
-	g := &blockGraph{blockers: map[string][]string{}, blocked: map[string][]string{}}
-	blocks, err := s.store.ListExternalLinksByAdapter(ctx, domain.RuleLinkAdapter, domain.LinkTypeBlocks)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range blocks {
-		g.add(l.WorkItemID, l.ExternalID)
-	}
-	blockedBy, err := s.store.ListExternalLinksByAdapter(ctx, domain.RuleLinkAdapter, domain.LinkTypeBlockedBy)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range blockedBy {
-		g.add(l.ExternalID, l.WorkItemID)
-	}
-	return g, nil
-}
-
 // itemFinality tells whether items are at a final step, caching templates.
 type itemFinality struct {
 	s     *Service
@@ -223,9 +186,9 @@ func (f *itemFinality) doneID(ctx context.Context, id string) (bool, *domain.Wor
 }
 
 // openBlockers returns the IDs of the items blocking id that are not done.
-func (s *Service) openBlockers(ctx context.Context, g *blockGraph, f *itemFinality, id string) ([]string, error) {
+func (s *Service) openBlockers(ctx context.Context, g *domain.BlockGraph, f *itemFinality, id string) ([]string, error) {
 	var open []string
-	for _, b := range g.blockers[id] {
+	for _, b := range g.Blockers[id] {
 		done, _, err := f.doneID(ctx, b)
 		if err != nil {
 			return nil, err
@@ -259,15 +222,15 @@ func (s *Service) emitWakeEvents(ctx context.Context, tmpl *domain.WorkflowTempl
 // emitUnblocked fires item.unblocked for every item that done (now at a final
 // step) was the last open blocker of.
 func (s *Service) emitUnblocked(ctx context.Context, done *domain.WorkItem, rec *domain.TransitionHistory) error {
-	g, err := s.loadBlockGraph(ctx)
+	g, err := s.store.GetBlockGraph(ctx)
 	if err != nil {
 		return err
 	}
-	if len(g.blocked[done.ID]) == 0 {
+	if len(g.Blocked[done.ID]) == 0 {
 		return nil
 	}
 	f := &itemFinality{s: s}
-	for _, id := range g.blocked[done.ID] {
+	for _, id := range g.Blocked[done.ID] {
 		isDone, w, err := f.doneID(ctx, id)
 		if err != nil {
 			return err
@@ -314,7 +277,7 @@ func (s *Service) readyItems(ctx context.Context, tmpl *domain.WorkflowTemplate,
 	if len(items) == 0 {
 		return nil, nil
 	}
-	g, err := s.loadBlockGraph(ctx)
+	g, err := s.store.GetBlockGraph(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +508,7 @@ func (s *Service) fireStale(ctx context.Context, inst *domain.WorkflowInstance, 
 	for k, v := range extra {
 		fields[k] = v
 	}
-	ev := ruleEvent{ID: fmt.Sprintf("item.stale:%s:%s:%d", w.ID, reason, since.UnixMilli()), Trigger: domain.TriggerItemStale, Item: w, Fields: fields}
+	ev := ruleEvent{ID: fmt.Sprintf("item.stale:%s:%s:%d", w.ID, reason, since.UnixMilli()), Trigger: domain.TriggerItemStale, At: now, Item: w, Fields: fields}
 	for _, r := range rules {
 		after := r.AfterDuration()
 		if after <= 0 || idle < after {
