@@ -242,6 +242,9 @@ type NexusJobStatus struct {
 	Artifacts          []NexusArtifact
 	ArtifactsCollected bool
 	ArtifactsRemoved   bool
+	// Links are the job's links (links.web: its page in the Nexus UI,
+	// absolute or relative to the Nexus URL).
+	Links map[string]string
 }
 
 // NexusJobs is the part of the Nexus job API Flow uses.

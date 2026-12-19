@@ -458,9 +458,181 @@ func TestNexus_ItemMovedOnIsNotMoved(t *testing.T) {
 	if w := f.itemNow(t); w.CurrentStepID != stepDev {
 		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepDev)
 	}
-	events, _ := f.store.ListAuditEventsByWorkflow(context.Background(), f.inst)
-	if !slices.ContainsFunc(events, func(e *domain.AuditEvent) bool { return e.Type == domain.AuditEventNexusTransitionSkipped }) {
-		t.Fatalf("no skip audited: %+v", events)
+	f.assertNoSideEffects(t)
+	j := f.job(t, "flow-wi_abc123-1")
+	if !j.Settled || j.ArtifactsPosted || j.ResultPosted || j.Transitioned {
+		t.Fatalf("job = %+v", j)
+	}
+	if !f.audited(t, domain.AuditEventNexusTransitionSkipped) {
+		t.Fatal("no skip audited")
+	}
+}
+
+// assertNoSideEffects fails if anything went to chat or an artifact was read.
+func (f *nexusFixture) assertNoSideEffects(t *testing.T) {
+	t.Helper()
+	if n := f.chat.all(); len(n) != 0 {
+		t.Fatalf("chat notices = %+v", n)
+	}
+	f.chat.mu.Lock()
+	uploads := len(f.chat.uploads)
+	f.chat.mu.Unlock()
+	f.nexus.mu.Lock()
+	opened := len(f.nexus.opened)
+	f.nexus.mu.Unlock()
+	if uploads != 0 || opened != 0 {
+		t.Fatalf("uploads = %d, artifacts opened = %d", uploads, opened)
+	}
+}
+
+func (f *nexusFixture) audited(t *testing.T, ty domain.AuditEventType) bool {
+	t.Helper()
+	events, err := f.store.ListAuditEventsByWorkflow(context.Background(), f.inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(events, func(e *domain.AuditEvent) bool { return e.Type == ty })
+}
+
+// wi_17306f4cf5a2: an unsettled ended job whose item was closed elsewhere
+// is settled at start without copying its artifacts or posting.
+func TestNexus_StartSkipsStaleUnsettledJobAfterItemLeftWaitStep(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	ctx := context.Background()
+	f.move(t, "trn_start")
+	const job = "flow-wi_abc123-1"
+	a := f.nexus.artifact(job, "app.apk", bytes.Repeat([]byte("x"), 512))
+	f.nexus.finish(job, "done", []domain.NexusArtifact{a})
+	// The end was stored but not handled, and the item was failed by hand.
+	if _, err := f.svc.updateNexusJob(ctx, job, func(j *domain.NexusJob) { j.State = "done" }); err != nil {
+		t.Fatal(err)
+	}
+	f.move(t, "trn_bad")
+	before := f.itemNow(t)
+	f.nexus.mu.Lock()
+	gets := f.nexus.getCalls
+	f.nexus.mu.Unlock()
+
+	f.svc.StartNexus(ctx)
+	f.svc.waitNexus()
+
+	f.assertNoSideEffects(t)
+	if f.nexus.getCalls != gets {
+		t.Fatalf("job read for artifacts: %d calls", f.nexus.getCalls-gets)
+	}
+	after := f.itemNow(t)
+	if after.CurrentStepID != stepBad || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("item changed: step %s updated %v -> %v", after.CurrentStepID, before.UpdatedAt, after.UpdatedAt)
+	}
+	if j := f.job(t, job); !j.Settled || j.ArtifactsPosted || j.ResultPosted || j.Transitioned {
+		t.Fatalf("job = %+v", j)
+	}
+	if !f.audited(t, domain.AuditEventNexusJobFinished) || !f.audited(t, domain.AuditEventNexusTransitionSkipped) {
+		t.Fatal("skip not audited")
+	}
+}
+
+func TestNexus_SupersededRunningJobDoesNotPostOrTransition(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.move(t, "trn_start")
+	const old, latest = "flow-wi_abc123-1", "flow-wi_abc123-2"
+	f.event(t, NexusEventStarted, old, "running", NexusEventData{})
+	f.move(t, "trn_back")
+	f.move(t, "trn_start")
+	if j := f.job(t, old); !j.Settled {
+		t.Fatalf("superseded running job 1 not settled: %+v", j)
+	}
+
+	a := f.nexus.artifact(old, "a.txt", []byte("late"))
+	f.event(t, NexusEventArtifactsReady, old, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{a}})
+	f.event(t, NexusEventFinished, old, "done", NexusEventData{})
+
+	f.assertNoSideEffects(t)
+	w := f.itemNow(t)
+	if w.CurrentStepID != stepBuild {
+		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepBuild)
+	}
+	if fields := decodeFieldsMap(w.Fields); fields["nexus_job_id"] != latest || fields["nexus_job_state"] != "pending" {
+		t.Fatalf("item fields = %v", fields)
+	}
+	if j := f.job(t, old); j.ArtifactsPosted || j.ResultPosted || j.Transitioned {
+		t.Fatalf("job 1 = %+v", j)
+	}
+	if j := f.job(t, latest); j.Settled {
+		t.Fatalf("job 2 = %+v", j)
+	}
+}
+
+func TestNexus_SyncDoesNotResubmitOrPostAfterItemMovedOn(t *testing.T) {
+	t.Run("submit_failed", func(t *testing.T) {
+		f := newNexusFixture(t, buildHook)
+		f.nexus.submitErr = errors.New("connection refused")
+		f.move(t, "trn_start")
+		f.move(t, "trn_back")
+		f.nexus.submitErr = nil
+		before := f.itemNow(t)
+		if _, moved, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil || moved || len(jobs) != 1 || !jobs[0].Settled {
+			t.Fatalf("sync = moved %t %+v, %v", moved, jobs, err)
+		}
+		if len(f.nexus.submitted) != 0 {
+			t.Fatalf("resubmitted: %v", f.nexus.submitted)
+		}
+		f.assertNoSideEffects(t)
+		if w := f.itemNow(t); w.CurrentStepID != stepDev || !w.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatalf("item changed: %+v", w)
+		}
+	})
+	t.Run("done", func(t *testing.T) {
+		f := newNexusFixture(t, buildHook)
+		f.move(t, "trn_start")
+		const job = "flow-wi_abc123-1"
+		a := f.nexus.artifact(job, "a.txt", []byte("late"))
+		f.nexus.finish(job, "done", []domain.NexusArtifact{a})
+		f.move(t, "trn_back")
+		before := f.itemNow(t)
+		if _, moved, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil || moved || len(jobs) != 1 || !jobs[0].Settled {
+			t.Fatalf("sync = moved %t %+v, %v", moved, jobs, err)
+		}
+		f.assertNoSideEffects(t)
+		if w := f.itemNow(t); w.CurrentStepID != stepDev || !w.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatalf("item changed: %+v", w)
+		}
+		if j := f.job(t, job); j.ResultPosted || j.Transitioned {
+			t.Fatalf("job = %+v", j)
+		}
+	})
+}
+
+func TestNexus_RESTLinksSetJobWebURL(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	const job = "flow-wi_abc123-1"
+	f.nexus.jobs[job] = &domain.NexusJobStatus{ID: job, State: "running", Build: true, Links: map[string]string{"web": "/ui/jobs/" + job}}
+	f.move(t, "trn_start") // 409: the job is read
+	want := "https://nexus.example:7070/ui/jobs/" + job
+	if got := f.job(t, job).WebURL; got != want {
+		t.Fatalf("web URL after submit = %q, want %q", got, want)
+	}
+	if got := stringField(f.itemNow(t).Fields, "nexus_job_url"); got != want {
+		t.Fatalf("nexus_job_url = %q", got)
+	}
+	f.nexus.mu.Lock()
+	f.nexus.jobs[job].Links = map[string]string{"web": "https://public.example/jobs/" + job}
+	f.nexus.mu.Unlock()
+	if _, _, _, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.job(t, job).WebURL; got != "https://public.example/jobs/"+job {
+		t.Fatalf("web URL after sync = %q", got)
+	}
+	// A status without links keeps the known URL.
+	f.nexus.mu.Lock()
+	f.nexus.jobs[job].Links = nil
+	f.nexus.mu.Unlock()
+	if _, _, _, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.job(t, job).WebURL; got != "https://public.example/jobs/"+job {
+		t.Fatalf("web URL after linkless sync = %q", got)
 	}
 }
 

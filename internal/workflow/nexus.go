@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -309,9 +308,10 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: record job: %w", err))
 		return
 	}
-	// The new job replaces the item's earlier jobs that never reached
-	// Nexus: sync must not submit their stale specs again.
-	s.settleSupersededNexusJobs(ctx, existing, job.Seq, domain.NexusJobSubmitFailed)
+	// The new job replaces all the item's earlier jobs: sync must not submit
+	// their stale specs again, and their late events must not post to chat or
+	// take a transition away from the new job.
+	s.settleSupersededNexusJobs(ctx, existing, job.Seq)
 	if job.State == domain.NexusJobSubmitFailed {
 		s.nexusSubmitFailed(ctx, inst, item, job, errors.New(job.Error))
 		return
@@ -337,6 +337,9 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 			j.State, j.Error = st.State, ""
 		}
 		j.Build = j.Build || st.Build
+		if w := nexusWebURL(st.Links, s.nexus.webBase); w != "" {
+			j.WebURL = w
+		}
 	})
 	if uerr != nil {
 		log.Warn("nexus job submitted but not recorded", "job", job.JobID, "err", uerr)
@@ -355,17 +358,13 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 }
 
 // settleSupersededNexusJobs marks settled the unsettled jobs in jobs that are
-// older than seq and in one of states: a newer job of the item replaced them.
-func (s *Service) settleSupersededNexusJobs(ctx context.Context, jobs []*domain.NexusJob, seq int, states ...string) {
+// older than seq, whatever their state: a newer job of the item replaced them.
+func (s *Service) settleSupersededNexusJobs(ctx context.Context, jobs []*domain.NexusJob, seq int) {
 	for _, j := range jobs {
-		if j.Settled || j.Seq >= seq || !slices.Contains(states, j.State) {
+		if j.Settled || j.Seq >= seq {
 			continue
 		}
-		if _, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) {
-			if !j.Settled && slices.Contains(states, j.State) {
-				j.Settled = true
-			}
-		}); err != nil {
+		if _, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { j.Settled = true }); err != nil {
 			log.Warn("superseded nexus job not settled", "job", j.JobID, "err", err)
 			continue
 		}
@@ -542,14 +541,39 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 	if err != nil {
 		return err
 	}
-	item, err := s.store.GetWorkItem(ctx, updated.WorkItemID)
-	if err == nil {
-		s.recordNexusOnItem(ctx, item, updated)
+	if updated.Settled {
+		// Handled already, or replaced by a newer job or left behind by
+		// its item: a late event changes nothing else.
+		return nil
+	}
+	if item, err := s.store.GetWorkItem(ctx, updated.WorkItemID); err == nil {
+		if _, stale, serr := s.nexusJobStale(ctx, item, updated); serr == nil && !stale {
+			s.recordNexusOnItem(ctx, item, updated)
+		}
 	}
 	if updated.ArtifactsKnown || domain.NexusJobTerminal(updated.State) {
+		// A stale job is settled there without side effects.
 		s.settleNexusJobAsync(ctx, jobID)
 	}
 	return nil
+}
+
+// nexusJobStale reports why the item no longer waits for the job j: it left
+// the job's step, or a newer job of the item replaced j. "" means it waits.
+func (s *Service) nexusJobStale(ctx context.Context, item *domain.WorkItem, j *domain.NexusJob) (string, bool, error) {
+	if item.CurrentStepID != j.WaitStepID {
+		return "the item no longer waits for the job", true, nil
+	}
+	jobs, err := s.store.ListNexusJobsByWorkItem(ctx, j.WorkItemID)
+	if err != nil {
+		return "", false, err
+	}
+	for _, other := range jobs {
+		if other.Seq > j.Seq {
+			return "a newer job of the item replaced it (" + other.JobID + ")", true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // applyNexusEvent changes the job record by an event. Events may come out of
@@ -582,7 +606,10 @@ func applyNexusEvent(j *domain.NexusJob, ev NexusEvent, base string) {
 
 // applyNexusStatus changes the job record by what Nexus says about the job
 // (sync).
-func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus) {
+func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus, base string) {
+	if w := nexusWebURL(st.Links, base); w != "" {
+		j.WebURL = w
+	}
 	j.Build = j.Build || st.Build
 	if !domain.NexusJobTerminal(j.State) || j.State == st.State {
 		j.State = st.State
@@ -674,6 +701,16 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 	}
 	terminal := domain.NexusJobTerminal(j.State)
 
+	// A job the item no longer waits for has no side effects: no artifact
+	// copy, no chat notice, no transition.
+	why, stale, err := s.nexusJobStale(ctx, item, j)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return s.settleStaleNexusJob(ctx, inst, item, j, why)
+	}
+
 	// A build that ended without job.artifacts_ready (or before it came):
 	// read the list from the job.
 	if terminal && j.Build && j.State == domain.NexusJobDone && !j.ArtifactsKnown {
@@ -726,6 +763,34 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 		}
 	}
 	return nil
+}
+
+// settleStaleNexusJob settles a job the item no longer waits for, recording
+// in the audit log that its outcome was not acted on.
+func (s *Service) settleStaleNexusJob(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, j *domain.NexusJob, why string) error {
+	terminal := domain.NexusJobTerminal(j.State)
+	log.Info("nexus job settlement skipped", "work_item", item.ID, "job", j.JobID, "state", j.State, "why", why)
+	if !j.Transitioned {
+		key := ""
+		if terminal {
+			key = j.OnFailure
+			if j.State == domain.NexusJobDone {
+				key = j.OnSuccess
+			}
+			s.recordAudit(ctx, inst, domain.AuditEvent{
+				Type: domain.AuditEventNexusJobFinished, WorkflowID: item.InstanceID,
+				Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": j.JobID, "state": j.State, "transition_key": key}),
+			})
+		}
+		if key != "" || (!terminal && (j.OnSuccess != "" || j.OnFailure != "")) {
+			s.recordAudit(ctx, inst, domain.AuditEvent{
+				Type: domain.AuditEventNexusTransitionSkipped, WorkflowID: item.InstanceID,
+				Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": j.JobID, "transition_key": key, "reason": why}),
+			})
+		}
+	}
+	_, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { j.Settled = true })
+	return err
 }
 
 // nexusPermanent reports whether a transition error will not go away by
@@ -1074,10 +1139,19 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 	}
 	// Only the item's latest job is submitted again; older ones that never
 	// reached Nexus were replaced by it.
-	s.settleSupersededNexusJobs(ctx, jobs, maxSeq, domain.NexusJobSubmitFailed, domain.NexusJobSubmitting)
+	s.settleSupersededNexusJobs(ctx, jobs, maxSeq)
 	var errs []error
 	for _, j := range jobs {
 		if j.Settled {
+			continue
+		}
+		if item.CurrentStepID != j.WaitStepID {
+			// The item moved on: the job is not submitted again and its
+			// state is not copied to the item; it is settled without
+			// side effects.
+			if err := s.runSettle(context.WithoutCancel(ctx), j.JobID, false); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
+			}
 			continue
 		}
 		if j.State == domain.NexusJobSubmitFailed || j.State == domain.NexusJobSubmitting {
@@ -1093,7 +1167,7 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 			errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
 			continue
 		}
-		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st) })
+		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st, s.nexus.webBase) })
 		if err != nil {
 			errs = append(errs, err)
 			continue

@@ -30,7 +30,7 @@ func TestClient(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"j1","state":"pending","spec":{"build":{"profile":"go"}},"run":{},"spans":[]}`))
+		_, _ = w.Write([]byte(`{"id":"j1","state":"pending","links":{"web":"/ui/#/jobs/j1"},"spec":{"build":{"profile":"go"}},"run":{},"spans":[]}`))
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		auth(r)
@@ -38,7 +38,7 @@ func TestClient(t *testing.T) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"j1","state":"failed","error":"step_failed","spec":{"build":{}},
+		_, _ = w.Write([]byte(`{"id":"j1","state":"failed","error":"step_failed","links":{"web":"https://nexus.example/ui/j1"},"spec":{"build":{}},
 			"run":{"error_detail":"exit 2","build":{"commit":"abc","collected":true,
 			"artifacts":[{"name":"bin/a","bytes":3,"sha256":"ff"}]}}}`))
 	})
@@ -75,6 +75,9 @@ func TestClient(t *testing.T) {
 	if err != nil || st.ID != "j1" || st.State != "pending" || !st.Build {
 		t.Fatalf("submit = %+v, %v", st, err)
 	}
+	if st.Links["web"] != "/ui/#/jobs/j1" {
+		t.Fatalf("submit links = %v", st.Links)
+	}
 	if _, err := c.SubmitJob(ctx, json.RawMessage(`{"id":"taken"}`)); !errors.Is(err, domain.ErrAlreadyExists) {
 		t.Fatalf("submit taken: %v", err)
 	}
@@ -82,6 +85,9 @@ func TestClient(t *testing.T) {
 	if err != nil || st.State != "failed" || st.Error != "step_failed" || st.ErrorDetail != "exit 2" ||
 		!st.ArtifactsCollected || len(st.Artifacts) != 1 || st.Artifacts[0].Name != "bin/a" {
 		t.Fatalf("get = %+v, %v", st, err)
+	}
+	if st.Links["web"] != "https://nexus.example/ui/j1" {
+		t.Fatalf("get links = %v", st.Links)
 	}
 	if _, err := c.GetJob(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("get missing: %v", err)
