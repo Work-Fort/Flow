@@ -30,6 +30,8 @@ func RunMilestones(t *testing.T, open func(t *testing.T) domain.Store) {
 	t.Run("ConcurrentScopeWrites", func(t *testing.T) { testMilestoneConcurrentScopeWrites(t, newPlan(t, open(t))) })
 	t.Run("InstanceIsolatedRanks", func(t *testing.T) { testInstanceIsolatedRanks(t, newPlan(t, open(t))) })
 	t.Run("AtomicPlacement", func(t *testing.T) { testAtomicPlacement(t, newPlan(t, open(t))) })
+	t.Run("Links", func(t *testing.T) { testMilestoneLinks(t, newPlan(t, open(t))) })
+	t.Run("ConcurrentLinks", func(t *testing.T) { testMilestoneConcurrentLinks(t, newPlan(t, open(t))) })
 }
 
 // plan is a store with a two-step template (todo -> done) and three
@@ -279,10 +281,10 @@ func testMilestoneComplete(t *testing.T, open func(t *testing.T) domain.Store) {
 			t.Fatalf("milestone = %+v", res.Milestone)
 		}
 		wantEq(t, "active", p.order(domain.MilestoneScopeProject, "prjA", domain.MilestoneStatusActive), []string{"b", "c"})
-		items, err := p.s.ListMilestoneItems(p.ctx, b.ID)
+		items, err := p.s.ListMilestoneItems(p.ctx, b.ID, false)
 		must(t, err)
 		wantEq(t, "b items", p.ids(items), []string{open2.ID, open1.ID, bOld.ID})
-		left, err := p.s.ListMilestoneItems(p.ctx, a.ID)
+		left, err := p.s.ListMilestoneItems(p.ctx, a.ID, false)
 		must(t, err)
 		wantEq(t, "a items", p.ids(left), []string{done.ID})
 		gotIce, _ := p.s.GetWorkItem(p.ctx, ice.ID)
@@ -665,7 +667,7 @@ func testAtomicPlacement(t *testing.T, p *plan) {
 	// Before an item of the new item's milestone works.
 	w := &domain.WorkItem{ID: "wi_first", InstanceID: "insA", Title: "x", CurrentStepID: "stp_m_todo", MilestoneID: m.ID}
 	must(t, p.s.CreatePlacedWorkItem(p.ctx, w, &domain.WorkItemPlacement{BeforeItemID: inM.ID}))
-	items, err := p.s.ListMilestoneItems(p.ctx, m.ID)
+	items, err := p.s.ListMilestoneItems(p.ctx, m.ID, false)
 	must(t, err)
 	wantEq(t, "placed first", p.ids(items), []string{w.ID, inM.ID})
 

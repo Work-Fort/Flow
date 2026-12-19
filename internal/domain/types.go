@@ -369,6 +369,9 @@ const (
 	AuditEventMilestoneCompleted AuditEventType = "milestone_completed"
 	AuditEventMilestoneReordered AuditEventType = "milestone_reordered"
 	AuditEventMilestoneDeleted   AuditEventType = "milestone_deleted"
+	// Link events name the parent milestone and the child milestone.
+	AuditEventMilestoneLinked   AuditEventType = "milestone_linked"
+	AuditEventMilestoneUnlinked AuditEventType = "milestone_unlinked"
 
 	// AuditEventGateCardPosted: Flow posted a gate card; superseded
 	// cards are named in the payload.

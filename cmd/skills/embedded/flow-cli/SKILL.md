@@ -63,14 +63,17 @@ flow milestones list [--scope project --scope-id <project>] [--status active]
 flow milestones activate <milestone-id> [--position 1]   # default: last active; never demotes the others
 flow milestones reorder <id>... --scope project --scope-id <project> [--status planned]  # every active (or planned) milestone of the scope
 flow milestones complete <milestone-id> [--carry-over <id>] [--promote-next | --no-promote]
-flow milestones items <milestone-id>                      # across instances, by rank
+flow milestones items <milestone-id> [--direct]           # across instances, by rank; includes linked milestones' items unless --direct
+flow milestones link <parent-id> <child-id>               # roll a milestone of any scope up into a parent (e.g. org GA -> project GA)
+flow milestones unlink <parent-id> <child-id>
+flow milestones links <milestone-id>                      # direct parents and children
 flow milestones update <milestone-id> --name "..." | delete <milestone-id>
 flow items create <instance> --title T --milestone <id> [--before <item> | --after <item>]
 flow items update <item> --icebox | --unicebox | --milestone <id> | --clear-milestone | --before <item> | --after <item>
 flow items list <instance> [--active | --horizon planned|unassigned|icebox|all] [--milestone <id>] [--include-icebox]
 ```
 
-`complete` moves the milestone's open items (not at a final step) to the top of `--carry-over`, by default the next active milestone of the scope, else the first planned one, else the unassigned backlog. It promotes the first planned milestone only when no active one remains, unless `--promote-next` or `--no-promote` says otherwise. Icebox items never have a milestone and are never moved; an icebox item cannot enter an `in_progress` step until it is taken out (`--unicebox`). Templates can guard on `item.milestone_status`, `item.milestone_position`, `item.milestone_key`, `item.bucket` and `item.rank`. Project milestones need `work_item:read`/`work_item:write` on their project; team and org milestones need them on `*`.
+`complete` moves the milestone's open items (not at a final step) to the top of `--carry-over`, by default the next active milestone of the scope, else the first planned one, else the unassigned backlog. It promotes the first planned milestone only when no active one remains, unless `--promote-next` or `--no-promote` says otherwise. Icebox items never have a milestone and are never moved; an icebox item cannot enter an `in_progress` step until it is taken out (`--unicebox`). Templates can guard on `item.milestone_status`, `item.milestone_position`, `item.milestone_key`, `item.bucket` and `item.rank`. Project milestones need `work_item:read`/`work_item:write` on their project; team and org milestones need them on `*`. Linked milestones keep their own scope, cutline and items: a parent's `items` list adds the items of every milestone linked below it (transitively, each once), showing only items you may read; completing a parent carries over only its own items. Linking needs `work_item:write` on the parent and `work_item:read` on the child; cycles are refused.
 
 ## Ephemeral Workers
 

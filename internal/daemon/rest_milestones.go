@@ -72,6 +72,27 @@ type CompleteMilestoneInput struct {
 	}
 }
 
+type MilestoneLinksOutput struct {
+	Body *domain.MilestoneLinks
+}
+
+type ListMilestoneItemsInput struct {
+	ID            string `path:"id" doc:"Milestone ID"`
+	IncludeLinked bool   `query:"include_linked" default:"true" doc:"Include the items of every milestone linked below this one, transitively (default true); false lists only the milestone's own items"`
+}
+
+type LinkMilestoneInput struct {
+	ID   string `path:"id" doc:"Parent milestone ID"`
+	Body struct {
+		ChildMilestoneID string `json:"child_milestone_id" doc:"Milestone to link below the parent; any scope" minLength:"1"`
+	}
+}
+
+type UnlinkMilestoneInput struct {
+	ID      string `path:"id" doc:"Parent milestone ID"`
+	ChildID string `path:"child_id" doc:"Linked child milestone ID"`
+}
+
 type ReorderMilestonesInput struct {
 	Body struct {
 		ScopeType    string   `json:"scope_type" doc:"Scope type" enum:"project,team,org"`
@@ -316,25 +337,94 @@ func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Ser
 		OperationID: "list-milestone-items",
 		Method:      http.MethodGet,
 		Path:        "/v1/milestones/{id}/items",
-		Summary:     "List the work items of a milestone across instances, by rank",
+		Summary:     "List the work items of a milestone and (by default) of every milestone linked below it, across instances, by rank",
 		Tags:        []string{"Milestones"},
-	}, func(ctx context.Context, input *IDPathInput) (*WorkItemListOutput, error) {
+	}, func(ctx context.Context, input *ListMilestoneItemsInput) (*WorkItemListOutput, error) {
 		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:read"); err != nil {
 			return nil, err
 		}
-		items, err := store.ListMilestoneItems(ctx, input.ID)
+		items, err := store.ListMilestoneItems(ctx, input.ID, input.IncludeLinked)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		resp := make([]workItemResponse, 0, len(items))
 		for _, w := range items {
-			// Org and team milestones span projects: skip items the caller
-			// cannot read.
+			// Org and team milestones and linked milestones span projects:
+			// skip items the caller cannot read.
 			if requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, w.InstanceID)) != nil {
 				continue
 			}
 			resp = append(resp, workItemToResponse(w))
 		}
 		return &WorkItemListOutput{Body: resp}, nil
+	})
+
+	// readableLinks lists the milestones linked to id that the caller may
+	// read.
+	readableLinks := func(ctx context.Context, id string) (*MilestoneLinksOutput, error) {
+		children, parents, err := store.ListLinkedMilestones(ctx, id)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		readable := func(list []*domain.Milestone) []*domain.Milestone {
+			out := make([]*domain.Milestone, 0, len(list))
+			for _, m := range list {
+				if requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)) == nil {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+		return &MilestoneLinksOutput{Body: &domain.MilestoneLinks{Children: readable(children), Parents: readable(parents)}}, nil
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-milestone-links",
+		Method:      http.MethodGet,
+		Path:        "/v1/milestones/{id}/links",
+		Summary:     "List the milestones directly linked below (children) and above (parents) a milestone",
+		Tags:        []string{"Milestones"},
+	}, func(ctx context.Context, input *IDPathInput) (*MilestoneLinksOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:read"); err != nil {
+			return nil, err
+		}
+		return readableLinks(ctx, input.ID)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "link-milestone",
+		Method:        http.MethodPost,
+		Path:          "/v1/milestones/{id}/links",
+		Summary:       "Link a child milestone of any scope below a milestone; its items roll up into the parent",
+		DefaultStatus: http.StatusCreated,
+		Tags:          []string{"Milestones"},
+	}, func(ctx context.Context, input *LinkMilestoneInput) (*MilestoneLinksOutput, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.Body.ChildMilestoneID, "work_item:read"); err != nil {
+			return nil, err
+		}
+		if err := svc.LinkMilestone(ctx, input.ID, input.Body.ChildMilestoneID, resolveActorFromContext(ctx, "")); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return readableLinks(ctx, input.ID)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "unlink-milestone",
+		Method:        http.MethodDelete,
+		Path:          "/v1/milestones/{id}/links/{child_id}",
+		Summary:       "Remove the link of a child milestone below a milestone",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"Milestones"},
+	}, func(ctx context.Context, input *UnlinkMilestoneInput) (*struct{}, error) {
+		if _, err := loadMilestoneAuthorized(ctx, store, authz, input.ID, "work_item:write"); err != nil {
+			return nil, err
+		}
+		if err := svc.UnlinkMilestone(ctx, input.ID, input.ChildID, resolveActorFromContext(ctx, "")); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return nil, nil
 	})
 }
