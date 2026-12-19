@@ -22,13 +22,13 @@ import {
 } from '../lib/approval-fields';
 import { formatDateTime } from '../lib/datetime';
 import { ScheduledWakes } from './scheduled-wakes';
+import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { eventValue, listen } from '../lib/events';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
 import { fetchTemplate, gateWakeFields, outgoingTransitions, requiresReason, stepName } from '../stores/templates';
 import {
-  createWorkItemHistoryStore,
   PRIORITIES,
   workItemsAPI,
   type ExternalLink,
@@ -109,7 +109,6 @@ export function WorkItemDetail(props: Props) {
     }
   );
   const [milestones] = createResource(() => instance() ?? undefined, (inst) => fetchInstanceMilestones(inst));
-  const { history } = createWorkItemHistoryStore(() => item()?.id ?? null, () => item()?.current_step_id);
 
   const principals = usePrincipals();
   const config = createMemo(() => mergeUIConfig(parseUIConfig(instance()?.ui_config), parseUIConfig(template()?.ui_config)));
@@ -311,6 +310,10 @@ export function WorkItemDetail(props: Props) {
             <Show when={iced()}>
               {' '}
               <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
+            </Show>
+            <Show when={item()!.sharkfin}>
+              {' '}
+              <SharkfinButton link={item()!.sharkfin} />
             </Show>
             <Show when={belowCutline()}>
               {' '}
@@ -720,42 +723,13 @@ export function WorkItemDetail(props: Props) {
           </void-section>
         </Show>
 
-        <void-section aria-label="Transition history">
-          <void-section-head>
-            <h2>History</h2>
-          </void-section-head>
-          <Show when={history.loading && !history()}>
-            <void-skeleton shape="text" />
-          </Show>
-          <Show
-            when={(history() ?? []).length > 0}
-            fallback={
-              <Show when={!history.loading}>
-                <void-empty size="sm">
-                  <p>No transitions yet.</p>
-                </void-empty>
-              </Show>
-            }
-          >
-            <void-rows>
-              <For each={history()!}>
-                {(entry) => (
-                  <void-row>
-                    <void-row-text>
-                      <span>{sName(entry.from_step_id)} → {sName(entry.to_step_id)}</span>
-                      <span data-void-type="caption">
-                        {entry.triggered_by}
-                        {entry.reason ? ` — ${entry.reason}` : ''}
-                      </span>
-                    </void-row-text>
-                    <span data-void-type="caption">
-                      <time datetime={entry.timestamp} title={entry.timestamp}>{formatDateTime(entry.timestamp)}</time>
-                    </span>
-                  </void-row>
-                )}
-              </For>
-            </void-rows>
-          </Show>
+        <void-section aria-label="Media and activity">
+          <WorkItemActivity
+            itemId={item()!.id}
+            version={`${item()!.updated_at}|${item()!.current_step_id}`}
+            directory={principals()}
+            stepName={sName}
+          />
         </void-section>
       </Show>
     </>
