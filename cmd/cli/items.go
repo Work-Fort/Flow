@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 type externalLinkVM struct {
@@ -473,6 +475,10 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 	return cmd
 }
 
+// itemsSyncTimeout is longer than Flow may take to sync Nexus jobs, which
+// includes copying their artifacts.
+const itemsSyncTimeout = workflow.NexusSyncBudget + 30*time.Second
+
 func newItemsSyncCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "sync <item-id>",
@@ -487,7 +493,7 @@ transition taken, as its webhook events would have done. Otherwise the linked
 GitHub pull request is read.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			client, err := opts.apiClient(c)
+			client, err := opts.apiClientTimeout(c, itemsSyncTimeout)
 			if err != nil {
 				return err
 			}

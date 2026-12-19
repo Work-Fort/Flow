@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ var nexusRetryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * t
 
 // nexusArtifactTimeout bounds the copy of one artifact.
 const nexusArtifactTimeout = 10 * time.Minute
+
+// NexusSyncBudget is how long a request that syncs an item's Nexus jobs may
+// take to answer: a settle copies artifacts, each within nexusArtifactTimeout.
+const NexusSyncBudget = nexusArtifactTimeout + 30*time.Second
 
 // nexusSubmitTimeout bounds a job submit.
 const nexusSubmitTimeout = 30 * time.Second
@@ -304,6 +309,9 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: record job: %w", err))
 		return
 	}
+	// The new job replaces the item's earlier jobs that never reached
+	// Nexus: sync must not submit their stale specs again.
+	s.settleSupersededNexusJobs(ctx, existing, job.Seq, domain.NexusJobSubmitFailed)
 	if job.State == domain.NexusJobSubmitFailed {
 		s.nexusSubmitFailed(ctx, inst, item, job, errors.New(job.Error))
 		return
@@ -343,6 +351,25 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 	if domain.NexusJobTerminal(updated.State) {
 		// A job that had already ended (a submit repeated after its end).
 		s.settleNexusJobAsync(ctx, job.JobID)
+	}
+}
+
+// settleSupersededNexusJobs marks settled the unsettled jobs in jobs that are
+// older than seq and in one of states: a newer job of the item replaced them.
+func (s *Service) settleSupersededNexusJobs(ctx context.Context, jobs []*domain.NexusJob, seq int, states ...string) {
+	for _, j := range jobs {
+		if j.Settled || j.Seq >= seq || !slices.Contains(states, j.State) {
+			continue
+		}
+		if _, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) {
+			if !j.Settled && slices.Contains(states, j.State) {
+				j.Settled = true
+			}
+		}); err != nil {
+			log.Warn("superseded nexus job not settled", "job", j.JobID, "err", err)
+			continue
+		}
+		j.Settled = true
 	}
 }
 
@@ -1041,6 +1068,13 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 	if err != nil {
 		return nil, false, nil, err
 	}
+	maxSeq := 0
+	for _, j := range jobs {
+		maxSeq = max(maxSeq, j.Seq)
+	}
+	// Only the item's latest job is submitted again; older ones that never
+	// reached Nexus were replaced by it.
+	s.settleSupersededNexusJobs(ctx, jobs, maxSeq, domain.NexusJobSubmitFailed, domain.NexusJobSubmitting)
 	var errs []error
 	for _, j := range jobs {
 		if j.Settled {
@@ -1066,7 +1100,9 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 		}
 		s.recordNexusOnItem(ctx, item, updated)
 		if updated.ArtifactsKnown || domain.NexusJobTerminal(updated.State) {
-			if err := s.runSettle(ctx, j.JobID, false); err != nil {
+			// A caller that goes away must not stop a settle half way (an
+			// artifact copy is bounded by nexusArtifactTimeout).
+			if err := s.runSettle(context.WithoutCancel(ctx), j.JobID, false); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
 			}
 		}
