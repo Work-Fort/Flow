@@ -359,6 +359,8 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			waiting, starting = WorkerStateStartPending, true
 		case q.WaitingFor == domain.SpawnWaitBudget:
 			waiting = WorkerStateWaitingBudget
+		case q.WaitingFor == domain.SpawnWaitDevice:
+			waiting = WorkerStateWaitingDevice
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {

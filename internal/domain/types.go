@@ -301,6 +301,11 @@ const (
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
 	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	// AuditEventRemoteDeviceAttached and AuditEventRemoteDeviceReleased record
+	// the remote devices Nexus leased to a worker VM or job, and their release
+	// when it stopped.
+	AuditEventRemoteDeviceAttached AuditEventType = "remote_device_attached"
+	AuditEventRemoteDeviceReleased AuditEventType = "remote_device_released"
 	// AuditEventWorkCheckOverridden records a transition committed without
 	// its require_commits check, with the reason given.
 	AuditEventWorkCheckOverridden AuditEventType = "work_check_overridden"
@@ -456,6 +461,9 @@ const (
 	// SpawnWaitBudget waits until a routing candidate has quota again
 	// (NextRetryAt is when Allot expects it).
 	SpawnWaitBudget SpawnWait = "budget"
+	// SpawnWaitDevice waits until a remote device that is leased to someone
+	// else is free (Nexus answered 409).
+	SpawnWaitDevice SpawnWait = "device"
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.

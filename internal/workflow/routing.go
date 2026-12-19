@@ -36,6 +36,10 @@ const (
 // waits until a routing candidate has quota again.
 const WorkerStateWaitingBudget = "waiting_for_budget"
 
+// WorkerStateWaitingDevice is the WorkerInfo state of a work item whose worker
+// waits for a remote device that is leased to someone else.
+const WorkerStateWaitingDevice = "waiting_for_device"
+
 // maxRoutingFailovers bounds how many candidates in a row one item may use up
 // before it waits for a quota reset instead of moving on at once.
 const maxRoutingFailovers = 8
@@ -85,18 +89,7 @@ func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowI
 	if r == nil || r.Resolver == nil || (cfg.Routing != nil && !*cfg.Routing) || s.workersNeedProvider() {
 		return ""
 	}
-	if a := strings.TrimSpace(cfg.RoutingAgent); a != "" {
-		return a
-	}
-	if len(cfg.WorkerIdentity) == 1 {
-		if a := strings.TrimSpace(cfg.WorkerIdentity[0]); a != "" {
-			return a
-		}
-	}
-	if repo := workerRepo(cfg, inst, item); repo != "" {
-		return repo + "-dev"
-	}
-	return ""
+	return workerPrincipal(cfg, inst, item)
 }
 
 // routeSpec chooses the candidate a worker starts on and applies it to spec.

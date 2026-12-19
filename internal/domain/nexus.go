@@ -22,9 +22,13 @@ const (
 	// NexusJobSubmitFailed: Nexus refused the job or could not be reached.
 	// `flow items sync` submits it again under the same ID.
 	NexusJobSubmitFailed = "submit_failed"
-	NexusJobDone         = "done"
-	NexusJobFailed       = "failed"
-	NexusJobCancelled    = "cancelled"
+	// NexusJobWaitingDevice: Nexus answered 409 because the job's remote
+	// device is leased to someone else. Flow submits the job again by
+	// itself, with a growing delay, while the item waits in its step.
+	NexusJobWaitingDevice = "waiting_for_device"
+	NexusJobDone          = "done"
+	NexusJobFailed        = "failed"
+	NexusJobCancelled     = "cancelled"
 )
 
 // Nexus job labels Flow sets on every job it submits.
@@ -249,6 +253,9 @@ type NexusJobStatus struct {
 	// Links are the job's links (links.web: its page in the Nexus UI,
 	// absolute or relative to the Nexus URL).
 	Links map[string]string
+	// RemoteDevices are the leases of the job's remote devices, as far as
+	// Nexus reports them.
+	RemoteDevices []RemoteDeviceLease
 }
 
 // NexusJobs is the part of the Nexus job API Flow uses.

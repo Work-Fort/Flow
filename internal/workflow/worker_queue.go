@@ -132,6 +132,9 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 	} else if errors.As(cause, &budget) {
 		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitBudget, budget.Error(), budget.retryAt(now)
+	} else if errors.Is(cause, domain.ErrRemoteDeviceBusy) {
+		q.WaitingFor = domain.SpawnWaitDevice
+		s.noteSpawnAttempt(q, cause)
 	} else if cause != nil {
 		s.noteSpawnAttempt(q, cause)
 	}
@@ -227,6 +230,11 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 		s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
 			"⏳ Flow worker for %s is waiting: %s. Flow starts it again at %s, when quota is expected back; no action is needed.%s\nStatus: `flow items worker inspect %s` · Start now: `flow items worker restart %s`",
 			itemLabel(item), q.LastError, q.NextRetryAt.UTC().Format(time.RFC3339), kept, item.ID, item.ID))
+		return
+	case domain.SpawnWaitDevice:
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: its remote device is leased to someone else (%s). Flow tries again on its next worker start passes; this notice is not repeated.\nStatus: `flow items worker inspect %s`",
+			itemLabel(item), truncate(q.LastError, 300), item.ID))
 		return
 	case domain.SpawnWaitProvider:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
@@ -342,6 +350,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		}
 		if q.WaitingFor == domain.SpawnWaitBudget && q.NextRetryAt.After(s.workers.now()) {
 			continue // no quota before then; it holds nobody back
+		}
+		if q.WaitingFor == domain.SpawnWaitDevice && q.NextRetryAt.After(s.workers.now()) {
+			continue // its device is busy; it holds nobody back either
 		}
 		if s.waitsForProvider(ctx, q, blocked) {
 			continue
@@ -500,6 +511,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		}
 		err = routeErr
 	}
+	if err == nil {
+		spec, err = s.withRemoteDevices(ctx, spec)
+	}
 	var h domain.WorkerHandle
 	var removeErr error
 	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr == nil {
@@ -527,6 +541,20 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			Payload: mustMarshalJSON(map[string]any{"work_item_id": q.WorkItemID, "transition_id": "", "error": err.Error()})})
 	}
 	switch {
+	case errors.Is(err, domain.ErrRemoteDeviceBusy):
+		// Temporary: wait and try again, with one notice for the item.
+		if q.WaitingFor != domain.SpawnWaitDevice {
+			q.WaitingFor, q.Notified = domain.SpawnWaitDevice, false
+		}
+		q.ExcludedCandidates = base.ExcludedCandidates
+		s.noteSpawnAttempt(q, err)
+		log.Info("worker start waits for its remote device", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "err", err)
+		storeCtx := context.WithoutCancel(ctx)
+		if uerr := s.store.UpdateQueuedSpawn(storeCtx, q); uerr != nil {
+			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
+		}
+		s.notifyWaiting(storeCtx, q)
+		return spawnDropped // holds nobody back
 	case err == nil:
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
 		if leftover {
@@ -544,8 +572,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		leftover && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// Hive could not be asked for the routing candidates.
 		routeErr != nil && errors.Is(err, domain.ErrRuntimeUnavailable):
-		if q.WaitingFor == domain.SpawnWaitBudget {
-			// From now on it waits for a slot or for Hive, not for quota.
+		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitDevice {
+			// From now on it waits for a slot or for Hive, not for quota
+			// or a device.
 			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		}
 		q.ExcludedCandidates = base.ExcludedCandidates

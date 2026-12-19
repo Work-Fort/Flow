@@ -139,6 +139,10 @@ type runtimeInstanceConfig struct {
 	// way the credential shares of candidates that were not chosen are left
 	// out.
 	RoutingShares []string `json:"routing_shares,omitempty"`
+	// RemoteDevices asks Nexus for remote devices (such as an ADB phone) for
+	// the worker VM and the item's Nexus jobs; a work item's remote_devices
+	// field wins. An owner of "requester" is the item's requester.
+	RemoteDevices []domain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -360,6 +364,10 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 			s.routingNotPossible(ctx, inst, spec, transitionID, err)
 			return
 		}
+		if spec, err = s.withRemoteDevices(ctx, spec); err != nil {
+			s.spawnFailed(ctx, inst, spec, transitionID, err)
+			return
+		}
 		s.spawnWorker(ctx, inst, spec, transitionID)
 	})
 }
@@ -462,6 +470,8 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 		}
 		log.Info("worker torn down", "work_item", rec.WorkItemID)
 		audit(domain.AuditEventWorkerTornDown)
+		// Nexus released the VM's remote devices when it stopped.
+		s.recordRemoteDeviceRelease(storeCtx, inst, rec.WorkItemID, rec.InstanceID, "")
 		s.retryQueuedSpawns(wakeNode(rec.NodeURL))
 		return nil
 	}
@@ -696,7 +706,7 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
-	if errors.Is(err, domain.ErrWorkerCapacity) {
+	if errors.Is(err, domain.ErrWorkerCapacity) || errors.Is(err, domain.ErrRemoteDeviceBusy) {
 		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
 		if qerr == nil {
 			return
@@ -725,8 +735,12 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		payload["agent_provider"] = spec.AgentProvider
 		payload["agent_provider_id"], payload["agent_provider_generation"] = spec.AgentProviderID, spec.AgentProviderGeneration
 	}
+	if len(h.RemoteDevices) > 0 {
+		payload["remote_devices"], payload["principal"] = h.RemoteDevices, spec.Principal
+	}
 	maps.Copy(payload, routingAudit(spec))
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }
 
 // spawnNotPossible handles an error from currentSpec: a start without a usable
@@ -755,9 +769,9 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
 		payload["notify_channel"] = channel
 	}
-	// These failures are never retried automatically (only a full node and an
-	// unusable agent provider are, see worker_queue.go), so the notice below is
-	// posted once per attempt.
+	// These failures are never retried automatically (only a full node, a
+	// busy remote device and an unusable agent provider are, see
+	// worker_queue.go), so the notice below is posted once per attempt.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
 		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))

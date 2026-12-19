@@ -152,7 +152,9 @@ type job struct {
 	State string            `json:"state"`
 	Error string            `json:"error"`
 	Links map[string]string `json:"links"`
-	Spec  struct {
+	// RemoteDevices are the job's remote device leases.
+	RemoteDevices json.RawMessage `json:"remote_devices"`
+	Spec          struct {
 		Build json.RawMessage `json:"build"`
 	} `json:"spec"`
 	Run struct {
@@ -168,8 +170,9 @@ type job struct {
 func (j *job) status() *domain.NexusJobStatus {
 	st := &domain.NexusJobStatus{
 		ID: j.ID, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail,
-		Build: len(j.Spec.Build) > 0 && string(j.Spec.Build) != "null",
-		Links: j.Links,
+		Build:         len(j.Spec.Build) > 0 && string(j.Spec.Build) != "null",
+		Links:         j.Links,
+		RemoteDevices: nexus.ParseRemoteDeviceLeases(j.RemoteDevices),
 	}
 	if b := j.Run.Build; b != nil {
 		st.Build = true

@@ -231,12 +231,22 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		Env       map[string]string `json:"env,omitempty"`
 		Shares    []string          `json:"shares,omitempty"`
 		NetworkID string            `json:"network_id,omitempty"` // Nexus resolves an ID or a name
+		// RemoteDevices are leased to the VM by Nexus, for Principal.
+		RemoteDevices []domain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
+		Principal     string                        `json:"principal,omitempty"`
 		domain.WorkerSizing
 	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
+	if len(spec.RemoteDevices) > 0 {
+		createBody.RemoteDevices, createBody.Principal = spec.RemoteDevices, spec.Principal
+	}
 	var vm struct {
-		ID string `json:"id"`
+		ID            string              `json:"id"`
+		RemoteDevices []nexusRemoteDevice `json:"remote_devices"`
 	}
 	if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
+		if len(spec.RemoteDevices) > 0 {
+			err = RemoteDeviceError(err)
+		}
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("create worker vm: %w", err))
 	}
 	// Rollback runs newest-first, so the (never-started) VM is deleted
@@ -261,7 +271,11 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	d.recordWorker(spec.WorkItemID, vmName, vm.ID)
 	d.recordDriveNode(work.ID, node)
 	d.recordDriveNode(sec.ID, node)
-	return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
+	h := domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}
+	if len(spec.RemoteDevices) > 0 {
+		h.RemoteDevices = remoteDeviceLeases(vm.RemoteDevices, spec.RemoteDevices)
+	}
+	return h, nil
 }
 
 // workerStop is how every worker VM is stopped.
