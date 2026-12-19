@@ -256,7 +256,7 @@ func newProjectTestMux(t *testing.T, store domain.Store, chat domain.ChatProvide
 	t.Helper()
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
-	registerProjectRoutes(api, store, "", chat, nil)
+	registerProjectRoutes(api, store, "", chat, true, nil)
 	return mux
 }
 
@@ -302,6 +302,23 @@ func TestCreateProject_ChannelAlreadyExists_SkipsCreate(t *testing.T) {
 	}
 	if len(fc.created) > 0 {
 		t.Errorf("expected no channel create call, got %v", fc.created)
+	}
+}
+
+// With one shared channel for all projects (seeded Sharkfin), Flow creates no
+// channel and records no failure.
+func TestCreateProject_SharedChannel_SkipsCreate(t *testing.T) {
+	store := &minimalFakeStore{vocabs: []*domain.Vocabulary{{ID: "voc_sdlc", Name: "sdlc"}}}
+	fc := &fakeChat{createErr: errors.New("403")}
+	mux := http.NewServeMux()
+	registerProjectRoutes(humago.New(mux, huma.DefaultConfig("test", "1.0.0")), store, "", fc, false, nil)
+
+	rr := postProjectJSON(mux, "/v1/projects", map[string]any{"name": "flow", "channel_name": "flow"})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if len(fc.created) > 0 || len(store.audit) > 0 {
+		t.Errorf("created %v, audit events %v; want none", fc.created, store.audit)
 	}
 }
 

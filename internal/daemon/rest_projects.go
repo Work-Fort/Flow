@@ -14,7 +14,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/policy"
 )
 
-func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider, authz *AuthzService) {
+func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, chat domain.ChatProvider, createChannels bool, authz *AuthzService) {
 	guard := newConfigGuard(store, authz)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-projects",
@@ -84,8 +84,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindProject, p.ID); err != nil {
 			return nil, err
 		}
-		// Auto-provision Sharkfin channel after the project row commits.
-		if chat != nil && !input.Body.ChannelAlreadyExists {
+		// Auto-provision Sharkfin channel after the project row commits,
+		// unless all project messages go to one shared channel.
+		if chat != nil && createChannels && !input.Body.ChannelAlreadyExists {
 			if err := chat.CreateChannel(ctx, input.Body.ChannelName, true); err != nil && !errors.Is(err, domain.ErrAlreadyExists) {
 				log.Warn("sharkfin channel create failed; project committed, channel skipped",
 					"project", p.ID, "channel", input.Body.ChannelName, "err", err)

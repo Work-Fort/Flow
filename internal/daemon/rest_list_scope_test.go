@@ -142,7 +142,7 @@ func TestListProjectsAndInstancesScopedPerProject(t *testing.T) {
 	// with no identity.
 	authz := NewAuthzService(store, pol)
 	_, api := humatest.New(t)
-	registerProjectRoutes(api, store, "", nil, authz)
+	registerProjectRoutes(api, store, "", nil, true, authz)
 	registerInstanceRoutes(api, store, workflow.New(store, nil), authz)
 	for _, path := range []string{"/v1/projects", "/v1/instances"} {
 		if resp := api.Get(path); resp.Code != http.StatusForbidden {
