@@ -15,15 +15,19 @@ const (
 	BuiltinAccessRequestTemplateID = "tpl_builtin_access_request"
 	// BuiltinDualForgeSDLCTemplateID is the seeded template ID for Combine <-> GitHub SDLC pipelines.
 	BuiltinDualForgeSDLCTemplateID = "tpl_builtin_dual_forge_sdlc"
+	// BuiltinHumanActionTemplateID is the seeded template ID for tasks a
+	// person (or agent) is asked to do and complete or decline.
+	BuiltinHumanActionTemplateID = "tpl_builtin_human_action"
 )
 
 // SeedBuiltinTemplates idempotently inserts Flow's built-in process templates
-// (access-request and dual-forge-sdlc). Existing templates with matching IDs are
+// (access-request, dual-forge-sdlc and human-action). Existing templates with matching IDs are
 // left intact so operator customizations are preserved.
 func SeedBuiltinTemplates(ctx context.Context, store domain.TemplateStore) error {
 	for _, tpl := range []*domain.WorkflowTemplate{
 		builtinAccessRequestTemplate(),
 		builtinDualForgeSDLCTemplate(),
+		builtinHumanActionTemplate(),
 	} {
 		if _, err := store.GetTemplate(ctx, tpl.ID); err == nil {
 			continue
@@ -172,6 +176,49 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 				ID: "ih_df_pr_close", TemplateID: id, TransitionID: "trn_df_pr_close",
 				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
 				Config: json.RawMessage(`{}`),
+			},
+		},
+	}
+}
+
+// Human-action outcome notices: they mention the requester (see
+// hookConfig.MentionField) so the agent or person who asked is woken.
+const (
+	humanActionCompleteNotice = `{"mention_field":"requester","template":"Human action {{item.id}} completed: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`
+	humanActionDeclineNotice  = `{"mention_field":"requester","template":"Human action {{item.id}} declined: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`
+)
+
+// builtinHumanActionTemplate is a task assigned to someone (assigned_agent_id)
+// who completes or declines it. Its fields are schemaless; by convention:
+// instructions (markdown), action_urls ([{"label", "url"}]), requester (set
+// to the creator when empty), notify_channel, response and due_at.
+func builtinHumanActionTemplate() *domain.WorkflowTemplate {
+	const id = BuiltinHumanActionTemplateID
+	return &domain.WorkflowTemplate{
+		ID:          id,
+		Key:         domain.BuiltinTemplateKeys[id],
+		Name:        "human-action",
+		Description: "A task assigned to a person or agent, completed or declined, that notifies its requester.",
+		Version:     1,
+		Steps: []domain.Step{
+			{ID: "stp_ha_open", TemplateID: id, Key: "open", Name: "Open", Type: domain.StepTypeTask, Position: 0},
+			{ID: "stp_ha_done", TemplateID: id, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_ha_declined", TemplateID: id, Key: "declined", Name: "Declined", Type: domain.StepTypeTask, Position: 2},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_ha_complete", TemplateID: id, Key: "complete", Name: "Complete", FromStepID: "stp_ha_open", ToStepID: "stp_ha_done"},
+			{ID: "trn_ha_decline", TemplateID: id, Key: "decline", Name: "Decline", FromStepID: "stp_ha_open", ToStepID: "stp_ha_declined"},
+		},
+		IntegrationHooks: []domain.IntegrationHook{
+			{
+				ID: "ih_ha_notify_complete", TemplateID: id, TransitionID: "trn_ha_complete",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionCompleteNotice),
+			},
+			{
+				ID: "ih_ha_notify_decline", TemplateID: id, TransitionID: "trn_ha_decline",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionDeclineNotice),
 			},
 		},
 	}

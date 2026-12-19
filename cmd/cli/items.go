@@ -74,6 +74,7 @@ func newItemsCmd() *cobra.Command {
 	opts.bindPersistentFlags(cmd)
 	cmd.AddCommand(
 		newItemsListCmd(opts),
+		newItemsSearchCmd(opts),
 		newItemsGetCmd(opts),
 		newItemsCreateCmd(opts),
 		newItemsUpdateCmd(opts),

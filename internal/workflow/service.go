@@ -32,6 +32,8 @@ type Service struct {
 	nexus *nexusState
 	// defaultNotifyChannel: see WithDefaultNotifyChannel.
 	defaultNotifyChannel string
+	// principals: see WithPrincipals.
+	principals domain.PrincipalDirectory
 }
 
 // CurrentStepID returns the step work item id is at.
@@ -92,6 +94,9 @@ type TransitionRequest struct {
 	// CallerIDs are the names of the authenticated caller, canonical name
 	// first. Unlike ActorAgentID the client cannot choose them.
 	CallerIDs []string
+	// CallerGroups are the authenticated caller's identity groups; guards
+	// see them as actor.groups.
+	CallerGroups []string
 }
 
 // ApproveRequest holds all parameters for an approval decision.
@@ -108,6 +113,11 @@ type ApproveRequest struct {
 	// approval takes once the threshold is met. It must not lead to the
 	// rejection step, and its guard must pass for the approver.
 	TransitionID string
+	// AuthMethod is how the caller authenticated ("oidc", "mtls", "key" or
+	// empty when unknown); see checkApproverRole.
+	AuthMethod string
+	// Groups are the caller's identity groups.
+	Groups []string
 }
 
 // RejectRequest holds all parameters for a rejection decision.
@@ -118,6 +128,9 @@ type RejectRequest struct {
 	// AgentID) as actor.agent_id.
 	CallerID string
 	Comment  string
+	// AuthMethod and Groups are as in ApproveRequest.
+	AuthMethod string
+	Groups     []string
 }
 
 // newID generates a prefixed short ID.
@@ -222,6 +235,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		Actor: domain.GuardActor{
 			RoleID:  req.ActorRoleID,
 			AgentID: req.ActorAgentID,
+			Groups:  req.CallerGroups,
 		},
 		Approval: domain.GuardApproval{
 			Count:      approvedCount,
@@ -306,8 +320,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	}
 
 	// Approver role check.
-	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" && s.identity != nil {
-		if err := s.checkActorHasRole(ctx, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
+	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
+		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
 			return nil, err
 		}
 	}
@@ -315,7 +329,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	// Guards see the approver as actor. Refuse an approver the gate's
 	// transitions deny before anything is recorded, so a denied approval
 	// neither counts nor moves the item.
-	actor := domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID)}
+	actor := domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID), Groups: req.Groups}
 	explicit, err := s.checkApprover(ctx, tmpl, currentStep, w, actor, req.TransitionID)
 	if err != nil {
 		return nil, err
@@ -631,8 +645,8 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	}
 
 	// Approver role check.
-	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" && s.identity != nil {
-		if err := s.checkActorHasRole(ctx, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
+	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
+		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
 			return nil, err
 		}
 	}
@@ -656,7 +670,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		}
 		if err := domain.EvaluateGuard(rejTr.Guard, domain.GuardContext{
 			Item:     s.guardItem(ctx, w, itemFields(w)),
-			Actor:    domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID)},
+			Actor:    domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID), Groups: req.Groups},
 			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},
 		}); err != nil {
 			return nil, err

@@ -642,6 +642,7 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `close_work_item_pr` | Comment on the linked GitHub PR and close it without merging |
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
+| `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
 
 ## Approved commits
 
@@ -754,8 +755,8 @@ next to their ID, as the identity that config files use
 lowercase letters, digits, `-` and `_`, starting with a letter or digit, and is
 unique per kind. A key may not start with a prefix Flow uses for IDs (`prj_`,
 `tpl_`, `ins_`, `voc_`, `wi_`, `stp_`, `trn_`, ...), since an ID always wins.
-The built-in templates have the fixed keys `access-request` and
-`dual-forge-sdlc` on every install. Steps and transitions already have keys, unique within their
+The built-in templates have the fixed keys `access-request`,
+`dual-forge-sdlc` and `human-action` on every install. Steps and transitions already have keys, unique within their
 template. Creating an object without a key derives one from its name, adding
 `-2`, `-3` and so on if that key is taken (a name that gives no valid key gets
 `project`, `template` and so on); `PATCH` with a `key` changes it.
@@ -794,7 +795,7 @@ steps and transitions by their key within the template, and every reference
 (an instance's template and project, a transition's steps, a hook's transition,
 a rule's `project_key`) is a key, never an ID. Work items, history, approvals
 given, audit logs, API keys, secrets and milestones are runtime data and are not
-declared. The built-in templates (`access-request`, `dual-forge-sdlc`) are
+declared. The built-in templates (`access-request`, `dual-forge-sdlc`, `human-action`) are
 read-only: they can't be declared and never appear in exports or plans, but
 projects and instances may refer to them.
 
@@ -872,18 +873,71 @@ curl -sS -X POST "$FLOW_URL/v1/refs" -H "Authorization: Bearer $TOKEN" \
 ```
 
 `GET /v1/items` searches work items across every instance whose project the
-caller may read (`work_item:read`), for autocomplete and navigation. `q`
-matches case-insensitively, best first: an exact ID, an ID prefix (`1a2b` also
-matches `wi_1a2b...`), then a title substring; without `q` it returns the most
-recently updated items. `limit` defaults to 15 (1 to 50). `project_id` and
-`instance_id` (ID or key) narrow the search; an unknown or unreadable one
-returns no items. Each item has `id`, `title`, `instance_id`, `instance_name`,
-`project_id`, `current_step_id`, `status` and `tone` (as in `POST /v1/refs`),
-`priority`, `url` (the same deep link) and `updated_at`.
+caller may read (`work_item:read`), for autocomplete, navigation and inboxes.
+`q` matches case-insensitively, best first: an exact ID, an ID prefix (`1a2b`
+also matches `wi_1a2b...`), a title substring, then a description substring.
+Filters (lists are comma-separated; projects, instances, templates and steps
+by ID or key; an unknown or unreadable one returns no items):
+
+| Parameter | Meaning |
+|-----------|---------|
+| `project_id`, `instance_id`, `template_id` | Only items of these |
+| `assignee` | `me` (the caller), `unassigned`, or a principal or username (resolved through the Hive directory when available) |
+| `needs_my_action` | Open items assigned to the caller, or at a gate that explicitly targets them (an `approver_role_id` in their groups or Hive roles, or assigned to them) that they may still decide: they hold `work_item:write`, have not approved or rejected it yet, are not refused as the requester (`no_self_approval`) and the gate's guards allow them. Gates with no approver role and no assignee (the `dual-forge-sdlc` publish gate) never match; find them with `step_type=gate`. |
+| `action_kind` | `assigned` or `approval` (implies `needs_my_action`) |
+| `priority` | `critical`, `high`, `normal`, `low` |
+| `state` | `open` (the step has outgoing transitions), `closed` or `all`; default `open` with `needs_my_action`, else `all` |
+| `step_type`, `step_id` | Only items at steps of this type (`task`, `gate`) or these steps |
+| `sort` | `updated_desc` (default), `priority_desc`, `created_desc`, `due_asc` (`fields.due_at`, items without one last) |
+| `limit`, `offset` | Page: `limit` defaults to 15 (1 to 200) |
+
+The answer is `{"items": [...], "total": n}`, `total` counting every match.
+Each item has `id`, `title`, `instance_id`, `instance_name`, `project_id`,
+`project_name`, `template_id`, `template_key`, `current_step_id`, `status` and
+`tone` (as in `POST /v1/refs`), `step_type`, `is_terminal`,
+`assigned_agent_id`, `action_kind` (what it waits for from the caller:
+`assigned`, `approval`, `both` or empty), `priority`, `requester`, `due_at`,
+`action_urls_count`, `url` (the same deep link), `created_at` and `updated_at`.
+`GET /v1/me/action-summary` counts the caller's inbox with the same predicate:
+`{"assigned_count", "approval_count", "total_count"}`. The CLI is `flow items
+search` (`flow items inbox` for `--needs-my-action`), the MCP tool
+`search_work_items`.
 
 ```sh
 curl -sS "$FLOW_URL/v1/items?q=login&limit=10" -H "Authorization: Bearer $TOKEN"
+flow items search --needs-my-action --sort due_asc
 ```
+
+Approver roles of gates (`approver_role_id`) are checked by caller: a person
+(OIDC) holds the role when it is one of their identity groups (Hive is not
+asked); an agent when it is one of their groups or Hive lists it among their
+roles. Guards see the caller's groups as `actor.groups`.
+
+`GET /v1/principals` (`?kind=user|agent&q=`) lists the people and agents of
+Hive's principal directory (`GET /v1/directory/principals`, cached for 30s and
+revalidated with its ETag) for any authenticated caller:
+`{"principals": [{"kind", "principal", "username", "display_name", "teams",
+"team_id", "is_lead", "enabled"}], "available": true}`. Without Hive, or while
+it is unreachable, the list is empty and `available` is false. Creating or
+updating a work item with an `assigned_agent_id` that is the username of
+exactly one directory entry (case-insensitively) stores that entry's
+`principal` (the OIDC `sub` of a person, the agent ID of an agent) instead.
+
+### Human actions
+
+The built-in `human-action` template asks someone, a person or an agent, to do
+something: create an item in an instance of it with `assigned_agent_id` set.
+Steps: `open` (waiting, tone warning), `done` and `declined`; transitions
+`complete` and `decline`. Its `fields` are free-form JSON; by convention
+`instructions` (markdown), `action_urls` (`[{"label", "url"}]`), `requester`
+(set to the creator when empty), `notify_channel`, `response` and `due_at`.
+Completing or declining posts the outcome (with `response`, when set) to the
+item's `notify_channel`, else `reply_channel`, else the instance's chat
+channel, and `@mentions` the requester (or `requested_by`) so the agent that
+asked is woken. Any chat `post_message` hook may do the same with
+`"mention_field": "<field>"`; hook templates may use `{{item.id}}`,
+`{{item.title}}`, `{{item.priority}}` and `{{item.fields.<key>}}` (empty when
+missing), and `{{if item.fields.<key>}}...{{end}}`.
 
 ## Scope UI
 

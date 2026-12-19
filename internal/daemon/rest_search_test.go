@@ -93,7 +93,7 @@ func getItems(t *testing.T, store domain.Store, policyJSON, username, query stri
 		authz = NewAuthzService(store, pol)
 	}
 	mux := http.NewServeMux()
-	registerWorkItemSearchRoutes(humago.New(mux, huma.DefaultConfig("test", "1")), store, authz)
+	registerWorkItemSearchRoutes(humago.New(mux, huma.DefaultConfig("test", "1")), store, nil, authz)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/items?"+query, nil)
 	if username != "" {
@@ -254,7 +254,7 @@ func TestSearchWorkItems_Limit(t *testing.T) {
 			t.Errorf("%q: status=%d len=%d, want %d", q, status, len(items), want)
 		}
 	}
-	for _, q := range []string{"limit=0", "limit=51", "limit=-1", "limit=x"} {
+	for _, q := range []string{"limit=0", "limit=201", "limit=-1", "limit=x"} {
 		if status, _ := getItems(t, store, "", "alice", q); status != http.StatusUnprocessableEntity {
 			t.Errorf("%q: status=%d, want 422", q, status)
 		}

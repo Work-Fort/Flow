@@ -52,10 +52,13 @@ type WorkItemStore interface {
 	// p.ExpectedUpdatedAt is set and does not match the stored row.
 	PatchWorkItem(ctx context.Context, id string, p *WorkItemPatch) (*WorkItem, error)
 	// SearchWorkItems returns at most filter.Limit items of filter.InstanceIDs
-	// whose ID or title matches filter.Query, best match first (see
-	// WorkItemSearchFilter). It returns an empty slice when InstanceIDs is
-	// empty or Limit is not positive.
+	// (after skipping filter.Offset) that match the filter, best match first
+	// (see WorkItemSearchFilter). It returns an empty slice when InstanceIDs
+	// is empty or Limit is not positive and Unlimited is not set.
 	SearchWorkItems(ctx context.Context, filter WorkItemSearchFilter) ([]*WorkItem, error)
+	// CountWorkItems returns how many items SearchWorkItems would match
+	// with no Limit or Offset.
+	CountWorkItems(ctx context.Context, filter WorkItemSearchFilter) (int, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

@@ -179,6 +179,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	var agentSwitches domain.AgentSwitchReader
 	var chatAdapter *sharkfininfra.Adapter
 	var pylonHiveURL string
+	var principals domain.PrincipalDirectory
 
 	if cfg.Hive.BaseURL != "" {
 		adapter, err := hiveinfra.NewWithConfig(cfg.Hive)
@@ -188,6 +189,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		identityProvider = adapter
 		hiveAgentClient = adapter
 		agentSwitches = adapter
+		dir, err := hiveinfra.NewDirectory(cfg.Hive)
+		if err != nil {
+			return nil, nil, nil, nil, fmt.Errorf("init hive principal directory: %w", err)
+		}
+		principals = dir
 		log.Info("hive identity enabled", "mtls", cfg.Hive.ClientCert != "",
 			"token", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile == "" && strings.TrimSpace(cfg.Hive.Token) != "",
 			"token_file", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile != "")
@@ -206,6 +212,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 				identityProvider = adapter
 				hiveAgentClient = adapter
 				agentSwitches = adapter
+				if dir, err := hiveinfra.NewDirectory(svcclient.Config{BaseURL: hiveSvc.BaseURL, Token: cfg.ServiceToken}); err == nil {
+					principals = dir
+				}
 			} else {
 				log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
 			}
@@ -229,6 +238,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	svc := workflow.New(cfg.Store, identityProvider).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel)
+	if principals != nil {
+		svc = svc.WithPrincipals(principals)
+	}
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
@@ -311,7 +323,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAgentRoutes(api, hiveAgentClient, authz)
 	registerAuditRoutes(api, cfg.Store, authz)
 	registerRefRoutes(api, cfg.Store, authz)
-	registerWorkItemSearchRoutes(api, cfg.Store, authz)
+	registerWorkItemSearchRoutes(api, cfg.Store, svc, authz)
+	registerPrincipalRoutes(api, svc, authz)
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)

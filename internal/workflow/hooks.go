@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ type hookConfig struct {
 	Comment  string `json:"comment"`
 	// MergeMethod selects merge|squash|rebase for merge_pr (empty = repo default).
 	MergeMethod string `json:"merge_method"`
+	// MentionField, for chat post_message, names the item field holding the
+	// handle(s) to @mention (a string or a list), so the notice wakes them.
+	// "requester" falls back to the requested_by field.
+	MentionField string `json:"mention_field"`
 }
 
 type forgeInstanceConfig struct {
@@ -196,18 +201,35 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	if err := json.Unmarshal(h.Config, &cfg); err != nil {
 		return
 	}
-	channel := strings.TrimSpace(cfg.Channel)
-	if channel == "" {
-		channel = stringField(item.Fields, "notify_channel")
-	}
-	if channel == "" {
-		channel = instanceConfig(inst, "chat").Channel
-	}
+	channel := firstNonEmpty(strings.TrimSpace(cfg.Channel), stringField(item.Fields, "notify_channel"),
+		stringField(item.Fields, "reply_channel"), instanceConfig(inst, "chat").Channel)
 	if channel == "" || cfg.Template == "" {
 		return
 	}
 	content := renderTemplate(cfg.Template, item)
+	if mentions := hookMentions(cfg.MentionField, item); len(mentions) > 0 {
+		if _, err := s.postNotice(ctx, inst, domain.ChatNotice{Channel: channel, Content: content, Mentions: mentions},
+			map[string]any{"work_item_id": item.ID, "hook_id": h.ID}); err != nil {
+			log.Warn("chat hook notice failed", "work_item", item.ID, "hook", h.ID, "err", err)
+		}
+		return
+	}
 	s.chat.PostMessage(ctx, channel, content, nil) //nolint:errcheck
+}
+
+// hookMentions returns the handles in item's field named field (see
+// hookConfig.MentionField).
+func hookMentions(field string, item *domain.WorkItem) []string {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return nil
+	}
+	fields := decodeFieldsMap(item.Fields)
+	mentions := toHandles(fields[field])
+	if len(mentions) == 0 && field == "requester" {
+		mentions = toHandles(fields["requested_by"])
+	}
+	return mentions
 }
 
 func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, ov hookOverrides) error {
@@ -616,23 +638,51 @@ func mustMarshalJSON(v any) json.RawMessage {
 
 // renderTemplate replaces {{item.title}} and {{item.priority}} placeholders
 // in the template string using Go's text/template package.
-func renderTemplate(tmplStr string, item *domain.WorkItem) string {
-	tmplStr = strings.ReplaceAll(tmplStr, "{{item.title}}", "{{.Item.Title}}")
-	tmplStr = strings.ReplaceAll(tmplStr, "{{item.priority}}", "{{.Item.Priority}}")
+// templateAction matches a {{...}} action of a hook template.
+var templateAction = regexp.MustCompile(`\{\{(.*?)\}\}`)
 
-	t, err := template.New("hook").Parse(tmplStr)
+// templateFieldRef matches item.fields.<key> inside an action.
+var templateFieldRef = regexp.MustCompile(`\bitem\.fields\.([A-Za-z0-9_\-]+)`)
+
+// renderTemplate renders a hook template. Within {{...}} actions it
+// understands item.id, item.title, item.priority and item.fields.<key> (empty
+// when the field is missing; non-string values render as JSON), alongside
+// text/template syntax such as {{if item.fields.response}}...{{end}}.
+func renderTemplate(tmplStr string, item *domain.WorkItem) string {
+	src := templateAction.ReplaceAllStringFunc(tmplStr, func(action string) string {
+		inner := action[2 : len(action)-2]
+		inner = templateFieldRef.ReplaceAllString(inner, `(index .Fields "$1")`)
+		inner = strings.NewReplacer("item.id", ".Item.ID", "item.title", ".Item.Title", "item.priority", ".Item.Priority").Replace(inner)
+		return "{{" + inner + "}}"
+	})
+
+	t, err := template.New("hook").Option("missingkey=zero").Parse(src)
 	if err != nil {
 		return tmplStr
 	}
 
 	data := struct {
 		Item struct {
+			ID       string
 			Title    string
 			Priority string
 		}
-	}{}
+		Fields map[string]string
+	}{Fields: map[string]string{}}
+	data.Item.ID = item.ID
 	data.Item.Title = item.Title
 	data.Item.Priority = string(item.Priority)
+	for k, v := range decodeFieldsMap(item.Fields) {
+		switch x := v.(type) {
+		case nil:
+		case string:
+			data.Fields[k] = x
+		default:
+			if b, err := json.Marshal(x); err == nil {
+				data.Fields[k] = string(b)
+			}
+		}
+	}
 
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, data); err != nil {

@@ -3,127 +3,617 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// Limits of GET /v1/items.
+const (
+	searchDefaultLimit = 15
+	searchMaxLimit     = 200
+)
+
+// Action kinds of a search entry (workItemSearchEntry.ActionKind).
+const (
+	actionKindAssigned = "assigned"
+	actionKindApproval = "approval"
+	actionKindBoth     = "both"
 )
 
 // SearchWorkItemsInput is the query of GET /v1/items.
 type SearchWorkItemsInput struct {
-	Q          string `query:"q" doc:"Matches a work item ID (exact or prefix, with or without wi_) or a title substring, case-insensitively. Empty returns the most recently updated items."`
-	Limit      int    `query:"limit" default:"15" minimum:"1" maximum:"50" doc:"Maximum number of items"`
-	ProjectID  string `query:"project_id" doc:"Only items of this project (ID or key)"`
-	InstanceID string `query:"instance_id" doc:"Only items of this instance (ID or key)"`
+	Q             string `query:"q" doc:"Matches a work item ID (exact or prefix, with or without wi_), a title substring or a description substring, case-insensitively, ranked in that order. Empty returns all items in sort order."`
+	Limit         int    `query:"limit" default:"15" minimum:"1" maximum:"200" doc:"Maximum number of items"`
+	Offset        int    `query:"offset" default:"0" minimum:"0" doc:"Number of matching items to skip"`
+	ProjectID     string `query:"project_id" doc:"Only items of these projects (comma-separated IDs or keys)"`
+	InstanceID    string `query:"instance_id" doc:"Only items of these instances (comma-separated IDs or keys)"`
+	TemplateID    string `query:"template_id" doc:"Only items of instances of these templates (comma-separated IDs or keys)"`
+	Assignee      string `query:"assignee" doc:"Only items assigned to one of these (comma-separated): me (the caller), unassigned, or a principal or username"`
+	NeedsMyAction bool   `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve"`
+	ActionKind    string `query:"action_kind" doc:"Narrows needs_my_action (implied) to items assigned to the caller or waiting for their approval"`
+	Priority      string `query:"priority" doc:"Only items of these priorities (comma-separated: critical, high, normal, low)"`
+	State         string `query:"state" doc:"open: the current step has outgoing transitions; closed: it has none. Default open with needs_my_action, else all."`
+	StepType      string `query:"step_type" doc:"Only items at a step of this type"`
+	StepID        string `query:"step_id" doc:"Only items at these steps (comma-separated IDs or keys)"`
+	Sort          string `query:"sort" doc:"Order of the items (after the q ranking): updated_desc (default), priority_desc, created_desc or due_asc (fields.due_at, items without one last)"`
 }
 
 type workItemSearchEntry struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	InstanceID    string    `json:"instance_id"`
-	InstanceName  string    `json:"instance_name"`
-	ProjectID     string    `json:"project_id,omitempty"`
-	CurrentStepID string    `json:"current_step_id"`
-	Status        string    `json:"status,omitempty" doc:"Name of the current step"`
-	Tone          string    `json:"tone,omitempty" enum:"neutral,info,success,warning,danger"`
-	Priority      string    `json:"priority"`
-	URL           string    `json:"url"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	InstanceID      string     `json:"instance_id"`
+	InstanceName    string     `json:"instance_name"`
+	ProjectID       string     `json:"project_id,omitempty"`
+	ProjectName     string     `json:"project_name,omitempty"`
+	TemplateID      string     `json:"template_id,omitempty"`
+	TemplateKey     string     `json:"template_key,omitempty"`
+	CurrentStepID   string     `json:"current_step_id"`
+	Status          string     `json:"status,omitempty" doc:"Name of the current step"`
+	Tone            string     `json:"tone,omitempty" enum:"neutral,info,success,warning,danger"`
+	StepType        string     `json:"step_type,omitempty" enum:"task,gate"`
+	IsTerminal      bool       `json:"is_terminal" doc:"The current step has no outgoing transitions"`
+	AssignedAgentID string     `json:"assigned_agent_id,omitempty"`
+	ActionKind      string     `json:"action_kind" doc:"What the item waits for from the caller, if anything"`
+	Priority        string     `json:"priority"`
+	Requester       string     `json:"requester,omitempty" doc:"fields.requester"`
+	DueAt           string     `json:"due_at,omitempty" doc:"fields.due_at"`
+	ActionURLsCount int        `json:"action_urls_count,omitempty" doc:"Number of fields.action_urls"`
+	URL             string     `json:"url"`
+	CreatedAt       *time.Time `json:"created_at,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // SearchWorkItemsOutput is the response of GET /v1/items.
 type SearchWorkItemsOutput struct {
 	Body struct {
 		Items []workItemSearchEntry `json:"items"`
+		Total int                   `json:"total" doc:"Number of matching items before limit and offset"`
 	}
 }
 
-func registerWorkItemSearchRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+// ActionSummaryOutput is the response of GET /v1/me/action-summary.
+type ActionSummaryOutput struct {
+	Body actionSummary
+}
+
+type actionSummary struct {
+	AssignedCount int `json:"assigned_count" doc:"Open items assigned to the caller"`
+	ApprovalCount int `json:"approval_count" doc:"Open items waiting for the caller's approval"`
+	TotalCount    int `json:"total_count" doc:"Open items needing the caller's action (each counted once)"`
+}
+
+func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID: "search-work-items",
 		Method:      http.MethodGet,
 		Path:        "/v1/items",
 		Summary:     "Search work items across the projects the caller may read",
 		Description: "Items of instances whose project the caller may not read are never returned. " +
-			"An unknown or unreadable project_id or instance_id returns no items.",
+			"An unknown or unreadable project_id, instance_id or template_id returns no items.",
 		Tags: []string{"WorkItems"},
 	}, func(ctx context.Context, input *SearchWorkItemsInput) (*SearchWorkItemsOutput, error) {
 		if err := requireIdentity(ctx, authz); err != nil {
 			return nil, err
 		}
+		res, err := newItemSearcher(store, svc, authz).search(ctx, searchParamsOf(input))
+		if err != nil {
+			return nil, mapSearchErr(err)
+		}
 		out := &SearchWorkItemsOutput{}
-		out.Body.Items = []workItemSearchEntry{}
-
-		query := strings.TrimSpace(input.Q)
-		// No stored ID or title contains NUL, and Postgres rejects it in a query.
-		if strings.ContainsRune(query, 0) || strings.ContainsRune(input.ProjectID, 0) ||
-			strings.ContainsRune(input.InstanceID, 0) {
-			return out, nil
-		}
-
-		r := newRefResolver(store, authz)
-		instanceIDs, err := r.readableInstances(ctx, "work_item:read",
-			projectIDOf(ctx, store, strings.TrimSpace(input.ProjectID)),
-			instanceIDOf(ctx, store, strings.TrimSpace(input.InstanceID)))
-		if err != nil {
-			return nil, mapDomainErr(err)
-		}
-		if len(instanceIDs) == 0 {
-			return out, nil
-		}
-
-		items, err := store.SearchWorkItems(ctx, domain.WorkItemSearchFilter{
-			InstanceIDs: instanceIDs, Query: query, Limit: input.Limit,
-		})
-		if err != nil {
-			return nil, mapDomainErr(err)
-		}
-		for _, wi := range items {
-			entry, err := r.searchEntry(ctx, wi)
-			if err != nil {
-				return nil, mapDomainErr(err)
-			}
-			out.Body.Items = append(out.Body.Items, entry)
-		}
+		out.Body.Items, out.Body.Total = res.Items, res.Total
 		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-my-action-summary",
+		Method:      http.MethodGet,
+		Path:        "/v1/me/action-summary",
+		Summary:     "Count the open work items needing the caller's action",
+		Description: "Uses the same predicate as GET /v1/items?needs_my_action=true.",
+		Tags:        []string{"WorkItems"},
+	}, func(ctx context.Context, _ *struct{}) (*ActionSummaryOutput, error) {
+		if err := requireIdentity(ctx, authz); err != nil {
+			return nil, err
+		}
+		sum, err := newItemSearcher(store, svc, authz).actionSummary(ctx)
+		if err != nil {
+			return nil, mapSearchErr(err)
+		}
+		return &ActionSummaryOutput{Body: sum}, nil
 	})
 }
 
-// readableInstances returns the IDs of the instances whose project the caller
-// may read with capability, narrowed to projectID and instanceID when they are
-// set. It caches the instances for searchEntry.
-func (r *refResolver) readableInstances(ctx context.Context, capability, projectID, instanceID string) ([]string, error) {
-	instances, err := r.store.ListInstances(ctx, "")
+func mapSearchErr(err error) error {
+	if errors.Is(err, domain.ErrValidation) {
+		return huma.Error422UnprocessableEntity(err.Error())
+	}
+	return mapDomainErr(err)
+}
+
+// itemSearchParams are the filters of a work item search (REST, MCP, CLI).
+type itemSearchParams struct {
+	Q, ProjectID, InstanceID, TemplateID, Assignee string
+	ActionKind, Priority, State, StepType, StepID  string
+	Sort                                           string
+	NeedsMyAction                                  bool
+	Limit, Offset                                  int
+}
+
+func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
+	return itemSearchParams{
+		Q: in.Q, ProjectID: in.ProjectID, InstanceID: in.InstanceID, TemplateID: in.TemplateID,
+		Assignee: in.Assignee, ActionKind: in.ActionKind, Priority: in.Priority, State: in.State,
+		StepType: in.StepType, StepID: in.StepID, Sort: in.Sort, NeedsMyAction: in.NeedsMyAction,
+		Limit: in.Limit, Offset: in.Offset,
+	}
+}
+
+type itemSearchResult struct {
+	Items []workItemSearchEntry
+	Total int
+}
+
+// itemSearcher runs one search request.
+type itemSearcher struct {
+	store  domain.Store
+	svc    *workflow.Service
+	r      *refResolver
+	caller workflow.ActionCaller
+	check  *workflow.ActionChecker
+}
+
+func newItemSearcher(store domain.Store, svc *workflow.Service, authz *AuthzService) *itemSearcher {
+	if svc == nil {
+		svc = workflow.New(store, nil)
+	}
+	return &itemSearcher{store: store, svc: svc, r: newRefResolver(store, authz)}
+}
+
+// splitList splits a comma-separated list, dropping blanks.
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func validateSearch(p *itemSearchParams) error {
+	bad := func(name, v string) error {
+		return fmt.Errorf("%w: invalid %s %q", domain.ErrValidation, name, v)
+	}
+	switch p.Sort {
+	case "", domain.SortUpdatedDesc, domain.SortPriorityDesc, domain.SortCreatedDesc, domain.SortDueAsc:
+	default:
+		return bad("sort", p.Sort)
+	}
+	switch p.State {
+	case "", "open", "closed", "all":
+	default:
+		return bad("state", p.State)
+	}
+	switch p.StepType {
+	case "", string(domain.StepTypeTask), string(domain.StepTypeGate):
+	default:
+		return bad("step_type", p.StepType)
+	}
+	switch p.ActionKind {
+	case "", actionKindAssigned, actionKindApproval:
+	default:
+		return bad("action_kind", p.ActionKind)
+	}
+	for _, pr := range splitList(p.Priority) {
+		switch domain.Priority(pr) {
+		case domain.PriorityCritical, domain.PriorityHigh, domain.PriorityNormal, domain.PriorityLow:
+		default:
+			return bad("priority", pr)
+		}
+	}
+	if p.Limit <= 0 {
+		p.Limit = searchDefaultLimit
+	}
+	if p.Limit > searchMaxLimit {
+		return fmt.Errorf("%w: limit must be at most %d", domain.ErrValidation, searchMaxLimit)
+	}
+	if p.Offset < 0 {
+		return fmt.Errorf("%w: offset must not be negative", domain.ErrValidation)
+	}
+	if p.ActionKind != "" {
+		p.NeedsMyAction = true
+	}
+	if p.State == "" {
+		p.State = "all"
+		if p.NeedsMyAction {
+			p.State = "open"
+		}
+	}
+	return nil
+}
+
+func hasNUL(ss ...string) bool {
+	for _, s := range ss {
+		if strings.ContainsRune(s, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// setCaller records the authenticated caller.
+func (x *itemSearcher) setCaller(ctx context.Context) {
+	id, _ := flowauth.IdentityFromContext(ctx)
+	var ids []string
+	for _, v := range callerIDs(ctx) {
+		if v != "" && !slices.Contains(ids, v) {
+			ids = append(ids, v)
+		}
+	}
+	// An item assigned by username may be stored under the caller's
+	// directory principal; match it as the caller's too. ids[0] stays first.
+	ids = x.svc.CallerAliases(ctx, ids)
+	x.caller = workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups}
+	x.check = x.svc.NewActionChecker(x.caller)
+}
+
+// scope is the instances and templates a search covers.
+type searchScope struct {
+	instances []*domain.WorkflowInstance
+	ids       []string
+	writable  map[string]bool // instance ID -> caller holds work_item:write
+}
+
+func (x *itemSearcher) resolveScope(ctx context.Context, p itemSearchParams, needWrite bool) (*searchScope, error) {
+	resolve := func(list string, of func(context.Context, string) string) map[string]bool {
+		refs := splitList(list)
+		if len(refs) == 0 {
+			return nil
+		}
+		set := map[string]bool{}
+		for _, ref := range refs {
+			set[of(ctx, ref)] = true
+		}
+		return set
+	}
+	projects := resolve(p.ProjectID, func(ctx context.Context, ref string) string { return projectIDOf(ctx, x.store, ref) })
+	instances := resolve(p.InstanceID, func(ctx context.Context, ref string) string { return instanceIDOf(ctx, x.store, ref) })
+	templates := resolve(p.TemplateID, func(ctx context.Context, ref string) string { return templateIDOf(ctx, x.store, ref) })
+
+	all, err := x.store.ListInstances(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	for _, inst := range instances {
-		if instanceID != "" && inst.ID != instanceID {
+	sc := &searchScope{writable: map[string]bool{}}
+	for _, inst := range all {
+		if (instances != nil && !instances[inst.ID]) || (projects != nil && !projects[inst.ProjectID]) ||
+			(templates != nil && !templates[inst.TemplateID]) {
 			continue
 		}
-		if projectID != "" && inst.ProjectID != projectID {
-			continue
-		}
-		project, err := r.project(ctx, inst.ProjectID)
+		project, err := x.r.project(ctx, inst.ProjectID)
 		if err != nil {
 			return nil, err
 		}
-		err = r.authorize(ctx, capability, project)
+		err = x.r.authorize(ctx, "work_item:read", project)
 		if errors.Is(err, domain.ErrPermissionDenied) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		r.instances[inst.ID] = inst
-		ids = append(ids, inst.ID)
+		if needWrite {
+			err = x.r.authorize(ctx, "work_item:write", project)
+			if err != nil && !errors.Is(err, domain.ErrPermissionDenied) {
+				return nil, err
+			}
+			sc.writable[inst.ID] = err == nil
+		}
+		x.r.instances[inst.ID] = inst
+		sc.instances = append(sc.instances, inst)
+		sc.ids = append(sc.ids, inst.ID)
 	}
-	return ids, nil
+	return sc, nil
+}
+
+// templates returns the templates of the scope's instances, by ID, skipping
+// missing ones.
+func (x *itemSearcher) templates(ctx context.Context, sc *searchScope) (map[string]*refTemplate, error) {
+	out := map[string]*refTemplate{}
+	for _, inst := range sc.instances {
+		if _, ok := out[inst.TemplateID]; ok {
+			continue
+		}
+		tpl, err := x.r.template(ctx, inst.TemplateID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[inst.TemplateID] = tpl
+	}
+	return out, nil
+}
+
+// stepFilter returns the step IDs the state, step_type and step_id filters
+// allow, and whether any of them is set.
+func stepFilter(p itemSearchParams, tpls map[string]*refTemplate) ([]string, bool) {
+	stepRefs := splitList(p.StepID)
+	if p.State == "all" && p.StepType == "" && len(stepRefs) == 0 {
+		return nil, false
+	}
+	ids := []string{}
+	for _, tpl := range tpls {
+		for _, step := range tpl.ordered {
+			terminal := !tpl.hasOutgoing[step.ID]
+			switch {
+			case p.State == "open" && terminal, p.State == "closed" && !terminal:
+				continue
+			case p.StepType != "" && string(step.Type) != p.StepType:
+				continue
+			case len(stepRefs) > 0 && !slices.Contains(stepRefs, step.ID) && !slices.Contains(stepRefs, step.Key):
+				continue
+			}
+			if !slices.Contains(ids, step.ID) {
+				ids = append(ids, step.ID)
+			}
+		}
+	}
+	return ids, true
+}
+
+// assigneeFilter sets the assignee filter of f from the assignee list.
+func (x *itemSearcher) assigneeFilter(ctx context.Context, list string, f *domain.WorkItemSearchFilter) bool {
+	refs := splitList(list)
+	if len(refs) == 0 {
+		return true
+	}
+	add := func(v string) {
+		if v != "" && !slices.Contains(f.AssigneeIDs, v) {
+			f.AssigneeIDs = append(f.AssigneeIDs, v)
+		}
+	}
+	for _, ref := range refs {
+		switch strings.ToLower(ref) {
+		case "me":
+			for _, id := range x.caller.IDs {
+				add(id)
+			}
+		case "unassigned":
+			f.Unassigned = true
+		default:
+			for _, v := range x.svc.AssigneeAliases(ctx, ref) {
+				add(v)
+			}
+		}
+	}
+	return len(f.AssigneeIDs) > 0 || f.Unassigned
+}
+
+// search runs p for the caller.
+func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSearchResult, error) {
+	res := &itemSearchResult{Items: []workItemSearchEntry{}}
+	if err := validateSearch(&p); err != nil {
+		return nil, err
+	}
+	// No stored ID or title contains NUL, and Postgres rejects it in a query.
+	if hasNUL(p.Q, p.ProjectID, p.InstanceID, p.TemplateID, p.Assignee, p.StepID) {
+		return res, nil
+	}
+	x.setCaller(ctx)
+	sc, err := x.resolveScope(ctx, p, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(sc.ids) == 0 {
+		return res, nil
+	}
+	tpls, err := x.templates(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	f := domain.WorkItemSearchFilter{
+		InstanceIDs: sc.ids, Query: strings.TrimSpace(p.Q), Limit: p.Limit, Offset: p.Offset,
+		Priorities: splitList(p.Priority), Sort: p.Sort,
+	}
+	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
+	if !x.assigneeFilter(ctx, p.Assignee, &f) {
+		return res, nil
+	}
+
+	if !p.NeedsMyAction {
+		total, err := x.store.CountWorkItems(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		items, err := x.store.SearchWorkItems(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		res.Total = total
+		for _, wi := range items {
+			kind, err := x.actionKind(ctx, sc, wi)
+			if err != nil {
+				return nil, err
+			}
+			entry, err := x.r.searchEntry(ctx, wi)
+			if err != nil {
+				return nil, err
+			}
+			entry.ActionKind = kind
+			res.Items = append(res.Items, entry)
+		}
+		return res, nil
+	}
+
+	matches, err := x.actionItems(ctx, sc, tpls, f)
+	if err != nil {
+		return nil, err
+	}
+	var kept []actionMatch
+	for _, m := range matches {
+		switch {
+		case p.ActionKind == actionKindAssigned && !m.assigned:
+		case p.ActionKind == actionKindApproval && !m.approval:
+		default:
+			kept = append(kept, m)
+		}
+	}
+	res.Total = len(kept)
+	for i := p.Offset; i < len(kept) && i < p.Offset+p.Limit; i++ {
+		entry, err := x.r.searchEntry(ctx, kept[i].item)
+		if err != nil {
+			return nil, err
+		}
+		entry.ActionKind = kept[i].kind()
+		res.Items = append(res.Items, entry)
+	}
+	return res, nil
+}
+
+type actionMatch struct {
+	item               *domain.WorkItem
+	assigned, approval bool
+}
+
+func (m actionMatch) kind() string {
+	switch {
+	case m.assigned && m.approval:
+		return actionKindBoth
+	case m.assigned:
+		return actionKindAssigned
+	case m.approval:
+		return actionKindApproval
+	}
+	return ""
+}
+
+// actionItems returns, in f's order, every item of f that needs the caller's
+// action (the needs_my_action predicate).
+func (x *itemSearcher) actionItems(ctx context.Context, sc *searchScope, tpls map[string]*refTemplate, f domain.WorkItemSearchFilter) ([]actionMatch, error) {
+	f.FilterAction = true
+	f.ActionAssigneeIDs = x.caller.IDs
+	// Gates whose approver role the caller holds, in templates of instances
+	// where the caller may decide. Gates assigned to the caller come with
+	// the assignee condition.
+	writableTemplates := map[string]bool{}
+	for _, inst := range sc.instances {
+		if sc.writable[inst.ID] {
+			writableTemplates[inst.TemplateID] = true
+		}
+	}
+	for id, tpl := range tpls {
+		if !writableTemplates[id] {
+			continue
+		}
+		for _, step := range tpl.ordered {
+			if step.Type == domain.StepTypeGate && step.Approval != nil && step.Approval.ApproverRoleID != "" &&
+				x.check.HoldsRole(ctx, step.Approval.ApproverRoleID) {
+				f.ActionStepIDs = append(f.ActionStepIDs, step.ID)
+			}
+		}
+	}
+	f.Unlimited = true
+	items, err := x.store.SearchWorkItems(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	var out []actionMatch
+	for _, wi := range items {
+		m, err := x.match(ctx, sc, wi)
+		if err != nil {
+			return nil, err
+		}
+		if m.assigned || m.approval {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// match decides what wi waits for from the caller.
+func (x *itemSearcher) match(ctx context.Context, sc *searchScope, wi *domain.WorkItem) (actionMatch, error) {
+	m := actionMatch{item: wi}
+	inst, err := x.r.instance(ctx, wi.InstanceID)
+	if err != nil {
+		return m, err
+	}
+	tpl, err := x.r.template(ctx, inst.TemplateID)
+	if errors.Is(err, domain.ErrNotFound) {
+		m.assigned = x.check.IsAssigned(wi)
+		return m, nil
+	}
+	if err != nil {
+		return m, err
+	}
+	// Items at a terminal step wait for nothing.
+	if !tpl.hasOutgoing[wi.CurrentStepID] {
+		return m, nil
+	}
+	m.assigned = x.check.IsAssigned(wi)
+	if !sc.writable[inst.ID] {
+		return m, nil
+	}
+	if step, ok := tpl.steps[wi.CurrentStepID]; !ok || step.Type != domain.StepTypeGate {
+		return m, nil
+	}
+	m.approval, err = x.check.AwaitsApproval(ctx, tpl.full, wi)
+	return m, err
+}
+
+// actionKind is what wi waits for from the caller ("" for nothing). Items at
+// a terminal step wait for nothing.
+func (x *itemSearcher) actionKind(ctx context.Context, sc *searchScope, wi *domain.WorkItem) (string, error) {
+	m, err := x.match(ctx, sc, wi)
+	if err != nil {
+		return "", err
+	}
+	return m.kind(), nil
+}
+
+// actionSummary counts the caller's open items needing action.
+func (x *itemSearcher) actionSummary(ctx context.Context) (actionSummary, error) {
+	var sum actionSummary
+	p := itemSearchParams{NeedsMyAction: true}
+	if err := validateSearch(&p); err != nil {
+		return sum, err
+	}
+	x.setCaller(ctx)
+	sc, err := x.resolveScope(ctx, p, true)
+	if err != nil || len(sc.ids) == 0 {
+		return sum, err
+	}
+	tpls, err := x.templates(ctx, sc)
+	if err != nil {
+		return sum, err
+	}
+	f := domain.WorkItemSearchFilter{InstanceIDs: sc.ids}
+	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
+	matches, err := x.actionItems(ctx, sc, tpls, f)
+	if err != nil {
+		return sum, err
+	}
+	for _, m := range matches {
+		if m.assigned {
+			sum.AssignedCount++
+		}
+		if m.approval {
+			sum.ApprovalCount++
+		}
+		sum.TotalCount++
+	}
+	return sum, nil
 }
 
 func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (workItemSearchEntry, error) {
@@ -132,16 +622,36 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (wor
 		return workItemSearchEntry{}, err
 	}
 	entry := workItemSearchEntry{
-		ID:            wi.ID,
-		Title:         wi.Title,
-		InstanceID:    inst.ID,
-		InstanceName:  inst.Name,
-		ProjectID:     inst.ProjectID,
-		CurrentStepID: wi.CurrentStepID,
-		Priority:      string(wi.Priority),
-		URL:           workItemURL(wi.ID, inst.ProjectID),
-		UpdatedAt:     wi.UpdatedAt,
+		ID:              wi.ID,
+		Title:           wi.Title,
+		InstanceID:      inst.ID,
+		InstanceName:    inst.Name,
+		ProjectID:       inst.ProjectID,
+		TemplateID:      inst.TemplateID,
+		CurrentStepID:   wi.CurrentStepID,
+		AssignedAgentID: wi.AssignedAgentID,
+		Priority:        string(wi.Priority),
+		URL:             workItemURL(wi.ID, inst.ProjectID),
+		UpdatedAt:       wi.UpdatedAt,
 	}
+	if !wi.CreatedAt.IsZero() {
+		created := wi.CreatedAt
+		entry.CreatedAt = &created
+	}
+	fields := map[string]any{}
+	if len(wi.Fields) > 0 {
+		_ = json.Unmarshal(wi.Fields, &fields)
+	}
+	entry.Requester, _ = fields["requester"].(string)
+	entry.DueAt, _ = fields["due_at"].(string)
+	if urls, ok := fields["action_urls"].([]any); ok {
+		entry.ActionURLsCount = len(urls)
+	}
+	project, err := r.project(ctx, inst.ProjectID)
+	if err != nil {
+		return workItemSearchEntry{}, err
+	}
+	entry.ProjectName = project.Name
 	tpl, err := r.template(ctx, inst.TemplateID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return entry, nil
@@ -149,9 +659,12 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (wor
 	if err != nil {
 		return workItemSearchEntry{}, err
 	}
+	entry.TemplateKey = tpl.key
 	if step, ok := tpl.steps[wi.CurrentStepID]; ok {
 		entry.Status = step.Name
 		entry.Tone = tpl.stepTone(step)
+		entry.StepType = string(step.Type)
+		entry.IsTerminal = !tpl.hasOutgoing[step.ID]
 	}
 	return entry, nil
 }

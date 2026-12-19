@@ -183,6 +183,18 @@ func callerIDs(ctx context.Context) []string {
 	return []string{id.CanonicalName(), id.Subject}
 }
 
+// callerGroups returns the authenticated caller's identity groups.
+func callerGroups(ctx context.Context) []string {
+	id, _ := flowauth.IdentityFromContext(ctx)
+	return id.Groups
+}
+
+// callerAuthMethod returns how the caller authenticated, or "".
+func callerAuthMethod(ctx context.Context) string {
+	id, _ := flowauth.IdentityFromContext(ctx)
+	return id.AuthMethod
+}
+
 func historyToResponse(h *domain.TransitionHistory) historyResponse {
 	return historyResponse{
 		ID: h.ID, WorkItemID: h.WorkItemID, FromStepID: h.FromStepID, ToStepID: h.ToStepID,
@@ -732,7 +744,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Title:           input.Body.Title,
 			Description:     input.Body.Description,
 			CurrentStepID:   firstStep.ID,
-			AssignedAgentID: input.Body.AssignedAgentID,
+			AssignedAgentID: svc.NormalizeAssignee(ctx, input.Body.AssignedAgentID),
 			Priority:        priority,
 			Fields:          enrichRequesterField(ctx, inst, input.Body.Fields),
 			MilestoneID:     input.Body.MilestoneID,
@@ -859,11 +871,16 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if placement.Empty() {
 			placement = nil
 		}
+		assignee := input.Body.AssignedAgentID
+		if assignee != nil {
+			normalized := svc.NormalizeAssignee(ctx, *assignee)
+			assignee = &normalized
+		}
 		patch := &domain.WorkItemPatch{
 			Placement:         placement,
 			Title:             input.Body.Title,
 			Description:       input.Body.Description,
-			AssignedAgentID:   input.Body.AssignedAgentID,
+			AssignedAgentID:   assignee,
 			Fields:            input.Body.Fields,
 			FieldsPatch:       input.Body.FieldsPatch,
 			ExpectedUpdatedAt: input.Body.ExpectedUpdatedAt,
@@ -1064,6 +1081,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			OverrideWorkCheck: input.Body.OverrideWorkCheck,
 			OverrideChecks:    input.Body.OverrideChecks,
 			CallerIDs:         callerIDs(ctx),
+			CallerGroups:      callerGroups(ctx),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
 			},
@@ -1208,6 +1226,8 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Comment:      input.Body.Comment,
 			FieldsPatch:  input.Body.FieldsPatch,
 			TransitionID: input.Body.TransitionID,
+			AuthMethod:   callerAuthMethod(ctx),
+			Groups:       callerGroups(ctx),
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1230,6 +1250,8 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
 			CallerID:   callerID(ctx),
 			Comment:    input.Body.Comment,
+			AuthMethod: callerAuthMethod(ctx),
+			Groups:     callerGroups(ctx),
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)

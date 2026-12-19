@@ -30,14 +30,14 @@ func TestTemplates_ListDefaultBuiltins(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("status=%d err=%v body=%s", status, err, body)
 	}
-	if len(out) != 2 {
-		t.Fatalf("want 2 built-in templates, got %d entries: %s", len(out), body)
+	if len(out) != 3 {
+		t.Fatalf("want 3 built-in templates, got %d entries: %s", len(out), body)
 	}
 	seen := map[string]bool{}
 	for _, tpl := range out {
 		seen[tpl.ID] = true
 	}
-	for _, wantID := range []string{"tpl_builtin_access_request", "tpl_builtin_dual_forge_sdlc"} {
+	for _, wantID := range []string{"tpl_builtin_access_request", "tpl_builtin_dual_forge_sdlc", "tpl_builtin_human_action"} {
 		if !seen[wantID] {
 			t.Errorf("missing built-in template %q in %s", wantID, body)
 		}
@@ -79,7 +79,7 @@ func TestTemplates_CreateGetUpdateDelete(t *testing.T) {
 		t.Errorf("get: %+v", got)
 	}
 
-	// List (2 built-ins + created template)
+	// List (3 built-ins + created template)
 	var list []struct {
 		ID string `json:"id"`
 	}
@@ -87,8 +87,8 @@ func TestTemplates_CreateGetUpdateDelete(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("list after create: status=%d err=%v", status, err)
 	}
-	if len(list) != 3 {
-		t.Errorf("list len: got %d, want 3", len(list))
+	if len(list) != 4 {
+		t.Errorf("list len: got %d, want 4", len(list))
 	}
 	var foundCreated bool
 	for _, tpl := range list {

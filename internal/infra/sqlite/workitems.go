@@ -328,10 +328,10 @@ func scanExternalLinks(rows *sql.Rows) ([]domain.ExternalLink, error) {
 
 func (s *Store) SearchWorkItems(ctx context.Context, f domain.WorkItemSearchFilter) ([]*domain.WorkItem, error) {
 	items := []*domain.WorkItem{}
-	if len(f.InstanceIDs) == 0 || f.Limit <= 0 {
+	query, args, ok := sqlquery.WorkItemSearchSQL(sqlquery.SQLiteDialect, workItemColumns, f)
+	if !ok {
 		return items, nil
 	}
-	query, args := sqlquery.WorkItemSearchSQL(workItemColumns, f)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search work_items: %w", err)
@@ -345,4 +345,16 @@ func (s *Store) SearchWorkItems(ctx context.Context, f domain.WorkItemSearchFilt
 		items = append(items, w)
 	}
 	return items, rows.Err()
+}
+
+func (s *Store) CountWorkItems(ctx context.Context, f domain.WorkItemSearchFilter) (int, error) {
+	query, args, ok := sqlquery.WorkItemCountSQL(f)
+	if !ok {
+		return 0, nil
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count work_items: %w", err)
+	}
+	return n, nil
 }
