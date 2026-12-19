@@ -464,3 +464,13 @@ func (*minimalFakeStore) ResolveGateCard(context.Context, string, int64, string,
 func (*minimalFakeStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
 	return 0, nil
 }
+
+func (*minimalFakeStore) CreateNotification(context.Context, *domain.Notification) error { return nil }
+
+func (*minimalFakeStore) DismissNotifications(context.Context, domain.NotificationDismissFilter, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (*minimalFakeStore) ListNotifications(context.Context, domain.NotificationQuery) ([]*domain.Notification, error) {
+	return nil, nil
+}

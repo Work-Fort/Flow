@@ -43,6 +43,9 @@ type ActionCaller struct {
 	Groups []string
 }
 
+// Is reports whether id is one of the caller's names (case-insensitively).
+func (c ActionCaller) Is(id string) bool { return c.is(id) }
+
 func (c ActionCaller) is(id string) bool {
 	id = strings.TrimSpace(id)
 	if id == "" {

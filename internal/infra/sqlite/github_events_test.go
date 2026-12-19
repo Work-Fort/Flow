@@ -65,3 +65,14 @@ func TestMigration031_RuleRuns(t *testing.T) {
 	defer db.Close()
 	storetest.RunRuleRunMigration(t, db, false, func(t *testing.T) domain.Store { return openSQLite(t, path) })
 }
+
+func TestNotifications(t *testing.T) {
+	storetest.RunNotifications(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}

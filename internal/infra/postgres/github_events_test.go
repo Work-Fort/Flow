@@ -39,3 +39,7 @@ func TestMigration031_RuleRuns(t *testing.T) {
 		return again
 	})
 }
+
+func TestNotifications(t *testing.T) {
+	storetest.RunNotifications(t, openTestStore)
+}

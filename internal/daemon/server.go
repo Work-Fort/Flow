@@ -24,6 +24,7 @@ import (
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
@@ -118,6 +119,31 @@ type ServerConfig struct {
 	WakeCooldown     time.Duration
 	AgentWaker       domain.AgentWaker
 	WakeHiveFallback bool
+
+	// AdvertiseNotificationPath sets notification_path in /ui/health, so
+	// that Scope subscribes to GET /v1/notifications/subscribe. The stream
+	// is served either way.
+	AdvertiseNotificationPath bool
+}
+
+// notificationStore is a store that writes the notification stream
+// (notifications.Store).
+type notificationStore interface {
+	domain.Store
+	Hub() *notifications.Hub
+}
+
+// withNotifications returns store wrapped to write the notification stream
+// (store itself when it already does), and its hub. A nil store has none.
+func withNotifications(store domain.Store) (domain.Store, *notifications.Hub) {
+	if store == nil {
+		return nil, nil
+	}
+	if ns, ok := store.(notificationStore); ok {
+		return ns, ns.Hub()
+	}
+	ns := notifications.WrapStore(store)
+	return ns, ns.Hub()
 }
 
 type storeKeyLookup struct {
@@ -170,6 +196,8 @@ func withWebhookAuthz(authz *AuthzService, next http.Handler) http.Handler {
 
 func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, error) {
 	mux := http.NewServeMux()
+	var notifyHub *notifications.Hub
+	cfg.Store, notifyHub = withNotifications(cfg.Store)
 
 	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
 	api := humago.New(mux, humaCfg)
@@ -347,7 +375,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
-		registerUIRoutes(mux, uiFS, cfg.Version)
+		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath)
+	}
+	if notifyHub != nil {
+		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
 	}
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
@@ -450,6 +481,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WakeCooldown:            cfg.WakeCooldown,
 		AgentWaker:              cfg.AgentWaker,
 		WakeHiveFallback:        cfg.WakeHiveFallback,
+
+		AdvertiseNotificationPath: cfg.AdvertiseNotificationPath,
 	})
 	return mainSrv, sch
 }
@@ -457,6 +490,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 // NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
 // with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
 func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
+	var notifyHub *notifications.Hub
+	cfg.Store, notifyHub = withNotifications(cfg.Store)
 	mux, sch, _, scheduleSvc, err := buildMux(cfg)
 	if err != nil {
 		return nil, nil, nil, err
@@ -486,6 +521,9 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	}
 	// Shutdown waits for open requests; end the wake streams.
 	mainSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
+	if notifyHub != nil {
+		mainSrv.RegisterOnShutdown(notifyHub.Close)
+	}
 
 	if cfg.MTLSConfig == nil || cfg.MTLSConfig.Addr == "" {
 		return mainSrv, nil, sch, nil
@@ -508,6 +546,9 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		IdleTimeout:  60 * time.Second,
 	}
 	mtlsSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
+	if notifyHub != nil {
+		mtlsSrv.RegisterOnShutdown(notifyHub.Close)
+	}
 	return mainSrv, mtlsSrv, sch, nil
 }
 

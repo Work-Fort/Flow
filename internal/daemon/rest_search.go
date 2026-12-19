@@ -254,6 +254,13 @@ func hasNUL(ss ...string) bool {
 
 // setCaller records the authenticated caller.
 func (x *itemSearcher) setCaller(ctx context.Context) {
+	x.caller = actionCallerOf(ctx, x.svc)
+	x.check = x.svc.NewActionChecker(x.caller)
+}
+
+// actionCallerOf returns the authenticated caller of ctx, with the directory
+// aliases of their names.
+func actionCallerOf(ctx context.Context, svc *workflow.Service) workflow.ActionCaller {
 	id, _ := flowauth.IdentityFromContext(ctx)
 	var ids []string
 	for _, v := range callerIDs(ctx) {
@@ -263,9 +270,8 @@ func (x *itemSearcher) setCaller(ctx context.Context) {
 	}
 	// An item assigned by username may be stored under the caller's
 	// directory principal; match it as the caller's too. ids[0] stays first.
-	ids = x.svc.CallerAliases(ctx, ids)
-	x.caller = workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups}
-	x.check = x.svc.NewActionChecker(x.caller)
+	ids = svc.CallerAliases(ctx, ids)
+	return workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups}
 }
 
 // scope is the instances and templates a search covers.

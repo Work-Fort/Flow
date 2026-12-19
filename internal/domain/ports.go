@@ -200,6 +200,7 @@ type Store interface {
 	GitHubEventCursorStore
 	RuleRunStore
 	GateCardStore
+	NotificationStore
 	PolicyStore
 	LocalSeedStore
 	AgentProviderStore
