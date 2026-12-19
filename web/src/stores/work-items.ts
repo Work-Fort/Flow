@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createResource } from '../lib/resource';
 import { flowAPI } from '../client';
+import type { SharkfinLink } from './media';
 
 export type Priority = 'critical' | 'high' | 'normal' | 'low';
 export const PRIORITIES: readonly Priority[] = ['critical', 'high', 'normal', 'low'];
@@ -36,6 +37,8 @@ export interface WorkItem {
   rank?: number;
   /** Stack band; only set by instance listings. */
   horizon?: Horizon;
+  /** Linked Sharkfin message (GET /v1/items/{id} only). */
+  sharkfin?: SharkfinLink;
   created_at: string;
   updated_at: string;
 }

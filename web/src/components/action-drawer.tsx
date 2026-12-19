@@ -4,6 +4,7 @@
 // gate) with a note, without leaving the queue.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { AssigneePicker } from './assignee-picker';
+import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { actionLinks } from '../lib/action-urls';
 import { useBusy } from '../lib/busy';
 import { formatDateTime } from '../lib/datetime';
@@ -187,6 +188,8 @@ export function ActionDrawer(props: Props) {
                 <void-badge size="sm" color={badge()!.color} data-testid="drawer-action-kind">{badge()!.label}</void-badge>
               </Show>
               <void-badge size="sm" variant="outline" color={priorityColor(priority())}>{priority()}</void-badge>
+              <void-spacer></void-spacer>
+              <SharkfinButton link={current()?.sharkfin} />
             </void-actions>
 
             <section data-drawer-section="header" aria-label="Summary">
@@ -284,9 +287,13 @@ export function ActionDrawer(props: Props) {
                 </section>
               </Show>
 
-              {/* Reserved for media attachments and comments (Slice 4B). */}
-              <section data-drawer-section="attachments" aria-label="Attachments" hidden></section>
-              <section data-drawer-section="comments" aria-label="Comments" hidden></section>
+              <WorkItemActivity
+                itemId={current()!.id}
+                version={`${current()!.updated_at}|${current()!.current_step_id}`}
+                directory={props.directory}
+                stepName={(id) => (template() ? stepName(template(), id) : id)}
+                compact
+              />
 
               <section data-drawer-section="respond" aria-label="Respond">
                 <void-stack gap="inside">

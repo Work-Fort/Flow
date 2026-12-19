@@ -12,12 +12,14 @@ export function getAPIBase(): string {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  // FormData goes as multipart (the browser writes the boundary header).
+  const form = typeof FormData !== 'undefined' && body instanceof FormData;
+  const headers: Record<string, string> = form ? {} : { 'Content-Type': 'application/json' };
   const res = await fetch(apiBase + path, {
     method,
     headers,
     credentials: 'same-origin',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : form ? (body as FormData) : JSON.stringify(body),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');

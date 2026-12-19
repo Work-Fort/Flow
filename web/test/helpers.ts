@@ -10,6 +10,16 @@ export interface Call {
 
 type Handler = (call: Call) => { status?: number; body?: unknown } | undefined;
 
+function parseBody(body: BodyInit | null | undefined): unknown {
+  if (!body) return undefined;
+  if (typeof body !== 'string') return body; // FormData, Blob, …
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
 /** Stubs global fetch with a route handler and records every call. */
 export function mockFetch(handler: Handler) {
   const calls: Call[] = [];
@@ -17,7 +27,7 @@ export function mockFetch(handler: Handler) {
     const call: Call = {
       method: init?.method ?? 'GET',
       url,
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      body: parseBody(init?.body),
     };
     calls.push(call);
     const res = handler(call) ?? { status: 404, body: { detail: 'not found' } };
