@@ -461,7 +461,8 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
   `not_wakeable` with `error`, and 400 when `agent_id` is not the path's. `POST /v1/runtime/agents/{id}/stop` with
   `{"agent_id": "..."}` stops the container and keeps it; it answers 200 `stopped`, also when the container is stopped
   or missing. Both need `runtime:agents:write` (grant it to `group:service-hive`; the seed roles
-  `agent-runtime`, which has nothing else, and `admin` include it) and answer 404 outside local mode. Neither calls Hive's wake.
+  `agent-runtime`, which has nothing else, and `admin` include it) and answer 404 outside local mode. Neither calls
+  Hive's wake.
 - **What the container gets.** Like a worker: the default agent provider's settings, secret files or sign-in volume,
   the company proxy and certificates, the tools volume, freshly minted service keys (for the
   agent ID), and the daemon's worker env, image and sizing.
