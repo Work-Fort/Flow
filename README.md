@@ -609,8 +609,9 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
 
 - `job` is the Nexus job document. Flow sets its `id` to `flow-<item>-<n>` (`n` counts the item's jobs) and the
   labels `flow.item` and `flow.instance`. String values may use `{{item.id}}`, `{{item.instance_id}}` and
-  `{{field.NAME}}`. An instance's `nexus` integration config may give `owner` (used when the document has none) and
-  `job` defaults that the hook's document overrides key by key.
+  `{{field.NAME}}`. The named field must be a string: an empty or blank one is passed on as it is, but with a missing,
+  null or non-string one the job is not submitted. An instance's `nexus` integration config may give `owner` (used
+  when the document has none) and `job` defaults that the hook's document overrides key by key.
 - The job is submitted after the transition commits; the item waits in the transition's target step.
   `on_success` (job `done`) and `on_failure` (`failed` or `cancelled`) name transitions by key; one is taken only
   while the item still waits there. A refused submit or transition is recorded in `last_hook_error` and the audit

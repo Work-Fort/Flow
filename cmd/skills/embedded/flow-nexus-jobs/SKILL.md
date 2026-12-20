@@ -128,7 +128,7 @@ Any string value in `job` may contain:
 | `{{item.instance_id}}` | the instance's ID |
 | `{{field.NAME}}` | the item's field `NAME` (letters, digits and `_`), without surrounding spaces |
 
-- **Fields must be non-empty strings.** For a field that is missing, empty, or a number, boolean or list, the job is not submitted ("the item has no string field"). Write `"3"`, not `3`. For an optional parameter, agree on a value that means "default", such as `"all"`.
+- **Fields must be strings.** For a field that is missing, null, or a number, boolean or list, the job is not submitted ("the item has no string field"). Write `"3"`, not `3`. An empty string is passed on as it is, so for an optional parameter set the field to `""` instead of leaving it out, if the profile accepts an empty value.
 - The result is always a string. A number such as `timeout_min` has to be written in the config; it cannot come from a field.
 - Job placeholders have no filters. Those are only for rules.
 

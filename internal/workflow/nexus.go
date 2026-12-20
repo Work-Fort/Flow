@@ -122,7 +122,8 @@ func (s *Service) waitNexus() {
 type nexusHookConfig struct {
 	// Job is the Nexus job document. Flow sets its id and its flow.item and
 	// flow.instance labels. String values may hold {{item.id}},
-	// {{item.instance_id}} and {{field.NAME}} (a string field of the item).
+	// {{item.instance_id}} and {{field.NAME}} (a string field of the item,
+	// which may be empty).
 	Job json.RawMessage `json:"job"`
 	// OnSuccess and OnFailure are the keys of the transitions to take when
 	// the job ends done, or failed or cancelled. Empty takes none.
@@ -172,6 +173,17 @@ func nexusInstance(inst *domain.WorkflowInstance) nexusInstanceConfig {
 
 var nexusPlaceholder = regexp.MustCompile(`\{\{\s*(item\.id|item\.instance_id|field\.[A-Za-z0-9_]+)\s*\}\}`)
 
+// nexusFieldValue returns the item's string field key and whether the item has
+// one; a null or a value of another type is none. Surrounding space is trimmed,
+// but an empty or blank string is a value and is returned as it is.
+func nexusFieldValue(fields json.RawMessage, key string) (string, bool) {
+	s, ok := decodeFieldsMap(fields)[key].(string)
+	if trimmed := strings.TrimSpace(s); trimmed != "" {
+		s = trimmed
+	}
+	return s, ok
+}
+
 // expandNexusValue replaces the placeholders in every string of v.
 func expandNexusValue(v any, item *domain.WorkItem) (any, error) {
 	switch x := v.(type) {
@@ -186,8 +198,8 @@ func expandNexusValue(v any, item *domain.WorkItem) (any, error) {
 				return item.InstanceID
 			default:
 				field := strings.TrimPrefix(name, "field.")
-				val := stringField(item.Fields, field)
-				if val == "" && err == nil {
+				val, ok := nexusFieldValue(item.Fields, field)
+				if !ok && err == nil {
 					err = fmt.Errorf("job: {{field.%s}}: the item has no string field %q", field, field)
 				}
 				return val
