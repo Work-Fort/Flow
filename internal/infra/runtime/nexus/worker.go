@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -20,6 +21,7 @@ var (
 	_ domain.WorkerLauncher      = (*Driver)(nil)
 	_ domain.WorkerDriveResolver = (*Driver)(nil)
 	_ domain.WorkerStopper       = (*Driver)(nil)
+	_ domain.WorkerReleaser      = (*Driver)(nil)
 )
 
 // workerNames returns the deterministic Nexus names for a work item's worker
@@ -109,6 +111,12 @@ func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (
 // not use is refused with ErrPermissionDenied before anything is created. When the
 // folder of spec.CredentialShare is missing on a node and no other one hosts the
 // worker, the error wraps ErrCredentialShareRefused.
+//
+// With spec.KeepWorkspace the worker gets the work drive that ReleaseWorker left
+// instead of a new clone, so it can only run on the node that has the drive. It
+// fails with ErrRuntimeUnavailable while that node does not answer, and with
+// ErrWorkspaceLost, before anything is created, if the drive is gone. A failed
+// start never removes a kept drive.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
@@ -153,15 +161,28 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 			return domain.WorkerHandle{}, err
 		}
 	}
+	var kept *driveInfo
+	if spec.KeepWorkspace {
+		node, drive, err := d.keptDrive(ctx, candidates, spec)
+		if err != nil {
+			return domain.WorkerHandle{}, err
+		}
+		// A copy on another node can only be older.
+		others := slices.DeleteFunc(slices.Clone(candidates), func(n string) bool { return n == node })
+		if err := d.teardownOn(ctx, others, spec.WorkItemID, teardownOptions{}); err != nil {
+			return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
+		}
+		candidates, kept = []string{node}, &drive
+	}
 	// Clear any stale (stopped) worker or orphaned clones before re-creating.
-	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, false); err != nil {
+	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, teardownOptions{keepWork: kept != nil}); err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 
 	var lastErr, fullErr, refusedErr error
 	var full []string
 	for _, node := range candidates {
-		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName)
+		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName, kept)
 		if err == nil {
 			return h, nil
 		}
@@ -197,7 +218,40 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s (%v): %w", vmName, lastErr, domain.ErrRuntimeUnavailable)
 }
 
-func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpec, image, vmName, workName, secName string) (domain.WorkerHandle, error) {
+// keptDrive finds the work drive that an earlier worker of spec's work item left,
+// on the node of that worker or, if that is unknown, on any candidate.
+func (d *Driver) keptDrive(ctx context.Context, candidates []string, spec domain.WorkerSpec) (string, driveInfo, error) {
+	_, workName, _ := workerNames(spec.WorkItemID)
+	if holder := strings.TrimRight(strings.TrimSpace(spec.WorkspaceNode), "/"); holder != "" {
+		if !slices.Contains(candidates, holder) {
+			if slices.Contains(d.nodes, holder) { // node_url has changed
+				if err := d.teardownOn(ctx, []string{holder}, spec.WorkItemID, teardownOptions{strict: true}); err != nil {
+					log.Warn("kept work drive not removed from the worker's former node; remove it by hand", "node", holder, "drive", workName, "err", err)
+				}
+			}
+			return "", driveInfo{}, fmt.Errorf("drive %s is on node %s, which the worker may no longer use: %w", workName, holder, domain.ErrWorkspaceLost)
+		}
+		candidates = []string{holder}
+	}
+	var unknown error
+	for _, node := range candidates {
+		drive, err := d.lookupDrive(ctx, node, workName)
+		if err == nil {
+			return node, drive, nil
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			unknown = errors.Join(unknown, fmt.Errorf("%s: %w", node, err))
+		}
+	}
+	if unknown != nil { // it may well be there
+		return "", driveInfo{}, fmt.Errorf("find the kept work drive: %w: %w", domain.ErrRuntimeUnavailable, unknown)
+	}
+	return "", driveInfo{}, fmt.Errorf("no drive %s on %s: %w", workName, strings.Join(candidates, ", "), domain.ErrWorkspaceLost)
+}
+
+// spawnOn creates and starts the worker on node, with the drive kept as its work
+// drive if that is set.
+func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpec, image, vmName, workName, secName string, kept *driveInfo) (domain.WorkerHandle, error) {
 	type cloneBody struct {
 		SourceVolumeRef string `json:"source_volume_ref"`
 		Name            string `json:"name"`
@@ -224,10 +278,14 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	var work struct {
 		ID string `json:"id"`
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: masterSource, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
-		return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
+	if kept != nil {
+		work.ID = kept.ID
+	} else {
+		if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: masterSource, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
+			return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
+		}
+		created = append(created, "/v1/drives/"+workName)
 	}
-	created = append(created, "/v1/drives/"+workName)
 
 	var sec struct {
 		ID string `json:"id"`
@@ -291,13 +349,24 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	return h, nil
 }
 
+// missingFolderCode is the code with which Nexus refuses a VM whose share names a
+// folder that does not exist.
+const missingFolderCode = "share_subpath_not_found"
+
 // credentialShareError marks err as ErrCredentialShareRefused when Nexus answered
 // that the account's folder does not exist. Everything else Nexus can say about
 // the share, such as a parent without allow_subpaths, is a setup mistake that no
-// sign-in fixes, and stays as it is.
+// sign-in fixes, and stays as it is. Older versions of Nexus send no code, only the text.
 func credentialShareError(err error, share string) error {
 	_, folder, ok := strings.Cut(share, "/")
 	if !ok || statusCode(err) != http.StatusBadRequest {
+		return err
+	}
+	switch problemCode(err) {
+	case missingFolderCode:
+		return fmt.Errorf("%w: %w", domain.ErrCredentialShareRefused, err)
+	case "":
+	default:
 		return err
 	}
 	missing := regexp.MustCompile(`host share "` + regexp.QuoteMeta(share) + `": directory "[^"]*/` + regexp.QuoteMeta(folder) + `" does not exist`)
@@ -336,6 +405,16 @@ func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string) err
 // drive clones. With nodeURL empty every configured node is swept. Missing
 // resources are not errors, so teardown is safe to repeat.
 func (d *Driver) TeardownWorker(ctx context.Context, workItemID, nodeURL string) error {
+	return d.removeWorker(ctx, workItemID, nodeURL, false)
+}
+
+// ReleaseWorker is TeardownWorker without deleting the work drive, for a later
+// SpawnWorker with KeepWorkspace.
+func (d *Driver) ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error {
+	return d.removeWorker(ctx, workItemID, nodeURL, true)
+}
+
+func (d *Driver) removeWorker(ctx context.Context, workItemID, nodeURL string, keepWork bool) error {
 	if strings.TrimSpace(workItemID) == "" {
 		return fmt.Errorf("teardown missing work item id: %w", domain.ErrValidation)
 	}
@@ -343,20 +422,30 @@ func (d *Driver) TeardownWorker(ctx context.Context, workItemID, nodeURL string)
 	if err != nil {
 		return err
 	}
-	return d.teardownOn(ctx, candidates, workItemID, true)
+	return d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWork})
+}
+
+type teardownOptions struct {
+	// strict reports an unreachable node, because the worker may still be running
+	// there. Otherwise (pre-spawn cleanup) the node is skipped.
+	strict bool
+	// keepWork leaves the work drive.
+	keepWork bool
 }
 
 // teardownOn removes the worker VM and its clones on each node. Missing
-// resources are always fine. With strict=false (pre-spawn cleanup) an
-// unreachable node is skipped; with strict=true (an explicit teardown) it is
-// reported, because the worker may still be running there.
-func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID string, strict bool) error {
+// resources are always fine.
+func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID string, opts teardownOptions) error {
 	vmName, workName, secName := workerNames(workItemID)
+	drives := []string{workName, secName}
+	if opts.keepWork {
+		drives = []string{secName}
+	}
 	ignorable := func(err error) bool {
 		if errors.Is(err, domain.ErrNotFound) {
 			return true
 		}
-		if strict {
+		if opts.strict {
 			return false
 		}
 		var te transportError
@@ -369,7 +458,7 @@ func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID stri
 			// and the report should show everything left behind.
 			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))
 		}
-		for _, drive := range []string{workName, secName} {
+		for _, drive := range drives {
 			if err := d.deleteOn(ctx, node, "/v1/drives/"+drive); err != nil && !ignorable(err) {
 				errs = append(errs, fmt.Errorf("%s: delete drive %s: %w", node, drive, err))
 			}

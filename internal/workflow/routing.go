@@ -514,7 +514,7 @@ func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInsta
 // ran out of quota: its VM is released with the workspace kept, the candidate
 // is excluded for the item, and the worker starts again at once on the next
 // candidate (or waits for quota). It runs on the item's op queue.
-func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, p deathPayload, route spawnedRoute) {
+func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, typ domain.AuditEventType, p deathPayload, route spawnedRoute) {
 	excluded := slices.Clone(route.Excluded)
 	if !slices.Contains(excluded, route.CandidateID) {
 		excluded = append(excluded, route.CandidateID)
@@ -536,7 +536,7 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 	}
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
 	p.ExhaustedCandidate = route.CandidateID
-	s.recordWorkerDeath(ctx, inst, domain.AuditEventWorkerExited, p)
+	s.recordWorkerDeath(ctx, inst, typ, p)
 	log.Warn("worker's account used up its quota; failing over", "work_item", item.ID, "candidate", route.CandidateID, "excluded", len(excluded), "waits", cause != nil)
 	s.spawnQueued(ctx, inst, q, "", cause)
 	if cause == nil {

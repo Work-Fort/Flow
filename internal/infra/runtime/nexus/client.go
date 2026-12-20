@@ -92,7 +92,9 @@ func isNodeFull(body []byte) bool {
 // as a remote device attach on VM create).
 type httpStatusError struct {
 	code int
-	err  error
+	// problem is the "code" of the problem document, if Nexus sent one.
+	problem string
+	err     error
 }
 
 func (e httpStatusError) Error() string { return e.err.Error() }
@@ -107,14 +109,27 @@ func statusCode(err error) int {
 	return 0
 }
 
-// statusErr maps a non-2xx response to a domain-aware error.
-func (d *Driver) statusErr(resp *http.Response) error {
-	return httpStatusError{code: resp.StatusCode, err: d.statusErrBody(resp)}
+// problemCode returns the "code" that Nexus sent with a failed call, or "".
+func problemCode(err error) string {
+	var se httpStatusError
+	if errors.As(err, &se) {
+		return se.problem
+	}
+	return ""
 }
 
-func (d *Driver) statusErrBody(resp *http.Response) error {
+// statusErr maps a non-2xx response to a domain-aware error.
+func (d *Driver) statusErr(resp *http.Response) error {
 	const maxBody = 4096
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	var p struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &p) // not every answer is a problem document
+	return httpStatusError{code: resp.StatusCode, problem: p.Code, err: statusErrBody(resp, body)}
+}
+
+func statusErrBody(resp *http.Response, body []byte) error {
 	bodyStr := strings.TrimSpace(string(body))
 	if strings.Contains(strings.ToLower(bodyStr), vmQuotaDetail) {
 		return fmt.Errorf("nexus http %d: %s: %w", resp.StatusCode, bodyStr, domain.ErrWorkerCapacity)

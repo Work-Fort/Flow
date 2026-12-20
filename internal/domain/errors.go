@@ -30,6 +30,10 @@ var (
 	// infrastructure outages without muddying not-found semantics.
 	ErrRuntimeUnavailable = errors.New("runtime driver unavailable")
 
+	// ErrWorkspaceLost means that the workspace a worker should continue in no
+	// longer exists, or is on a node that the worker may not use any more.
+	ErrWorkspaceLost = errors.New("kept workspace lost")
+
 	// ErrValidation is returned when an infra adapter receives an
 	// HTTP 400 (or equivalent) from a downstream service — the request
 	// was syntactically/semantically rejected. Used by the Nexus
