@@ -57,6 +57,29 @@ type NexusArtifact struct {
 	SHA256 string `json:"sha256"`
 }
 
+// UnmarshalJSON accepts bytes as a number and as a string: Nexus sends
+// ProtoJSON, which writes 64-bit integers as strings.
+func (a *NexusArtifact) UnmarshalJSON(data []byte) error {
+	type plain NexusArtifact
+	raw := struct {
+		*plain
+		Bytes json.Number `json:"bytes"`
+	}{plain: (*plain)(a)}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.Bytes = 0
+	if raw.Bytes == "" {
+		return nil
+	}
+	n, err := raw.Bytes.Int64()
+	if err != nil {
+		return fmt.Errorf("artifact bytes: %w", err)
+	}
+	a.Bytes = n
+	return nil
+}
+
 // NexusArtifactPolicy says which artifacts of a Nexus build job Flow attaches
 // to chat. Artifacts it does not attach are posted as a reference.
 type NexusArtifactPolicy struct {

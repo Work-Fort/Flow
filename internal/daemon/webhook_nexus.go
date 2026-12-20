@@ -87,6 +87,7 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 			Data workflow.NexusEventData `json:"data"`
 		}
 		if err := json.Unmarshal(body, &env); err != nil {
+			log.Warn("nexus webhook: event not readable", "webhook_id", id, "type", env.Type, "err", err)
 			writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus job event")
 			return
 		}

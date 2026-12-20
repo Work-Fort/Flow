@@ -113,3 +113,17 @@ func TestNexusWebhook_VerifiesAndDropsRepeats(t *testing.T) {
 		t.Errorf("unknown type: %d", got)
 	}
 }
+
+// Nexus sends ProtoJSON, which writes 64-bit integers as strings.
+func TestNexusWebhook_ArtifactsReadyWithStringBytes(t *testing.T) {
+	srv, store, v := nexusWebhookServer(t, true)
+	body := []byte(`{"type":"job.artifacts_ready","timestamp":"2026-12-20T11:00:00Z","data":{"job_id":"someone-elses","state":"collecting",` +
+		`"links":{"api":"https://nexus.example/v1/jobs/j","web":"https://nexus.example/#/job/j"},` +
+		`"artifacts":[{"name":"bin/app","bytes":"447987621","sha256":"ab","url":"https://nexus.example/a"}],"artifact_bytes":"447987621"}}`)
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000001", body, time.Now()); got != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", got)
+	}
+	if last, _ := store.LastNexusWebhookEvent(context.Background(), "wh_flow"); last != "msg_flow_000000000001" {
+		t.Fatalf("last stored = %q", last)
+	}
+}
