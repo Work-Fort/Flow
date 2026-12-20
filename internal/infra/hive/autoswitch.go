@@ -108,9 +108,10 @@ func (h *AutoSwitchClient) StartSwitch(ctx context.Context, account, model strin
 	return id, nil
 }
 
-// SwitchFinished reads the rollout's state. Every state but pending and
-// running ends Flow's wait; a paused rollout is left for people to resume,
-// and Flow reads each agent's account instead.
+// SwitchFinished reads the rollout's state (#hive#867): running, paused and
+// cancelling are still running; done, cancelled and failed are over. An auto
+// rollout never pauses: it skips a failed agent and ends done, so Flow then
+// reads each agent's account to see who moved.
 func (h *AutoSwitchClient) SwitchFinished(ctx context.Context, id string) (bool, error) {
 	var r struct {
 		State  string `json:"state"`
@@ -126,7 +127,7 @@ func (h *AutoSwitchClient) SwitchFinished(ctx context.Context, id string) (bool,
 	switch st {
 	case "":
 		return false, fmt.Errorf("hive %s: answer without a state", RolloutPath(id))
-	case "pending", "running", "queued", "waiting":
+	case "running", "paused", "cancelling":
 		return false, nil
 	default:
 		return true, nil

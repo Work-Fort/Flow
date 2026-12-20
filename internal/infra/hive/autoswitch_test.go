@@ -30,7 +30,7 @@ func TestAutoSwitchClient(t *testing.T) {
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
-			w.WriteHeader(http.StatusAccepted)
+			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"id":"rol_1"}`)
 		case r.Method == http.MethodGet && r.URL.Path == hive.RolloutPath("rol_1"):
 			_, _ = io.WriteString(w, `{"id":"rol_1","state":"`+state+`"}`)
@@ -62,6 +62,10 @@ func TestAutoSwitchClient(t *testing.T) {
 	}
 	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || done {
 		t.Errorf("running: %v, %v", done, err)
+	}
+	state = "paused"
+	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || done {
+		t.Errorf("paused: %v, %v", done, err)
 	}
 	state = "done"
 	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || !done {
