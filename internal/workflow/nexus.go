@@ -342,7 +342,7 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 	// take a transition away from the new job.
 	s.settleSupersededNexusJobs(ctx, existing, job.Seq)
 	if job.State == domain.NexusJobSubmitFailed {
-		s.nexusSubmitFailed(ctx, inst, item, job, errors.New(job.Error))
+		s.nexusSubmitFailed(ctx, inst, item, job, errors.New(job.Error), true)
 		return
 	}
 	s.sendNexusJob(ctx, inst, item, job)
@@ -371,7 +371,7 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		return
 	}
 	if err != nil {
-		s.nexusSubmitFailed(ctx, inst, item, job, err)
+		s.nexusSubmitFailed(ctx, inst, item, job, err, false)
 		return
 	}
 	updated, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
@@ -423,23 +423,67 @@ func (s *Service) settleSupersededNexusJobs(ctx context.Context, jobs []*domain.
 	}
 }
 
-func (s *Service) nexusSubmitFailed(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob, err error) {
+// nexusSubmitFailed records that the job could not be submitted and posts
+// one notice about it per job. The item stays at its waiting step (the
+// job's on_failure is not taken), so that `flow items sync` can submit the
+// same job again. created says the job was recorded as failed right away
+// (its spec could not be built); otherwise the notice is posted only when
+// the job was not submit_failed before, so a repeated sync that fails again
+// posts nothing.
+func (s *Service) nexusSubmitFailed(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob, err error, created bool) {
 	msg := truncate(err.Error(), 600)
 	log.Warn("nexus job not submitted", "work_item", item.ID, "job", job.JobID, "err", msg)
+	first := created
 	if updated, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
+		if !created {
+			first = j.State != domain.NexusJobSubmitFailed
+		}
 		j.State, j.Error = domain.NexusJobSubmitFailed, msg
 	}); uerr == nil {
 		s.recordNexusOnItem(ctx, item, updated)
 	}
-	hint := "retry: flow items sync " + item.ID
-	if len(job.Spec) == 0 {
-		hint = "fix the hook or the item's fields and take the transition again"
-	}
+	hint := nexusSubmitHint(item, job)
 	s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job %s: %s (%s)", job.JobID, msg, hint))
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type: domain.AuditEventNexusJobSubmitFailed, WorkflowID: item.InstanceID,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "error": msg}),
 	})
+	if first {
+		s.postNexusSubmitFailedNotice(ctx, inst, item, job, msg)
+	}
+}
+
+// nexusSubmitHint says how to submit the job again: a job with a spec is
+// sent again by sync; one without needs other fields or another hook.
+func nexusSubmitHint(item *domain.WorkItem, job *domain.NexusJob) string {
+	if len(job.Spec) == 0 {
+		return "fix the hook or the item's fields and take the transition again"
+	}
+	return "retry: flow items sync " + item.ID
+}
+
+// postNexusSubmitFailedNotice posts the job's submit-failure notice. Its
+// idempotency key names the job, so a job gets one notice. A failed post is
+// only logged: it must not fail the transition or the sync.
+func (s *Service) postNexusSubmitFailedNotice(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob, reason string) {
+	channel := s.nexusChannel(ctx, inst, item)
+	if s.chat == nil || channel == "" {
+		log.Info("nexus submit-failure notice not posted (no chat provider or channel)", "work_item", item.ID, "job", job.JobID)
+		return
+	}
+	next := fmt.Sprintf("Submit it again: `flow items sync %s`.", item.ID)
+	if len(job.Spec) == 0 {
+		next = "Fix the hook or the item's fields, then take the transition again."
+	}
+	text := fmt.Sprintf(
+		"⚠️ Nexus job %s for %s was not submitted: %s.\nThe item stays at its step and no job runs. %s",
+		job.JobID, itemLabel(item), mdCode(reason, 400), next)
+	if _, err := s.postNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
+		Channel: channel, Content: text, Mentions: notifyMentions(inst, item),
+		IdempotencyKey: noticeKey("nexus:"+job.JobID+":submit-failed", channel),
+	}, map[string]any{"work_item_id": item.ID, "job_id": job.JobID}); err != nil {
+		log.Warn("nexus submit-failure notice not posted", "work_item", item.ID, "job", job.JobID, "err", err)
+	}
 }
 
 // --- job records ---

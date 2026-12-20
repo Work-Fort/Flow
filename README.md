@@ -615,7 +615,9 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
 - The job is submitted after the transition commits; the item waits in the transition's target step.
   `on_success` (job `done`) and `on_failure` (`failed` or `cancelled`) name transitions by key; one is taken only
   while the item still waits there. A refused submit or transition is recorded in `last_hook_error` and the audit
-  log (`nexus_job_submit_failed`, `nexus_transition_skipped`).
+  log (`nexus_job_submit_failed`, `nexus_transition_skipped`). A job that could not be submitted also gets one notice
+  in the item's notify channel, pinging `notify_mentions`; the item stays where it waits (not `on_failure`), so that
+  `flow items sync` can submit the same job again.
 - The item's fields show `nexus_job_id`, `nexus_job_state`, `nexus_job_error`, `nexus_job_url` and
   `nexus_artifacts`, and the job is linked (`nexus_job`).
 - When the artifacts are ready, Flow copies them to the item's notify channel (see Hand-in notices; never the

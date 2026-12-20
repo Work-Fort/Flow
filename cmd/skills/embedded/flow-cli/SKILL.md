@@ -100,10 +100,14 @@ flow instances get <instance> --json                       # shows the current r
 
 - `key`: unique within the instance.
 - `on`, the trigger: `item.created`, `item.entered_step`, `item.left_step`, `gate.approved`, `gate.rejected`, `schedule` (with `schedule`, a 5-field cron expression in UTC), `upstream.release.ready`, `upstream.release.failed`, `upstream.issue.opened`, `upstream.pull_request.<action>` and `upstream.ci.<action>` (`*` for any action).
+- Wake triggers, which need nobody to poll: `instance.idle` (fewer active items than the rule's `floor`, default 1; the source item is the top ready triage item, and `ready` lists the top 3), `item.unblocked` (the last open `blocks`/`blocked_by` blocker reached a final step) and `item.stale` (an item without activity, or whose worker exited and wasn't started again, for the rule's `after`, such as `24h`; `reason` is `step` or `worker_exited`).
+- `cooldown`, optional on any rule (`1m` to `2160h`): the least time between two runs for the same source item.
 - `when`, optional: a CEL condition over the event's fields (such as `step`, `from_step`, `transition`, `tag`, `repo`), `item`, `instance` and the rule's `vars`. A field the item doesn't have makes the rule not run; test it with `has(item.fields.x)`.
-- `do`: 1 to 10 actions, run in order. Each is one of `transition`, `create_item`, `update_fields`, `post`, `link`, `gate_card`. `item` is `source` (the event's item, default), `created` (by an earlier `create_item`) or `linked`. A failed action ends the run, unless it has `"optional": true`.
+- `do`: 1 to 10 actions, run in order. Each is one of `transition`, `create_item`, `update_fields`, `post`, `link`, `gate_card`, `restart_worker` (`{}`: restarts the source item's worker, at most once per stay at its step). `item` is `source` (the event's item, default), `created` (by an earlier `create_item`) or `linked`. A failed action ends the run, unless it has `"optional": true`.
 - Texts may use `{{item.id}}`, `{{item.fields.x}}`, `{{created.id}}`, `{{tag}}` and filters such as `default("x")`, `truncate(80)` and `code`.
 - `create_item` with another `instance` needs this instance's key in that instance's `accepts_items_from` (set it with `flow config apply`).
+
+Dual-forge SDLC instances have the preset rules `idle_backlog`, `unblocked`, `stale_gate` and `worker_exited`, which post to the instance's channel. A rule with the same key replaces one; `{"key": "stale_gate", "disabled": true}` turns it off. See `docs/rules.md` (Wake triggers).
 
 A rule runs at most once per event, in the background, as `system:instance:<key>`. It does not run for items created before it was added, nor for events it caused itself. A failed run posts a notice to the instance's channel (`failure_notice` sets the text).
 
