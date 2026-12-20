@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Screen = 'inbox' | 'projects' | 'work-items' | 'milestones' | 'agents' | 'audit';
+export type Screen = 'inbox' | 'projects' | 'boards' | 'work-items' | 'milestones' | 'agents' | 'audit';
 
 /**
  * Facets of the cross-project issue queue (`/flow/inbox`, `/flow/work-items`),
@@ -76,6 +76,8 @@ export interface FlowNavigationTarget {
   scopeId?: string;
   /** Work items: the per-instance board instead of the cross-project queue. */
   board?: boolean;
+  /** Boards list: search by name. */
+  boardQuery?: string;
   /** Inbox / work-item queue facets. */
   filters?: QueueFilters;
   /** Inbox / work-item queue: the item open in the slide-over drawer. */
@@ -92,6 +94,7 @@ export interface FlowNavigationTarget {
  *   - `/flow/projects`
  *   - `/flow/projects/<id>`
  *   - `/flow/projects/<id>/work-items` (the project's board)
+ *   - `/flow/boards` (all boards, optional `?q=<name>`)
  *   - `/flow/work-items` (cross-project issue queue: queue facets such as
  *     `?project_id=`, `?instance_id=`, `?assignee=`, `?q=`, plus `?item=<id>`;
  *     `?project=` / `?instance=` are accepted aliases)
@@ -149,6 +152,10 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
         return { screen: 'work-items', board: true, projectId };
       }
       return { screen: 'projects', projectId };
+    }
+    case 'boards': {
+      const q = params.get('q')?.trim();
+      return q ? { screen: 'boards', boardQuery: q } : { screen: 'boards' };
     }
     case 'work-items': {
       if (segments[2]) {
@@ -216,6 +223,8 @@ export function formatFlowRoute(base: string, target: FlowNavigationTarget): str
       return queue(`${base}/inbox`);
     case 'projects':
       return target.projectId ? `${base}/projects/${enc(target.projectId)}` : `${base}/projects`;
+    case 'boards':
+      return withQuery(`${base}/boards`, [['q', target.boardQuery?.trim()]]);
     case 'work-items':
       if (target.workItemId) {
         return withQuery(`${base}/work-items/${enc(target.workItemId)}`, [['project_id', target.projectId]]);

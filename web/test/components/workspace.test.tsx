@@ -2,7 +2,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
-import { choose, click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
+import { board, choose, click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
 function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: ReturnType<typeof workItem>[]; milestones?: unknown[] } = {}) {
   const items = opts.items ?? [
@@ -11,10 +11,13 @@ function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: Retu
   ];
   return mockFetch((c) => {
     if (c.url === '/v1/instances' && c.method === 'GET') {
-      return { body: [{ ...instance, ui_config: opts.instanceUI ?? null }, { ...instance, id: 'ins_other', project_id: 'prj_2' }] };
+      return { body: [{ ...instance, key: 'flow-key', ui_config: opts.instanceUI ?? null }, { ...instance, id: 'ins_other', project_id: 'prj_2' }] };
     }
     if (c.url === '/v1/templates/tpl_1') return { body: { ...template, ui_config: opts.templateUI ?? null } };
     if (c.url === '/v1/instances/ins_1/items?include_icebox=true' && c.method === 'GET') return { body: items };
+    if (c.url === '/v1/boards?instance_id=ins_1') {
+      return { body: [board({ instance_id: 'ins_1', name: 'flow-sdlc', project_name: 'Flow', total: items.length })] };
+    }
     if (c.url.startsWith('/v1/milestones?') && c.method === 'GET') {
       const q = new URLSearchParams(c.url.split('?')[1]);
       return { body: (opts.milestones ?? []).filter((m) => (m as { scope_type: string }).scope_type === q.get('scope_type')) };
@@ -51,6 +54,45 @@ describe('Workspace', () => {
     expect(el.textContent).toContain('Write tests');
     // Instance picker is filtered to the project.
     expect(el.querySelectorAll('void-select[aria-label="Workflow instance"] option').length).toBe(1);
+  });
+
+  it('heads the board with its name, project and progress, kept current after a create', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} />, el);
+    await tick();
+    expect(el.querySelector('h1')!.textContent).toBe('flow-sdlc');
+    expect(el.querySelector('[data-testid="board-project"]')!.textContent).toBe('Flow');
+    expect(el.querySelector('void-page-head void-progress')!.getAttribute('value')).toBe('100');
+    expect(el.querySelector('[data-progress="ins_1"]')!.textContent).toContain('2/2 done · 1 in progress');
+    click(el.querySelector('void-button[data-action="new-item"]'));
+    input(el.querySelector('void-input[name="title"]'), 'More');
+    click(el.querySelector('void-button[data-action="create-item"]'));
+    await tick();
+    expect(el.querySelector('[data-progress="ins_1"]')!.textContent).toContain('2/3 done');
+  });
+
+  it('opens an instance named by its key', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <Workspace instanceId="flow-key" onOpenItem={() => {}} />, el);
+    await tick();
+    expect(el.querySelector('h1')!.textContent).toBe('flow-sdlc');
+    expect(el.querySelector('[data-lane]')).not.toBeNull();
+  });
+
+  it('does not open another board when the requested one is not readable', async () => {
+    const calls = routes();
+    const el = document.createElement('div');
+    render(() => <Workspace instanceId="ins_hidden" onOpenItem={() => {}} />, el);
+    await tick();
+    expect(el.querySelector('[data-testid="board-missing"]')).not.toBeNull();
+    expect(el.querySelector('[data-lane]')).toBeNull();
+    expect(calls.some((c) => c.url.includes('/items'))).toBe(false);
+    input(el.querySelector('void-select[aria-label="Workflow instance"] select'), 'ins_1');
+    await tick();
+    expect(el.querySelector('h1')!.textContent).toBe('flow-sdlc');
+    expect(el.querySelector('[data-testid="board-missing"]')).toBeNull();
   });
 
   it('honors ui_config precedence and the user toggle (persisted locally)', async () => {

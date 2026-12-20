@@ -368,3 +368,24 @@ func (s *Store) CountWorkItems(ctx context.Context, f domain.WorkItemSearchFilte
 	}
 	return n, nil
 }
+
+func (s *Store) CountWorkItemsByStep(ctx context.Context, instanceIDs []string) ([]domain.WorkItemStepCount, error) {
+	query, args, ok := sqlquery.WorkItemStepCountSQL(instanceIDs)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, q(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("count work_items by step: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.WorkItemStepCount
+	for rows.Next() {
+		var c domain.WorkItemStepCount
+		if err := rows.Scan(&c.InstanceID, &c.StepID, &c.Count, &c.LastUpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan work_item step count: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

@@ -28,7 +28,7 @@ const (
 	maxMermaidChars = 10_000
 )
 
-var negativeStepWords = []string{"denied", "declined", "rejected", "revoked", "failed", "cancelled", "canceled"}
+var negativeStepWords = []string{"denied", "declined", "rejected", "revoked", "failed", "cancelled", "canceled", "superseded", "dropped"}
 
 // actionStepIDs are steps that wait for someone's action although they are
 // a template's first task step (warning, not neutral).
@@ -71,6 +71,13 @@ func newRefTemplate(t *domain.WorkflowTemplate) *refTemplate {
 	return tpl
 }
 
+// negativeStep reports whether step is named like an outcome in which the work
+// was not done.
+func negativeStep(step domain.Step) bool {
+	words := strings.ToLower(step.Key + " " + step.Name)
+	return slices.ContainsFunc(negativeStepWords, func(w string) bool { return strings.Contains(words, w) })
+}
+
 // stepTone derives a tone from where a step sits in the template topology.
 func (t *refTemplate) stepTone(step domain.Step) string {
 	switch {
@@ -79,11 +86,8 @@ func (t *refTemplate) stepTone(step domain.Step) string {
 	case len(t.ordered) > 0 && t.ordered[0].ID == step.ID:
 		return toneNeutral
 	case !t.hasOutgoing[step.ID]:
-		words := strings.ToLower(step.Key + " " + step.Name)
-		for _, w := range negativeStepWords {
-			if strings.Contains(words, w) {
-				return toneDanger
-			}
+		if negativeStep(step) {
+			return toneDanger
 		}
 		return toneSuccess
 	default:
