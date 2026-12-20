@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +22,20 @@ const (
 	// secrets, never from an auth share.
 	CredentialSourceSecret = "secret"
 )
+
+// credentialRefPattern is also what Hive enforces.
+var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+// ValidCredentialRef reports whether ref may name an account's folder in the
+// parent auth share. Nothing else may become part of a path.
+func ValidCredentialRef(ref string) bool {
+	return len(ref) <= 128 && credentialRefPattern.MatchString(ref)
+}
+
+// ErrCredentialShareRefused means the runtime could not mount the chosen
+// account's folder of the parent auth share, most likely because nobody has
+// signed the account in yet.
+var ErrCredentialShareRefused = errors.New("credential folder not mounted")
 
 // CandidateAllot identifies a routing candidate's Allot account and quota
 // group.

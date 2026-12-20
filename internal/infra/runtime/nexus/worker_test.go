@@ -32,7 +32,11 @@ type statefulNexus struct {
 	// deviceStatus, when set, answers a POST /v1/vms that asks for
 	// remote_devices (409 leased, 404 no device, 403 denied).
 	deviceStatus int
-	lastVM       map[string]any // last POST /v1/vms body
+	// noFolder, when set, is the 404 that answers the create, or with
+	// noFolderAtStart the start, of a VM.
+	noFolder        string
+	noFolderAtStart bool
+	lastVM          map[string]any // last POST /v1/vms body
 	// stopBodies are the bodies of the stop requests; stopLog is what a VM
 	// prints when it is asked to stop.
 	stopBodies []string
@@ -185,6 +189,10 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(http.StatusForbidden, map[string]any{"title": "Forbidden", "status": 403, "detail": n.refuseVM})
 			return
 		}
+		if n.noFolder != "" && !n.noFolderAtStart {
+			http.Error(w, n.noFolder, http.StatusNotFound)
+			return
+		}
 		// The only virtual network, addressable by name or ID.
 		if ref, ok := b["network_id"]; ok && ref != "workfort" && ref != "net_wf" {
 			http.Error(w, "network not found", http.StatusNotFound)
@@ -233,6 +241,10 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch parts[3] {
 		case "start":
+			if n.noFolder != "" {
+				http.Error(w, n.noFolder, http.StatusNotFound)
+				return
+			}
 			if n.failStart {
 				http.Error(w, "boom", http.StatusInternalServerError)
 				return

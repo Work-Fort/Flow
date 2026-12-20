@@ -14,7 +14,8 @@ import (
 // from then on, a project may only use those listed for it. The nil value
 // allows everything.
 type WorkerResources struct {
-	// Project IDs by name; nil when that kind is not limited.
+	// Project IDs by name; nil when that kind is not limited. A share name
+	// "<parent>/*" stands for every account folder of that parent share.
 	shares, drives map[string][]string
 	defaultShares  []string
 }
@@ -33,7 +34,9 @@ var projectIDPattern = regexp.MustCompile(`^prj_[A-Za-z0-9_-]+$`)
 
 // ParseWorkerResources reads a comma-separated list of share:<name>=<project ID>
 // and drive:<name>=<project ID> entries. It returns nil for a blank list.
-// defaultShares stay allowed for every project unless they are listed.
+// The share name <parent>/* allows every account folder of a parent share, but
+// not the parent itself. defaultShares stay allowed for every project unless
+// they are listed.
 func ParseWorkerResources(raw string, defaultShares []string) (*WorkerResources, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -63,6 +66,9 @@ func (r *WorkerResources) add(entry string) error {
 	var list *map[string][]string
 	switch strings.TrimSpace(kind) {
 	case "share":
+		if parent, _ := strings.CutSuffix(name, "/*"); strings.Contains(parent, "*") || parent == "" {
+			return errors.New("* may only stand for all folders of a share, as in share:<name>/*=<project ID>")
+		}
 		list = &r.shares
 	case "drive":
 		list = &r.drives
@@ -81,10 +87,21 @@ func (r *WorkerResources) LimitsDrives() bool { return r != nil && r.drives != n
 
 // CheckShare returns ErrPermissionDenied if the project may not use the share.
 func (r *WorkerResources) CheckShare(projectID, name string) error {
-	if r == nil || r.shares == nil || slices.Contains(r.shares[name], projectID) {
+	if r == nil || r.shares == nil {
 		return nil
 	}
-	if _, listed := r.shares[name]; !listed && slices.Contains(r.defaultShares, name) {
+	if strings.Contains(name, "*") {
+		return resourceRefused("share", name) // an entry's pattern, not a share
+	}
+	projects, listed := r.shares[name]
+	if parent, folder, ok := strings.Cut(name, "/"); ok && ValidCredentialRef(folder) {
+		all, any := r.shares[parent+"/*"]
+		projects, listed = slices.Concat(projects, all), listed || any
+	}
+	if slices.Contains(projects, projectID) {
+		return nil
+	}
+	if !listed && slices.Contains(r.defaultShares, name) {
 		return nil
 	}
 	return resourceRefused("share", name)

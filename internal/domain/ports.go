@@ -483,6 +483,14 @@ type WorkerSpec struct {
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
 	// this item; routing skips them. Launchers ignore it.
 	ExcludedCandidates []string
+	// SignInShares are account folders (<parent share>/<credential_ref>) whose
+	// account turned out to need a sign-in; routing skips their candidates.
+	// Launchers ignore it.
+	SignInShares []string
+	// CredentialShare is the entry of Shares that is the chosen account's folder
+	// of the parent auth share, if any. A launcher that cannot mount it returns
+	// ErrCredentialShareRefused.
+	CredentialShare string
 	// Routing is the candidate routing chose, nil without routing. Launchers
 	// ignore it.
 	Routing *WorkerRouting

@@ -251,3 +251,20 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		}
 	}
 }
+
+func TestInjectRouting_AuthParentShare(t *testing.T) {
+	for raw, want := range map[string]string{"": "", " workfort-auth ": "workfort-auth"} {
+		routingEnv(t, map[string]string{"FLOW_NEXUS_AUTH_PARENT_SHARE": raw})
+		var cfg flowDaemon.ServerConfig
+		if err := injectRouting(&cfg, "svc"); err != nil || cfg.WorkerDefaults.AuthParentShare != want {
+			t.Errorf("%q: %q, %v", raw, cfg.WorkerDefaults.AuthParentShare, err)
+		}
+	}
+	for _, bad := range []string{"workfort-auth/acct", "a,b", "..", "auth/", "auth/*", "a b"} {
+		routingEnv(t, map[string]string{"FLOW_NEXUS_AUTH_PARENT_SHARE": bad})
+		var cfg flowDaemon.ServerConfig
+		if err := injectRouting(&cfg, "svc"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

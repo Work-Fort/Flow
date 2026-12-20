@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -29,11 +31,16 @@ const routingSharesKey = "nexus-routing-shares"
 // credentialSourceSharesKey maps credential refs to the shares holding them.
 const credentialSourceSharesKey = "nexus-credential-source-shares"
 
+// authParentShareKey names the share with one folder per account.
+const authParentShareKey = "nexus-auth-parent-share"
+
+var shareNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
 // routingKeys are the flags of quota-aware worker routing.
 var routingKeys = []string{
 	"hive-url", "hive-token-file", "hive-client-cert", "hive-client-key", "hive-ca-cert",
 	"allot-url", "allot-token-file", "allot-client-cert", "allot-client-key", "allot-ca-cert",
-	imageByRuntimeKey, routingSharesKey, credentialSourceSharesKey,
+	imageByRuntimeKey, routingSharesKey, credentialSourceSharesKey, authParentShareKey,
 }
 
 func addRoutingFlags(flags *pflag.FlagSet) {
@@ -50,6 +57,7 @@ func addRoutingFlags(flags *pflag.FlagSet) {
 	flags.String(imageByRuntimeKey, "", "Worker image per routed runtime: comma-separated <runtime>=<image> entries (an instance's runtime.image_by_runtime overrides them; default: --nexus-vm-image)")
 	flags.String(routingSharesKey, "", "Comma-separated Nexus host shares attached to routed workers instead of --nexus-worker-shares, plus the chosen candidate's credential share (an instance's runtime.routing_shares overrides it; set to \"\" for none; default: --nexus-worker-shares)")
 	flags.String(credentialSourceSharesKey, "", "Host share holding each routing credential: comma-separated <credential_ref>=<share> entries (an instance's runtime.credential_source_shares overrides them; default: an auth_share candidate's credential_ref)")
+	flags.String(authParentShareKey, "", "Nexus host share (with allow_subpaths) that holds one folder per account, e.g. workfort-auth: an auth_share candidate without a credential source share entry gets only <share>/<credential_ref> (empty: the share named like its credential_ref)")
 }
 
 // serviceClientConfig reads the --<name>-* flags. fallbackToken is used when
@@ -186,6 +194,17 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 		return err
 	}
 	cfg.WorkerDefaults.RoutingShares = baseShares
+	parent := viperTrimmed(authParentShareKey)
+	if parent != "" && !shareNamePattern.MatchString(parent) {
+		return fmt.Errorf("--%s: %q is not the name of one share", authParentShareKey, parent)
+	}
+	cfg.WorkerDefaults.AuthParentShare = parent
+	if parent != "" {
+		log.Info("accounts are mounted from a parent share", "share", parent)
+		if slices.Contains(cfg.WorkerDefaults.Shares, parent) || slices.Contains(baseShares, parent) {
+			log.Warn("the parent auth share is never mounted as a whole; remove it from the worker share lists", "share", parent)
+		}
+	}
 	if baseShares != nil || credShares != nil {
 		log.Info("routing share defaults", "routing_shares", baseShares, "routing_shares_set", baseShares != nil,
 			"credential_source_shares", credShares)

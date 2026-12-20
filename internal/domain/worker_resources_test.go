@@ -12,6 +12,7 @@ func TestParseWorkerResources_Malformed(t *testing.T) {
 		"media", "media=prj_a", "share:media", "share:=prj_a", "share:media=", "disk:media=prj_a", ":media=prj_a",
 		"share:media=showrunner", "share:media=prj_", "share:media=prj_a=prj_b", "share:media=prj_a prj_b",
 		"share:me dia=prj_a", "share:media=prj_a;drive:d=prj_a", "share:media=prj_a,", ",",
+		"share:*=prj_a", "share:/*=prj_a", "share:auth/a*=prj_a", "share:a*/*=prj_a", "share:auth*=prj_a",
 	} {
 		if r, err := ParseWorkerResources(raw, nil); err == nil {
 			t.Errorf("%q accepted: %+v", raw, r)
@@ -40,6 +41,17 @@ func TestWorkerResources(t *testing.T) {
 		{"listed share", "share:x=prj_a", "share", "x", "prj_a", true},
 		{"unlisted share", "share:x=prj_a", "share", "y", "prj_a", false},
 		{"unlisted default share", "share:x=prj_a", "share", "auth", "prj_b", true},
+		{"folder, by *", "share:auth/*=prj_a", "share", "auth/acct", "prj_a", true},
+		{"folder, by name", "share:auth/acct=prj_a", "share", "auth/acct", "prj_a", true},
+		{"folder, by name beside *", "share:auth/*=prj_b,share:auth/acct=prj_a", "share", "auth/acct", "prj_a", true},
+		{"folder, * of another project", "share:auth/*=prj_b", "share", "auth/acct", "prj_a", false},
+		{"folder, another one listed", "share:auth/other=prj_a", "share", "auth/acct", "prj_a", false},
+		{"folder, bare parent listed", "share:parent=prj_a", "share", "parent/acct", "prj_a", false},
+		{"folder, bare default parent", "share:x=prj_a", "share", "auth/acct", "prj_a", false},
+		{"* is not the parent", "share:parent/*=prj_a", "share", "parent", "prj_a", false},
+		{"* is not a share", "share:parent/*=prj_a", "share", "parent/*", "prj_a", false},
+		{"* does not leave the parent", "share:parent/*=prj_a", "share", "parent/..", "prj_a", false},
+		{"* is one level", "share:parent/*=prj_a", "share", "parent/a/b", "prj_a", false},
 		{"listed default share", "share:auth-special=prj_a", "share", "auth-special", "prj_b", false},
 	} {
 		r, err := ParseWorkerResources(tc.raw, defaults)

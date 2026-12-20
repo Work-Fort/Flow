@@ -128,3 +128,45 @@ func TestWorkerDriveName(t *testing.T) {
 		t.Errorf("pinned elsewhere: %v", err)
 	}
 }
+
+func TestWorker_CredentialFolderRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer, share string
+		atStart, want bool
+	}{
+		"by share name":        {answer: `share "workfort-auth/acct": folder does not exist`, share: "workfort-auth/acct", want: true},
+		"by host path":         {answer: "stat /srv/workfort/auth/acct: no such file or directory", share: "workfort-auth/acct", want: true},
+		"end of a sentence":    {answer: "cannot mount workfort-auth/acct.", share: "workfort-auth/acct", want: true},
+		"at start":             {answer: `share "workfort-auth/acct" is missing`, share: "workfort-auth/acct", atStart: true, want: true},
+		"another share":        {answer: `unknown share "tools"`, share: "workfort-auth/acct"},
+		"a longer name":        {answer: `share "workfort-auth/acct-2" is missing`, share: "workfort-auth/acct"},
+		"no credential folder": {answer: `share "workfort-auth/acct" is missing`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newStatefulNexus(t, "flow-state", "flow-secrets")
+			n.noFolder, n.noFolderAtStart = tc.answer, tc.atStart
+			spec := workerSpec("")
+			spec.CredentialShare = tc.share
+			_, err := limitedDriver(t, "", n).SpawnWorker(context.Background(), spec)
+			if err == nil || errors.Is(err, domain.ErrCredentialShareRefused) != tc.want {
+				t.Errorf("err = %v, want refused %v", err, tc.want)
+			}
+			if len(n.vms) != 0 || len(n.drives) != 2 {
+				t.Errorf("left behind: vms %v, drives %v", n.vms, n.drives)
+			}
+		})
+	}
+
+	// Another node may have the folder; otherwise the refusal is reported.
+	a, b := newStatefulNexus(t, "flow-state", "flow-secrets"), newStatefulNexus(t, "flow-state", "flow-secrets")
+	a.noFolder = `share "workfort-auth/acct" is missing`
+	spec := workerSpec("")
+	spec.CredentialShare = "workfort-auth/acct"
+	if h, err := limitedDriver(t, "", a, b).SpawnWorker(context.Background(), spec); err != nil || h.Node != b.srv.URL {
+		t.Errorf("second node: %+v, %v", h, err)
+	}
+	c := newStatefulNexus(t)
+	if _, err := limitedDriver(t, "", a, c).SpawnWorker(context.Background(), spec); !errors.Is(err, domain.ErrCredentialShareRefused) {
+		t.Errorf("no node: %v", err)
+	}
+}

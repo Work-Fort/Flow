@@ -271,6 +271,9 @@ type deathPayload struct {
 	// ExhaustedCandidate is the routing candidate whose quota the worker used
 	// up (exit WorkerExitLimitReached); the item's next worker skips it.
 	ExhaustedCandidate string `json:"exhausted_candidate,omitempty"`
+	// SignInShare is the folder of the routed account that needs a sign-in
+	// (exit WorkerExitSignInRejected); the item's next worker skips it.
+	SignInShare string `json:"sign_in_share,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -339,7 +342,7 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 	starting := false
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil {
 		switch {
-		case q.WaitingFor == domain.SpawnWaitSignIn:
+		case q.WaitingFor == domain.SpawnWaitSignIn, q.WaitingFor == domain.SpawnWaitAccount:
 			waiting = WorkerStateWaitingSignIn
 		case q.WaitingFor.ForProvider():
 			waiting = WorkerStateWaitingProvider
@@ -858,6 +861,10 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	if id, generation := spawnedProvider(h.spawned); signInRejected && !missing && id != "" && s.workers.releaser != nil &&
 		s.mayRequeueRejected(ctx, inst, itemID, id, generation) {
 		s.requeueRejectedWorker(ctx, inst, cfg, item, p, id, generation)
+		return
+	}
+	if route := spawnedRouting(h.spawned); signInRejected && route.CredentialShare != "" {
+		s.failoverSignIn(ctx, inst, cfg, item, typ, p, route)
 		return
 	}
 	limitReached := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitLimitReached
