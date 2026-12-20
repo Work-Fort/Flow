@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 // itemLinkTx runs fn in a transaction that is serialised with every other
@@ -121,4 +122,24 @@ func blockGraph(ctx context.Context, db queryer) (*domain.BlockGraph, error) {
 		return nil, err
 	}
 	return domain.NewBlockGraph(links), nil
+}
+
+// ListBlockingPairs reads the blocking links of an instance's items.
+func (s *Store) ListBlockingPairs(ctx context.Context, instanceID string) ([]domain.BlockingPair, error) {
+	rows, err := s.db.QueryContext(ctx, q(sqlquery.BlockingPairsSQL), domain.RuleLinkAdapter, domain.LinkTypeBlockedBy,
+		domain.RuleLinkAdapter, domain.LinkTypeBlocks, instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("list blocking pairs: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.BlockingPair
+	for rows.Next() {
+		var p domain.BlockingPair
+		if err := rows.Scan(&p.BlockedID, &p.BlockedTitle, &p.BlockedStepID,
+			&p.BlockerID, &p.BlockerTitle, &p.BlockerStepID, &p.BlockerInstanceID); err != nil {
+			return nil, fmt.Errorf("scan blocking pair: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

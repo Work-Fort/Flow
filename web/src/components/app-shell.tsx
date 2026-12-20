@@ -64,13 +64,20 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     setSelectedWorkItemId(id);
     setSelectedWorkItem(item ?? null);
   }
+
+  function openFromBoard(id: string, inst: Instance, item?: WorkItem) {
+    setDetailFrom('work-items');
+    setSelectedInstanceId(inst.id);
+    openWorkItem(id, item);
+    syncUrl('push');
+  }
   const [createOpen, setCreateOpen] = createSignal(false);
 
   const { reload: reloadProjects, createProject } = createProjectsStore();
   const { vocabularies } = createVocabulariesStore();
 
   const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
-  const itemHref = (wi: WorkItem) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
+  const itemHref = (wi: Pick<WorkItem, 'id'>) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
   const projectScope = (): MilestoneScope | null => {
     const p = selectedProject();
     return p ? { scope_type: 'project', scope_id: p.id } : null;
@@ -393,12 +400,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 instanceId={selectedInstanceId()}
                 onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
                 itemHref={itemHref}
-                onOpenItem={(wi: WorkItem, inst: Instance) => {
-                  setDetailFrom('work-items');
-                  setSelectedInstanceId(inst.id);
-                  openWorkItem(wi.id, wi);
-                  syncUrl('push');
-                }}
+                onOpenItem={(wi: WorkItem, inst: Instance) => openFromBoard(wi.id, inst, wi)}
+                onOpenItemId={openFromBoard}
               />
             }
           >

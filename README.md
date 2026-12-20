@@ -1098,7 +1098,11 @@ declined, superseded, dropped, cancelled or failed are `excluded`: they are
 not part of `done` or `total`. `in_progress` counts the items at the
 template's `in_progress` step, or, if it has none, at any step between the
 first and the end steps. `?instance_id=` (ID or key) returns one board,
-whatever its status. The web UI shows them at `/flow/boards`.
+whatever its status, with an `overview`: `blocked` lists the unfinished items
+with an open blocker (`blockers`, or only `hidden_blocker: true` for one the
+caller may not read), `active` the items in progress with their
+`assigned_agent_id`. The web UI shows the boards at `/flow/boards` and the
+overview above each board.
 
 ```sh
 curl -sS "$FLOW_URL/v1/items?q=login&limit=10" -H "Authorization: Bearer $TOKEN"
@@ -1194,7 +1198,7 @@ template; the backend never inspects them):
 |-----|---------|
 | `default_view` | `kanban` or `list`. Unknown views fall back to `list`. |
 | `views` | View IDs offered in the switcher, in order. |
-| `card_fields` | Keys shown on board cards (`priority`, `assigned_agent_id`, `id`, `updated_at`, or a `fields` key). |
+| `card_fields` | Keys shown on board cards (`priority`, `assigned_agent_id`, `id`, `updated_at`, or a `fields` key). Without it, cards show the assignee and a priority other than `normal`. |
 | `table_columns` | Columns of the list view (`title`, `step`, `priority`, `assigned_agent_id`, `created_at`, `updated_at`, or a `fields` key). |
 | `collapsed_steps` | Step IDs or keys whose board lanes start collapsed. |
 | `field_hints` | Typed editors for `fields` keys: a map `{"requirements": {"type": "string_list"}}` or a list of `{key, type, label?, description?, options?}`; `type` is `string`, `string_list`, `enum`, `boolean`, `number` or `markdown`. Other keys remain editable as inferred types or raw JSON. |

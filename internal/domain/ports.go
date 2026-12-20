@@ -63,6 +63,10 @@ type WorkItemStore interface {
 	// instanceIDs at each step, in one query, ordered by instance and step.
 	// Steps without items are left out.
 	CountWorkItemsByStep(ctx context.Context, instanceIDs []string) ([]WorkItemStepCount, error)
+	// ListBlockingPairs returns each item of an instance that has blockers
+	// with each item blocking it, of any instance and at any step, oldest
+	// items first. A pair linked in both directions is returned once.
+	ListBlockingPairs(ctx context.Context, instanceID string) ([]BlockingPair, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

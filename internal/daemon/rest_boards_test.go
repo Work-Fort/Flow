@@ -86,13 +86,28 @@ func TestListBoards(t *testing.T) {
 		{"ins_ops", "tpl_b_requested"},
 		{"ins_ops", "tpl_b_approval"},
 		{"ins_ops", "tpl_b_working"},
+		{"ins_unbound", "tpl_a_requested"},
 	} {
 		at := last.Add(-time.Duration(i) * time.Hour)
 		must(store.CreateWorkItem(ctx, &domain.WorkItem{
-			ID: "wi_" + string(rune('a'+i)), InstanceID: w.instance, Title: "x", CurrentStepID: w.step,
+			ID: "wi_" + string(rune('a'+i)), InstanceID: w.instance, Title: "title " + string(rune('a'+i)), CurrentStepID: w.step,
 			Priority: domain.PriorityNormal, CreatedAt: at, UpdatedAt: at,
 		}))
 	}
+
+	// wi_a waits for open items of its own, another readable and an
+	// unreadable board, and for a done one; wi_b only for the unreadable one.
+	// wi_c's blocker is done, and wi_e is done itself.
+	for _, l := range [][2]string{
+		{"wi_a", "wi_c"}, {"wi_a", "wi_g"}, {"wi_a", "wi_j"}, {"wi_a", "wi_d"}, {"wi_b", "wi_j"}, {"wi_c", "wi_d"}, {"wi_e", "wi_c"},
+	} {
+		must(store.LinkWorkItems(ctx, &domain.ExternalLink{
+			WorkItemID: l[0], Adapter: domain.RuleLinkAdapter, ServiceType: domain.LinkTypeBlockedBy, ExternalID: l[1],
+		}))
+	}
+	agent := "agent-1"
+	_, err = store.PatchWorkItem(ctx, "wi_h", &domain.WorkItemPatch{AssignedAgentID: &agent})
+	must(err)
 
 	keys := map[string]string{}
 	for _, who := range []string{"admin", "infra", "inst-only"} {
@@ -167,6 +182,33 @@ func TestListBoards(t *testing.T) {
 	}
 	if !reflect.DeepEqual(mig.Steps, wantSteps) {
 		t.Errorf("steps = %+v, want %+v", mig.Steps, wantSteps)
+	}
+	// The unreadable blocker is neither named nor counted.
+	wantOverview := &boardOverview{
+		Blocked: []boardBlockedItem{
+			{"wi_a", "title a", "tpl_a_requested", []boardBlocker{{"wi_g", "title g", "ins_ops"}, {"wi_c", "title c", "ins_mig"}}, true},
+			{"wi_b", "title b", "tpl_a_approval", []boardBlocker{}, true},
+		},
+		Active: []boardActiveItem{{"wi_c", "title c", "tpl_a_in_progress", ""}},
+	}
+	if !reflect.DeepEqual(mig.Overview, wantOverview) {
+		t.Errorf("overview = %+v, want %+v", mig.Overview, wantOverview)
+	}
+	if all := get("admin", "?instance_id=ins_mig")[0].Overview.Blocked; all[1].HiddenBlocker ||
+		!reflect.DeepEqual(all[1].Blockers, []boardBlocker{{"wi_j", "title j", "ins_unbound"}}) {
+		t.Errorf("admin's blocked items = %+v", all)
+	}
+	ops := get("infra", "?instance_id=ins_ops")[0].Overview
+	if want := []boardActiveItem{{"wi_h", "title h", "tpl_b_approval", agent}, {"wi_i", "title i", "tpl_b_working", ""}}; !reflect.DeepEqual(ops.Active, want) {
+		t.Errorf("ops active = %+v, want %+v", ops.Active, want)
+	}
+	if ops.Blocked == nil || len(ops.Blocked) != 0 {
+		t.Errorf("ops blocked = %+v, want an empty list", ops.Blocked)
+	}
+	for _, b := range get("infra", "") {
+		if b.Overview != nil {
+			t.Errorf("%s: overview in the list of boards", b.InstanceID)
+		}
 	}
 	// Without an in_progress step, every started open item is in progress.
 	if ops := get("infra", "?instance_id=ins_ops")[0]; ops.InProgress != 2 || ops.Total != 3 || ops.Done != 0 {

@@ -30,7 +30,7 @@ function routes(opts: { view?: string; milestones?: unknown[]; items?: ReturnTyp
 async function mount(view?: string, opts: Parameters<typeof routes>[0] = {}) {
   const calls = routes({ view, ...opts });
   const el = document.createElement('div');
-  render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
+  render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
   await tick();
   return { el, calls };
 }

@@ -47,12 +47,16 @@ export function isStarted(template: Template | null | undefined, item: Pick<Work
   return (template?.transitions ?? []).some((tr) => tr.from_step_id === item.current_step_id);
 }
 
-/** Started work sitting below the active cutline (planned or unassigned). */
+/**
+ * Started work sitting below the active cutline (planned or unassigned).
+ * Without an active milestone there is no cutline to be below.
+ */
 export function isBelowCutlineStarted(
   template: Template | null | undefined,
   item: WorkItem,
   milestones: Milestone[] | Map<string, Milestone>
 ): boolean {
+  if (![...milestones.values()].some((m) => m.status === 'active')) return false;
   const h = itemHorizon(item, milestones);
   return (h === 'planned' || h === 'unassigned') && isStarted(template, item);
 }
