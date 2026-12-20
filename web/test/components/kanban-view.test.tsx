@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render } from '@solidjs/web';
+import { afterEach, describe, expect, it } from 'vitest';
+import { KanbanView } from '../../src/components/views/kanban-view';
+import type { WorkspaceViewProps } from '../../src/lib/view-registry';
+import { orderedSteps, type Template } from '../../src/stores/templates';
+import type { WorkItem } from '../../src/stores/work-items';
+import { click, planningTemplate, workItem } from '../helpers';
+
+let dispose: (() => void) | undefined;
+afterEach(() => dispose?.());
+
+function mount(items: Record<string, unknown>[], over: Partial<WorkspaceViewProps> = {}) {
+  const tpl = planningTemplate as unknown as Template;
+  const opened: string[] = [];
+  const el = document.createElement('div');
+  dispose = render(
+    () => (
+      <KanbanView
+        name="Cluster Migration"
+        template={tpl}
+        steps={orderedSteps(tpl)}
+        transitions={tpl.transitions ?? []}
+        items={items.map((i) => workItem(i)) as unknown as WorkItem[]}
+        config={{}}
+        openItem={(i) => opened.push(i.id)}
+        {...over}
+      />
+    ),
+    el
+  );
+  const lane = (id: string) => el.querySelector(`[data-lane="${id}"]`) as HTMLElement;
+  const card = (id: string) => el.querySelector(`[data-item="${id}"]`) as HTMLElement;
+  return { el, opened, lane, card };
+}
+
+describe('KanbanView', () => {
+  it('is one named board with a headed column per step, the empty ones too', () => {
+    const { el, lane, opened } = mount([{ id: 'wi_1', current_step_id: 'stp_doing' }]);
+    const b = el.querySelector('void-board')!;
+    expect(b.getAttribute('role')).toBe('group');
+    expect(b.getAttribute('aria-label')).toBe('Cluster Migration');
+    expect((b as HTMLElement).style.getPropertyValue('--void-board-height')).not.toBe('');
+    expect(b.hasAttribute('tabindex')).toBe(false);
+    const columns = Array.from(b.children);
+    expect(columns.map((c) => c.tagName)).toEqual(Array(4).fill('VOID-BOARD-COLUMN'));
+    expect(columns.every((c) => c.firstElementChild!.tagName === 'VOID-BOARD-COLUMN-HEAD')).toBe(true);
+    expect(columns.map((c) => c.querySelector('h2')!.textContent)).toEqual(['To Do', 'In Progress', 'Review', 'Done']);
+    expect(columns.map((c) => c.querySelector('[data-lane-count]')!.textContent)).toEqual(['0', '1', '0', '0']);
+    expect(lane('stp_todo').style.flexBasis).toBe('auto');
+    expect(lane('stp_doing').style.flexBasis).toBe('');
+    click(el.querySelector('[data-item="wi_1"] button'));
+    expect(opened).toEqual(['wi_1']);
+  });
+
+  it('can be scrolled by keyboard when it has no cards', () => {
+    expect(mount([]).el.querySelector('void-board')!.getAttribute('tabindex')).toBe('0');
+  });
+
+  it('marks gates only', () => {
+    const { el, lane } = mount([]);
+    expect(lane('stp_review').querySelector('void-badge')!.textContent).toBe('gate');
+    expect(el.querySelectorAll('void-badge')).toHaveLength(1);
+  });
+
+  it('keeps cards to what matters', () => {
+    const { card } = mount(
+      [{ id: 'wi_1' }, { id: 'wi_2', priority: 'high', assigned_agent_id: 'agt_1' }, { id: 'wi_3' }],
+      { blocked: new Set(['wi_3']), ownerName: () => 'Infra Dev' }
+    );
+    expect(card('wi_1').textContent).toBe('Fix bug');
+    expect(card('wi_1').querySelector('void-card-body')).toBeNull();
+    expect(card('wi_2').querySelector('void-card-body')!.textContent).toBe('highInfra Dev');
+    expect(card('wi_3').querySelector('[data-cue="blocked"]')).not.toBeNull();
+    // Keys a board asks for are always shown.
+    dispose!();
+    expect(mount([{ id: 'wi_1' }], { config: { card_fields: ['priority'] } }).card('wi_1').textContent).toContain('normal');
+  });
+
+  it('has no cutline without an active milestone', () => {
+    expect(mount([{ id: 'wi_1', current_step_id: 'stp_doing' }]).el.querySelector('[data-cue="below-cutline"]')).toBeNull();
+  });
+
+  it('starts collapsed_steps collapsed', () => {
+    const { el, lane } = mount([{ id: 'wi_1' }, { id: 'wi_2', current_step_id: 'stp_done' }], { config: { collapsed_steps: ['done'] } });
+    expect(el.querySelectorAll('[data-lane-toggle]')).toHaveLength(1);
+    expect(lane('stp_done').querySelector('[data-item]')).toBeNull();
+    expect(lane('stp_done').querySelector('[data-lane-count]')!.textContent).toBe('1');
+    click(lane('stp_done').querySelector('[data-lane-toggle]'));
+    expect(lane('stp_done').querySelector('[data-item="wi_2"]')).not.toBeNull();
+  });
+});

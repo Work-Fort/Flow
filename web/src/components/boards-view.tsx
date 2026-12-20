@@ -3,6 +3,7 @@
 // read, grouped by project, with its progress and item counts per step.
 import { createMemo, For, Show } from 'solid-js';
 import { BoardProgress } from './board-progress';
+import { BoardStepCounts } from './board-step-counts';
 import { DataTable, type DataTableColumn } from './primitives/data-table';
 import { ItemLink } from './primitives/item-link';
 import { formatShortDateTime } from '../lib/datetime';
@@ -57,20 +58,7 @@ export function BoardsView(props: Props) {
     {
       key: 'steps',
       label: 'Items per step',
-      render: (b) => (
-        <Show when={b.steps.some((s) => s.count > 0)} fallback={<span data-void-type="caption">No items</span>}>
-          <span data-void-type="caption">
-            <For each={b.steps.filter((s) => s.count > 0)}>
-              {(s, i) => (
-                <>
-                  {i() > 0 ? ' · ' : ''}
-                  <span data-step={s.id}>{s.name || s.key} {s.count}</span>
-                </>
-              )}
-            </For>
-          </span>
-        </Show>
-      ),
+      render: (b) => <BoardStepCounts board={b} />,
     },
     {
       key: 'updated',

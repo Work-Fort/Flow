@@ -8,3 +8,5 @@ import (
 )
 
 func TestWorkItemStepCounts(t *testing.T) { storetest.RunWorkItemStepCounts(t, openTestStore) }
+
+func TestBlockingPairs(t *testing.T) { storetest.RunBlockingPairs(t, openTestStore) }

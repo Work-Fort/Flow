@@ -12,11 +12,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.45.0
-        version: 0.45.0
+        specifier: 0.47.1
+        version: 0.47.1
       '@voidable/ui':
-        specifier: 0.45.0
-        version: 0.45.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
+        specifier: 0.47.1
+        version: 0.47.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -349,11 +349,11 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@voidable/theme@0.45.0':
-    resolution: {integrity: sha512-QO+xcyPH7kismqp6/idRprDR6nyHu8BjZ+lXm6vBLRsjwOOPNdqv4wAH/UHdvJ2HsjWnW/F+nXWGVXJ3cw9ipg==}
+  '@voidable/theme@0.47.1':
+    resolution: {integrity: sha512-5C2nD7fOBx7v+1y7+ydC23Jmr8jOPiotZOhNiEgueBUL6HUbbbJMvbUBNwFryI0roG+hs7T0dlwIoWI/XMKpgg==}
 
-  '@voidable/ui@0.45.0':
-    resolution: {integrity: sha512-tupPQ6eW7n/znbqztxFaXtsFiiyyx8n1kRK0JihNivrXHe2KzooU/m7WGQTh8fdREvbbFxiZ+hWtb62X3x1z2A==}
+  '@voidable/ui@0.47.1':
+    resolution: {integrity: sha512-YaZaPZu4s34/fiCKBG549iTgwf5EV3/3Ahbf3dhh+IWc+xotFdNz139xSSqzRlIfQ92+8ynesA3NnXMBXyB3hg==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -1190,9 +1190,9 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@voidable/theme@0.45.0': {}
+  '@voidable/theme@0.47.1': {}
 
-  '@voidable/ui@0.45.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
+  '@voidable/ui@0.47.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:

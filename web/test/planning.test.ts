@@ -74,6 +74,12 @@ describe('cutline and icebox guard helpers', () => {
     expect(isBelowCutlineStarted(tpl, { ...u1, current_step_id: 'stp_review' }, ms)).toBe(true);
   });
 
+  it('has no cutline to be below without an active milestone', () => {
+    const started = { ...items()[4], current_step_id: 'stp_review' };
+    expect(isBelowCutlineStarted(tpl, started, [])).toBe(false);
+    expect(isBelowCutlineStarted(tpl, started, ms.filter((m) => m.status !== 'active'))).toBe(false);
+  });
+
   it('recognises starting transitions by step key or the SDLC step id', () => {
     expect(isStartTransition(tpl, { to_step_id: 'stp_doing' })).toBe(true);
     expect(isStartTransition(tpl, { to_step_id: 'stp_review' })).toBe(false);

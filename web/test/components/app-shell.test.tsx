@@ -45,10 +45,12 @@ vi.mock('../../src/components/workspace', () => ({
     instanceId: string | null;
     onInstanceChange: (id: string) => void;
     onOpenItem: (wi: unknown, inst: unknown) => void;
+    onOpenItemId: (id: string, inst: unknown) => void;
   }) => (
     <div data-view="workspace" data-project={p.projectId ?? ''} data-instance={p.instanceId ?? ''}>
       <button data-action="instance" onClick={() => p.onInstanceChange('ins_2')} />
       <button data-action="open" onClick={() => p.onOpenItem({ id: 'wi_1', instance_id: 'ins_1' }, { id: 'ins_1' })} />
+      <button data-action="open-id" onClick={() => p.onOpenItemId('wi_far', { id: 'ins_1' })} />
     </div>
   ),
 }));
@@ -210,6 +212,15 @@ describe('AppShell route sync', () => {
     act(el, 'back');
     expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_1');
     expect(push).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens an item named in the board header, of any board, and returns to the board', async () => {
+    const el = mount('/flow/work-items?view=board&instance_id=ins_1', { route: '/flow/work-items?view=board&instance_id=ins_1' });
+    await tick();
+    act(el, 'open-id');
+    expect(url()).toBe('/flow/work-items/wi_far');
+    act(el, 'back');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_1');
   });
 
   it('replaces on milestone scope switch and pushes when opening an item', async () => {

@@ -58,6 +58,18 @@ type WorkItemSearchFilter struct {
 	Sort string
 }
 
+// BlockingPair is a work item and one item blocking it.
+type BlockingPair struct {
+	BlockedID     string
+	BlockedTitle  string
+	BlockedStepID string
+
+	BlockerID         string
+	BlockerTitle      string
+	BlockerStepID     string
+	BlockerInstanceID string
+}
+
 // WorkItemStepCount is how many items of an instance are at a step.
 type WorkItemStepCount struct {
 	InstanceID string

@@ -50,6 +50,35 @@ type boardSummary struct {
 	Excluded    int         `json:"excluded" doc:"Items that ended without being done, for example declined or superseded; not part of done or total"`
 	Steps       []boardStep `json:"steps" doc:"All steps of the workflow, in order"`
 	UpdatedAt   time.Time   `json:"updated_at" doc:"When an item, or an instance without items, was last updated"`
+
+	Overview *boardOverview `json:"overview,omitempty" doc:"What is blocked and who works on what; only with instance_id"`
+}
+
+// boardOverview is what a board's header shows besides the counts.
+type boardOverview struct {
+	Blocked []boardBlockedItem `json:"blocked" doc:"Items with an open blocker, in step order; finished items are left out"`
+	Active  []boardActiveItem  `json:"active" doc:"The items in_progress counts, in step order"`
+}
+
+type boardBlockedItem struct {
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	StepID        string         `json:"step_id"`
+	Blockers      []boardBlocker `json:"blockers" doc:"The open items blocking it that the caller may read"`
+	HiddenBlocker bool           `json:"hidden_blocker" doc:"Whether an open item the caller may not read blocks it too"`
+}
+
+type boardBlocker struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	InstanceID string `json:"instance_id"`
+}
+
+type boardActiveItem struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	StepID          string `json:"step_id"`
+	AssignedAgentID string `json:"assigned_agent_id,omitempty" doc:"Who holds the item; empty when nobody does"`
 }
 
 // BoardListOutput is the response of GET /v1/boards.
@@ -64,7 +93,8 @@ func registerBoardRoutes(api huma.API, store domain.Store, authz *AuthzService) 
 		Path:        "/v1/boards",
 		Summary:     "List workflow boards with their progress",
 		Description: "One entry per workflow instance with its item counts per step, sorted by project and name. " +
-			"Instances whose project the caller may not read work items of are left out.",
+			"Instances whose project the caller may not read work items of are left out. " +
+			"With instance_id, the board also has an overview of its blocked items and of who holds the items in progress.",
 		Tags: []string{"Instances"},
 	}, func(ctx context.Context, input *ListBoardsInput) (*BoardListOutput, error) {
 		if err := requireIdentity(ctx, authz); err != nil {
@@ -123,6 +153,11 @@ func listBoards(ctx context.Context, store domain.Store, authz *AuthzService, in
 		}
 		b := summarizeBoard(inst, tpl, byInstance[inst.ID])
 		b.ProjectName = project.Name
+		if instanceRef != "" {
+			if b.Overview, err = r.boardOverview(ctx, &b); err != nil {
+				return nil, err
+			}
+		}
 		boards = append(boards, b)
 	}
 	slices.SortFunc(boards, func(a, b boardSummary) int {
@@ -134,6 +169,83 @@ func listBoards(ctx context.Context, store domain.Store, authz *AuthzService, in
 		)
 	})
 	return boards, nil
+}
+
+// boardOverview reads the blocked items and the items in progress of a board.
+// Blockers may be in any instance: those the caller may not read are only
+// reported as hidden, without ID or title.
+func (r *refResolver) boardOverview(ctx context.Context, b *boardSummary) (*boardOverview, error) {
+	out := &boardOverview{Blocked: []boardBlockedItem{}, Active: []boardActiveItem{}}
+	position := make(map[string]int, len(b.Steps))
+	ended := make(map[string]bool, len(b.Steps))
+	for i, step := range b.Steps {
+		position[step.ID] = i
+		ended[step.ID] = step.Phase == boardPhaseDone || step.Phase == boardPhaseExcluded
+		if step.Phase != boardPhaseInProgress || step.Count == 0 {
+			continue
+		}
+		items, err := r.store.ListWorkItems(ctx, b.InstanceID, step.ID, "", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range items {
+			out.Active = append(out.Active, boardActiveItem{
+				ID: w.ID, Title: w.Title, StepID: step.ID, AssignedAgentID: strings.TrimSpace(w.AssignedAgentID),
+			})
+		}
+	}
+
+	pairs, err := r.store.ListBlockingPairs(ctx, b.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pairs {
+		if ended[p.BlockedStepID] {
+			continue
+		}
+		open, readable, err := r.blocker(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if !open {
+			continue
+		}
+		// The pairs of an item follow each other.
+		if n := len(out.Blocked); n == 0 || out.Blocked[n-1].ID != p.BlockedID {
+			out.Blocked = append(out.Blocked, boardBlockedItem{
+				ID: p.BlockedID, Title: p.BlockedTitle, StepID: p.BlockedStepID, Blockers: []boardBlocker{},
+			})
+		}
+		item := &out.Blocked[len(out.Blocked)-1]
+		if readable {
+			item.Blockers = append(item.Blockers, boardBlocker{ID: p.BlockerID, Title: p.BlockerTitle, InstanceID: p.BlockerInstanceID})
+		} else {
+			item.HiddenBlocker = true
+		}
+	}
+	slices.SortStableFunc(out.Blocked, func(a, b boardBlockedItem) int { return position[a.StepID] - position[b.StepID] })
+	return out, nil
+}
+
+// blocker reports whether the blocking item of p is open, that is, not at an
+// end step of its workflow, and whether the caller may read it.
+func (r *refResolver) blocker(ctx context.Context, p domain.BlockingPair) (open, readable bool, err error) {
+	inst, err := r.instance(ctx, p.BlockerInstanceID)
+	if err != nil {
+		return false, false, err
+	}
+	tpl, err := r.template(ctx, inst.TemplateID)
+	switch {
+	case err == nil && !tpl.hasOutgoing[p.BlockerStepID]:
+		return false, false, nil
+	case err != nil && !errors.Is(err, domain.ErrNotFound):
+		return false, false, err
+	}
+	project, err := r.project(ctx, inst.ProjectID)
+	if err != nil {
+		return false, false, err
+	}
+	return true, r.authorize(ctx, "work_item:read", project) == nil, nil
 }
 
 func summarizeBoard(inst *domain.WorkflowInstance, tpl *refTemplate, counts []domain.WorkItemStepCount) boardSummary {

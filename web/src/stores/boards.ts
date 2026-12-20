@@ -14,6 +14,25 @@ export interface BoardStep {
   count: number;
 }
 
+/** An unfinished item with at least one open blocker. */
+export interface BlockedItem {
+  id: string;
+  title: string;
+  step_id: string;
+  /** The open blockers the caller may read, on any board. */
+  blockers: { id: string; title: string; instance_id: string }[];
+  /** Something the caller may not read blocks it (too). */
+  hidden_blocker: boolean;
+}
+
+/** An item in progress; without `assigned_agent_id` nobody holds it. */
+export interface ActiveItem {
+  id: string;
+  title: string;
+  step_id: string;
+  assigned_agent_id?: string;
+}
+
 export interface Board {
   instance_id: string;
   instance_key: string;
@@ -28,6 +47,8 @@ export interface Board {
   excluded: number;
   steps: BoardStep[];
   updated_at: string;
+  /** Only when one board is requested. */
+  overview?: { blocked: BlockedItem[]; active: ActiveItem[] };
 }
 
 export const boardsAPI = {

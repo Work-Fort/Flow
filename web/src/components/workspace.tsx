@@ -4,7 +4,8 @@
 // delegated to the shared detail view via `onOpenItem`.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { Dynamic } from '@solidjs/web';
-import { BoardProgress } from './board-progress';
+import { usePrincipals } from './assignee-picker';
+import { BoardOverview } from './board-overview';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
@@ -17,8 +18,9 @@ import type { ViewRegistry } from '../lib/view-registry';
 import { boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
 import { fetchInstanceMilestones } from '../stores/milestones';
+import { assigneeLabel } from '../stores/principals';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
-import { PRIORITIES, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
+import { PRIORITIES, workItemPath, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
 
 interface Props {
   projectId?: string | null;
@@ -26,8 +28,10 @@ interface Props {
   instanceId?: string | null;
   registry?: ViewRegistry;
   onOpenItem: (item: WorkItem, instance: Instance) => void;
+  /** Opens an item of any board by ID, coming from `instance`'s board. */
+  onOpenItemId: (id: string, instance: Instance) => void;
   /** Link target of an item (open in a new tab). */
-  itemHref?: (item: WorkItem) => string;
+  itemHref?: (item: Pick<WorkItem, 'id'>) => string;
   onInstanceChange?: (instanceId: string) => void;
 }
 
@@ -82,6 +86,9 @@ export function Workspace(props: Props) {
   const [summary, { refetch: refetchSummary }] = createResource(() => instance()?.id, boardsAPI.get);
   // The previous board's summary stays until the next one has loaded.
   const board = () => (summary()?.instance_id === instance()?.id ? summary() : undefined);
+  const blocked = createMemo(() => new Set((board()?.overview?.blocked ?? []).map((i) => i.id)));
+  const principals = usePrincipals();
+  const ownerName = (id: string) => assigneeLabel(principals()?.principals, id);
   const projectLabel = () => board()?.project_name ?? props.projectName;
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
   const [items, { mutate: mutateItems, refetch: refetchItems }] = createResource(
@@ -178,7 +185,16 @@ export function Workspace(props: Props) {
           <Show when={projectLabel()}>
             <p data-testid="board-project">{projectLabel()}</p>
           </Show>
-          <Show when={board()}>{(b) => <BoardProgress board={b()} />}</Show>
+          <Show when={board()}>
+            {(b) => (
+              <BoardOverview
+                board={b()}
+                ownerName={ownerName}
+                itemHref={(i) => props.itemHref?.(i) ?? workItemPath(i.id)}
+                onOpenItem={(id) => props.onOpenItemId(id, instance()!)}
+              />
+            )}
+          </Show>
         </>
       }
       views={viewOptions()}
@@ -261,6 +277,7 @@ export function Workspace(props: Props) {
       <Show when={template() && items() && instance()}>
         <Dynamic
           component={registry().get(activeView())?.component ?? registry().get('list')?.component}
+          name={instance()!.name}
           template={template()!}
           steps={steps()}
           transitions={template()!.transitions ?? []}
@@ -269,6 +286,8 @@ export function Workspace(props: Props) {
           openItem={(item: WorkItem) => props.onOpenItem(item, instance()!)}
           itemHref={props.itemHref}
           planning={{ milestones: milestones() ?? [], scope: scope(), place }}
+          blocked={blocked()}
+          ownerName={ownerName}
         />
       </Show>
       <QuickCreateDialog

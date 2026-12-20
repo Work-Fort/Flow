@@ -322,3 +322,7 @@ func (*minimalBotStore) DeleteExternalLink(context.Context, *domain.ExternalLink
 func (*minimalBotStore) GetBlockGraph(context.Context) (*domain.BlockGraph, error) {
 	panic("unimplemented")
 }
+
+func (*minimalBotStore) ListBlockingPairs(context.Context, string) ([]domain.BlockingPair, error) {
+	panic("unimplemented")
+}
