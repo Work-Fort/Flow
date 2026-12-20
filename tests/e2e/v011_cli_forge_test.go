@@ -115,7 +115,7 @@ func TestV011_CLISkillsAndAccessRequestSelfApprovalGuard(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("skills list exited %d: stderr=%s", code, errOut)
 	}
-	for _, skill := range []string{"flow-cli", "flow-access", "flow-sdlc"} {
+	for _, skill := range []string{"flow-cli", "flow-access", "flow-nexus-jobs", "flow-sdlc"} {
 		if !strings.Contains(out, skill) {
 			t.Fatalf("skills list missing %q: %s", skill, out)
 		}

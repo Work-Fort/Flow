@@ -3,9 +3,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -112,13 +114,88 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 	}
 }
 
+// The examples in the help of instances create and update. They are checked
+// by TestInstancesHelpExamples.
+const (
+	instanceConfigsExample = `[{"adapter_type":"chat","config":{"channel":"builds"}},
+    {"adapter_type":"nexus","config":{"owner":"app-team","job":{"build":{
+      "profile":"go-release","repo":"app","ref":"{{field.ref}}"}}}}]`
+	instanceRulesExample = `[{"key":"auto-start","on":"item.created",
+    "do":[{"transition":{"item":"source","transition":"start"}}]}]`
+)
+
+const instanceSkillsHint = `To run Nexus jobs (builds, renders) with an instance, see
+"flow skills show flow-nexus-jobs"; for rules, "flow skills show flow-cli".`
+
+// addRulesFlags registers --rules / --rules-file on cmd.
+func addRulesFlags(cmd *cobra.Command, inline, file *string, usage string) {
+	cmd.Flags().StringVar(inline, "rules", "", usage)
+	cmd.Flags().StringVar(file, "rules-file", "", "Read the rules JSON array from file (or - for stdin)")
+}
+
+// readRules reads --rules / --rules-file. set is false when neither flag was
+// given. The rules are passed through verbatim; the server validates them.
+func readRules(c *cobra.Command, inline, file string) ([]json.RawMessage, bool, error) {
+	raw, set, err := readJSONInput(inline, file, c.Flags().Changed("rules"), c.Flags().Changed("rules-file"), c.InOrStdin())
+	if err != nil {
+		return nil, false, fmt.Errorf("rules: %w", err)
+	}
+	if !set {
+		return nil, false, nil
+	}
+	var rules []json.RawMessage
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return nil, false, fmt.Errorf("parse rules JSON array: %w", err)
+		}
+	}
+	if rules == nil {
+		return nil, false, errors.New("rules: empty value (use [] for no rules)")
+	}
+	return rules, true, nil
+}
+
+// oneStdin refuses more than one "-" among the named file flags: stdin can
+// only be read once.
+func oneStdin(c *cobra.Command, flags ...string) error {
+	first := ""
+	for _, name := range flags {
+		f := c.Flags().Lookup(name)
+		if f == nil || !f.Changed || strings.TrimSpace(f.Value.String()) != "-" {
+			continue
+		}
+		if first != "" {
+			return fmt.Errorf("--%s and --%s cannot both read stdin", first, name)
+		}
+		first = name
+	}
+	return nil
+}
+
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
-	var templateID, teamID, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile string
+	var templateID, teamID, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workflow instance",
-		Args:  cobra.NoArgs,
+		Long: `Create a workflow instance.
+
+--configs takes a JSON array of integration configs, each with an adapter_type
+(such as chat, nexus, runtime, combine or github) and its config object.
+--rules takes a JSON array of instance rules: when a trigger happens, Flow runs
+the rule's actions.
+
+` + instanceSkillsHint,
+		Example: `  flow instances create --template nexus-build --team <team-id> --name app-builds \
+    --configs '` + instanceConfigsExample + `' \
+    --rules '` + instanceRulesExample + `'
+
+  flow instances create --template nexus-build --team <team-id> --name app-builds \
+    --configs-file configs.json --rules-file rules.json`,
+		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if err := oneStdin(c, "configs-file", "rules-file", "ui-config-file"); err != nil {
+				return err
+			}
 			payload := map[string]any{
 				"template_id": templateID,
 				"team_id":     teamID,
@@ -140,6 +217,13 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 					return fmt.Errorf("parse configs JSON array: %w", err)
 				}
 				payload["integration_configs"] = cfgs
+			}
+			rules, rulesSet, err := readRules(c, rulesInline, rulesFile)
+			if err != nil {
+				return err
+			}
+			if rulesSet {
+				payload["rules"] = rules
 			}
 			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
 			if err != nil {
@@ -171,6 +255,7 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&key, "key", "", "Stable instance key (derived from the name if omitted)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of integration_configs")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
+	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules")
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("template")
 	_ = cmd.MarkFlagRequired("team")
@@ -179,12 +264,28 @@ func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var name, key, status, cfgInline, cfgFile, uiInline, uiFile string
+	var name, key, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	cmd := &cobra.Command{
 		Use:   "update <instance-id-or-key>",
 		Short: "Update a workflow instance",
-		Args:  cobra.ExactArgs(1),
+		Long: `Update a workflow instance. What you leave out stays as it is.
+
+--configs and --rules each replace the whole list: a config or rule that is not
+in the new list is removed. Start from the current lists, which
+"flow instances get <instance> --json" prints as integration_configs and rules.
+--rules '[]' removes all rules.
+
+` + instanceSkillsHint,
+		Example: `  flow instances update app-builds --rules '` + instanceRulesExample + `'
+
+  flow instances update app-builds --configs '` + instanceConfigsExample + `'
+
+  flow instances update app-builds --rules-file - < rules.json`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if err := oneStdin(c, "configs-file", "rules-file", "ui-config-file"); err != nil {
+				return err
+			}
 			payload := map[string]any{}
 			if name != "" {
 				payload["name"] = name
@@ -205,6 +306,13 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 					return fmt.Errorf("parse configs JSON array: %w", err)
 				}
 				payload["integration_configs"] = cfgs
+			}
+			rules, rulesSet, err := readRules(c, rulesInline, rulesFile)
+			if err != nil {
+				return err
+			}
+			if rulesSet {
+				payload["rules"] = rules
 			}
 			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
 			if err != nil {
@@ -232,8 +340,9 @@ func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Instance name")
 	cmd.Flags().StringVar(&key, "key", "", "New stable instance key")
 	cmd.Flags().StringVar(&status, "status", "", "Status (active, paused, completed, archived)")
-	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of replacement integration_configs")
+	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of integration_configs; replaces all of them")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
+	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules; replaces all rules ([] removes them)")
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd
 }

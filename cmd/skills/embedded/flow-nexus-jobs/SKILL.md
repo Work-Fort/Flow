@@ -1,0 +1,224 @@
+---
+name: flow-nexus-jobs
+description: Run Nexus jobs (builds, renders, other batch work) as Flow work items - template, instance config, auto-start rule, results, failures and retries.
+---
+
+# Nexus Jobs as Work Items
+
+A work item can run a Nexus job: Flow submits the job when the item takes a transition, the item waits while the job runs, and Flow moves it on when the job ends. Artifacts and the result are posted to chat. The example below renders voice takes from a script with a Nexus build profile; change the names to yours.
+
+## Plain job run or worker item?
+
+- **Plain job run (this guide):** a Nexus profile already does the whole task and only its parameters change, such as a build, a render or a conversion. No agent runs.
+- **Worker item:** somebody has to decide, write or review something, and the result is a commit. Use an instance with a `runtime` config, see `flow skills show flow-sdlc`. A worker that needs a job creates an item in a job instance.
+
+## What you need
+
+- **A Nexus build profile.** Ask whoever runs Nexus for its name, its parameters, and the `owner` to use.
+- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs, and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end. Without the webhook, items only move on with `flow items sync`.
+- **Capabilities in Flow:**
+
+| To | Capability |
+|---|---|
+| create the template (once per Flow) | `template:write` on `*` |
+| create or update the instance | `instance:write` on its project |
+| create, change, move or sync items (run jobs) | `work_item:write` on the instance's project |
+| read the template, instance, items | `template:read`, `instance:read`, `work_item:read` |
+
+You need no Nexus account: Flow submits the job with its own.
+
+## 1. The template
+
+`nexus-build` is a convention, not a built-in template. Look whether your Flow has it:
+
+```sh
+flow templates get nexus-build --json
+```
+
+If not, create it:
+
+```sh
+flow templates create --name nexus-build --key nexus-build --description "Run a Nexus job per item"
+flow templates update nexus-build --body-file - <<'JSON'
+{
+  "steps": [
+    {"id": "stp_nb_queued", "key": "queued", "name": "Queued", "type": "task", "position": 0},
+    {"id": "stp_nb_building", "key": "building", "name": "Building", "type": "task", "position": 1},
+    {"id": "stp_nb_done", "key": "done", "name": "Done", "type": "task", "position": 2},
+    {"id": "stp_nb_failed", "key": "failed", "name": "Failed", "type": "task", "position": 3}
+  ],
+  "transitions": [
+    {"id": "trn_nb_start", "key": "start", "name": "Start", "from_step_id": "stp_nb_queued", "to_step_id": "stp_nb_building"},
+    {"id": "trn_nb_succeeded", "key": "succeeded", "name": "Succeeded", "from_step_id": "stp_nb_building", "to_step_id": "stp_nb_done"},
+    {"id": "trn_nb_failed", "key": "failed", "name": "Failed", "from_step_id": "stp_nb_building", "to_step_id": "stp_nb_failed"},
+    {"id": "trn_nb_retry", "key": "retry", "name": "Retry", "from_step_id": "stp_nb_failed", "to_step_id": "stp_nb_building"}
+  ],
+  "integration_hooks": [
+    {"transition_id": "trn_nb_start", "adapter_type": "nexus", "action": "submit_job",
+     "config": {"on_success": "succeeded", "on_failure": "failed"}},
+    {"transition_id": "trn_nb_retry", "adapter_type": "nexus", "action": "submit_job",
+     "config": {"on_success": "succeeded", "on_failure": "failed"}}
+  ]
+}
+JSON
+```
+
+| Transition | From -> to | Taken by |
+|---|---|---|
+| `start` | `queued` -> `building`, submits the job | the auto-start rule, or you |
+| `succeeded` | `building` -> `done` | Flow, when the job is `done` |
+| `failed` | `building` -> `failed` | Flow, when the job `failed` or was `cancelled` |
+| `retry` | `failed` -> `building`, submits a new job | you |
+
+The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`.
+
+## 2. The instance
+
+One instance per kind of job. `<team-id>` is a Hive team ID, `<project>` a project ID or key.
+
+```sh
+cat > configs.json <<'JSON'
+[
+  {"adapter_type": "nexus", "config": {
+    "owner": "audio-team",
+    "job": {
+      "notes": "Voice takes of {{field.script}} ({{item.id}})",
+      "build": {
+        "profile": "voice-takes",
+        "repo": "audio",
+        "ref": "{{field.ref}}",
+        "params": {"script": "{{field.script}}", "takes": "{{field.takes}}"},
+        "timeout_min": 60
+      }
+    },
+    "artifacts": {"attach": ["*.wav"], "include_defaults": true}
+  }},
+  {"adapter_type": "chat", "config": {"channel": "audio"}}
+]
+JSON
+cat > rules.json <<'JSON'
+[
+  {"key": "auto-start", "on": "item.created",
+   "do": [{"transition": {"item": "source", "transition": "start"}}]}
+]
+JSON
+flow instances create --template nexus-build --team <team-id> --project <project> \
+  --name voice-takes --key voice-takes --configs-file configs.json --rules-file rules.json
+```
+
+### `nexus` config
+
+- `owner`: the job's owner in Nexus, used when `job` has no `owner`.
+- `job`: the Nexus job document. A hook's own `job` replaces it key by key at the top level, so a hook with a `build` replaces the whole `build`. Flow sets `id` to `flow-<item-id>-<n>` (`n` counts the item's jobs) and the labels `flow.item` and `flow.instance`.
+- `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out), `params` (the profile's parameters) and `timeout_min`.
+- `artifacts`: which of the job's files are attached to the chat message. Files that are not attached are listed with size and sha256.
+  - `attach`: globs. One with a `/` matches the full name, others the base name.
+  - `allow_types`: media types, `application/pdf` or `image/*`.
+  - `include_defaults`: also attach text, images, JSON and PDF. Default: true only without `attach` and `allow_types`.
+  - `max_bytes`: attach nothing larger. The chat service's own limit always applies.
+  - `attach_to_work_item`: also store the files on the item (`flow items attachments <item-id>`), if the daemon has attachments enabled.
+
+### Placeholders
+
+Any string value in `job` may contain:
+
+| Placeholder | Value |
+|---|---|
+| `{{item.id}}` | the work item's ID |
+| `{{item.instance_id}}` | the instance's ID |
+| `{{field.NAME}}` | the item's field `NAME` (letters, digits and `_`), without surrounding spaces |
+
+- **Fields must be non-empty strings.** For a field that is missing, empty, or a number, boolean or list, the job is not submitted ("the item has no string field"). Write `"3"`, not `3`. For an optional parameter, agree on a value that means "default", such as `"all"`.
+- The result is always a string. A number such as `timeout_min` has to be written in the config; it cannot come from a field.
+- Job placeholders have no filters. Those are only for rules.
+
+### Chat: where and who
+
+- **Channel:** the item's field `notify_channel`, else `notify_channel` in the instance's `runtime` config, else `channel` in its `chat` config. After those come the daemon's default channel, the repository name and the project name.
+- **Who is mentioned:** the item's field `notify_mentions`, a handle or a list of handles (`[]` mentions nobody), else `notify_mentions` in the `runtime` config. The `chat` config has no mentions, so set the field on the item if you want to be told. Only the result mentions people; the artifacts message does not.
+
+### The auto-start rule
+
+With the `auto-start` rule, creating an item starts its job. Without it, items wait at `queued` until somebody runs `flow items transition <item-id> --transition start`. The rule only runs for items created after it was added. It runs in the background, so `flow items create` still prints the `queued` step. More on rules: `flow skills show flow-cli`.
+
+### Changing it later
+
+`--configs` and `--rules` replace the whole list. Edit the files and send them again; if you don't have them, `flow instances get voice-takes --json` prints both lists as `integration_configs` and `rules`.
+
+```sh
+flow instances update voice-takes --configs-file configs.json --rules-file rules.json
+```
+
+A change applies to jobs created from then on.
+
+## 3. Run a job
+
+```sh
+flow items create voice-takes --title "Takes for the intro" \
+  --fields '{"ref": "main", "script": "scripts/intro.md", "takes": "3", "notify_mentions": ["sam"]}'
+```
+
+It prints the new item's ID. Read the result from the item:
+
+```sh
+flow items get <item-id> --json
+```
+
+`current_step_id` is `stp_nb_building` while the job runs, then `stp_nb_done` or `stp_nb_failed`. In `fields`:
+
+| Field | |
+|---|---|
+| `nexus_job_id` | the latest job, `flow-<item-id>-<n>` |
+| `nexus_job_state` | `submitting`, then Nexus's states (`pending`, `running`, `collecting`, ...), at the end `done`, `failed` or `cancelled`. `submit_failed`: see below. `waiting_for_device`: the job's remote device is in use, and Flow tries again by itself |
+| `nexus_job_error` | why it failed |
+| `nexus_job_url` | the job's page in Nexus, if known |
+| `nexus_artifacts` | the files: `name`, `bytes`, `sha256` |
+| `last_hook_error` | why a job was not submitted, or a transition not taken |
+
+Don't poll: Flow posts the artifacts and the result to the channel, mentioning `notify_mentions`. With the Nexus CLI and access to the job, `nexus artifacts <nexus_job_id> -o DIR` downloads all files.
+
+## When something fails
+
+### The job failed
+
+The item is at `failed`, and the message and `nexus_job_error` say why. Run it again, after changing fields if needed:
+
+```sh
+flow items update <item-id> --fields-patch '{"takes": "2"}'
+flow items transition <item-id> --transition retry
+```
+
+`retry` submits a new job (`flow-<item-id>-2`) from the instance's current config and the item's current fields. It also works for a cancelled job.
+
+### The job was not submitted
+
+**Flow posts no message about this.** The item stays at `building`, with `nexus_job_state` `submit_failed` and the reason in `last_hook_error`. So check a new item once.
+
+- **Nexus refused the job or could not be reached.** Once that is fixed, submit the same job again:
+
+  ```sh
+  flow items sync <item-id>
+  ```
+
+  This sends the job exactly as it was recorded. Changed fields or a changed instance config have no effect on it.
+
+- **The fields or the config are wrong** (for example a missing field). Correct them and start a new job by way of `failed`:
+
+  ```sh
+  flow items transition <item-id> --transition failed
+  flow items update <item-id> --fields-patch '{"script": "scripts/intro.md"}'
+  flow items transition <item-id> --transition retry
+  ```
+
+- **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The daemon runs without `--nexus-jobs-url`. Once it has it, go by way of `failed` as above.
+
+`last_hook_error` is cleared when a job is submitted.
+
+### The item stays at `building`
+
+- The job ended but Flow did not hear of it: `flow items sync <item-id>` reads the job once, posts what is missing and moves the item.
+- The job is still running: wait. Moving the item by hand does not cancel the job in Nexus; Flow then ignores its result.
+
+### The item stays at `queued`
+
+The instance has no `auto-start` rule, or the rule failed (Flow then posts a notice to the instance's channel). Check `rules` in `flow instances get voice-takes --json`, then start the item by hand with `--transition start`.

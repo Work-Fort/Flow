@@ -128,7 +128,13 @@ func newTemplatesGetCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <template-id-or-key>",
 		Short: "Show workflow template details",
-		Args:  cobra.ExactArgs(1),
+		Long: `Show workflow template details. --json prints the steps, transitions and
+integration hooks too.
+
+For a template whose hooks run Nexus jobs (adapter nexus, action submit_job),
+such as nexus-build, "flow skills show flow-nexus-jobs" explains how to set up
+an instance and run a job.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
 			if err != nil {
