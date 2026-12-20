@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -574,6 +573,11 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		// Otherwise its retry would remove the new worker. A leftover start
 		// is newer than any teardown (see attemptTeardown), as in queueSpawn.
 		removeErr = s.attemptTeardown(ctx, inst, rec, "")
+		if rec.KeepWorkspace && errors.Is(removeErr, domain.ErrValidation) {
+			// The worker's node was taken out of Flow's configuration. Nothing
+			// can be removed there, and the launcher reports the lost workspace.
+			removeErr = s.store.DeleteWorkerTeardown(context.WithoutCancel(ctx), rec.WorkItemID, rec.Token)
+		}
 		err = removeErr
 	}
 	adopted := false
@@ -686,13 +690,10 @@ func (s *Service) lastWorkerNode(ctx context.Context, q *domain.QueuedSpawn) (st
 	if err != nil {
 		return "", err
 	}
-	var p struct {
-		Node string `json:"node"`
+	if h := hist[q.WorkItemID]; h != nil {
+		return spawnedRouting(h.spawned).Node, nil
 	}
-	if h := hist[q.WorkItemID]; h != nil && h.spawned != nil {
-		_ = json.Unmarshal(h.spawned.Payload, &p)
-	}
-	return p.Node, nil
+	return "", nil
 }
 
 // noteLostWorkspace records and announces that a worker starts in a fresh

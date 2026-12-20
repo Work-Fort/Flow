@@ -179,8 +179,10 @@ func TestKeptWorkspace(t *testing.T) {
 	}
 
 	item := start()
+	b.set(func() { b.down = true }) // must not matter
 	a.exit(80, func() {})
 	wantSpawned(item, "one", "two")
+	b.set(func() { b.down = false })
 	a.exit(77, func() {})
 	wantSpawned(item, "one", "two", "three")
 	if a.clones("m") != 1 || a.clones("s") != 3 {

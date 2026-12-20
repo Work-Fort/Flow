@@ -249,7 +249,7 @@ func TestParentShare_WorkerWithoutSignIn(t *testing.T) {
 		f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 		f.die("wi_a", 77)
 		wantIDs(t, "asked", l.asked, "auth/a", "auth/b")
-		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 		if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.WorkspaceNode != "http://n1" || f.info(t, "wi_a").State != domain.WorkerStateRunning {
 			t.Errorf("spec = %+v", s)
 		}

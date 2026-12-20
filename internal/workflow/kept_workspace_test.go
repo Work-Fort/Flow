@@ -43,7 +43,7 @@ func TestKeptWorkspace_WaitsForItsNode(t *testing.T) {
 			if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.WorkspaceNode != "http://n1" || s.Env[envAllotAccount] != "claude-b" {
 				t.Errorf("spec = %+v", s)
 			}
-			wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+			wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 		})
 	}
 }
@@ -85,6 +85,27 @@ func (l *losingLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec
 	return l.limitedLauncher.SpawnWorker(ctx, spec)
 }
 
+// The node of a worker that could not be released is taken out of Flow's
+// configuration.
+func TestKeptWorkspace_NodeRemovedBeforeRelease(t *testing.T) {
+	f := newRoutingFixture(t, `{}`)
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	f.l.teardownErrs = slices.Repeat([]error{domain.ErrRuntimeUnavailable}, 10)
+	f.die("wi_a", domain.WorkerExitLimitReached)
+	if s := f.info(t, "wi_a"); s.State == domain.WorkerStateRunning || len(f.ll.started) != 1 {
+		t.Fatalf("started although the old worker may still be there: %+v", s)
+	}
+
+	f.restartFlow(false)
+	l := &losingLauncher{limitedLauncher: f.ll}
+	f.svc.workers.launcher = l
+	f.l.teardownErrs = []error{fmt.Errorf("node_url is not a configured nexus endpoint: %w", domain.ErrValidation)}
+	f.svc.retryQueuedSpawns(spawnWake{all: true})
+	if s := f.spec(t, "wi_a"); s.KeepWorkspace || !slices.Equal(l.kept, []bool{true, false}) || f.teardownOf("wi_a") != nil {
+		t.Errorf("spec = %+v, tries %v, teardown %+v", s, l.kept, f.teardownOf("wi_a"))
+	}
+}
+
 // Whatever ends the need for a kept workspace removes it.
 func TestKeptWorkspace_Removed(t *testing.T) {
 	ctx := context.Background()
@@ -121,7 +142,7 @@ func TestKeptWorkspace_Removed(t *testing.T) {
 					f.restartFlow(false)
 				}
 				end(t, f)
-				wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "wi_a@")
+				wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "wi_a@")
 				if q, err := f.store.GetQueuedSpawn(ctx, "wi_a"); err == nil && q.KeepWorkspace {
 					t.Errorf("still queued: %+v", q)
 				}
@@ -153,7 +174,7 @@ func TestKeptWorkspace_RestartOutOfAWait(t *testing.T) {
 		if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.Env[envAllotAccount] != "claude-a" || f.info(t, "wi_a").State != domain.WorkerStateRunning {
 			t.Errorf("spec = %+v", s)
 		}
-		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "keep:wi_a@", "keep:wi_a@")
+		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "keep:wi_a@http://n1", "keep:wi_a@http://n1")
 
 		restart(t, f) // of a running worker: a fresh workspace
 		if s := f.spec(t, "wi_a"); s.KeepWorkspace {
@@ -173,7 +194,7 @@ func TestKeptWorkspace_RestartOutOfAWait(t *testing.T) {
 		if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.CredentialShare != "auth/a" {
 			t.Errorf("spec = %+v", s)
 		}
-		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 	})
 }
 
