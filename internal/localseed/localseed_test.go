@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -127,6 +128,72 @@ func TestLoadValid(t *testing.T) {
 	}
 }
 
+func ruleIDs(p *policy.Policy) []string {
+	var ids []string
+	for _, r := range p.Flow {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+func TestLoadAgentRuntimeRole(t *testing.T) {
+	doc := validDoc()
+	doc["identities"] = []any{identityDoc("svc", "admin", testKey), identityDoc("hive", "agent-runtime", testKey2)}
+	seed := must(Load(write(t, must(json.Marshal(doc)), 0o400)))
+	if len(seed.Keys) != 2 || seed.Keys[1].Principal != "hive" || seed.Keys[1].KeyHash != flowauth.HashKey(testKey2) || len(seed.Keys[1].Groups) != 0 {
+		t.Errorf("keys = %+v", seed.Keys)
+	}
+	p := must(policy.FromRevision(seed.Policy))
+	if got, want := ruleIDs(p), []string{"seed-super-admin", "seed-local-worker", "seed-admin", "seed-agent-runtime"}; !slices.Equal(got, want) {
+		t.Errorf("rules = %v, want %v", got, want)
+	}
+	for c := range policy.KnownCapabilities {
+		for _, project := range []policy.ProjectRef{{}, {ID: "prj_any", Name: "any"}} {
+			if got, want := p.Can("hive", "hive", nil, c, project, policy.ProjectRef{}), c == policy.CapRuntimeAgentsWrite; got != want {
+				t.Errorf("Can(hive, %s, %v) = %v, want %v", c, project, got, want)
+			}
+		}
+	}
+
+	// Without such an identity there is no such rule.
+	doc["identities"] = []any{}
+	p = must(policy.FromRevision(must(Load(write(t, must(json.Marshal(doc)), 0o400))).Policy))
+	if got, want := ruleIDs(p), []string{"seed-super-admin", "seed-local-worker"}; !slices.Equal(got, want) {
+		t.Errorf("rules without identities = %v, want %v", got, want)
+	}
+}
+
+// An identity with an unknown role gets nothing and does not stop the import.
+func TestLoadSkipsUnknownRoles(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	// Even a key in the place of the role is not logged.
+	for _, role := range []string{"future", "super_admin", "", testKey} {
+		logs.Reset()
+		doc := validDoc()
+		doc["identities"] = []any{identityDoc("svc", "admin", testKey), identityDoc("newer", role, testKey2)}
+		seed, err := Load(write(t, must(json.Marshal(doc)), 0o400))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(seed.Keys) != 1 || seed.Keys[0].Principal != "svc" {
+			t.Errorf("keys = %+v", seed.Keys)
+		}
+		p := must(policy.FromRevision(seed.Policy))
+		for c := range policy.KnownCapabilities {
+			if p.Can("newer", "newer", nil, c, policy.ProjectRef{ID: "prj_any", Name: "any"}, policy.ProjectRef{}) {
+				t.Errorf("an identity with an unknown role may %s", c)
+			}
+		}
+		if !strings.Contains(logs.String(), "identities[1].role") || strings.Contains(logs.String(), "identities[0]") {
+			t.Errorf("logs = %s", logs.String())
+		}
+		assertNoKey(t, "logs", logs.String())
+	}
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
@@ -180,7 +247,10 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 		"blank peer scope":     {set("peers.hive.worker_scopes", []string{" "}), "peers.hive.worker_scopes"},
 		"peer type":            {set("peers.hive", testPeerKey), "peers.hive"},
 		"key as number field":  {set("identities", testKey), "wrong JSON type"},
-		"identity role":        {ids(identityDoc("a", "super_admin", testKey)), "identities[0].role"},
+		"unknown role, key":    {ids(identityDoc("a", "future", testKey[:60])), "identities[0].keys[0]"},
+		"unknown role, name":   {ids(identityDoc("*", "future", testKey)), "identities[0].username"},
+		"unknown role, twice":  {ids(identityDoc("a", "future", testKey), identityDoc("a", "admin", testKey2)), "identities[1].username"},
+		"unknown role, reused": {ids(identityDoc("a", "future", testKey), identityDoc("b", "admin", testKey)), "identities[1].keys[0]"},
 		"key format":           {ids(identityDoc("a", "admin", strings.ToUpper(testKey))), "identities[0].keys[0]"},
 		"short key":            {ids(identityDoc("a", "admin", testKey[:60])), "identities[0].keys[0]"},
 		"duplicate name":       {ids(identityDoc("a", "admin", testKey), identityDoc("a", "admin", testKey2)), "identities[1].username"},

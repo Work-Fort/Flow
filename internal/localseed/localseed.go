@@ -36,6 +36,8 @@ const (
 
 	roleSuperAdmin = "super_admin"
 	roleAdmin      = "admin"
+	// roleAgentRuntime may only start and stop persistent agents. It is for Hive.
+	roleAgentRuntime = "agent-runtime"
 
 	// actor is recorded on the policy revision and its audit event.
 	actor = "local-seed"
@@ -207,7 +209,12 @@ func parse(data []byte) (*domain.LocalSeed, error) {
 	}, nil
 }
 
-// readIdentities returns the hashed keys and the names that hold each role.
+// identityRoles are the roles this version knows.
+var identityRoles = []string{roleAdmin, domain.LocalWorkerRole, roleAgentRuntime}
+
+// readIdentities returns the hashed keys and the names that hold each role. It
+// skips identities with an unknown role, so that a newer seed does not keep
+// Flow from starting; what else they hold must still be valid.
 func readIdentities(ids []identity, humanSub string) ([]*domain.APIKey, map[string][]string, error) {
 	var keys []*domain.APIKey
 	byRole := map[string][]string{}
@@ -225,10 +232,13 @@ func readIdentities(ids []identity, humanSub string) ([]*domain.APIKey, map[stri
 			return nil, nil, fmt.Errorf("%s.username is a duplicate", at)
 		}
 		names[id.Username] = true
-		if id.Role != roleAdmin && id.Role != domain.LocalWorkerRole {
-			return nil, nil, fmt.Errorf("%s.role must be %q or %q", at, roleAdmin, domain.LocalWorkerRole)
+		known := slices.Contains(identityRoles, id.Role)
+		if known {
+			byRole[id.Role] = append(byRole[id.Role], id.Username)
+		} else {
+			// Only the field: the values could be misplaced keys.
+			log.Warn("seed: ignoring identity with an unknown role", "field", at+".role")
 		}
-		byRole[id.Role] = append(byRole[id.Role], id.Username)
 		for j, key := range id.Keys {
 			if !flowauth.IsGeneratedKeyFormat(key) {
 				return nil, nil, fmt.Errorf("%s.keys[%d] must be %s followed by 64 lowercase hex digits", at, j, flowauth.KeyPrefix)
@@ -237,6 +247,9 @@ func readIdentities(ids []identity, humanSub string) ([]*domain.APIKey, map[stri
 				return nil, nil, fmt.Errorf("%s.keys[%d] is a duplicate", at, j)
 			}
 			seen[key] = true
+			if !known {
+				continue
+			}
 			keyID, hash := flowauth.IdentifyKey(key)
 			// No groups: rights come from the rule naming the identity.
 			keys = append(keys, &domain.APIKey{
@@ -336,6 +349,12 @@ func initialPolicy(humanSub string, byRole map[string][]string) *policy.Policy {
 		p.Flow = append(p.Flow, policy.Rule{
 			ID: "seed-admin", Description: "Service administration", Project: "*",
 			Principals: admins, Capabilities: caps,
+		})
+	}
+	if names := byRole[roleAgentRuntime]; len(names) > 0 {
+		p.Flow = append(p.Flow, policy.Rule{
+			ID: "seed-agent-runtime", Description: "Starting and stopping persistent agents", Project: "*",
+			Principals: names, Capabilities: []string{policy.CapRuntimeAgentsWrite},
 		})
 	}
 	return p
