@@ -1006,15 +1006,22 @@ or transition that history refers to, returns 409.
 
 ## Reference lookup
 
-`POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`), and
-transition (`trn_`) IDs to titles, status, deep links, and Mermaid diagrams, so
-that chat clients can render inline references. IDs that do not exist or that
-the caller may not read are left out of the response. Audiences listed in
-`--oidc-refs-audiences` can call this route and nothing else.
+`POST /v1/refs` resolves up to 100 work item (`wi_`), step (`stp_`),
+transition (`trn_`), and instance (`ins_`) IDs to titles, status, deep links,
+and Mermaid diagrams, so that chat clients can render inline references. IDs
+that do not exist or that the caller may not read are left out of the response.
+Audiences listed in `--oidc-refs-audiences` can call this route and nothing
+else.
+
+An instance (`kind` `instance`, requires `instance:read` on its project) has
+its name as `title`, its template's name as `subtitle`, its `status` (`active`,
+`paused`, `completed` or `archived`) and no diagram. Its `url` opens its board:
+`/flow/work-items?view=board&instance_id=<id>`, plus `&project_id=<pid>` when
+the instance has a project.
 
 ```sh
 curl -sS -X POST "$FLOW_URL/v1/refs" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"ids":["wi_1a2b3c4d","stp_df_triage"]}'
+  -H 'Content-Type: application/json' -d '{"ids":["wi_1a2b3c4d","stp_df_triage","ins_5e6f7a8b"]}'
 ```
 
 `GET /v1/items` searches work items across every instance whose project the

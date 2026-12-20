@@ -99,7 +99,8 @@ export interface FlowNavigationTarget {
  *     `?project_id=`, `?instance_id=`, `?assignee=`, `?q=`, plus `?item=<id>`;
  *     `?project=` / `?instance=` are accepted aliases)
  *   - `/flow/work-items?view=board` (per-instance board, optional
- *     `?project_id=<id>` and `?instance_id=<id>`)
+ *     `?project_id=<id>` and `?instance_id=<id>`; the form `POST /v1/refs`
+ *     returns for an instance)
  *   - `/flow/work-items/<id>` (optional `?project_id=<id>`; canonical
  *     form returned by `POST /v1/refs`)
  *   - `/flow/milestones` (optional `?scope_type=<project|team|org>` and

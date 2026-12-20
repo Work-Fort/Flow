@@ -406,6 +406,14 @@ describe('AppShell action queue routing', () => {
     expect(view(el).getAttribute('data-instance')).toBe('ins_8');
   });
 
+  it.each(['&project_id=prj_1', ''])('opens the board of an instance from its /v1/refs URL (%s)', async (project) => {
+    const route = `/flow/work-items?view=board&instance_id=ins_4${project}`;
+    const el = mount(route, { route });
+    await tick();
+    expect(view(el).getAttribute('data-view')).toBe('workspace');
+    expect(view(el).getAttribute('data-instance')).toBe('ins_4');
+  });
+
   it('opens the board for the queue facets', async () => {
     const el = mount('/flow/work-items?instance_id=ins_4', { route: '/flow/work-items?instance_id=ins_4' });
     await tick();

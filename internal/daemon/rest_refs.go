@@ -19,18 +19,19 @@ const (
 	refKindWorkItem   = "work_item"
 	refKindStep       = "step"
 	refKindTransition = "transition"
+	refKindInstance   = "instance"
 )
 
 // ResolveRefsInput is the request body of POST /v1/refs.
 type ResolveRefsInput struct {
 	Body struct {
-		IDs []string `json:"ids" maxItems:"100" doc:"Work item (wi_), step (stp_), or transition (trn_) IDs"`
+		IDs []string `json:"ids" maxItems:"100" doc:"Work item (wi_), step (stp_), transition (trn_), or instance (ins_) IDs"`
 	}
 }
 
 type refEntry struct {
 	ID       string `json:"id"`
-	Kind     string `json:"kind" enum:"work_item,step,transition"`
+	Kind     string `json:"kind" enum:"work_item,step,transition,instance"`
 	Title    string `json:"title"`
 	Subtitle string `json:"subtitle,omitempty"`
 	Status   string `json:"status,omitempty"`
@@ -51,7 +52,7 @@ func registerRefRoutes(api huma.API, store domain.Store, authz *AuthzService) {
 		OperationID: "resolve-refs",
 		Method:      http.MethodPost,
 		Path:        "/v1/refs",
-		Summary:     "Resolve work item, step, and transition IDs",
+		Summary:     "Resolve work item, step, transition, and instance IDs",
 		Description: "IDs that do not exist or that the caller may not read are omitted from the result.",
 		Tags:        []string{"Refs"},
 	}, func(ctx context.Context, input *ResolveRefsInput) (*ResolveRefsOutput, error) {
@@ -119,6 +120,8 @@ func (r *refResolver) resolve(ctx context.Context, id string) (*refEntry, error)
 		return r.step(ctx, id)
 	case strings.HasPrefix(id, "trn_"):
 		return r.transition(ctx, id)
+	case strings.HasPrefix(id, "ins_"):
+		return r.workflowInstance(ctx, id)
 	}
 	return nil, nil
 }
@@ -225,6 +228,60 @@ func (r *refResolver) transition(ctx context.Context, id string) (*refEntry, err
 		}
 	}
 	return entry, nil
+}
+
+func (r *refResolver) workflowInstance(ctx context.Context, id string) (*refEntry, error) {
+	inst, err := r.instance(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	project, err := r.project(ctx, inst.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.authorize(ctx, "instance:read", project); err != nil {
+		return nil, err
+	}
+
+	entry := &refEntry{
+		ID:     inst.ID,
+		Kind:   refKindInstance,
+		Title:  inst.Name,
+		Status: string(inst.Status),
+		Tone:   instanceTone(inst.Status),
+		URL:    instanceBoardURL(inst.ID, inst.ProjectID),
+	}
+	tpl, err := r.template(ctx, inst.TemplateID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return entry, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	entry.Subtitle = tpl.name
+	return entry, nil
+}
+
+func instanceTone(status domain.InstanceStatus) string {
+	switch status {
+	case domain.InstanceStatusActive:
+		return toneInfo
+	case domain.InstanceStatusPaused:
+		return toneWarning
+	case domain.InstanceStatusCompleted:
+		return toneSuccess
+	default:
+		return toneNeutral
+	}
+}
+
+// instanceBoardURL is the Flow UI link of an instance's board.
+func instanceBoardURL(id, projectID string) string {
+	link := "/flow/work-items?view=board&instance_id=" + url.QueryEscape(id)
+	if projectID != "" {
+		link += "&project_id=" + url.QueryEscape(projectID)
+	}
+	return link
 }
 
 func (r *refResolver) authorize(ctx context.Context, capability string, project policy.ProjectRef) error {

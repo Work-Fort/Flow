@@ -108,7 +108,7 @@ func TestResolveRefs_AllKinds(t *testing.T) {
 	store := seedRefsStore(t)
 	status, refs := postRefs(t, store, "", "alice", map[string]any{"ids": []string{
 		" wi_alpha ", "wi_alpha", "stp_df_publish_gate", "trn_df_rework",
-		"wi_missing", "stp_missing", "trn_missing", "ins_alpha", "", "wi_\x00",
+		"wi_missing", "stp_missing", "trn_missing", "prj_alpha", "", "wi_\x00",
 	}})
 	if status != http.StatusOK || len(refs) != 3 {
 		t.Fatalf("status=%d refs=%+v", status, refs)
@@ -209,6 +209,99 @@ func TestResolveRefs_OmitsUnauthorized(t *testing.T) {
 				t.Errorf("%s: missing %s", user, id)
 			}
 		}
+	}
+}
+
+func TestResolveRefs_Instances(t *testing.T) {
+	store := seedRefsStore(t)
+	for _, status := range []domain.InstanceStatus{
+		domain.InstanceStatusActive, domain.InstanceStatusPaused,
+		domain.InstanceStatusCompleted, domain.InstanceStatusArchived,
+	} {
+		if err := store.CreateInstance(context.Background(), &domain.WorkflowInstance{
+			ID: "ins_" + string(status), TemplateID: workflow.BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1,
+			TeamID: "tm_1", Name: string(status), Status: status,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status, refs := postRefs(t, store, "", "alice", map[string]any{"ids": []string{
+		"ins_alpha", "wi_alpha", "ins_missing", "ins_active", "ins_paused", "ins_completed", "ins_archived",
+	}})
+	if status != http.StatusOK || len(refs) != 6 {
+		t.Fatalf("status=%d refs=%+v", status, refs)
+	}
+	if refs["wi_alpha"].Kind != "work_item" {
+		t.Errorf("work item = %+v", refs["wi_alpha"])
+	}
+	want := refEntry{
+		ID: "ins_alpha", Kind: "instance", Title: "alpha-sdlc", Subtitle: "dual-forge-sdlc",
+		Status: "active", Tone: "info",
+		URL: "/flow/work-items?view=board&instance_id=ins_alpha&project_id=prj_alpha",
+	}
+	if refs["ins_alpha"] != want {
+		t.Errorf("instance = %+v, want %+v", refs["ins_alpha"], want)
+	}
+	for name, tone := range map[string]string{
+		"active": "info", "paused": "warning", "completed": "success", "archived": "neutral",
+	} {
+		want := refEntry{
+			ID: "ins_" + name, Kind: "instance", Title: name, Subtitle: "dual-forge-sdlc",
+			Status: name, Tone: tone, URL: "/flow/work-items?view=board&instance_id=ins_" + name,
+		}
+		if refs["ins_"+name] != want {
+			t.Errorf("instance without project = %+v, want %+v", refs["ins_"+name], want)
+		}
+	}
+}
+
+func TestResolveRefs_InstancePermission(t *testing.T) {
+	store := seedRefsStore(t)
+	if err := store.CreateInstance(context.Background(), &domain.WorkflowInstance{
+		ID: "ins_unbound", TemplateID: workflow.BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1,
+		TeamID: "tm_1", Name: "unbound", Status: domain.InstanceStatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pol := `{"flow": [
+		{"project": "alpha", "principals": ["alice"], "capabilities": ["instance:read"]},
+		{"project": "*", "principals": ["bob"], "capabilities": ["work_item:read"]},
+		{"project": "*", "principals": ["carol"], "capabilities": ["instance:read"]}
+	]}`
+	ids := map[string]any{"ids": []string{"ins_alpha", "ins_beta", "ins_unbound", "wi_alpha"}}
+	for user, want := range map[string][]string{
+		"alice":   {"ins_alpha"},
+		"bob":     {"wi_alpha"},
+		"carol":   {"ins_alpha", "ins_beta", "ins_unbound"},
+		"mallory": {},
+	} {
+		status, refs := postRefs(t, store, pol, user, ids)
+		if status != http.StatusOK || len(refs) != len(want) {
+			t.Fatalf("%s: status=%d refs=%v, want %v", user, status, refs, want)
+		}
+		for _, id := range want {
+			if _, ok := refs[id]; !ok {
+				t.Errorf("%s: missing %s", user, id)
+			}
+		}
+	}
+}
+
+// noTemplateStore has lost every template.
+type noTemplateStore struct{ domain.Store }
+
+func (noTemplateStore) GetTemplate(context.Context, string) (*domain.WorkflowTemplate, error) {
+	return nil, domain.ErrNotFound
+}
+
+func TestResolveRefs_InstanceMissingTemplate(t *testing.T) {
+	status, refs := postRefs(t, noTemplateStore{seedRefsStore(t)}, "", "alice",
+		map[string]any{"ids": []string{"ins_alpha", "wi_alpha"}})
+	if status != http.StatusOK || len(refs) != 2 {
+		t.Fatalf("status=%d refs=%+v", status, refs)
+	}
+	if got := refs["ins_alpha"]; got.Title != "alpha-sdlc" || got.Subtitle != "" || got.Status != "active" || got.URL == "" {
+		t.Errorf("instance = %+v", got)
 	}
 }
 
