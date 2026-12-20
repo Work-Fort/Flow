@@ -174,6 +174,9 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 		}
 		return []domain.WorkerSpec{spec}, err
 	}
+	if accounts.usable, err = s.withImage(agent, cfg, accounts.usable); err != nil {
+		return nil, err
+	}
 	accounts.usable = slices.DeleteFunc(accounts.usable, func(c domain.RoutingCandidate) bool { return slices.Contains(base.ExcludedCandidates, c.ID) })
 	if len(accounts.usable) == 0 {
 		return nil, &budgetWaitError{reason: fmt.Sprintf("every account of agent %q has used up its quota", agent)}
@@ -186,9 +189,7 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 	for i, c := range order {
 		spec := s.workerSpec(cfg, inst, item, nil)
 		copyRequest(&spec, base)
-		if spec.Image = s.accountImage(cfg, candidateKind(c)); spec.Image == "" {
-			return nil, errNoAccountImage(candidateKind(c))
-		}
+		spec.Image = s.accountImage(cfg, candidateKind(c))
 		spec.Env = accountEnv(spec.Env, c)
 		spec.HostGateway = true
 		spec.Account, spec.Routing = workerAccount(c, base.SignInShares), &routes[i]
@@ -226,7 +227,27 @@ func (s *Service) accountImage(cfg runtimeInstanceConfig, kind domain.AccountKin
 	return cmp.Or(strings.TrimSpace(cfg.Image), image)
 }
 
-// accountEnv returns env with the settings of adjutant-native for an account.
+// withImage drops the candidates whose kind has no worker image, so that a
+// missing image only holds up the accounts that need it. It is an error if
+// none is left.
+func (s *Service) withImage(agent string, cfg runtimeInstanceConfig, usable []domain.RoutingCandidate) ([]domain.RoutingCandidate, error) {
+	var out []domain.RoutingCandidate
+	var missing error
+	for _, c := range usable {
+		if kind := candidateKind(c); s.accountImage(cfg, kind) == "" {
+			missing = errNoAccountImage(kind)
+			log.Warn("account from Hive skipped", "agent", agent, "candidate", c.ID, "reason", missing)
+			continue
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, missing
+	}
+	return out, nil
+}
+
+// accountEnv returns env with the settings of an account's worker.
 // It finds the token through the credential_ref in the profile.
 func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]string {
 	env = profileEnv(env, c)
@@ -326,6 +347,9 @@ func (s *Service) accountWaitOver(ctx context.Context, q *domain.QueuedSpawn, cf
 func (s *Service) signInWaitOver(ctx context.Context, q *domain.QueuedSpawn, cfg runtimeInstanceConfig, item *domain.WorkItem) bool {
 	agent, model := accountRequest(cfg, item)
 	accounts, err := s.hiveAccounts(ctx, agent, model)
+	if err == nil {
+		accounts.usable, _ = s.withImage(agent, cfg, accounts.usable) // a start reports the error
+	}
 	switch {
 	case errors.Is(err, domain.ErrNotFound), err == nil && len(accounts.usable) == 0:
 		return true // no longer a matter of signing in
@@ -376,6 +400,9 @@ func (s *Service) agentChoices(ctx context.Context, agentID string, ws *domain.A
 		}
 		cs, err := s.agentContainerSpec(ctx, agentID, ws, p, nil)
 		return []domain.AgentContainerSpec{cs}, err
+	}
+	if accounts.usable, err = s.withImage(agentID, runtimeInstanceConfig{}, accounts.usable); err != nil {
+		return nil, err
 	}
 	order, _, err := s.ranked(ctx, accounts, "", domain.PriorityNormal, agentID)
 	if err != nil {

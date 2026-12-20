@@ -464,14 +464,18 @@ looks in the other folder. The daemon refuses to start when both name the same f
   | Antigravity | `adjutant-acp` | `agy` | `antigravity-oauth-token` | `--local-login-keeper-dir` | `--local-worker-image` |
   | Claude | `adjutant-acp` | `claude-agent-acp` | `.credentials.json` | `--local-login-keeper-dir` | `--local-worker-image` |
 
+  An account whose worker image is not set is skipped with a warning too, unless no other account is left: then the
+  start fails and names the setting.
+
   Claude and Antigravity workers get Hive's dispatch profile and `ADJUTANT_LOCAL_MODE=true`, but never
   `ADJUTANT_ACP_MODE` (the profile decides) or the variables that would make the program write a sign-in of its own
   (`ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`, ...), whatever an instance sets. The runner copies
   the sign-in file to a private folder, so the read-only mount is enough, and session records go to the worker's own
   storage and never to the account's folder. Their keys are minted for `adjutant-acp`.
 - **Only the chosen account's folder** is mounted, read-only, from `<folder>/<credential_ref>` to
-  `/run/workfort-auth/<credential_ref>`, below the parent folder for its kind. The keeper must replace the sign-in file inside it and never the folder, or running
-  workers keep the old token. Flow never reads the file, and never creates a missing folder.
+  `/run/workfort-auth/<credential_ref>`, where `<folder>` is the parent folder for its kind. The keeper must replace the
+  sign-in file inside it and never the folder, or running workers keep the old sign-in. Flow never reads the file, and
+  never creates a missing folder.
 - **Not signed in.** Before a start, Flow asks the engine whether the account's sign-in file exists. If it does not,
   Flow tries the next account. If none is signed in, the work waits as `waiting_for_sign_in` with one chat notice, and
   starts soon after the sign-in; it does not move to one of Flow's own providers. A persistent agent is `not_wakeable`

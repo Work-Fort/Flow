@@ -187,6 +187,56 @@ func TestHiveLoginAccounts_MissingSetting(t *testing.T) {
 	})
 }
 
+// A missing image only holds up the accounts that need it.
+func TestHiveLoginAccounts_MissingImage(t *testing.T) {
+	t.Run("no acp image", func(t *testing.T) {
+		f := newAccountFixture(t, `{}`, login("cl", "claude-agent-acp"), chatGPT("gpt"))
+		f.svc.workers.defaults.Image = ""
+		f.tokens["cl"] = f.clock
+		f.startWith(t, "wi_a", "", `{}`)
+		if st := f.info(t, "wi_a").State; st != WorkerStateWaitingSignIn {
+			t.Fatalf("state = %s", st)
+		}
+		f.svc.workers.defaults.Routing.Resolver = f.hive
+		f.pass(time.Minute) // the account without an image doesn't end the wait
+		if st := f.info(t, "wi_a").State; st != WorkerStateWaitingSignIn {
+			t.Fatalf("state = %s", st)
+		}
+		f.tokens["gpt"] = f.clock
+		f.pass(time.Minute)
+		f.wantRunning(t, "wi_a", "gpt")
+	})
+	t.Run("no native image", func(t *testing.T) {
+		f := newAccountFixture(t, `{}`, chatGPT("gpt"), login("cl", "agy"))
+		f.svc.workers.defaults.AgentProviders.APIImage = ""
+		f.tokens["cl"], f.tokens["gpt"] = f.clock, f.clock
+		f.startWith(t, "wi_a", "", `{}`)
+		f.wantRunning(t, "wi_a", "cl")
+	})
+	t.Run("none", func(t *testing.T) {
+		f := newAccountFixture(t, `{}`, login("cl", "agy"))
+		f.svc.workers.defaults.Image = ""
+		f.tokens["cl"] = f.clock
+		f.startWith(t, "wi_a", "", `{}`)
+		if i := f.info(t, "wi_a"); i.State == domain.WorkerStateRunning || !strings.Contains(i.LastSpawnError, "set --local-worker-image") {
+			t.Errorf("info = %+v", i)
+		}
+	})
+	t.Run("persistent agent", func(t *testing.T) {
+		svc, rt := newAgentService(t)
+		agents := accountAgents{rt, &accountTokens{tokens: map[string]time.Time{"cl": time.Now(), "gpt": time.Now()}, keys: map[string]bool{}}}
+		defaults := svc.workers.defaults
+		defaults.Image = ""
+		defaults.AgentProviders.APIImage = "native"
+		defaults.Routing = &RoutingDefaults{Resolver: keyedResolver{&fakeResolver{set: candidateSet(login("cl", "claude-agent-acp"), chatGPT("gpt"))}, agents.keys}}
+		svc.WithWorkers(agents, defaults)
+		svc.workers.sync = true
+		if _, err := svc.StartAgent(t.Context(), "a1", &domain.AgentWakeSpec{}); err != nil || len(rt.created) != 1 || rt.created[0].Account.CredentialRef != "gpt" {
+			t.Fatalf("created %+v, %v", rt.created, err)
+		}
+	})
+}
+
 func TestHiveLoginAccounts_PersistentAgent(t *testing.T) {
 	svc, rt := newAgentService(t)
 	agents := accountAgents{rt, &accountTokens{tokens: map[string]time.Time{"cl": time.Now()}, keys: map[string]bool{}}}
