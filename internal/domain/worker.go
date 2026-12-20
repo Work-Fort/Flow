@@ -41,8 +41,8 @@ const (
 // Docker/Podman runtime. The rest names its work item.
 const LocalWorkerPrincipalPrefix = "local-worker-"
 
-// ErrWorkerCapacity means a runtime node is at its VM limit. The spawn can
-// succeed later, once a VM on that node is removed.
+// ErrWorkerCapacity means a runtime node is at its VM limit or short of
+// memory. The spawn can succeed later, once a VM on that node is removed.
 var ErrWorkerCapacity = errors.New("worker capacity exhausted")
 
 // WorkerCapacityError is an ErrWorkerCapacity that names the full nodes.

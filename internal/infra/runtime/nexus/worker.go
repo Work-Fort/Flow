@@ -167,7 +167,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		}
 		if errors.Is(err, domain.ErrWorkerCapacity) {
 			full, fullErr = append(full, node), err
-			log.Debug("nexus worker placement: node at its vm limit", "node", node)
+			log.Debug("nexus worker placement: node has no room", "node", node)
 			continue
 		}
 		if errors.Is(err, domain.ErrCredentialShareRefused) {

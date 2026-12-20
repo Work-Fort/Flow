@@ -101,6 +101,10 @@ requested until Flow has stored its outcome. If a worker has not started 5 minut
 wait for a free slot (`waiting_for_slot`), an agent provider (`waiting_for_provider`) or a sign-in (`waiting_for_sign_in`), Flow posts one notice in the
 item's notify channel.
 
+A worker waits for a free slot when every node it may run on is at its VM limit or short of memory: Nexus refuses the VM
+with its VM count quota, or with 503 and `insufficient_capacity`. Flow starts it once there is room. Any other 503 means
+that Nexus is down.
+
 #### Nexus shares and drives
 
 A Nexus worker gets clones of two drives, `<repo>-state` and `<repo>-secrets` unless the instance's `runtime` config
