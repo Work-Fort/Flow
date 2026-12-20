@@ -37,7 +37,7 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 		slices.SortFunc(tmpl.Transitions, func(a, b domain.Transition) int { return cmp.Compare(a.ID, b.ID) })
 		return tmpl
 	}
-	const added = `('trn_df_pr_rework', 'trn_df_requeue', 'trn_df_review_requeue')`
+	const added = `('trn_df_pr_rework', 'trn_df_review_rework', 'trn_df_requeue', 'trn_df_review_requeue')`
 
 	fresh := open(t)
 	if err := workflow.SeedBuiltinTemplates(ctx, fresh); err != nil {
@@ -53,9 +53,19 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 	if marks != 1 {
 		t.Fatalf("fresh template has %d rework marks, want 1", marks)
 	}
+	var reviewMarks int
+	for _, h := range want.IntegrationHooks {
+		if h.Action == "rework_from_review" && h.TransitionID == "trn_df_review_rework" {
+			reviewMarks++
+		}
+	}
+	if reviewMarks != 1 {
+		t.Fatalf("fresh template has %d review rework marks, want 1", reviewMarks)
+	}
 
 	// A database seeded before the transitions existed.
 	forget := func() {
+		exec(`DROP TABLE IF EXISTS pr_reworks`)
 		exec(`DELETE FROM integration_hooks WHERE transition_id IN ` + added)
 		exec(`DELETE FROM transitions WHERE id IN ` + added)
 		exec(`DELETE FROM goose_db_version WHERE version_id >= 40`)
@@ -64,6 +74,11 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 	upgraded := open(t)
 	if got := template(upgraded); !reflect.DeepEqual(got, want) {
 		t.Errorf("upgraded template = %+v\nwant %+v", got, want)
+	}
+
+	// The table of rework records exists after the migration.
+	if _, err := db.Exec(`SELECT work_item_id, head_sha, reason, recorded_at FROM pr_reworks`); err != nil {
+		t.Errorf("pr_reworks after the migration: %v", err)
 	}
 
 	// Running it again changes nothing.

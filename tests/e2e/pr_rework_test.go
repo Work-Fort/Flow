@@ -25,6 +25,11 @@ func TestPRRework(t *testing.T) {
 	var mu sync.Mutex
 	var writes []string
 	prHead, publishCommit, prState, prMerged, opened := sha("a"), sha("a"), "open", false, 0
+	// upstreamExists and branchHolds model Combine's publish: an existing
+	// upstream branch is only replaced by a branch that holds its head, unless
+	// force_with_lease names that head.
+	upstreamExists, branchHolds := false, true
+	var leases []string
 	repo := harness.NewGitRepo(t, "acme/app")
 	gitHandler := repo.Handler(t)
 	var githubURL atomic.Value
@@ -33,8 +38,27 @@ func TestPRRework(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/api/v1/repos/acme/app/upstream/publish" {
+			var in map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for k := range in {
+				if !slices.Contains([]string{"branch", "upstream_branch", "dry_run", "force_with_lease"}, k) {
+					http.Error(w, "unknown field "+k, http.StatusBadRequest)
+					return
+				}
+			}
+			lease, _ := in["force_with_lease"].(string)
 			mu.Lock()
+			if upstreamExists && !branchHolds && lease != prHead {
+				mu.Unlock()
+				http.Error(w, "upstream branch is not an ancestor of the branch and the lease does not match", http.StatusConflict)
+				return
+			}
 			writes = append(writes, "publish")
+			leases = append(leases, lease)
+			upstreamExists = true
 			prHead = publishCommit // the push updates the PR branch on GitHub
 			c := publishCommit
 			mu.Unlock()
@@ -192,6 +216,7 @@ func TestPRRework(t *testing.T) {
 	set(func() { publishCommit = sha("b") })
 	must("items", "transition", id, "--transition", "trn_df_review")
 	must("items", "transition", id, "--transition", "trn_df_gate")
+	set(func() { branchHolds = false }) // the worker rebased
 	// The earlier approval does not pass the gate for the new commit.
 	if got := step(id); got != "stp_df_publish_gate|" {
 		t.Fatalf("at the gate: %s", got)
@@ -203,6 +228,9 @@ func TestPRRework(t *testing.T) {
 	if got := step(id); got != "stp_df_github_pr_open|"+sha("b") {
 		t.Fatalf("after the second approval: %s", got)
 	}
+	if want := []string{"", sha("a")}; !slices.Equal(leases, want) {
+		t.Errorf("leases = %q, want %q: after a rebase only the head Flow knows is replaced", leases, want)
+	}
 	// Someone pushes another commit: only the approved one merges.
 	set(func() { prHead = sha("c") })
 	refused("not approved", "items", "transition", id, "--transition", "trn_df_merge")
@@ -213,7 +241,10 @@ func TestPRRework(t *testing.T) {
 	}
 
 	// The PR is merged during the rework: the item closes.
-	set(func() { prHead, publishCommit, prState, prMerged = sha("a"), sha("a"), "open", false })
+	set(func() {
+		prHead, publishCommit, prState, prMerged = sha("a"), sha("a"), "open", false
+		upstreamExists, branchHolds = false, true
+	})
 	id = newItem("trn_df_start", "trn_df_review", "trn_df_gate")
 	must("approve", id)
 	must("items", "transition", id, "--transition", "trn_df_pr_rework", "--reason", "conflict")
@@ -221,6 +252,45 @@ func TestPRRework(t *testing.T) {
 	must("items", "sync", id)
 	if got := step(id); !strings.HasPrefix(got, "stp_df_done|") {
 		t.Errorf("after the merge during rework: %s", got)
+	}
+
+	// Someone pushed to the PR branch during the rework. If the Combine branch
+	// contains that commit, publishing is a normal push; if not, it is refused.
+	set(func() {
+		prHead, publishCommit, prState, prMerged = sha("a"), sha("a"), "open", false
+		upstreamExists, branchHolds, leases = false, true, nil
+	})
+	id = newItem("trn_df_start", "trn_df_review", "trn_df_gate")
+	must("approve", id)
+	must("items", "transition", id, "--transition", "trn_df_pr_rework", "--reason", "CI failed")
+	theirs := repo.Commit(t, "feat/x", tip, "pushed to the PR branch")
+	repo.Commit(t, "feat/x", theirs, "rework")
+	set(func() { prHead, publishCommit = theirs, sha("d") })
+	must("items", "transition", id, "--transition", "trn_df_review")
+	must("items", "transition", id, "--transition", "trn_df_gate")
+	takeWrites()
+	must("approve", id)
+	if want := []string{"", ""}; !slices.Equal(leases, want) {
+		t.Errorf("leases after an outside push = %q, want a normal push without a lease", leases)
+	}
+	if got := step(id); got != "stp_df_github_pr_open|"+sha("d") {
+		t.Errorf("after publishing over an outside push: %s", got)
+	}
+	set(func() {
+		prHead, publishCommit, prState, prMerged = sha("a"), sha("a"), "open", false
+		upstreamExists, branchHolds, leases = false, true, nil
+	})
+	id = newItem("trn_df_start", "trn_df_review", "trn_df_gate")
+	must("approve", id)
+	must("items", "transition", id, "--transition", "trn_df_pr_rework", "--reason", "CI failed")
+	repo.Commit(t, "feat/x", "feat/x", "more rework")
+	set(func() { prHead, publishCommit = sha("e"), sha("f") }) // a commit Combine does not have
+	must("items", "transition", id, "--transition", "trn_df_review")
+	must("items", "transition", id, "--transition", "trn_df_gate")
+	takeWrites()
+	refused("does not contain", "approve", id)
+	if w := takeWrites(); len(w) != 0 {
+		t.Errorf("a refused publish wrote %v", w)
 	}
 
 	// Back to triage, then start again; the branch stays.

@@ -58,6 +58,38 @@ func (a *Adapter) BranchTip(ctx context.Context, repo, branch string) (string, e
 	return tip, nil
 }
 
+// BranchContains reports whether commit is the tip of branch or in its
+// history. A commit that Combine does not have is not contained.
+func (a *Adapter) BranchContains(ctx context.Context, repo, branch, commit string) (bool, error) {
+	refs, caps, err := a.listRefs(ctx, repo)
+	if err != nil {
+		return false, err
+	}
+	tip, ok := refs["refs/heads/"+branch]
+	if !ok {
+		return false, fmt.Errorf("%w: branch %q of combine repository %q", domain.ErrNotFound, branch, repo)
+	}
+	commit = strings.ToLower(strings.TrimSpace(commit))
+	if commit == "" {
+		return false, errors.New("no commit to look for")
+	}
+	if strings.EqualFold(tip, commit) {
+		return true, nil
+	}
+	if !slices.Contains(caps, "deepen-not") {
+		return false, errors.New("combine's Git endpoint does not support deepen-not")
+	}
+	// The commit is contained when it has nothing beyond the branch.
+	beyond, err := a.hasCommitsBeyond(ctx, repo, commit, branch)
+	if errors.Is(err, errCombineRefused) {
+		return false, nil // Combine does not have the commit
+	}
+	if err != nil {
+		return false, err
+	}
+	return !beyond, nil
+}
+
 // listRefs reads the Git protocol v0 ref advertisement.
 func (a *Adapter) listRefs(ctx context.Context, repo string) (refs map[string]string, caps []string, err error) {
 	body, err := a.doGit(ctx, http.MethodGet, gitPath(repo)+"/info/refs?service="+uploadPack, nil)
@@ -127,7 +159,7 @@ func (a *Adapter) hasCommitsBeyond(ctx context.Context, repo, tip, base string) 
 			return false, fmt.Errorf("read combine shallow list: %w", err)
 		}
 		if !strings.HasPrefix(line, "shallow ") {
-			return false, fmt.Errorf("combine refused to compare branches: %s", line)
+			return false, fmt.Errorf("%w: %s", errCombineRefused, line)
 		}
 	}
 }
@@ -170,6 +202,8 @@ func gitPath(repo string) string {
 	}
 	return "/" + strings.Join(parts, "/") + ".git"
 }
+
+var errCombineRefused = errors.New("combine refused to compare branches")
 
 var errFlush = errors.New("flush packet")
 

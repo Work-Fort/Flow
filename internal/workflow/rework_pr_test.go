@@ -5,26 +5,50 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// rePublisher publishes sha2Pushed and records what it was asked to replace.
+// rePublisher is a Combine that publishes sha2Pushed, and is as strict as the
+// real one: the upstream branch is only replaced by a branch that contains its
+// head, unless the lease names that head. It also knows which commits its
+// branch holds.
 type rePublisher struct {
 	domain.GitForge
-	calls    int
-	replaced []string
-	commit   string
+	calls  int
+	leases []string
+	commit string
+	// upstream is the head of the branch on GitHub; holds are the commits the
+	// Combine branch contains.
+	upstream func() string
+	holds    []string
 }
 
 func (p *rePublisher) Name() string { return "combine" }
 
 func (p *rePublisher) PublishBranch(_ context.Context, in domain.PublishBranchInput) (*domain.PublishBranchResult, error) {
 	p.calls++
-	p.replaced = append(p.replaced, in.ReplaceCommit)
+	p.leases = append(p.leases, in.ForceWithLease)
+	if head := p.upstream(); head != "" && !slices.Contains(p.holds, head) && in.ForceWithLease != head {
+		return nil, fmt.Errorf("upstream branch is at %s, which the branch does not contain, and the lease is %q", head, in.ForceWithLease)
+	}
 	return &domain.PublishBranchResult{Branch: in.Branch, UpstreamBranch: in.UpstreamBranch, Commit: p.commit}, nil
+}
+
+func (p *rePublisher) CompareBranch(_ context.Context, _, branch, _ string) (*domain.BranchComparison, error) {
+	return &domain.BranchComparison{BranchExists: true, BaseExists: true, HasNewCommits: true, Tip: p.commit}, nil
+}
+
+func (p *rePublisher) BranchTip(context.Context, string, string) (string, error) {
+	return p.commit, nil
+}
+
+func (p *rePublisher) BranchContains(_ context.Context, _, _, commit string) (bool, error) {
+	return slices.Contains(p.holds, commit), nil
 }
 
 type reworkFixture struct {
@@ -37,7 +61,7 @@ type reworkFixture struct {
 func newReworkFixture(t *testing.T) *reworkFixture {
 	t.Helper()
 	f := newCommitFixture(t)
-	p := &rePublisher{commit: sha2Pushed}
+	p := &rePublisher{commit: sha2Pushed, upstream: func() string { return f.forge.pr.HeadSHA }}
 	reg := domain.NewForgeRegistry()
 	reg.Register(f.forge)
 	reg.Register(p)
@@ -77,6 +101,7 @@ func TestPRRework_Template(t *testing.T) {
 	tmpl := builtinDualForgeSDLCTemplate()
 	want := map[string][2]string{
 		"trn_df_pr_rework":      {"stp_df_github_pr_open", "stp_df_in_progress"},
+		"trn_df_review_rework":  {"stp_df_local_review", "stp_df_in_progress"},
 		"trn_df_requeue":        {"stp_df_in_progress", "stp_df_triage"},
 		"trn_df_review_requeue": {"stp_df_local_review", "stp_df_triage"},
 	}
@@ -108,11 +133,11 @@ func TestPRRework_KeepsPRAndResetsApproval(t *testing.T) {
 	if stringField(w.Fields, "combine_branch") != "feat/x" || stringField(w.Fields, "combine_repo") != "app" {
 		t.Errorf("branch fields lost: %s", w.Fields)
 	}
-	if !boolField(w.Fields, fieldPRRework) || stringField(w.Fields, "github_pr_head_sha") != "" || stringField(w.Fields, "published_commit") != "" {
+	if stringField(w.Fields, "github_pr_head_sha") != "" || stringField(w.Fields, "published_commit") != "" {
 		t.Errorf("fields = %s", w.Fields)
 	}
-	if got := stringField(w.Fields, fieldPRReworkReason); got != "CI failed: lint" {
-		t.Errorf("reason = %q", got)
+	if rw, err := f.store.GetPRRework(context.Background(), "wi_pr"); err != nil || rw.Reason != "CI failed: lint" || rw.Head != sha1Approved {
+		t.Errorf("rework = %+v, %v", rw, err)
 	}
 	links, _ := f.store.ListExternalLinks(context.Background(), "wi_pr")
 	found := false
@@ -195,10 +220,13 @@ func TestPRRework_RepublishUpdatesSamePR(t *testing.T) {
 	if f.forge.opened != opened {
 		t.Errorf("a second PR was opened")
 	}
-	if got := f.pub2.replaced; len(got) != 1 || got[0] != sha1Approved {
-		t.Errorf("replace = %v, want only the head Flow knew", got)
+	if got := f.pub2.leases; len(got) != 1 || got[0] != sha1Approved {
+		t.Errorf("lease = %v, want only the head Flow knew", got)
 	}
-	if boolField(w.Fields, fieldPRRework) || stringField(w.Fields, "github_pr_head_sha") != sha2Pushed || int64Field(w.Fields, "github_pr_number") == 0 {
+	if _, err := f.store.GetPRRework(ctx, "wi_pr"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("the rework record stays after publishing: %v", err)
+	}
+	if stringField(w.Fields, "github_pr_head_sha") != sha2Pushed || int64Field(w.Fields, "github_pr_number") == 0 {
 		t.Errorf("fields = %s", w.Fields)
 	}
 }

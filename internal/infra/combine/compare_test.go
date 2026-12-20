@@ -153,3 +153,42 @@ func TestAdapter_HasCommitsBeyondReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestAdapter_BranchContains(t *testing.T) {
+	ctx := context.Background()
+	ad, err := New(Config{BaseURL: gitRepoServer(t), Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := func(branch string) string {
+		t.Helper()
+		c, err := ad.BranchTip(ctx, "org/app", branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		branch, commit string
+		want           bool
+	}{
+		{"ahead", tip("ahead"), true},
+		{"ahead", tip("master"), true},
+		{"ahead", tip("behind"), true},
+		{"master", tip("ahead"), false},
+		{"ahead", tip("diverged"), false},
+		{"ahead", tip("unrelated"), false},
+		{"ahead", strings.Repeat("ab", 20), false}, // Combine does not have it
+	} {
+		got, err := ad.BranchContains(ctx, "org/app", tc.branch, tc.commit)
+		if err != nil || got != tc.want {
+			t.Errorf("%s contains %.8s = %v, %v; want %v", tc.branch, tc.commit, got, err, tc.want)
+		}
+	}
+	if _, err := ad.BranchContains(ctx, "org/app", "nope", tip("ahead")); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing branch: err = %v, want ErrNotFound", err)
+	}
+	if _, err := ad.BranchContains(ctx, "org/nope", "ahead", tip("ahead")); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing repo: err = %v, want ErrNotFound", err)
+	}
+}

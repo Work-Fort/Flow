@@ -290,8 +290,13 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 
 	reworkHead := ""
-	if reworksOpenPR(tmpl, tr.ID) {
+	switch {
+	case reworksOpenPR(tmpl, tr.ID):
 		if reworkHead, err = s.authorizeRework(ctx, tmpl, inst, w, req); err != nil {
+			return nil, err
+		}
+	case reworksFromReview(tmpl, tr.ID):
+		if err := authorizeReviewRework(inst, w, req); err != nil {
 			return nil, err
 		}
 	}
@@ -362,15 +367,23 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
-	moveCtx := withGateDecision(ctx, gateDecision{actor: actor, transitionID: tr.ID})
-	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
-		return nil, err
-	}
-
-	if reworksOpenPR(tmpl, tr.ID) {
+	// The old approval goes before the item moves: if the reset fails nothing
+	// has moved, and if the move fails the approval is gone, never standing at
+	// the step the item came back to.
+	reworksPR := reworksOpenPR(tmpl, tr.ID)
+	if reworksPR {
 		if err := s.resetForRework(ctx, w, reworkHead, req.Reason); err != nil {
 			return nil, err
 		}
+	}
+	moveCtx := withGateDecision(ctx, gateDecision{actor: actor, transitionID: tr.ID})
+	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
+		if reworksPR {
+			if derr := s.store.DeletePRRework(context.WithoutCancel(ctx), w.ID); derr != nil {
+				log.Warn("could not remove the rework record of an item that did not move", "work_item", w.ID, "err", derr)
+			}
+		}
+		return nil, err
 	}
 
 	h := &domain.TransitionHistory{
@@ -794,6 +807,11 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		return nil, err
 	}
 	if currentStep == nil || currentStep.Type != domain.StepTypeGate {
+		if currentStep != nil {
+			if hint := reviewReworkHint(tmpl, currentStep.ID); hint != "" {
+				return nil, fmt.Errorf("%w: %s", domain.ErrNotAtGateStep, hint)
+			}
+		}
 		return nil, domain.ErrNotAtGateStep
 	}
 
@@ -960,7 +978,9 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 		tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey)
 		if tr == nil {
 			// Merged while out for rework: the item closes from where it is.
-			tr = reworkMergeTransition(tmpl, w, ghCfg.CloseTransitionKey)
+			if tr, err = s.reworkMergeTransition(ctx, tmpl, w, ghCfg.CloseTransitionKey); err != nil {
+				return nil, false, err
+			}
 		}
 		if tr != nil {
 			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{}); err != nil {
@@ -993,6 +1013,9 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 			s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 			if stopWorker {
 				s.reconcileWorkerMove(tmpl, inst, w, fromStep, tr.ToStepID, tr.ID)
+			}
+			if err := s.store.DeletePRRework(ctx, w.ID); err != nil {
+				log.Warn("could not remove the rework record of a merged item", "work_item", w.ID, "err", err)
 			}
 			transitioned = true
 		}

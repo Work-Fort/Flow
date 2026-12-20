@@ -4,6 +4,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,17 +17,14 @@ import (
 // request, and clears what was approved, for marked transitions.
 const actionReworkOpenPR = "rework_open_pr"
 
-// Item fields kept while an item is sent back with its pull request open.
-const (
-	// fieldPRRework is true from the send-back until the branch is published
-	// again. The pull request stays linked meanwhile.
-	fieldPRRework = "pr_rework"
-	// fieldPRReworkHead is the head of the pull request branch that Flow knows,
-	// and the only one a new publish may replace.
-	fieldPRReworkHead = "pr_rework_head"
-	// fieldPRReworkReason is the reason the item was last sent back.
-	fieldPRReworkReason = "pr_rework_reason"
-)
+// actionReworkFromReview marks the transition that sends an item back from
+// local review to its worker. TransitionItem requires a reason and refuses the
+// item's own worker and assignee for it; no pull request is involved yet.
+const actionReworkFromReview = "rework_from_review"
+
+// envReworkReason carries the reason an item was sent back for rework to the
+// worker that takes it up, for its brief.
+const envReworkReason = "FLOW_REWORK_REASON"
 
 func reworksOpenPR(tmpl *domain.WorkflowTemplate, transitionID string) bool {
 	return transitionHasAction(tmpl, transitionID, actionReworkOpenPR)
@@ -41,6 +39,31 @@ func reworkTransitionInto(tmpl *domain.WorkflowTemplate, stepID string) *domain.
 		}
 	}
 	return nil
+}
+
+func reworksFromReview(tmpl *domain.WorkflowTemplate, transitionID string) bool {
+	return transitionHasAction(tmpl, transitionID, actionReworkFromReview)
+}
+
+// authorizeReviewRework decides whether req may send item back from local
+// review: a reason is required, and the item's own worker and assignee are
+// refused.
+func authorizeReviewRework(inst *domain.WorkflowInstance, item *domain.WorkItem, req TransitionRequest) error {
+	if strings.TrimSpace(req.Reason) == "" {
+		return fmt.Errorf("%w: sending an item back from local review requires a reason, which the worker's brief shows", domain.ErrValidation)
+	}
+	return refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "send it back from local review")
+}
+
+// reviewReworkHint names the transition that sends an item back from local
+// review, for the error of a reject there.
+func reviewReworkHint(tmpl *domain.WorkflowTemplate, stepID string) string {
+	for _, tr := range tmpl.Transitions {
+		if tr.FromStepID == stepID && reworksFromReview(tmpl, tr.ID) {
+			return fmt.Sprintf("to send it back to its worker, use `flow items transition <item> --transition %s --reason \"<what to fix>\"`", tr.ID)
+		}
+	}
+	return ""
 }
 
 // authorizeRework decides whether req may send item back for rework while its
@@ -84,25 +107,36 @@ func (s *Service) authorizeRework(ctx context.Context, tmpl *domain.WorkflowTemp
 
 // resetForRework makes what was approved and checked for the old commit stop
 // counting: the approved commit, the recorded head and the published commit
-// go. The pull request link stays; publishing again updates that pull request.
+// go, and the rework is recorded. The pull request link stays; publishing
+// again updates that pull request. It runs before the item moves, so that a
+// failure never leaves the old approval standing at the step it came back to.
 func (s *Service) resetForRework(ctx context.Context, item *domain.WorkItem, known, reason string) error {
 	empty := ""
 	updated, err := s.store.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{
 		ApprovedCommit: &empty,
 		FieldsPatch: map[string]json.RawMessage{
-			fieldPRRework:        json.RawMessage("true"),
-			fieldPRReworkHead:    mustMarshalJSON(known),
-			fieldPRReworkReason:  mustMarshalJSON(reason),
 			"github_pr_head_sha": nil,
 			"published_commit":   nil,
 			"last_hook_error":    nil,
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("record rework: %w", err)
+		return fmt.Errorf("reset the approval for rework: %w", err)
 	}
 	*item = *updated
+	if err := s.store.SetPRRework(ctx, &domain.PRRework{WorkItemID: item.ID, Head: known, Reason: reason}); err != nil {
+		return fmt.Errorf("record rework: %w", err)
+	}
 	return nil
+}
+
+// prRework returns the open rework of item, or nil.
+func (s *Service) prRework(ctx context.Context, itemID string) (*domain.PRRework, error) {
+	r, err := s.store.GetPRRework(ctx, itemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	return r, err
 }
 
 // stepApprovals lists the approvals that count at item's current step. An
@@ -147,37 +181,47 @@ func hasReworkHistory(tmpl *domain.WorkflowTemplate) bool {
 
 // reworkMergeTransition returns the transition that closes an item whose pull
 // request was merged while the item was out for rework, or nil if it is not.
-func reworkMergeTransition(tmpl *domain.WorkflowTemplate, w *domain.WorkItem, configuredKey string) *domain.Transition {
-	if !boolField(w.Fields, fieldPRRework) {
-		return nil
+// The item closes from wherever it is meanwhile: its worker's step, local
+// review, the publish gate or triage.
+func (s *Service) reworkMergeTransition(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem, configuredKey string) (*domain.Transition, error) {
+	rw, err := s.prRework(ctx, w.ID)
+	if err != nil || rw == nil {
+		return nil, err
 	}
-	rt := reworkTransitionInto(tmpl, w.CurrentStepID)
-	if rt == nil {
-		return nil
+	for i := range tmpl.Transitions {
+		if reworksOpenPR(tmpl, tmpl.Transitions[i].ID) {
+			return findCloseTransition(tmpl, tmpl.Transitions[i].FromStepID, configuredKey), nil
+		}
 	}
-	return findCloseTransition(tmpl, rt.FromStepID, configuredKey)
+	return nil, nil
 }
 
 // checkReworkRepublish runs before a sent-back item's branch is published
-// again. The pull request must still be open and its branch must be at the
-// head Flow knew when the item was sent back; otherwise replacing it would
-// overwrite commits Flow does not know. It returns the head that may be
-// replaced.
-func (s *Service) checkReworkRepublish(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem) (string, error) {
-	if !boolField(item.Fields, fieldPRRework) {
+// again. The pull request must still be open. If its branch is at the head Flow
+// knew when the item was sent back, that head is the lease the publish may
+// replace (also after a rebase). If someone else pushed to it, the Combine
+// branch must contain the new head: that is a normal push and needs no lease.
+// Otherwise replacing it would overwrite commits Flow does not know. It
+// returns the lease to send, empty when none is needed.
+func (s *Service) checkReworkRepublish(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, repo, branch string) (string, error) {
+	rw, err := s.prRework(ctx, item.ID)
+	if err != nil {
+		return "", fmt.Errorf("read the rework record: %w", err)
+	}
+	if rw == nil {
 		return "", nil
 	}
-	known := normalizeSHA(stringField(item.Fields, fieldPRReworkHead))
-	repo, num, ok := resolveLinkedNumber(ctx, s.store, inst, item, "github", "pull_request")
+	known := normalizeSHA(rw.Head)
+	prRepo, num, ok := resolveLinkedNumber(ctx, s.store, inst, item, "github", "pull_request")
 	if !ok {
 		return "", nil
 	}
-	ref := fmt.Sprintf("%s#%d", repo, num)
+	ref := fmt.Sprintf("%s#%d", prRepo, num)
 	access, err := s.upstreamPRAccess(inst, item)
 	if err != nil {
 		return "", fmt.Errorf("%w: github adapter not configured, so Flow cannot check pull request %s before publishing again", domain.ErrRuntimeUnavailable, ref)
 	}
-	pr, err := access.get(ctx, repo, num)
+	pr, err := access.get(ctx, prRepo, num)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("could not read pull request %s before publishing again; try again in a minute: %w", ref, err)
@@ -186,10 +230,24 @@ func (s *Service) checkReworkRepublish(ctx context.Context, inst *domain.Workflo
 	case pr.State != "open":
 		return "", fmt.Errorf("%w: pull request %s was %s during the rework, so the branch was not published. Reopen it on GitHub and hand in again, or close the item without publishing", domain.ErrInvalidState, ref, pr.State)
 	}
-	if head := normalizeSHA(pr.HeadSHA); known != "" && head != "" && head != known && head != normalizeSHA(item.ApprovedCommit) {
-		return "", fmt.Errorf("%w: the branch of pull request %s is at %s on GitHub, but Flow only knows %s. Someone pushed commits Flow does not know, and publishing would replace them, so nothing was published. Fetch them into the Combine branch (or ask your Lead), then hand in again", domain.ErrInvalidState, ref, head, known)
+	head := normalizeSHA(pr.HeadSHA)
+	if head == "" || head == known {
+		return known, nil
 	}
-	return known, nil
+	// Someone pushed to the pull request branch after the item was sent back.
+	cmp, ok := s.forges.Comparer("combine")
+	if !ok {
+		return "", errors.New("cannot check whether the Combine branch contains the commits pushed to the pull request because Flow has no Combine connection configured. Nothing was published")
+	}
+	contains, err := cmp.BranchContains(ctx, repo, branch, head)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("could not check whether branch %q of %q contains %s, the head of pull request %s. Nothing was published; try again in a minute: %w", branch, repo, head, ref, err)
+	case !contains:
+		return "", fmt.Errorf("%w: the branch of pull request %s is at %s on GitHub, but Flow only knows %s, and Combine branch %q does not contain %s. Someone pushed commits Flow does not know, and publishing would replace them, so nothing was published. Fetch them into the Combine branch (or ask your Lead), then hand in again", domain.ErrInvalidState, ref, head, known, branch, head)
+	}
+	// The Combine branch contains the new head, so a normal push brings it along.
+	return "", nil
 }
 
 // finishRepublish runs when open_pr finds the item's pull request already
@@ -197,13 +255,14 @@ func (s *Service) checkReworkRepublish(ctx context.Context, inst *domain.Workflo
 // request, which was just published, and ends the rework. Otherwise it does
 // nothing, so the hook stays idempotent.
 func (s *Service) finishRepublish(ctx context.Context, item *domain.WorkItem) error {
-	if !boolField(item.Fields, fieldPRRework) {
+	rw, err := s.prRework(ctx, item.ID)
+	if err != nil {
+		return fmt.Errorf("read the rework record: %w", err)
+	}
+	if rw == nil {
 		return nil
 	}
 	fields := decodeFieldsMap(item.Fields)
-	delete(fields, fieldPRRework)
-	delete(fields, fieldPRReworkHead)
-	delete(fields, fieldPRReworkReason)
 	fields["github_pr_state"] = "open"
 	fields["github_pr_merged"] = false
 	if head := normalizeSHA(item.ApprovedCommit); head != "" {
@@ -211,6 +270,9 @@ func (s *Service) finishRepublish(ctx context.Context, item *domain.WorkItem) er
 	}
 	if err := s.saveItemFields(ctx, item, fields); err != nil {
 		return fmt.Errorf("record republished pull request: %w", err)
+	}
+	if err := s.store.DeletePRRework(ctx, item.ID); err != nil {
+		return fmt.Errorf("end the rework record: %w", err)
 	}
 	return nil
 }

@@ -35,9 +35,32 @@ WHERE EXISTS (SELECT 1 FROM steps WHERE id = 'stp_df_local_review' AND template_
   AND NOT EXISTS (SELECT 1 FROM transitions WHERE id = 'trn_df_review_requeue'
                   OR (template_id = 'tpl_builtin_dual_forge_sdlc' AND key = 'review_requeue'));
 
+INSERT INTO transitions (id, template_id, key, name, from_step_id, to_step_id, guard, required_role_id)
+SELECT 'trn_df_review_rework', 'tpl_builtin_dual_forge_sdlc', 'review_rework', 'Send Back from Local Review',
+       'stp_df_local_review', 'stp_df_in_progress', '', ''
+WHERE EXISTS (SELECT 1 FROM steps WHERE id = 'stp_df_local_review' AND template_id = 'tpl_builtin_dual_forge_sdlc')
+  AND EXISTS (SELECT 1 FROM steps WHERE id = 'stp_df_in_progress' AND template_id = 'tpl_builtin_dual_forge_sdlc')
+  AND NOT EXISTS (SELECT 1 FROM transitions WHERE id = 'trn_df_review_rework'
+                  OR (template_id = 'tpl_builtin_dual_forge_sdlc' AND key = 'review_rework'));
+
+INSERT INTO integration_hooks (id, template_id, transition_id, event, adapter_type, action, config)
+SELECT 'ih_df_review_rework', 'tpl_builtin_dual_forge_sdlc', 'trn_df_review_rework', 'on_transition', 'flow', 'rework_from_review', '{}'
+WHERE EXISTS (SELECT 1 FROM transitions WHERE id = 'trn_df_review_rework' AND template_id = 'tpl_builtin_dual_forge_sdlc')
+  AND NOT EXISTS (SELECT 1 FROM integration_hooks WHERE id = 'ih_df_review_rework');
+
+-- The rework of an item whose pull request is open. It lives outside
+-- work_items.fields because clients can write those.
+CREATE TABLE IF NOT EXISTS pr_reworks (
+    work_item_id TEXT PRIMARY KEY REFERENCES work_items(id) ON DELETE CASCADE,
+    head_sha     TEXT NOT NULL,
+    reason       TEXT NOT NULL,
+    recorded_at  DATETIME NOT NULL
+);
+
 -- +goose Down
 -- A transition that history refers to must stay, and then so must its mark.
-DELETE FROM integration_hooks WHERE transition_id = 'trn_df_pr_rework'
+DROP TABLE IF EXISTS pr_reworks;
+DELETE FROM integration_hooks WHERE transition_id IN ('trn_df_pr_rework', 'trn_df_review_rework')
   AND transition_id NOT IN (SELECT transition_id FROM transition_history);
-DELETE FROM transitions WHERE id IN ('trn_df_pr_rework', 'trn_df_requeue', 'trn_df_review_requeue')
+DELETE FROM transitions WHERE id IN ('trn_df_pr_rework', 'trn_df_review_rework', 'trn_df_requeue', 'trn_df_review_requeue')
   AND id NOT IN (SELECT transition_id FROM transition_history);

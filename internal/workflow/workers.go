@@ -662,6 +662,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	}
 	env["FLOW_WORK_ITEM_ID"] = item.ID
 	env["FLOW_INSTANCE_ID"] = item.InstanceID
+	s.addReworkReason(inst, item, env)
 
 	shares := d.Shares
 	if cfg.Shares != nil {
@@ -828,4 +829,27 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 	if item != nil {
 		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))
 	}
+}
+
+// addReworkReason puts the reason an item was last sent back into the brief of
+// the worker that takes it up: the environment the worker starts with. It does
+// so while that is the item's latest transition, for both transitions that send
+// an item back to its worker.
+func (s *Service) addReworkReason(inst *domain.WorkflowInstance, item *domain.WorkItem, env map[string]string) {
+	if s.store == nil || inst == nil || item == nil || item.ID == "" {
+		return
+	}
+	history, err := s.store.GetTransitionHistory(context.Background(), item.ID)
+	if err != nil || len(history) == 0 {
+		if err != nil {
+			log.Warn("could not read the reason an item was sent back for its worker's brief", "work_item", item.ID, "err", err)
+		}
+		return
+	}
+	last := history[len(history)-1]
+	tmpl, err := s.store.GetTemplate(context.Background(), inst.TemplateID)
+	if err != nil || !(reworksOpenPR(tmpl, last.TransitionID) || reworksFromReview(tmpl, last.TransitionID)) {
+		return
+	}
+	env[envReworkReason] = last.Reason
 }
