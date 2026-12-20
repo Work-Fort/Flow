@@ -66,6 +66,27 @@ func (d *Driver) doWith(client *http.Client, req *http.Request) (*http.Response,
 // detail tells them apart.
 const vmQuotaDetail = "vm count quota exceeded"
 
+// How Nexus refuses to create or start a VM on a node that is short of
+// memory: 503 with this code. Nexus v0.54 to v0.56 send no code, only a detail
+// that starts with nodeFullDetail. Any other 503 means that Nexus is down.
+const (
+	nodeFullCode   = "insufficient_capacity"
+	nodeFullDetail = "insufficient capacity"
+)
+
+// isNodeFull reports whether body, of a 503 answer, says that the node has no
+// room for the VM.
+func isNodeFull(body []byte) bool {
+	var p struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(body, &p) != nil {
+		return false
+	}
+	return p.Code == nodeFullCode || strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Detail)), nodeFullDetail)
+}
+
 // httpStatusError keeps the HTTP status of a failed Nexus call next to the
 // domain-aware error, for callers that read a status in their own way (such
 // as a remote device attach on VM create).
@@ -106,6 +127,9 @@ func (d *Driver) statusErrBody(resp *http.Response) error {
 	case http.StatusConflict:
 		return fmt.Errorf("nexus conflict: %s: %w", bodyStr, domain.ErrInvalidState)
 	case http.StatusServiceUnavailable:
+		if isNodeFull(body) {
+			return fmt.Errorf("nexus http %d: %s: %w", resp.StatusCode, bodyStr, domain.ErrWorkerCapacity)
+		}
 		return fmt.Errorf("nexus unavailable: %s: %w", bodyStr, domain.ErrRuntimeUnavailable)
 	default:
 		return fmt.Errorf("nexus http %d: %s", resp.StatusCode, bodyStr)

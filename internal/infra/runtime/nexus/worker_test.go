@@ -29,6 +29,9 @@ type statefulNexus struct {
 	failures map[string]bool
 	// refuseVM, when set, is the 403 detail that answers POST /v1/vms.
 	refuseVM string
+	// unavailable maps "create" and "start" to the 503 body that answers
+	// POST /v1/vms and POST /v1/vms/{id}/start.
+	unavailable map[string]string
 	// deviceStatus, when set, answers a POST /v1/vms that asks for
 	// remote_devices (409 leased, 404 no device, 403 denied).
 	deviceStatus int
@@ -185,6 +188,12 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		name, _ := b["name"].(string)
+		if body, ok := n.unavailable["create"]; ok {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, body)
+			return
+		}
 		if n.refuseVM != "" {
 			writeJSON(http.StatusForbidden, map[string]any{"title": "Forbidden", "status": 403, "detail": n.refuseVM})
 			return
@@ -243,6 +252,12 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		case "start":
 			if n.noFolder != "" {
 				writeJSON(http.StatusBadRequest, map[string]any{"title": "Bad Request", "status": 400, "detail": n.noFolder})
+				return
+			}
+			if body, ok := n.unavailable["start"]; ok {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, body)
 				return
 			}
 			if n.failStart {
@@ -649,6 +664,49 @@ func TestWorker_VMLimitIsCapacityError(t *testing.T) {
 	d = New(Config{BaseURLs: []string{a.srv.URL, newStatefulNexus(t).srv.URL}})
 	if _, err := d.SpawnWorker(ctx, workerSpec("")); !errors.As(err, &full) || len(full.Nodes) != 1 || full.Nodes[0] != a.srv.URL {
 		t.Fatalf("err = %v, want a capacity error for %s only", err, a.srv.URL)
+	}
+}
+
+// Nexus answers 503 both when the node is short of memory, which passes, and
+// when it is down. Only the first one is a capacity error.
+func TestWorker_NodeShortOfMemoryIsCapacityError(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		body string
+		full bool
+	}{
+		"code":                  {`{"title":"Service Unavailable","status":503,"detail":"no room","code":"insufficient_capacity"}`, true},
+		"detail, v0.54 to 0.56": {`{"title":"Service Unavailable","status":503,"detail":"insufficient capacity: /dev/shm has 1 GiB free"}`, true},
+		"down":                  {`{"title":"Service Unavailable","status":503,"detail":"containerd unavailable"}`, false},
+		"down, mentions it":     {`{"title":"Service Unavailable","status":503,"detail":"containerd: insufficient capacity"}`, false},
+		"not JSON":              {"insufficient capacity", false},
+		"empty":                 {"", false},
+	} {
+		for _, call := range []string{"create", "start"} {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				a := newStatefulNexus(t, "flow-state", "flow-secrets")
+				a.unavailable = map[string]string{call: tc.body}
+				_, err := New(Config{BaseURLs: []string{a.srv.URL}}).SpawnWorker(ctx, workerSpec(""))
+				var full *domain.WorkerCapacityError
+				if got := errors.As(err, &full); got != tc.full || errors.Is(err, domain.ErrRuntimeUnavailable) == tc.full {
+					t.Fatalf("err = %v, want capacity error: %v", err, tc.full)
+				}
+				if tc.full && (len(full.Nodes) != 1 || full.Nodes[0] != a.srv.URL) {
+					t.Fatalf("full nodes = %v", full.Nodes)
+				}
+				if len(a.vms) != 0 || len(a.drives) != 2 {
+					t.Fatalf("not rolled back: vms %v, drives %v", a.vms, a.drives)
+				}
+				if !tc.full {
+					return
+				}
+				b := newStatefulNexus(t, "flow-state", "flow-secrets")
+				h, err := New(Config{BaseURLs: []string{a.srv.URL, b.srv.URL}}).SpawnWorker(ctx, workerSpec(""))
+				if err != nil || h.Node != b.srv.URL {
+					t.Fatalf("placed on %q, %v; want the node with room", h.Node, err)
+				}
+			})
+		}
 	}
 }
 
