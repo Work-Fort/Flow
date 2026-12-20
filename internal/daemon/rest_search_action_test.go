@@ -502,3 +502,29 @@ func TestMCPCreateWorkItem_Requester(t *testing.T) {
 		t.Errorf("fields = %s, %v", got.Fields, err)
 	}
 }
+
+// GET /v1/items/{id} tells the UI whether to offer changes; it must agree
+// with what PATCH then allows.
+func TestGetWorkItem_CanWrite(t *testing.T) {
+	e := newActionEnv(t, nil)
+	for id, want := range map[string]bool{"wi_rev": true, "wi_rev_beta": false} {
+		status, body := e.do(&annIdentity, http.MethodGet, "/v1/items/"+id, "")
+		var got struct {
+			CanWrite *bool `json:"can_write"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &got) != nil || got.CanWrite == nil || *got.CanWrite != want {
+			t.Errorf("GET %s = %d %s, want can_write %v", id, status, body, want)
+		}
+		wantStatus := http.StatusForbidden
+		if want {
+			wantStatus = http.StatusOK
+		}
+		status, body = e.do(&annIdentity, http.MethodPatch, "/v1/items/"+id, `{"title":"Renamed"}`)
+		if status != wantStatus {
+			t.Errorf("PATCH %s = %d %s, want %d", id, status, body, wantStatus)
+		}
+		if strings.Contains(string(body), "can_write") {
+			t.Errorf("PATCH %s answers can_write, documented for GET only: %s", id, body)
+		}
+	}
+}
