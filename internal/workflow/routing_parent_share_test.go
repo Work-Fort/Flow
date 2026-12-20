@@ -41,14 +41,12 @@ func (l *mountLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec)
 	return l.limitedLauncher.SpawnWorker(ctx, spec)
 }
 
-// newParentShareFixture mounts accounts from the share "auth". Like Nexus, its
-// runtime cannot keep a workspace.
+// newParentShareFixture mounts accounts from the share "auth".
 func newParentShareFixture(t *testing.T, runtimeCfg string, refs ...string) (*routingFixture, *mountLauncher) {
 	t.Helper()
 	f := newRoutingFixture(t, runtimeCfg)
 	f.hive.set = accountCandidates(refs...)
 	f.svc.workers.defaults.AuthParentShare = "auth"
-	f.svc.workers.releaser = nil
 	l := &mountLauncher{limitedLauncher: f.ll, refused: map[string]bool{}}
 	f.svc.workers.launcher = l
 	return f, l
@@ -251,8 +249,8 @@ func TestParentShare_WorkerWithoutSignIn(t *testing.T) {
 		f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 		f.die("wi_a", 77)
 		wantIDs(t, "asked", l.asked, "auth/a", "auth/b")
-		wantIDs(t, "removals", f.l.teardowns, "wi_a@")
-		if s := f.spec(t, "wi_a"); s.KeepWorkspace || f.info(t, "wi_a").State != domain.WorkerStateRunning {
+		wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+		if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.WorkspaceNode != "http://n1" || f.info(t, "wi_a").State != domain.WorkerStateRunning {
 			t.Errorf("spec = %+v", s)
 		}
 		if d := f.deathPayload(t, domain.AuditEventWorkerExited); d.SignInShare != "auth/a" {
