@@ -140,6 +140,7 @@ func InitViper() {
 	viper.SetDefault("local-worker-cores", 2)
 	viper.SetDefault("local-worker-memory-gib", 4)
 	viper.SetDefault("local-model-credentials-file", "")
+	viper.SetDefault("local-auth-keeper-dir", "")
 	viper.SetDefault("local-model-credentials-path", "/run/workfort/model/credentials")
 	viper.SetDefault("local-flow-url", "")
 	viper.SetDefault("local-flow-key-scopes", "")

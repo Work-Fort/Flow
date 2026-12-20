@@ -12,7 +12,6 @@ import (
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
-	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 )
 
@@ -70,16 +69,9 @@ func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, sto
 // --hive-* credentials) or else the seeded Hive peer. Without either it is nil,
 // and the Hive that Pylon finds, if any, is used.
 func localWakeSpecSource(serviceToken string, stored *domain.LocalSettings) (domain.AgentWakeSpecSource, error) {
-	hiveCfg, err := serviceClientConfig("hive", serviceToken)
-	if err != nil {
+	hiveCfg, err := localHiveConfig(serviceToken, stored)
+	if err != nil || hiveCfg.BaseURL == "" {
 		return nil, err
-	}
-	if hiveCfg.BaseURL == "" {
-		rootURL, key, ok := seededConnection(stored, "hive")
-		if !ok {
-			return nil, nil
-		}
-		hiveCfg = svcclient.Config{Name: "hive", BaseURL: rootURL, Token: key}
 	}
 	c, err := hiveinfra.NewWakeSpecClient(hiveCfg)
 	if err != nil {

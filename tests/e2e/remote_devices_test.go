@@ -168,6 +168,8 @@ func TestRemoteDevices_SelectorAndPrincipalSentAndAttachRecorded(t *testing.T) {
 			t.Errorf("remote_devices = %s, principal = %v", devices, b["principal"])
 		}
 	})
+	// Flow writes the timeline entry after the audit event.
+	eventually(t, "attach timeline entry", func() bool { return len(e.timeline(t, item)) >= 1 })
 	if c := e.timeline(t, item); len(c) != 1 || !strings.Contains(c[0], "attached") || !strings.Contains(c[0], "lse_e2e") {
 		t.Errorf("timeline = %q", c)
 	}
@@ -178,6 +180,7 @@ func TestRemoteDevices_SelectorAndPrincipalSentAndAttachRecorded(t *testing.T) {
 		t.Fatalf("review: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "release audit", func() bool { return len(e.audits(t, inst, "remote_device_released")) == 1 })
+	eventually(t, "release timeline entry", func() bool { return len(e.timeline(t, item)) >= 2 })
 	if c := e.timeline(t, item); len(c) != 2 || !strings.Contains(c[1], "released") {
 		t.Errorf("timeline = %q", c)
 	}

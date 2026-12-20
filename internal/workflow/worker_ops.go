@@ -863,12 +863,13 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		s.requeueRejectedWorker(ctx, inst, cfg, item, p, id, generation)
 		return
 	}
-	if route := spawnedRouting(h.spawned); signInRejected && route.CredentialShare != "" {
+	route := spawnedRouting(h.spawned)
+	if signInRejected && route.CredentialShare != "" {
 		s.failoverSignIn(ctx, inst, cfg, item, typ, p, route)
 		return
 	}
 	limitReached := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitLimitReached
-	if route := spawnedRouting(h.spawned); limitReached && !missing && route.CandidateID != "" && s.workers.releaser != nil {
+	if limitReached && !missing && route.CandidateID != "" && s.workers.releaser != nil {
 		s.failoverExhaustedWorker(ctx, inst, cfg, item, p, route)
 		return
 	}

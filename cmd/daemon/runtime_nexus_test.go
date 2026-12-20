@@ -28,7 +28,7 @@ func TestNexusWorkerEnvDefaults(t *testing.T) {
 		t.Error("CLAUDE_CONFIG_DIR must not be set")
 	}
 
-	if err := injectRouting(&cfg, "svc"); err != nil {
+	if err := injectRouting(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !maps.Equal(cfg.WorkerDefaults.Env, wantNexusWorkerEnv) {

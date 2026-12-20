@@ -26,8 +26,8 @@ const WorkerStateWaiting = "waiting_for_slot"
 const WorkerStateWaitingProvider = "waiting_for_provider"
 
 // WorkerStateWaitingSignIn is the WorkerInfo state of a work item whose worker
-// waits for someone to sign its sign-in provider in, which it never swaps for
-// another one, or to sign in an account that routing could use.
+// waits for someone to sign in to its sign-in provider, which it never swaps
+// for another one, or to an account from Hive that it could use.
 const WorkerStateWaitingSignIn = "waiting_for_sign_in"
 
 // WorkerStateStartPending is the WorkerInfo state of a work item whose worker
@@ -232,9 +232,17 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 			itemLabel(item), q.LastError, q.NextRetryAt.UTC().Format(time.RFC3339), kept, item.ID, item.ID))
 		return
 	case domain.SpawnWaitAccount:
+		kept := ""
+		if q.KeepWorkspace && s.workers.releaser != nil {
+			kept = " Its workspace is kept."
+		}
+		next := fmt.Sprintf("Then start the worker: `flow items worker restart %s`", item.ID)
+		if s.accountLauncher() != nil {
+			next = "Flow then starts the worker by itself"
+		}
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
-			"⏳ Flow worker for %s is waiting: %s. This notice is not repeated.\nSign in: in the app, under Hive's accounts · Then start the worker: `flow items worker restart %s` · Status: `flow items worker inspect %s`",
-			itemLabel(item), q.LastError, item.ID, item.ID))
+			"⏳ Flow worker for %s is waiting: %s.%s This notice is not repeated.\nSign in: in the app, under Hive's accounts · %s · Status: `flow items worker inspect %s`",
+			itemLabel(item), q.LastError, kept, next, item.ID))
 		return
 	case domain.SpawnWaitDevice:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
@@ -242,9 +250,13 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 			itemLabel(item), truncate(q.LastError, 300), item.ID))
 		return
 	case domain.SpawnWaitProvider:
+		add := "Add a provider: `flow providers add`"
+		if s.usesHiveAccounts(cfg, item) {
+			add = "Add an account in the app, or a provider with `flow providers add`"
+		}
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
-			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as that provider is available.\nAdd a provider: `flow providers add` · Status: `flow items worker inspect %s`",
-			itemLabel(item), q.LastError, item.ID))
+			"⏳ Flow worker for %s is waiting: %s. Flow starts it as soon as that provider is available.\n%s · Status: `flow items worker inspect %s`",
+			itemLabel(item), q.LastError, add, item.ID))
 		return
 	}
 	s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
@@ -359,8 +371,13 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		if q.WaitingFor == domain.SpawnWaitDevice && q.NextRetryAt.After(s.workers.now()) {
 			continue // its device is busy; it holds nobody back either
 		}
-		if q.WaitingFor == domain.SpawnWaitAccount && q.NextRetryAt.After(s.workers.now()) {
-			continue // looks for another account only now and then
+		if q.WaitingFor == domain.SpawnWaitAccount {
+			if wake.all && s.accountLauncher() != nil {
+				q.NextRetryAt = time.Time{} // checking is cheap
+			}
+			if q.NextRetryAt.After(s.workers.now()) {
+				continue // looks for a sign-in or another account only now and then
+			}
 		}
 		if s.waitsForProvider(ctx, q, blocked) {
 			continue
@@ -401,13 +418,16 @@ func (s *Service) waitsForProvider(ctx context.Context, q *domain.QueuedSpawn, b
 	if !s.workersNeedProvider() && !q.WaitingFor.ForProvider() {
 		return false
 	}
+	if item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, q.WorkItemID); err == nil && s.usesHiveAccounts(cfg, item) {
+		return s.waitsForAccount(ctx, q, cfg, inst, item, blocked)
+	}
 	_, err := s.currentSpec(ctx, domain.WorkerSpec{WorkItemID: q.WorkItemID})
 	var unusable unusableProviderError
 	if errors.As(err, &unusable) {
 		s.noteUnusableProvider(ctx, q, unusable)
 		return true
 	}
-	if q.WaitingFor.ForProvider() {
+	if q.WaitingFor.ForProvider() || q.WaitingFor == domain.SpawnWaitAccount {
 		q.WaitingFor, q.LastError = domain.SpawnWaitSlot, ""
 		if len(q.Nodes) == 0 {
 			q.Nodes = slices.Sorted(maps.Keys(blocked))
@@ -494,8 +514,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 
 	base := s.workerSpec(cfg, inst, item, nil)
 	base.KeepWorkspace = q.KeepWorkspace
-	base.ExcludedCandidates = q.ExcludedCandidates
-	base.SignInShares = q.SignInShares
+	base.ExcludedCandidates, base.SignInShares = q.ExcludedCandidates, q.SignInShares
 	if q.WaitingFor == domain.SpawnWaitBudget {
 		// The quota wait is over: accounts that ran out may have been reset.
 		base.ExcludedCandidates = nil
@@ -518,14 +537,14 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
 			return spawnDropped // holds nobody back
 		}
-		var signIn *accountSignInError
+		var signIn accountSignInError
 		if errors.As(routeErr, &signIn) {
-			s.noteAccountWait(ctx, q, signIn.Error())
+			s.noteAccountWait(ctx, q, signIn.waitsFor(), signIn.Error())
 			return spawnDropped // holds nobody back
 		}
 		if q.WaitingFor == domain.SpawnWaitAccount && errors.Is(routeErr, domain.ErrRuntimeUnavailable) {
 			// Hive cannot be asked now; it still waits for the sign-in.
-			s.noteAccountWait(ctx, q, q.LastError)
+			s.noteAccountWait(ctx, q, q.WaitingFor, q.LastError)
 			return spawnDropped
 		}
 		err = routeErr
@@ -551,12 +570,21 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	if err == nil {
 		// Returns a running worker as it is, and replaces anything else.
-		h, err = s.workers.launcher.SpawnWorker(ctx, spec)
+		h, spec, err = s.launchWorker(ctx, spec)
+	}
+	var budget *budgetWaitError
+	switch {
+	case errors.As(err, &unusable):
+		s.noteAccountWait(ctx, q, unusable.waitsFor(), unusable.Error())
+		return spawnDropped // holds nobody back
+	case errors.As(err, &budget):
+		s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
+		return spawnDropped
 	}
 	if errors.Is(err, domain.ErrCredentialShareRefused) {
 		// Try the next candidate. Each round rules out one more account.
 		q.ExcludedCandidates = base.ExcludedCandidates
-		q.SignInShares = addShare(q.SignInShares, spec.CredentialShare)
+		q.SignInShares = q.SignInShares.With(spec.CredentialShare, time.Time{})
 		if uerr := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); uerr != nil {
 			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
 			return spawnDropped // still stored; tried again on the next pass
@@ -602,9 +630,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		leftover && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// Hive could not be asked for the routing candidates.
 		routeErr != nil && errors.Is(err, domain.ErrRuntimeUnavailable):
-		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount {
-			// From now on it waits for a slot or for Hive, not for quota,
-			// a device or a sign-in.
+		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount || q.WaitingFor.ForProvider() {
+			// From now on it waits for a slot or for Hive, not for quota, a
+			// device, a sign-in or a provider.
 			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		}
 		q.ExcludedCandidates = base.ExcludedCandidates

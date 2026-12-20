@@ -482,8 +482,9 @@ const (
 	// else is free (Nexus answered 409).
 	SpawnWaitDevice SpawnWait = "device"
 	// SpawnWaitAccount waits for a sign-in of the routed accounts the item
-	// could use. Flow cannot see a sign-in, so the start goes on when someone
-	// restarts the worker or Hive offers another account.
+	// could use. In local mode Flow sees a sign-in by itself. On the cluster it
+	// cannot, so there the start goes on when someone restarts the worker or
+	// Hive offers another account.
 	SpawnWaitAccount SpawnWait = "account"
 )
 
@@ -516,10 +517,9 @@ type QueuedSpawn struct {
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
 	// the item; they are skipped until a budget wait expires.
 	ExcludedCandidates []string
-	// SignInShares are the folders of accounts that need a sign-in; see
-	// WorkerSpec.SignInShares. Unlike ExcludedCandidates they outlast a budget
-	// wait.
-	SignInShares []string
+	// SignInShares are the accounts that need a sign-in. Unlike
+	// ExcludedCandidates they outlast a budget wait.
+	SignInShares SignInShares
 }
 
 // PolicyRevision is one immutable version of the runtime authorization policy.

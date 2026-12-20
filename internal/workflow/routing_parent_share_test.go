@@ -296,7 +296,7 @@ func TestParentShare_WorkerWithoutSignIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.SignInShares = []string{"auth/a"}
+		q.SignInShares = domain.SignInShares{"auth/a": {}}
 		if err := f.store.UpdateQueuedSpawn(context.Background(), q); err != nil {
 			t.Fatal(err)
 		}

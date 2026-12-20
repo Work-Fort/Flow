@@ -10,6 +10,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 func TestParseImageByRuntime(t *testing.T) {
@@ -31,13 +32,13 @@ func TestInjectRouting(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Reset()
 	var cfg flowDaemon.ServerConfig
-	if err := injectRouting(&cfg, "svc"); err != nil || cfg.WorkerDefaults.Routing != nil {
+	if err := injectRouting(&cfg, "svc", nil); err != nil || cfg.WorkerDefaults.Routing != nil {
 		t.Fatalf("without --hive-url: %+v, %v", cfg.WorkerDefaults.Routing, err)
 	}
 
 	viper.Set("hive-url", "https://hive.example")
 	viper.Set(imageByRuntimeKey, "openai=img")
-	if err := injectRouting(&cfg, "svc"); err != nil {
+	if err := injectRouting(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	r := cfg.WorkerDefaults.Routing
@@ -46,18 +47,45 @@ func TestInjectRouting(t *testing.T) {
 	}
 
 	viper.Set("allot-url", "https://allot.example")
-	if err := injectRouting(&cfg, "svc"); err != nil || cfg.WorkerDefaults.Routing.Selector == nil {
+	if err := injectRouting(&cfg, "svc", nil); err != nil || cfg.WorkerDefaults.Routing.Selector == nil {
 		t.Fatalf("with --allot-url: %+v, %v", cfg.WorkerDefaults.Routing, err)
 	}
 
 	viper.Set("allot-client-cert", "/c.pem")
-	if err := injectRouting(&cfg, "svc"); err == nil {
+	if err := injectRouting(&cfg, "svc", nil); err == nil {
 		t.Error("allot cert without key accepted")
 	}
 	viper.Set("allot-client-cert", "")
 	viper.Set("hive-token-file", "/does/not/exist")
-	if err := injectRouting(&cfg, "svc"); err == nil {
+	if err := injectRouting(&cfg, "svc", nil); err == nil {
 		t.Error("missing hive token file accepted")
+	}
+}
+
+// In local mode, accounts come from the seeded Hive, and only with a keeper
+// folder.
+func TestInjectRouting_LocalAccounts(t *testing.T) {
+	stored := &domain.LocalSettings{Peers: map[string]domain.LocalPeer{"hive": {BaseURL: "http://hive:17000", AdminKey: "hive-admin"}}}
+	for name, tc := range map[string]struct {
+		runtime, dir string
+		stored       *domain.LocalSettings
+		want         bool
+	}{
+		"seeded Hive":      {"local", "/srv/auth-keeper", stored, true},
+		"no keeper folder": {"local", "", stored, false},
+		"no Hive":          {"local", "/srv/auth-keeper", nil, false},
+		"cluster":          {"nexus", "/srv/auth-keeper", stored, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(viper.Reset)
+			viper.Reset()
+			viper.Set("worker-runtime", tc.runtime)
+			viper.Set("local-auth-keeper-dir", tc.dir)
+			var cfg flowDaemon.ServerConfig
+			if err := injectRouting(&cfg, "svc", tc.stored); err != nil || (cfg.WorkerDefaults.Routing != nil) != tc.want {
+				t.Errorf("routing = %+v, %v; want %v", cfg.WorkerDefaults.Routing, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -101,7 +129,7 @@ func TestInjectRouting_ShareDefaults(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			routingEnv(t, tc.env)
 			var cfg flowDaemon.ServerConfig
-			if err := injectRouting(&cfg, "svc"); err != nil {
+			if err := injectRouting(&cfg, "svc", nil); err != nil {
 				t.Fatal(err)
 			}
 			got := cfg.WorkerDefaults.RoutingShares
@@ -126,7 +154,7 @@ func TestInjectRouting_ShareDefaults(t *testing.T) {
 		routingEnv(t, nil)
 		viper.Set(routingSharesKey, []any{"a"})
 		var cfg flowDaemon.ServerConfig
-		if err := injectRouting(&cfg, "svc"); err == nil {
+		if err := injectRouting(&cfg, "svc", nil); err == nil {
 			t.Error("a list was accepted")
 		}
 	})
@@ -134,11 +162,11 @@ func TestInjectRouting_ShareDefaults(t *testing.T) {
 	t.Run("credential source shares", func(t *testing.T) {
 		routingEnv(t, map[string]string{"FLOW_NEXUS_CREDENTIAL_SOURCE_SHARES": "openrouter-key=or-share"})
 		var cfg flowDaemon.ServerConfig
-		if err := injectRouting(&cfg, "svc"); err != nil || !maps.Equal(cfg.WorkerDefaults.CredentialSourceShares, map[string]string{"openrouter-key": "or-share"}) {
+		if err := injectRouting(&cfg, "svc", nil); err != nil || !maps.Equal(cfg.WorkerDefaults.CredentialSourceShares, map[string]string{"openrouter-key": "or-share"}) {
 			t.Errorf("CredentialSourceShares = %v, %v", cfg.WorkerDefaults.CredentialSourceShares, err)
 		}
 		t.Setenv("FLOW_NEXUS_CREDENTIAL_SOURCE_SHARES", "openrouter-key")
-		if err := injectRouting(&cfg, "svc"); err == nil {
+		if err := injectRouting(&cfg, "svc", nil); err == nil {
 			t.Error("malformed entry accepted")
 		}
 	})
@@ -210,7 +238,7 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		viper.Reset()
 		viper.Set("hive-url", hive)
 		var cfg flowDaemon.ServerConfig
-		if err := injectRouting(&cfg, "svc"); err != nil {
+		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := cfg.WorkerDefaults.Env[allotHubURLEnv]; ok {
@@ -218,7 +246,7 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		}
 
 		viper.Set("allot-url", "https://allot.example/")
-		if err := injectRouting(&cfg, "svc"); err != nil {
+		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := cfg.WorkerDefaults.Env[allotHubURLEnv]; got != "https://allot.example" {
@@ -228,7 +256,7 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		shared := map[string]string{allotHubURLEnv: "https://custom.example", "OTHER": "1"}
 		cfg = flowDaemon.ServerConfig{}
 		cfg.WorkerDefaults.Env = shared
-		if err := injectRouting(&cfg, "svc"); err != nil {
+		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := cfg.WorkerDefaults.Env[allotHubURLEnv]; got != "https://custom.example" {
@@ -238,7 +266,7 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		shared = map[string]string{"OTHER": "1"}
 		cfg = flowDaemon.ServerConfig{}
 		cfg.WorkerDefaults.Env = shared
-		if err := injectRouting(&cfg, "svc"); err != nil {
+		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := shared[allotHubURLEnv]; ok || cfg.WorkerDefaults.Env["OTHER"] != "1" {
@@ -246,7 +274,7 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		}
 
 		viper.Set("allot-client-cert", "/c.pem")
-		if err := injectRouting(&cfg, "svc"); err == nil {
+		if err := injectRouting(&cfg, "svc", nil); err == nil {
 			t.Errorf("hive=%q: allot cert without key accepted", hive)
 		}
 	}
@@ -256,14 +284,14 @@ func TestInjectRouting_AuthParentShare(t *testing.T) {
 	for raw, want := range map[string]string{"": "", " workfort-auth ": "workfort-auth"} {
 		routingEnv(t, map[string]string{"FLOW_NEXUS_AUTH_PARENT_SHARE": raw})
 		var cfg flowDaemon.ServerConfig
-		if err := injectRouting(&cfg, "svc"); err != nil || cfg.WorkerDefaults.AuthParentShare != want {
+		if err := injectRouting(&cfg, "svc", nil); err != nil || cfg.WorkerDefaults.AuthParentShare != want {
 			t.Errorf("%q: %q, %v", raw, cfg.WorkerDefaults.AuthParentShare, err)
 		}
 	}
 	for _, bad := range []string{"workfort-auth/acct", "a,b", "..", "auth/", "auth/*", "a b"} {
 		routingEnv(t, map[string]string{"FLOW_NEXUS_AUTH_PARENT_SHARE": bad})
 		var cfg flowDaemon.ServerConfig
-		if err := injectRouting(&cfg, "svc"); err == nil {
+		if err := injectRouting(&cfg, "svc", nil); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}

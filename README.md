@@ -54,10 +54,11 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-<service>-url` | Base URL of `sharkfin`, `hive` or `combine`, also passed to workers as `<SERVICE>_URL`. |
 | `--local-<service>-admin-key-file` | Admin key that mints worker keys on that service. |
 | `--local-<service>-key-scopes` | Scopes for those keys. Required with an admin key. |
-| `--local-native-worker-image` | Image of workers that use an agent provider (`adjutant-native`). |
+| `--local-native-worker-image` | Image of workers that use an agent provider or an account from Hive (`adjutant-native`). |
 | `--local-openai-worker-image` | Deprecated: fallback for `--local-native-worker-image` when that is unset. |
 | `--local-worker-image` | Image of all other workers (`adjutant-acp`). |
 | `--local-model-credentials-file` | Model credentials copied into each worker. Switches agent providers off, see below. |
+| `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive). |
 
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
@@ -77,7 +78,7 @@ Flow sets these variables for the keys. They hold paths and addresses, never a k
 Variables in an instance's `runtime` setting `env` win. If it sets `GIT_CONFIG_COUNT`, Flow leaves out all its git
 settings.
 
-Flow tells Hive which runtime a worker's key is for: `native` with an agent provider, otherwise `acp`. This needs a
+Flow tells Hive which runtime a worker's key is for: `native` with an account from Hive or an API-key provider, otherwise `acp`. This needs a
 Hive version that accepts `runtime` in `POST /v1/api-keys`. Hive v0.24.0 and older refuse it, and workers then do
 not start.
 
@@ -414,6 +415,41 @@ flow providers signed-in claude-team
 - Workers of sign-in providers never get `ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`,
   `ADJUTANT_COPILOT_GITHUB_TOKEN_FILE` or `COPILOT_GITHUB_TOKEN`, even when the daemon or instance sets them, so that
   nothing overwrites the shared sign-in.
+
+#### Accounts from Hive
+
+An account that is added in Hive, such as a ChatGPT subscription, also works for local workers and persistent agents.
+The account's keeper signs in and renews the sign-in. Flow needs the keeper's folder:
+
+```sh
+flow daemon --worker-runtime=local --local-auth-keeper-dir /home/me/.local/state/workfort/auth-keeper
+```
+
+This is the path **on the host**, because the engine does the mount. It is not a path inside Flow's own container. Flow
+asks the Hive at `--hive-url`, or else the seeded one. Without the setting, nothing changes.
+
+- **Choice.** Flow mints the worker's keys, asks Hive for the worker's accounts (`local-worker-<work item>`, or the
+  agent's ID; an instance's `routing_agent` replaces it for workers), and then starts the container. If the start fails,
+  the keys are revoked.
+- **Flow's own agent providers are the fallback**, when Hive names no account that Flow can deliver or does not answer.
+  With neither, the work waits as `waiting_for_provider`. An item or instance that names an `agent_provider` always gets
+  that one, and `"routing": false` in the `runtime` config turns accounts off for an instance.
+- **What Flow can deliver:** accounts with `credential_source: auth_share` for `adjutant-native`, whose `credential_ref`
+  matches `^[a-z0-9][a-z0-9._-]*$` and has at most 128 characters. Others are skipped with a warning in the log.
+- **Only the chosen account's folder** is mounted, read-only, from `<folder>/<credential_ref>` to
+  `/run/workfort-auth/<credential_ref>`. The keeper must replace `access-token` inside it and never the folder, or running
+  workers keep the old token. Flow never reads the token, and never creates a missing folder.
+- **Not signed in.** Before a start, Flow asks the engine whether the account's `access-token` exists. If it does not,
+  Flow tries the next account. If none is signed in, the work waits as `waiting_for_sign_in` with one chat notice, and
+  starts soon after the sign-in; it does not move to one of Flow's own providers. A persistent agent is `not_wakeable`
+  until then.
+- **Rejected sign-in.** When a worker exits with code 77, the same happens, and its workspace is kept. The account is
+  skipped for that work item, with all its models, until its token has been renewed.
+- **File access.** The folders and tokens must be readable for the worker image's user, also with rootless Podman's user
+  mapping. On hosts with SELinux, the folder needs a label that containers share: mount it into the keeper with `:z`, not
+  `:Z`. Flow does not change owners, modes or labels.
+- **Persistent agents** keep the account they were created with. If its sign-in is rejected later, the engine restarts
+  the container according to its restart policy.
 
 #### Company proxy and certificates
 

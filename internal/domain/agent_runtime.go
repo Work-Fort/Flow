@@ -38,6 +38,8 @@ type AgentContainerSpec struct {
 	Secrets []WorkerSecret
 	// SignIn mounts a sign-in provider's volume; nil otherwise.
 	SignIn *WorkerSignIn
+	// Account is the Hive account the agent runs on; nil otherwise.
+	Account *WorkerAccount
 	// HostGateway makes the host reachable as host.docker.internal.
 	HostGateway bool
 	NetworkID   string

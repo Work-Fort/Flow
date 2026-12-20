@@ -27,7 +27,8 @@ const (
 var credentialRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 // ValidCredentialRef reports whether ref may name an account's folder in the
-// parent auth share. Nothing else may become part of a path.
+// parent auth share or the keeper's folder. Nothing else may become part of a
+// path.
 func ValidCredentialRef(ref string) bool {
 	return len(ref) <= 128 && credentialRefPattern.MatchString(ref)
 }

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+package docker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+var _ domain.AccountLauncher = (*Driver)(nil)
+
+// The routing candidate and the account (credential_ref) that a worker runs on.
+const (
+	labelCandidate = "dev.workfort.candidate"
+	labelAccount   = "dev.workfort.account"
+)
+
+// pathStatHeader is the engine's answer to a HEAD of a container's archive:
+// base64-encoded JSON about the file.
+const pathStatHeader = "X-Docker-Container-Path-Stat"
+
+// UsesAccounts implements domain.AccountLauncher.
+func (d *Driver) UsesAccounts() bool { return d.cfg.AuthKeeperDir != "" }
+
+// checkAuthKeeperDir accepts only a clean absolute path of a real folder.
+func checkAuthKeeperDir(dir string) error {
+	if dir != "" && (!path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/") {
+		return fmt.Errorf("auth keeper folder %q must be a clean absolute path on the host: %w", dir, domain.ErrValidation)
+	}
+	return nil
+}
+
+// checkAccount must pass before accountMount builds a path from an account.
+func (d *Driver) checkAccount(a *domain.WorkerAccount) error {
+	switch {
+	case a == nil:
+		return nil
+	case d.cfg.AuthKeeperDir == "":
+		return fmt.Errorf("no auth keeper folder is configured: %w", domain.ErrValidation)
+	case !domain.ValidCredentialRef(a.CredentialRef):
+		return fmt.Errorf("invalid credential_ref %q: %w", a.CredentialRef, domain.ErrValidation)
+	}
+	return nil
+}
+
+// accountMount mounts one account's folder, never the keeper's whole folder.
+// It is a bind mount of the "mount" kind, which fails when the folder does not
+// exist; the engine would create it for an entry in HostConfig.Binds. It is the
+// folder and not the token file, because the keeper replaces that file.
+func (d *Driver) accountMount(a *domain.WorkerAccount) mount {
+	return mount{Type: "bind", Source: path.Join(d.cfg.AuthKeeperDir, a.CredentialRef),
+		Target: path.Join(domain.AuthShareDir, a.CredentialRef), ReadOnly: true}
+}
+
+// checkBinds refuses every bind mount other than a read-only account folder.
+func (d *Driver) checkBinds(mounts []mount) error {
+	for _, m := range mounts {
+		if m.Type == "volume" {
+			continue
+		}
+		ref := path.Base(m.Source)
+		if m.Type != "bind" || !m.ReadOnly || d.cfg.AuthKeeperDir == "" || !domain.ValidCredentialRef(ref) ||
+			m != d.accountMount(&domain.WorkerAccount{CredentialRef: ref}) {
+			return fmt.Errorf("refusing to mount %q: %w", m.Source, domain.ErrValidation)
+		}
+	}
+	return nil
+}
+
+// accountError turns an engine error about a missing account folder into an
+// AccountSignInError. Docker reports it when the container is created, Podman
+// may only do so when it starts. Both name the folder.
+func (d *Driver) accountError(a *domain.WorkerAccount, err error) error {
+	if a == nil || err == nil {
+		return err
+	}
+	msg, folder := strings.ToLower(err.Error()), d.accountMount(a).Source
+	if !strings.Contains(msg, strings.ToLower(folder)) ||
+		(!strings.Contains(msg, "does not exist") && !strings.Contains(msg, "no such file or directory")) {
+		return err
+	}
+	log.Warn("the account's sign-in folder does not exist on the host", "account", a.CredentialRef, "folder", folder, "err", err)
+	return &domain.AccountSignInError{Accounts: []string{a.CredentialRef}}
+}
+
+// checkSignedIn returns an AccountSignInError if the account of a created
+// container has no token, or none that is newer than the rejected one. It asks
+// the engine about the token file and never reads it. When the engine cannot
+// say, a first try goes ahead, since the worker finds out by itself, but an
+// account that was rejected before is not tried again.
+func (d *Driver) checkSignedIn(ctx context.Context, containerID string, a *domain.WorkerAccount) error {
+	if a == nil {
+		return nil
+	}
+	notSignedIn := &domain.AccountSignInError{Accounts: []string{a.CredentialRef}}
+	st, err := d.statFile(ctx, containerID, path.Join(domain.AuthShareDir, a.CredentialRef, domain.AuthTokenFile))
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return notSignedIn
+	case err != nil:
+		log.Warn("the engine did not say whether the account is signed in", "account", a.CredentialRef, "rejected_before", !a.RejectedAt.IsZero(), "err", err)
+		if a.RejectedAt.IsZero() {
+			return nil
+		}
+		return notSignedIn
+	case st.Size == 0, !a.RejectedAt.IsZero() && !st.Mtime.After(a.RejectedAt):
+		return notSignedIn
+	}
+	return nil
+}
+
+type fileStat struct {
+	Size  int64     `json:"size"`
+	Mtime time.Time `json:"mtime"`
+}
+
+// statFile returns the metadata of a file in a container, which need not run.
+func (d *Driver) statFile(ctx context.Context, containerID, file string) (fileStat, error) {
+	ctx, cancel := context.WithTimeout(ctx, engineRequestTimeout)
+	defer cancel()
+	resp, err := d.engine.stream(ctx, http.MethodHead, "/containers/"+containerID+"/archive", url.Values{"path": {file}}, "", nil)
+	if err != nil {
+		return fileStat{}, err
+	}
+	defer resp.Body.Close()
+	var st fileStat
+	raw, err := base64.StdEncoding.DecodeString(resp.Header.Get(pathStatHeader))
+	if err == nil {
+		err = json.Unmarshal(raw, &st)
+	}
+	if err != nil {
+		return fileStat{}, fmt.Errorf("decode %s: %w", pathStatHeader, err)
+	}
+	return st, nil
+}
+
+// AccountSignedIn implements domain.AccountLauncher with a container that is
+// created to look at the account's folder and never started.
+func (d *Driver) AccountSignedIn(ctx context.Context, image string, account domain.WorkerAccount) (bool, error) {
+	if err := d.checkAccount(&account); err != nil {
+		return false, err
+	}
+	name := "workfort-account-check-" + strings.ToLower(rand.Text())
+	d.tests.Store(name, nil) // the sweep of provider tests removes leftovers
+	defer d.cleanUpTest(ctx, name, false)
+	body := d.baseBody(domain.WorkerSpec{}, image, nil, []mount{d.accountMount(&account)},
+		map[string]string{labelLocal: "1", labelProviderTest: name})
+	id, err := d.createContainer(ctx, name, body)
+	if err == nil {
+		err = d.checkSignedIn(ctx, id, &account)
+	} else {
+		err = d.accountError(&account, err)
+	}
+	var signIn *domain.AccountSignInError
+	if errors.As(err, &signIn) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// startOnAccount mints principal's keys, asks choose for the specs to try, and
+// starts the first whose account is signed in. An account that is not is tried
+// once, even if several specs use it. If none starts, the keys are revoked.
+func startOnAccount[S any](ctx context.Context, d *Driver, principal string, choose func(context.Context) ([]S, error),
+	runtimeOf func(S) string, accountOf func(S) *domain.WorkerAccount, start func(S, []secretFile) (string, error)) (id string, used S, err error) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		if rerr := d.revokeKeysOf(cctx, principal); rerr != nil {
+			err = fmt.Errorf("%w (rollback also failed: %v)", err, rerr)
+		}
+	}()
+	// Every account needs adjutant-native.
+	runtime := runtimeNative
+	keys, err := d.mintKeysFor(ctx, principal, runtime)
+	if err != nil {
+		return "", used, err
+	}
+	specs, err := choose(ctx)
+	if err != nil {
+		return "", used, err
+	}
+	missing := &domain.AccountSignInError{}
+	for _, spec := range specs {
+		if a := accountOf(spec); a != nil && slices.Contains(missing.Accounts, a.CredentialRef) {
+			continue
+		}
+		if rt := runtimeOf(spec); rt != runtime {
+			// Hive has to know the runtime that is really used.
+			if err = d.revokeKeysOf(ctx, principal); err != nil {
+				return "", used, err
+			}
+			if keys, err = d.mintKeysFor(ctx, principal, rt); err != nil {
+				return "", used, err
+			}
+			runtime = rt
+		}
+		id, err = start(spec, keys)
+		var signIn *domain.AccountSignInError
+		if errors.As(err, &signIn) {
+			log.Info("account skipped; it needs a sign-in", "principal", principal, "accounts", signIn.Accounts)
+			missing.Accounts = append(missing.Accounts, signIn.Accounts...)
+			continue
+		}
+		return id, spec, err
+	}
+	if len(missing.Accounts) == 0 {
+		return "", used, fmt.Errorf("no account to start %s on: %w", principal, domain.ErrValidation)
+	}
+	return "", used, missing
+}
+
+// SpawnWorkerWithAccount implements domain.AccountLauncher.
+func (d *Driver) SpawnWorkerWithAccount(ctx context.Context, base domain.WorkerSpec, choose func(context.Context) ([]domain.WorkerSpec, error)) (domain.WorkerHandle, domain.WorkerSpec, error) {
+	used := base
+	h, err := d.spawn(ctx, base, func(ctx context.Context) (string, error) {
+		id, spec, err := startOnAccount(ctx, d, workerPrincipal(base.WorkItemID), choose, workerRuntime,
+			func(spec domain.WorkerSpec) *domain.WorkerAccount { return spec.Account },
+			func(spec domain.WorkerSpec, keys []secretFile) (string, error) {
+				if spec.WorkItemID != base.WorkItemID || spec.KeepWorkspace != base.KeepWorkspace {
+					return "", fmt.Errorf("the chosen worker is not the one of %s: %w", base.WorkItemID, domain.ErrValidation)
+				}
+				if err := d.checkSpec(spec); err != nil {
+					return "", err
+				}
+				image, err := d.workerImage(spec)
+				if err != nil {
+					return "", err
+				}
+				return d.launch(ctx, spec, image, keys)
+			})
+		if err == nil {
+			used = spec
+		}
+		return id, err
+	})
+	return h, used, err
+}
+
+// CreateAgentWithAccount implements domain.AccountLauncher.
+func (d *Driver) CreateAgentWithAccount(ctx context.Context, base domain.AgentContainerSpec, choose func(context.Context) ([]domain.AgentContainerSpec, error)) (domain.WakeAgentResult, error) {
+	return d.createAgent(ctx, base, func(ctx context.Context) (string, error) {
+		id, _, err := startOnAccount(ctx, d, base.AgentID, choose,
+			func(spec domain.AgentContainerSpec) string {
+				return agentRuntime(spec.AgentProvider, spec.SignIn, spec.Account)
+			},
+			func(spec domain.AgentContainerSpec) *domain.WorkerAccount { return spec.Account },
+			func(spec domain.AgentContainerSpec, keys []secretFile) (string, error) {
+				if spec.AgentID != base.AgentID || spec.StateVolume != base.StateVolume || spec.SecretsVolume != base.SecretsVolume {
+					return "", fmt.Errorf("the chosen container is not the one of %s: %w", base.AgentID, domain.ErrValidation)
+				}
+				if err := d.checkAgentSpec(spec); err != nil {
+					return "", err
+				}
+				return d.launchAgent(ctx, spec, keys)
+			})
+		return id, err
+	})
+}

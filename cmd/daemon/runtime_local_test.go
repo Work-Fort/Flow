@@ -79,6 +79,7 @@ func TestWorkerRuntimeErrors(t *testing.T) {
 		"hive scopes, no key": {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_KEY_SCOPES": "s"}), "needs an admin key"},
 		"admin key, no url":   {localEnv(t, map[string]string{"FLOW_LOCAL_COMBINE_ADMIN_KEY": "k", "FLOW_LOCAL_COMBINE_KEY_SCOPES": "s"}), "base URL"},
 		"no workers allowed":  {localEnv(t, map[string]string{"FLOW_LOCAL_MAX_WORKERS": "0"}), "max workers"},
+		"relative keeper dir": {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "auth-keeper"}), "auth keeper folder"},
 		"bad resource limit":  {map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "drive:a=pylon"}, "not a project ID"},
 		"bad limit, local":    {localEnv(t, map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "a=prj_a"}), "--worker-resource-projects"},
 	} {
@@ -102,11 +103,12 @@ func TestLocalRuntimeDefaults(t *testing.T) {
 		"FLOW_LOCAL_SHARKFIN_URL":            "http://sharkfin:16000",
 		"FLOW_LOCAL_SHARKFIN_ADMIN_KEY_FILE": keyFile,
 		"FLOW_LOCAL_SHARKFIN_KEY_SCOPES":     "agent-build",
+		"FLOW_LOCAL_AUTH_KEEPER_DIR":         "/srv/auth-keeper",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cfg.Workers.(*docker.Driver); !ok || cfg.Runtime != nil {
+	if drv, ok := cfg.Workers.(*docker.Driver); !ok || !drv.UsesAccounts() || cfg.Runtime != nil {
 		t.Errorf("workers %T, runtime %T", cfg.Workers, cfg.Runtime)
 	}
 	d := cfg.WorkerDefaults
