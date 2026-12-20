@@ -360,6 +360,12 @@ type AuditEventStore interface {
 	// PruneAuditEvents deletes audit events for the given project recorded
 	// strictly before cutoff, returning the number of deleted rows.
 	PruneAuditEvents(ctx context.Context, project string, before time.Time) (int64, error)
+
+	// CountRunningWorkers returns, by instance ID, how many work items have a
+	// worker that was started and has not ended since: those whose latest
+	// event of WorkerLifecycleEvents is worker_spawned. Instances without one
+	// are left out.
+	CountRunningWorkers(ctx context.Context) (map[string]int, error)
 }
 
 // RuntimeDriver abstracts the runtime that actually executes an agent's

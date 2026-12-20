@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // Wake triggers: deterministic rule triggers that wake a project when work
@@ -397,6 +398,7 @@ func (s *Service) emitIdle(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 // RunStaleSweep checks the item.stale rules of every active instance every
 // interval until ctx ends.
 func (s *Service) RunStaleSweep(ctx context.Context, interval time.Duration) {
+	s.loops.Add(liveness.StaleSweep, interval, liveness.DefaultGrace)
 	if interval <= 0 {
 		return
 	}
@@ -409,6 +411,7 @@ func (s *Service) RunStaleSweep(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 		}
 		s.SweepStaleItems(ctx, time.Now().UTC())
+		s.loops.Beat(liveness.StaleSweep)
 	}
 }
 

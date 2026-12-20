@@ -61,18 +61,6 @@ func (s *Service) WithWorkerLiveness(interval, spawnGrace time.Duration) *Servic
 	return s
 }
 
-// workerLifecycle lists the audit events that make up a worker's history.
-var workerLifecycle = map[domain.AuditEventType]bool{
-	domain.AuditEventWorkerSpawned:     true,
-	domain.AuditEventWorkerSpawnFailed: true,
-	domain.AuditEventWorkerSpawnQueued: true,
-	domain.AuditEventWorkerTornDown:    true,
-	domain.AuditEventWorkerExited:      true,
-	domain.AuditEventWorkerReaped:      true,
-	domain.AuditEventWorkerRestarted:   true,
-	domain.AuditEventWorkerStopped:     true,
-}
-
 // workerHistory summarizes one work item's worker lifecycle audit events.
 // The audit trail is the dedup state: the liveness sweep only acts on a
 // worker whose latest lifecycle event is worker_spawned, and records
@@ -127,7 +115,7 @@ func (s *Service) workerHistories(ctx context.Context, instanceID string) (map[s
 	}
 	out := map[string]*workerHistory{}
 	for _, e := range events {
-		if !workerLifecycle[e.Type] {
+		if !slices.Contains(domain.WorkerLifecycleEvents, e.Type) {
 			continue
 		}
 		var p eventPayload
@@ -881,7 +869,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	// Persist the teardown first so a crash from here on still removes the
 	// VM and clones; then record the death, which is the dedup marker.
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, false)
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.recordWorkerDeath(ctx, inst, typ, p)
 	var exitCode any
 	if p.ExitCode != nil {
 		exitCode = *p.ExitCode
@@ -919,6 +907,13 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		logs = fmt.Sprintf("no logs were returned by the server (details: `flow items worker inspect %s`)", itemID)
 	}
 	s.postWorkerNotice(ctx, inst, p.NotifyChannel, item, what, logs)
+}
+
+// recordWorkerDeath records and counts the death of a worker that its work item
+// still needed.
+func (s *Service) recordWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, typ domain.AuditEventType, p deathPayload) {
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.metrics.WorkerExited(inst.ID, domain.WorkerExitReason(p.ExitCode, p.RuntimeEvent == domain.WorkerEventReaped))
 }
 
 // snapshotWorkerLogs returns the tail of a worker's logs, at most maxLines lines

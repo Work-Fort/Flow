@@ -1235,6 +1235,54 @@ Flow writes structured JSON logs at `--log-level` (default `debug`). `--log-outp
 
 The daemon's listener lines (`listening on ...`) stay on stdout.
 
+### Health checks
+
+`GET /v1/health` needs no sign-in and answers from cached results, so it is cheap to probe and a slow dependency never
+slows it down. It lists each check with its state and the age of the result. It never shows addresses or error text;
+the log has the cause whenever a check changes state.
+
+| Status | Meaning |
+|---|---|
+| `200` | every check passes |
+| `218` | degraded: Flow works, but a dependency or a background loop does not |
+| `503` | the database does not answer |
+
+| Check | Shown | Fails when |
+|---|---|---|
+| `db` | always | the database does not answer (`503`) |
+| `sharkfin` | Sharkfin is configured or looked up in Pylon | Sharkfin's `/v1/health` cannot be reached or answers 5xx, or Pylon failed when Flow looked Sharkfin up at its start |
+| `nexus` | Nexus runs the workers | at least one node cannot be reached or answers 5xx |
+| `worker-engine` | `--worker-runtime=local` | the container engine does not answer |
+| `loop:<name>` | for each background loop this Flow runs or has switched off | the loop has not ticked for 3 intervals plus the time one pass may take (1 to 10 minutes, by loop) |
+
+The checks of dependencies run in the background every `--health-check-interval` (env `FLOW_HEALTH_CHECK_INTERVAL`,
+default `30s`), each with a 5 second limit. The loops are `schedules`, `rule-schedules`, `stale-sweep`, `github-events`,
+`github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention` and `oidc-refresh`. A loop
+that is switched off (interval 0) counts as healthy. Event streams (the Wake Controller, Nexus worker events) have no
+ticks and are not covered.
+
+### Metrics
+
+`--metrics-listen` (env `FLOW_METRICS_LISTEN`, such as `0.0.0.0:17209`) serves Prometheus metrics at `GET /metrics` on a
+listener of its own. It is off by default. The listener is plain HTTP without sign-in: bind it to an internal network
+only.
+
+| Metric | Meaning |
+|---|---|
+| `flow_up`, `flow_build_info{version,goversion}` | always 1 |
+| `flow_database_up` | 1 if the database answered a ping during the scrape |
+| `flow_items{instance,step}` | work items of each active instance at each step |
+| `flow_workers_running{instance}` | workers that were started and are not known to have stopped |
+| `flow_worker_exits_total{instance,reason}` | workers that stopped while their item still needed them |
+| `flow_schedule_runs_total{result}`, `flow_rule_runs_total{result}` | runs by result: `succeeded`, `failed`, `skipped` |
+| `flow_loop_last_tick_timestamp_seconds{loop}`, `flow_loop_interval_seconds{loop}` | last tick (0 before the first) and interval of each background loop that is on |
+| `flow_notifications_failed_total{adapter}` | failed attempts to post to `sharkfin` (messages, notices, question cards) or to deliver a schedule's `webhook`; each retry counts |
+
+There are also the standard `go_*` and `process_*` metrics. `instance` and `step` are keys (the ID where an object has
+no key), never titles, people or channels. `reason` is one of `exit_0`, `exit_255`, `exit_other`, `sign_in_rejected`,
+`limit_reached`, `reaped` (removed by the runtime) and `unknown` (gone without an exit code). Counters start at 0 when
+Flow starts. While the database is down, the metrics per instance are missing and the rest is still served.
+
 ### Connect via MCP
 
 ```bash

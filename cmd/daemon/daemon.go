@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,6 +29,8 @@ import (
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/liveness"
+	"github.com/Work-Fort/Flow/internal/metrics"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
@@ -107,6 +110,9 @@ func NewCmd() *cobra.Command {
 		flags.String("local-"+svc.name+"-key-scopes", "", fmt.Sprintf("Comma-separated scopes for the %s key minted per local worker (required with an admin key)", svc.name))
 	}
 
+	flags.Duration("health-check-interval", flowDaemon.DefaultHealthCheckInterval, "How often to check the database, Sharkfin and the worker runtime for /v1/health")
+	flags.String("metrics-listen", "", "Address to serve Prometheus metrics on at GET /metrics, such as 0.0.0.0:17209: plain HTTP without sign-in, for an internal network (empty: off)")
+
 	flags.String("bot-keys-dir", "", "Directory for per-bot scoped key files (default: <state-dir>/bot-keys)")
 
 	// OIDC flags
@@ -165,7 +171,7 @@ func NewCmd() *cobra.Command {
 
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
-		"webhook-base-url",
+		"webhook-base-url", "health-check-interval", "metrics-listen",
 		"sharkfin-url", "sharkfin-token-file", "sharkfin-client-cert", "sharkfin-client-key", "sharkfin-ca-cert",
 		"worker-liveness-interval", "worker-spawn-grace",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
@@ -184,7 +190,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
-		"github-events-interval", "advertise-notification-path",
+		"github-events-interval", "rule-schedule-interval", "stale-sweep-interval", "advertise-notification-path",
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
@@ -365,6 +371,10 @@ func run() error {
 	}
 
 	health := flowDaemon.NewHealthService()
+	healthInterval := viper.GetDuration("health-check-interval")
+	if healthInterval <= 0 {
+		return errors.New("--health-check-interval must be positive")
+	}
 
 	dsn := db
 	if dsn == "" {
@@ -408,18 +418,17 @@ func run() error {
 	}
 	flowDaemon.SweepOrphanBotKeyFiles(context.Background(), botKeysDir, activeStore)
 
-	health.RegisterPeriodicCheck("db", func(ctx context.Context) flowDaemon.CheckResult {
-		if err := activeStore.Ping(ctx); err != nil {
-			return flowDaemon.CheckResult{Severity: flowDaemon.SeverityError, Message: err.Error()}
-		}
-		return flowDaemon.CheckResult{Severity: flowDaemon.SeverityOK}
-	})
+	health.RegisterDatabaseCheck(activeStore)
+	loops := liveness.New()
+	health.WatchLoops(loops)
+	recorder := metrics.New(metrics.Config{Version: config.BuildVersion, Store: activeStore, Loops: loops})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
 	var oidcValidator flowauth.Validator
 	if oidcCfg := resolveOIDCConfig(localSettings); oidcCfg.Issuer != "" {
+		oidcCfg.Loops = loops
 		prov, err := flowauth.NewOIDCProvider(rootCtx, oidcCfg)
 		if err != nil {
 			return fmt.Errorf("init oidc provider: %w", err)
@@ -479,6 +488,8 @@ func run() error {
 		WebhookBaseURL:          webhookBaseURL,
 		Health:                  health,
 		Store:                   activeStore,
+		Metrics:                 recorder,
+		Loops:                   loops,
 		BotKeysDir:              botKeysDir,
 		Forges:                  forges,
 		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
@@ -526,6 +537,14 @@ func run() error {
 		serverCfg.DefaultNotifyChannel = seededNotifyChannel
 		serverCfg.ProjectChatChannel = seededNotifyChannel
 	}
+	// Listen first: a bad address must fail the start, not go unnoticed.
+	var metricsLn net.Listener
+	if addr := viperTrimmed("metrics-listen"); addr != "" {
+		if metricsLn, err = net.Listen("tcp", addr); err != nil {
+			return fmt.Errorf("--metrics-listen: %w", err)
+		}
+		defer metricsLn.Close()
+	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {
 		return err
@@ -538,7 +557,7 @@ func run() error {
 	signal.Notify(hupCh, syscall.SIGHUP)
 	defer signal.Stop(hupCh)
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() {
 		if err := flowDaemon.ListenAndServe(mainSrv); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
@@ -552,16 +571,30 @@ func run() error {
 		}()
 	}
 
-	go health.StartPeriodic(rootCtx, 30*time.Second)
+	var metricsSrv *http.Server
+	if metricsLn != nil {
+		metricsSrv = recorder.Server()
+		fmt.Printf("Flow metrics listening on %s\n", metricsLn.Addr())
+		go func() {
+			if err := metricsSrv.Serve(metricsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
+
+	go health.StartPeriodic(rootCtx, healthInterval)
 
 	if retentionInterval := viper.GetDuration("audit-retention-interval"); retentionInterval > 0 {
 		pruner := audit.NewRetentionPruner(audit.RetentionConfig{
 			Projects: activeStore,
 			Audit:    activeStore,
 			Interval: retentionInterval,
+			Loops:    loops,
 		})
 		go pruner.Run(rootCtx)
 		log.Info("audit retention pruner started", "interval", retentionInterval)
+	} else {
+		loops.Add(liveness.AuditRetention, 0, 0)
 	}
 
 	if sched != nil {
@@ -570,6 +603,7 @@ func run() error {
 			Hive:      sched.HiveClient(),
 			Interval:  viper.GetDuration("lease-renewer-interval"),
 			LeaseTTL:  viper.GetDuration("lease-ttl"),
+			Loops:     loops,
 		})
 		go renewer.Run(rootCtx)
 		log.Info("lease renewer started")
@@ -578,11 +612,13 @@ func run() error {
 	if syncInterval := viper.GetDuration("github-sync-interval"); syncInterval > 0 {
 		reconciler := flowDaemon.NewGitHubReconciler(
 			activeStore,
-			workflow.New(activeStore, nil).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults),
+			workflow.New(activeStore, nil).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults).WithMetrics(recorder),
 			syncInterval,
-		)
+		).WithLoops(loops)
 		go reconciler.Run(rootCtx)
 		log.Info("github pr reconciler started", "interval", syncInterval)
+	} else {
+		loops.Add(liveness.GitHubSync, 0, 0)
 	}
 
 	for {
@@ -604,6 +640,9 @@ func run() error {
 				if err := mtlsSrv.Shutdown(ctx); err != nil {
 					log.Error("mtls shutdown", "err", err)
 				}
+			}
+			if metricsSrv != nil {
+				_ = metricsSrv.Close()
 			}
 			// Let running rule runs finish: one cut off is never retried.
 			if !drains.Wait(ctx) {

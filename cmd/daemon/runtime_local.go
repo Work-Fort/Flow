@@ -127,7 +127,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 	if cfg.Health != nil {
 		cfg.Health.RegisterPeriodicCheck("worker-engine", func(ctx context.Context) flowDaemon.CheckResult {
 			if err := ping(ctx); err != nil {
-				return flowDaemon.CheckResult{Severity: flowDaemon.SeverityWarning, Message: err.Error()}
+				return flowDaemon.CheckResult{Severity: flowDaemon.SeverityWarning, Message: "the container engine does not answer", Err: err}
 			}
 			return flowDaemon.CheckResult{Severity: flowDaemon.SeverityOK}
 		})

@@ -12,6 +12,7 @@ import (
 	"net/url"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 // Adapter implements domain.ChatProvider using the Sharkfin REST API.
@@ -21,6 +22,36 @@ import (
 // WebSocket event stream.
 type Adapter struct {
 	client restClient
+	// onPostFailed: see OnPostFailed.
+	onPostFailed func()
+}
+
+// OnPostFailed calls fn whenever a message, notice or question could not be
+// posted. Set it before the adapter is used.
+func (a *Adapter) OnPostFailed(fn func()) { a.onPostFailed = fn }
+
+// post sends a message, notice or question.
+func (a *Adapter) post(ctx context.Context, path string, body, out any) error {
+	err := a.client.do(ctx, http.MethodPost, path, body, out)
+	if err != nil {
+		a.postFailed()
+	}
+	return err
+}
+
+func (a *Adapter) postFailed() {
+	if a.onPostFailed != nil {
+		a.onPostFailed()
+	}
+}
+
+// Probe reports whether Sharkfin is up. It needs no valid API key: any answer
+// but a server error will do.
+func (a *Adapter) Probe(ctx context.Context) error {
+	if a.client.initErr != nil {
+		return fmt.Errorf("sharkfin client: %w", a.client.initErr)
+	}
+	return svcclient.ProbeHealth(ctx, a.client.http, a.client.baseURL)
 }
 
 // New constructs an Adapter. baseURL is the HTTP base URL returned by
@@ -62,7 +93,7 @@ func (a *Adapter) PostMessage(ctx context.Context, channel, content string, meta
 	var out struct {
 		ID int64 `json:"id"`
 	}
-	if err := a.client.do(ctx, http.MethodPost, messagesPath(channel), body, &out); err != nil {
+	if err := a.post(ctx, messagesPath(channel), body, &out); err != nil {
 		return 0, fmt.Errorf("sharkfin post message to %s: %w", channel, err)
 	}
 	return out.ID, nil

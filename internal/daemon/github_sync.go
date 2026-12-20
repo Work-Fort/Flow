@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -19,6 +20,7 @@ type GitHubReconciler struct {
 	store    domain.Store
 	svc      *workflow.Service
 	interval time.Duration
+	loops    *liveness.Loops
 }
 
 // NewGitHubReconciler creates a GitHubReconciler.
@@ -30,11 +32,19 @@ func NewGitHubReconciler(store domain.Store, svc *workflow.Service, interval tim
 	}
 }
 
+// WithLoops tracks the reconciler's ticks in l. Returns r for chaining.
+func (r *GitHubReconciler) WithLoops(l *liveness.Loops) *GitHubReconciler {
+	r.loops = l
+	return r
+}
+
 // Run ticks every Interval until ctx is canceled.
 func (r *GitHubReconciler) Run(ctx context.Context) {
 	if r.interval <= 0 || r.store == nil || r.svc == nil {
 		return
 	}
+	// Each pull request read is a tick, so one read is the longest silence.
+	r.loops.Add(liveness.GitHubSync, r.interval, 5*time.Minute)
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 
@@ -44,6 +54,7 @@ func (r *GitHubReconciler) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			r.ReconcileOnce(ctx)
+			r.loops.Beat(liveness.GitHubSync)
 		}
 	}
 }
@@ -78,6 +89,7 @@ func (r *GitHubReconciler) ReconcileOnce(ctx context.Context) int {
 		if _, _, err := r.svc.SyncGitHubPullRequest(ctx, wi.ID, "system:github-sync"); err != nil {
 			log.Debug("github reconciler: sync item failed", "work_item", wi.ID, "err", err)
 		}
+		r.loops.Beat(liveness.GitHubSync)
 	}
 	return polled
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // RuntimeAdapterType is the integration_configs adapter_type that opts a
@@ -56,6 +57,9 @@ var teardownRetryDelays = []time.Duration{
 
 // DefaultTeardownReconcileInterval is how often due teardowns are looked for.
 const DefaultTeardownReconcileInterval = 15 * time.Second
+
+// workerLoopGrace is how long one pass of the worker reconciler may take.
+const workerLoopGrace = 10 * time.Minute
 
 // WorkerDefaults are daemon-level worker settings that per-instance config
 // may override.
@@ -510,6 +514,10 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	if interval <= 0 {
 		interval = DefaultTeardownReconcileInterval
 	}
+	// Both share this goroutine, and one sweep asks the runtime about every
+	// worker, which takes long while the runtime does not answer.
+	s.loops.Add(liveness.WorkerReconciler, interval, workerLoopGrace)
+	s.loops.Add(liveness.WorkerLiveness, s.workers.livenessInterval, workerLoopGrace)
 	s.sweepProviderTests(ctx)
 	s.pruneLastLogs(ctx)
 	s.ReconcileWorkerTeardowns(ctx, true)
@@ -517,13 +525,14 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	t := time.NewTicker(interval)
 	defer t.Stop()
 
-	var liveness <-chan time.Time
+	var sweep <-chan time.Time
 	if li := s.workers.livenessInterval; li > 0 {
 		lt := time.NewTicker(li)
 		defer lt.Stop()
-		liveness = lt.C
+		sweep = lt.C
 	}
 	events := s.watchWorkerEvents(ctx)
+	s.loops.Beat(liveness.WorkerReconciler)
 	for {
 		select {
 		case <-ctx.Done():
@@ -533,8 +542,10 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 			s.pruneLastLogs(ctx)
 			s.ReconcileWorkerTeardowns(ctx, false)
 			s.retryQueuedSpawns(spawnWake{})
-		case <-liveness:
+			s.loops.Beat(liveness.WorkerReconciler)
+		case <-sweep:
 			s.SweepWorkerLiveness(ctx)
+			s.loops.Beat(liveness.WorkerLiveness)
 		case ev, ok := <-events:
 			if !ok {
 				events = nil

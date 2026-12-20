@@ -24,6 +24,7 @@ import (
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
@@ -72,7 +73,11 @@ type ServerConfig struct {
 	WebhookBaseURL     string
 	Health             *HealthService
 	Store              domain.Store
-	Runtime            domain.RuntimeDriver
+	// Metrics counts events for /metrics; nil counts nothing.
+	Metrics domain.MetricsRecorder
+	// Loops, when set, tracks the background loops.
+	Loops   *liveness.Loops
+	Runtime domain.RuntimeDriver
 	// Workers launches ephemeral per-work-item worker VMs for instances with
 	// a "runtime" integration config; nil disables the feature.
 	Workers domain.WorkerLauncher
@@ -219,6 +224,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
 
+	if cfg.Metrics == nil {
+		cfg.Metrics = domain.NopMetrics{}
+	}
+
 	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
 	api := humago.New(mux, humaCfg)
 
@@ -271,9 +280,19 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if cfg.Sharkfin.BaseURL == "" {
 			if sharkfinSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Sharkfin); err == nil {
 				chatAdapter = sharkfininfra.New(sharkfinSvc.BaseURL, cfg.ServiceToken)
+				watchSharkfin(cfg, chatAdapter)
 				registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
 			} else {
 				log.Warn("sharkfin not found in Pylon, chat disabled", "err", err)
+				if cfg.Health != nil {
+					// Flow asks Pylon only once. A Pylon that has no
+					// Sharkfin is a valid setup, one that fails is not.
+					res := CheckResult{Severity: SeverityOK, Message: "not registered in Pylon when Flow started; chat is off"}
+					if !errors.Is(err, pylonclient.ErrNotFound) {
+						res = CheckResult{Severity: SeverityWarning, Message: "Pylon did not answer when Flow started; chat is off until Flow restarts"}
+					}
+					cfg.Health.RegisterBootCheck("sharkfin", func(context.Context) CheckResult { return res })
+				}
 			}
 		}
 	}
@@ -281,11 +300,17 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer startupCancel()
 		chatAdapter = sharkfininfra.NewWithConfig(cfg.Sharkfin)
+		watchSharkfin(cfg, chatAdapter)
 		registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
 		log.Info("sharkfin chat enabled", "mtls", cfg.Sharkfin.ClientCertFile != "", "api_key", cfg.Sharkfin.APIKey != "")
 	}
 
-	svc := workflow.New(cfg.Store, identityProvider).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel)
+	if p, ok := cfg.Workers.(domain.RuntimeProber); ok && cfg.Health != nil {
+		cfg.Health.RegisterBackgroundCheck("nexus", nexusCheck(p))
+	}
+
+	svc := workflow.New(cfg.Store, identityProvider).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel).
+		WithMetrics(cfg.Metrics).WithLoops(cfg.Loops)
 	if principals != nil {
 		svc = svc.WithPrincipals(principals)
 	}
@@ -400,13 +425,19 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		WakeTTL:       cfg.WakeTTL,
 		TickInterval:  cfg.ScheduleTickInterval,
 		WebhookSigner: cfg.ScheduleWebhookSigner,
+		Metrics:       cfg.Metrics,
+		Loops:         cfg.Loops,
 	}
 	if cfg.Store != nil {
 		scheduleCfg.Items = scheduleWorkItems{Store: cfg.Store, svc: svc}
 	}
 	scheduleSvc := schedules.New(scheduleCfg)
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
-	if cfg.BackgroundCtx != nil && cfg.ScheduleTickInterval >= 0 && cfg.Store != nil {
+	switch {
+	case cfg.BackgroundCtx == nil || cfg.Store == nil:
+	case cfg.ScheduleTickInterval < 0:
+		cfg.Loops.Add(liveness.Schedules, 0, 0)
+	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
 
@@ -464,6 +495,14 @@ func logFlowCommand(cmd *FlowCommand) {
 	log.Info("sharkfin flow command received", "action", cmd.Action, "work_item", cmd.WorkItemID, "from", cmd.FromAgent, "channel", cmd.Channel)
 }
 
+// watchSharkfin checks and counts Sharkfin outages.
+func watchSharkfin(cfg ServerConfig, a *sharkfininfra.Adapter) {
+	a.OnPostFailed(func() { cfg.Metrics.NotificationFailed(domain.NotifySharkfin) })
+	if cfg.Health != nil {
+		cfg.Health.RegisterBackgroundCheck("sharkfin", sharkfinCheck(a.Probe))
+	}
+}
+
 // registerSharkfin registers Flow as a Sharkfin service bot and, when Flow
 // is reachable, its webhook. Failures only disable inbound chat events.
 func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBaseURL string) {
@@ -501,6 +540,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WebhookBaseURL:          cfg.WebhookBaseURL,
 		Health:                  cfg.Health,
 		Store:                   cfg.Store,
+		Metrics:                 cfg.Metrics,
+		Loops:                   cfg.Loops,
 		Runtime:                 cfg.Runtime,
 		BotKeysDir:              cfg.BotKeysDir,
 		Dispatcher:              cfg.Dispatcher,

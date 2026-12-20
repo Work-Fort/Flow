@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // The rules engine runs instance rules (domain.InstanceRule): when a trigger event
@@ -237,6 +238,7 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 }
 
 func (s *Service) auditRuleSkipped(ctx context.Context, inst *domain.WorkflowInstance, rule string, ev ruleEvent, reason string) {
+	s.metrics.RuleRun(domain.RunSkipped)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventRuleSkipped, AgentID: ruleActor(inst), WorkflowID: inst.ID,
 		Payload: mustMarshalJSON(map[string]any{"rule": rule, "event_id": ev.ID, "trigger": ev.Trigger, "reason": reason})})
 }
@@ -338,11 +340,13 @@ func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j 
 	}
 	if failed {
 		run.Status, run.Error = domain.RuleRunFailed, reason
+		s.metrics.RuleRun(domain.RunFailed)
 		payload["error"] = reason
 		log.Error("rule run failed", "instance", inst.ID, "rule", j.rule.Key, "event", run.EventID, "err", reason)
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventRuleRunFailed, AgentID: ruleActor(inst), WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
 	} else {
 		run.Status, run.Error = domain.RuleRunSucceeded, ""
+		s.metrics.RuleRun(domain.RunSucceeded)
 		log.Info("rule run succeeded", "instance", inst.ID, "rule", j.rule.Key, "event", run.EventID, "work_items", run.ItemIDs)
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventRuleRunSucceeded, AgentID: ruleActor(inst), WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
 	}
@@ -883,6 +887,7 @@ func (s *Service) emitGateRuleEvent(ctx context.Context, inst *domain.WorkflowIn
 // ctx ends: each rule at most once per cron slot. Slots before the call
 // never fire.
 func (s *Service) RunRuleSchedules(ctx context.Context, interval time.Duration) {
+	s.loops.Add(liveness.RuleSchedules, interval, liveness.DefaultGrace)
 	if interval <= 0 {
 		return
 	}
@@ -897,6 +902,7 @@ func (s *Service) RunRuleSchedules(ctx context.Context, interval time.Duration) 
 		}
 		to := time.Now().UTC()
 		s.FireRuleSchedules(ctx, from, to)
+		s.loops.Beat(liveness.RuleSchedules)
 		from = to
 	}
 }

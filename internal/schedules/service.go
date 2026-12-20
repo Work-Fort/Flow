@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
 
@@ -65,6 +66,10 @@ type Config struct {
 	// Items lets schedules create work items and be bound to one; nil
 	// refuses such schedules.
 	Items WorkItems
+	// Metrics counts runs and failed webhook deliveries; nil counts nothing.
+	Metrics domain.MetricsRecorder
+	// Loops, when set, tracks the ticks of Run.
+	Loops *liveness.Loops
 }
 
 // Service manages schedules and agent wakes.
@@ -97,6 +102,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = domain.NopMetrics{}
 	}
 	return &Service{cfg: cfg}
 }
@@ -220,9 +228,11 @@ func (s *Service) EnqueueWake(ctx context.Context, m *flowv1.AgentWake) (*domain
 func (s *Service) Run(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.TickInterval)
 	defer tick.Stop()
+	s.cfg.Loops.Add(liveness.Schedules, s.cfg.TickInterval, 2*liveness.DefaultGrace)
 	var lastPurge time.Time
 	for {
 		s.Tick(ctx)
+		s.cfg.Loops.Beat(liveness.Schedules)
 		if now := s.cfg.Now(); now.Sub(lastPurge) >= s.cfg.PurgeInterval {
 			lastPurge = now
 			s.Purge(ctx)
@@ -261,6 +271,7 @@ func (s *Service) Tick(ctx context.Context) int {
 	for _, sc := range due {
 		ok, err := s.fire(ctx, sc, now)
 		if err != nil {
+			s.cfg.Metrics.ScheduleRun(domain.RunFailed)
 			log.Warn("schedules: fire", "schedule", sc.ID, "err", err)
 			continue
 		}
@@ -341,6 +352,7 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 
 	if run.failed {
 		// The target instance is gone: this run fails, the schedule stays.
+		s.cfg.Metrics.ScheduleRun(domain.RunFailed)
 		log.Warn("schedules: run failed", "schedule", sc.ID, "instance", run.instanceID, "reason", why)
 		s.audit(ctx, domain.AuditEventScheduleDeliveryFailed, sc, run, map[string]string{"error": why})
 		return false, nil
@@ -348,6 +360,7 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 	if fireIt && sc.WorkItem != nil {
 		item, err := s.createItem(ctx, sc, run.instanceID, dueAt, now)
 		if err != nil {
+			s.cfg.Metrics.ScheduleRun(domain.RunFailed)
 			log.Warn("schedules: work item not created", "schedule", sc.ID, "instance", run.instanceID, "err", err)
 			s.audit(ctx, domain.AuditEventScheduleDeliveryFailed, sc, run, map[string]string{"error": "create work item: " + err.Error()})
 			return false, nil
@@ -371,10 +384,11 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 		}
 	}
 
-	ty := domain.AuditEventScheduleFired
+	ty, result := domain.AuditEventScheduleFired, domain.RunSucceeded
 	if !fireIt {
-		ty = domain.AuditEventScheduleSuppressed
+		ty, result = domain.AuditEventScheduleSuppressed, domain.RunSkipped
 	}
+	s.cfg.Metrics.ScheduleRun(result)
 	s.audit(ctx, ty, sc, run, map[string]string{"reason": why})
 	if fireIt && IsWebhookTarget(sc.Target) {
 		s.deliver(ctx, sc, now)
@@ -430,6 +444,7 @@ func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryTimeout)
 		defer cancel()
 		if err := s.post(ctx, signer, target, body, time.Now()); err != nil {
+			s.cfg.Metrics.NotificationFailed(domain.NotifyWebhook)
 			log.Warn("schedules: webhook delivery failed", "schedule", schedID, "err", err)
 			payload, _ := json.Marshal(map[string]string{"schedule_id": schedID, "error": err.Error()})
 			_ = s.cfg.Store.RecordAuditEvent(ctx, &domain.AuditEvent{

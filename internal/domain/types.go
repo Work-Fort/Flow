@@ -384,6 +384,13 @@ const (
 	AuditEventGateCardDenied AuditEventType = "gate_card_denied"
 )
 
+// WorkerLifecycleEvents lists the audit events that make up a worker's
+// history.
+var WorkerLifecycleEvents = []AuditEventType{
+	AuditEventWorkerSpawned, AuditEventWorkerSpawnFailed, AuditEventWorkerSpawnQueued, AuditEventWorkerTornDown,
+	AuditEventWorkerExited, AuditEventWorkerReaped, AuditEventWorkerRestarted, AuditEventWorkerStopped,
+}
+
 // AuditEvent is a single durable record of an agent-pool lifecycle
 // transition. Flow is the legal audit primary; Sharkfin transcripts are
 // a human-readable derivation.

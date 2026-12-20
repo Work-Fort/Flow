@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // DefaultGitHubEventsInterval is how often opted-in instances read their
@@ -33,6 +34,8 @@ const (
 // RunGitHubEvents reads the upstream event feeds of every opted-in instance
 // until ctx ends. An instance opts in with "events": true in its github config.
 func (s *Service) RunGitHubEvents(ctx context.Context, interval time.Duration) {
+	// Each instance read is a tick, so one read is the longest silence.
+	s.loops.Add(liveness.GitHubEvents, interval, 2*githubEventsPollTimeout)
 	if interval <= 0 {
 		return
 	}
@@ -54,6 +57,7 @@ func (s *Service) RunGitHubEvents(ctx context.Context, interval time.Duration) {
 				log.Warn("github events: poll stopped; will retry from the same event", "instance", id, "err", err)
 			}
 		}
+		s.loops.Beat(liveness.GitHubEvents)
 		select {
 		case <-ctx.Done():
 			return
@@ -87,6 +91,7 @@ func (s *Service) PollGitHubEvents(ctx context.Context) map[string]error {
 		pctx, cancel := context.WithTimeout(ctx, githubEventsPollTimeout)
 		out[inst.ID] = s.readGitHubEvents(pctx, inst)
 		cancel()
+		s.loops.Beat(liveness.GitHubEvents)
 	}
 	return out
 }

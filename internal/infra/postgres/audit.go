@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 const auditCols = "id, occurred_at, event_type, agent_id, agent_name, workflow_id, role, project, lease_expires_at, payload"
@@ -163,6 +164,15 @@ func (s *Store) PruneAuditEvents(ctx context.Context, project string, before tim
 		return 0, fmt.Errorf("prune audit_events rows affected: %w", err)
 	}
 	return n, nil
+}
+
+// CountRunningWorkers implements domain.AuditEventStore.
+func (s *Store) CountRunningWorkers(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, sqlquery.RunningWorkersSQL(`(payload->>'work_item_id')`))
+	if err != nil {
+		return nil, fmt.Errorf("count running workers: %w", err)
+	}
+	return sqlquery.ScanCounts(rows)
 }
 
 func scanAuditEvents(rows *sql.Rows) ([]*domain.AuditEvent, error) {

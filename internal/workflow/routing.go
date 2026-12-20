@@ -363,7 +363,7 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 	}
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
 	p.ExhaustedCandidate = route.CandidateID
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerExited, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.recordWorkerDeath(ctx, inst, domain.AuditEventWorkerExited, p)
 	log.Warn("worker's account used up its quota; failing over", "work_item", item.ID, "candidate", route.CandidateID, "excluded", len(excluded), "waits", cause != nil)
 	s.spawnQueued(ctx, inst, q, "", cause)
 	if cause == nil {

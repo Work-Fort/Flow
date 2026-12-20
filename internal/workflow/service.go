@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // Service executes workflow operations against a domain.Store.
@@ -36,6 +37,10 @@ type Service struct {
 	principals domain.PrincipalDirectory
 	// media: see WithMedia.
 	media *MediaConfig
+	// metrics: see WithMetrics.
+	metrics domain.MetricsRecorder
+	// loops: see WithLoops.
+	loops *liveness.Loops
 }
 
 // CurrentStepID returns the step work item id is at.
@@ -50,12 +55,28 @@ func (s *Service) CurrentStepID(ctx context.Context, id string) (string, error) 
 // New creates a new Service. identity and chat may each be nil — if so,
 // role checks and chat notifications are skipped respectively.
 func New(store domain.Store, identity domain.IdentityProvider) *Service {
-	return &Service{store: store, identity: identity, handIns: handInNotices{retryDelays: handInRetryDelays}}
+	return &Service{store: store, identity: identity, metrics: domain.NopMetrics{}, handIns: handInNotices{retryDelays: handInRetryDelays}}
 }
 
 // WithChat sets the optional ChatProvider. Returns s for chaining.
 func (s *Service) WithChat(chat domain.ChatProvider) *Service {
 	s.chat = chat
+	return s
+}
+
+// WithMetrics counts rule runs and worker exits on m; nil keeps them
+// uncounted. Returns s for chaining.
+func (s *Service) WithMetrics(m domain.MetricsRecorder) *Service {
+	if m != nil {
+		s.metrics = m
+	}
+	return s
+}
+
+// WithLoops registers the service's background loops in l when they start.
+// Returns s for chaining.
+func (s *Service) WithLoops(l *liveness.Loops) *Service {
+	s.loops = l
 	return s
 }
 
