@@ -34,6 +34,7 @@ Rules are set through `flow config apply` (`pkg/config`), or the REST API:
 `rules` and `accepts_items_from` on `POST /v1/instances` and
 `PATCH /v1/instances/{id}` (omitted: unchanged; a list, even empty, replaces
 them). `GET /v1/instances/{id}/rule-runs` lists the latest runs.
+Without `work_item:read`, their `event_id`, `error` and `item_ids` are left out.
 
 ## Triggers
 

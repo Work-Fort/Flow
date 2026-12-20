@@ -552,6 +552,13 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get instance failed: %v", err)), nil
 			}
+			result := map[string]any{"instance": inst}
+			// Work items need work_item:read; instance:read alone gets the
+			// instance without them, and is told so.
+			if deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveInstanceProject(ctx, id)) != nil {
+				result["work_items_omitted"] = "work items are not shown: work_item:read is required"
+				return jsonResult(result)
+			}
 			items, err := deps.Store.ListWorkItems(ctx, id, "", "", "")
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list work items failed: %v", err)), nil
@@ -560,10 +567,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			for _, item := range items {
 				byStep[item.CurrentStepID] = append(byStep[item.CurrentStepID], item)
 			}
-			result := map[string]any{
-				"instance": inst,
-				"by_step":  byStep,
-			}
+			result["by_step"] = byStep
 			return jsonResult(result)
 		},
 	)

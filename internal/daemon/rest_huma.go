@@ -674,10 +674,17 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		// A run's item IDs are work item data, and its event ID and error can
+		// name items too: they need work_item:read as well.
+		canItems := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.ID)) == nil
 		out := make([]ruleRunResponse, 0, len(runs))
 		for _, r := range runs {
-			out = append(out, ruleRunResponse{RuleKey: r.RuleKey, EventID: r.EventID, Trigger: r.Trigger, Status: r.Status,
-				Attempts: r.Attempts, Error: r.Error, Depth: r.Depth, ItemIDs: r.ItemIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
+			eventID, errText, itemIDs := r.EventID, r.Error, r.ItemIDs
+			if !canItems {
+				eventID, errText, itemIDs = "", "", []string{}
+			}
+			out = append(out, ruleRunResponse{RuleKey: r.RuleKey, EventID: eventID, Trigger: r.Trigger, Status: r.Status,
+				Attempts: r.Attempts, Error: errText, Depth: r.Depth, ItemIDs: itemIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
 		}
 		return &RuleRunListOutput{Body: out}, nil
 	})
