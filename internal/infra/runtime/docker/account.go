@@ -151,9 +151,48 @@ func (d *Driver) checkBinds(mounts []mount) error {
 	return nil
 }
 
+// libpodVersionHeader is in Podman's answers, and never in Docker's.
+const libpodVersionHeader = "Libpod-API-Version"
+
+func (d *Driver) isPodman(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, engineRequestTimeout)
+	defer cancel()
+	resp, err := d.engine.stream(ctx, http.MethodGet, "/_ping", nil, "", nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	return resp.Header.Get(libpodVersionHeader) != "", nil
+}
+
+// checkFolderExists fails if the folder of a bind mount is not on the host and
+// the engine is Podman. Docker refuses to create a container with such a mount,
+// but Podman's Docker API makes the folder. That would belong to root, so the
+// keeper could not write the sign-in to it. Podman's own API refuses as well, so it
+// is asked with a container that is never started.
+func (d *Driver) checkFolderExists(ctx context.Context, image string, m mount) error {
+	if podman, err := d.isPodman(ctx); err != nil || !podman {
+		return err
+	}
+	name := "workfort-account-check-" + strings.ToLower(rand.Text())
+	d.tests.Store(name, nil) // the sweep of provider tests removes leftovers
+	defer d.cleanUpTest(ctx, name, false)
+	err := d.engine.post(ctx, "/v4.0.0/libpod/containers/create", nil, map[string]any{
+		"name": name, "image": image,
+		"labels":   map[string]string{labelLocal: "1", labelProviderTest: name},
+		"cap_drop": []string{"NET_RAW", "NET_ADMIN"}, "no_new_privileges": true,
+		"mounts": []map[string]any{{"type": "bind", "source": m.Source, "destination": m.Target, "options": []string{"ro", "rbind"}}},
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("check folder %s: %w", m.Source, err)
+	}
+	return nil
+}
+
 // accountError turns an engine error about a missing account folder into an
-// AccountSignInError. Docker reports it when the container is created, Podman
-// may only do so when it starts. Both name the folder.
+// AccountSignInError. Docker reports it when the container is created, Podman in
+// checkFolderExists, or when the container starts if the folder went away since.
+// All name the folder.
 func (d *Driver) accountError(a *domain.WorkerAccount, err error) error {
 	if a == nil || err == nil {
 		return err

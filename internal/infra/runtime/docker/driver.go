@@ -453,6 +453,14 @@ func (d *Driver) createContainer(ctx context.Context, name string, body createCo
 	}
 	body.HostConfig.CapDrop = []string{"NET_RAW", "NET_ADMIN"}
 	body.HostConfig.SecurityOpt = []string{"no-new-privileges"}
+	for _, m := range body.HostConfig.Mounts {
+		if m.Type != "bind" {
+			continue
+		}
+		if err := d.checkFolderExists(ctx, body.Image, m); err != nil {
+			return "", err
+		}
+	}
 	var created struct {
 		ID string `json:"Id"`
 	}
@@ -656,10 +664,35 @@ func (d *Driver) forceRemove(ctx context.Context, name string) error {
 }
 
 func (d *Driver) removeVolume(ctx context.Context, name string) error {
-	if err := d.engine.delete(ctx, "/volumes/"+name, nil); err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if err := d.deleteVolume(ctx, name); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return fmt.Errorf("remove volume %s: %w", name, err)
 	}
 	return nil
+}
+
+// volumeLabels returns the labels of the volume with exactly this name. Podman
+// also answers with a volume whose name only begins with it.
+func (d *Driver) volumeLabels(ctx context.Context, name string) (map[string]string, error) {
+	var found struct {
+		Name   string            `json:"Name"`
+		Labels map[string]string `json:"Labels"`
+	}
+	if err := d.engine.get(ctx, "/volumes/"+name, nil, &found); err != nil {
+		return nil, err
+	}
+	if found.Name != name {
+		return nil, fmt.Errorf("no volume %s, only %s: %w", name, found.Name, domain.ErrNotFound)
+	}
+	return found.Labels, nil
+}
+
+// deleteVolume removes the volume with exactly this name. Without the look-up,
+// Podman would remove another volume whose name begins with it.
+func (d *Driver) deleteVolume(ctx context.Context, name string) error {
+	if _, err := d.volumeLabels(ctx, name); err != nil {
+		return err
+	}
+	return d.engine.delete(ctx, "/volumes/"+name, nil)
 }
 
 func (d *Driver) inspect(ctx context.Context, container string) (containerInfo, error) {
