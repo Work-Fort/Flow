@@ -276,6 +276,28 @@ func (a *AuthzService) ReadableInstances(ctx context.Context, capability string,
 	return out
 }
 
+// ReadableWorkItems returns the items whose instance's project the caller may
+// read. An item whose instance or project cannot be loaded is checked against
+// the empty reference, which only "*" rules match.
+func (a *AuthzService) ReadableWorkItems(ctx context.Context, items []*domain.WorkItem) []*domain.WorkItem {
+	if a == nil || !a.PolicyActive() {
+		return items
+	}
+	allowed := map[string]bool{}
+	out := make([]*domain.WorkItem, 0, len(items))
+	for _, w := range items {
+		ok, seen := allowed[w.InstanceID]
+		if !seen {
+			ok = a.Authorize(ctx, "work_item:read", a.ResolveInstanceProject(ctx, w.InstanceID)) == nil
+			allowed[w.InstanceID] = ok
+		}
+		if ok {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 // requireIdentity is RequireIdentity as a Huma 403 error.
 func requireIdentity(ctx context.Context, authz *AuthzService) error {
 	if err := authz.RequireIdentity(ctx); err != nil {

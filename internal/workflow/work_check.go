@@ -191,6 +191,12 @@ func authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.Work
 // refuseItemWorker returns domain.ErrPermissionDenied when the authenticated
 // caller, or the actor they name, is item's own worker, or when Flow cannot
 // tell. action completes "the item's own worker cannot ...".
+//
+// The worker is known by worker_identity and by local workers' names, which
+// work_item:write cannot change; the item's current assignee is refused too.
+// Earlier assignees are deliberately not: assignment says who should act next,
+// not who did the work, and anyone with work_item:write could otherwise block a
+// Lead for good by assigning them the item once.
 func refuseItemWorker(inst *domain.WorkflowInstance, item *domain.WorkItem, callerIDs []string, actorID, action string) error {
 	if len(callerIDs) == 0 {
 		return fmt.Errorf("%w: an authenticated caller is required to %s", domain.ErrPermissionDenied, action)
