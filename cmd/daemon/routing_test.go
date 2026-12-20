@@ -67,20 +67,22 @@ func TestInjectRouting(t *testing.T) {
 func TestInjectRouting_LocalAccounts(t *testing.T) {
 	stored := &domain.LocalSettings{Peers: map[string]domain.LocalPeer{"hive": {BaseURL: "http://hive:17000", AdminKey: "hive-admin"}}}
 	for name, tc := range map[string]struct {
-		runtime, dir string
-		stored       *domain.LocalSettings
-		want         bool
+		runtime, dir, login string
+		stored              *domain.LocalSettings
+		want                bool
 	}{
-		"seeded Hive":      {"local", "/srv/auth-keeper", stored, true},
-		"no keeper folder": {"local", "", stored, false},
-		"no Hive":          {"local", "/srv/auth-keeper", nil, false},
-		"cluster":          {"nexus", "/srv/auth-keeper", stored, false},
+		"seeded Hive":       {"local", "/srv/auth-keeper", "", stored, true},
+		"login keeper only": {"local", "", "/srv/login-keeper", stored, true},
+		"no keeper folder":  {"local", "", "", stored, false},
+		"no Hive":           {"local", "/srv/auth-keeper", "", nil, false},
+		"cluster":           {"nexus", "/srv/auth-keeper", "/srv/login-keeper", stored, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Cleanup(viper.Reset)
 			viper.Reset()
 			viper.Set("worker-runtime", tc.runtime)
 			viper.Set("local-auth-keeper-dir", tc.dir)
+			viper.Set("local-login-keeper-dir", tc.login)
 			var cfg flowDaemon.ServerConfig
 			if err := injectRouting(&cfg, "svc", tc.stored); err != nil || (cfg.WorkerDefaults.Routing != nil) != tc.want {
 				t.Errorf("routing = %+v, %v; want %v", cfg.WorkerDefaults.Routing, err, tc.want)

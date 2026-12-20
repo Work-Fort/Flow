@@ -40,14 +40,18 @@ const (
 	runtimeNative = "native" // adjutant-native, which API-key providers need
 )
 
-// workerRuntime is adjutant-native for API-key providers and Hive's accounts. Sign-in providers run
+// workerRuntime is adjutant-native for API-key providers and Hive's native accounts. Sign-in providers and
+// Hive's login accounts run
 // the vendor's CLI under adjutant-acp, like workers without a provider.
 func workerRuntime(spec domain.WorkerSpec) string {
 	return agentRuntime(spec.AgentProvider, spec.SignIn, spec.Account)
 }
 
 func agentRuntime(provider string, signIn *domain.WorkerSignIn, account *domain.WorkerAccount) string {
-	if account != nil || (provider != "" && signIn == nil) {
+	if account != nil {
+		return accountRuntime(account)
+	}
+	if provider != "" && signIn == nil {
 		return runtimeNative
 	}
 	return runtimeACP

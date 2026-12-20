@@ -18,12 +18,65 @@ const (
 	AuthTokenFile = "access-token"
 )
 
+// AccountKind says how a local worker uses an account from Hive: which program
+// it runs, and which file in the account's folder is its sign-in. Login kinds
+// (Antigravity) run under adjutant-acp and have their folders in
+// the login keeper's parent folder; the others, under adjutant-native, in the
+// auth keeper's.
+type AccountKind struct {
+	// Harness is the harness of Hive's dispatch profile; "" for adjutant-native.
+	Harness string
+	// File is the sign-in file in the account's folder.
+	File string
+	// Login is true for the kinds of the login keeper.
+	Login bool
+}
+
+// NativeAccountKind is the kind of ChatGPT and every other adjutant-native account.
+var NativeAccountKind = AccountKind{File: AuthTokenFile}
+
+// loginAccountKinds is the one table of the kinds that run under adjutant-acp
+// with the login keeper's folder. Anything not in it is not delivered.
+var loginAccountKinds = []AccountKind{
+	{Harness: "agy", File: "antigravity-oauth-token", Login: true},
+}
+
+// AccountKindOf returns the kind of a candidate's profile, or false if Flow
+// cannot deliver it to a local worker.
+func AccountKindOf(p CandidateProfile) (AccountKind, bool) {
+	switch p.Runtime {
+	case "", "native", "adjutant-native":
+		return NativeAccountKind, true
+	case "adjutant-acp":
+		if p.Harness == "" {
+			return AccountKind{}, false
+		}
+		return AccountKindByHarness(p.Harness)
+	}
+	return AccountKind{}, false
+}
+
+// AccountKindByHarness returns the kind with this harness; "" is the native kind.
+func AccountKindByHarness(harness string) (AccountKind, bool) {
+	if harness == "" {
+		return NativeAccountKind, true
+	}
+	for _, k := range loginAccountKinds {
+		if k.Harness == harness {
+			return k, true
+		}
+	}
+	return AccountKind{}, false
+}
+
 // WorkerAccount is the account, from Hive, that a local worker or persistent
 // agent runs on. The runtime mounts only this account's sign-in folder,
 // read-only, at AuthShareDir/<CredentialRef>.
 type WorkerAccount struct {
 	CandidateID   string
 	CredentialRef string
+	// Harness is the account kind's (see AccountKind); "" for adjutant-native.
+	Harness string
 	// RejectedAt is when a worker found that the account's sign-in does not
 	// work; zero if none did. Only a newer token is worth another try.
 	RejectedAt time.Time
@@ -100,9 +153,12 @@ func (e *AccountSignInError) Error() string {
 // are revoked again. An error from choose is returned as it is, and
 // *AccountSignInError means that no account is signed in.
 type AccountLauncher interface {
-	// UsesAccounts reports whether the runtime knows where the sign-in folders
+	// UsesAccounts reports whether the runtime knows where any sign-in folders
 	// are.
 	UsesAccounts() bool
+	// AccountSetting returns the setting that names the parent folder of kind's
+	// accounts, and whether it is set.
+	AccountSetting(kind AccountKind) (flag string, set bool)
 	// SpawnWorkerWithAccount is SpawnWorker with choose. It returns the spec
 	// that was started. A running worker is returned without calling choose,
 	// with its account in the handle and base as the spec.

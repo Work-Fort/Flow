@@ -25,7 +25,20 @@ import (
 // between two checks.
 const accountRetryInterval = time.Minute
 
-var errNoAccountImage = fmt.Errorf("%w: no worker image for accounts from Hive; set --local-native-worker-image", domain.ErrValidation)
+// errNoAccountImage says which image setting an account kind needs.
+func errNoAccountImage(kind domain.AccountKind) error {
+	flag := "--local-native-worker-image"
+	if kind.Login {
+		flag = "--local-worker-image"
+	}
+	return fmt.Errorf("%w: no worker image for accounts from Hive; set %s", domain.ErrValidation, flag)
+}
+
+// candidateKind returns the kind of a candidate that undeliverable accepted.
+func candidateKind(c domain.RoutingCandidate) domain.AccountKind {
+	k, _ := domain.AccountKindOf(c.Profile)
+	return k
+}
 
 // accountLauncher returns the launcher if local workers get Hive's accounts,
 // and nil otherwise.
@@ -62,7 +75,8 @@ type localAccounts struct {
 
 // hiveAccounts asks Hive for an agent's candidates and drops those whose
 // credential Flow cannot deliver to a local worker: for now, everything but the
-// keeper's sign-in folders for adjutant-native.
+// keepers' sign-in folders: for adjutant-native, and for Claude and
+// Antigravity under adjutant-acp.
 func (s *Service) hiveAccounts(ctx context.Context, agent, model string) (localAccounts, error) {
 	set, err := s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
 	if err != nil {
@@ -70,7 +84,7 @@ func (s *Service) hiveAccounts(ctx context.Context, agent, model string) (localA
 	}
 	a := localAccounts{set: set}
 	for _, c := range set.Candidates {
-		if reason := undeliverable(c); reason != "" {
+		if reason := undeliverable(s.accountLauncher(), c); reason != "" {
 			log.Warn("account from Hive skipped", "agent", agent, "candidate", c.ID, "reason", reason)
 			continue
 		}
@@ -80,21 +94,28 @@ func (s *Service) hiveAccounts(ctx context.Context, agent, model string) (localA
 }
 
 // undeliverable says why a local worker cannot run on a candidate, or returns
-// "" if it can.
-func undeliverable(c domain.RoutingCandidate) string {
-	switch {
-	case c.CredentialSource != domain.CredentialSourceAuthShare:
+// "" if it can. al may be nil.
+func undeliverable(al domain.AccountLauncher, c domain.RoutingCandidate) string {
+	if c.CredentialSource != domain.CredentialSourceAuthShare {
 		return fmt.Sprintf("local workers cannot get credentials from %q yet", c.CredentialSource)
-	case !slices.Contains([]string{"", "native", "adjutant-native"}, c.Profile.Runtime):
-		return fmt.Sprintf("local workers cannot use a sign-in folder with runtime %q", c.Profile.Runtime)
-	case !domain.ValidCredentialRef(c.Profile.CredentialRef):
+	}
+	kind, ok := domain.AccountKindOf(c.Profile)
+	if !ok {
+		return fmt.Sprintf("local workers cannot use a sign-in folder with runtime %q and harness %q", c.Profile.Runtime, c.Profile.Harness)
+	}
+	if !domain.ValidCredentialRef(c.Profile.CredentialRef) {
 		return fmt.Sprintf("credential_ref %q is not a valid folder name", c.Profile.CredentialRef)
+	}
+	if al != nil {
+		if flag, set := al.AccountSetting(kind); !set {
+			return fmt.Sprintf("%s is not set, and this account's folder is below it", flag)
+		}
 	}
 	return ""
 }
 
 func workerAccount(c domain.RoutingCandidate, skipped domain.SignInShares) *domain.WorkerAccount {
-	return &domain.WorkerAccount{CandidateID: c.ID, CredentialRef: c.Profile.CredentialRef, RejectedAt: skipped[c.Profile.CredentialRef]}
+	return &domain.WorkerAccount{CandidateID: c.ID, CredentialRef: c.Profile.CredentialRef, Harness: candidateKind(c).Harness, RejectedAt: skipped[c.Profile.CredentialRef]}
 }
 
 // ranked puts the candidate that routing selects first and keeps Hive's order
@@ -165,8 +186,8 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 	for i, c := range order {
 		spec := s.workerSpec(cfg, inst, item, nil)
 		copyRequest(&spec, base)
-		if spec.Image = s.accountImage(cfg); spec.Image == "" {
-			return nil, errNoAccountImage
+		if spec.Image = s.accountImage(cfg, candidateKind(c)); spec.Image == "" {
+			return nil, errNoAccountImage(candidateKind(c))
 		}
 		spec.Env = accountEnv(spec.Env, c)
 		spec.HostGateway = true
@@ -194,14 +215,29 @@ func accountRequest(cfg runtimeInstanceConfig, item *domain.WorkItem) (agent, mo
 	return cmp.Or(strings.TrimSpace(cfg.RoutingAgent), domain.LocalWorkerPrincipal(item.ID)), cmp.Or(model, strings.TrimSpace(cfg.AgentModel))
 }
 
-func (s *Service) accountImage(cfg runtimeInstanceConfig) string {
-	return cmp.Or(strings.TrimSpace(cfg.Image), s.workers.defaults.AgentProviders.APIImage)
+// accountImage returns the image of an account's worker: an instance's own
+// image, else adjutant-native's for native accounts and Flow's sign-in
+// providers' (adjutant-acp, --local-worker-image) for login accounts.
+func (s *Service) accountImage(cfg runtimeInstanceConfig, kind domain.AccountKind) string {
+	image := s.workers.defaults.AgentProviders.APIImage
+	if kind.Login {
+		image = s.workers.defaults.Image
+	}
+	return cmp.Or(strings.TrimSpace(cfg.Image), image)
 }
 
 // accountEnv returns env with the settings of adjutant-native for an account.
 // It finds the token through the credential_ref in the profile.
 func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]string {
 	env = profileEnv(env, c)
+	if candidateKind(c).Login {
+		// Nothing may make the program write a sign-in of its own, whether the
+		// operator, the instance or a wake spec set it. The profile decides the
+		// mode (profileEnv dropped ADJUTANT_ACP_MODE).
+		for _, k := range domain.SignInStrippedEnv {
+			delete(env, k)
+		}
+	}
 	env["ADJUTANT_LOCAL_MODE"] = "true"
 	return env
 }
@@ -307,7 +343,7 @@ func (s *Service) signInWaitOver(ctx context.Context, q *domain.QueuedSpawn, cfg
 			continue
 		}
 		checked[c.Profile.CredentialRef] = true
-		ok, err := s.accountLauncher().AccountSignedIn(ctx, s.accountImage(cfg), *workerAccount(c, q.SignInShares))
+		ok, err := s.accountLauncher().AccountSignedIn(ctx, s.accountImage(cfg, candidateKind(c)), *workerAccount(c, q.SignInShares))
 		if err != nil {
 			log.Warn("account sign-in not checked; will retry", "work_item", q.WorkItemID, "candidate", c.ID, "err", err)
 		}

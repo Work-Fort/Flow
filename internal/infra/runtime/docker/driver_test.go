@@ -4,6 +4,7 @@ package docker
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -66,7 +67,9 @@ type fakeEngine struct {
 	strictVolumes bool
 	// host maps the folders on the host to the token file in them, nil if there
 	// is none. lateBinds reports a missing folder at the start, like Podman.
-	host      map[string]*fileStat
+	host map[string]*fileStat
+	// hostFile is the name of that file by folder; access-token if absent.
+	hostFile  map[string]string
 	lateBinds bool
 }
 
@@ -249,8 +252,9 @@ func (f *fakeEngine) handler() http.Handler {
 	}))
 	mux.HandleFunc("HEAD /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
 		for _, m := range c.body.HostConfig.Mounts {
-			if tok := f.host[m.Source]; tok != nil && r.URL.Query().Get("path") == m.Target+"/access-token" {
-				b, _ := json.Marshal(map[string]any{"name": "access-token", "size": tok.Size, "mode": 0o440, "mtime": tok.Mtime, "linkTarget": ""})
+			name := cmp.Or(f.hostFile[m.Source], "access-token")
+			if tok := f.host[m.Source]; tok != nil && r.URL.Query().Get("path") == m.Target+"/"+name {
+				b, _ := json.Marshal(map[string]any{"name": name, "size": tok.Size, "mode": 0o440, "mtime": tok.Mtime, "linkTarget": ""})
 				w.Header().Set(pathStatHeader, base64.StdEncoding.EncodeToString(b))
 				return
 			}

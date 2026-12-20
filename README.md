@@ -58,7 +58,8 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-openai-worker-image` | Deprecated: fallback for `--local-native-worker-image` when that is unset. |
 | `--local-worker-image` | Image of all other workers (`adjutant-acp`). |
 | `--local-model-credentials-file` | Model credentials copied into each worker. Switches agent providers off, see below. |
-| `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive). |
+| `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive), except Antigravity. |
+| `--local-login-keeper-dir` | The login keeper's folder on the host (`FLOW_LOCAL_LOGIN_KEEPER_DIR`), only for Antigravity accounts from Hive. Workers run the `--local-worker-image`. Must not be, or lie inside or around, `--local-auth-keeper-dir`. |
 
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
@@ -441,18 +442,36 @@ flow daemon --worker-runtime=local --local-auth-keeper-dir /home/me/.local/state
 This is the path **on the host**, because the engine does the mount. It is not a path inside Flow's own container. Flow
 asks the Hive at `--hive-url`, or else the seeded one. Without the setting, nothing changes.
 
+Antigravity accounts have a folder of their own, so that the programs of the login keeper cannot read the
+ChatGPT sign-ins and API keys in the first one: `--local-login-keeper-dir` (`FLOW_LOCAL_LOGIN_KEEPER_DIR`). Each setting
+works without the other. An account whose setting is missing is skipped with a warning that names it, and Flow never
+looks in the other folder. The daemon refuses to start when both name the same folder, or one lies inside the other
+(whole path elements are compared: `/a/keeper` and `/a/keeper2` are fine).
+
 - **Choice.** Flow mints the worker's keys, asks Hive for the worker's accounts (`local-worker-<work item>`, or the
   agent's ID; an instance's `routing_agent` replaces it for workers), and then starts the container. If the start fails,
   the keys are revoked.
 - **Flow's own agent providers are the fallback**, when Hive names no account that Flow can deliver or does not answer.
   With neither, the work waits as `waiting_for_provider`. An item or instance that names an `agent_provider` always gets
   that one, and `"routing": false` in the `runtime` config turns accounts off for an instance.
-- **What Flow can deliver:** accounts with `credential_source: auth_share` for `adjutant-native`, whose `credential_ref`
-  matches `^[a-z0-9][a-z0-9._-]*$` and has at most 128 characters. Others are skipped with a warning in the log.
+- **What Flow can deliver:** accounts with `credential_source: auth_share` whose `credential_ref` matches
+  `^[a-z0-9][a-z0-9._-]*$` and has at most 128 characters, and whose profile is one of these kinds. Others (also
+  Copilot, and any other harness) are skipped with a warning in the log.
+
+  | Kind | Runtime | Harness | Sign-in file in the folder | Parent folder | Worker image |
+  |---|---|---|---|---|---|
+  | ChatGPT and other native accounts | `adjutant-native` | any | `access-token` | `--local-auth-keeper-dir` | `--local-native-worker-image` |
+  | Antigravity | `adjutant-acp` | `agy` | `antigravity-oauth-token` | `--local-login-keeper-dir` | `--local-worker-image` |
+
+  Antigravity workers get Hive's dispatch profile and `ADJUTANT_LOCAL_MODE=true`, but never
+  `ADJUTANT_ACP_MODE` (the profile decides) or the variables that would make the program write a sign-in of its own
+  (`ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`, ...), whatever an instance sets. The runner copies
+  the sign-in file to a private folder, so the read-only mount is enough, and session records go to the worker's own
+  storage and never to the account's folder. Their keys are minted for `adjutant-acp`.
 - **Only the chosen account's folder** is mounted, read-only, from `<folder>/<credential_ref>` to
-  `/run/workfort-auth/<credential_ref>`. The keeper must replace `access-token` inside it and never the folder, or running
-  workers keep the old token. Flow never reads the token, and never creates a missing folder.
-- **Not signed in.** Before a start, Flow asks the engine whether the account's `access-token` exists. If it does not,
+  `/run/workfort-auth/<credential_ref>`, below the parent folder for its kind. The keeper must replace the sign-in file inside it and never the folder, or running
+  workers keep the old token. Flow never reads the file, and never creates a missing folder.
+- **Not signed in.** Before a start, Flow asks the engine whether the account's sign-in file exists. If it does not,
   Flow tries the next account. If none is signed in, the work waits as `waiting_for_sign_in` with one chat notice, and
   starts soon after the sign-in; it does not move to one of Flow's own providers. A persistent agent is `not_wakeable`
   until then.

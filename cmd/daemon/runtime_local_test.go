@@ -79,7 +79,11 @@ func TestWorkerRuntimeErrors(t *testing.T) {
 		"hive scopes, no key": {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_KEY_SCOPES": "s"}), "needs an admin key"},
 		"admin key, no url":   {localEnv(t, map[string]string{"FLOW_LOCAL_COMBINE_ADMIN_KEY": "k", "FLOW_LOCAL_COMBINE_KEY_SCOPES": "s"}), "base URL"},
 		"no workers allowed":  {localEnv(t, map[string]string{"FLOW_LOCAL_MAX_WORKERS": "0"}), "max workers"},
-		"relative keeper dir": {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "auth-keeper"}), "auth keeper folder"},
+		"relative keeper dir": {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "auth-keeper"}), "--local-auth-keeper-dir"},
+		"relative login dir":  {localEnv(t, map[string]string{"FLOW_LOCAL_LOGIN_KEEPER_DIR": "login"}), "--local-login-keeper-dir"},
+		"same keeper folders": {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/k", "FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/k"}), "separate folders"},
+		"login in auth":       {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/k", "FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/k/login"}), "separate folders"},
+		"auth in login":       {localEnv(t, map[string]string{"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/k/auth", "FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/k"}), "separate folders"},
 		"bad resource limit":  {map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "drive:a=pylon"}, "not a project ID"},
 		"bad limit, local":    {localEnv(t, map[string]string{"FLOW_WORKER_RESOURCE_PROJECTS": "a=prj_a"}), "--worker-resource-projects"},
 	} {
@@ -120,6 +124,24 @@ func TestLocalRuntimeDefaults(t *testing.T) {
 	}
 	if want := map[string]string{"FLOW_URL": "http://flow:17200", "SHARKFIN_URL": "http://sharkfin:16000"}; !maps.Equal(d.Env, want) {
 		t.Errorf("env = %v", d.Env)
+	}
+}
+
+// Each keeper folder works without the other, and names that only share a
+// prefix are separate folders.
+func TestLocalRuntimeKeeperDirs(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"auth only":       {"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/keeper"},
+		"login only":      {"FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/keeper"},
+		"both":            {"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/keeper", "FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/keeper2"},
+		"siblings of one": {"FLOW_LOCAL_AUTH_KEEPER_DIR": "/srv/a/keeper", "FLOW_LOCAL_LOGIN_KEEPER_DIR": "/srv/a/login"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := inject(t, localEnv(t, env))
+			if drv, ok := cfg.Workers.(*docker.Driver); err != nil || !ok || !drv.UsesAccounts() {
+				t.Errorf("workers %T, %v", cfg.Workers, err)
+			}
+		})
 	}
 }
 

@@ -88,9 +88,13 @@ type Config struct {
 	ModelCredentialsFile string
 	ModelCredentialsPath string
 	// AuthKeeperDir is the folder, on the engine's host, in which the keeper has
-	// one sign-in folder per account from Hive. Empty means that workers get no
-	// such accounts.
+	// one sign-in folder per account from Hive, for every kind but Claude and
+	// Antigravity. Empty means that workers get no such accounts.
 	AuthKeeperDir string
+	// LoginKeeperDir is the same for the login keeper, whose folders are only
+	// for Claude and Antigravity accounts. It must not be, or lie inside or
+	// around, AuthKeeperDir.
+	LoginKeeperDir string
 }
 
 // Driver launches ephemeral workers as containers on a local engine.
@@ -127,7 +131,7 @@ func New(cfg Config) (*Driver, error) {
 	if !path.IsAbs(cfg.ToolsMount) {
 		return nil, fmt.Errorf("tools mount %q must be an absolute path: %w", cfg.ToolsMount, domain.ErrValidation)
 	}
-	if err := checkAuthKeeperDir(cfg.AuthKeeperDir); err != nil {
+	if err := checkKeeperDirs(cfg.AuthKeeperDir, cfg.LoginKeeperDir); err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}

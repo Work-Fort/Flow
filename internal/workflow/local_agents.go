@@ -165,8 +165,9 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		delete(env, envACPMode)
 		maps.Copy(env, settings)
 	case account != nil:
-		if image = d.AgentProviders.APIImage; image == "" {
-			return domain.AgentContainerSpec{}, errNoAccountImage
+		kind := candidateKind(*account)
+		if image = s.accountImage(runtimeInstanceConfig{}, kind); image == "" {
+			return domain.AgentContainerSpec{}, errNoAccountImage(kind)
 		}
 	}
 	for k, v := range ws.Env {

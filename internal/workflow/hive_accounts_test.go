@@ -24,14 +24,22 @@ func candidateSet(candidates ...string) string {
 // accountTokens is the part of a runtime that gives agents and workers
 // accounts: which are signed in, and which keys are live.
 type accountTokens struct {
-	tokens map[string]time.Time // renewal of the token, by credential_ref
-	keys   map[string]bool      // principals with live keys
-	minted int
-	checks int
-	off    bool // no keeper folder
+	tokens          map[string]time.Time // renewal of the token, by credential_ref
+	keys            map[string]bool      // principals with live keys
+	minted          int
+	checks          int
+	off             bool // no keeper folder
+	noAuth, noLogin bool // one keeper folder is missing
 }
 
 func (a *accountTokens) UsesAccounts() bool { return !a.off }
+
+func (a *accountTokens) AccountSetting(kind domain.AccountKind) (string, bool) {
+	if kind.Login {
+		return "--local-login-keeper-dir", !a.noLogin
+	}
+	return "--local-auth-keeper-dir", !a.noAuth
+}
 
 func (a *accountTokens) signedIn(acct *domain.WorkerAccount) bool {
 	at, ok := a.tokens[acct.CredentialRef]
@@ -508,17 +516,17 @@ func TestHiveAccounts_PersistentAgent(t *testing.T) {
 
 func TestUndeliverable(t *testing.T) {
 	ok := domain.RoutingCandidate{CredentialSource: domain.CredentialSourceAuthShare, Profile: domain.CandidateProfile{Runtime: "adjutant-native", CredentialRef: "a.b_c-1"}}
-	if r := undeliverable(ok); r != "" {
+	if r := undeliverable(nil, ok); r != "" {
 		t.Errorf("refused: %s", r)
 	}
 	for _, ref := range []string{"", "..", "../a", "a/b", "A", "_a", strings.Repeat("a", 129)} {
 		c := ok
 		c.Profile.CredentialRef = ref
-		if undeliverable(c) == "" {
+		if undeliverable(nil, c) == "" {
 			t.Errorf("accepted credential_ref %q", ref)
 		}
 	}
-	if slices.Contains([]string{undeliverable(domain.RoutingCandidate{CredentialSource: "secret"})}, "") {
+	if slices.Contains([]string{undeliverable(nil, domain.RoutingCandidate{CredentialSource: "secret"})}, "") {
 		t.Error("accepted a secret")
 	}
 }

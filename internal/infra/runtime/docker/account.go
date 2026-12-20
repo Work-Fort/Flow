@@ -32,24 +32,86 @@ const (
 // base64-encoded JSON about the file.
 const pathStatHeader = "X-Docker-Container-Path-Stat"
 
-// UsesAccounts implements domain.AccountLauncher.
-func (d *Driver) UsesAccounts() bool { return d.cfg.AuthKeeperDir != "" }
+// The settings that name the two keeper folders.
+const (
+	authKeeperFlag  = "--local-auth-keeper-dir"
+	loginKeeperFlag = "--local-login-keeper-dir"
+)
 
-// checkAuthKeeperDir accepts only a clean absolute path of a real folder.
-func checkAuthKeeperDir(dir string) error {
+// UsesAccounts implements domain.AccountLauncher.
+func (d *Driver) UsesAccounts() bool { return d.cfg.AuthKeeperDir != "" || d.cfg.LoginKeeperDir != "" }
+
+// keeperDir returns the parent folder of a kind's accounts, and the setting
+// that names it. The other folder is never looked at.
+func (d *Driver) keeperDir(kind domain.AccountKind) (dir, flag string) {
+	if kind.Login {
+		return d.cfg.LoginKeeperDir, loginKeeperFlag
+	}
+	return d.cfg.AuthKeeperDir, authKeeperFlag
+}
+
+// AccountSetting implements domain.AccountLauncher.
+func (d *Driver) AccountSetting(kind domain.AccountKind) (string, bool) {
+	dir, flag := d.keeperDir(kind)
+	return flag, dir != ""
+}
+
+// checkKeeperDir accepts only a clean absolute path of a real folder.
+func checkKeeperDir(flag, dir string) error {
 	if dir != "" && (!path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/") {
-		return fmt.Errorf("auth keeper folder %q must be a clean absolute path on the host: %w", dir, domain.ErrValidation)
+		return fmt.Errorf("%s %q must be a clean absolute path on the host: %w", flag, dir, domain.ErrValidation)
 	}
 	return nil
 }
 
+// within reports whether dir is parent or lies below it. Whole path elements
+// are compared: /a/keeper2 is not inside /a/keeper.
+func within(dir, parent string) bool {
+	return dir == parent || parent == "/" || strings.HasPrefix(dir, parent+"/")
+}
+
+// checkKeeperDirs checks both folders, and that neither contains the other, so
+// that the programs of one keeper cannot be given the other's sign-ins.
+func checkKeeperDirs(auth, login string) error {
+	if err := errors.Join(checkKeeperDir(authKeeperFlag, auth), checkKeeperDir(loginKeeperFlag, login)); err != nil {
+		return err
+	}
+	if auth != "" && login != "" && (within(auth, login) || within(login, auth)) {
+		return fmt.Errorf("%s %q and %s %q must be separate folders, neither inside the other: %w",
+			authKeeperFlag, auth, loginKeeperFlag, login, domain.ErrValidation)
+	}
+	return nil
+}
+
+// accountKind returns the kind of an account whose harness the table knows.
+func accountKind(a *domain.WorkerAccount) (domain.AccountKind, error) {
+	kind, ok := domain.AccountKindByHarness(a.Harness)
+	if !ok {
+		return kind, fmt.Errorf("unknown account harness %q: %w", a.Harness, domain.ErrValidation)
+	}
+	return kind, nil
+}
+
+// accountRuntime is the runtime that Hive has to know for an account's worker.
+func accountRuntime(a *domain.WorkerAccount) string {
+	if kind, err := accountKind(a); err == nil && kind.Login {
+		return runtimeACP
+	}
+	return runtimeNative
+}
+
 // checkAccount must pass before accountMount builds a path from an account.
 func (d *Driver) checkAccount(a *domain.WorkerAccount) error {
-	switch {
-	case a == nil:
+	if a == nil {
 		return nil
-	case d.cfg.AuthKeeperDir == "":
-		return fmt.Errorf("no auth keeper folder is configured: %w", domain.ErrValidation)
+	}
+	kind, err := accountKind(a)
+	if err != nil {
+		return err
+	}
+	switch dir, flag := d.keeperDir(kind); {
+	case dir == "":
+		return fmt.Errorf("%s is not set, and account %q is below it: %w", flag, a.CredentialRef, domain.ErrValidation)
 	case !domain.ValidCredentialRef(a.CredentialRef):
 		return fmt.Errorf("invalid credential_ref %q: %w", a.CredentialRef, domain.ErrValidation)
 	}
@@ -59,21 +121,30 @@ func (d *Driver) checkAccount(a *domain.WorkerAccount) error {
 // accountMount mounts one account's folder, never the keeper's whole folder.
 // It is a bind mount of the "mount" kind, which fails when the folder does not
 // exist; the engine would create it for an entry in HostConfig.Binds. It is the
-// folder and not the token file, because the keeper replaces that file.
+// folder and not the token file, because the keeper replaces that file. checkAccount
+// must have passed.
 func (d *Driver) accountMount(a *domain.WorkerAccount) mount {
-	return mount{Type: "bind", Source: path.Join(d.cfg.AuthKeeperDir, a.CredentialRef),
+	kind, _ := accountKind(a)
+	dir, _ := d.keeperDir(kind)
+	return mount{Type: "bind", Source: path.Join(dir, a.CredentialRef),
 		Target: path.Join(domain.AuthShareDir, a.CredentialRef), ReadOnly: true}
 }
 
-// checkBinds refuses every bind mount other than a read-only account folder.
+// checkBinds refuses every bind mount other than a read-only account folder,
+// directly below the parent folder for its kind.
 func (d *Driver) checkBinds(mounts []mount) error {
 	for _, m := range mounts {
 		if m.Type == "volume" {
 			continue
 		}
-		ref := path.Base(m.Source)
-		if m.Type != "bind" || !m.ReadOnly || d.cfg.AuthKeeperDir == "" || !domain.ValidCredentialRef(ref) ||
-			m != d.accountMount(&domain.WorkerAccount{CredentialRef: ref}) {
+		ref, ok := path.Base(m.Source), false
+		if m.Type == "bind" && m.ReadOnly && domain.ValidCredentialRef(ref) {
+			for _, dir := range []string{d.cfg.AuthKeeperDir, d.cfg.LoginKeeperDir} {
+				ok = ok || (dir != "" && m == mount{Type: "bind", Source: path.Join(dir, ref),
+					Target: path.Join(domain.AuthShareDir, ref), ReadOnly: true})
+			}
+		}
+		if !ok {
 			return fmt.Errorf("refusing to mount %q: %w", m.Source, domain.ErrValidation)
 		}
 	}
@@ -97,7 +168,7 @@ func (d *Driver) accountError(a *domain.WorkerAccount, err error) error {
 }
 
 // checkSignedIn returns an AccountSignInError if the account of a created
-// container has no token, or none that is newer than the rejected one. It asks
+// container has no sign-in file, or none that is newer than the rejected one. It asks
 // the engine about the token file and never reads it. When the engine cannot
 // say, a first try goes ahead, since the worker finds out by itself, but an
 // account that was rejected before is not tried again.
@@ -106,7 +177,11 @@ func (d *Driver) checkSignedIn(ctx context.Context, containerID string, a *domai
 		return nil
 	}
 	notSignedIn := &domain.AccountSignInError{Accounts: []string{a.CredentialRef}}
-	st, err := d.statFile(ctx, containerID, path.Join(domain.AuthShareDir, a.CredentialRef, domain.AuthTokenFile))
+	kind, err := accountKind(a)
+	if err != nil {
+		return err
+	}
+	st, err := d.statFile(ctx, containerID, path.Join(domain.AuthShareDir, a.CredentialRef, kind.File))
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		return notSignedIn
@@ -186,7 +261,7 @@ func startOnAccount[S any](ctx context.Context, d *Driver, principal string, cho
 			err = fmt.Errorf("%w (rollback also failed: %v)", err, rerr)
 		}
 	}()
-	// Every account needs adjutant-native.
+	// Most accounts need adjutant-native; others are minted again below.
 	runtime := runtimeNative
 	keys, err := d.mintKeysFor(ctx, principal, runtime)
 	if err != nil {
