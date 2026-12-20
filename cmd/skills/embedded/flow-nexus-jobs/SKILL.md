@@ -192,7 +192,7 @@ flow items transition <item-id> --transition retry
 
 ### The job was not submitted
 
-**Flow posts no message about this.** The item stays at `building`, with `nexus_job_state` `submit_failed` and the reason in `last_hook_error`. So check a new item once.
+Flow posts one message about it to the item's notify channel, pinging `notify_mentions`: the item, the job ID, the reason and what to do next. The item stays at `building` (the job's `on_failure` is not taken), with `nexus_job_state` `submit_failed` and the reason in `last_hook_error`. A sync that fails again does not post again; a new job (a new job ID) gets its own message. Without a notify channel nothing is posted, so check `last_hook_error`. A leased remote device is not a failure: Flow posts its own waiting message once and submits the job again by itself.
 
 - **Nexus refused the job or could not be reached.** Once that is fixed, submit the same job again:
 

@@ -319,6 +319,9 @@ func TestNexusJob_BusyDeviceRetriedAutomaticallyWithOneNotice(t *testing.T) {
 	if n := f.deviceWaitNotices(); n != 1 {
 		t.Fatalf("device-wait notices = %d, want 1: %v", n, f.chat.all())
 	}
+	if n := f.submitFailedNotices(); len(n) != 0 {
+		t.Fatalf("a busy device posted a submit-failure notice: %+v", n)
+	}
 	if e := stringField(f.itemNow(t).Fields, "last_hook_error"); e != "" {
 		t.Fatalf("last_hook_error = %q, want none for a device wait", e)
 	}

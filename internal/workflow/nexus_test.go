@@ -175,6 +175,13 @@ func (c *fakeChat) UploadAttachment(ctx context.Context, _, filename, contentTyp
 	return id, nil
 }
 
+// reset forgets the notices posted so far.
+func (c *fakeChat) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.notices = nil
+}
+
 func (c *fakeChat) all() []domain.ChatNotice {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -577,6 +584,7 @@ func TestNexus_SyncDoesNotResubmitOrPostAfterItemMovedOn(t *testing.T) {
 		f.move(t, "trn_start")
 		f.move(t, "trn_back")
 		f.nexus.submitErr = nil
+		f.chat.reset() // the submit-failure notice
 		before := f.itemNow(t)
 		if _, moved, jobs, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil || moved || len(jobs) != 1 || !jobs[0].Settled {
 			t.Fatalf("sync = moved %t %+v, %v", moved, jobs, err)
@@ -866,5 +874,116 @@ func TestNexus_StartReplaysAndSettles(t *testing.T) {
 	}
 	if f.itemNow(t).CurrentStepID != stepOK {
 		t.Fatal("unsettled job not settled at start")
+	}
+}
+
+// submitFailedNotices returns the submit-failure notices posted so far.
+func (f *nexusFixture) submitFailedNotices() []domain.ChatNotice {
+	var out []domain.ChatNotice
+	for _, n := range f.chat.all() {
+		if strings.Contains(n.Content, "was not submitted") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func TestNexus_SubmitFailurePostsOneNotice(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook, want, hint string
+		err              error
+	}{
+		"refused":       {buildHook, "422 bad spec", "flow items sync wi_abc123", errors.New("422 bad spec")},
+		"unreachable":   {buildHook, "connection refused", "flow items sync wi_abc123", errors.New("dial tcp: connection refused")},
+		"missing field": {`{"job":{"build":{"ref":"{{field.nope}}"}},"on_success":"build_ok","on_failure":"build_failed"}`, "field.nope", "take the transition again", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newNexusFixture(t, tc.hook)
+			f.nexus.submitErr = tc.err
+			f.move(t, "trn_start")
+			n := f.submitFailedNotices()
+			if len(n) != 1 {
+				t.Fatalf("notices = %+v, want 1", f.chat.all())
+			}
+			c := n[0].Content
+			for _, want := range []string{"@app-lead", "wi_abc123 (Build it)", "flow-wi_abc123-1", tc.want, tc.hint, "stays at its step"} {
+				if !strings.Contains(c, want) {
+					t.Errorf("notice %q lacks %q", c, want)
+				}
+			}
+			if n[0].Channel != "app" || len(n[0].Mentions) != 1 || n[0].Mentions[0] != "app-lead" {
+				t.Fatalf("notice = %+v", n[0])
+			}
+			// The failure does not take on_failure: the item waits for sync.
+			if w := f.itemNow(t); w.CurrentStepID != stepBuild {
+				t.Fatalf("item at %s, want %s", w.CurrentStepID, stepBuild)
+			}
+			// A sync that fails again (or that cannot submit) posts nothing.
+			_, _, _, _ = f.svc.SyncNexusJobs(context.Background(), f.item.ID)
+			_, _, _, _ = f.svc.SyncNexusJobs(context.Background(), f.item.ID)
+			if n := f.submitFailedNotices(); len(n) != 1 {
+				t.Fatalf("notices after sync = %d, want 1", len(n))
+			}
+		})
+	}
+}
+
+func TestNexus_SubmitFailureNoticeIsKeyedByJob(t *testing.T) {
+	// The notice is keyed by job: a post repeated for the same job (two
+	// syncs racing, a reset job state) is dropped by the chat service.
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("connection refused")
+	f.move(t, "trn_start")
+	if _, err := f.svc.updateNexusJob(context.Background(), "flow-wi_abc123-1", func(j *domain.NexusJob) { j.State = domain.NexusJobSubmitting }); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _ = f.svc.SyncNexusJobs(context.Background(), f.item.ID)
+	if n := f.submitFailedNotices(); len(n) != 1 {
+		t.Fatalf("notices = %d, want 1", len(n))
+	}
+}
+
+func TestNexus_NewJobAfterSubmitFailureGetsItsOwnNotice(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("connection refused")
+	f.move(t, "trn_start")
+	f.move(t, "trn_back")
+	f.move(t, "trn_start")
+	n := f.submitFailedNotices()
+	if len(n) != 2 || !strings.Contains(n[1].Content, "flow-wi_abc123-2") {
+		t.Fatalf("notices = %+v", n)
+	}
+}
+
+func TestNexus_SubmitFailureNoticeFailedPostKeepsTheTransition(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	f.nexus.submitErr = errors.New("connection refused")
+	f.chat.failPosts = 1
+	f.move(t, "trn_start") // fails the test if the transition fails
+	if w := f.itemNow(t); w.CurrentStepID != stepBuild {
+		t.Fatalf("item at %s", w.CurrentStepID)
+	}
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != domain.NexusJobSubmitFailed {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+func TestNexus_SubmitFailureWithoutChannelPostsNothing(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	if _, err := f.store.PatchWorkItem(context.Background(), f.item.ID, &domain.WorkItemPatch{
+		FieldsPatch: map[string]json.RawMessage{"notify_channel": nil},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.nexus.submitErr = errors.New("connection refused")
+	f.move(t, "trn_start")
+	if n := f.chat.all(); len(n) != 0 {
+		t.Fatalf("notices = %+v, want none without a channel", n)
+	}
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != domain.NexusJobSubmitFailed {
+		t.Fatalf("job = %+v", j)
+	}
+	if e := stringField(f.itemNow(t).Fields, "last_hook_error"); !strings.Contains(e, "flow items sync") {
+		t.Fatalf("last_hook_error = %q", e)
 	}
 }

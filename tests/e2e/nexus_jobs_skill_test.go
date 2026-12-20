@@ -212,7 +212,7 @@ func TestNexusJobsSkill_FollowedLiterally(t *testing.T) {
 		t.Fatalf("uploads = %+v", ups)
 	}
 
-	// Nexus refuses the submit: no message, and sync submits the same job.
+	// Nexus refuses the submit: one message, and sync submits the same job.
 	messages := len(env.Sharkfin.Messages())
 	nexus.with(func() { nexus.refuse = []int{http.StatusServiceUnavailable} })
 	newItem(createBlock)
@@ -220,6 +220,18 @@ func TestNexusJobsSkill_FollowedLiterally(t *testing.T) {
 		t.Fatalf("fields = %v", f)
 	}
 	eventually(t, "last_hook_error", func() bool { _, f := item(); return f["last_hook_error"] != nil })
+	notice := func() (found *harness.SharkfinMessage) {
+		for _, m := range env.Sharkfin.Messages() {
+			if strings.Contains(m.Body, "Nexus job "+job("1")+" for "+itemID) && strings.Contains(m.Body, "was not submitted") {
+				found = &m
+			}
+		}
+		return found
+	}
+	eventually(t, "the submit-failure message", func() bool { return notice() != nil })
+	if m := notice(); m.Channel != "audio" || !slices.Equal(m.Mentions, []string{"sam"}) || !strings.Contains(m.Body, "flow items sync "+itemID) {
+		t.Fatalf("submit-failure message = %+v", m)
+	}
 	run(syncItem, "flow items sync")
 	if step, f := item(); step != "stp_nb_building" || f["nexus_job_state"] != "pending" || f["nexus_job_id"] != job("1") || f["last_hook_error"] != nil {
 		t.Fatalf("after sync: %s %v", step, f)
@@ -229,8 +241,8 @@ func TestNexusJobsSkill_FollowedLiterally(t *testing.T) {
 	nexus.with(func() { nexus.states[job("1")] = "done" })
 	run(syncItem, "flow items sync")
 	waitFor("the synced job", "stp_nb_done", "done")
-	if got := len(env.Sharkfin.Messages()); got != messages+1 {
-		t.Fatalf("messages = %d, want only the result after %d", got, messages)
+	if got := len(env.Sharkfin.Messages()); got != messages+2 {
+		t.Fatalf("messages = %d, want the submit-failure message and the result after %d", got, messages)
 	}
 
 	// Fields that are missing or not strings are refused; sync does not help,

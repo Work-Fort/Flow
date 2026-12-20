@@ -341,3 +341,69 @@ func TestNexusJobs_ReceiverNotConfigured(t *testing.T) {
 		t.Fatalf("status = %d, want 503", status)
 	}
 }
+
+func TestNexusJobs_SubmitFailurePostsOneNotice(t *testing.T) {
+	nexus, nexusURL := newNexusJobsFake(t)
+	secretFile := filepath.Join(t.TempDir(), "nexus-webhook-secret")
+	if err := os.WriteFile(secretFile, []byte(nexusSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs(
+		"--nexus-jobs-url", nexusURL, "--nexus-webhook-id", "wh_flow", "--nexus-webhook-secret-file", secretFile))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user"))
+
+	instID := setupNexusInstance(t, c, "nexus-submit-failed")
+	itemID := createNexusItem(t, c, instID)
+	var tpl struct {
+		TemplateID string `json:"template_id"`
+	}
+	c.GetJSON("/v1/instances/"+instID, &tpl)
+	job := "flow-" + itemID + "-1"
+	notices := func() []harness.SharkfinMessage {
+		var out []harness.SharkfinMessage
+		for _, m := range env.Sharkfin.Messages() {
+			if strings.Contains(m.Body, "was not submitted") {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	// Nexus refuses the job, then refuses it again on sync.
+	nexus.with(func() { nexus.refuse = []int{http.StatusUnprocessableEntity, http.StatusUnprocessableEntity} })
+	moveItem(t, c, itemID, "start_"+tpl.TemplateID)
+	eventually(t, "the notice", func() bool { return len(notices()) == 1 })
+	m := notices()[0]
+	if m.Channel != "builds" || !slices.Equal(m.Mentions, []string{"app-lead"}) ||
+		!strings.Contains(m.Body, "Nexus job "+job+" for "+itemID+" (Release build)") ||
+		!strings.Contains(m.Body, "flow items sync "+itemID) || !strings.Contains(m.Body, "stays at its step") {
+		t.Fatalf("notice = %+v", m)
+	}
+	if step, f := itemStepKey(t, c, itemID); step != "build" || f["nexus_job_state"] != "submit_failed" {
+		t.Fatalf("item at %s %v, want build with submit_failed", step, f)
+	}
+
+	if status, body, err := c.PostJSON("/v1/items/"+itemID+"/sync", nil, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("sync: %d %s %v", status, body, err)
+	}
+	nexus.with(func() {
+		if nexus.refused != 2 {
+			t.Fatalf("refused = %d, want the sync to submit again", nexus.refused)
+		}
+	})
+	if n := notices(); len(n) != 1 {
+		t.Fatalf("notices after a failing sync = %d, want 1", len(n))
+	}
+
+	// The next sync submits it; no further notice.
+	if status, body, err := c.PostJSON("/v1/items/"+itemID+"/sync", nil, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("sync: %d %s %v", status, body, err)
+	}
+	if _, f := itemStepKey(t, c, itemID); f["nexus_job_state"] != "pending" {
+		t.Fatalf("fields = %v", f)
+	}
+	if n := notices(); len(n) != 1 {
+		t.Fatalf("notices = %d, want 1", len(n))
+	}
+}
