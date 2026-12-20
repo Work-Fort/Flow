@@ -326,3 +326,9 @@ func (*minimalBotStore) GetBlockGraph(context.Context) (*domain.BlockGraph, erro
 func (*minimalBotStore) ListBlockingPairs(context.Context, string) ([]domain.BlockingPair, error) {
 	panic("unimplemented")
 }
+
+func (*minimalBotStore) SetPRRework(context.Context, *domain.PRRework) error { return nil }
+func (*minimalBotStore) GetPRRework(context.Context, string) (*domain.PRRework, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) DeletePRRework(context.Context, string) error { return nil }

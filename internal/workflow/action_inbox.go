@@ -133,7 +133,7 @@ func (c *ActionChecker) AwaitsApproval(ctx context.Context, tmpl *domain.Workflo
 	if step.Approval != nil && step.Approval.NoSelfApproval && refuseSelfApproval(w, c.caller.IDs...) != nil {
 		return false, nil
 	}
-	approvals, err := c.s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+	approvals, err := c.s.stepApprovals(ctx, tmpl, w)
 	if err != nil {
 		return false, err
 	}

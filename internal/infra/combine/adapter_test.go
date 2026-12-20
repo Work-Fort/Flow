@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -73,5 +75,40 @@ func TestAdapter_PublishBranchAndIssuesPRs(t *testing.T) {
 	}
 	if len(seenAuth) != 2 || seenAuth[0] != "Bearer cbk_tok_1" || seenAuth[1] != "Bearer cbk_tok_2" {
 		t.Fatalf("seenAuth = %+v, want dynamic token reload", seenAuth)
+	}
+}
+
+// TestAdapter_PublishBranchLease checks the JSON sent to Combine: the lease is
+// called force_with_lease, and is left out when not set.
+func TestAdapter_PublishBranchLease(t *testing.T) {
+	var got []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got = append(got, req)
+		_ = json.NewEncoder(w).Encode(domain.PublishBranchResult{Branch: "feat/x", Commit: "abc"})
+	}))
+	defer srv.Close()
+	ad, err := New(Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := strings.Repeat("a", 40)
+	for _, in := range []domain.PublishBranchInput{
+		{Repo: "org/app", Branch: "feat/x"},
+		{Repo: "org/app", Branch: "feat/x", UpstreamBranch: "up", ForceWithLease: " " + lease + " "},
+	} {
+		if _, err := ad.PublishBranch(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("requests = %v", got)
+	}
+	if want := map[string]any{"branch": "feat/x", "dry_run": false}; !reflect.DeepEqual(got[0], want) {
+		t.Errorf("without a lease sent %v, want %v", got[0], want)
+	}
+	if want := map[string]any{"branch": "feat/x", "upstream_branch": "up", "force_with_lease": lease, "dry_run": false}; !reflect.DeepEqual(got[1], want) {
+		t.Errorf("with a lease sent %v, want %v", got[1], want)
 	}
 }

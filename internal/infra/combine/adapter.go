@@ -172,6 +172,9 @@ func (a *Adapter) PublishBranch(ctx context.Context, in domain.PublishBranchInpu
 	if strings.TrimSpace(in.UpstreamBranch) != "" {
 		req["upstream_branch"] = strings.TrimSpace(in.UpstreamBranch)
 	}
+	if c := strings.TrimSpace(in.ForceWithLease); c != "" {
+		req["force_with_lease"] = c
+	}
 	var res domain.PublishBranchResult
 	if err := a.doJSON(ctx, http.MethodPost, repoPath(in.Repo)+"/upstream/publish", req, &res); err != nil {
 		return nil, err

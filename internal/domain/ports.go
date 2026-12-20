@@ -101,6 +101,16 @@ type SentBackCommitStore interface {
 	DeleteSentBackCommit(ctx context.Context, workItemID string) error
 }
 
+// PRReworkStore keeps at most one record per work item sent back with its pull
+// request open. Never write it from a client's item update.
+type PRReworkStore interface {
+	SetPRRework(ctx context.Context, r *PRRework) error
+	// GetPRRework returns ErrNotFound when the item has no open rework.
+	GetPRRework(ctx context.Context, workItemID string) (*PRRework, error)
+	// DeletePRRework does nothing when none is recorded.
+	DeletePRRework(ctx context.Context, workItemID string) error
+}
+
 type ApprovalStore interface {
 	RecordApproval(ctx context.Context, a *Approval) error
 	ListApprovals(ctx context.Context, workItemID, stepID string) ([]*Approval, error)
@@ -208,6 +218,7 @@ type Store interface {
 	InstanceStore
 	WorkItemStore
 	SentBackCommitStore
+	PRReworkStore
 	NexusStore
 	ApprovalStore
 	AuditEventStore

@@ -156,6 +156,48 @@ flow items transition <item-id> --transition trn_df_review_close --reason "Super
 
 Other templates mark such a transition with an integration hook on it: adapter `flow`, action `close_without_publishing`. Approving or rejecting a gate, and a PR merge, never take a marked transition. It is the only kind that can leave a gate without a decision.
 
+## Sending an item back with its PR open
+
+When CI fails or the PR conflicts at `github_pr_open`, send the item back to its worker with `trn_df_pr_rework` (key `rework_github_pr_open`, "Send Back for Rework"):
+
+```sh
+flow items transition <item-id> --transition trn_df_pr_rework --reason "CI failed: <check name>"
+```
+
+- The reason is required; it is kept in the item's history and shown in the new worker's brief among the recent transitions. The item's worker and assigned agent are refused, and the caller needs the role that approving `publish_gate` needs.
+- Flow reads the live PR first. Only an open PR can be reworked: if it is merged, run `flow items sync`; if it is closed, close the item without publishing or reopen the PR. If GitHub cannot be read, nothing moves.
+- The PR stays open and linked. `combine_branch`, `combine_repo` and `base_branch` stay, and the worker starts on the same branch. Flow records the branch tip, so a hand-in without new commits is refused.
+- The approved commit, the recorded PR head and the published commit are cleared. The earlier gate approval no longer counts for the gate, and a merge of the new commit needs a new approval. Checks of the old commit do not count either.
+- After the new hand-in and gate, publishing pushes the branch and updates the SAME PR: no second PR. After a rebase, Flow sends `force_with_lease` with the branch head it knew when the item was sent back, so Combine replaces only that head. If someone pushed other commits to the PR branch, Flow publishes only when the Combine branch contains them (a normal push); otherwise it refuses and publishes nothing: fetch those commits into the Combine branch, then hand in again.
+- The rework record (`pr_rework`) is not an item field: item updates, `--fields`, `--fields-patch`, MCP and rule actions cannot set, change or remove it.
+- If the PR is merged on GitHub during the rework, the item closes as usual from whatever step it is at (`in_progress`, `local_review`, `publish_gate` or `triage`), and its worker stops. If it is closed, the item stays where it is, with `github_pr_state` `closed`; publishing again is refused until the PR is open.
+- A failed CI notice for an item at `github_pr_open` names this transition. Nothing moves by itself.
+
+Other templates mark such a transition with an integration hook on it: adapter `flow`, action `rework_open_pr`.
+
+## Returning an item to triage
+
+| Step | Transition |
+|------|------------|
+| `in_progress` | `trn_df_requeue` (key `requeue`) |
+| `local_review` | `trn_df_review_requeue` (key `review_requeue`) |
+
+```sh
+flow items transition <item-id> --transition trn_df_requeue --reason "Paused: waiting on <item-id>"
+```
+
+The item's worker is removed when it leaves `in_progress`; the branch stays. `trn_df_start` starts it again.
+
+## Failed review: straight back to the worker
+
+At `local_review`, `flow reject` does not apply (it is no gate; its error names the transition below). Send the item back with `trn_df_review_rework` (key `review_rework`, "Send Back from Local Review"):
+
+```sh
+flow items transition <item-id> --transition trn_df_review_rework --reason "<what to fix>"
+```
+
+The reason is required and is shown in the new worker's brief among the recent transitions. The item's own worker and assigned agent are refused. Flow records the branch tip, so a hand-in without new commits is refused. Other templates mark such a transition with an integration hook: adapter `flow`, action `rework_from_review`.
+
 ## Commits pushed after the publish gate
 
 Flow only merges the commit a Lead approved. Approving `publish_gate` approves the published commit. Any later push to the PR (a CI fix, an update from `master`) needs a new approval, or the merge transition (`trn_df_merge`) is refused. The error shows the approved commit, the new head, the unapproved commits and the command to run. Review the new head, then:

@@ -79,6 +79,11 @@ type PublishBranchInput struct {
 	Branch         string
 	UpstreamBranch string
 	DryRun         bool
+	// ForceWithLease, when set to a full commit SHA, lets the publish replace
+	// an upstream branch that is still at exactly that commit even if the new
+	// branch does not contain it (after a rebase). An upstream branch at any
+	// other commit is refused. Combine calls it force_with_lease.
+	ForceWithLease string
 }
 
 // PublishBranchResult describes the outcome of publishing a branch upstream.
@@ -128,6 +133,10 @@ type BranchComparer interface {
 	// BranchTip returns the commit branch points at. A missing repository or
 	// branch is ErrNotFound.
 	BranchTip(ctx context.Context, repo, branch string) (string, error)
+	// BranchContains reports whether commit is the tip of branch or in its
+	// history. A commit Combine does not have is not contained. A missing
+	// repository or branch is ErrNotFound.
+	BranchContains(ctx context.Context, repo, branch, commit string) (bool, error)
 }
 
 // MergePullRequestInput supplies parameters to merge an open pull request.

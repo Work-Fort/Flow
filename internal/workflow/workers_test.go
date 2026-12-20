@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +61,8 @@ type fakeComparer struct {
 	err   error
 	calls []string          // "<repo>:<base>...<branch>"
 	tips  map[string]string // "<repo>:<branch>" -> commit
+	// contains lists the commits "<repo>:<branch>" holds besides its tip.
+	contains map[string][]string
 }
 
 func (f *fakeComparer) Name() string { return "combine" }
@@ -83,6 +86,13 @@ func (f *fakeComparer) BranchTip(_ context.Context, repo, branch string) (string
 		return "", domain.ErrNotFound
 	}
 	return tip, nil
+}
+
+func (f *fakeComparer) BranchContains(_ context.Context, repo, branch, commit string) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
+	return slices.Contains(f.contains[repo+":"+branch], commit), nil
 }
 
 // newWorkerFixture has an item whose branch has commits in Combine, unless

@@ -469,3 +469,9 @@ func (*fakeStore) GetBlockGraph(context.Context) (*domain.BlockGraph, error) { p
 func (*fakeStore) ListBlockingPairs(context.Context, string) ([]domain.BlockingPair, error) {
 	panic("unimplemented")
 }
+
+func (*fakeStore) SetPRRework(context.Context, *domain.PRRework) error { return nil }
+func (*fakeStore) GetPRRework(context.Context, string) (*domain.PRRework, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) DeletePRRework(context.Context, string) error { return nil }

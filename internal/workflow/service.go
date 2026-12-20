@@ -289,6 +289,18 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 	}
 
+	reworkHead := ""
+	switch {
+	case reworksOpenPR(tmpl, tr.ID):
+		if reworkHead, err = s.authorizeRework(ctx, tmpl, inst, w, req); err != nil {
+			return nil, err
+		}
+	case reworksFromReview(tmpl, tr.ID):
+		if err := authorizeReviewRework(inst, w, req); err != nil {
+			return nil, err
+		}
+	}
+
 	// Role check: if the transition requires a role and identity is configured,
 	// verify the actor holds that role, as a group or in Hive.
 	actor := transitionActor(req)
@@ -301,7 +313,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	// Build guard context. Populate approval counts so that guards using
 	// approval.count work correctly. The original handler left Approval
 	// zero-valued, meaning guards on approval.count always saw 0.
-	approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+	approvals, err := s.stepApprovals(ctx, tmpl, w)
 	if err != nil {
 		return nil, err
 	}
@@ -355,9 +367,29 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		return nil, err
 	}
 
+	// The old approval goes before the item moves: if the reset fails nothing
+	// has moved, and if the move fails the approval is gone, never standing at
+	// the step the item came back to.
+	reworksPR := reworksOpenPR(tmpl, tr.ID)
+	if reworksPR {
+		if err := s.resetForRework(ctx, w, reworkHead, req.Reason); err != nil {
+			return nil, err
+		}
+	}
 	moveCtx := withGateDecision(ctx, gateDecision{actor: actor, transitionID: tr.ID})
 	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
+		if reworksPR {
+			if derr := s.store.DeletePRRework(context.WithoutCancel(ctx), w.ID); derr != nil {
+				log.Warn("could not remove the rework record of an item that did not move", "work_item", w.ID, "err", derr)
+			}
+		}
 		return nil, err
+	}
+	if closesWithoutPublishing(tmpl, tr.ID) {
+		// The item is closed and its pull request is not open: no rework is left.
+		if derr := s.store.DeletePRRework(context.WithoutCancel(ctx), w.ID); derr != nil {
+			log.Warn("could not remove the rework record of a closed item", "work_item", w.ID, "err", derr)
+		}
 	}
 
 	h := &domain.TransitionHistory{
@@ -462,7 +494,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	// Auto-advance when approval threshold is met.
 	// Handles both mode=any and mode=unanimous.
 	if currentStep.Approval != nil {
-		approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+		approvals, err := s.stepApprovals(ctx, tmpl, w)
 		if err != nil {
 			return nil, err
 		}
@@ -614,8 +646,8 @@ func IsRecordedButBlocked(err error) bool {
 
 // approvalCounts counts the approvals and rejections of an item at its
 // current step.
-func (s *Service) approvalCounts(ctx context.Context, w *domain.WorkItem) (approved, rejected int, err error) {
-	approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+func (s *Service) approvalCounts(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem) (approved, rejected int, err error) {
+	approvals, err := s.stepApprovals(ctx, tmpl, w)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -664,7 +696,7 @@ func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTempla
 			return nil, fmt.Errorf("%w: %s is not an approval transition of step %s", domain.ErrInvalidTransition, transitionID, step.Key)
 		}
 	}
-	approved, rejected, err := s.approvalCounts(ctx, w)
+	approved, rejected, err := s.approvalCounts(ctx, tmpl, w)
 	if err != nil {
 		return nil, err
 	}
@@ -781,6 +813,11 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		return nil, err
 	}
 	if currentStep == nil || currentStep.Type != domain.StepTypeGate {
+		if currentStep != nil {
+			if hint := reviewReworkHint(tmpl, currentStep.ID); hint != "" {
+				return nil, fmt.Errorf("%w: %s", domain.ErrNotAtGateStep, hint)
+			}
+		}
 		return nil, domain.ErrNotAtGateStep
 	}
 
@@ -806,7 +843,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		}
 	}
 	if rejTr != nil && rejTr.Guard != "" {
-		approved, rejected, err := s.approvalCounts(ctx, w)
+		approved, rejected, err := s.approvalCounts(ctx, tmpl, w)
 		if err != nil {
 			return nil, err
 		}
@@ -945,6 +982,12 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 	transitioned := false
 	if pr.Merged && ghCfg.AutoCloseOnPRMerge {
 		tr := findCloseTransition(tmpl, w.CurrentStepID, ghCfg.CloseTransitionKey)
+		if tr == nil {
+			// Merged while out for rework: the item closes from where it is.
+			if tr, err = s.reworkMergeTransition(ctx, tmpl, w, ghCfg.CloseTransitionKey); err != nil {
+				return nil, false, err
+			}
+		}
 		if tr != nil {
 			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{}); err != nil {
 				log.Warn("github pr merged but close transition blocked", "work_item", w.ID, "err", err)
@@ -953,6 +996,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 		}
 		if tr != nil {
 			fromStep := w.CurrentStepID
+			stopWorker := fromStep != tr.FromStepID
 			if err := s.moveItem(withGateDecision(ctx, gateDecision{actor: triggeredBy, transitionID: tr.ID}), tmpl, inst, w, tr.ToStepID); err != nil {
 				return nil, false, err
 			}
@@ -973,6 +1017,12 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 				return nil, false, err
 			}
 			s.fireTransitionHooks(ctx, tmpl, inst, w, h)
+			if stopWorker {
+				s.reconcileWorkerMove(tmpl, inst, w, fromStep, tr.ToStepID, tr.ID)
+			}
+			if err := s.store.DeletePRRework(ctx, w.ID); err != nil {
+				log.Warn("could not remove the rework record of a merged item", "work_item", w.ID, "err", err)
+			}
 			transitioned = true
 		}
 	}

@@ -24,6 +24,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("PatchWorkItemStale", func(t *testing.T) { testPatchWorkItemStale(t, open(t)) })
 	t.Run("ApprovedCommit", func(t *testing.T) { testApprovedCommit(t, open(t)) })
 	t.Run("SentBackCommit", func(t *testing.T) { testSentBackCommit(t, open(t)) })
+	t.Run("PRRework", func(t *testing.T) { testPRRework(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {
@@ -335,4 +336,47 @@ func testPatchWorkItemStale(t *testing.T, s domain.Store) {
 		t.Fatalf("stale patch mutated item: %+v", after)
 	}
 	jsonEqual(t, after.Fields, `{"combine_branch":"feat/y","a":1,"b":2}`)
+}
+
+// testPRRework checks that the rework record is replaced, that item writes
+// leave it alone, and that it goes with its item.
+func testPRRework(t *testing.T, s domain.Store) {
+	ctx := context.Background()
+	item := seedWorkItem(t, s)
+	if r, err := s.GetPRRework(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("new item: got %+v, %v, want ErrNotFound", r, err)
+	}
+	if err := s.DeletePRRework(ctx, item.ID); err != nil {
+		t.Fatalf("delete without a record: %v", err)
+	}
+	want := domain.PRRework{WorkItemID: item.ID, Head: "bbb", Reason: "CI failed"}
+	for _, r := range []domain.PRRework{{WorkItemID: item.ID, Head: "aaa", Reason: "old"}, want} {
+		if err := s.SetPRRework(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, p := range map[string]*domain.WorkItemPatch{
+		"fields":       {Fields: json.RawMessage(`{"pr_rework":false,"pr_rework_head":"evil"}`)},
+		"fields_patch": {FieldsPatch: map[string]json.RawMessage{"pr_rework": json.RawMessage(`null`)}},
+		"empty fields": {Fields: json.RawMessage(`{}`)},
+	} {
+		if _, err := s.PatchWorkItem(ctx, item.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetPRRework(ctx, item.ID); err != nil || *got != want {
+			t.Fatalf("%s: got %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+	if err := s.UpdateWorkItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetPRRework(ctx, item.ID); err != nil || *got != want {
+		t.Fatalf("after update: got %+v, %v, want %+v", got, err, want)
+	}
+	if err := s.DeletePRRework(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetPRRework(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("after delete: err = %v", err)
+	}
 }

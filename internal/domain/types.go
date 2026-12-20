@@ -192,6 +192,19 @@ type SentBackCommit struct {
 	Commit     string
 }
 
+// PRRework records that a work item was sent back for rework with its pull
+// request open. It lives outside work_items.fields because clients can write
+// those: a worker must not be able to set the head, or clear the record to skip
+// the checks.
+type PRRework struct {
+	WorkItemID string
+	// Head is the head of the pull request branch that Flow knows, and the only
+	// one a new publish may replace.
+	Head string
+	// Reason is why the item was sent back.
+	Reason string
+}
+
 type ExternalLink struct {
 	ID          string `json:"id"`
 	WorkItemID  string `json:"work_item_id"`
