@@ -4,7 +4,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -22,6 +24,22 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 		return nil, fmt.Errorf("marshal result: %w", err)
 	}
 	return mcp.NewToolResultText(string(data)), nil
+}
+
+// agentToRead returns the agent whose items or project a caller asks for, by
+// default the authenticated caller, and whether that is the caller. What
+// belongs to another agent must be checked against the project it is in.
+func agentToRead(ctx context.Context, authz *AuthzService, named string) (agentID string, own bool, err error) {
+	if err := authz.RequireIdentity(ctx); err != nil {
+		return "", false, err
+	}
+	if named = strings.TrimSpace(named); named == "" {
+		named = callerName(ctx)
+	}
+	if named == "" {
+		return "", false, fmt.Errorf("%w: agent_id is required without authentication", domain.ErrValidation)
+	}
+	return named, isSelf(ctx, named), nil
 }
 
 // RegisterTools registers every MCP tool the adjutant needs;
@@ -553,15 +571,13 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// get_my_project: resolves via audit log for the most recent unreleased claim.
 	s.AddTool(
 		mcp.NewTool("get_my_project",
-			mcp.WithDescription("Look up the project the agent is currently claimed for."),
-			mcp.WithString("agent_id", mcp.Required(), mcp.Description("Agent ID")),
+			mcp.WithDescription("Look up the project the caller is currently claimed for, or another agent's if the caller may read that project."),
+			mcp.WithString("agent_id", mcp.Description("Agent ID; default: the caller")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			agentID := req.GetString("agent_id", "")
-			if agentID == "" {
-				if caller, ok := flowauth.IdentityFromContext(ctx); ok {
-					agentID = caller.CanonicalName()
-				}
+			agentID, own, err := agentToRead(ctx, deps.Authz, req.GetString("agent_id", ""))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
 			events, err := deps.Store.ListAuditEventsByAgent(ctx, agentID)
 			if err != nil {
@@ -574,14 +590,19 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 					break
 				}
 				if events[i].Type == domain.AuditEventAgentReleased {
-					return mcp.NewToolResultError("agent has no active claim"), nil
+					break
 				}
 			}
-			if err := deps.Authz.Authorize(ctx, "project:read", deps.Authz.ResolveProjectByName(ctx, projectName)); err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
+			authErr := deps.Authz.Authorize(ctx, "project:read", deps.Authz.ResolveProjectByName(ctx, projectName))
+			if !own && (projectName == "" || errors.Is(authErr, domain.ErrPermissionDenied)) {
+				// Do not tell a claim the caller may not read apart from none.
+				return mcp.NewToolResultError(fmt.Sprintf("agent %s has no active claim that you may read", agentID)), nil
 			}
 			if projectName == "" {
-				return mcp.NewToolResultError("agent has no claim history"), nil
+				return mcp.NewToolResultError("agent has no active claim"), nil
+			}
+			if authErr != nil {
+				return mcp.NewToolResultError(authErr.Error()), nil
 			}
 			p, err := deps.Store.GetProjectByName(ctx, projectName)
 			if err != nil {
@@ -598,26 +619,29 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// list_my_work_items: indexed by work_items_assigned_agent_idx.
 	s.AddTool(
 		mcp.NewTool("list_my_work_items",
-			mcp.WithDescription("List work items currently assigned to the agent."),
-			mcp.WithString("agent_id", mcp.Required(), mcp.Description("Agent ID")),
+			mcp.WithDescription("List work items currently assigned to the caller, or those assigned to another agent in the projects the caller may read."),
+			mcp.WithString("agent_id", mcp.Description("Agent ID; default: the caller")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			agentID := req.GetString("agent_id", "")
-			if agentID == "" {
-				if caller, ok := flowauth.IdentityFromContext(ctx); ok {
-					agentID = caller.CanonicalName()
-				}
-			}
-			var targetProj policy.ProjectRef
-			if caller, ok := flowauth.IdentityFromContext(ctx); ok {
-				targetProj = deps.Authz.resolveCallerProject(ctx, caller)
-			}
-			if err := deps.Authz.Authorize(ctx, "work_item:read", targetProj); err != nil {
+			agentID, own, err := agentToRead(ctx, deps.Authz, req.GetString("agent_id", ""))
+			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if own {
+				var project policy.ProjectRef
+				if caller, ok := flowauth.IdentityFromContext(ctx); ok {
+					project = deps.Authz.resolveCallerProject(ctx, caller)
+				}
+				if err := deps.Authz.Authorize(ctx, "work_item:read", project); err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
 			}
 			items, err := deps.Store.ListWorkItemsByAgent(ctx, agentID)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if !own {
+				items = deps.Authz.ReadableWorkItems(ctx, items)
 			}
 			return jsonResult(items)
 		},

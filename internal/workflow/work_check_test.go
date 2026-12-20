@@ -211,6 +211,29 @@ func TestWorkCheck_Override(t *testing.T) {
 	}
 }
 
+// TestRefuseItemWorker_AfterReassignment: assigning the item to someone else
+// does not free its worker, and a former assignee is not taken for the worker.
+func TestRefuseItemWorker_AfterReassignment(t *testing.T) {
+	ctx := context.Background()
+	f := newWorkCheckFixture(t, workCheckRuntime, "{}")
+	inst, err := f.store.GetInstance(ctx, "ins_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, assignee := range []string{"flow-dev", "local-worker-wi-wk", "flow-lead", "someone-else"} {
+		item, err := f.svc.PatchWorkItem(ctx, "wi_wk", &domain.WorkItemPatch{AssignedAgentID: &assignee})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for caller, refused := range map[string]bool{"flow-dev": true, "local-worker-wi-wk": true, "flow-lead": assignee == "flow-lead"} {
+			err := refuseItemWorker(inst, item, []string{caller}, "", "approve a commit")
+			if errors.Is(err, domain.ErrPermissionDenied) != refused {
+				t.Errorf("assigned to %s, caller %s: err = %v, want refused %v", assignee, caller, err, refused)
+			}
+		}
+	}
+}
+
 // TestWorkCheck_OptIn: a template without the hook never asks Combine.
 func TestWorkCheck_OptIn(t *testing.T) {
 	f := newWorkCheckFixture(t, "", `{}`)

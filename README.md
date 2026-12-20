@@ -827,6 +827,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `close_work_item_pr` | Comment on the linked GitHub PR and close it without merging |
 | `assign_work_item` | Assign an agent to a work item |
 | `get_instance_status` | Dashboard view of an instance |
+| `list_my_work_items` | The caller's assigned items; with `agent_id`, another agent's, limited to projects where the caller has `work_item:read` |
+| `get_my_project` | The project the caller is claimed for, and its vocabulary; with `agent_id`, another agent's, if the caller has `project:read` on that project |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
@@ -936,6 +938,17 @@ Items of a template with a `no_self_approval` gate, such as access requests, get
 the caller as `requester`; another name given at creation is kept in the field
 `on_behalf_of`. Clients cannot change the `requester` of such an item later (403).
 A comment's `author_display_name` is shown next to its author, never instead.
+
+An item's own worker cannot override its hand-in check, approve a commit for it or
+close it without publishing. Flow knows the worker by the names in the instance's
+`worker_identity` and by the sign-in names of local workers, and also refuses
+whoever the item is assigned to at that moment. Earlier assignees are not refused:
+an assignment says who should act next, not who did the work, and anyone with
+`work_item:write` could otherwise lock a Lead out by assigning them the item once.
+Reassigning an item therefore never frees a worker listed in `worker_identity`,
+which takes `instance:write` to change. In an instance without a runtime config,
+only the current assignee is refused, so give reviewers and authors different
+roles there.
 
 ## Attachments and comments
 
