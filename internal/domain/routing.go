@@ -32,10 +32,10 @@ func ValidCredentialRef(ref string) bool {
 	return len(ref) <= 128 && credentialRefPattern.MatchString(ref)
 }
 
-// ErrCredentialShareRefused means the runtime could not mount the chosen
-// account's folder of the parent auth share, most likely because nobody has
-// signed the account in yet.
-var ErrCredentialShareRefused = errors.New("credential folder not mounted")
+// ErrCredentialShareRefused means the chosen account's folder of the parent auth
+// share does not exist, so nobody has signed the account in yet. A share that is
+// set up wrongly is an ordinary error instead.
+var ErrCredentialShareRefused = errors.New("credential folder missing")
 
 // CandidateAllot identifies a routing candidate's Allot account and quota
 // group.

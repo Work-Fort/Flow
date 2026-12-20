@@ -488,8 +488,8 @@ type WorkerSpec struct {
 	// Launchers ignore it.
 	SignInShares []string
 	// CredentialShare is the entry of Shares that is the chosen account's folder
-	// of the parent auth share, if any. A launcher that cannot mount it returns
-	// ErrCredentialShareRefused.
+	// of the parent auth share, if any. A launcher returns
+	// ErrCredentialShareRefused when that folder does not exist.
 	CredentialShare string
 	// Routing is the candidate routing chose, nil without routing. Launchers
 	// ignore it.

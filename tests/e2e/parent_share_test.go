@@ -16,12 +16,15 @@ import (
 
 // folderNexus is a vmNexus whose share "workfort-auth" has the folders in
 // signedIn: without a folder the VM is refused, and without a sign-in (false)
-// the worker exits at once with code 77.
+// the worker exits at once with code 77. With noSubpaths the share is set up
+// without allow_subpaths.
 type folderNexus struct {
 	*vmNexus
 	folderMu sync.Mutex
 	signedIn map[string]bool
 	shares   [][]string // of every VM asked for
+
+	noSubpaths bool
 }
 
 func (n *folderNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +52,18 @@ func (n *folderNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n.shares = append(n.shares, b.Shares)
 	for _, s := range b.Shares {
 		account, ok := strings.CutPrefix(s, "workfort-auth/")
-		if _, exists := n.signedIn[account]; !ok || !exists {
-			http.Error(w, fmt.Sprintf(`{"detail":"share %q: folder does not exist"}`, s), http.StatusBadRequest)
+		detail := ""
+		if _, exists := n.signedIn[account]; !ok {
+			detail = fmt.Sprintf("unknown host share %q: not configured", s)
+		} else if n.noSubpaths {
+			detail = fmt.Sprintf(`host share "workfort-auth" does not allow subpaths, requested %q: set allow_subpaths`, s)
+		} else if !exists {
+			detail = fmt.Sprintf(`host share %q: directory "/srv/workfort/auth/%s" does not exist: create it on the host`, s, account)
+		}
+		if detail != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"title": "Bad Request", "status": http.StatusBadRequest, "detail": detail})
 			return
 		}
 	}
@@ -131,5 +144,22 @@ func TestAuthParentShare(t *testing.T) {
 	e.waitFor(t, item, "running")
 	if got := nexus.asked(); len(got) != 3 || got[2] != "workfort-auth/missing" {
 		t.Errorf("VMs asked for with %v", got)
+	}
+
+	// A share that is set up wrongly is an ordinary start error with Nexus's
+	// reason: no other account is tried, and nobody is asked to sign in.
+	nexus.folderMu.Lock()
+	nexus.noSubpaths = true
+	nexus.folderMu.Unlock()
+	item = e.start(t, inst, "alpha")
+	if got := e.waitFor(t, item, "spawn_failed"); !strings.Contains(got.Error, "does not allow subpaths") {
+		t.Errorf("last_spawn_error = %q", got.Error)
+	}
+	if got := nexus.asked(); len(got) != 4 || spawnFailures(t, e.c, inst) != 1 {
+		t.Errorf("VMs asked for with %v", got)
+	}
+	eventually(t, "a failure notice", func() bool { return len(notices()) > 0 })
+	if got := notices(); len(got) != 1 || !strings.Contains(got[0], "does not allow subpaths") || strings.Contains(got[0], "sign-in") {
+		t.Errorf("notices = %q", got)
 	}
 }

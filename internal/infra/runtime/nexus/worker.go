@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -105,9 +106,9 @@ func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (
 // from fresh state. Partial progress is rolled back on failure. When nodes refuse
 // because they are at their VM limit and no other node can host the worker, the
 // error is a *domain.WorkerCapacityError. A share or drive that the project may
-// not use is refused with ErrPermissionDenied before anything is created. When a
-// node cannot mount spec.CredentialShare and no other one hosts the worker, the
-// error wraps ErrCredentialShareRefused.
+// not use is refused with ErrPermissionDenied before anything is created. When the
+// folder of spec.CredentialShare is missing on a node and no other one hosts the
+// worker, the error wraps ErrCredentialShareRefused.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
@@ -171,7 +172,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		}
 		if errors.Is(err, domain.ErrCredentialShareRefused) {
 			refusedErr = err
-			log.Debug("nexus worker placement: credential folder not mounted", "node", node, "err", err)
+			log.Debug("nexus worker placement: credential folder missing", "node", node, "err", err)
 			continue
 		}
 		// Skip nodes that are unreachable, have VMs disabled, or do not hold
@@ -291,16 +292,17 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 }
 
 // credentialShareError marks err as ErrCredentialShareRefused when Nexus answered
-// the request and its message names the account's folder: as <share>/<account>,
-// or at the end of the folder's path on the host. Other errors, such as another
-// share that is missing, stay as they are.
+// that the account's folder does not exist. Everything else Nexus can say about
+// the share, such as a parent without allow_subpaths, is a setup mistake that no
+// sign-in fixes, and stays as it is.
 func credentialShareError(err error, share string) error {
 	_, folder, ok := strings.Cut(share, "/")
-	if !ok || statusCode(err) == 0 || errors.Is(err, domain.ErrWorkerCapacity) || errors.Is(err, domain.ErrRuntimeUnavailable) {
+	if !ok || statusCode(err) != http.StatusBadRequest {
 		return err
 	}
-	named := regexp.MustCompile(`/` + regexp.QuoteMeta(folder) + `\.?(?:[^a-zA-Z0-9._-]|$)`)
-	if !named.MatchString(err.Error()) {
+	missing := regexp.MustCompile(`host share "` + regexp.QuoteMeta(share) + `": directory "[^"]*/` + regexp.QuoteMeta(folder) + `" does not exist`)
+	// The message is part of a JSON body, with its quotes escaped.
+	if !missing.MatchString(strings.ReplaceAll(err.Error(), `\"`, `"`)) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", domain.ErrCredentialShareRefused, err)

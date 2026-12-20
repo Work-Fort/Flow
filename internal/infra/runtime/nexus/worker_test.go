@@ -32,7 +32,7 @@ type statefulNexus struct {
 	// deviceStatus, when set, answers a POST /v1/vms that asks for
 	// remote_devices (409 leased, 404 no device, 403 denied).
 	deviceStatus int
-	// noFolder, when set, is the 404 that answers the create, or with
+	// noFolder, when set, is the 400 that answers the create, or with
 	// noFolderAtStart the start, of a VM.
 	noFolder        string
 	noFolderAtStart bool
@@ -190,7 +190,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if n.noFolder != "" && !n.noFolderAtStart {
-			http.Error(w, n.noFolder, http.StatusNotFound)
+			writeJSON(http.StatusBadRequest, map[string]any{"title": "Bad Request", "status": 400, "detail": n.noFolder})
 			return
 		}
 		// The only virtual network, addressable by name or ID.
@@ -242,7 +242,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		switch parts[3] {
 		case "start":
 			if n.noFolder != "" {
-				http.Error(w, n.noFolder, http.StatusNotFound)
+				writeJSON(http.StatusBadRequest, map[string]any{"title": "Bad Request", "status": 400, "detail": n.noFolder})
 				return
 			}
 			if n.failStart {

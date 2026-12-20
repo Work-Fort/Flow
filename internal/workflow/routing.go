@@ -472,7 +472,7 @@ func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInsta
 	// workspace removes it all the same.
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
 	p.SignInShare = route.CredentialShare
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.recordWorkerDeath(ctx, inst, typ, p)
 	log.Warn("worker's account needs a sign-in; failing over", "work_item", item.ID, "candidate", route.CandidateID, "share", route.CredentialShare)
 	s.spawnQueued(ctx, inst, q, "", nil)
 	_ = s.attemptTeardown(ctx, inst, rec, "")

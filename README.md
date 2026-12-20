@@ -217,10 +217,12 @@ and for Flow:
   with a warning in Flow's log.
 - The parent share itself is never mounted, even if a share list names it, and neither are the folders of accounts that
   were not chosen.
-- **Not signed in yet.** If Nexus refuses to mount the folder, or the worker exits with code 77, Flow starts the worker
-  on the next candidate, from a fresh workspace. Without one, the item waits (`waiting_for_sign_in`) with one notice
+- **Not signed in yet.** If the folder does not exist, or the worker exits with code 77, Flow starts the worker on the
+  next candidate, from a fresh workspace. Without one, the item waits (`waiting_for_sign_in`) with one notice
   that names the accounts. Flow cannot see a sign-in, so afterwards run `flow items worker restart <item>`. Every 15
   minutes Flow asks Hive whether there is another account by now; it does not try the same one again by itself.
+- **Set up wrongly.** Anything else Nexus has against the share, such as a missing `allow_subpaths`, an unknown share or
+  a symlink that leads outside it, fails the start with Nexus's reason, like any other start error.
 
 `"routing": false` turns routing off for an instance. Without `--hive-url`, workers start as before.
 

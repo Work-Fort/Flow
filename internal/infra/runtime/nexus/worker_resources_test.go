@@ -4,6 +4,7 @@ package nexus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -129,37 +130,50 @@ func TestWorkerDriveName(t *testing.T) {
 	}
 }
 
+// missingFolder is Nexus's answer when the folder of workfort-auth/acct does not
+// exist.
+const missingFolder = `host share "workfort-auth/acct": directory "/srv/workfort/auth/acct" does not exist: create it on the host`
+
+// Only a missing folder means that the account needs a sign-in. The other
+// answers are setup mistakes and fail the start with Nexus's reason.
 func TestWorker_CredentialFolderRefused(t *testing.T) {
+	const acct = "workfort-auth/acct"
 	for name, tc := range map[string]struct {
 		answer, share string
-		atStart, want bool
+		want          bool
 	}{
-		"by share name":        {answer: `share "workfort-auth/acct": folder does not exist`, share: "workfort-auth/acct", want: true},
-		"by host path":         {answer: "stat /srv/workfort/auth/acct: no such file or directory", share: "workfort-auth/acct", want: true},
-		"end of a sentence":    {answer: "cannot mount workfort-auth/acct.", share: "workfort-auth/acct", want: true},
-		"at start":             {answer: `share "workfort-auth/acct" is missing`, share: "workfort-auth/acct", atStart: true, want: true},
-		"another share":        {answer: `unknown share "tools"`, share: "workfort-auth/acct"},
-		"a longer name":        {answer: `share "workfort-auth/acct-2" is missing`, share: "workfort-auth/acct"},
-		"no credential folder": {answer: `share "workfort-auth/acct" is missing`},
+		"missing folder":   {answer: missingFolder, share: acct, want: true},
+		"no subpaths":      {answer: `host share "workfort-auth" does not allow subpaths, requested "workfort-auth/acct": set allow_subpaths`, share: acct},
+		"unknown share":    {answer: `unknown host share "workfort-auth/acct": not configured`, share: acct},
+		"symlink":          {answer: `host share "workfort-auth/acct": "/srv/workfort/auth/acct" leads outside the share through a symlink: refused`, share: acct},
+		"not a directory":  {answer: `host share "workfort-auth/acct": "/srv/workfort/auth/acct" is not a directory: refused`, share: acct},
+		"missing parent":   {answer: `host share "workfort-auth/acct": directory "/srv/workfort/auth" does not exist: create it`, share: acct},
+		"another account":  {answer: missingFolder, share: "workfort-auth/acct-2"},
+		"not a credential": {answer: missingFolder},
 	} {
-		t.Run(name, func(t *testing.T) {
-			n := newStatefulNexus(t, "flow-state", "flow-secrets")
-			n.noFolder, n.noFolderAtStart = tc.answer, tc.atStart
-			spec := workerSpec("")
-			spec.CredentialShare = tc.share
-			_, err := limitedDriver(t, "", n).SpawnWorker(context.Background(), spec)
-			if err == nil || errors.Is(err, domain.ErrCredentialShareRefused) != tc.want {
-				t.Errorf("err = %v, want refused %v", err, tc.want)
-			}
-			if len(n.vms) != 0 || len(n.drives) != 2 {
-				t.Errorf("left behind: vms %v, drives %v", n.vms, n.drives)
-			}
-		})
+		for _, atStart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/at start %v", name, atStart), func(t *testing.T) {
+				n := newStatefulNexus(t, "flow-state", "flow-secrets")
+				n.noFolder, n.noFolderAtStart = tc.answer, atStart
+				spec := workerSpec("")
+				spec.CredentialShare = tc.share
+				_, err := limitedDriver(t, "", n).SpawnWorker(context.Background(), spec)
+				if err == nil || errors.Is(err, domain.ErrCredentialShareRefused) != tc.want {
+					t.Fatalf("err = %v, want refused %v", err, tc.want)
+				}
+				if !strings.Contains(strings.ReplaceAll(err.Error(), `\"`, `"`), tc.answer) {
+					t.Errorf("err = %v, want Nexus's reason", err)
+				}
+				if len(n.vms) != 0 || len(n.drives) != 2 {
+					t.Errorf("left behind: vms %v, drives %v", n.vms, n.drives)
+				}
+			})
+		}
 	}
 
 	// Another node may have the folder; otherwise the refusal is reported.
 	a, b := newStatefulNexus(t, "flow-state", "flow-secrets"), newStatefulNexus(t, "flow-state", "flow-secrets")
-	a.noFolder = `share "workfort-auth/acct" is missing`
+	a.noFolder = missingFolder
 	spec := workerSpec("")
 	spec.CredentialShare = "workfort-auth/acct"
 	if h, err := limitedDriver(t, "", a, b).SpawnWorker(context.Background(), spec); err != nil || h.Node != b.srv.URL {
