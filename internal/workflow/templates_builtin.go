@@ -125,6 +125,9 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 			{ID: "trn_df_review_close", TemplateID: id, Key: "close_local_review", Name: "Close Without Publishing", FromStepID: "stp_df_local_review", ToStepID: "stp_df_done"},
 			{ID: "trn_df_gate_close", TemplateID: id, Key: "close_publish_gate", Name: "Close Without Publishing", FromStepID: "stp_df_publish_gate", ToStepID: "stp_df_done"},
 			{ID: "trn_df_pr_close", TemplateID: id, Key: "close_github_pr_open", Name: "Close Without Publishing", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_done"},
+			{ID: "trn_df_pr_rework", TemplateID: id, Key: "rework_github_pr_open", Name: "Send Back for Rework", FromStepID: "stp_df_github_pr_open", ToStepID: "stp_df_in_progress"},
+			{ID: "trn_df_requeue", TemplateID: id, Key: "requeue", Name: "Return to Triage", FromStepID: "stp_df_in_progress", ToStepID: "stp_df_triage"},
+			{ID: "trn_df_review_requeue", TemplateID: id, Key: "review_requeue", Name: "Return to Triage", FromStepID: "stp_df_local_review", ToStepID: "stp_df_triage"},
 		},
 		IntegrationHooks: []domain.IntegrationHook{
 			{
@@ -175,6 +178,11 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 			{
 				ID: "ih_df_pr_close", TemplateID: id, TransitionID: "trn_df_pr_close",
 				Event: "on_transition", AdapterType: "flow", Action: actionCloseWithoutPublishing,
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_df_pr_rework", TemplateID: id, TransitionID: "trn_df_pr_rework",
+				Event: "on_transition", AdapterType: "flow", Action: actionReworkOpenPR,
 				Config: json.RawMessage(`{}`),
 			},
 		},

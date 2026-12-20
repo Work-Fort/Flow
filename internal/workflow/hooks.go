@@ -265,12 +265,22 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if repo == "" || branch == "" {
 			return fmt.Errorf("publish_branch missing repo (%q) or branch (%q)", repo, branch)
 		}
+		// After a rework with the pull request open, the published branch is
+		// replaced, but only the head Flow knows (also after a rebase).
+		replace, err := s.checkReworkRepublish(ctx, inst, item)
+		if err != nil {
+			return err
+		}
 		res, err := pub.PublishBranch(ctx, domain.PublishBranchInput{
 			Repo:           repo,
 			Branch:         branch,
 			UpstreamBranch: upstreamBranch,
+			ReplaceCommit:  replace,
 		})
 		if err != nil {
+			if replace != "" {
+				return fmt.Errorf("publish branch %s/%s again, replacing only %s (Flow does not force over commits it does not know; if the upstream push was refused, fetch what is on the upstream branch into the Combine branch first): %w", repo, branch, replace, err)
+			}
 			return fmt.Errorf("publish branch %s/%s: %w", repo, branch, err)
 		}
 		fields := decodeFieldsMap(item.Fields)
@@ -320,7 +330,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if err == nil {
 			for _, l := range existingLinks {
 				if l.Adapter == adapterName && l.ServiceType == "pull_request" {
-					return nil
+					return s.finishRepublish(ctx, item)
 				}
 			}
 		}

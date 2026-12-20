@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// RunReworkMigration checks migration 040: a database seeded before the
+// pull request rework and return-to-triage transitions existed ends up with the
+// same dual-forge-sdlc template as a fresh one, also when the migration runs
+// twice, and it leaves alone a transition whose key is taken.
+func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	ctx := context.Background()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	template := func(s domain.Store) *domain.WorkflowTemplate {
+		t.Helper()
+		tmpl, err := s.GetTemplate(ctx, workflow.BuiltinDualForgeSDLCTemplateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl.CreatedAt, tmpl.UpdatedAt = time.Time{}, time.Time{}
+		slices.SortFunc(tmpl.IntegrationHooks, func(a, b domain.IntegrationHook) int { return cmp.Compare(a.ID, b.ID) })
+		slices.SortFunc(tmpl.Transitions, func(a, b domain.Transition) int { return cmp.Compare(a.ID, b.ID) })
+		return tmpl
+	}
+	const added = `('trn_df_pr_rework', 'trn_df_requeue', 'trn_df_review_requeue')`
+
+	fresh := open(t)
+	if err := workflow.SeedBuiltinTemplates(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	want := template(fresh)
+	var marks int
+	for _, h := range want.IntegrationHooks {
+		if h.Action == "rework_open_pr" && h.TransitionID == "trn_df_pr_rework" {
+			marks++
+		}
+	}
+	if marks != 1 {
+		t.Fatalf("fresh template has %d rework marks, want 1", marks)
+	}
+
+	// A database seeded before the transitions existed.
+	forget := func() {
+		exec(`DELETE FROM integration_hooks WHERE transition_id IN ` + added)
+		exec(`DELETE FROM transitions WHERE id IN ` + added)
+		exec(`DELETE FROM goose_db_version WHERE version_id >= 40`)
+	}
+	forget()
+	upgraded := open(t)
+	if got := template(upgraded); !reflect.DeepEqual(got, want) {
+		t.Errorf("upgraded template = %+v\nwant %+v", got, want)
+	}
+
+	// Running it again changes nothing.
+	exec(`DELETE FROM goose_db_version WHERE version_id >= 40`)
+	if got := template(open(t)); !reflect.DeepEqual(got, want) {
+		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)
+	}
+
+	// A transition that already has the key stays as it is, and gets no mark.
+	forget()
+	exec(`INSERT INTO transitions (id, template_id, key, name, from_step_id, to_step_id, guard, required_role_id)
+		VALUES ('trn_custom', 'tpl_builtin_dual_forge_sdlc', 'requeue', 'Mine', 'stp_df_in_progress', 'stp_df_triage', '', '')`)
+	got := template(open(t))
+	var names []string
+	for _, tr := range got.Transitions {
+		if tr.Key == "requeue" {
+			names = append(names, tr.Name)
+		}
+	}
+	if !slices.Equal(names, []string{"Mine"}) {
+		t.Errorf("transitions with key requeue after the migration = %v, want only the existing one", names)
+	}
+}

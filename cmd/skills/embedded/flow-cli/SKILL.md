@@ -34,6 +34,8 @@ flow items transition <item-id> --transition <transition-id>  # you are the acto
 flow items transition <item-id> --transition trn_df_review  # hand in; refused without commits, or without new ones since the item was sent back
 flow items transition <item-id> --transition trn_df_review --override-work-check --reason "<reason>"  # Lead only: hand in anyway; see flow-sdlc
 flow items transition <item-id> --transition trn_df_review_close --reason "Superseded"  # close without publishing; see flow-sdlc for each step's transition
+flow items transition <item-id> --transition trn_df_pr_rework --reason "CI failed: <check>"  # send back with the PR open; see flow-sdlc
+flow items transition <item-id> --transition trn_df_requeue --reason "<why>"  # in_progress back to triage (trn_df_review_requeue from local_review)
 flow items transition <item-id> --transition trn_df_merge --override-checks "<reason>"  # merge although a check has not passed; see flow-sdlc
 flow items link <item-id> --adapter flow --type blocked_by --external-id <blocker-id>    # or --type blocks --external-id <blocked-id>; needs work_item:write on the blocked item, work_item:read on the blocker; cycles are refused
 flow items unlink <item-id> --adapter flow --type blocked_by --external-id <blocker-id>  # remove a link (from both items); same permissions

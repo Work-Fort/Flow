@@ -271,7 +271,7 @@ func runtimeConfig(inst *domain.WorkflowInstance) (runtimeInstanceConfig, bool) 
 // worker steps and tears it down when it leaves them. It never fails the
 // transition: outcomes are recorded as audit events.
 func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string) {
-	cfg, ok := runtimeConfig(inst)
+	_, ok := runtimeConfig(inst)
 	if !ok || tmpl == nil || item == nil {
 		return
 	}
@@ -289,6 +289,18 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 	if tr == nil {
 		return
 	}
+	s.reconcileWorkerMove(tmpl, inst, item, tr.FromStepID, tr.ToStepID, transitionID)
+}
+
+// reconcileWorkerMove starts or stops item's worker for a move from one step
+// to another. The steps may differ from the transition's own: an item whose
+// pull request is merged during rework closes by the merge transition from
+// the step it is at.
+func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, fromStepID, toStepID, transitionID string) {
+	cfg, ok := runtimeConfig(inst)
+	if !ok || tmpl == nil || item == nil || s.workers == nil {
+		return
+	}
 	keys := make(map[string]string, len(tmpl.Steps))
 	for _, st := range tmpl.Steps {
 		keys[st.ID] = st.Key
@@ -297,8 +309,8 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 	if len(steps) == 0 {
 		steps = DefaultWorkerSteps
 	}
-	wasIn := slices.Contains(steps, keys[tr.FromStepID])
-	nowIn := slices.Contains(steps, keys[tr.ToStepID])
+	wasIn := slices.Contains(steps, keys[fromStepID])
+	nowIn := slices.Contains(steps, keys[toStepID])
 
 	switch {
 	case nowIn && !wasIn:

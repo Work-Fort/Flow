@@ -79,6 +79,10 @@ type PublishBranchInput struct {
 	Branch         string
 	UpstreamBranch string
 	DryRun         bool
+	// ReplaceCommit, when set, lets the publish replace an upstream branch
+	// that is at exactly this commit even if the new branch does not contain
+	// it (after a rebase). An upstream branch at any other commit is refused.
+	ReplaceCommit string
 }
 
 // PublishBranchResult describes the outcome of publishing a branch upstream.

@@ -402,6 +402,9 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 		return nil, nil
 	}
 	n.text += itemRefs(n.items)
+	if failed && !cancelled {
+		n.text += s.reworkHint(ctx, inst, waiting)
+	}
 
 	if n.ciOutcome == ciFailed {
 		// Without an attempt number the event ID tells changed results apart.
