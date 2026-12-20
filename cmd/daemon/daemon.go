@@ -504,7 +504,7 @@ func run() error {
 	if err := injectRouting(&serverCfg, serviceToken); err != nil {
 		return err
 	}
-	if err := injectWakeController(&serverCfg, serviceToken); err != nil {
+	if err := injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
 

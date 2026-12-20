@@ -40,7 +40,7 @@ func TestInjectWakeControllerDisabled(t *testing.T) {
 	viper.Set("wake-controller", false)
 	viper.Set("hive-url", "https://hive.example")
 	var cfg flowDaemon.ServerConfig
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.WakeController || cfg.AgentWaker != nil || cfg.WakeHiveFallback {
@@ -52,14 +52,14 @@ func TestInjectWakeControllerPylonFallback(t *testing.T) {
 	resetWakeViper(t)
 	viper.Set("wake-cooldown", 7*time.Second)
 	var cfg flowDaemon.ServerConfig
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.WakeController || cfg.AgentWaker != nil || !cfg.WakeHiveFallback || cfg.WakeCooldown != 7*time.Second {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	viper.Set("wake-cooldown", -time.Second)
-	if err := injectWakeController(&cfg, "svc"); err == nil {
+	if err := injectWakeController(&cfg, "svc", nil); err == nil {
 		t.Fatal("negative cooldown accepted")
 	}
 }
@@ -67,17 +67,56 @@ func TestInjectWakeControllerPylonFallback(t *testing.T) {
 func TestInjectWakeControllerLocal(t *testing.T) {
 	resetWakeViper(t)
 	viper.Set("worker-runtime", "local")
-	viper.Set("hive-url", "https://hive.example") // ignored in local mode
+	var auth, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, path = r.Header.Get("Authorization"), r.URL.Path
+		_, _ = io.WriteString(w, `{"cores":3}`)
+	}))
+	defer srv.Close()
 	drv, err := docker.New(docker.Config{MaxWorkers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
+	specOf := func(cfg flowDaemon.ServerConfig) *domain.AgentWakeSpec {
+		t.Helper()
+		if cfg.AgentWaker != nil || !cfg.LocalAgentWake || cfg.WakeHiveFallback || cfg.AgentWakeSpecs == nil {
+			t.Fatalf("cfg = %+v", cfg)
+		}
+		spec, err := cfg.AgentWakeSpecs.GetAgentWakeSpec(context.Background(), "agent-a")
+		if err != nil || spec == nil {
+			t.Fatalf("spec %+v err %v", spec, err)
+		}
+		return spec
+	}
+
+	// The seeded Hive peer, when there is no --hive-url.
+	stored := &domain.LocalSettings{Peers: map[string]domain.LocalPeer{"hive": {BaseURL: srv.URL, AdminKey: "hive-admin"}}}
 	cfg := flowDaemon.ServerConfig{Workers: drv}
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", stored); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AgentWaker != domain.AgentWaker(drv) || cfg.WakeHiveFallback {
-		t.Fatalf("waker = %T, fallback %v", cfg.AgentWaker, cfg.WakeHiveFallback)
+	if spec := specOf(cfg); spec.Cores != 3 || auth != "Bearer hive-admin" || path != "/v1/agents/agent-a/wake-spec" {
+		t.Fatalf("spec %+v auth %q path %s", spec, auth, path)
+	}
+
+	// --hive-url wins.
+	viper.Set("hive-url", srv.URL)
+	cfg = flowDaemon.ServerConfig{Workers: drv}
+	if err := injectWakeController(&cfg, "svc", stored); err != nil {
+		t.Fatal(err)
+	}
+	if specOf(cfg); auth != "Bearer svc" {
+		t.Fatalf("auth %q", auth)
+	}
+
+	// Neither: Pylon's Hive, if any, is found later.
+	viper.Set("hive-url", "")
+	cfg = flowDaemon.ServerConfig{Workers: drv}
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.LocalAgentWake || cfg.AgentWakeSpecs != nil || cfg.AgentWaker != nil {
+		t.Fatalf("cfg = %+v", cfg)
 	}
 }
 
@@ -97,7 +136,7 @@ func TestInjectWakeControllerHiveToken(t *testing.T) {
 	viper.Set("hive-url", srv.URL)
 	viper.Set("hive-token-file", tokenFile)
 	var cfg flowDaemon.ServerConfig
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	wc, ok := cfg.AgentWaker.(*hiveinfra.WakeClient)
@@ -113,7 +152,7 @@ func TestInjectWakeControllerHiveToken(t *testing.T) {
 	}
 
 	viper.Set("hive-token-file", "")
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cfg.AgentWaker.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "a"}); err != nil || auth != "Bearer svc" {
@@ -143,7 +182,7 @@ func TestInjectWakeControllerHiveMTLS(t *testing.T) {
 	viper.Set("hive-client-key", keyFile)
 	viper.Set("hive-ca-cert", caFile)
 	var cfg flowDaemon.ServerConfig
-	if err := injectWakeController(&cfg, "svc"); err != nil {
+	if err := injectWakeController(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := cfg.AgentWaker.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "a"})
@@ -155,7 +194,7 @@ func TestInjectWakeControllerHiveMTLS(t *testing.T) {
 	}
 
 	viper.Set("hive-client-key", "")
-	if err := injectWakeController(&cfg, "svc"); err == nil {
+	if err := injectWakeController(&cfg, "svc", nil); err == nil {
 		t.Fatal("cert without key accepted")
 	}
 }

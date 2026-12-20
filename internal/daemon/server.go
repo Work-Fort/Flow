@@ -126,6 +126,12 @@ type ServerConfig struct {
 	WakeCooldown     time.Duration
 	AgentWaker       domain.AgentWaker
 	WakeHiveFallback bool
+	// LocalAgentWake makes the Wake Controller start persistent agents with
+	// the local runtime (cfg.Workers), creating missing containers from the
+	// wake specs that AgentWakeSpecs (or else the Hive that Pylon discovered)
+	// returns. It is used when AgentWaker is nil.
+	LocalAgentWake bool
+	AgentWakeSpecs domain.AgentWakeSpecSource
 
 	// AdvertiseNotificationPath sets notification_path in /ui/health, so
 	// that Scope subscribes to GET /v1/notifications/subscribe. The stream
@@ -311,6 +317,18 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
+	if cfg.AgentWaker == nil && cfg.LocalAgentWake && svc.RunsAgents() {
+		specs := cfg.AgentWakeSpecs
+		if specs == nil && pylonHiveURL != "" {
+			if c, err := hiveinfra.NewWakeSpecClient(svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}); err == nil {
+				specs = c
+			}
+		}
+		if specs == nil {
+			log.Warn("local agent wake: Hive is not configured; only existing agent containers are started")
+		}
+		cfg.AgentWaker = svc.LocalAgentWaker(specs)
+	}
 	if cfg.BackgroundCtx != nil {
 		if ctrl, err := newWakeController(cfg, chatAdapter, pylonHiveURL); err != nil {
 			log.Warn("wake controller disabled", "err", err)
@@ -369,6 +387,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
+	registerRuntimeAgentRoutes(api, svc, authz)
 	registerMediaRoutes(api, mux, svc, authz)
 
 	scheduleCfg := schedules.Config{

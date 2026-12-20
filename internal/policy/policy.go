@@ -47,6 +47,9 @@ var KnownCapabilities = map[string]struct{}{
 	// to no project).
 	CapProviderRead:   {},
 	CapProviderManage: {},
+	// Starting and stopping persistent agent containers in local mode, for
+	// Hive's wake (global).
+	CapRuntimeAgentsWrite: {},
 	// Runtime policy administration (global: only project "*" rules grant
 	// these). super_admin implies operate, and operate implies read.
 	CapPolicyRead:       {},
@@ -70,6 +73,10 @@ const (
 	// secrets.
 	CapProviderManage = "provider:manage"
 )
+
+// CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
+// (POST /v1/runtime/agents/{id}/start and /stop, local mode only).
+const CapRuntimeAgentsWrite = "runtime:agents:write"
 
 // Policy administration capabilities.
 const (

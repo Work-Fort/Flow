@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// maxRuntimeAgentBody bounds a start request: a wake spec is small.
+const maxRuntimeAgentBody = 64 << 10
+
+// Statuses of the runtime agent API (contract with Hive, #workfort-product#213).
+const (
+	runtimeAgentStarted          = "started"
+	runtimeAgentAlreadyRunning   = "already_running"
+	runtimeAgentCapacityExceeded = "capacity_exceeded"
+	runtimeAgentNotWakeable      = "not_wakeable"
+	runtimeAgentStopped          = "stopped"
+)
+
+type (
+	runtimeAgentInput struct {
+		ID      string `path:"id" doc:"Hive agent ID"`
+		RawBody []byte `contentType:"application/json"`
+	}
+	runtimeAgentResponse struct {
+		Status            string `json:"status" enum:"started,already_running,capacity_exceeded,not_wakeable,stopped"`
+		AgentID           string `json:"agent_id"`
+		ContainerID       string `json:"container_id,omitempty"`
+		RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+		Error             string `json:"error,omitempty"`
+	}
+	runtimeAgentOutput struct {
+		Status     int
+		RetryAfter string `header:"Retry-After"`
+		Body       runtimeAgentResponse
+	}
+)
+
+// runtimeAgentStartBody is a start request. wake_spec has the field names of
+// Hive's GET /v1/agents/{id}/wake-spec; fields Flow does not use are ignored.
+type runtimeAgentStartBody struct {
+	AgentID  string                `json:"agent_id"`
+	WakeSpec *domain.AgentWakeSpec `json:"wake_spec"`
+}
+
+// decodeRuntimeAgentBody decodes body into out and checks that its agent_id,
+// if set, is the path's.
+func decodeRuntimeAgentBody(pathID string, body []byte, out any, agentID func() string) error {
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, out); err != nil {
+			return huma.Error400BadRequest("invalid JSON body: " + err.Error())
+		}
+	}
+	if id := agentID(); id != "" && id != pathID {
+		return huma.Error400BadRequest("agent_id " + strconv.Quote(id) + " does not match the path's " + strconv.Quote(pathID))
+	}
+	return nil
+}
+
+// runtimeAgentResult turns a wake result into the API's answer.
+func runtimeAgentResult(agentID string, res domain.WakeAgentResult) (*runtimeAgentOutput, error) {
+	out := &runtimeAgentOutput{Status: http.StatusOK, Body: runtimeAgentResponse{AgentID: agentID, ContainerID: res.NexusVMID}}
+	switch res.Status {
+	case domain.WakeStatusWaking:
+		out.Body.Status = runtimeAgentStarted
+	case domain.WakeStatusAlreadyRunning:
+		out.Body.Status = runtimeAgentAlreadyRunning
+	case domain.WakeStatusCapacityExceeded:
+		secs := max(1, int(math.Ceil(res.RetryAfter.Seconds())))
+		out.Status, out.RetryAfter = http.StatusTooManyRequests, strconv.Itoa(secs)
+		out.Body.Status, out.Body.RetryAfterSeconds, out.Body.Error = runtimeAgentCapacityExceeded, secs, res.Error
+	case domain.WakeStatusNotWakeable:
+		out.Status = http.StatusUnprocessableEntity
+		out.Body.Status, out.Body.Error = runtimeAgentNotWakeable, res.Error
+	default:
+		return nil, huma.Error500InternalServerError("unexpected wake status " + string(res.Status))
+	}
+	return out, nil
+}
+
+func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
+	op := func(id, path, summary, description string) huma.Operation {
+		return huma.Operation{
+			OperationID: id, Method: http.MethodPost, Path: path, Summary: summary, Tags: []string{"Runtime agents"},
+			Description: description + " Needs runtime:agents:write. Only available in local mode; 404 otherwise.",
+			// Raw, so that fields Hive adds to the wake spec are ignored.
+			SkipValidateBody: true,
+			MaxBodyBytes:     maxRuntimeAgentBody,
+		}
+	}
+	// The local-mode check comes first: in cluster mode the API does not exist.
+	guard := func(ctx context.Context) error {
+		if !svc.RunsAgents() {
+			return huma.Error404NotFound("persistent agents are only run in local mode")
+		}
+		return requireAuthz(ctx, authz, policy.CapRuntimeAgentsWrite, policy.ProjectRef{})
+	}
+	mapErr := func(err error) error {
+		if errors.Is(err, workflow.ErrNoAgentRuntime) {
+			return huma.Error404NotFound(err.Error())
+		}
+		return mapDomainErr(err)
+	}
+
+	huma.Register(api, op("start-runtime-agent", "/v1/runtime/agents/{id}/start", "Start a persistent agent's container",
+		"Starts the agent's container (labelled dev.workfort.agent=<id>), or creates it from wake_spec when it has none, "+
+			"with the default agent provider and the network settings, as for workers. Body: {agent_id, wake_spec|null}; "+
+			"wake_spec has the fields of Hive's GET /v1/agents/{id}/wake-spec, and holds no secrets. "+
+			"Answers 200 started or already_running, 429 capacity_exceeded with retry_after_seconds and Retry-After, "+
+			"422 not_wakeable with error (for example without container and wake spec), 400 when agent_id is not the path's. "+
+			"It never calls Hive's wake."),
+		func(ctx context.Context, in *runtimeAgentInput) (*runtimeAgentOutput, error) {
+			if err := guard(ctx); err != nil {
+				return nil, err
+			}
+			var b runtimeAgentStartBody
+			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b, func() string { return b.AgentID }); err != nil {
+				return nil, err
+			}
+			res, err := svc.StartAgent(ctx, in.ID, b.WakeSpec)
+			if err != nil {
+				return nil, mapErr(err)
+			}
+			return runtimeAgentResult(in.ID, res)
+		})
+
+	huma.Register(api, op("stop-runtime-agent", "/v1/runtime/agents/{id}/stop", "Stop a persistent agent's container",
+		"Stops the agent's container and keeps it, with its keys and volumes, for the next start. Body: {agent_id}. "+
+			"Idempotent: 200 stopped, also when the container is stopped or missing."),
+		func(ctx context.Context, in *runtimeAgentInput) (*runtimeAgentOutput, error) {
+			if err := guard(ctx); err != nil {
+				return nil, err
+			}
+			var b struct {
+				AgentID string `json:"agent_id"`
+			}
+			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b, func() string { return b.AgentID }); err != nil {
+				return nil, err
+			}
+			if err := svc.StopAgent(ctx, in.ID); err != nil {
+				return nil, mapErr(err)
+			}
+			return &runtimeAgentOutput{Status: http.StatusOK, Body: runtimeAgentResponse{Status: runtimeAgentStopped, AgentID: in.ID}}, nil
+		})
+}

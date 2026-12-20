@@ -433,6 +433,47 @@ never reads it in other modes.
 In local mode, Flow refuses to start without a policy: it needs a seed, a policy in the database, `--policy-file`
 or `--bootstrap-admin`.
 
+#### Persistent agents
+
+In local mode Flow also runs persistent agents (for example the first-run onboarding agent) as long-lived containers
+named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. They are never counted against
+`--local-max-workers`.
+
+- **Wake on mention.** When the wake controller sees a mention of an offline agent, it starts the agent's container.
+  If there is none, it reads the agent's wake spec from Hive (`GET /v1/agents/{id}/wake-spec`, at `--hive-url` or the
+  seeded Hive peer, else the Hive that Pylon finds) and creates the container from it. Without a wake spec the agent is
+  `not_wakeable` ("no wake spec").
+- **Explicit start for Hive.** `POST /v1/runtime/agents/{id}/start` with `{"agent_id": "...", "wake_spec": {...} | null}`
+  does the same with the spec in the body (Hive's `POST /v1/agents/{id}/wake` calls it in local mode). It answers 200
+  `started` or `already_running`, 429 `capacity_exceeded` with `retry_after_seconds` and `Retry-After`, 422
+  `not_wakeable` with `error`, and 400 when `agent_id` is not the path's. `POST /v1/runtime/agents/{id}/stop` with
+  `{"agent_id": "..."}` stops the container and keeps it; it answers 200 `stopped`, also when the container is stopped
+  or missing. Both need `runtime:agents:write` (grant it to `group:service-hive`; the seed's `admin` identities have
+  it) and answer 404 outside local mode. Neither calls Hive's wake.
+- **What the container gets.** Like a worker: the default agent provider's settings, secret files or sign-in volume,
+  the company proxy and certificates, the tools volume, freshly minted service keys (for the
+  agent ID), and the daemon's worker env, image and sizing.
+- **Wake spec fields.** `cores` and `memory_gib` size the container; `env` is added to its environment, except the
+  variables listed below; `restart_policy` is `always`, `on-failure`, `unless-stopped` (the default) or
+  `no`/`never`; `state_drive` (default `workfort-agent-<agent ID>-state`) is a named volume at `/workspace`,
+  `secrets_drive` one at `/mnt/secrets` (read-only with `secrets_drive_read_only`), and each of `shares` one at
+  `/mnt/shares/<name>`. `max_idle_minutes` and `max_duration_minutes` are accepted but not enforced. Nexus-only fields (`node_url`, `node_id`, `vm_name`,
+  `network_id`, `tags`, `root_size`, `stopped_ttl_sec`) and unknown fields are ignored.
+- **What a wake spec cannot do.** Another agent may have written it, so Flow treats it as untrusted.
+  - `runs_as` must be empty or the agent's own ID, else the agent is `not_wakeable`.
+  - An existing volume is only used if its labels allow it: `state_drive` and `secrets_drive` need
+    `dev.workfort.agent=<agent ID>`, `shares` need `dev.workfort.share=1`. Flow sets these labels on the volumes it
+    creates; to share a volume you made yourself, create it with the share label. Names that start with `workfort-`
+    are reserved, except `workfort-agent-<agent ID>-state` and `workfort-agent-<agent ID>-secrets` for the agent's own
+    state and secrets. Otherwise the agent is `not_wakeable`, and `error` names the volume.
+  - `env` variables that choose where secrets go, what is trusted, what is executed or who the agent is are ignored
+    with a warning in the log, in upper or lower case: service URLs, `*_BASE_URL`, `*_TOKEN_FILE`, provider settings,
+    `*_PROXY`, `SSL_CERT_*`, `*_CA_CERT`, `*_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS`, `LD_*`, `PATH`,
+    `ADJUTANT_*_BIN`, `ADJUTANT_AGENT_NAME`, `GIT_CONFIG_*`, `GIT_SSH*`, `GIT_SSL_*` and similar. The daemon's own
+    worker env can still set them.
+- **Stopping and restarting.** A stopped container keeps its keys and volumes, and the next wake starts it as it was.
+  Remove it with the engine to have the next wake create it again from the current wake spec.
+
 ### GitHub events
 
 Flow can wake a project's Lead in Sharkfin on GitHub events (failed CI, new
