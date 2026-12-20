@@ -18,6 +18,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 const (
@@ -48,6 +50,8 @@ type OIDCConfig struct {
 	CACertPath      string
 	CacheFile       string
 	RefreshInterval time.Duration
+	// Loops, when set, tracks the ticks of the background refresh.
+	Loops *liveness.Loops
 }
 
 // DiscoveryDoc holds the subset of OIDC discovery metadata needed by Flow.
@@ -245,6 +249,7 @@ func verifyWithJWKSet(jws *jose.JSONWebSignature, set *jose.JSONWebKeySet) ([]by
 
 func (p *OIDCProvider) refreshLoop(ctx context.Context) {
 	defer close(p.doneCh)
+	p.cfg.Loops.Add(liveness.OIDCRefresh, p.cfg.RefreshInterval, liveness.DefaultGrace)
 	for {
 		interval := p.cfg.RefreshInterval
 		if !p.hasKeys() {
@@ -264,6 +269,7 @@ func (p *OIDCProvider) refreshLoop(ctx context.Context) {
 				log.Warn("oidc: background JWKS refresh failed", "issuer", p.cfg.Issuer, "err", err)
 			}
 			cancel()
+			p.cfg.Loops.Beat(liveness.OIDCRefresh)
 		}
 	}
 }

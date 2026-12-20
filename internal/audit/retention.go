@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 const defaultRetentionInterval = time.Hour
@@ -20,6 +21,7 @@ type RetentionConfig struct {
 	Interval time.Duration          // default 1h; ignored when Tick != nil
 	Now      func() time.Time       // optional, defaults to time.Now
 	Tick     <-chan time.Time       // optional, for deterministic tests
+	Loops    *liveness.Loops        // optional, tracks the ticks
 }
 
 // RetentionPruner periodically enforces each project's RetentionDays window on
@@ -30,6 +32,7 @@ type RetentionPruner struct {
 	interval time.Duration
 	now      func() time.Time
 	tick     <-chan time.Time
+	loops    *liveness.Loops
 
 	mu    sync.Mutex
 	cond  *sync.Cond
@@ -58,6 +61,7 @@ func NewRetentionPruner(cfg RetentionConfig) *RetentionPruner {
 		interval: interval,
 		now:      nowFn,
 		tick:     cfg.Tick,
+		loops:    cfg.Loops,
 	}
 	p.cond = sync.NewCond(&p.mu)
 	return p
@@ -99,6 +103,7 @@ func (p *RetentionPruner) PruneOnce(ctx context.Context) (int64, error) {
 // Run runs an initial prune pass (when Tick == nil) and continues on each
 // interval or manual test tick until ctx is cancelled.
 func (p *RetentionPruner) Run(ctx context.Context) {
+	p.loops.Add(liveness.AuditRetention, p.interval, 10*time.Minute)
 	tickCh := p.tick
 	if tickCh == nil {
 		p.runPass(ctx)
@@ -126,6 +131,7 @@ func (p *RetentionPruner) runPass(ctx context.Context) {
 	} else if n > 0 {
 		log.Info("pruned expired audit events", "deleted", n)
 	}
+	p.loops.Beat(liveness.AuditRetention)
 	p.mu.Lock()
 	p.ticks++
 	p.cond.Broadcast()

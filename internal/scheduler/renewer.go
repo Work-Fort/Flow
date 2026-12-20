@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
 // RenewerConfig configures a LeaseRenewer. Zero values for Interval and
@@ -22,6 +23,7 @@ type RenewerConfig struct {
 	Interval  time.Duration          // default 30s; ignored when Tick != nil
 	LeaseTTL  time.Duration          // default 2m
 	Tick      <-chan time.Time       // optional, for tests
+	Loops     *liveness.Loops        // optional, tracks the ticks
 }
 
 const (
@@ -38,6 +40,7 @@ type LeaseRenewer struct {
 	interval time.Duration
 	ttl      time.Duration
 	tick     <-chan time.Time
+	loops    *liveness.Loops
 
 	idleMu   sync.Mutex
 	idleCond *sync.Cond
@@ -64,6 +67,7 @@ func NewLeaseRenewer(cfg RenewerConfig) *LeaseRenewer {
 		interval: cfg.Interval,
 		ttl:      cfg.LeaseTTL,
 		tick:     cfg.Tick,
+		loops:    cfg.Loops,
 	}
 	r.idleCond = sync.NewCond(&r.idleMu)
 	return r
@@ -73,6 +77,7 @@ func NewLeaseRenewer(cfg RenewerConfig) *LeaseRenewer {
 // renews every claim currently held by the Scheduler. Returns when
 // ctx is cancelled.
 func (r *LeaseRenewer) Run(ctx context.Context) {
+	r.loops.Add(liveness.LeaseRenewer, r.interval, 5*time.Minute)
 	tickCh := r.tick
 	if tickCh == nil {
 		t := time.NewTicker(r.interval)
@@ -86,6 +91,7 @@ func (r *LeaseRenewer) Run(ctx context.Context) {
 			return
 		case <-tickCh:
 			r.renewOnce(ctx)
+			r.loops.Beat(liveness.LeaseRenewer)
 			r.signalIdle()
 		}
 	}

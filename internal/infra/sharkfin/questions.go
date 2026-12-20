@@ -58,6 +58,7 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 		err = a.client.do(ctx, http.MethodPost, path, body, &out)
 	}
 	if err != nil {
+		a.postFailed()
 		return 0, 0, fmt.Errorf("sharkfin ask in %s: %w", q.Channel, err)
 	}
 	if out.ID == 0 {

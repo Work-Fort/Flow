@@ -4,7 +4,6 @@ package sharkfin
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -24,7 +23,7 @@ func (a *Adapter) PostNotice(ctx context.Context, n domain.ChatNotice) (*domain.
 		ID         int64    `json:"id"`
 		Unresolved []string `json:"unresolved_mentions"`
 	}
-	if err := a.client.do(ctx, http.MethodPost, messagesPath(n.Channel), body, &out); err != nil {
+	if err := a.post(ctx, messagesPath(n.Channel), body, &out); err != nil {
 		return nil, fmt.Errorf("sharkfin post notice to %s: %w", n.Channel, err)
 	}
 	return &domain.ChatNoticeResult{MessageID: out.ID, UnresolvedMentions: out.Unresolved}, nil

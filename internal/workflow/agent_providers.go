@@ -266,7 +266,7 @@ func (s *Service) requeueRejectedWorker(ctx context.Context, inst *domain.Workfl
 		return
 	}
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerExited, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.recordWorkerDeath(ctx, inst, domain.AuditEventWorkerExited, p)
 	log.Warn("agent provider rejected the key or sign-in of a worker", "work_item", item.ID, "agent_provider", providerID, "replaced_meanwhile", cause == nil)
 	// A sign-in's event is recorded for every requeue, because it limits them.
 	if marked || signIn {

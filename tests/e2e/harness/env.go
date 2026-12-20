@@ -145,6 +145,14 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	}
 }
 
+// StopSharkfin takes the fake Sharkfin down, like an outage.
+func (e *Env) StopSharkfin() {
+	if e.stopSharkfin != nil {
+		e.stopSharkfin()
+		e.stopSharkfin = nil
+	}
+}
+
 // Cleanup stops everything in reverse order. Idempotent.
 func (e *Env) Cleanup(t testing.TB) {
 	t.Helper()

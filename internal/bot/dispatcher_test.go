@@ -146,6 +146,10 @@ func (f *fakeStore) ListAuditEventsByProject(_ context.Context, _ string) ([]*do
 func (f *fakeStore) ListAuditEventsFiltered(_ context.Context, _ domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	panic("unimplemented")
 }
+func (f *fakeStore) CountRunningWorkers(context.Context) (map[string]int, error) {
+	return nil, nil
+}
+
 func (f *fakeStore) PruneAuditEvents(_ context.Context, _ string, _ time.Time) (int64, error) {
 	panic("unimplemented")
 }
