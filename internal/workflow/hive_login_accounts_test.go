@@ -24,9 +24,10 @@ func TestAccountKindOf(t *testing.T) {
 		{"native", "", "access-token", false, true},
 		{"adjutant-native", "whatever", "access-token", false, true},
 		{"adjutant-acp", "agy", "antigravity-oauth-token", true, true},
+		{"adjutant-acp", "claude-agent-acp", ".credentials.json", true, true},
 		{"adjutant-acp", "copilot", "", false, false},
 		{"adjutant-acp", "", "", false, false},
-		{"claude-acp", "agy", "", false, false},
+		{"claude-acp", "claude-agent-acp", "", false, false},
 	} {
 		k, ok := domain.AccountKindOf(domain.CandidateProfile{Runtime: tc.runtime, Harness: tc.harness})
 		if ok != tc.ok || (ok && (k.File != tc.file || k.Login != tc.login)) {
@@ -62,7 +63,7 @@ func TestUndeliverable_LoginKinds(t *testing.T) {
 }
 
 func TestHiveLoginAccounts_Worker(t *testing.T) {
-	for harness, ref := range map[string]string{"agy": "agy-1"} {
+	for harness, ref := range map[string]string{"agy": "agy-1", "claude-agent-acp": "claude-1"} {
 		t.Run(harness, func(t *testing.T) {
 			f := newAccountFixture(t, `{"env":{"ADJUTANT_CLAUDE_CREDENTIALS_FILE":"/x","ADJUTANT_GEMINI_TOKEN_FILE":"/y","COPILOT_GITHUB_TOKEN":"z","ADJUTANT_ACP_MODE":"claude","KEEP":"1"}}`, login(ref, harness))
 			f.tokens[ref] = f.clock
@@ -102,7 +103,7 @@ func TestHiveLoginAccounts_Worker(t *testing.T) {
 }
 
 func TestHiveLoginAccounts_NotSignedInThenRenewed(t *testing.T) {
-	f := newAccountFixture(t, `{}`, login("a", "agy"))
+	f := newAccountFixture(t, `{}`, login("a", "claude-agent-acp"))
 	f.addProvider(t, domain.AgentProviderAnthropic, "own")
 	f.startWith(t, "wi_a", "", `{}`)
 	if st := f.info(t, "wi_a").State; st != WorkerStateWaitingSignIn {
@@ -125,7 +126,7 @@ func TestHiveLoginAccounts_NotSignedInThenRenewed(t *testing.T) {
 
 // An ordinary failure is not a rejected sign-in, for any kind.
 func TestHiveLoginAccounts_OtherExitIsNotARejection(t *testing.T) {
-	f := newAccountFixture(t, `{}`, login("a", "agy"), login("b", "agy"))
+	f := newAccountFixture(t, `{}`, login("a", "agy"), login("b", "claude-agent-acp"))
 	f.tokens["a"], f.tokens["b"] = f.clock, f.clock
 	f.startWith(t, "wi_a", "", `{}`)
 	f.wantRunning(t, "wi_a", "a")
@@ -137,8 +138,8 @@ func TestHiveLoginAccounts_OtherExitIsNotARejection(t *testing.T) {
 
 func TestHiveLoginAccounts_MixedKinds(t *testing.T) {
 	for name, order := range map[string][]string{
-		"ChatGPT first": {chatGPT("gpt"), login("cl", "agy")},
-		"Claude first":  {login("cl", "agy"), chatGPT("gpt")},
+		"ChatGPT first": {chatGPT("gpt"), login("cl", "claude-agent-acp")},
+		"Claude first":  {login("cl", "claude-agent-acp"), chatGPT("gpt")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newAccountFixture(t, `{}`, order...)
@@ -149,7 +150,7 @@ func TestHiveLoginAccounts_MixedKinds(t *testing.T) {
 			}
 			f.tokens["cl"] = f.clock // only the login account is signed in
 			f.pass(time.Minute)
-			if s := f.wantRunning(t, "wi_a", "cl"); s.Image != "acp" || s.Account.Harness != "agy" {
+			if s := f.wantRunning(t, "wi_a", "cl"); s.Image != "acp" || s.Account.Harness != "claude-agent-acp" {
 				t.Errorf("spec = %+v", s)
 			}
 			f.die("wi_a", domain.WorkerExitSignInRejected)
@@ -164,7 +165,7 @@ func TestHiveLoginAccounts_MixedKinds(t *testing.T) {
 
 func TestHiveLoginAccounts_MissingSetting(t *testing.T) {
 	t.Run("no login keeper", func(t *testing.T) {
-		f := newAccountFixture(t, `{}`, login("cl", "agy"), chatGPT("gpt"))
+		f := newAccountFixture(t, `{}`, login("cl", "claude-agent-acp"), chatGPT("gpt"))
 		f.noLogin = true
 		f.tokens["cl"], f.tokens["gpt"] = f.clock, f.clock
 		f.startWith(t, "wi_a", "", `{}`)
@@ -189,7 +190,7 @@ func TestHiveLoginAccounts_MissingSetting(t *testing.T) {
 func TestHiveLoginAccounts_PersistentAgent(t *testing.T) {
 	svc, rt := newAgentService(t)
 	agents := accountAgents{rt, &accountTokens{tokens: map[string]time.Time{"cl": time.Now()}, keys: map[string]bool{}}}
-	hive := &fakeResolver{set: candidateSet(chatGPT("gpt"), login("cl", "agy"))}
+	hive := &fakeResolver{set: candidateSet(chatGPT("gpt"), login("cl", "claude-agent-acp"))}
 	defaults := svc.workers.defaults
 	defaults.Image = "acp"
 	defaults.Routing = &RoutingDefaults{Resolver: keyedResolver{hive, agents.keys}}
@@ -200,7 +201,7 @@ func TestHiveLoginAccounts_PersistentAgent(t *testing.T) {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	cs := rt.created[0]
-	if cs.Account == nil || cs.Account.CredentialRef != "cl" || cs.Account.Harness != "agy" || cs.Image != "acp" || cs.Env["ROLE"] != "r" {
+	if cs.Account == nil || cs.Account.CredentialRef != "cl" || cs.Account.Harness != "claude-agent-acp" || cs.Image != "acp" || cs.Env["ROLE"] != "r" {
 		t.Errorf("spec = %+v", cs)
 	}
 	if _, ok := cs.Env["ADJUTANT_CLAUDE_CREDENTIALS_FILE"]; ok || cs.Env["ADJUTANT_LOCAL_MODE"] != "true" {

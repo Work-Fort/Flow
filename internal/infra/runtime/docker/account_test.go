@@ -354,7 +354,7 @@ func TestCreateAgentWithAccount(t *testing.T) {
 	}
 }
 
-var loginHarnesses = []string{"agy"}
+var loginHarnesses = []string{"agy", "claude-agent-acp"}
 
 func TestSpawnWithLoginAccount(t *testing.T) {
 	for _, harness := range loginHarnesses {
@@ -520,8 +520,8 @@ func TestCreateContainerRefusesOtherBinds_TwoKeepers(t *testing.T) {
 func TestCreateAgentWithLoginAccount(t *testing.T) {
 	x := newAccountFixture(t)
 	spec := testAgentSpec()
-	spec.Secrets, spec.Account = nil, &domain.WorkerAccount{CandidateID: "a:m", CredentialRef: "a", Harness: "agy"}
-	x.loginSignIn("a", "agy", time.Now())
+	spec.Secrets, spec.Account = nil, &domain.WorkerAccount{CandidateID: "a:m", CredentialRef: "a", Harness: "claude-agent-acp"}
+	x.loginSignIn("a", "claude-agent-acp", time.Now())
 	res, err := x.d.CreateAgentWithAccount(t.Context(), testAgentSpec(), func(context.Context) ([]domain.AgentContainerSpec, error) {
 		return []domain.AgentContainerSpec{spec}, nil
 	})
