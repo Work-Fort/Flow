@@ -22,10 +22,6 @@ const actionReworkOpenPR = "rework_open_pr"
 // item's own worker and assignee for it; no pull request is involved yet.
 const actionReworkFromReview = "rework_from_review"
 
-// envReworkReason carries the reason an item was sent back for rework to the
-// worker that takes it up, for its brief.
-const envReworkReason = "FLOW_REWORK_REASON"
-
 func reworksOpenPR(tmpl *domain.WorkflowTemplate, transitionID string) bool {
 	return transitionHasAction(tmpl, transitionID, actionReworkOpenPR)
 }
@@ -190,7 +186,12 @@ func (s *Service) reworkMergeTransition(ctx context.Context, tmpl *domain.Workfl
 	}
 	for i := range tmpl.Transitions {
 		if reworksOpenPR(tmpl, tmpl.Transitions[i].ID) {
-			return findCloseTransition(tmpl, tmpl.Transitions[i].FromStepID, configuredKey), nil
+			tr := findCloseTransition(tmpl, tmpl.Transitions[i].FromStepID, configuredKey)
+			if tr != nil && tr.ToStepID == w.CurrentStepID {
+				// Already closed: a merge must not close it a second time.
+				return nil, nil
+			}
+			return tr, nil
 		}
 	}
 	return nil, nil

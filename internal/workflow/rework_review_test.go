@@ -83,44 +83,6 @@ func TestReviewRework_RejectNamesTransition(t *testing.T) {
 	}
 }
 
-// The reason is part of the worker's brief for both transitions.
-func TestRework_BriefShowsReason(t *testing.T) {
-	f := newSentBackFixture(t)
-	f.passes(t)
-	if err := f.reviewRework(leadReview("tests are missing")); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.briefReason(t); got != "tests are missing" {
-		t.Errorf("brief reason after review rework = %q", got)
-	}
-	f.push(tipB)
-	f.passes(t)
-	if got := f.briefReason(t); got != "" {
-		t.Errorf("brief reason after a later hand-in = %q, want none", got)
-	}
-
-	pr := newReworkFixture(t)
-	if err := pr.rework(t, leadRework()); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{}
-	pr.svc.addReworkReason(mustInst(t, pr), pr.item(t), env)
-	if got := env[envReworkReason]; got != "CI failed: lint" {
-		t.Errorf("brief reason after pr rework = %q", got)
-	}
-}
-
-func (f *workerFixture) briefReason(t *testing.T) string {
-	t.Helper()
-	w, _ := f.store.GetWorkItem(context.Background(), "wi_wk")
-	inst, _ := f.store.GetInstance(context.Background(), w.InstanceID)
-	cfg, ok := runtimeConfig(inst)
-	if !ok {
-		t.Fatal("no runtime config")
-	}
-	return f.svc.workerSpec(cfg, inst, w, nil).Env[envReworkReason]
-}
-
 func TestPRRework_RecordCannotBeEdited(t *testing.T) {
 	ctx := context.Background()
 	f := newReworkFixture(t)

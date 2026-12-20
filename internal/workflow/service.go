@@ -385,6 +385,12 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 		return nil, err
 	}
+	if closesWithoutPublishing(tmpl, tr.ID) {
+		// The item is closed and its pull request is not open: no rework is left.
+		if derr := s.store.DeletePRRework(context.WithoutCancel(ctx), w.ID); derr != nil {
+			log.Warn("could not remove the rework record of a closed item", "work_item", w.ID, "err", derr)
+		}
+	}
 
 	h := &domain.TransitionHistory{
 		ID:           newID("th"),

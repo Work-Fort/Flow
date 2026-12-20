@@ -356,3 +356,103 @@ func TestRequeue_AndStartAgain(t *testing.T) {
 		})
 	}
 }
+
+// While a rework is open, closing without publishing is held to the rule of
+// trn_df_pr_close from every step: the publish role, and a closed PR.
+func TestPRRework_CloseFromEveryStepChecksPR(t *testing.T) {
+	ctx := context.Background()
+	for _, step := range []string{"stp_df_local_review", "stp_df_publish_gate", "stp_df_triage"} {
+		closeReq := TransitionRequest{WorkItemID: "wi_pr", TransitionID: closeTransitions[step], ActorAgentID: "lead", CallerIDs: []string{"lead"}, Reason: "obsolete"}
+		cases := []struct {
+			name  string
+			setup func(f *reworkFixture)
+			req   func(r *TransitionRequest)
+			want  error
+		}{
+			{"open", nil, nil, domain.ErrInvalidState},
+			{"unreadable", func(f *reworkFixture) { f.forge.getErr = errors.New("down") }, nil, domain.ErrHookFailed},
+			{"no publish role", func(f *reworkFixture) { f.forge.pr.State = "closed" }, func(r *TransitionRequest) { r.CallerIDs = []string{"nobody"} }, domain.ErrPermissionDenied},
+			{"closed", func(f *reworkFixture) { f.forge.pr.State = "closed" }, nil, nil},
+		}
+		for _, tc := range cases {
+			t.Run(step+"/"+tc.name, func(t *testing.T) {
+				f := newReworkFixture(t)
+				if err := f.rework(t, leadRework()); err != nil {
+					t.Fatal(err)
+				}
+				// Only now the publish role is required, and only "lead" has it.
+				tmpl, err := f.store.GetTemplate(ctx, BuiltinDualForgeSDLCTemplateID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range tmpl.Steps {
+					if tmpl.Steps[i].Approval != nil {
+						tmpl.Steps[i].Approval.ApproverRoleID = "publisher"
+					}
+				}
+				if err := f.store.UpdateTemplate(ctx, tmpl); err != nil {
+					t.Fatal(err)
+				}
+				f.svc.identity = fakeRoles{roles: map[string]string{"lead": "publisher"}}
+				w := f.item(t)
+				w.CurrentStepID = step
+				if err := f.store.UpdateWorkItem(ctx, w); err != nil {
+					t.Fatal(err)
+				}
+				if tc.setup != nil {
+					tc.setup(f)
+				}
+				req := closeReq
+				if tc.req != nil {
+					tc.req(&req)
+				}
+				_, err = f.svc.TransitionItem(ctx, req)
+				if tc.want != nil {
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("err = %v, want %v", err, tc.want)
+					}
+					f.assertAt(t, step)
+					if rw, _ := f.store.GetPRRework(ctx, "wi_pr"); rw == nil {
+						t.Error("a refused close removed the rework record")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.assertAt(t, "stp_df_done")
+				if _, err := f.store.GetPRRework(ctx, "wi_pr"); !errors.Is(err, domain.ErrNotFound) {
+					t.Errorf("rework record after close: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A merge reported for an item that is already done records nothing.
+func TestPRRework_MergeOfDoneItemRecordsNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newReworkFixture(t)
+	inst, _ := f.store.GetInstance(ctx, "ins_pr")
+	inst.IntegrationConfigs[0].Config = json.RawMessage(`{"repo":"org/app","auto_close_on_pr_merge":true}`)
+	if err := f.store.UpdateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rework(t, leadRework()); err != nil {
+		t.Fatal(err)
+	}
+	w := f.item(t)
+	w.CurrentStepID = "stp_df_done"
+	if err := f.store.UpdateWorkItem(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.store.GetTransitionHistory(ctx, "wi_pr")
+	f.forge.pr.Merged, f.forge.pr.State, f.forge.pr.HeadSHA = true, "closed", sha1Approved
+	if _, closed, err := f.svc.SyncGitHubPullRequest(ctx, "wi_pr", "system:github-sync"); err != nil || closed {
+		t.Fatalf("closed=%v err=%v", closed, err)
+	}
+	after, _ := f.store.GetTransitionHistory(ctx, "wi_pr")
+	if len(after) != len(before) {
+		t.Errorf("history grew from %d to %d", len(before), len(after))
+	}
+}

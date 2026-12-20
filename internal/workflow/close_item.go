@@ -40,7 +40,13 @@ func (s *Service) authorizeClose(ctx context.Context, tmpl *domain.WorkflowTempl
 			}
 		}
 	}
-	if !atOpenPRStep(tmpl, item.CurrentStepID) {
+	// During a rework the pull request is still open wherever the item is, so
+	// every close is held to the same rule as closing at the PR step.
+	rw, err := s.prRework(ctx, item.ID)
+	if err != nil {
+		return fmt.Errorf("read the rework record: %w", err)
+	}
+	if rw == nil && !atOpenPRStep(tmpl, item.CurrentStepID) {
 		return nil
 	}
 	if err := s.checkPublishRole(ctx, tmpl, caller); err != nil {

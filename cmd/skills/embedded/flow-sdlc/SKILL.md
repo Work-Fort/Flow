@@ -164,7 +164,7 @@ When CI fails or the PR conflicts at `github_pr_open`, send the item back to its
 flow items transition <item-id> --transition trn_df_pr_rework --reason "CI failed: <check name>"
 ```
 
-- The reason is required; it is kept in the item's history and given to the new worker as `FLOW_REWORK_REASON`, for its brief. The item's worker and assigned agent are refused, and the caller needs the role that approving `publish_gate` needs.
+- The reason is required; it is kept in the item's history and shown in the new worker's brief among the recent transitions. The item's worker and assigned agent are refused, and the caller needs the role that approving `publish_gate` needs.
 - Flow reads the live PR first. Only an open PR can be reworked: if it is merged, run `flow items sync`; if it is closed, close the item without publishing or reopen the PR. If GitHub cannot be read, nothing moves.
 - The PR stays open and linked. `combine_branch`, `combine_repo` and `base_branch` stay, and the worker starts on the same branch. Flow records the branch tip, so a hand-in without new commits is refused.
 - The approved commit, the recorded PR head and the published commit are cleared. The earlier gate approval no longer counts for the gate, and a merge of the new commit needs a new approval. Checks of the old commit do not count either.
@@ -196,7 +196,7 @@ At `local_review`, `flow reject` does not apply (it is no gate; its error names 
 flow items transition <item-id> --transition trn_df_review_rework --reason "<what to fix>"
 ```
 
-The reason is required and reaches the new worker as `FLOW_REWORK_REASON`. The item's own worker and assigned agent are refused. Flow records the branch tip, so a hand-in without new commits is refused. Other templates mark such a transition with an integration hook: adapter `flow`, action `rework_from_review`.
+The reason is required and is shown in the new worker's brief among the recent transitions. The item's own worker and assigned agent are refused. Flow records the branch tip, so a hand-in without new commits is refused. Other templates mark such a transition with an integration hook: adapter `flow`, action `rework_from_review`.
 
 ## Commits pushed after the publish gate
 
