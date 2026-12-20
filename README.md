@@ -184,6 +184,18 @@ when it gives none, with one notice. A worker that exits with code 80 (its accou
 released with the workspace kept, and starts again at once on the next candidate. After 8 such failovers in a row, or
 when every candidate is used up, it waits as above; once the wait ends every candidate may be tried again.
 
+**The kept workspace** on Nexus is the worker's work drive, `wrk-<item>`. Only the VM and the clone of the secrets drive
+are removed, and the next worker gets the same drive instead of a new clone of the master drive.
+
+- The drive is on one node, so the next worker starts there. While that node is full or does not answer, the item waits
+  (`waiting_for_slot`, one notice) rather than starting elsewhere without its unpushed work.
+- If the drive is gone, the worker starts in a fresh workspace, and a notice says that unpushed work was lost. The same
+  happens when the worker may no longer use the node. So to give up on a node that will not come back, remove it from
+  `--nexus-urls` and restart Flow, or point the instance's `node_url` at another node.
+- Flow removes the drive when the item leaves its worker steps, on `flow items worker stop`, and on
+  `flow items worker restart`. One restart keeps it: that of an item that waits for quota or for a sign-in (see below). To
+  discard the workspace then, use `stop` before `restart`.
+
 ```json
 {"routing_agent": "flow-dev", "image_by_runtime": {"native": "ghcr.io/work-fort/adjutant-native:v0.57.0"},
  "credential_source_shares": {"openrouter": "openrouter-key"}}
@@ -195,7 +207,7 @@ By default each `auth_share` account needs a Nexus share of its own. With `--nex
 (`FLOW_NEXUS_AUTH_PARENT_SHARE`, off by default) Flow asks Nexus for `<share>/<credential_ref>` instead: only the chosen
 account's folder of one share that is set up once. An account added in Hive then works without any change here.
 
-The share needs subfolder mounts, so use it only with a Nexus that supports `allow_subpaths`. On each Nexus host:
+The share needs subfolder mounts (`allow_subpaths`), so every Nexus node must run `v0.57.0` or later. On each Nexus host:
 
 ```yaml
 host_shares:
@@ -223,8 +235,9 @@ and for Flow:
 - The parent share itself is never mounted, even if a share list names it, and neither are the folders of accounts that
   were not chosen.
 - **Not signed in yet.** If the folder does not exist, or the worker exits with code 77, Flow starts the worker on the
-  next candidate, from a fresh workspace. Without one, the item waits (`waiting_for_sign_in`) with one notice
-  that names the accounts. Flow cannot see a sign-in, so afterwards run `flow items worker restart <item>`. Every 15
+  next candidate. A worker that had already run continues in its kept workspace (see above). Without another candidate,
+  the item waits (`waiting_for_sign_in`) with one notice that names the accounts. Flow cannot see a sign-in, so
+  afterwards run `flow items worker restart <item>`, which keeps that workspace. Every 15
   minutes Flow asks Hive whether there is another account by now; it does not try the same one again by itself.
 - **Set up wrongly.** Anything else Nexus has against the share, such as a missing `allow_subpaths`, an unknown share or
   a symlink that leads outside it, fails the start with Nexus's reason, like any other start error.

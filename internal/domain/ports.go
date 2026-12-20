@@ -482,8 +482,11 @@ type WorkerSpec struct {
 	AgentProviderID         string
 	AgentProviderGeneration int64
 	// KeepWorkspace starts the worker in the workspace that an earlier worker of
-	// the item left. Only a WorkerReleaser supports it.
+	// the item left. Only a WorkerReleaser supports it. A launcher with several
+	// nodes returns ErrWorkspaceLost when that workspace is gone.
 	KeepWorkspace bool
+	// WorkspaceNode is the node of that earlier worker, and so of its workspace.
+	WorkspaceNode string
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
 	// this item; routing skips them. Launchers ignore it.
 	ExcludedCandidates []string

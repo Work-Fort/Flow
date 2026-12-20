@@ -379,7 +379,7 @@ func TestRouting_LimitReachedFailsOver(t *testing.T) {
 	}
 
 	f.die("wi_a", domain.WorkerExitLimitReached)
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 	wantIDs(t, "offered", f.allot.offered(t), "claude-b:opus", "or:opus")
 	s := f.spec(t, "wi_a")
 	if s.Env[envAllotAccount] != "claude-b" || !s.KeepWorkspace || !slices.Equal(s.Shares, []string{"tools", "workfort-auth-claude-b"}) {

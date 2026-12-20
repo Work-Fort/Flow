@@ -259,6 +259,12 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 			itemLabel(item), q.LastError, add, item.ID))
 		return
 	}
+	if q.KeepWorkspace && s.workers.releaser != nil {
+		s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting for a free worker slot on the server that has its workspace, or for that server to answer. Flow starts it there automatically. Do not restart it meanwhile: that discards work it has not pushed.\nStatus: `flow items worker inspect %s`",
+			itemLabel(item), item.ID))
+		return
+	}
 	s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
 		"⏳ Flow worker for %s is waiting for a free worker slot. Flow starts it automatically; no action is needed.\nStatus: `flow items worker inspect %s`",
 		itemLabel(item), item.ID))
@@ -502,7 +508,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	if err != nil || !ok {
 		log.Info("queued worker start dropped; the item no longer needs a worker", "work_item", q.WorkItemID)
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
-		if leftover {
+		if leftover || q.KeepWorkspace {
 			s.removeAbandonedStart(ctx, inst, q)
 		}
 		return spawnDropped
@@ -513,7 +519,13 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 
 	base := s.workerSpec(cfg, inst, item, nil)
-	base.KeepWorkspace = q.KeepWorkspace
+	if q.KeepWorkspace {
+		base.KeepWorkspace = true
+		if base.WorkspaceNode, err = s.lastWorkerNode(ctx, q); err != nil {
+			log.Warn("queued worker start: audit history", "work_item", q.WorkItemID, "err", err)
+			return spawnDropped // still stored; tried again on the next pass
+		}
+	}
 	base.ExcludedCandidates, base.SignInShares = q.ExcludedCandidates, q.SignInShares
 	if q.WaitingFor == domain.SpawnWaitBudget {
 		// The quota wait is over: accounts that ran out may have been reset.
@@ -561,6 +573,11 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		// Otherwise its retry would remove the new worker. A leftover start
 		// is newer than any teardown (see attemptTeardown), as in queueSpawn.
 		removeErr = s.attemptTeardown(ctx, inst, rec, "")
+		if rec.KeepWorkspace && errors.Is(removeErr, domain.ErrValidation) {
+			// The worker's node was taken out of Flow's configuration. Nothing
+			// can be removed there, and the launcher reports the lost workspace.
+			removeErr = s.store.DeleteWorkerTeardown(context.WithoutCancel(ctx), rec.WorkItemID, rec.Token)
+		}
 		err = removeErr
 	}
 	adopted := false
@@ -580,6 +597,18 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	case errors.As(err, &budget):
 		s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
 		return spawnDropped
+	}
+	if errors.Is(err, domain.ErrWorkspaceLost) {
+		q.KeepWorkspace, q.Nodes = false, nil
+		if node := normalizeNode(spec.NodeURL); node != "" {
+			q.Nodes = []string{node}
+		}
+		if uerr := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); uerr != nil {
+			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
+			return spawnDropped // still stored; tried again on the next pass
+		}
+		s.noteLostWorkspace(ctx, inst, cfg, item, err)
+		return s.attemptQueuedSpawn(ctx, q)
 	}
 	if errors.Is(err, domain.ErrCredentialShareRefused) {
 		// Try the next candidate. Each round rules out one more account.
@@ -654,6 +683,32 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 }
 
+// lastWorkerNode returns the node of the item's latest worker, which is where its
+// kept workspace is.
+func (s *Service) lastWorkerNode(ctx context.Context, q *domain.QueuedSpawn) (string, error) {
+	hist, err := s.workerHistories(ctx, q.InstanceID)
+	if err != nil {
+		return "", err
+	}
+	if h := hist[q.WorkItemID]; h != nil {
+		return spawnedRouting(h.spawned).Node, nil
+	}
+	return "", nil
+}
+
+// noteLostWorkspace records and announces that a worker starts in a fresh
+// workspace although its old one was to be kept.
+func (s *Service) noteLostWorkspace(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, err error) {
+	ctx = context.WithoutCancel(ctx)
+	log.Warn("the worker's kept workspace is gone; starting afresh", "work_item", item.ID, "err", err)
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: item.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "transition_id": "", "workspace_lost": true, "error": err.Error()})})
+	// The error names runtime nodes, so it stays out of chat.
+	s.postWorkerMessage(ctx, inst, s.workerNotifyChannel(ctx, inst, cfg, item), item, notifyMentions(inst, item), fmt.Sprintf(
+		"⚠️ Flow worker for %s starts again in a fresh workspace, because its old one is gone. Work that the earlier worker had not pushed is lost.\nStatus: `flow items worker inspect %s`",
+		itemLabel(item), item.ID))
+}
+
 // startOutcomeStored reports whether the outcome of a leftover start was stored
 // before Flow stopped, so that only its record is left to remove.
 func (s *Service) startOutcomeStored(ctx context.Context, q *domain.QueuedSpawn) bool {
@@ -675,19 +730,20 @@ func (s *Service) startOutcomeStored(ctx context.Context, q *domain.QueuedSpawn)
 	return false
 }
 
-// removeAbandonedStart removes the worker that a leftover start may have
-// created for an item that no longer needs it. An outstanding teardown is left
-// to the reconciler.
+// removeAbandonedStart removes what a start left for an item that no longer needs
+// a worker: the worker that a leftover start may have created, or the workspace
+// that was kept for the start. An outstanding teardown that removes everything is
+// left to the reconciler.
 func (s *Service) removeAbandonedStart(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn) {
 	ctx = context.WithoutCancel(ctx)
-	if _, err := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil {
+	if rec, err := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && !rec.KeepWorkspace {
 		return
 	}
 	rec := &domain.WorkerTeardown{
 		WorkItemID: q.WorkItemID, InstanceID: q.InstanceID, Token: rand.Text(),
 		NextRetryAt: s.workers.now().UTC().Add(teardownRetryDelays[0]),
 	}
-	if len(q.Nodes) > 0 {
+	if len(q.Nodes) > 0 && !q.KeepWorkspace { // which need not be where the workspace is
 		rec.NodeURL = q.Nodes[0]
 	}
 	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {

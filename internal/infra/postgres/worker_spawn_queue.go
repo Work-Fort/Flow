@@ -115,9 +115,9 @@ func (s *Store) UpdateQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) er
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE worker_spawn_queue SET nodes = $1, attempts = $2, last_error = $3, next_retry_at = $4, notified = $5, waiting_for = $6, excluded_candidates = $7, sign_in_shares = $8
-		WHERE work_item_id = $9 AND token = $10`,
-		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), excluded, string(signIn), q.WorkItemID, q.Token)
+		UPDATE worker_spawn_queue SET nodes = $1, attempts = $2, last_error = $3, next_retry_at = $4, notified = $5, waiting_for = $6, keep_workspace = $7, excluded_candidates = $8, sign_in_shares = $9
+		WHERE work_item_id = $10 AND token = $11`,
+		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn), q.WorkItemID, q.Token)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}

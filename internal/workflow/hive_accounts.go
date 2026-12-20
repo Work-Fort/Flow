@@ -182,7 +182,7 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 // copyRequest copies to spec what a start was asked for, beyond what follows
 // from the work item and its instance.
 func copyRequest(spec *domain.WorkerSpec, from domain.WorkerSpec) {
-	spec.KeepWorkspace = from.KeepWorkspace
+	spec.KeepWorkspace, spec.WorkspaceNode = from.KeepWorkspace, from.WorkspaceNode
 	spec.ExcludedCandidates, spec.SignInShares = from.ExcludedCandidates, from.SignInShares
 }
 

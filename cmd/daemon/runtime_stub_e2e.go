@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"os"
+	"strings"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
@@ -20,10 +21,10 @@ func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 	if os.Getenv("FLOW_E2E_RUNTIME_STUB") == "1" {
 		cfg.Runtime = stub.New()
 	}
-	// Ephemeral workers against a test's fake Nexus.
-	if url := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); url != "" {
+	// Ephemeral workers against a test's fake Nexus nodes (comma-separated).
+	if urls := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); urls != "" {
 		resources, _ := workerResources() // injectWorkerRuntime reports the error
-		cfg.Workers = nexus.New(nexus.Config{BaseURLs: []string{url}, Resources: resources})
+		cfg.Workers = nexus.New(nexus.Config{BaseURLs: strings.Split(urls, ","), Resources: resources})
 		cfg.WorkerDefaults = workflow.WorkerDefaults{Image: "e2e-worker", Resources: resources}
 	}
 }

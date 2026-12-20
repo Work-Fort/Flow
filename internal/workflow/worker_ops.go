@@ -627,6 +627,9 @@ func (s *Service) requireWorkerControl(inst *domain.WorkflowInstance, ok bool) e
 // RestartItemWorker replaces a work item's worker with a fresh one: any
 // existing VM and clones are removed first, then a new worker is spawned,
 // starting a new notice generation. The item must be in a worker step.
+//
+// A worker that waits for quota or a sign-in with its workspace kept continues in
+// that workspace: Flow's notice about the wait tells people to restart it.
 func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor string) (*WorkerActionResult, error) {
 	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, workItemID)
 	if err != nil {
@@ -641,9 +644,37 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker restart requested", "work_item", item.ID, "actor", actor)
-	s.queueTeardown(inst, item, cfg.NodeURL, "")
-	s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
+	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil && s.restartKeepsWorkspace(q) {
+		s.runWorkerOp(item.ID, func(ctx context.Context) { s.restartWaitingSpawn(ctx, inst, cfg, item) })
+	} else {
+		s.queueTeardown(inst, item, cfg.NodeURL, "")
+		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
+	}
 	return &WorkerActionResult{WorkItemID: item.ID, Action: "restart", Queued: true}, nil
+}
+
+// restartKeepsWorkspace reports whether q waits with a kept workspace for
+// something that the notice about it says to restart the worker after.
+func (s *Service) restartKeepsWorkspace(q *domain.QueuedSpawn) bool {
+	return q.KeepWorkspace && s.workers.releaser != nil &&
+		(q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitAccount && s.accountLauncher() == nil)
+}
+
+// restartWaitingSpawn ends the wait of a queued start that has a kept workspace.
+// Every account may be tried again. It runs on the item's op queue.
+func (s *Service) restartWaitingSpawn(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem) {
+	q, err := s.store.GetQueuedSpawn(ctx, item.ID)
+	if err != nil || !s.restartKeepsWorkspace(q) {
+		return // started, stopped or moved on meanwhile
+	}
+	spec := s.workerSpec(cfg, inst, item, nil)
+	spec.KeepWorkspace = true
+	if q, err = s.putQueuedSpawn(ctx, spec, nil); err != nil {
+		log.Warn("worker start not queued; it still waits", "work_item", item.ID, "err", err)
+		return
+	}
+	s.spawnQueued(ctx, inst, q, "", nil)
+	s.retryQueuedSpawns(spawnWake{})
 }
 
 // StopItemWorker tears a work item's worker down without moving the item.
@@ -869,8 +900,8 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		return
 	}
 	limitReached := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitLimitReached
-	if limitReached && !missing && route.CandidateID != "" && s.workers.releaser != nil {
-		s.failoverExhaustedWorker(ctx, inst, cfg, item, p, route)
+	if limitReached && route.CandidateID != "" && s.workers.releaser != nil {
+		s.failoverExhaustedWorker(ctx, inst, cfg, item, typ, p, route)
 		return
 	}
 

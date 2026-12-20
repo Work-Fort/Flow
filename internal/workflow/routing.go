@@ -395,6 +395,9 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 
 // spawnedRoute is what a worker_spawned event recorded about routing.
 type spawnedRoute struct {
+	// Node is the worker's node. Releasing the worker there does not depend on
+	// the other nodes.
+	Node        string   `json:"node"`
 	CandidateID string   `json:"candidate_id"`
 	Account     string   `json:"account"`
 	Excluded    []string `json:"excluded_candidates"`
@@ -501,7 +504,7 @@ func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	// KeepWorkspace also keeps the queued start; a runtime that cannot keep a
 	// workspace removes it all the same.
-	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
+	rec := s.putTeardown(ctx, item, cmp.Or(route.Node, cfg.NodeURL), true)
 	p.SignInShare = route.CredentialShare
 	s.recordWorkerDeath(ctx, inst, typ, p)
 	log.Warn("worker's account needs a sign-in; failing over", "work_item", item.ID, "candidate", route.CandidateID, "share", route.CredentialShare)
@@ -514,7 +517,7 @@ func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInsta
 // ran out of quota: its VM is released with the workspace kept, the candidate
 // is excluded for the item, and the worker starts again at once on the next
 // candidate (or waits for quota). It runs on the item's op queue.
-func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, p deathPayload, route spawnedRoute) {
+func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, typ domain.AuditEventType, p deathPayload, route spawnedRoute) {
 	excluded := slices.Clone(route.Excluded)
 	if !slices.Contains(excluded, route.CandidateID) {
 		excluded = append(excluded, route.CandidateID)
@@ -534,9 +537,9 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 		log.Warn("worker start not queued; will retry", "work_item", item.ID, "err", err)
 		return // nothing is recorded yet, so the sweep comes back
 	}
-	rec := s.putTeardown(ctx, item, cfg.NodeURL, true)
+	rec := s.putTeardown(ctx, item, cmp.Or(route.Node, cfg.NodeURL), true)
 	p.ExhaustedCandidate = route.CandidateID
-	s.recordWorkerDeath(ctx, inst, domain.AuditEventWorkerExited, p)
+	s.recordWorkerDeath(ctx, inst, typ, p)
 	log.Warn("worker's account used up its quota; failing over", "work_item", item.ID, "candidate", route.CandidateID, "excluded", len(excluded), "waits", cause != nil)
 	s.spawnQueued(ctx, inst, q, "", cause)
 	if cause == nil {
