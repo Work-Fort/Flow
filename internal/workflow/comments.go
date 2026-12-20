@@ -253,7 +253,11 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 		log.Info("comment notice not posted (no chat provider or channel)", "work_item", w.ID, "comment", c.ID)
 		return n
 	}
-	author := cmpOr(c.AuthorDisplayName, c.AuthorPrincipal, "someone")
+	// The client chooses the display name, so it never replaces the author.
+	author := cmpOr(c.AuthorPrincipal, "someone")
+	if n := c.AuthorDisplayName; n != "" && !sameHandle(n, author) {
+		author = cleanText(n, 50) + " (" + author + ")"
+	}
 	text := fmt.Sprintf("💬 %s commented on %s", mdCode(author, 100), itemLabel(w))
 	if c.Kind == domain.CommentKindReview {
 		text = fmt.Sprintf("📝 %s reviewed %s", mdCode(author, 100), itemLabel(w))

@@ -758,7 +758,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			CurrentStepID:   firstStep.ID,
 			AssignedAgentID: svc.NormalizeAssignee(ctx, input.Body.AssignedAgentID),
 			Priority:        priority,
-			Fields:          enrichRequesterField(ctx, inst, input.Body.Fields),
+			Fields:          enrichRequesterField(ctx, inst, tmpl, input.Body.Fields),
 			MilestoneID:     input.Body.MilestoneID,
 			Bucket:          domain.Bucket(input.Body.Bucket),
 		}
@@ -918,6 +918,11 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if err := svc.CheckItemAgentProvider(ctx, fields); err != nil {
 			return nil, mapAgentProviderErr(err)
+		}
+		if callerID(ctx) != "" {
+			if err := svc.CheckRequesterKept(ctx, input.ID, patch); err != nil {
+				return nil, mapDomainErr(err)
+			}
 		}
 		updated, err := svc.PatchWorkItem(ctx, input.ID, patch)
 		if err != nil {
@@ -1090,7 +1095,10 @@ func toDomainIntegrationConfigs(instID string, in []integrationConfigIO) []domai
 	return out
 }
 
-func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, raw json.RawMessage) json.RawMessage {
+// enrichRequesterField sets the requester of a new item to the caller if the
+// client named none. Where the requester may not approve the item, it is always
+// the caller; another name the client gave is kept as on_behalf_of.
+func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, tmpl *domain.WorkflowTemplate, raw json.RawMessage) json.RawMessage {
 	fields := map[string]any{}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &fields)
@@ -1100,9 +1108,12 @@ func enrichRequesterField(ctx context.Context, inst *domain.WorkflowInstance, ra
 	}
 	if id, ok := flowauth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.CanonicalName()) != "" {
 		caller := strings.TrimSpace(id.CanonicalName())
-		isAR := inst != nil && inst.TemplateID == workflow.BuiltinAccessRequestTemplateID
+		isAR := workflow.RefusesSelfApproval(tmpl) || inst != nil && inst.TemplateID == workflow.BuiltinAccessRequestTemplateID
 		if arFlag, ok := fields["access_request"].(bool); ok && arFlag {
 			isAR = true
+		}
+		if named, _ := fields["requester"].(string); isAR && strings.TrimSpace(named) != "" && namedActor(ctx, named) != caller {
+			fields["on_behalf_of"] = strings.TrimSpace(named)
 		}
 		if isAR || fields["requester"] == nil || fields["requester"] == "" {
 			fields["requester"] = caller

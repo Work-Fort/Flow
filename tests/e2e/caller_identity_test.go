@@ -207,3 +207,54 @@ func TestCallerIdentity(t *testing.T) {
 		return len(h) == 1 && h[0].TriggeredBy == "system:instance:caller"
 	})
 }
+
+// TestCallerIdentity_Requester covers items whose requester may not approve
+// them: the requester is the caller who created the item, and stays it.
+func TestCallerIdentity_Requester(t *testing.T) {
+	env := harness.NewEnv(t)
+	t.Cleanup(func() { env.Cleanup(t) })
+	signIn := func(name string) *harness.Client {
+		return harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-"+name, name, name, "user"))
+	}
+	dev, lead := signIn("dev"), signIn("lead")
+	check := func(what string, want int) func(int, []byte, error) {
+		return func(status int, body []byte, err error) {
+			t.Helper()
+			if status != want {
+				t.Fatalf("%s: status=%d body=%s err=%v, want %d", what, status, body, err, want)
+			}
+		}
+	}
+	var tpl, inst struct {
+		ID string `json:"id"`
+	}
+	var item struct {
+		ID     string         `json:"id"`
+		Fields map[string]any `json:"fields"`
+	}
+	check("create template", http.StatusCreated)(lead.PostJSON("/v1/templates", map[string]any{"name": "Four eyes"}, &tpl))
+	check("patch template", http.StatusOK)(lead.PatchJSON("/v1/templates/"+tpl.ID, map[string]any{
+		"steps": []map[string]any{
+			{"id": "stp_rq_gate", "key": "gate", "name": "Gate", "type": "gate", "position": 0,
+				"approval": map[string]any{"mode": "any", "required_approvers": 1, "approver_role_id": "", "no_self_approval": true}},
+			{"id": "stp_rq_done", "key": "done", "name": "Done", "type": "task", "position": 1},
+		},
+		"transitions": []map[string]any{
+			{"id": "trn_rq_approve", "key": "approve", "name": "Approve", "from_step_id": "stp_rq_gate", "to_step_id": "stp_rq_done"},
+		},
+	}, nil))
+	check("create instance", http.StatusCreated)(lead.PostJSON("/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "t", "name": "Four eyes"}, &inst))
+	check("create item", http.StatusCreated)(dev.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "x", "fields": map[string]any{"requester": "lead"}}, &item))
+	if item.Fields["requester"] != "dev" || item.Fields["on_behalf_of"] != "lead" {
+		t.Fatalf("fields = %v", item.Fields)
+	}
+	path := "/v1/items/" + item.ID
+	check("change requester", http.StatusForbidden)(dev.PatchJSON(path, map[string]any{"fields_patch": map[string]any{"requester": "lead"}}, nil))
+	check("remove requester", http.StatusForbidden)(dev.PatchJSON(path, map[string]any{"fields_patch": map[string]any{"requester": nil}}, nil))
+	check("replace fields", http.StatusForbidden)(dev.PatchJSON(path, map[string]any{"fields": map[string]any{"a": 1}}, nil))
+	check("other field", http.StatusOK)(dev.PatchJSON(path, map[string]any{"fields_patch": map[string]any{"a": 1}}, nil))
+	check("same requester", http.StatusOK)(dev.PatchJSON(path, map[string]any{"fields": map[string]any{"requester": "dev"}}, nil))
+	check("own approval", http.StatusForbidden)(dev.PostJSON(path+"/approve", map[string]any{"agent_id": "lead"}, nil))
+	check("approval", http.StatusOK)(lead.PostJSON(path+"/approve", map[string]any{}, nil))
+}

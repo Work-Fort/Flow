@@ -176,7 +176,7 @@ func TestComments(t *testing.T) {
 	}
 	notices := f.chat.notices
 	if len(notices) != 1 || !slices.Equal(notices[0].Mentions, wantMentions) || !strings.Contains(notices[0].Content, w.ID) ||
-		!strings.Contains(notices[0].Content, "Audio pops") || notices[0].IdempotencyKey == "" {
+		!strings.Contains(notices[0].Content, "Audio pops") || !strings.Contains(notices[0].Content, "`kaz` commented") || notices[0].IdempotencyKey == "" {
 		t.Fatalf("chat notices = %+v", notices)
 	}
 

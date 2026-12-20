@@ -188,7 +188,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Priority:        priority,
 				MilestoneID:     req.GetString("milestone_id", ""),
 				Bucket:          domain.Bucket(req.GetString("bucket", "")),
-				Fields:          enrichRequesterField(ctx, inst, nil),
+				Fields:          enrichRequesterField(ctx, inst, tmpl, nil),
 			}
 			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", "")}
 			if err := placement.Validate(); err != nil {

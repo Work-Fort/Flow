@@ -327,7 +327,10 @@ export function WorkItemActivity(props: Props) {
 
   const author = (c: Comment) => {
     const p = findPrincipal(props.directory?.principals, c.author_principal);
-    return c.author_display_name || (p ? principalName(p) : c.author_principal || 'Unknown');
+    const name = p ? principalName(p) : c.author_principal || 'Unknown';
+    // The client chose the display name, so it never hides the real author.
+    const shown = c.author_display_name;
+    return shown && shown !== name && shown !== c.author_principal ? `${shown} (${c.author_principal || name})` : name;
   };
   const who = (principal: string) => {
     const p = findPrincipal(props.directory?.principals, principal);

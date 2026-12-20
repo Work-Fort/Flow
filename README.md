@@ -879,6 +879,11 @@ caller holds it: it is one of their identity groups, or Hive lists it among thei
 roles. Otherwise guards see an empty role. Without Hive only groups count. A
 guard on `actor.agent_id` or `actor.groups` needs no role from the client.
 
+Items of a template with a `no_self_approval` gate, such as access requests, get
+the caller as `requester`; another name given at creation is kept in the field
+`on_behalf_of`. Clients cannot change the `requester` of such an item later (403).
+A comment's `author_display_name` is shown next to its author, never instead.
+
 ## Attachments and comments
 
 Work items carry files (renders, screenshots, logs) and a discussion. Flow keeps

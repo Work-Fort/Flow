@@ -711,6 +711,51 @@ func refuseSelfApproval(w *domain.WorkItem, ids ...string) error {
 	return nil
 }
 
+// RefusesSelfApproval reports whether a gate of tmpl refuses the approval of an
+// item's requester. The requester field of its items then decides who may
+// approve, so clients must not choose it.
+func RefusesSelfApproval(tmpl *domain.WorkflowTemplate) bool {
+	return tmpl != nil && slices.ContainsFunc(tmpl.Steps, func(st domain.Step) bool {
+		return st.Approval != nil && st.Approval.NoSelfApproval
+	})
+}
+
+// CheckRequesterKept refuses a client's patch that changes or removes the
+// requester of an item whose template refuses self-approval.
+func (s *Service) CheckRequesterKept(ctx context.Context, id string, patch *domain.WorkItemPatch) error {
+	if patch.Fields == nil && patch.FieldsPatch == nil {
+		return nil
+	}
+	w, err := s.store.GetWorkItem(ctx, id)
+	if err != nil {
+		return err
+	}
+	requester := stringField(w.Fields, "requester")
+	if requester == "" {
+		return nil
+	}
+	tmpl, err := s.itemTemplate(ctx, w)
+	if err != nil {
+		return err
+	}
+	if !RefusesSelfApproval(tmpl) {
+		return nil
+	}
+	fields := w.Fields
+	if patch.Fields != nil {
+		fields = patch.Fields
+	}
+	if patch.FieldsPatch != nil {
+		if fields, err = domain.MergeFields(fields, patch.FieldsPatch); err != nil {
+			return err
+		}
+	}
+	if !strings.EqualFold(stringField(fields, "requester"), requester) {
+		return fmt.Errorf("%w: the requester of this item cannot be changed, because its template refuses self-approval", domain.ErrPermissionDenied)
+	}
+	return nil
+}
+
 // RejectItem records a rejection for a work item at a gate step and routes
 // the item to the configured rejection step (if any). Returns the updated
 // work item. Errors:
