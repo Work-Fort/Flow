@@ -99,9 +99,14 @@ func (s *Service) WithForges(r *domain.ForgeRegistry) *Service {
 type TransitionRequest struct {
 	WorkItemID   string
 	TransitionID string
+	// ActorAgentID is the actor the client names. It is who moves the item
+	// only without an authenticated caller; otherwise a name other than the
+	// caller's is recorded as "on behalf of" and decides nothing.
 	ActorAgentID string
-	ActorRoleID  string
-	Reason       string
+	// ActorRoleID is the role the client names. Guards see it only when the
+	// authenticated caller holds it (see guardRole).
+	ActorRoleID string
+	Reason      string
 	// Authorize, when set, is called with any extra capability the chosen
 	// transition requires beyond work_item:write (currently MergeCapability
 	// for transitions carrying a merge_pr hook). A non-nil error aborts the
@@ -156,8 +161,7 @@ type RejectRequest struct {
 	Groups     []string
 }
 
-// newID generates a prefixed short ID.
-// transitionActor is who req is made for: the authenticated caller, or else the
+// transitionActor is who req is made by: the authenticated caller, or else the
 // actor the client names.
 func transitionActor(req TransitionRequest) string {
 	if len(req.CallerIDs) > 0 {
@@ -166,6 +170,31 @@ func transitionActor(req TransitionRequest) string {
 	return firstNonEmpty(req.ActorAgentID)
 }
 
+// guardRole is the role transition guards see as actor.role_id. A client may
+// name any role, so with an authenticated caller it counts only if the caller
+// holds it: as one of their groups, or else as one of their Hive roles.
+// Otherwise guards see no role. Without an authenticated caller (internal
+// actors, or a daemon without authentication) the named role is used.
+func (s *Service) guardRole(ctx context.Context, req TransitionRequest, guard string) (string, error) {
+	role := strings.TrimSpace(req.ActorRoleID)
+	if role == "" || len(req.CallerIDs) == 0 || slices.Contains(req.CallerGroups, role) {
+		return role, nil
+	}
+	// Other guards must not depend on Hive being reachable.
+	if s.identity == nil || !strings.Contains(guard, "role_id") {
+		return "", nil
+	}
+	err := s.checkActorHasRole(ctx, transitionActor(req), role)
+	if errors.Is(err, domain.ErrPermissionDenied) || errors.Is(err, domain.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return role, nil
+}
+
+// newID generates a prefixed short ID.
 func newID(prefix string) string {
 	id := strings.ReplaceAll(uuid.New().String(), "-", "")
 	return fmt.Sprintf("%s_%s", prefix, id[:8])
@@ -230,9 +259,10 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 
 	// Role check: if the transition requires a role and identity is configured,
-	// verify the actor holds that role.
-	if tr.RequiredRoleID != "" && s.identity != nil {
-		if err := s.checkActorHasRole(ctx, req.ActorAgentID, tr.RequiredRoleID); err != nil {
+	// verify the actor holds that role, as a group or in Hive.
+	actor := transitionActor(req)
+	if tr.RequiredRoleID != "" && s.identity != nil && !slices.Contains(req.CallerGroups, tr.RequiredRoleID) {
+		if err := s.checkActorHasRole(ctx, actor, tr.RequiredRoleID); err != nil {
 			return nil, err
 		}
 	}
@@ -253,11 +283,15 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 	}
 
+	role, err := s.guardRole(ctx, req, tr.Guard)
+	if err != nil {
+		return nil, err
+	}
 	guardCtx := domain.GuardContext{
 		Item: s.guardItem(ctx, w, itemFields(w)),
 		Actor: domain.GuardActor{
-			RoleID:  req.ActorRoleID,
-			AgentID: req.ActorAgentID,
+			RoleID:  role,
+			AgentID: actor,
 			Groups:  req.CallerGroups,
 		},
 		Approval: domain.GuardApproval{
@@ -286,11 +320,11 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err != nil {
 		return nil, err
 	}
-	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: transitionActor(req)}); err != nil {
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor}); err != nil {
 		return nil, err
 	}
 
-	moveCtx := withGateDecision(ctx, gateDecision{actor: transitionActor(req), transitionID: tr.ID})
+	moveCtx := withGateDecision(ctx, gateDecision{actor: actor, transitionID: tr.ID})
 	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
 		return nil, err
 	}
@@ -301,7 +335,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		FromStepID:   tr.FromStepID,
 		ToStepID:     tr.ToStepID,
 		TransitionID: tr.ID,
-		TriggeredBy:  req.ActorAgentID,
+		TriggeredBy:  actor,
 		Reason:       req.Reason,
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
