@@ -4,6 +4,7 @@
 // gate) with a note, without leaving the queue.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { AssigneePicker } from './assignee-picker';
+import { Markdown } from './markdown';
 import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { actionLinks } from '../lib/action-urls';
 import { useBusy } from '../lib/busy';
@@ -236,10 +237,10 @@ export function ActionDrawer(props: Props) {
                     fallback={<span data-void-type="caption">No description.</span>}
                   >
                     <Show when={str('instructions')}>
-                      <void-prose preserve compact data-field="instructions">{str('instructions')}</void-prose>
+                      <div data-field="instructions"><Markdown text={str('instructions')} compact /></div>
                     </Show>
                     <Show when={current()!.description}>
-                      <void-prose preserve compact data-field="description">{current()!.description}</void-prose>
+                      <div data-field="description"><Markdown text={current()!.description} compact /></div>
                     </Show>
                   </Show>
                 </void-stack>

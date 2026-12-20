@@ -186,22 +186,25 @@ describe('Scheduled wakes', () => {
     expect(el.querySelector('[data-schedule="sch_1"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="schedules-error"]')).toBeNull();
     click(button(el, '[data-action="approve"]'));
+    click(button(el, '[data-action="confirm-move"]'));
     await tick();
     expect(el.querySelector('[data-testid="schedules-error"]')!.textContent).toContain('scheduler down');
   });
 });
 
 describe('Gate approval fields', () => {
-  it('approves in one click without fields_patch when nothing was edited', async () => {
+  it('asks for approval fields only once Approve is chosen, and sends no fields_patch when nothing was edited', async () => {
     const calls = routes();
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    expect(el.querySelector('[data-testid="approval-fields"], [data-action="comment"]')).toBeNull();
+    click(button(el, '[data-action="approve"]'));
     const wakeInput = el.querySelector('void-input[name="approval-wake_at"]');
     expect(wakeInput!.getAttribute('value')).toBe('2026-12-20T09:00:00Z');
     expect(el.querySelector('[data-wake-field="wake_at"]')!.getAttribute('helper')).toContain('YYYY-MM-DD');
     const before = scheduleGets(calls);
-    click(button(el, '[data-action="approve"]'));
+    click(button(el, '[data-action="confirm-move"]'));
     await tick();
     const approve = calls.find((c) => c.url === '/v1/items/wi_1/approve')!;
     expect(approve.body).toEqual({});
@@ -213,6 +216,7 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    click(button(el, '[data-action="approve"]'));
     input(el.querySelector('void-input[name="approval-wake_at"]'), '2026-12-24');
     click(button(el, '[data-action="add-approval-field"]'));
     const row = el.querySelector('[data-adhoc-row="0"]')!;
@@ -221,7 +225,7 @@ describe('Gate approval fields', () => {
     click(button(el, '[data-action="add-approval-field"]'));
     input(el.querySelector('[data-adhoc-row="1"] void-input[name="approval-field-name"]'), 'other');
     input(el.querySelector('void-input[data-action="comment"]'), 'lgtm');
-    click(button(el, '[data-action="approve"]'));
+    click(button(el, '[data-action="confirm-move"]'));
     await tick();
     const approve = calls.find((c) => c.url === '/v1/items/wi_1/approve')!;
     expect(approve.body).toEqual({ comment: 'lgtm', fields_patch: { wake_at: '2026-12-24', owner: 'kaz', other: null } });
@@ -234,8 +238,9 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
-    input(el.querySelector('void-input[name="approval-wake_at"]'), '');
     click(button(el, '[data-action="approve"]'));
+    input(el.querySelector('void-input[name="approval-wake_at"]'), '');
+    click(button(el, '[data-action="confirm-move"]'));
     await tick();
     expect(calls.find((c) => c.url === '/v1/items/wi_1/approve')!.body).toEqual({ fields_patch: { wake_at: null } });
   });
@@ -245,11 +250,12 @@ describe('Gate approval fields', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    click(button(el, '[data-action="approve"]'));
     input(el.querySelector('void-input[name="approval-wake_at"]'), 'tomorrow');
-    expect(button(el, '[data-action="approve"]')!.hasAttribute('disabled')).toBe(true);
+    expect(button(el, '[data-action="confirm-move"]')!.hasAttribute('disabled')).toBe(true);
     expect(el.querySelector('[data-wake-field="wake_at"]')!.getAttribute('error')).toBeTruthy();
     input(el.querySelector('void-input[name="approval-wake_at"]'), '2026-12-24T10:00:00Z');
-    expect(button(el, '[data-action="approve"]')!.hasAttribute('disabled')).toBe(false);
+    expect(button(el, '[data-action="confirm-move"]')!.hasAttribute('disabled')).toBe(false);
     expect(el.querySelector('[data-wake-field="wake_at"]')!.hasAttribute('error')).toBe(false);
   });
 
@@ -266,6 +272,8 @@ describe('Gate approval fields', () => {
       host
     );
     await tick();
+    expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
+    click(button(host, '[data-action="approve"]'));
     expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
     const wakeInput = host.querySelector('void-input[name="approval-wake_at"]');
     input(wakeInput, '2026-12-25');
@@ -310,6 +318,7 @@ describe('Gate approval fields', () => {
     expect(el.querySelector('[data-testid="approval-fields"]')).toBeNull();
     releaseTemplate();
     await tick();
+    click(button(el, '[data-action="approve"]'));
     expect(el.querySelector('[data-testid="approval-fields"]')).not.toBeNull();
     expect(el.querySelector('[data-wake-field]')).toBeNull();
     expect(button(el, '[data-action="add-approval-field"]')).not.toBeNull();

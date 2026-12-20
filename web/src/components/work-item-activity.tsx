@@ -14,6 +14,7 @@ import { createResource } from '../lib/resource';
 import { approvalsAPI, commentsAPI, mediaAPI, type Attachment, type Comment, type SharkfinLink } from '../stores/media';
 import { findPrincipal, principalName, type Principal, type PrincipalDirectory } from '../stores/principals';
 import { workItemsAPI, type WorkItemHistoryEntry } from '../stores/work-items';
+import { Markdown } from './markdown';
 import { createMediaController, MediaGallery, type MediaController } from './media-gallery';
 
 /** "Open in Sharkfin" for an item with a linked Sharkfin message. */
@@ -84,6 +85,8 @@ interface Props {
   stepName: (id: string) => string;
   /** Drawer: tighter headings. */
   compact?: boolean;
+  /** The caller may not change the item: no composer, edit or delete. */
+  readOnly?: boolean;
 }
 
 let uploadSeq = 0;
@@ -343,8 +346,8 @@ export function WorkItemActivity(props: Props) {
 
   function CommentEntry(p: { c: Comment }) {
     const c = () => p.c;
-    const canEdit = () => !c().deleted && c().kind !== 'system' && (!me() || me() === c().author_principal);
-    const canDelete = () => !c().deleted && c().kind !== 'system';
+    const canEdit = () => !props.readOnly && !c().deleted && c().kind !== 'system' && (!me() || me() === c().author_principal);
+    const canDelete = () => !props.readOnly && !c().deleted && c().kind !== 'system';
     return (
       <void-row data-timeline="comment" data-comment={c().id} data-comment-kind={c().kind} data-deleted={c().deleted ? '' : undefined}>
         <void-stack gap="tight">
@@ -410,9 +413,9 @@ export function WorkItemActivity(props: Props) {
               when={editing() === c().id}
               fallback={
                 <Show when={c().body}>
-                  <void-prose preserve compact data-comment-body="">
-                    <TimestampText text={c().body} onSeek={playable() ? seek : undefined} />
-                  </void-prose>
+                  <div data-comment-body="">
+                    <Markdown text={c().body} compact renderText={(t) => <TimestampText text={t} onSeek={playable() ? seek : undefined} />} />
+                  </div>
                 </Show>
               }
             >
@@ -537,8 +540,8 @@ export function WorkItemActivity(props: Props) {
               attachments={attachments()!}
               controller={controller}
               onExpire={expire}
-              onCapture={insertTimestamp}
-              onDelete={deleteAttachment}
+              onCapture={props.readOnly ? undefined : insertTimestamp}
+              onDelete={props.readOnly ? undefined : deleteAttachment}
               disabled={sending()}
             />
           </Show>
@@ -578,112 +581,114 @@ export function WorkItemActivity(props: Props) {
         </void-stack>
       </section>
 
-      <section data-drawer-section="discussion" aria-label="Discussion">
-        <void-dropzone multiple paste disabled={sending() || undefined} ref={listen('void-files', (e: Event) => addFiles((e as CustomEvent<{ files: File[] }>).detail?.files ?? []))}>
-          <void-stack gap="tight">
-            <void-attachment-tray
-              ref={(el: HTMLElement) => {
-                el.addEventListener('void-remove', (e) => removeUpload((e as CustomEvent<{ value: string }>).detail?.value));
-                el.addEventListener('void-retry', (e) => {
-                  const p = untrack(uploads).find((u) => u.key === (e as CustomEvent<{ value: string }>).detail?.value);
-                  if (p) void upload(p);
-                });
-              }}
-            >
-              <For each={uploads()} keyed={(u) => u.key}>
-                {(u) => (
-                  <void-file-chip
-                    value={u().key}
-                    name={u().file.name}
-                    bytes={u().file.size}
-                    type={u().file.type || undefined}
-                    thumbnail={u().thumbnail}
-                    progress={u().status === 'uploading' ? '' : undefined}
-                    error={u().status === 'error' ? u().error : undefined}
-                    removable
-                    data-upload={u().status}
-                  ></void-file-chip>
-                )}
-              </For>
-            </void-attachment-tray>
-            <void-field label={kind() === 'review' ? 'Review' : 'Comment'}>
-              <void-compose-input
-                name="comment"
-                placeholder={playable() ? 'Write a comment… (@ to mention, Capture timestamp to cite a moment)' : 'Write a comment… (@ to mention)'}
-                rows={2}
-                value={draft()}
-                allow-empty={ready().length > 0 || undefined}
-                sending={sending() || undefined}
-                open={suggestions().length > 0 || undefined}
+      <Show when={!props.readOnly}>
+        <section data-drawer-section="discussion" aria-label="Discussion">
+          <void-dropzone multiple paste disabled={sending() || undefined} ref={listen('void-files', (e: Event) => addFiles((e as CustomEvent<{ files: File[] }>).detail?.files ?? []))}>
+            <void-stack gap="tight">
+              <void-attachment-tray
                 ref={(el: HTMLElement) => {
-                  composer = el as typeof composer;
-                  el.addEventListener('void-input', (e) => {
-                    setDraft(eventValue(e));
-                    const pos = (el as { selectionStart?: number }).selectionStart;
-                    setCaret(typeof pos === 'number' ? pos : undefined);
-                  });
-                  el.addEventListener('void-selection-change', (e) => setCaret((e as CustomEvent<{ selectionStart: number }>).detail?.selectionStart));
-                  el.addEventListener('void-select', (e) => pickMention((e as CustomEvent<{ value: string }>).detail?.value));
-                  el.addEventListener('void-submit', (e) => {
-                    // The server confirms the comment: keep the draft until it does.
-                    e.preventDefault();
-                    void send();
+                  el.addEventListener('void-remove', (e) => removeUpload((e as CustomEvent<{ value: string }>).detail?.value));
+                  el.addEventListener('void-retry', (e) => {
+                    const p = untrack(uploads).find((u) => u.key === (e as CustomEvent<{ value: string }>).detail?.value);
+                    if (p) void upload(p);
                   });
                 }}
               >
-                <Show when={suggestions().length > 0}>
-                  <void-compose-input-suggestions>
-                    <For each={suggestions()}>
-                      {(p) => (
-                        <void-option value={p.username} data-mention={p.username}>
-                          {principalName(p)} (@{p.username})
-                        </void-option>
-                      )}
-                    </For>
-                  </void-compose-input-suggestions>
-                </Show>
-                <void-compose-input-description>Enter to send · Shift+Enter for a new line · drop or paste files</void-compose-input-description>
-                <void-compose-input-actions>
-                  <void-dropzone-trigger>
-                    <void-button size="sm" variant="ghost" data-action="attach">
-                      Attach
+                <For each={uploads()} keyed={(u) => u.key}>
+                  {(u) => (
+                    <void-file-chip
+                      value={u().key}
+                      name={u().file.name}
+                      bytes={u().file.size}
+                      type={u().file.type || undefined}
+                      thumbnail={u().thumbnail}
+                      progress={u().status === 'uploading' ? '' : undefined}
+                      error={u().status === 'error' ? u().error : undefined}
+                      removable
+                      data-upload={u().status}
+                    ></void-file-chip>
+                  )}
+                </For>
+              </void-attachment-tray>
+              <void-field label={kind() === 'review' ? 'Review' : 'Comment'}>
+                <void-compose-input
+                  name="comment"
+                  placeholder={playable() ? 'Write a comment… (@ to mention, Capture timestamp to cite a moment)' : 'Write a comment… (@ to mention)'}
+                  rows={2}
+                  value={draft()}
+                  allow-empty={ready().length > 0 || undefined}
+                  sending={sending() || undefined}
+                  open={suggestions().length > 0 || undefined}
+                  ref={(el: HTMLElement) => {
+                    composer = el as typeof composer;
+                    el.addEventListener('void-input', (e) => {
+                      setDraft(eventValue(e));
+                      const pos = (el as { selectionStart?: number }).selectionStart;
+                      setCaret(typeof pos === 'number' ? pos : undefined);
+                    });
+                    el.addEventListener('void-selection-change', (e) => setCaret((e as CustomEvent<{ selectionStart: number }>).detail?.selectionStart));
+                    el.addEventListener('void-select', (e) => pickMention((e as CustomEvent<{ value: string }>).detail?.value));
+                    el.addEventListener('void-submit', (e) => {
+                      // The server confirms the comment: keep the draft until it does.
+                      e.preventDefault();
+                      void send();
+                    });
+                  }}
+                >
+                  <Show when={suggestions().length > 0}>
+                    <void-compose-input-suggestions>
+                      <For each={suggestions()}>
+                        {(p) => (
+                          <void-option value={p.username} data-mention={p.username}>
+                            {principalName(p)} (@{p.username})
+                          </void-option>
+                        )}
+                      </For>
+                    </void-compose-input-suggestions>
+                  </Show>
+                  <void-compose-input-description>Enter to send · Shift+Enter for a new line · drop or paste files</void-compose-input-description>
+                  <void-compose-input-actions>
+                    <void-dropzone-trigger>
+                      <void-button size="sm" variant="ghost" data-action="attach">
+                        Attach
+                      </void-button>
+                    </void-dropzone-trigger>
+                    <void-spacer></void-spacer>
+                    <void-button size="sm" variant="filled" type="submit" data-action="post-comment" disabled={!canSend() || undefined} onClick={() => void send()}>
+                      {sending() ? 'Posting…' : kind() === 'review' ? 'Post review' : 'Post'}
                     </void-button>
-                  </void-dropzone-trigger>
-                  <void-spacer></void-spacer>
-                  <void-button size="sm" variant="filled" type="submit" data-action="post-comment" disabled={!canSend() || undefined} onClick={() => void send()}>
-                    {sending() ? 'Posting…' : kind() === 'review' ? 'Post review' : 'Post'}
-                  </void-button>
-                </void-compose-input-actions>
-              </void-compose-input>
-            </void-field>
-            <void-actions data-composer-options="">
-              <void-segmented-control
-                size="sm"
-                value={kind()}
-                aria-label="Post as"
-                data-action="comment-kind"
-                ref={listen('void-change', (e: Event) => setKind(eventValue(e) === 'review' ? 'review' : 'comment'))}
-              >
-                <void-segmented-control-item value="comment">Comment</void-segmented-control-item>
-                <void-segmented-control-item value="review">Review</void-segmented-control-item>
-              </void-segmented-control>
-              <void-switch size="sm" checked={notify() || undefined} data-action="notify-sharkfin" ref={listen('void-change', (e: Event) => setNotify(eventChecked(e)))}>
-                Notify Sharkfin
-              </void-switch>
-            </void-actions>
-            <Show when={error()}>
-              <void-banner color="error">
-                <void-banner-description>{error()}</void-banner-description>
-              </void-banner>
-            </Show>
-            <Show when={notice()}>
-              <span data-void-type="caption" role="status" data-sharkfin-notice="">
-                {notice()}
-              </span>
-            </Show>
-          </void-stack>
-        </void-dropzone>
-      </section>
+                  </void-compose-input-actions>
+                </void-compose-input>
+              </void-field>
+              <void-actions data-composer-options="">
+                <void-segmented-control
+                  size="sm"
+                  value={kind()}
+                  aria-label="Post as"
+                  data-action="comment-kind"
+                  ref={listen('void-change', (e: Event) => setKind(eventValue(e) === 'review' ? 'review' : 'comment'))}
+                >
+                  <void-segmented-control-item value="comment">Comment</void-segmented-control-item>
+                  <void-segmented-control-item value="review">Review</void-segmented-control-item>
+                </void-segmented-control>
+                <void-switch size="sm" checked={notify() || undefined} data-action="notify-sharkfin" ref={listen('void-change', (e: Event) => setNotify(eventChecked(e)))}>
+                  Notify Sharkfin
+                </void-switch>
+              </void-actions>
+              <Show when={error()}>
+                <void-banner color="error">
+                  <void-banner-description>{error()}</void-banner-description>
+                </void-banner>
+              </Show>
+              <Show when={notice()}>
+                <span data-void-type="caption" role="status" data-sharkfin-notice="">
+                  {notice()}
+                </span>
+              </Show>
+            </void-stack>
+          </void-dropzone>
+        </section>
+      </Show>
     </void-stack>
   );
 }

@@ -27,6 +27,18 @@ export function formatFieldValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/** Whether a value says nothing: unset, blank text, or an empty list or object. */
+export function isEmptyValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  return typeof value === 'object' && Object.values(value).every(isEmptyValue);
+}
+
+/** Text to read as Markdown rather than as a name, branch, ID or URL. */
+export function isLongText(value: string): boolean {
+  return value.trim().includes('\n') || (value.length > 120 && /\s/.test(value.trim()));
+}
+
 /** The value a fresh field of the given kind starts with. */
 export function emptyValueFor(kind: FieldKind): unknown {
   switch (kind) {
