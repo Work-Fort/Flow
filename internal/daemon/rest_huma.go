@@ -839,7 +839,8 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Get a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *IDPathInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		project := authz.ResolveWorkItemProject(ctx, input.ID)
+		if err := requireAuthz(ctx, authz, "work_item:read", project); err != nil {
 			return nil, err
 		}
 		w, err := store.GetWorkItem(ctx, input.ID)
@@ -848,6 +849,8 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		resp := workItemToResponse(w)
 		resp.Sharkfin = sharkfinLinkToResponse(svc.SharkfinLink(ctx, w))
+		canWrite := requireAuthz(ctx, authz, "work_item:write", project) == nil
+		resp.CanWrite = &canWrite
 		return &WorkItemOutput{Body: resp}, nil
 	})
 

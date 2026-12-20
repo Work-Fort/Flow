@@ -39,6 +39,8 @@ export interface WorkItem {
   horizon?: Horizon;
   /** Linked Sharkfin message (GET /v1/items/{id} only). */
   sharkfin?: SharkfinLink;
+  /** Whether the caller may change the item (GET /v1/items/{id} only). */
+  can_write?: boolean;
   created_at: string;
   updated_at: string;
 }

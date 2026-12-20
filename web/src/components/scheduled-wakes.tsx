@@ -12,6 +12,8 @@ interface Props {
   /** Changes whenever the schedules may have changed (item saves, moves, approvals). */
   version: () => unknown;
   stepName: (stepId: string) => string;
+  /** The caller may not change the item, so cannot cancel its schedules. */
+  readOnly?: boolean;
 }
 
 const STATUS: Record<ScheduleStatus, { label: string; color: 'success' | 'info' | 'default' }> = {
@@ -119,16 +121,18 @@ export function ScheduledWakes(props: Props) {
                       </span>
                     </span>
                   </void-row-text>
-                  <void-button
-                    size="sm"
-                    variant="outline"
-                    color="error"
-                    data-action="cancel-schedule"
-                    disabled={deleting() !== null}
-                    onClick={() => void cancel(s)}
-                  >
-                    {deleting() === s.id ? 'Cancelling…' : 'Cancel'}
-                  </void-button>
+                  <Show when={!props.readOnly}>
+                    <void-button
+                      size="sm"
+                      variant="outline"
+                      color="error"
+                      data-action="cancel-schedule"
+                      disabled={deleting() !== null}
+                      onClick={() => void cancel(s)}
+                    >
+                      {deleting() === s.id ? 'Cancelling…' : 'Cancel'}
+                    </void-button>
+                  </Show>
                 </void-row>
               );
             }}

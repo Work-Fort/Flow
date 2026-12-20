@@ -80,6 +80,7 @@ describe('busy flag: work item detail', () => {
   it('is set by an edit and cleared by reverting, discarding or saving', async () => {
     routes();
     await open('/flow/work-items/wi_1');
+    click(field('[data-action="edit"]'));
     const title = field('void-input[name="title"]');
     input(title, 'Renamed');
     expect(isBusy()).toBe(true);
@@ -90,10 +91,11 @@ describe('busy flag: work item detail', () => {
     expect(isBusy()).toBe(false);
 
     input(title, 'Renamed');
-    click(buttons('Discard')[0]);
+    click(buttons('Discard changes')[0]);
     expect(isBusy()).toBe(false);
 
-    input(title, 'Renamed');
+    click(field('[data-action="edit"]'));
+    input(field('void-input[name="title"]'), 'Renamed');
     click(field('[data-action="save"]'));
     expect(isBusy()).toBe(true);
     await tick();
@@ -103,6 +105,7 @@ describe('busy flag: work item detail', () => {
   it.each([409, 500])('stays set when the save fails with %i', async (patchStatus) => {
     routes({ patchStatus });
     await open('/flow/work-items/wi_1');
+    click(field('[data-action="edit"]'));
     input(field('void-input[name="title"]'), 'Renamed');
     click(field('[data-action="save"]'));
     await tick();
@@ -112,6 +115,7 @@ describe('busy flag: work item detail', () => {
   it('is set by field text that does not parse yet', async () => {
     routes();
     await open('/flow/work-items/wi_1');
+    click(field('[data-action="edit"]'));
     input(field('[data-field="meta"] void-textarea'), '{"a":');
     expect(isBusy()).toBe(true);
     input(field('[data-field="meta"] void-textarea'), '{"a":1}');
@@ -121,6 +125,7 @@ describe('busy flag: work item detail', () => {
   it('is set by a typed comment until the transition is done', async () => {
     routes();
     await open('/flow/work-items/wi_1');
+    click(field('[data-action="add-note"]'));
     input(field('[data-action="comment"]'), 'because');
     expect(isBusy()).toBe(true);
     click(field('[data-transition="trn_start"]'));
@@ -132,6 +137,7 @@ describe('busy flag: work item detail', () => {
   it('is cleared when leaving the item', async () => {
     routes();
     await open('/flow/work-items/wi_1');
+    click(field('[data-action="edit"]'));
     input(field('void-input[name="title"]'), 'Renamed');
     click(Array.from(el.querySelectorAll('void-breadcrumbs a')).find((a) => a.textContent?.trim() === 'All Issues'));
     expect(isBusy()).toBe(false);

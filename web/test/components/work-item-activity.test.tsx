@@ -271,6 +271,19 @@ describe('activity timeline', () => {
     expect(q('[data-comment="cmt_1"] [data-comment-body]')!.textContent).toBe('Glitch at 01:23 please check');
   });
 
+  it('renders comment Markdown as elements, with timestamps inside it', async () => {
+    routes();
+    state.comments = [cmt('cmt_1', '2026-12-19T10:00:00Z', { body: '**Glitch** at 01:23\n- `x`\n\n<img src=x onerror=alert(1)> ![p](https://track.test/p.png)' })];
+    mountActivity();
+    await tick();
+    flush();
+    const body = q('[data-comment="cmt_1"] [data-comment-body]')!;
+    expect(body.querySelector('strong')!.textContent).toBe('Glitch');
+    expect(body.querySelector('li code')!.textContent).toBe('x');
+    expect(body.querySelector('[data-timestamp="83"]')).not.toBeNull();
+    expect(body.querySelector('img')).toBeNull();
+  });
+
   it('edits and soft-deletes a comment', async () => {
     routes();
     mountActivity();

@@ -31,6 +31,10 @@ export interface PatchProjectBody {
   clear_retention_days?: boolean;
 }
 
+export function fetchProject(id: string): Promise<Project> {
+  return flowAPI.get<Project>(`/v1/projects/${encodeURIComponent(id)}`);
+}
+
 export function createProjectsStore() {
   const [projects, { refetch: reload }] = createResource<Project[]>(
     () => flowAPI.get<Project[]>('/v1/projects')

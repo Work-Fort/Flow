@@ -3,24 +3,33 @@ import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flush } from 'solid-js';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
+import { BUSY_ATTR, BusyContext, createBusyTracker } from '../../src/lib/busy';
 import { resetPrincipalsCache } from '../../src/stores/principals';
 import { click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
 function routes(
   tmpl: unknown = template,
   patch?: (body: Record<string, unknown>) => { status?: number; body?: unknown },
-  item: Record<string, unknown> = {}
+  item: Record<string, unknown> = {},
+  /** What someone else changed, seen from the second GET on. */
+  elsewhere?: () => Record<string, unknown>
 ) {
   let current = workItem(item);
+  let gets = 0;
   return mockFetch((c) => {
-    if (c.url === '/v1/items/wi_1' && c.method === 'GET') return { body: current };
+    if (c.url === '/v1/items/wi_1' && c.method === 'GET') {
+      if (gets++ > 0 && elsewhere) current = { ...current, ...elsewhere() };
+      return { body: current };
+    }
+    if (c.url === '/v1/projects/prj_1') return { body: { id: 'prj_1', name: 'Flow Project' } };
+    if (c.url === '/v1/items/wi_1/reject') return { body: { ...current, current_step_id: 'stp_doing', updated_at: '2026-01-04T00:00:00Z' } };
     if (c.url === '/v1/items/wi_1' && c.method === 'PATCH') {
       const res = patch?.(c.body as Record<string, unknown>);
       if (res) return res;
       current = { ...current, ...(c.body as object), updated_at: '2026-01-03T00:00:00Z' };
       return { body: current };
     }
-    if (c.url === '/v1/instances/ins_1') return { body: { ...instance, ui_config: { field_hints: { requirements: 'string_list' } } } };
+    if (c.url === '/v1/instances/ins_1') return { body: { ...instance, ui_config: { field_hints: { requirements: { type: 'string_list', label: 'Must have' } } } } };
     if (c.url === '/v1/templates/tpl_1') return { body: tmpl };
     if (c.url === '/v1/items/wi_1/history') return { body: [] };
     if (c.url === '/v1/items/wi_1/links') {
@@ -32,6 +41,13 @@ function routes(
     }
     return undefined;
   });
+}
+
+async function mount() {
+  const el = document.createElement('div');
+  render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+  await tick();
+  return el;
 }
 
 const button = (el: Element, sel: string) => el.querySelector(`void-button${sel}`);
@@ -72,6 +88,7 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    click(button(el, '[data-action="edit"]'));
     expect(disabled(button(el, '[data-action="save"]'))).toBe(true);
 
     input(el.querySelector('void-textarea[name="description"]'), '');
@@ -117,6 +134,7 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    click(button(el, '[data-action="edit"]'));
     const picker = el.querySelector('void-combobox[data-assignee-picker]')!;
     expect(Array.from(picker.querySelectorAll('void-option-group-label')).map((l) => l.textContent)).toEqual(['Humans', 'Agents']);
     picker.dispatchEvent(new CustomEvent('void-change', { detail: { value: 'agt_1' } }));
@@ -132,6 +150,7 @@ describe('WorkItemDetail', () => {
     const el = document.createElement('div');
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
+    click(button(el, '[data-action="edit"]'));
     input(el.querySelector('void-input[name="title"]'), 'Renamed');
     click(button(el, '[data-action="save"]'));
     await tick();
@@ -157,7 +176,7 @@ describe('WorkItemDetail', () => {
     expect(button(el, '[data-transition="trn_submit"]')).not.toBeNull();
   });
 
-  it('needs a reason to close without publishing', async () => {
+  it('asks for a reason only once a move that needs one is chosen', async () => {
     const calls = routes({
       ...template,
       transitions: [
@@ -166,20 +185,247 @@ describe('WorkItemDetail', () => {
       ],
       integration_hooks: [{ transition_id: 'trn_close', adapter_type: 'flow', action: 'close_without_publishing' }],
     });
-    const el = document.createElement('div');
-    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
-    await tick();
-    const close = () => button(el, '[data-transition="trn_close"]');
-    const reason = el.querySelector('void-input[data-action="comment"]');
-    expect(disabled(close())).toBe(true);
-    expect(disabled(button(el, '[data-transition="trn_start"]'))).toBe(false);
-    input(reason, '  ');
-    expect(disabled(close())).toBe(true);
-    input(reason, 'Superseded');
-    expect(disabled(close())).toBe(false);
-    click(close());
+    const el = await mount();
+    const reason = () => el.querySelector('void-input[data-action="comment"]');
+    const confirm = () => button(el, '[data-action="confirm-move"]');
+    expect(reason()).toBeNull();
+    click(button(el, '[data-transition="trn_close"]'));
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    expect(disabled(confirm())).toBe(true);
+    input(reason(), '  ');
+    expect(disabled(confirm())).toBe(true);
+
+    // Cancel forgets the move and its text.
+    input(reason(), 'Oops');
+    click(button(el, '[data-action="cancel-move"]'));
+    expect(reason()).toBeNull();
+    click(button(el, '[data-transition="trn_close"]'));
+    expect(reason()!.getAttribute('value')).toBe('');
+
+    input(reason(), 'Superseded');
+    expect(disabled(confirm())).toBe(false);
+    click(confirm());
     await tick();
     expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_close', reason: 'Superseded' });
+    expect(reason()).toBeNull();
+  });
+
+  it('can add a note to a move that needs no reason', async () => {
+    const calls = routes();
+    const el = await mount();
+    click(button(el, '[data-action="add-note"]'));
+    input(el.querySelector('void-input[data-action="comment"]'), 'Picking this up');
+    click(button(el, '[data-transition="trn_start"]'));
+    await tick();
+    expect(calls.find((c) => c.url.endsWith('/transition'))!.body).toEqual({ transition_id: 'trn_start', reason: 'Picking this up' });
+  });
+
+  it('asks for a comment before rejecting at a gate', async () => {
+    const calls = routes(template, undefined, { current_step_id: 'stp_review' });
+    const el = await mount();
+    click(button(el, '[data-action="reject"]'));
+    expect(el.querySelector('[data-testid="approval-fields"]')).toBeNull();
+    input(el.querySelector('void-input[data-action="comment"]'), 'Tests fail');
+    click(button(el, '[data-action="confirm-move"]'));
+    await tick();
+    expect(calls.find((c) => c.url.endsWith('/reject'))!.body).toEqual({ comment: 'Tests fail' });
+  });
+});
+
+const form = (el: Element) => el.querySelector('form[aria-label="Edit work item"]');
+const WRITE_ACTIONS =
+  'form, select, void-textarea, void-compose-input, [data-transition], ' +
+  ['edit', 'plan', 'approve', 'reject', 'add-note', 'guard-unicebox', 'edit-comment', 'delete-comment', 'delete-attachment', 'cancel-schedule']
+    .map((a) => `[data-action="${a}"]`)
+    .join(', ');
+
+describe('WorkItemDetail read view', () => {
+  it('opens as a formatted summary', async () => {
+    routes(template, undefined, {
+      description: '## Goal\n\n- [x] **ship**\n\n<script>alert(1)</script>',
+      fields: {
+        requirements: ['first', 'second'],
+        empty: '',
+        none: null,
+        no_items: [],
+        blocked: false,
+        notes: 'Line one\n\n1. `two`',
+        meta: { owner: { team: 'flow' } },
+        combine_branch: 'feat/a_b_c',
+      },
+    });
+    const el = await mount();
+    expect(form(el)).toBeNull();
+    expect(el.querySelector('void-input, void-textarea, select')).toBeNull();
+    expect(el.querySelector('h1')!.textContent).toBe('Fix bug');
+    const summary = el.querySelector('[data-testid="summary"]')!;
+    for (const t of ['To Do', 'normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
+    expect(summary.querySelector('time')!.getAttribute('datetime')).toBe('2026-01-02T00:00:00Z');
+
+    const desc = el.querySelector('[data-testid="description"] void-prose')!;
+    expect(desc.querySelector('h3')!.textContent).toBe('Goal');
+    expect(desc.querySelector('li input[type="checkbox"]')).not.toBeNull();
+    expect(desc.querySelector('script')).toBeNull();
+    expect(desc.textContent).toContain('<script>alert(1)</script>');
+
+    const field = (k: string) => el.querySelector(`[data-read-field="${k}"]`);
+    // The hinted field comes first, under its label.
+    expect(field('requirements')!.querySelector('dt')!.textContent).toBe('Must have');
+    expect(Array.from(field('requirements')!.querySelectorAll('li')).map((l) => l.textContent)).toEqual(['first', 'second']);
+    for (const k of ['empty', 'none', 'no_items']) expect(field(k)).toBeNull();
+    expect(field('blocked')!.querySelector('dd')!.textContent).toBe('No');
+    expect(field('notes')!.querySelector('ol code')!.textContent).toBe('two');
+    expect(field('meta')!.textContent).not.toContain('{');
+    expect(field('meta')!.textContent).toContain('team: flow');
+    expect(field('combine_branch')!.querySelector('dd')!.textContent).toBe('feat/a_b_c');
+  });
+
+  it('says so when there is no description or field', async () => {
+    routes(template, undefined, { description: ' ', fields: {} });
+    const el = await mount();
+    expect(el.querySelector('[data-testid="no-description"]')!.textContent).toBe('No description');
+    expect(el.querySelector('[data-testid="item-fields"]')).toBeNull();
+  });
+
+  it('opens as a summary from a list copy too, without actions until access is known', async () => {
+    routes(template, undefined, { can_write: false });
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" initial={workItem()} onBack={() => {}} />, el);
+    flush();
+    expect(el.querySelector('[data-testid="summary"]')).not.toBeNull();
+    expect(el.querySelector(WRITE_ACTIONS)).toBeNull();
+    await tick();
+    expect(el.querySelector(WRITE_ACTIONS)).toBeNull();
+  });
+
+  it('offers no change without write access', async () => {
+    for (const over of [{}, { current_step_id: 'stp_review' }, { bucket: 'icebox' }]) {
+      routes(template, undefined, { can_write: false, ...over });
+      const el = await mount();
+      expect(el.querySelector('[data-testid="summary"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="description"]')!.textContent).toBe('desc');
+      expect(el.querySelector('[data-testid="horizon"]')).not.toBeNull();
+      expect(el.querySelector(WRITE_ACTIONS)).toBeNull();
+    }
+  });
+
+  it('keeps write access after a change, whose answer does not repeat it', async () => {
+    routes(template, undefined, { can_write: true });
+    const el = await mount();
+    click(button(el, '[data-transition="trn_start"]'));
+    await tick();
+    expect(button(el, '[data-action="edit"]')).not.toBeNull();
+  });
+});
+
+describe('WorkItemDetail editing', () => {
+  it('returns to the read view after saving', async () => {
+    routes();
+    const el = await mount();
+    click(button(el, '[data-action="edit"]'));
+    expect(form(el)).not.toBeNull();
+    expect(el.querySelector('[data-testid="summary"], [data-testid="description"]')).toBeNull();
+    input(el.querySelector('void-textarea[name="description"]'), '**new**');
+    // Moving now would lose the edit.
+    expect(disabled(button(el, '[data-transition="trn_start"]'))).toBe(true);
+    click(button(el, '[data-action="save"]'));
+    await tick();
+    expect(form(el)).toBeNull();
+    expect(el.querySelector('[data-testid="description"] strong')!.textContent).toBe('new');
+  });
+
+  it('cancels at once without changes, and asks first with changes', async () => {
+    const calls = routes();
+    const el = await mount();
+    const dialog = () => el.querySelector('void-dialog')!;
+    click(button(el, '[data-action="edit"]'));
+    click(button(el, '[data-action="cancel-edit-item"]'));
+    expect(form(el)).toBeNull();
+
+    click(button(el, '[data-action="edit"]'));
+    input(el.querySelector('void-input[name="title"]'), 'Renamed');
+    click(button(el, '[data-action="cancel-edit-item"]'));
+    expect(dialog().hasAttribute('open')).toBe(true);
+    click(button(el, '[data-action="keep-editing"]'));
+    expect(dialog().hasAttribute('open')).toBe(false);
+    expect(el.querySelector('void-input[name="title"]')!.getAttribute('value')).toBe('Renamed');
+
+    click(button(el, '[data-action="cancel-edit-item"]'));
+    click(button(el, '[data-action="discard-edits"]'));
+    expect(form(el)).toBeNull();
+    expect(dialog().hasAttribute('open')).toBe(false);
+    click(button(el, '[data-action="edit"]'));
+    expect(el.querySelector('void-input[name="title"]')!.getAttribute('value')).toBe('Fix bug');
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+  });
+
+  it('asks before dropping field text that does not parse', async () => {
+    routes(template, undefined, { fields: { meta: { a: 1 } } });
+    const el = await mount();
+    click(button(el, '[data-action="edit"]'));
+    input(el.querySelector('[data-field="meta"] void-textarea'), '{"a":');
+    click(button(el, '[data-action="cancel-edit-item"]'));
+    expect(el.querySelector('void-dialog')!.hasAttribute('open')).toBe(true);
+  });
+
+  it('holds the shell busy flag only while there are unsaved edits', async () => {
+    routes();
+    const host = document.createElement('div');
+    const tracker = createBusyTracker(host);
+    render(() => <BusyContext value={tracker}><WorkItemDetail itemId="wi_1" onBack={() => {}} /></BusyContext>, host);
+    await tick();
+    click(button(host, '[data-action="edit"]'));
+    expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
+    input(host.querySelector('void-input[name="title"]'), 'Renamed');
+    expect(host.getAttribute(BUSY_ATTR)).toBe('true');
+    click(button(host, '[data-action="cancel-edit-item"]'));
+    click(button(host, '[data-action="discard-edits"]'));
+    expect(host.hasAttribute(BUSY_ATTR)).toBe(false);
+  });
+});
+
+describe('WorkItemDetail changes made elsewhere', () => {
+  const elsewhere = { title: 'Their title', updated_at: '2026-01-09T00:00:00Z' };
+  const look = async () => {
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+  };
+
+  it('refreshes the read view without a warning', async () => {
+    routes(template, undefined, {}, () => elsewhere);
+    const el = await mount();
+    expect(el.querySelector('h1')!.textContent).toBe('Fix bug');
+    await look();
+    expect(el.querySelector('h1')!.textContent).toBe('Their title');
+    expect(el.querySelector('[data-testid="conflict"]')).toBeNull();
+  });
+
+  it('warns while editing and keeps the edit', async () => {
+    routes(template, undefined, {}, () => elsewhere);
+    const el = await mount();
+    click(button(el, '[data-action="edit"]'));
+    input(el.querySelector('void-input[name="title"]'), 'My title');
+    await look();
+    expect(el.querySelector('[data-testid="conflict"]')).not.toBeNull();
+    expect(el.querySelector('void-input[name="title"]')!.getAttribute('value')).toBe('My title');
+
+    // Giving up the edit shows their version.
+    click(button(el, '[data-action="cancel-edit-item"]'));
+    click(button(el, '[data-action="discard-edits"]'));
+    await tick();
+    expect(el.querySelector('[data-testid="conflict"]')).toBeNull();
+    expect(el.querySelector('h1')!.textContent).toBe('Their title');
+  });
+
+  it('keeps a typed reason, but not the chosen move, when the item has moved on', async () => {
+    routes(template, undefined, { current_step_id: 'stp_review' }, () => ({ ...elsewhere, current_step_id: 'stp_doing' }));
+    const el = await mount();
+    click(button(el, '[data-action="reject"]'));
+    input(el.querySelector('void-input[data-action="comment"]'), 'Tests fail');
+    await look();
+    expect(button(el, '[data-action="confirm-move"]')).toBeNull();
+    expect(button(el, '[data-transition="trn_submit"]')).not.toBeNull();
+    expect(el.querySelector('void-input[data-action="comment"]')!.getAttribute('value')).toBe('Tests fail');
   });
 });
 
