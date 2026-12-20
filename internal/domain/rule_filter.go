@@ -25,6 +25,10 @@ var RuleEventFields = []string{
 	"blocker", "blocker_title",
 	// item.stale: why (step, worker_exited), since when and how long.
 	"reason", "idle_since", "idle_for", "idle_seconds", "ci",
+	// hive.model_issue: the account and model, since when, how many agents
+	// and teams use it, and who they are (affected, bounded, one text);
+	// reason and url are shared with other triggers.
+	"account", "model", "since", "agent_count", "team_count", "affected",
 }
 
 // Rule scope variables that are not maps: wip (instance.idle: the number of

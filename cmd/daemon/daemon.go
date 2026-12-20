@@ -168,6 +168,7 @@ func NewCmd() *cobra.Command {
 	addWakeFlags(flags)
 	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
 	flags.Duration("stale-sweep-interval", workflow.DefaultStaleSweepInterval, "How often to check instance rules with on: item.stale (0 disables them)")
+	flags.Duration("model-issue-interval", workflow.DefaultModelIssueInterval, "How often to read Hive's model issues for instance rules with on: hive.model_issue, while an active instance has one (0 disables them)")
 	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
 	bindKeys := []string{
@@ -191,7 +192,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
-		"github-events-interval", "rule-schedule-interval", "stale-sweep-interval", "advertise-notification-path",
+		"github-events-interval", "rule-schedule-interval", "stale-sweep-interval", "model-issue-interval", "advertise-notification-path",
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
@@ -528,6 +529,7 @@ func run() error {
 	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
 	serverCfg.RuleScheduleInterval = viper.GetDuration("rule-schedule-interval")
 	serverCfg.StaleSweepInterval = viper.GetDuration("stale-sweep-interval")
+	serverCfg.ModelIssueInterval = viper.GetDuration("model-issue-interval")
 	drains := &flowDaemon.Drains{}
 	serverCfg.Drains = drains
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")

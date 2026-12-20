@@ -51,3 +51,7 @@ func TestNotifications(t *testing.T) {
 func TestWorkItemMedia(t *testing.T) {
 	storetest.RunWorkItemMedia(t, openTestStore)
 }
+
+func TestModelIssueRules(t *testing.T) {
+	storetest.RunModelIssueRules(t, openTestStore)
+}

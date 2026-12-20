@@ -16,6 +16,7 @@ const (
 	Schedules        = "schedules"
 	RuleSchedules    = "rule-schedules"
 	StaleSweep       = "stale-sweep"
+	ModelIssues      = "model-issues"
 	GitHubEvents     = "github-events"
 	GitHubSync       = "github-sync"
 	WorkerReconciler = "worker-reconciler"

@@ -41,6 +41,8 @@ type Service struct {
 	metrics domain.MetricsRecorder
 	// loops: see WithLoops.
 	loops *liveness.Loops
+	// modelIssues: see WithModelIssues.
+	modelIssues modelIssueState
 }
 
 // CurrentStepID returns the step work item id is at.
@@ -77,6 +79,13 @@ func (s *Service) WithMetrics(m domain.MetricsRecorder) *Service {
 // Returns s for chaining.
 func (s *Service) WithLoops(l *liveness.Loops) *Service {
 	s.loops = l
+	return s
+}
+
+// WithModelIssues reads Hive's model issues from src for the rules that fire
+// on hive.model_issue. Returns s for chaining.
+func (s *Service) WithModelIssues(src domain.ModelIssueSource) *Service {
+	s.modelIssues.src = src
 	return s
 }
 

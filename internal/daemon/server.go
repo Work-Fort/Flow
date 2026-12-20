@@ -98,6 +98,11 @@ type ServerConfig struct {
 	// RuleScheduleInterval is how often the schedule rules of instances
 	// are checked; 0 disables them.
 	RuleScheduleInterval time.Duration
+	// ModelIssueInterval is how often Hive's model issues are read for rules
+	// on hive.model_issue (0 turns it off); ModelIssues reads them, else
+	// the Hive that Flow addresses or Pylon discovered does.
+	ModelIssueInterval time.Duration
+	ModelIssues        domain.ModelIssueSource
 	// StaleSweepInterval is how often the item.stale rules of instances
 	// are checked; 0 disables them.
 	StaleSweepInterval time.Duration
@@ -329,6 +334,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 
+	if issues := modelIssueSource(cfg, pylonHiveURL); issues != nil {
+		svc = svc.WithModelIssues(issues)
+	}
 	if cfg.Nexus != nil {
 		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
@@ -337,6 +345,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
+		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
 	}
 	if cfg.Drains != nil {
@@ -650,4 +659,25 @@ func ListenAndServeTLS(srv *http.Server) error {
 	}
 	fmt.Printf("Flow mTLS listener listening on %s\n", ln.Addr())
 	return srv.Serve(ln)
+}
+
+// modelIssueSource returns where Hive's model issues are read: cfg.ModelIssues,
+// else the Hive Flow addresses, else the one Pylon discovered; nil without one.
+func modelIssueSource(cfg ServerConfig, pylonHiveURL string) domain.ModelIssueSource {
+	if cfg.ModelIssues != nil {
+		return cfg.ModelIssues
+	}
+	hiveCfg := cfg.Hive
+	if hiveCfg.BaseURL == "" && pylonHiveURL != "" {
+		hiveCfg = svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}
+	}
+	if hiveCfg.BaseURL == "" {
+		return nil
+	}
+	c, err := hiveinfra.NewModelIssueClient(hiveCfg)
+	if err != nil {
+		log.Warn("hive model issues disabled", "err", err)
+		return nil
+	}
+	return c
 }

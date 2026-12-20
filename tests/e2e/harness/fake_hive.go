@@ -81,6 +81,19 @@ type FakeHive struct {
 	// principals is the principal directory; nil answers 404 like an older
 	// Hive.
 	principals []HivePrincipal
+	// modelIssues is the body of GET /v1/model-issues, and modelIssuesCode its
+	// status; 0 answers 404 like an older Hive.
+	modelIssues     any
+	modelIssuesCode int
+}
+
+// SetModelIssues sets what GET /v1/model-issues answers: the status and, for
+// 200, the issues (objects as Hive's contract has them).
+func (h *FakeHive) SetModelIssues(code int, issues []map[string]any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.modelIssuesCode = code
+	h.modelIssues = map[string]any{"issues": append([]map[string]any{}, issues...)}
 }
 
 // HivePrincipal is an entry of GET /v1/directory/principals.
@@ -288,6 +301,20 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		}
 		h.mu.RUnlock()
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("GET /v1/model-issues", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		code, body := h.modelIssuesCode, h.modelIssues
+		h.mu.RUnlock()
+		switch code {
+		case 0:
+			writeHiveError(w, http.StatusNotFound, "no such endpoint")
+		case http.StatusOK:
+			writeJSON(w, code, body)
+		default:
+			writeHiveError(w, code, "refused")
+		}
 	})
 
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {

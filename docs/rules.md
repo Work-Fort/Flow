@@ -50,6 +50,7 @@ them). `GET /v1/instances/{id}/rule-runs` lists the latest runs.
 | `instance.idle` | a committed transition leaves the instance with fewer active items than the rule's `floor` (default 1: none active) | the top ready item, if any |
 | `item.unblocked` | the last open item blocking an item (a `blocks`/`blocked_by` link) reaches a final step, in any instance | the unblocked item |
 | `item.stale` | Flow's stale sweep (`--stale-sweep-interval`, default 5m): an active item without activity for the rule's `after`, or whose worker exited and wasn't started again for `after` | the stale item |
+| `hive.model_issue` | a Hive model issue: a model that agents or teams use and an account no longer offers (Flow reads Hive's `GET /v1/model-issues` every `--model-issue-interval`, default 5m, 0 turns it off) | – |
 
 When several items match an upstream event, the source is one of the
 instance's own items, the most recently updated (then the greatest ID). An
@@ -104,6 +105,38 @@ model) having to look.
   reported for the item's pull request head: `passed`, `failed`,
   `not_passed:...` or empty). A rule fires once per stale spell: new
   activity or a new worker exit starts another.
+- **`hive.model_issue`** fires once per issue (one model on one account).
+  The event ID is Hive's issue `id`, so an issue posts once: not again at the
+  next read, after a Flow restart, or if it leaves Hive's list and returns
+  with the same `id`. A model that comes back and is dropped again is a new
+  issue, with a new `id`, and posts again. An agent that becomes affected
+  later by an issue already posted causes no new message. Issues that exist
+  when the rule is first turned on are posted once. Event fields: `account`,
+  `model`, `title` (the model's display name), `reason` (`unavailable`: gone
+  from the provider's list, `hidden`: hidden by an admin), `since` (RFC 3339),
+  `agent_count` (agents affected, those inheriting the model from their team
+  included), `team_count`, `affected` (one line: agents that chose the model,
+  then teams, at most 10 and then "and N more") and `url` (Hive's page). Names
+  come from Hive and are untrusted: they are cleaned like other event fields,
+  `@` in them becomes `＠` so that they can't mention anyone, and `affected`
+  shows them as inline code. Flow only reads Hive while an active instance has
+  an enabled rule with this trigger. If Hive can't be reached, answers with an
+  error (a 403 when `service-flow` lacks a global `profile:resolve`, a 404 from
+  a Hive too old to have the endpoint), nothing is posted and Flow logs it
+  once per change of state and reads again at the next interval; a failed
+  read is never taken for "no issues". Runs are kept per rule key and never
+  pruned, so **renaming the rule posts the open issues again**. Example:
+
+  ```yaml
+  rules:
+    - key: model_gone
+      on: hive.model_issue
+      do:
+        - post:
+            channel: hive
+            mentions: [kaz]
+            text: "⚠️ {{model | code}} is {{reason}} on {{account | code}} since {{since}}. Affected ({{agent_count}} agents): {{affected}}. {{url}}"
+  ```
 - **`cooldown`** (any rule, a duration from `1m` to `2160h`) is the least time
   between two runs of the rule for the same subject: the source item (for
   `instance.idle`, the top ready item; without one, the instance). Only a run
@@ -158,7 +191,8 @@ valid.
 available by name and under `event.`: `trigger`, `type`, `action`, `result`,
 `tag`, `repo`, `upstream_repo`, `commit_sha`, `branch`, `head_repo`, `number`,
 `url`, `title`, `actor`, `author_association`, `run_id`, `step`, `from_step`,
-`to_step`, `transition`, `comment`, `slot` and the wake trigger fields above
+`to_step`, `transition`, `comment`, `slot`, `account`, `model`, `since`, `agent_count`,
+`team_count`, `affected` and the wake trigger fields above
 (empty when the event has none),
 plus `event.id` and `event.backfill`. `item` (and `source`) is the source
 item: `id`, `title`, `priority`, `step` (key), `fields.<name>`, ...;
