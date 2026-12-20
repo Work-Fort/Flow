@@ -125,6 +125,12 @@ func (f *nexusJobsFake) addArtifact(job, name string, content []byte) map[string
 	return a
 }
 
+// protoJSONArtifact is a as Nexus's events have it: ProtoJSON writes 64-bit
+// integers as strings.
+func protoJSONArtifact(a map[string]any) map[string]any {
+	return map[string]any{"name": a["name"], "bytes": fmt.Sprint(a["bytes"]), "sha256": a["sha256"]}
+}
+
 // nexusSecret is a whsec_ secret of 24 bytes.
 var nexusSecret = "whsec_" + base64.StdEncoding.EncodeToString([]byte("flow-e2e-nexus-secret-24"))
 
@@ -278,7 +284,7 @@ func TestNexusJobs_RunAndDeliver(t *testing.T) {
 	binary := nexus.addArtifact(job, "bin/app", append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 100)...))
 	links := map[string]any{"api": "https://nexus.example/v1/jobs/" + job, "web": "https://nexus.example/#/job/" + job}
 	if status := deliverNexusEvent(t, flow, nexusSecret, "msg_flow_000000000002", "job.artifacts_ready",
-		map[string]any{"job_id": job, "state": "collecting", "links": links, "artifacts": []any{report, binary}}); status != http.StatusNoContent {
+		map[string]any{"job_id": job, "state": "collecting", "links": links, "artifacts": []any{protoJSONArtifact(report), protoJSONArtifact(binary)}}); status != http.StatusNoContent {
 		t.Fatalf("artifacts_ready: %d", status)
 	}
 	nexus.with(func() { nexus.states[job] = "done" })
