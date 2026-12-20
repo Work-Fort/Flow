@@ -401,7 +401,7 @@ func TestMergeOverrideChecks(t *testing.T) {
 		}
 		a := prAudits(t, f.store, domain.AuditEventForgeChecksOverridden)
 		if len(a) != 1 || a[0]["reason"] != "visual is broken, see #1" || a[0]["commit"] != sha1Approved ||
-			a[0]["actor_agent_id"] != "named" || fmt.Sprint(a[0]["checks"]) != "[map[name:visual state:cancelled]]" {
+			a[0]["actor_agent_id"] != "lead" || a[0]["on_behalf_of"] != "named" || fmt.Sprint(a[0]["checks"]) != "[map[name:visual state:cancelled]]" {
 			t.Fatalf("audits = %v", a)
 		}
 		evs, err := f.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: "ins_pr", EventType: string(domain.AuditEventForgeChecksOverridden)})

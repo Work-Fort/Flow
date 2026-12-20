@@ -222,11 +222,10 @@ func (s *Service) auditWorkCheckOverride(ctx context.Context, inst *domain.Workf
 		Type:       domain.AuditEventWorkCheckOverridden,
 		AgentID:    req.CallerIDs[0],
 		WorkflowID: item.InstanceID,
-		Payload: mustMarshalJSON(map[string]any{
-			"work_item_id":   item.ID,
-			"transition_id":  transitionID,
-			"reason":         req.Reason,
-			"actor_agent_id": req.ActorAgentID,
-		}),
+		Payload: mustMarshalJSON(auditActor(map[string]any{
+			"work_item_id":  item.ID,
+			"transition_id": transitionID,
+			"reason":        req.Reason,
+		}, req.CallerIDs[0], req.ActorAgentID)),
 	})
 }

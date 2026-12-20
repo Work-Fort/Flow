@@ -14,9 +14,9 @@ func (s *Store) RecordApproval(ctx context.Context, a *domain.Approval) error {
 		a.Timestamp = time.Now().UTC()
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO approvals (id, work_item_id, step_id, agent_id, decision, comment, timestamp)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.WorkItemID, a.StepID, a.AgentID, string(a.Decision), a.Comment, a.Timestamp.UTC())
+		`INSERT INTO approvals (id, work_item_id, step_id, agent_id, on_behalf_of, decision, comment, timestamp)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.WorkItemID, a.StepID, a.AgentID, a.OnBehalfOf, string(a.Decision), a.Comment, a.Timestamp.UTC())
 	if err != nil {
 		return fmt.Errorf("record approval: %w", err)
 	}
@@ -24,7 +24,7 @@ func (s *Store) RecordApproval(ctx context.Context, a *domain.Approval) error {
 }
 
 func (s *Store) ListApprovals(ctx context.Context, workItemID, stepID string) ([]*domain.Approval, error) {
-	query := `SELECT id, work_item_id, step_id, agent_id, decision, comment, timestamp
+	query := `SELECT id, work_item_id, step_id, agent_id, on_behalf_of, decision, comment, timestamp
 		FROM approvals WHERE work_item_id = ?`
 	args := []any{workItemID}
 
@@ -43,7 +43,7 @@ func (s *Store) ListApprovals(ctx context.Context, workItemID, stepID string) ([
 	var approvals []*domain.Approval
 	for rows.Next() {
 		var a domain.Approval
-		if err := rows.Scan(&a.ID, &a.WorkItemID, &a.StepID, &a.AgentID, &a.Decision, &a.Comment, &a.Timestamp); err != nil {
+		if err := rows.Scan(&a.ID, &a.WorkItemID, &a.StepID, &a.AgentID, &a.OnBehalfOf, &a.Decision, &a.Comment, &a.Timestamp); err != nil {
 			return nil, fmt.Errorf("scan approval: %w", err)
 		}
 		approvals = append(approvals, &a)

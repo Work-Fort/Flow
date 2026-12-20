@@ -170,7 +170,8 @@ func setupNexusInstance(t *testing.T, c *harness.Client, name string) (instID st
 		},
 		"transitions": []map[string]any{
 			{"id": p("start"), "key": "start_build", "name": "Build", "from_step_id": p("dev"), "to_step_id": p("build")},
-			{"id": p("pass"), "key": "build_ok", "name": "Pass", "from_step_id": p("build"), "to_step_id": p("ok")},
+			{"id": p("pass"), "key": "build_ok", "name": "Pass", "from_step_id": p("build"), "to_step_id": p("ok"),
+				"guard": `actor.agent_id == "system:nexus"`},
 			{"id": p("fail"), "key": "build_failed", "name": "Fail", "from_step_id": p("build"), "to_step_id": p("bad")},
 		},
 		"integration_hooks": []map[string]any{{

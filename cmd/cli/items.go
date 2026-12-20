@@ -52,6 +52,7 @@ type historyVM struct {
 	ToStepID     string    `json:"to_step_id"`
 	TransitionID string    `json:"transition_id"`
 	TriggeredBy  string    `json:"triggered_by"`
+	OnBehalfOf   string    `json:"on_behalf_of,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 }
@@ -61,6 +62,7 @@ type approvalVM struct {
 	WorkItemID string    `json:"work_item_id"`
 	StepID     string    `json:"step_id"`
 	AgentID    string    `json:"agent_id"`
+	OnBehalfOf string    `json:"on_behalf_of,omitempty"`
 	Decision   string    `json:"decision"`
 	Comment    string    `json:"comment,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
@@ -355,8 +357,8 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&transitionID, "transition", "", "Transition ID or key (required)")
-	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor agent ID (defaults to caller identity)")
-	cmd.Flags().StringVar(&roleID, "role-id", "", "Actor role ID")
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor when the daemon has no authentication; otherwise you are the actor and another name is recorded as on behalf of")
+	cmd.Flags().StringVar(&roleID, "role-id", "", "Role for guards on actor.role_id; ignored unless you hold it")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition (required to close an item without publishing)")
 	cmd.Flags().BoolVar(&overrideWorkCheck, "override-work-check", false, "Skip the check that the item's branch has commits, and new ones if it was sent back (requires --reason; refused for the item's own worker)")
 	cmd.Flags().StringVar(&overrideChecks, "override-checks", "", "Merge although checks have not passed, do not exist yet or cannot be read; the value is the `reason`, kept in the audit log (--reason does not count)")
@@ -386,11 +388,19 @@ func newItemsHistoryCmd(opts *cliOptions) *cobra.Command {
 			_, _ = fmt.Fprintln(tw, "TIMESTAMP\tTRANSITION\tFROM -> TO\tBY\tREASON")
 			for _, h := range items {
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s -> %s\t%s\t%s\n",
-					h.Timestamp.Format(time.RFC3339), h.TransitionID, h.FromStepID, h.ToStepID, h.TriggeredBy, oneLine(h.Reason, 40))
+					h.Timestamp.Format(time.RFC3339), h.TransitionID, h.FromStepID, h.ToStepID, actorLabel(h.TriggeredBy, h.OnBehalfOf), oneLine(h.Reason, 40))
 			}
 			return tw.Flush()
 		},
 	}
+}
+
+// actorLabel names who acted and, if recorded, whom the client named.
+func actorLabel(actor, onBehalfOf string) string {
+	if onBehalfOf == "" {
+		return actor
+	}
+	return fmt.Sprintf("%s (on behalf of %s)", actor, onBehalfOf)
 }
 
 func newItemsApprovalsCmd(opts *cliOptions) *cobra.Command {
@@ -415,7 +425,7 @@ func newItemsApprovalsCmd(opts *cliOptions) *cobra.Command {
 			_, _ = fmt.Fprintln(tw, "TIMESTAMP\tSTEP\tAGENT\tDECISION\tCOMMENT")
 			for _, a := range items {
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-					a.Timestamp.Format(time.RFC3339), a.StepID, a.AgentID, a.Decision, oneLine(a.Comment, 40))
+					a.Timestamp.Format(time.RFC3339), a.StepID, actorLabel(a.AgentID, a.OnBehalfOf), a.Decision, oneLine(a.Comment, 40))
 			}
 			return tw.Flush()
 		},
@@ -807,7 +817,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&agentID, "agent-id", "", "Reviewer/approver ID (defaults to caller identity)")
+	cmd.Flags().StringVar(&agentID, "agent-id", "", "Approver when the daemon has no authentication; otherwise you are the approver and another name is recorded as on behalf of")
 	cmd.Flags().StringVar(&comment, "comment", "", "Decision comment")
 	cmd.Flags().StringVar(&commentFile, "comment-file", "", "Read comment from file (or - for stdin)")
 	if approve {

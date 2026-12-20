@@ -34,6 +34,7 @@ func TestApprovals_ApprovePath(t *testing.T) {
 	var list []struct {
 		WorkItemID string `json:"work_item_id"`
 		AgentID    string `json:"agent_id"`
+		OnBehalfOf string `json:"on_behalf_of"`
 		Decision   string `json:"decision"`
 		Comment    string `json:"comment"`
 	}
@@ -45,7 +46,7 @@ func TestApprovals_ApprovePath(t *testing.T) {
 		t.Fatalf("approvals len: %d", len(list))
 	}
 	got := list[0]
-	if got.AgentID != "a_reviewer" || got.Decision != "approved" || got.Comment != "LGTM" {
+	if got.AgentID != "rest-user" || got.OnBehalfOf != "a_reviewer" || got.Decision != "approved" || got.Comment != "LGTM" {
 		t.Errorf("approval entry: %+v", got)
 	}
 }

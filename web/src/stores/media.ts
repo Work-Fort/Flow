@@ -72,6 +72,8 @@ export interface Approval {
   work_item_id: string;
   step_id: string;
   agent_id: string;
+  /** Another approver the client named; not verified. */
+  on_behalf_of?: string;
   decision: string;
   comment?: string;
   timestamp: string;

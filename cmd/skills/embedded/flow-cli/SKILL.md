@@ -30,7 +30,7 @@ flow templates seed
 flow instances list --team default
 flow items list <instance-id>
 flow items create <instance-id> --title "Fix race" --description-file - < notes.md
-flow items transition <item-id> --transition <transition-id>
+flow items transition <item-id> --transition <transition-id>  # you are the actor; another name in --agent-id is only recorded as "on behalf of"
 flow items transition <item-id> --transition trn_df_review  # hand in; refused without commits, or without new ones since the item was sent back
 flow items transition <item-id> --transition trn_df_review --override-work-check --reason "<reason>"  # Lead only: hand in anyway; see flow-sdlc
 flow items transition <item-id> --transition trn_df_review_close --reason "Superseded"  # close without publishing; see flow-sdlc for each step's transition

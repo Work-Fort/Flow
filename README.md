@@ -863,6 +863,27 @@ authenticated caller, else `agent_id`). An approval or rejection a transition
 guard denies is refused (422) and not recorded. `flow approve --transition <key>`
 picks the gate's approval transition to take.
 
+### Who is the actor
+
+For transitions, approvals and rejections the actor is the authenticated caller.
+Guards see the caller as `actor.agent_id`, role checks look up the caller's
+roles, and the history, approvals, audit log and rule events (`actor`) name the
+caller. A different name in `actor_agent_id` or `agent_id` (CLI `--agent-id`)
+decides nothing in the caller's favour; it is kept next to the actor as
+`on_behalf_of`. Only requests without an authenticated caller, such as those of
+rules (`system:instance:<key>`) and Nexus jobs (`system:nexus`) inside Flow, act
+under the name they give.
+
+`actor.role_id` is the role named in `actor_role_id` (CLI `--role-id`), if the
+caller holds it: it is one of their identity groups, or Hive lists it among their
+roles. Otherwise guards see an empty role. Without Hive only groups count. A
+guard on `actor.agent_id` or `actor.groups` needs no role from the client.
+
+Items of a template with a `no_self_approval` gate, such as access requests, get
+the caller as `requester`; another name given at creation is kept in the field
+`on_behalf_of`. Clients cannot change the `requester` of such an item later (403).
+A comment's `author_display_name` is shown next to its author, never instead.
+
 ## Attachments and comments
 
 Work items carry files (renders, screenshots, logs) and a discussion. Flow keeps

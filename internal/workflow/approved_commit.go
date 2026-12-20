@@ -289,13 +289,12 @@ func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (
 	if err != nil {
 		return nil, err
 	}
-	s.auditPR(ctx, l, domain.AuditEventForgeCommitApproved, caller, nil, map[string]any{
-		"old_commit":     l.item.ApprovedCommit,
-		"new_commit":     commit,
-		"actor":          caller,
-		"actor_agent_id": req.AgentID,
-		"comment":        req.Comment,
-	})
+	s.auditPR(ctx, l, domain.AuditEventForgeCommitApproved, caller, nil, auditActor(map[string]any{
+		"old_commit": l.item.ApprovedCommit,
+		"new_commit": commit,
+		"actor":      caller,
+		"comment":    req.Comment,
+	}, caller, req.AgentID))
 	return updated, nil
 }
 
