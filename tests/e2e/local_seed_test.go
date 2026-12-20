@@ -342,6 +342,14 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.started, e.exitCode = true, nil
 		e.starts++
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/volumes/"):
+		name := strings.TrimPrefix(path, "/volumes/")
+		if e.volumes[name] == 0 {
+			reply(http.StatusNotFound, `{"message":"no such volume"}`)
+			return
+		}
+		b, _ := json.Marshal(map[string]any{"Name": name, "Labels": e.volLabels[name]})
+		reply(http.StatusOK, string(b))
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/volumes/"):
 		name := strings.TrimPrefix(path, "/volumes/")
 		if e.started && slices.ContainsFunc(e.mounts, func(m string) bool { return strings.HasPrefix(m, name+":") }) {
