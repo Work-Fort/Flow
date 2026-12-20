@@ -58,7 +58,11 @@ func (a *Adapter) UploadAttachment(ctx context.Context, channel, filename, conte
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("sharkfin upload to %s: HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(body)))
+		err := fmt.Errorf("sharkfin upload to %s: HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(body)))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return "", fmt.Errorf("%w: %w", domain.ErrValidation, err)
+		}
+		return "", err
 	}
 	var out struct {
 		Attachment struct {

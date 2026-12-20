@@ -141,6 +141,9 @@ type RuleGateCard struct {
 	// AttachmentIDs are chat attachments to show; a value may render to
 	// several IDs separated by commas or spaces. Empty values are skipped.
 	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
+	// ItemAttachmentIDs are attachments of the source item to show, rendered
+	// like AttachmentIDs; "latest_video" is the item's newest video.
+	ItemAttachmentIDs []string `json:"item_attachment_ids,omitempty" yaml:"item_attachment_ids,omitempty"`
 }
 
 // RuleRestartWorker starts the source item's worker again, as `flow
@@ -610,6 +613,7 @@ func validateRuleGateCard(g *RuleGateCard) error {
 	}
 	templates := append([]string{g.Channel, g.Question}, g.For...)
 	templates = append(templates, g.AttachmentIDs...)
+	templates = append(templates, g.ItemAttachmentIDs...)
 	for i, o := range g.Options {
 		if strings.TrimSpace(o.Label) == "" {
 			return fmt.Errorf("%w: gate_card.options[%d].label is required", ErrValidation, i)

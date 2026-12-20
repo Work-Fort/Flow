@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/media"
 )
 
 // Limits of gate cards.
@@ -26,6 +29,14 @@ const (
 	// gateCardAttachmentTimeout bounds copying one attachment.
 	gateCardAttachmentTimeout = 2 * time.Minute
 )
+
+// GateCardBudget bounds posting one gate card, copying its attachments
+// included.
+const GateCardBudget = 10 * time.Minute
+
+// GateCardLatestVideo, as an item attachment ID of a gate card, is the
+// newest video attached to the item.
+const GateCardLatestVideo = "latest_video"
 
 // CreateGateCardRequest asks Flow to post a gate card for a work item at a
 // gate step.
@@ -48,8 +59,13 @@ type CreateGateCardRequest struct {
 	For []string
 	// AttachmentIDs are chat attachments to show with the question. Flow
 	// downloads and uploads them again (also the options' ones), so it
-	// owns what it posts.
+	// owns what it posts. The first video among AttachmentIDs and
+	// ItemAttachmentIDs, in that order, plays inside the card.
 	AttachmentIDs []string
+	// ItemAttachmentIDs are attachments of the work item itself, or
+	// GateCardLatestVideo, shown after AttachmentIDs. Flow uploads them
+	// from its media store.
+	ItemAttachmentIDs []string
 	// Actor is who asked, for the audit trail.
 	Actor string
 }
@@ -59,9 +75,13 @@ type CreateGateCardRequest struct {
 // at that step, and stores the card. Errors:
 //   - domain.ErrNotFound if the item does not exist
 //   - domain.ErrNotAtGateStep if the item is not at a gate step
-//   - domain.ErrValidation for bad options, or when no channel resolves
+//   - domain.ErrValidation for bad options or attachments, or when no channel
+//     resolves
+//   - ErrAttachmentTooLarge for an item attachment above the chat's limit
 //   - domain.ErrInvalidState when the chat provider can't post question cards
 func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest) (*domain.GateCard, error) {
+	ctx, cancel := context.WithTimeout(ctx, GateCardBudget)
+	defer cancel()
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
 		return nil, err
@@ -123,26 +143,45 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		return nil, fmt.Errorf("%w: question is longer than %d characters", domain.ErrValidation, maxGateCardQuestion)
 	}
 
-	// Flow posts only attachments it owns: copy the caller's.
+	// Flow posts only attachments it owns: copy the caller's. The item's are
+	// checked first, so that a bad one leaves no uploads behind.
+	if len(req.AttachmentIDs)+len(req.ItemAttachmentIDs) > maxGateCardAttachments {
+		return nil, fmt.Errorf("%w: at most %d attachments", domain.ErrValidation, maxGateCardAttachments)
+	}
+	fromItem, err := s.gateCardItemAttachments(ctx, w.ID, req.ItemAttachmentIDs)
+	if err != nil {
+		return nil, err
+	}
 	attachments, err := s.copyGateCardAttachments(ctx, card.Channel, req.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
+	uploaded, err := s.uploadItemAttachments(ctx, card.Channel, fromItem)
+	if err != nil {
+		return nil, err
+	}
+	attachments = append(attachments, uploaded...)
 	for i := range card.Options {
 		o := &card.Options[i]
 		if o.AttachmentID == "" {
 			continue
 		}
-		ids, err := s.copyGateCardAttachments(ctx, card.Channel, []string{o.AttachmentID})
+		copies, err := s.copyGateCardAttachments(ctx, card.Channel, []string{o.AttachmentID})
 		if err != nil {
 			return nil, err
 		}
-		o.AttachmentID = ids[0]
+		o.AttachmentID = copies[0].id
 	}
 
 	q := domain.ChatQuestion{
 		Channel: card.Channel, Question: card.Question, AllowOther: card.AllowOther,
-		For: card.AllowedResponders, AttachmentIDs: attachments,
+		For: card.AllowedResponders,
+	}
+	for _, a := range attachments {
+		q.AttachmentIDs = append(q.AttachmentIDs, a.id)
+		if a.video && q.MediaID == "" {
+			q.MediaID = a.id
+		}
 	}
 	for _, o := range card.Options {
 		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID})
@@ -218,44 +257,147 @@ func gateCardOptions(tmpl *domain.WorkflowTemplate, step *domain.Step, in []doma
 	return out, nil
 }
 
-// copyGateCardAttachments downloads each attachment and uploads it again to
-// channel, returning the new IDs in order.
-func (s *Service) copyGateCardAttachments(ctx context.Context, channel string, ids []string) ([]string, error) {
+// gateCardAttachment is a chat attachment Flow uploaded for a gate card.
+type gateCardAttachment struct {
+	id    string
+	video bool
+}
+
+// isVideo reports whether a file is a video: by its media type, or by its
+// file extension when the type says nothing.
+func isVideo(contentType, filename string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err == nil && mt != "application/octet-stream" {
+		return strings.HasPrefix(mt, "video/")
+	}
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".mp4", ".m4v", ".mov", ".webm", ".mkv":
+		return true
+	}
+	return false
+}
+
+// gateCardItemAttachments resolves ids (attachment IDs of the item, or
+// GateCardLatestVideo) and checks them against the chat's upload limit. An
+// attachment named twice is returned once.
+func (s *Service) gateCardItemAttachments(ctx context.Context, workItemID string, ids []string) ([]*domain.WorkItemAttachment, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	if len(ids) > maxGateCardAttachments {
-		return nil, fmt.Errorf("%w: at most %d attachments", domain.ErrValidation, maxGateCardAttachments)
+	if err := s.requireMedia(); err != nil {
+		return nil, err
+	}
+	up, ok := s.chat.(domain.ChatAttachments)
+	if !ok {
+		return nil, fmt.Errorf("%w: the chat provider can't take attachments", domain.ErrInvalidState)
+	}
+	list, err := s.store.ListWorkItemAttachments(ctx, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	var out []*domain.WorkItemAttachment
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		var found *domain.WorkItemAttachment
+		// Oldest first, so the last match is the newest.
+		for _, a := range list {
+			if a.ID == id || id == GateCardLatestVideo && isVideo(a.ContentType, a.Filename) {
+				found = a
+			}
+		}
+		switch {
+		case found == nil && id == GateCardLatestVideo:
+			return nil, fmt.Errorf("%w: %s has no video attachment", domain.ErrValidation, workItemID)
+		case found == nil:
+			return nil, fmt.Errorf("%w: attachment %q is not an attachment of %s", domain.ErrValidation, id, workItemID)
+		case !slices.Contains(out, found):
+			out = append(out, found)
+		}
+	}
+	cfg, err := up.MediaConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled {
+		return nil, fmt.Errorf("%w: the chat takes no attachments", domain.ErrInvalidState)
+	}
+	for _, a := range out {
+		if cfg.MaxUploadBytes > 0 && a.SizeBytes > cfg.MaxUploadBytes {
+			return nil, fmt.Errorf("%w for the chat: %s (%s) is %d bytes, the limit is %d",
+				ErrAttachmentTooLarge, a.ID, a.Filename, a.SizeBytes, cfg.MaxUploadBytes)
+		}
+	}
+	return out, nil
+}
+
+// uploadItemAttachments streams work item attachments from the media store
+// to channel, returning the uploads in order.
+func (s *Service) uploadItemAttachments(ctx context.Context, channel string, list []*domain.WorkItemAttachment) ([]gateCardAttachment, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	up, ok := s.chat.(domain.ChatAttachments)
+	if !ok {
+		return nil, fmt.Errorf("%w: the chat provider can't take attachments", domain.ErrInvalidState)
+	}
+	out := make([]gateCardAttachment, 0, len(list))
+	for _, a := range list {
+		id, err := s.uploadItemAttachment(ctx, up, channel, a)
+		if err != nil {
+			return nil, fmt.Errorf("upload item attachment %s: %w", a.ID, err)
+		}
+		out = append(out, gateCardAttachment{id: id, video: isVideo(a.ContentType, a.Filename)})
+	}
+	return out, nil
+}
+
+func (s *Service) uploadItemAttachment(ctx context.Context, up domain.ChatAttachments, channel string, a *domain.WorkItemAttachment) (string, error) {
+	body, err := s.media.Store.Open(ctx, a.StorageKey)
+	if errors.Is(err, media.ErrNotFound) {
+		return "", fmt.Errorf("%w: its file is missing from the media store", domain.ErrValidation)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer body.Close()
+	return up.UploadAttachment(ctx, channel, a.Filename, a.ContentType, body, a.SizeBytes)
+}
+
+// copyGateCardAttachments downloads each attachment and uploads it again to
+// channel, returning the copies in order.
+func (s *Service) copyGateCardAttachments(ctx context.Context, channel string, ids []string) ([]gateCardAttachment, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
 	down, okD := s.chat.(domain.ChatAttachmentDownloader)
 	up, okU := s.chat.(domain.ChatAttachments)
 	if !okD || !okU {
 		return nil, fmt.Errorf("%w: the chat provider can't copy attachments", domain.ErrInvalidState)
 	}
-	out := make([]string, 0, len(ids))
+	out := make([]gateCardAttachment, 0, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
 			return nil, fmt.Errorf("%w: empty attachment id", domain.ErrValidation)
 		}
-		newID, err := copyChatAttachment(ctx, down, up, channel, id)
+		copied, err := copyChatAttachment(ctx, down, up, channel, id)
 		if err != nil {
 			return nil, fmt.Errorf("copy attachment %s: %w", id, err)
 		}
-		out = append(out, newID)
+		out = append(out, copied)
 	}
 	return out, nil
 }
 
-func copyChatAttachment(ctx context.Context, down domain.ChatAttachmentDownloader, up domain.ChatAttachments, channel, id string) (string, error) {
+func copyChatAttachment(ctx context.Context, down domain.ChatAttachmentDownloader, up domain.ChatAttachments, channel, id string) (gateCardAttachment, error) {
 	ctx, cancel := context.WithTimeout(ctx, gateCardAttachmentTimeout)
 	defer cancel()
 	f, err := down.DownloadAttachment(ctx, id)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
-			return "", fmt.Errorf("%w: attachment %s can't be read: %w", domain.ErrValidation, id, err)
+			return gateCardAttachment{}, fmt.Errorf("%w: attachment %s can't be read: %w", domain.ErrValidation, id, err)
 		}
-		return "", err
+		return gateCardAttachment{}, err
 	}
 	defer f.Body.Close()
 	body, size := io.Reader(f.Body), f.Size
@@ -263,21 +405,25 @@ func copyChatAttachment(ctx context.Context, down domain.ChatAttachmentDownloade
 		// The upload needs the size: spool the file first.
 		tmp, err := os.CreateTemp("", "flow-gate-card-*")
 		if err != nil {
-			return "", err
+			return gateCardAttachment{}, err
 		}
 		defer func() {
 			_ = tmp.Close()
 			_ = os.Remove(tmp.Name())
 		}()
 		if size, err = io.Copy(tmp, f.Body); err != nil {
-			return "", err
+			return gateCardAttachment{}, err
 		}
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-			return "", err
+			return gateCardAttachment{}, err
 		}
 		body = tmp
 	}
-	return up.UploadAttachment(ctx, channel, f.Filename, f.ContentType, body, size)
+	newID, err := up.UploadAttachment(ctx, channel, f.Filename, f.ContentType, body, size)
+	if err != nil {
+		return gateCardAttachment{}, err
+	}
+	return gateCardAttachment{id: newID, video: isVideo(f.ContentType, f.Filename)}, nil
 }
 
 // ListGateCards returns an item's gate cards, newest first.

@@ -2,8 +2,12 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
@@ -321,5 +325,140 @@ func TestGateCards_RuleAction(t *testing.T) {
 	answer(t, sf, cards[0].QuestionMessageID, 801, "kaz", []string{"A"}, "")
 	if step := itemStep(t, c, wi); step != "stp_published" {
 		t.Fatalf("item at %s, want stp_published", step)
+	}
+}
+
+// uploadToItem attaches a file to a work item.
+func uploadToItem(t *testing.T, base, token, itemID, filename, contentType, body string) attachmentVM {
+	t.Helper()
+	resp, raw := rawRequest(t, http.MethodPost, base+"/v1/items/"+itemID+"/attachments?filename="+filename, token, contentType, strings.NewReader(body), nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload %s: %d %s", filename, resp.StatusCode, raw)
+	}
+	var a attachmentVM
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestGateCards_VideoFromItem(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	base := env.Daemon.BaseURL()
+	tok := env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user")
+	c := harness.NewClient(base, tok)
+	instID := seedReviewGate(t, c, "show", nil)
+	wi := submitToReview(t, c, instID, nil)
+	still := uploadToItem(t, base, tok, wi, "still.png", "image/png", "png")
+	cut := uploadToItem(t, base, tok, wi, "cut.mp4", "video/mp4", "cut-bytes")
+	foreign := uploadToItem(t, base, tok, submitToReview(t, c, instID, nil), "other.mp4", "video/mp4", "x")
+	post := func(body map[string]any, want int) string {
+		t.Helper()
+		status, raw, err := c.PostJSON("/v1/items/"+wi+"/gate-card", body, nil)
+		if err != nil || status != want {
+			t.Fatalf("gate card %v: status=%d err=%v body=%s", body, status, err, raw)
+		}
+		return string(raw)
+	}
+	last := func(n int) harness.SharkfinQuestion {
+		t.Helper()
+		qs := env.Sharkfin.Questions()
+		if len(qs) != n {
+			t.Fatalf("%d questions, want %d: %+v", len(qs), n, qs)
+		}
+		return qs[n-1]
+	}
+
+	// Mixed: the video plays inside the card, the image stays an attachment.
+	post(map[string]any{"item_attachment_ids": []string{still.ID, cut.ID}}, http.StatusCreated)
+	q, ups := last(1), env.Sharkfin.Uploads()
+	if len(ups) != 2 || string(ups[1].Body) != "cut-bytes" || ups[1].Filename != "cut.mp4" || ups[1].ContentType != "video/mp4" ||
+		!slices.Equal(q.AttachmentIDs, []string{ups[0].ID, ups[1].ID}) || q.Media != ups[1].ID {
+		t.Fatalf("question = %+v, uploads = %+v", q, ups)
+	}
+	// An image alone: no media.
+	post(map[string]any{"item_attachment_ids": []string{still.ID}}, http.StatusCreated)
+	if q = last(2); q.Media != "" || len(q.AttachmentIDs) != 1 {
+		t.Fatalf("question = %+v", q)
+	}
+	// Sharkfin refuses media: the card is posted without.
+	env.Sharkfin.SetRefuseMedia(true)
+	post(map[string]any{"item_attachment_ids": []string{"latest_video"}}, http.StatusCreated)
+	if q = last(3); q.Media != "" || len(q.AttachmentIDs) != 1 {
+		t.Fatalf("question = %+v", q)
+	}
+	env.Sharkfin.SetRefuseMedia(false)
+
+	// From the CLI.
+	cmd := exec.Command(env.Daemon.Binary(), "items", "gate-card", wi, "--item-attachment", cut.ID)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "FLOW_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(cmd.Env, "FLOW_URL="+base, "FLOW_TOKEN="+tok, "XDG_CONFIG_HOME="+cmd.Dir, "XDG_STATE_HOME="+cmd.Dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cli: %v\n%s", err, out)
+	}
+	if q = last(4); q.Media == "" {
+		t.Fatalf("question = %+v", q)
+	}
+
+	// Refused, without a card.
+	if body := post(map[string]any{"item_attachment_ids": []string{foreign.ID}}, http.StatusBadRequest); !strings.Contains(body, "not an attachment of "+wi) {
+		t.Fatalf("other item's attachment: %s", body)
+	}
+	env.Sharkfin.SetMaxUploadBytes(4)
+	if body := post(map[string]any{"item_attachment_ids": []string{cut.ID}}, http.StatusRequestEntityTooLarge); !strings.Contains(body, "limit is 4") {
+		t.Fatalf("too large: %s", body)
+	}
+	last(4)
+}
+
+func TestGateCards_RuleLatestVideo(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	base := env.Daemon.BaseURL()
+	tok := env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user")
+	c := harness.NewClient(base, tok)
+	instID := seedReviewGate(t, c, "show-clips", []any{map[string]any{
+		"key": "ask-kaz", "on": "item.entered_step", "when": `step == "review"`,
+		"do": []map[string]any{{"gate_card": map[string]any{"item_attachment_ids": []string{"latest_video"}}}},
+	}})
+	submit := func(files ...string) string {
+		t.Helper()
+		var wi struct {
+			ID string `json:"id"`
+		}
+		if status, body, err := c.PostJSON("/v1/instances/"+instID+"/items", map[string]any{"title": "Episode"}, &wi); err != nil || status != http.StatusCreated {
+			t.Fatalf("create item: status=%d err=%v body=%s", status, err, body)
+		}
+		for _, f := range files {
+			uploadToItem(t, base, tok, wi.ID, f, "video/mp4", f+"-bytes")
+		}
+		if status, body, err := c.PostJSON("/v1/items/"+wi.ID+"/transition", map[string]any{"transition_id": "trn_submit", "actor_agent_id": "show-dev"}, nil); err != nil || status != http.StatusOK {
+			t.Fatalf("submit: status=%d err=%v body=%s", status, err, body)
+		}
+		return wi.ID
+	}
+
+	wi := submit("cut1.mp4", "cut2.mp4")
+	eventually(t, "gate card", func() bool { return len(gateCards(t, c, wi)) == 1 })
+	qs, ups := env.Sharkfin.Questions(), env.Sharkfin.Uploads()
+	if len(qs) != 1 || len(ups) != 1 || string(ups[0].Body) != "cut2.mp4-bytes" || qs[0].Media != ups[0].ID {
+		t.Fatalf("questions = %+v, uploads = %+v", qs, ups)
+	}
+
+	// Without a video the run fails and says so.
+	none := submit()
+	eventually(t, "failure notice", func() bool {
+		return slices.ContainsFunc(env.Sharkfin.Messages(), func(m harness.SharkfinMessage) bool {
+			return strings.Contains(m.Body, none) && strings.Contains(m.Body, "no video attachment")
+		})
+	})
+	if cards := gateCards(t, c, none); len(cards) != 0 {
+		t.Fatalf("cards = %+v", cards)
 	}
 }

@@ -769,8 +769,27 @@ REST: `POST /v1/items/{id}/gate-card` and `GET /v1/items/{id}/gate-cards`; the
 `gate_card` rule action posts one automatically (say on `item.entered_step`).
 Without options the card has a single Approve option and a free-text answer
 that rejects, the text becoming the comment. A new card supersedes the item's
-open cards at that step. Flow copies the attachments it is given, so it posts
-only attachments it owns.
+open cards at that step.
+
+A card shows up to 10 attachments, from two places:
+
+- `attachment_ids` (`--attachment`): Sharkfin attachments Flow may read. Flow
+  uploads a copy, so it posts only attachments it owns.
+- `item_attachment_ids` (`--item-attachment`): attachments of the same work item
+  (see [Attachments and comments](#attachments-and-comments)), or `latest_video`
+  for its newest video. Flow streams them from its media store to Sharkfin. An
+  attachment of another item, a missing file or an item without a video is
+  refused (`400`), one above Sharkfin's upload limit too (`413`); no card is
+  posted then.
+
+The first video, `attachment_ids` before `item_attachment_ids`, plays inside the
+card, above the options; the other attachments are shown below it. If Sharkfin
+refuses to play it there, Flow posts the card with the video below it.
+
+```sh
+flow items attach <item-id> ./cut.mp4
+flow items gate-card <item-id> --for kaz --item-attachment latest_video
+```
 
 Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
 (`webhook:receive`). Flow applies it as the responder's approval or rejection:

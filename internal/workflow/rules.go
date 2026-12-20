@@ -444,7 +444,7 @@ func ruleRetry(err error) bool {
 	for _, permanent := range []error{
 		domain.ErrNotFound, domain.ErrValidation, domain.ErrInvalidTransition, domain.ErrGuardDenied,
 		domain.ErrInvalidGuard, domain.ErrPermissionDenied, domain.ErrGateRequiresApproval,
-		domain.ErrInvalidState, domain.ErrHandInRefused, domain.ErrAlreadyExists,
+		domain.ErrInvalidState, domain.ErrHandInRefused, domain.ErrAlreadyExists, ErrAttachmentTooLarge,
 	} {
 		if errors.Is(err, permanent) {
 			return false
@@ -1015,6 +1015,9 @@ func (s *Service) ruleGateCard(ctx context.Context, inst *domain.WorkflowInstanc
 	}
 	for _, a := range g.AttachmentIDs {
 		req.AttachmentIDs = append(req.AttachmentIDs, splitRuleList(render(a))...)
+	}
+	for _, a := range g.ItemAttachmentIDs {
+		req.ItemAttachmentIDs = append(req.ItemAttachmentIDs, splitRuleList(render(a))...)
 	}
 	for _, o := range g.Options {
 		req.Options = append(req.Options, domain.GateCardOption{

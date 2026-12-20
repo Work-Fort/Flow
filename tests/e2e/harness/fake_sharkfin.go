@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,8 @@ type SharkfinQuestion struct {
 	AllowOther    bool
 	For           []string
 	AttachmentIDs []string
+	// Media is the attachment that plays inside the card.
+	Media string
 }
 
 // SharkfinQuestionOption is one option of a SharkfinQuestion.
@@ -140,6 +143,21 @@ type FakeSharkfin struct {
 	seeded map[string]SharkfinUpload
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
 	MaxUploadBytes int64
+	refuseMedia    bool
+}
+
+// SetRefuseMedia makes /ask answer 400 to a card with media.
+func (s *FakeSharkfin) SetRefuseMedia(refuse bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuseMedia = refuse
+}
+
+// SetMaxUploadBytes sets the media limit the fake reports.
+func (s *FakeSharkfin) SetMaxUploadBytes(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.MaxUploadBytes = n
 }
 
 func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{} }
@@ -275,6 +293,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				AllowOther    bool                     `json:"allow_other"`
 				For           []string                 `json:"for"`
 				AttachmentIDs []string                 `json:"attachment_ids"`
+				Media         string                   `json:"media"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -285,9 +304,22 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				return
 			}
 			s.mu.Lock()
+			if req.Media != "" && s.refuseMedia {
+				s.mu.Unlock()
+				http.Error(w, "media refused", http.StatusBadRequest)
+				return
+			}
+			// Sharkfin takes only uploads of the identity that asks.
+			for _, id := range append([]string{req.Media}, req.AttachmentIDs...) {
+				if id != "" && !slices.ContainsFunc(s.uploads, func(u SharkfinUpload) bool { return u.ID == id && u.Channel == channel }) {
+					s.mu.Unlock()
+					http.Error(w, "attachment unavailable", http.StatusBadRequest)
+					return
+				}
+			}
 			s.nextMessageID++
 			q := SharkfinQuestion{ID: s.nextMessageID, Seq: int64(len(s.questions) + 1), Channel: channel, Question: req.Question,
-				Options: req.Options, Multi: req.Multi, AllowOther: req.AllowOther, For: req.For, AttachmentIDs: req.AttachmentIDs}
+				Options: req.Options, Multi: req.Multi, AllowOther: req.AllowOther, For: req.For, AttachmentIDs: req.AttachmentIDs, Media: req.Media}
 			s.questions = append(s.questions, q)
 			s.mu.Unlock()
 			writeJSON(w, http.StatusCreated, map[string]any{"id": q.ID, "seq": q.Seq, "channel": channel,

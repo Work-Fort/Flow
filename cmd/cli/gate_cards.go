@@ -8,12 +8,17 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Work-Fort/Flow/internal/workflow"
 	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
 
+// gateCardTimeout is longer than Flow may take to post a card, which includes
+// copying its attachments.
+const gateCardTimeout = workflow.GateCardBudget + 30*time.Second
+
 func newItemsGateCardCmd(opts *cliOptions) *cobra.Command {
 	var channel, question, other string
-	var options, optionAttachments, forHandles, attachments []string
+	var options, optionAttachments, forHandles, attachments, itemAttachments []string
 	cmd := &cobra.Command{
 		Use:   "gate-card <item-id>",
 		Short: "Post a Sharkfin question card whose answer approves or rejects an item at its gate step",
@@ -28,13 +33,18 @@ that rejects, with the text as the comment.
 --option takes ACTION[@TRANSITION]:LABEL, in order (IDs A, B, ...):
   --option approve:Ship --option approve@publish_now:"Ship now" --option reject:"Send back"
 
---other sets what a free-text answer does: approve, reject or none.`,
+--other sets what a free-text answer does: approve, reject or none.
+
+--attachment takes Sharkfin attachments Flow may read, --item-attachment files
+attached to the item itself (flow items attach), or latest_video for its newest
+video. The first video plays inside the card.`,
 		Example: `  flow items gate-card wi_123 --for kaz
   flow items gate-card wi_123 --channel review --question "Publish episode 4?" \
-    --option approve:Publish --option reject:"Needs work" --other reject --attachment att_abc`,
+    --option approve:Publish --option reject:"Needs work" --other reject --attachment att_abc
+  flow items gate-card wi_123 --item-attachment latest_video`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			in := flowclient.GateCardInput{Channel: channel, Question: question, For: forHandles, AttachmentIDs: attachments}
+			in := flowclient.GateCardInput{Channel: channel, Question: question, For: forHandles, AttachmentIDs: attachments, ItemAttachmentIDs: itemAttachments}
 			for i, spec := range options {
 				head, label, ok := strings.Cut(spec, ":")
 				action, transition, _ := strings.Cut(head, "@")
@@ -67,7 +77,7 @@ that rejects, with the text as the comment.
 			default:
 				return fmt.Errorf("--other must be approve, reject or none")
 			}
-			client, err := opts.apiClient(c)
+			client, err := opts.apiClientTimeout(c, gateCardTimeout)
 			if err != nil {
 				return err
 			}
@@ -89,6 +99,7 @@ that rejects, with the text as the comment.
 	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: approve, reject or none")
 	cmd.Flags().StringArrayVar(&forHandles, "for", nil, "Only this handle's answers count (repeatable)")
 	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Sharkfin attachment shown with the question (repeatable); Flow posts a copy")
+	cmd.Flags().StringArrayVar(&itemAttachments, "item-attachment", nil, "Attachment of the item itself shown with the question, or latest_video (repeatable)")
 	return cmd
 }
 

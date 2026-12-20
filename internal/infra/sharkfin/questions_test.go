@@ -237,3 +237,60 @@ func TestResolveA2UI(t *testing.T) {
 		t.Fatalf("no message: %v", err)
 	}
 }
+
+func TestAskQuestionMedia(t *testing.T) {
+	var sent []map[string]any
+	var answers []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body)
+		w.WriteHeader(answers[len(sent)-1])
+		_, _ = w.Write([]byte(`{"id":123,"seq":45}`))
+	}))
+	defer srv.Close()
+	a := NewWithConfig(Config{BaseURL: srv.URL, APIKey: "sfk_x"})
+	q := domain.ChatQuestion{Channel: "review", Question: "Ship?", Options: []domain.ChatQuestionOption{{ID: "A", Label: "Approve"}},
+		AttachmentIDs: []string{"att_1", "att_2"}, MediaID: "att_2"}
+	for name, tc := range map[string]struct {
+		answers []int
+		media   []any // of each request; nil is a request without media
+		ok      bool
+	}{
+		"taken":            {[]int{201}, []any{"att_2"}, true},
+		"refused":          {[]int{400, 201}, []any{"att_2", nil}, true},
+		"refused, 422":     {[]int{422, 201}, []any{"att_2", nil}, true},
+		"refused entirely": {[]int{400, 400}, []any{"att_2", nil}, false},
+		// The card may have been posted: not sent twice.
+		"server error": {[]int{503}, []any{"att_2"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent, answers = nil, tc.answers
+			id, seq, err := a.AskQuestion(context.Background(), q)
+			if (err == nil) != tc.ok || tc.ok && (id != 123 || seq != 45) {
+				t.Fatalf("ask = %d, %d, %v", id, seq, err)
+			}
+			var media []any
+			for _, b := range sent {
+				media = append(media, b["media"])
+				if !reflect.DeepEqual(b["attachment_ids"], []any{"att_1", "att_2"}) {
+					t.Errorf("attachment_ids = %v", b["attachment_ids"])
+				}
+			}
+			if !reflect.DeepEqual(media, tc.media) {
+				t.Fatalf("media = %v, want %v", media, tc.media)
+			}
+		})
+	}
+}
+
+func TestUploadAttachmentTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+	_, err := NewWithConfig(Config{BaseURL: srv.URL}).UploadAttachment(context.Background(), "review", "a.mp4", "video/mp4", http.NoBody, 0)
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+}
