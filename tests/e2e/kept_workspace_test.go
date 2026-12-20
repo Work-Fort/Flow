@@ -195,6 +195,9 @@ func TestKeptWorkspace(t *testing.T) {
 	e.waitFor(t, item, "waiting_for_slot")
 	eventually(t, "only the work drive left", func() bool { return slices.Equal(a.driveNames(), []string{"wrk-"}) })
 	nothing()
+	// Flow posts the notice after it has stored the wait; a restart in between
+	// would lose it.
+	eventually(t, "the waiting notice", func() bool { return notices(item, "has its workspace") == 1 })
 	a.set(func() { a.full, a.down = false, true })
 	env.Daemon.Restart(t)
 	e.waitFor(t, item, "waiting_for_slot")
