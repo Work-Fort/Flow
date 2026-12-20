@@ -18,14 +18,29 @@ var RuleEventFields = []string{
 	"trigger", "type", "action", "result", "tag", "repo", "upstream_repo", "commit_sha",
 	"branch", "head_repo", "number", "url", "title", "actor", "author_association",
 	"run_id", "backfill", "step", "from_step", "to_step", "transition", "comment", "slot",
+	// instance.idle: the active work in progress, the floor and the ready
+	// items (ready_text lists them, one per line, for posts).
+	"floor", "ready_count", "ready_text",
+	// item.unblocked: the item whose completion unblocked the source.
+	"blocker", "blocker_title",
+	// item.stale: why (step, worker_exited), since when and how long.
+	"reason", "idle_since", "idle_for", "idle_seconds", "ci",
 }
+
+// Rule scope variables that are not maps: wip (instance.idle: the number of
+// active items) and ready (instance.idle: the top ready items, each a map
+// like item). They are 0 and [] for other triggers.
+const (
+	RuleVarWIP   = "wip"
+	RuleVarReady = "ready"
+)
 
 // ruleScopeVars are the maps rule filters and templates see: the event,
 // the source item ("item" in filters), the instance and the rule's vars.
 var ruleScopeVars = []string{"event", "item", "source", "created", "instance", "vars", "rule", "error"}
 
 func reservedRuleVar(name string) bool {
-	return slices.Contains(ruleScopeVars, name) || slices.Contains(RuleEventFields, name)
+	return slices.Contains(ruleScopeVars, name) || slices.Contains(RuleEventFields, name) || name == RuleVarWIP || name == RuleVarReady
 }
 
 // globFunction adds s.glob(pattern): shell-style matching as path.Match
@@ -50,6 +65,7 @@ func ruleCELEnv(r *InstanceRule) (*cel.Env, error) {
 	for _, name := range RuleEventFields {
 		opts = append(opts, cel.Variable(name, cel.DynType))
 	}
+	opts = append(opts, cel.Variable(RuleVarWIP, cel.IntType), cel.Variable(RuleVarReady, cel.ListType(cel.DynType)))
 	for name := range r.Vars {
 		if !reservedRuleVar(name) {
 			opts = append(opts, cel.Variable(name, cel.StringType))
@@ -78,8 +94,8 @@ func ValidateRuleFilter(r *InstanceRule) error {
 }
 
 // EvaluateRuleFilter evaluates the rule's When over scope: the event fields
-// by name, and the maps event, item, source, created, instance and vars. An
-// empty When passes.
+// by name, the maps event, item, source, created, instance and vars, and
+// wip and ready. An empty When passes.
 func EvaluateRuleFilter(r *InstanceRule, scope map[string]any) (bool, error) {
 	if r.When == "" {
 		return true, nil
@@ -103,6 +119,7 @@ func EvaluateRuleFilter(r *InstanceRule, scope map[string]any) (bool, error) {
 	for _, name := range RuleEventFields {
 		vars[name] = ""
 	}
+	vars[RuleVarWIP], vars[RuleVarReady] = int64(0), []any{}
 	for k, v := range scope {
 		vars[k] = v
 	}

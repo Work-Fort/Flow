@@ -47,6 +47,9 @@ them). `GET /v1/instances/{id}/rule-runs` lists the latest runs.
 | `item.entered_step`, `item.left_step` | a committed transition | the item |
 | `gate.approved`, `gate.rejected` | an approval decision at a gate | the item |
 | `schedule` | each slot of `schedule:` (5-field cron, UTC) | – |
+| `instance.idle` | a committed transition leaves the instance with fewer active items than the rule's `floor` (default 1: none active) | the top ready item, if any |
+| `item.unblocked` | the last open item blocking an item (a `blocks`/`blocked_by` link) reaches a final step, in any instance | the unblocked item |
+| `item.stale` | Flow's stale sweep (`--stale-sweep-interval`, default 5m): an active item without activity for the rule's `after`, or whose worker exited and wasn't started again for `after` | the stale item |
 
 When several items match an upstream event, the source is one of the
 instance's own items, the most recently updated (then the greatest ID). An
@@ -60,13 +63,103 @@ Upstream events that are backfilled, or that were recorded before Flow caught
 up with the feed for the first time, never fire rules; neither do schedule
 slots from before Flow started.
 
+## Wake triggers
+
+The wake triggers wake a project when work waits, without anyone (or any
+model) having to look.
+
+- **Active** items are past their template's first step and not at a final
+  step (one no transition leaves). In the dual-forge SDLC that is
+  `in_progress`, `local_review`, `publish_gate` and `github_pr_open`.
+- **Ready** items are at the first step (`triage`), in the backlog (never the
+  icebox), have no open blocker, and are not waiting on a human: no open
+  [gate card](../README.md#gate-cards) and no truthy `waiting_on_human` field.
+  They are ordered by the stack (active milestones above the cutline first,
+  then planned milestones, then unassigned), then by priority, then by rank.
+- **`instance.idle`** fires after every committed transition while active
+  work is below the rule's `floor`. Its scope has `wip` (the number of active
+  items), `ready` (the top 3 ready items, each like `item`, plus
+  `milestone_id`, `horizon` and `rank`), and the event fields `floor`,
+  `ready_count`, `ready_text` (the top items, one Markdown line each),
+  `from_step`, `to_step` and `actor`. Its source item is the top ready item,
+  so an opt-in auto-dispatch rule is just a `transition: trn_df_start`.
+- **Blocking links** are work item links of adapter `flow` with type
+  `blocks` (the external ID is the item it blocks) or `blocked_by` (the item
+  blocking it). `flow items link <id> --adapter flow --type blocked_by
+  --external-id <blocker>` and the `link` rule action save both directions
+  together; `flow items unlink` with the same flags (`DELETE
+  /v1/items/{id}/links?adapter=flow&service_type=blocked_by&external_id=<blocker>`)
+  removes both, from either item. Both need `work_item:write` on the
+  **blocked** item and `work_item:read` on the blocker, whichever item the
+  command names. A link that would close a cycle is refused (422, naming the
+  items). An item whose last open blocker is unlinked is ready again, without
+  an `item.unblocked` event. A deleted blocker no longer blocks.
+- **`item.unblocked`** fires in the unblocked item's instance with the event
+  fields `blocker`, `blocker_title`, `step` and `actor`.
+- **`item.stale`** rules need `after` (a duration such as `24h`). The event
+  fields are `reason` (`step`: no activity, measured from the item's last
+  update; `worker_exited`: its worker exited, was reaped, went missing or
+  failed to spawn, and wasn't started again), `step`, `idle_since`,
+  `idle_for` (such as `1d 2h`), `idle_seconds` and `ci` (the CI outcome last
+  reported for the item's pull request head: `passed`, `failed`,
+  `not_passed:...` or empty). A rule fires once per stale spell: new
+  activity or a new worker exit starts another.
+- **`cooldown`** (any rule, a duration from `1m` to `2160h`) is the least time
+  between two runs of the rule for the same subject: the source item (for
+  `instance.idle`, the top ready item; without one, the instance). Only a run
+  starts it: an event already handled doesn't renew it. An event that comes
+  within the cooldown leaves no run; `item.stale` tries again on every sweep,
+  so it fires once the cooldown is over if the item is still stale.
+- **`restart_worker: {}`** restarts the source item's worker, at most once per
+  stay of the item at its step, so a worker that keeps exiting is not
+  restarted in a loop (a second attempt fails the run, which posts its
+  failure notice).
+
+### Wake presets
+
+Instances of the dual-forge SDLC template have these rules unless they
+declare a rule with the same key; `{key: <preset>, disabled: true}` turns one
+off. They post to the instance's channel, mentioning its `notify_mentions`.
+
+| Key | Rule |
+|---|---|
+| `idle_backlog` | `on: instance.idle`, `when: size(ready) > 0`, `cooldown: 6h`: lists the top ready items |
+| `unblocked` | `on: item.unblocked`, `cooldown: 1h`: names the item and its blocker |
+| `stale_gate` | `on: item.stale`, `after: 24h`, `cooldown: 24h`, at `local_review`, `publish_gate`, or `github_pr_open` with CI passed |
+| `worker_exited` | `on: item.stale`, `after: 15m`, `cooldown: 6h`, `reason == "worker_exited"`: a reminder with the restart command |
+
+Opt-in auto-dispatch and auto-restart, for example:
+
+```yaml
+rules:
+  - key: auto_start
+    on: instance.idle
+    when: size(ready) > 0 && item.priority in ["critical", "high"]
+    cooldown: 1h
+    do:
+      - transition: {transition: trn_df_start}
+  - key: worker_exited            # replaces the preset
+    on: item.stale
+    after: 15m
+    when: reason == "worker_exited"
+    do:
+      - post: {text: "🪦 Restarting the worker of {{item.id | code}}."}
+      - restart_worker: {}
+  - key: stale_gate
+    disabled: true
+```
+
+Disabled rules may be just a key; every other rule field still has to be
+valid.
+
 ## Filters and templates
 
 `when` is a CEL expression, as in transition guards. Event fields are
 available by name and under `event.`: `trigger`, `type`, `action`, `result`,
 `tag`, `repo`, `upstream_repo`, `commit_sha`, `branch`, `head_repo`, `number`,
 `url`, `title`, `actor`, `author_association`, `run_id`, `step`, `from_step`,
-`to_step`, `transition`, `comment` and `slot` (empty when the event has none),
+`to_step`, `transition`, `comment`, `slot` and the wake trigger fields above
+(empty when the event has none),
 plus `event.id` and `event.backfill`. `item` (and `source`) is the source
 item: `id`, `title`, `priority`, `step` (key), `fields.<name>`, ...;
 `instance` has `id`, `key` and `name`; rule `vars` are available by name and
@@ -103,10 +196,11 @@ in the instance's channel instead.
 | `transition` | moves `item` (`source`, `created`, or `linked`: the items linked to the source, of `link_type`, that are at the transition's from-step) through `transition` (key or ID) |
 | `update_fields` | merges templated `fields` into `item` |
 | `post` | posts `text` to `channel` (default: `instance`'s channel), mentioning `mentions` (omitted: the instance's `notify_mentions`; `[]`: nobody) |
-| `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`) |
+| `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`; `blocks` and `blocked_by` write the inverse type back, and one that would close a cycle fails the run) |
+| `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
 | `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count) and `attachment_ids` (a value may render to several IDs separated by commas or spaces) |
 
-Starting workers stays a property of steps; there are no HTTP actions.
+Starting workers stays a property of steps (`restart_worker` only replaces the worker of an item already in a worker step); there are no HTTP actions.
 
 ## Guarantees
 

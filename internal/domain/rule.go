@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/robfig/cron/v3"
 )
@@ -32,6 +33,19 @@ type InstanceRule struct {
 	// channel when a run fails; {{error}} is the reason. Empty uses a
 	// generic notice.
 	FailureNotice string `json:"failure_notice,omitempty" yaml:"failure_notice,omitempty"`
+	// Cooldown is the least time between two runs of the rule for the same
+	// subject (a Go duration such as "6h"): the source item, or for
+	// instance.idle the top ready item. Empty has no cooldown.
+	Cooldown string `json:"cooldown,omitempty" yaml:"cooldown,omitempty"`
+	// After is how long an item must go without activity before an
+	// item.stale rule fires (a Go duration such as "24h"); item.stale only.
+	After string `json:"after,omitempty" yaml:"after,omitempty"`
+	// Floor is the active work in progress below which instance.idle
+	// fires; instance.idle only. 0 is DefaultIdleFloor.
+	Floor int `json:"floor,omitempty" yaml:"floor,omitempty"`
+	// Disabled turns the rule off. A disabled rule with a preset's key
+	// turns the preset off; it needs nothing but its key.
+	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 
 	// Preset names the built-in preset the rule was converted from (such
 	// as "release_hook"). Presets are never stored or declared.
@@ -46,6 +60,8 @@ type RuleAction struct {
 	Post         *RulePost         `json:"post,omitempty" yaml:"post,omitempty"`
 	Link         *RuleLink         `json:"link,omitempty" yaml:"link,omitempty"`
 	GateCard     *RuleGateCard     `json:"gate_card,omitempty" yaml:"gate_card,omitempty"`
+	// RestartWorker starts the source item's worker again.
+	RestartWorker *RuleRestartWorker `json:"restart_worker,omitempty" yaml:"restart_worker,omitempty"`
 	// Optional actions don't fail the run when they fail.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
@@ -127,6 +143,12 @@ type RuleGateCard struct {
 	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
 }
 
+// RuleRestartWorker starts the source item's worker again, as `flow
+// workers restart` does. It restarts a worker at most once per stay of the
+// item at its step, so a worker that keeps exiting is not restarted in a
+// loop.
+type RuleRestartWorker struct{}
+
 // RuleGateCardOption is one option of a RuleGateCard.
 type RuleGateCardOption struct {
 	// ID defaults to the option's letter (A, B, ...).
@@ -152,6 +174,26 @@ const RuleLinkAdapter = "flow"
 // DefaultRuleLinkType is the type of links whose rule names none.
 const DefaultRuleLinkType = "related"
 
+// Reserved link types between work items (adapter RuleLinkAdapter): an
+// item's "blocks" link names an item it blocks, a "blocked_by" link an item
+// that blocks it. Flow keeps both directions.
+const (
+	LinkTypeBlocks    = "blocks"
+	LinkTypeBlockedBy = "blocked_by"
+)
+
+// InverseLinkType returns the type of the reverse link of a link of type
+// typ: blocks and blocked_by swap, any other type is its own inverse.
+func InverseLinkType(typ string) string {
+	switch typ {
+	case LinkTypeBlocks:
+		return LinkTypeBlockedBy
+	case LinkTypeBlockedBy:
+		return LinkTypeBlocks
+	}
+	return typ
+}
+
 // Rule triggers.
 const (
 	TriggerReleaseReady    = "upstream.release.ready"
@@ -163,6 +205,28 @@ const (
 	TriggerGateApproved    = "gate.approved"
 	TriggerGateRejected    = "gate.rejected"
 	TriggerSchedule        = "schedule"
+	// TriggerInstanceIdle fires after a step change leaves the instance
+	// with less active work than the rule's floor.
+	TriggerInstanceIdle = "instance.idle"
+	// TriggerItemUnblocked fires for an item when the last open item
+	// blocking it reaches a final step.
+	TriggerItemUnblocked = "item.unblocked"
+	// TriggerItemStale fires from Flow's stale sweep for an item without
+	// activity for the rule's After, or whose worker exited and was not
+	// started again.
+	TriggerItemStale = "item.stale"
+)
+
+// DefaultIdleFloor is the floor of instance.idle rules that set none: they
+// fire when no item is active.
+const DefaultIdleFloor = 1
+
+// Stale reasons (the reason event field of item.stale).
+const (
+	StaleReasonStep         = "step"
+	StaleReasonWorkerExited = "worker_exited"
+	minRuleCooldownOrAfter  = time.Minute
+	maxRuleCooldownOrAfter  = 90 * 24 * time.Hour
 )
 
 // RuleTriggers are the exact triggers; RuleTriggerFamilies are prefixes
@@ -172,6 +236,7 @@ var (
 		TriggerReleaseReady, TriggerReleaseFailed, TriggerIssueOpened,
 		TriggerItemCreated, TriggerItemEnteredStep, TriggerItemLeftStep,
 		TriggerGateApproved, TriggerGateRejected, TriggerSchedule,
+		TriggerInstanceIdle, TriggerItemUnblocked, TriggerItemStale,
 	}
 	RuleTriggerFamilies = []string{"upstream.pull_request.", "upstream.ci."}
 )
@@ -241,6 +306,9 @@ func (a *RuleAction) Kind() string {
 	if a.GateCard != nil {
 		kinds = append(kinds, "gate_card")
 	}
+	if a.RestartWorker != nil {
+		kinds = append(kinds, "restart_worker")
+	}
 	if len(kinds) != 1 {
 		return ""
 	}
@@ -306,9 +374,53 @@ func ValidateRules(rules []InstanceRule) error {
 	return nil
 }
 
+// ParseRuleDuration parses a rule's cooldown or after: a Go duration from
+// one minute to 90 days.
+func ParseRuleDuration(name, s string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s %q is not a duration such as 30m or 6h", ErrValidation, name, s)
+	}
+	if d < minRuleCooldownOrAfter || d > maxRuleCooldownOrAfter {
+		return 0, fmt.Errorf("%w: %s must be from 1m to 2160h (90 days), is %s", ErrValidation, name, s)
+	}
+	return d, nil
+}
+
+// CooldownDuration returns the rule's cooldown; 0 when it has none or it
+// doesn't parse.
+func (r *InstanceRule) CooldownDuration() time.Duration {
+	if strings.TrimSpace(r.Cooldown) == "" {
+		return 0
+	}
+	d, _ := ParseRuleDuration("cooldown", r.Cooldown)
+	return d
+}
+
+// AfterDuration returns an item.stale rule's after; 0 when it doesn't parse.
+func (r *InstanceRule) AfterDuration() time.Duration {
+	d, _ := ParseRuleDuration("after", r.After)
+	return d
+}
+
+// IdleFloor returns an instance.idle rule's floor.
+func (r *InstanceRule) IdleFloor() int {
+	if r.Floor <= 0 {
+		return DefaultIdleFloor
+	}
+	return r.Floor
+}
+
 func validateRule(r *InstanceRule) error {
 	if err := ValidateKey(r.Key); err != nil {
 		return err
+	}
+	if r.Disabled {
+		// A disabled rule may be just a key, to turn a preset off; what it
+		// has must still be valid, so it can be turned on again.
+		if r.On == "" && r.When == "" && len(r.Do) == 0 && r.Schedule == "" && r.Cooldown == "" && r.After == "" && r.Floor == 0 {
+			return nil
+		}
 	}
 	if !ValidTrigger(r.On) {
 		return fmt.Errorf("%w: unknown trigger %q (one of %s, or upstream.pull_request.<action|*>, upstream.ci.<action|*>)",
@@ -328,6 +440,27 @@ func validateRule(r *InstanceRule) error {
 		if reservedRuleVar(name) {
 			return fmt.Errorf("%w: var name %q is reserved", ErrValidation, name)
 		}
+	}
+	if strings.TrimSpace(r.Cooldown) != "" {
+		if _, err := ParseRuleDuration("cooldown", r.Cooldown); err != nil {
+			return err
+		}
+	}
+	if r.On == TriggerItemStale {
+		if strings.TrimSpace(r.After) == "" {
+			return fmt.Errorf("%w: on: item.stale needs after (such as 24h)", ErrValidation)
+		}
+		if _, err := ParseRuleDuration("after", r.After); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(r.After) != "" {
+		return fmt.Errorf("%w: after is only for on: item.stale", ErrValidation)
+	}
+	if r.Floor < 0 {
+		return fmt.Errorf("%w: floor must not be negative", ErrValidation)
+	}
+	if r.Floor != 0 && r.On != TriggerInstanceIdle {
+		return fmt.Errorf("%w: floor is only for on: instance.idle", ErrValidation)
 	}
 	if err := ValidateRuleFilter(r); err != nil {
 		return err
@@ -383,7 +516,7 @@ func validItemRef(ref string, withLinked, createdOK bool) error {
 func validateAction(a *RuleAction, created bool) error {
 	kind := a.Kind()
 	if kind == "" {
-		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card", ErrValidation)
+		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card, restart_worker", ErrValidation)
 	}
 	switch kind {
 	case "create_item":

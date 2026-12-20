@@ -353,8 +353,10 @@ func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, erro
 func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (*fakeStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) { return false, nil }
-func (*fakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error        { return nil }
+func (*fakeStore) ClaimRuleRun(context.Context, *domain.RuleRun, *domain.RuleCooldown) (bool, error) {
+	return false, nil
+}
+func (*fakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return nil }
 func (*fakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
 }
@@ -453,3 +455,9 @@ func (*fakeStore) ListWorkItemComments(context.Context, string) ([]*domain.WorkI
 }
 
 func (*fakeStore) UpdateWorkItemComment(context.Context, *domain.WorkItemComment) error { return nil }
+
+func (*fakeStore) LinkWorkItems(context.Context, *domain.ExternalLink) error { panic("unimplemented") }
+func (*fakeStore) DeleteExternalLink(context.Context, *domain.ExternalLink) error {
+	panic("unimplemented")
+}
+func (*fakeStore) GetBlockGraph(context.Context) (*domain.BlockGraph, error) { panic("unimplemented") }

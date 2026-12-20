@@ -545,9 +545,18 @@ these actions*. Triggers are upstream events (`upstream.release.ready`,
 `upstream.pull_request.*`, `upstream.ci.*`, ...), Flow events
 (`item.created`, `item.entered_step`, `gate.approved`, ...) and cron
 schedules; filters are CEL; actions are `create_item`, `transition`,
-`update_fields`, `post`, `link` and `gate_card`. A rule runs at most once per event, and
+`update_fields`, `post`, `link`, `gate_card` and `restart_worker`. A rule runs at most once per event, and
 creates items in another instance only if that instance lists it in
 `accepts_items_from`. See [docs/rules.md](docs/rules.md).
+
+Wake triggers wake a project without anyone polling: `instance.idle` (no
+active work left, with the top ready triage items), `item.unblocked` (the
+last open `blocks`/`blocked_by` blocker is done) and `item.stale` (an item
+waits at a step, or its worker exited, for longer than the rule's `after`).
+Rules can set a `cooldown`. Dual-forge SDLC instances get presets for all
+three (`idle_backlog`, `unblocked`, `stale_gate`, `worker_exited`), which they
+can replace or turn off (`disabled: true`). See
+[docs/rules.md](docs/rules.md#wake-triggers).
 
 ### Hand-in check
 

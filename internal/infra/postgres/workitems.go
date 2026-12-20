@@ -271,10 +271,14 @@ func (s *Store) GetTransitionHistory(ctx context.Context, workItemID string) ([]
 }
 
 func (s *Store) UpsertExternalLink(ctx context.Context, link *domain.ExternalLink) error {
+	return upsertExternalLink(ctx, s.db, link)
+}
+
+func upsertExternalLink(ctx context.Context, db queryer, link *domain.ExternalLink) error {
 	if link.ID == "" {
 		link.ID = "ext_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO external_links (id, work_item_id, service_type, adapter, external_id, url)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (work_item_id, adapter, service_type, external_id) DO UPDATE SET url = EXCLUDED.url`,

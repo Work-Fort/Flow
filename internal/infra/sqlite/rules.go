@@ -55,11 +55,18 @@ func decodeInstanceRules(i *domain.WorkflowInstance, rulesJSON, acceptsJSON stri
 	return nil
 }
 
-// ClaimRuleRun records a pending run unless one is recorded.
-func (s *Store) ClaimRuleRun(ctx context.Context, r *domain.RuleRun) (bool, error) {
+// ClaimRuleRun records a pending run, and with a cooldown that the rule fires,
+// unless the run is recorded or the rule is in its cooldown. The run is
+// claimed first, so an event already handled never touches the cooldown.
+func (s *Store) ClaimRuleRun(ctx context.Context, r *domain.RuleRun, cd *domain.RuleCooldown) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
 	now := domain.NormalizeTimestamp(time.Now())
 	depth := max(r.Depth, 1)
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO rule_runs (instance_id, rule_key, event_id, trigger_name, status, attempts, error, depth, item_ids_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (instance_id, rule_key, event_id) DO NOTHING`,
@@ -71,10 +78,31 @@ func (s *Store) ClaimRuleRun(ctx context.Context, r *domain.RuleRun) (bool, erro
 	if err != nil {
 		return false, fmt.Errorf("claim rule run: %w", err)
 	}
-	if n == 1 {
-		r.Status, r.Attempts, r.Error, r.Depth, r.ItemIDs, r.CreatedAt, r.UpdatedAt = domain.RuleRunPending, 0, "", depth, nil, now, now
+	if n == 0 {
+		return false, nil
 	}
-	return n == 1, nil
+	if cd != nil {
+		at := cd.Now.UnixMilli()
+		res, err := tx.ExecContext(ctx, q(`
+			INSERT INTO rule_cooldowns (instance_id, rule_key, subject, fired_at_ms) VALUES (?, ?, ?, ?)
+			ON CONFLICT (instance_id, rule_key, subject) DO UPDATE SET fired_at_ms = excluded.fired_at_ms
+			WHERE rule_cooldowns.fired_at_ms <= ?`),
+			r.InstanceID, r.RuleKey, cd.Subject, at, at-cd.Period.Milliseconds())
+		if err != nil {
+			return false, fmt.Errorf("claim rule cooldown: %w", err)
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return false, fmt.Errorf("claim rule cooldown: %w", err)
+		}
+		if n == 0 {
+			return false, nil // the rollback drops the run
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit: %w", err)
+	}
+	r.Status, r.Attempts, r.Error, r.Depth, r.ItemIDs, r.CreatedAt, r.UpdatedAt = domain.RuleRunPending, 0, "", depth, nil, now, now
+	return true, nil
 }
 
 // FinishRuleRun saves the outcome of a run.

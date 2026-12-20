@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuleTemplate(t *testing.T) {
@@ -112,5 +113,47 @@ func TestRuleMatchesTriggerAndTargets(t *testing.T) {
 		!(&WorkflowInstance{ID: "ins_t", AcceptsItemsFrom: []string{"src"}}).AcceptsItemsFromInstance(src) ||
 		!src.AcceptsItemsFromInstance(src) {
 		t.Error("AcceptsItemsFromInstance")
+	}
+}
+
+func TestValidateWakeRules(t *testing.T) {
+	post := []RuleAction{{Post: &RulePost{Text: "x"}}}
+	good := []InstanceRule{
+		{Key: "idle", On: TriggerInstanceIdle, When: `size(ready) > 0 && wip < 2 && ready[0].priority == "high"`, Floor: 2, Cooldown: "6h", Do: post},
+		{Key: "unblocked", On: TriggerItemUnblocked, When: `blocker != ""`, Do: post},
+		{Key: "stale", On: TriggerItemStale, After: "24h", When: `reason == "step" && ci == "passed"`, Do: post},
+		{Key: "revive", On: TriggerItemStale, After: "15m", Do: []RuleAction{{RestartWorker: &RuleRestartWorker{}}}},
+		{Key: "off", Disabled: true},
+		{Key: "off_full", Disabled: true, On: TriggerItemCreated, Do: post},
+	}
+	if err := ValidateRules(good); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]InstanceRule{
+		"stale without after":   {Key: "r", On: TriggerItemStale, Do: post},
+		"after not stale":       {Key: "r", On: TriggerItemCreated, After: "1h", Do: post},
+		"after too short":       {Key: "r", On: TriggerItemStale, After: "10s", Do: post},
+		"bad cooldown":          {Key: "r", On: TriggerItemCreated, Cooldown: "soon", Do: post},
+		"cooldown too long":     {Key: "r", On: TriggerItemCreated, Cooldown: "9000h", Do: post},
+		"floor not idle":        {Key: "r", On: TriggerItemCreated, Floor: 2, Do: post},
+		"negative floor":        {Key: "r", On: TriggerInstanceIdle, Floor: -1, Do: post},
+		"reserved var wip":      {Key: "r", On: TriggerItemCreated, Vars: map[string]string{"wip": "1"}, Do: post},
+		"disabled but invalid":  {Key: "r", Disabled: true, On: "nope", Do: post},
+		"disabled bad key":      {Key: "Bad Key", Disabled: true},
+		"restart and post both": {Key: "r", On: TriggerItemStale, After: "1h", Do: []RuleAction{{RestartWorker: &RuleRestartWorker{}, Post: &RulePost{Text: "x"}}}},
+	}
+	for name, r := range cases {
+		if err := ValidateRules([]InstanceRule{r}); !errors.Is(err, ErrValidation) {
+			t.Errorf("%s: %v, want a validation error", name, err)
+		}
+	}
+	r := InstanceRule{Cooldown: "6h", After: "30m"}
+	if r.CooldownDuration() != 6*time.Hour || r.AfterDuration() != 30*time.Minute || r.IdleFloor() != DefaultIdleFloor {
+		t.Errorf("durations = %s %s floor %d", r.CooldownDuration(), r.AfterDuration(), r.IdleFloor())
+	}
+	for typ, inv := range map[string]string{LinkTypeBlocks: LinkTypeBlockedBy, LinkTypeBlockedBy: LinkTypeBlocks, "related": "related"} {
+		if got := InverseLinkType(typ); got != inv {
+			t.Errorf("InverseLinkType(%s) = %s", typ, got)
+		}
 	}
 }

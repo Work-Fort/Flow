@@ -165,6 +165,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 		s.announceHandIn(ctx, inst, item, rec)
 	}
 	s.reconcileWorker(tmpl, inst, item, transitionID)
+	defer s.emitWakeEvents(ctx, tmpl, inst, item, rec)
 	defer s.emitTransitionRuleEvents(ctx, tmpl, inst, item, rec)
 	forgeBlocked := false
 	for _, h := range tmpl.IntegrationHooks {

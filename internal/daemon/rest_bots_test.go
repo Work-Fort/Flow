@@ -227,7 +227,7 @@ func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog
 func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
-func (*minimalBotStore) ClaimRuleRun(context.Context, *domain.RuleRun) (bool, error) {
+func (*minimalBotStore) ClaimRuleRun(context.Context, *domain.RuleRun, *domain.RuleCooldown) (bool, error) {
 	return false, nil
 }
 func (*minimalBotStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return nil }
@@ -311,4 +311,14 @@ func (*minimalBotStore) ListWorkItemComments(context.Context, string) ([]*domain
 
 func (*minimalBotStore) UpdateWorkItemComment(context.Context, *domain.WorkItemComment) error {
 	return nil
+}
+
+func (*minimalBotStore) LinkWorkItems(context.Context, *domain.ExternalLink) error {
+	panic("unimplemented")
+}
+func (*minimalBotStore) DeleteExternalLink(context.Context, *domain.ExternalLink) error {
+	panic("unimplemented")
+}
+func (*minimalBotStore) GetBlockGraph(context.Context) (*domain.BlockGraph, error) {
+	panic("unimplemented")
 }

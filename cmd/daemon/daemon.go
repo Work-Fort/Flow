@@ -160,6 +160,7 @@ func NewCmd() *cobra.Command {
 	addRoutingFlags(flags)
 	addWakeFlags(flags)
 	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
+	flags.Duration("stale-sweep-interval", workflow.DefaultStaleSweepInterval, "How often to check instance rules with on: item.stale (0 disables them)")
 	flags.Duration("github-events-interval", workflow.DefaultGitHubEventsInterval, "How often to read Combine's upstream event feed for instances with \"events\": true in their github config (0 disables)")
 
 	bindKeys := []string{
@@ -514,6 +515,7 @@ func run() error {
 	serverCfg.WorkerLivenessInterval = viper.GetDuration("worker-liveness-interval")
 	serverCfg.GitHubEventsInterval = viper.GetDuration("github-events-interval")
 	serverCfg.RuleScheduleInterval = viper.GetDuration("rule-schedule-interval")
+	serverCfg.StaleSweepInterval = viper.GetDuration("stale-sweep-interval")
 	drains := &flowDaemon.Drains{}
 	serverCfg.Drains = drains
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
