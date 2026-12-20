@@ -116,7 +116,8 @@ model) having to look.
   from the provider's list, `hidden`: hidden by an admin), `since` (RFC 3339),
   `agent_count` (agents affected, those inheriting the model from their team
   included), `team_count`, `affected` (one line: agents that chose the model,
-  then teams, at most 10 and then "and N more") and `url` (Hive's page). Names
+  then teams, at most 10 and then "and N more") and `url` (Hive's page, empty
+  if Hive doesn't give one). Names
   come from Hive and are untrusted: they are cleaned like other event fields,
   `@` in them becomes `＠` so that they can't mention anyone, and `affected`
   shows them as inline code. Flow only reads Hive while an active instance has
@@ -135,7 +136,7 @@ model) having to look.
         - post:
             channel: hive
             mentions: [kaz]
-            text: "⚠️ {{model | code}} is {{reason}} on {{account | code}} since {{since}}. Affected ({{agent_count}} agents): {{affected}}. {{url}}"
+            text: "⚠️ {{model | code}} is {{reason}} on {{account | code}} since {{since}}. Affected ({{agent_count}} agents): {{affected}}"
   ```
 - **`cooldown`** (any rule, a duration from `1m` to `2160h`) is the least time
   between two runs of the rule for the same subject: the source item (for

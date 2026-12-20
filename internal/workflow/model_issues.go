@@ -175,14 +175,16 @@ func modelIssueEvent(in *domain.ModelIssue) (ruleEvent, bool) {
 		inheriting += max(t.InheritingAgents, 0)
 	}
 	account, model := inertName(in.Account, 100), inertName(in.Model, 200)
+	// At stays zero (now): a cooldown counted from Since, which never changes,
+	// would hold an issue back at every read, for good.
 	return ruleEvent{
-		ID: id, Trigger: domain.TriggerHiveModelIssue, At: in.Since.UTC(), Subject: account + "/" + model,
+		ID: id, Trigger: domain.TriggerHiveModelIssue, Subject: account + "/" + model,
 		Fields: map[string]any{
 			"account": account, "model": model, "reason": reason,
 			"since":       formatModelIssueSince(in.Since),
 			"agent_count": agents + inheriting, "team_count": teams,
 			"affected": modelIssueAffected(in),
-			"url":      cleanText(in.URL, 300),
+			"url":      safeURL(in.URL, ""),
 			"title":    inertName(cmp.Or(strings.TrimSpace(in.DisplayName), in.Model), 200),
 		},
 	}, true

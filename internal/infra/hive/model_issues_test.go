@@ -41,7 +41,7 @@ func TestModelIssueClient(t *testing.T) {
 		t.Fatalf("issues %+v err %v auth %q", got, err, auth)
 	}
 	i := got[0]
-	if i.ID != "mi_1" || i.Reason != "hidden" || i.Since.Year() != 2027 || i.Teams[0].InheritingAgents != 12 || i.Agents[0].Name != "hive-dev" || i.URL != srv.URL+"/ui/model-issues" {
+	if i.ID != "mi_1" || i.Reason != "hidden" || i.Since.Year() != 2027 || i.Teams[0].InheritingAgents != 12 || i.Agents[0].Name != "hive-dev" || i.URL != "" {
 		t.Errorf("issue = %+v", i)
 	}
 

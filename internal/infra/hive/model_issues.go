@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -21,8 +20,7 @@ var _ domain.ModelIssueSource = (*ModelIssueClient)(nil)
 
 // ModelIssueClient reads Hive's GET /v1/model-issues.
 type ModelIssueClient struct {
-	c       *svcclient.Client
-	baseURL string
+	c *svcclient.Client
 }
 
 // NewModelIssueClient builds a ModelIssueClient; cfg.Name defaults to "hive".
@@ -34,7 +32,7 @@ func NewModelIssueClient(cfg svcclient.Config) (*ModelIssueClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ModelIssueClient{c: c, baseURL: strings.TrimRight(cfg.BaseURL, "/")}, nil
+	return &ModelIssueClient{c: c}, nil
 }
 
 // ListModelIssues implements domain.ModelIssueSource. Any failure, a 404 from
@@ -55,13 +53,7 @@ func (m *ModelIssueClient) ListModelIssues(ctx context.Context) ([]domain.ModelI
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&out); err != nil || out.Issues == nil {
 		return nil, fmt.Errorf("decode hive model issues: %w", orMissing(err))
 	}
-	issues := *out.Issues
-	for i := range issues {
-		if issues[i].URL == "" {
-			issues[i].URL = m.baseURL + "/ui/model-issues"
-		}
-	}
-	return issues, nil
+	return *out.Issues, nil
 }
 
 func orMissing(err error) error {
