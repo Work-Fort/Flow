@@ -107,12 +107,13 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusCreated, map[string]any{})
 	case strings.HasPrefix(path, "/volumes/") && r.Method == http.MethodGet:
-		labels, ok := e.volumes[strings.TrimPrefix(path, "/volumes/")]
+		name := strings.TrimPrefix(path, "/volumes/")
+		labels, ok := e.volumes[name]
 		if !ok {
 			notFound()
 			return
 		}
-		reply(http.StatusOK, map[string]any{"Labels": labels})
+		reply(http.StatusOK, map[string]any{"Name": name, "Labels": labels})
 	case path == "/containers/json":
 		var f struct{ Label []string }
 		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &f)

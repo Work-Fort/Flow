@@ -71,6 +71,27 @@ type fakeEngine struct {
 	// hostFile is the name of that file by folder; access-token if absent.
 	hostFile  map[string]string
 	lateBinds bool
+	// podman behaves like Podman's Docker API: creating a container makes the
+	// missing folder of a bind mount, and a volume is also found by the
+	// beginning of its name if no other one matches.
+	podman bool
+}
+
+// volume returns the name of the volume that the engine finds for name.
+func (f *fakeEngine) volume(name string) (string, bool) {
+	if _, ok := f.volumes[name]; ok || !f.podman {
+		return name, ok
+	}
+	var found []string
+	for v := range f.volumes {
+		if strings.HasPrefix(v, name) {
+			found = append(found, v)
+		}
+	}
+	if len(found) != 1 {
+		return "", false
+	}
+	return found[0], true
 }
 
 // missingBind returns the source of a bind mount that is not on the host.
@@ -154,7 +175,28 @@ func (f *fakeEngine) handler() http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "OK") })
+	mux.HandleFunc("GET /_ping", func(w http.ResponseWriter, _ *http.Request) {
+		if f.podman {
+			w.Header().Set("Libpod-Api-Version", "5.4.2")
+		}
+		fmt.Fprint(w, "OK")
+	})
+	mux.HandleFunc("POST /v4.0.0/libpod/containers/create", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Name   string
+			Labels map[string]string
+			Mounts []struct{ Type, Source, Destination string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		for _, m := range b.Mounts {
+			if _, ok := f.host[m.Source]; !ok {
+				reply(w, 500, map[string]string{"message": "statfs " + m.Source + ": no such file or directory"})
+				return
+			}
+		}
+		f.seed(b.Name, "created", b.Labels)
+		reply(w, 201, map[string]string{"Id": f.containers[b.Name].id})
+	})
 	mux.HandleFunc("GET /images/{ref...}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("ref") != testImage+"/json" {
 			notFound(w)
@@ -171,12 +213,12 @@ func (f *fakeEngine) handler() http.Handler {
 		reply(w, 201, map[string]any{"Name": b.Name, "Labels": f.volumes[b.Name]})
 	})
 	mux.HandleFunc("GET /volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
-		labels, ok := f.volumes[r.PathValue("name")]
+		name, ok := f.volume(r.PathValue("name"))
 		if !ok {
 			notFound(w)
 			return
 		}
-		reply(w, 200, map[string]any{"Name": r.PathValue("name"), "Labels": labels})
+		reply(w, 200, map[string]any{"Name": name, "Labels": f.volumes[name]})
 	})
 	mux.HandleFunc("GET /volumes", func(w http.ResponseWriter, r *http.Request) {
 		var filters struct{ Label []string }
@@ -190,19 +232,20 @@ func (f *fakeEngine) handler() http.Handler {
 		reply(w, 200, map[string]any{"Volumes": out})
 	})
 	mux.HandleFunc("DELETE /volumes/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := f.volumes[r.PathValue("name")]; !ok {
+		name, ok := f.volume(r.PathValue("name"))
+		if !ok {
 			notFound(w)
 			return
 		}
 		if f.strictVolumes {
 			for _, c := range f.containers {
-				if c.mounts(r.PathValue("name")) {
+				if c.mounts(name) {
 					reply(w, 409, map[string]string{"message": "volume is in use"})
 					return
 				}
 			}
 		}
-		delete(f.volumes, r.PathValue("name"))
+		delete(f.volumes, name)
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +273,9 @@ func (f *fakeEngine) handler() http.Handler {
 		f.nextID++
 		c := &fakeContainer{id: fmt.Sprintf("cid%d", f.nextID), status: "created", raw: string(raw)}
 		_ = json.Unmarshal(raw, &c.body)
-		if src := f.missingBind(c); src != "" && !f.lateBinds {
+		if src := f.missingBind(c); src != "" && f.podman {
+			f.host[src] = nil
+		} else if src != "" && !f.lateBinds {
 			reply(w, 400, map[string]string{"message": `invalid mount config for type "bind": bind source path does not exist: ` + src})
 			return
 		}

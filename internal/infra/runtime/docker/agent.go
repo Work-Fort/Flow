@@ -198,16 +198,14 @@ func (d *Driver) prepareAgentVolumes(ctx context.Context, spec domain.AgentConta
 // checkAgentVolume reports whether v exists, and fails if it exists and is not
 // v's to use.
 func (d *Driver) checkAgentVolume(ctx context.Context, v agentVolume) (bool, error) {
-	var found struct {
-		Labels map[string]string `json:"Labels"`
-	}
-	if err := d.engine.get(ctx, "/volumes/"+v.name, nil, &found); err != nil {
+	labels, err := d.volumeLabels(ctx, v.name)
+	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return false, nil
 		}
 		return false, fmt.Errorf("inspect volume %s: %w", v.name, err)
 	}
-	if found.Labels[v.owner] != v.labels[v.owner] {
+	if labels[v.owner] != v.labels[v.owner] {
 		return false, fmt.Errorf("%s %q already exists and is not labelled %s=%s: %w", v.use, v.name, v.owner, v.labels[v.owner], domain.ErrValidation)
 	}
 	return true, nil

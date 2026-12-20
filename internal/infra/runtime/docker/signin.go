@@ -184,7 +184,7 @@ func (d *Driver) RemoveSignInVolume(ctx context.Context, volume string) error {
 	if !workItemIDRe.MatchString(volume) {
 		return fmt.Errorf("invalid sign-in volume %q: %w", volume, domain.ErrValidation)
 	}
-	err := d.engine.delete(ctx, "/volumes/"+volume, nil)
+	err := d.deleteVolume(ctx, volume)
 	switch {
 	case err == nil, errors.Is(err, domain.ErrNotFound):
 		return nil
