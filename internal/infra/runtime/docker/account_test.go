@@ -12,7 +12,10 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const testKeeperDir = "/home/kaz/.local/state/workfort/auth-keeper"
+const (
+	testKeeperDir = "/home/kaz/.local/state/workfort/auth-keeper"
+	testLoginDir  = "/home/kaz/.local/state/workfort/login-keeper"
+)
 
 // accountFixture is a driver with a keeper folder, and the events that show in
 // which order keys, choices and containers come.
@@ -28,13 +31,28 @@ func newAccountFixture(t *testing.T) *accountFixture {
 	f.host = map[string]*fileStat{}
 	x := &accountFixture{f: f, flow: newFakeMinter("flow"), hive: newFakeMinter("hive")}
 	x.d = newTestDriver(t, sock, func(c *Config) {
-		c.Minters, c.AuthKeeperDir = []KeyMinter{x.flow, x.hive}, testKeeperDir
+		c.Minters, c.AuthKeeperDir, c.LoginKeeperDir = []KeyMinter{x.flow, x.hive}, testKeeperDir, testLoginDir
 	})
 	return x
 }
 
 func (x *accountFixture) signIn(ref string, at time.Time) {
 	x.f.set(func() { x.f.host[testKeeperDir+"/"+ref] = &fileStat{Size: 10, Mtime: at} })
+}
+
+// loginSignIn signs in a login account with the file of its kind.
+func (x *accountFixture) loginSignIn(ref, harness string, at time.Time) {
+	kind, _ := domain.AccountKindByHarness(harness)
+	x.f.set(func() {
+		x.f.host[testLoginDir+"/"+ref] = &fileStat{Size: 10, Mtime: at}
+		x.f.hostFile = map[string]string{testLoginDir + "/" + ref: kind.File}
+	})
+}
+
+func loginSpec(ref, harness string) domain.WorkerSpec {
+	s := accountSpec(ref)
+	s.Account.Harness = harness
+	return s
 }
 
 func accountSpec(ref string) domain.WorkerSpec {
@@ -333,5 +351,187 @@ func TestCreateAgentWithAccount(t *testing.T) {
 	// The container is reused from then on.
 	if res, err := create(); err != nil || res.Status != domain.WakeStatusAlreadyRunning || x.hive.minted != 2 {
 		t.Errorf("again: %+v, %v, %d keys", res, err, x.hive.minted)
+	}
+}
+
+var loginHarnesses = []string{"agy", "claude-agent-acp"}
+
+func TestSpawnWithLoginAccount(t *testing.T) {
+	for _, harness := range loginHarnesses {
+		t.Run(harness, func(t *testing.T) {
+			x := newAccountFixture(t)
+			spec := loginSpec("l1", harness)
+			_, used, err := x.d.SpawnWorkerWithAccount(t.Context(), testSpec(), chooseSpecs(spec))
+			var signIn *domain.AccountSignInError
+			if !errors.As(err, &signIn) {
+				t.Fatalf("not signed in: %v", err)
+			}
+			x.wantNothingLeft(t)
+
+			// A file of another kind, or in the other keeper's folder, is no sign-in.
+			x.f.set(func() { x.f.host[testLoginDir+"/l1"] = &fileStat{Size: 1, Mtime: time.Now()} }) // access-token
+			x.signIn("l1", time.Now())
+			if _, _, err = x.d.SpawnWorkerWithAccount(t.Context(), testSpec(), chooseSpecs(spec)); !errors.As(err, &signIn) {
+				t.Fatalf("wrong file: %v", err)
+			}
+
+			x.loginSignIn("l1", harness, time.Now())
+			h, used, err := x.d.SpawnWorkerWithAccount(t.Context(), testSpec(), chooseSpecs(spec))
+			if err != nil || used.Account.Harness != harness {
+				t.Fatalf("%+v, %+v, %v", h, used, err)
+			}
+			if !slices.Equal(x.hive.runtimes[len(x.hive.runtimes)-2:], []string{runtimeNative, runtimeACP}) || x.hive.live[testPrincipal] != 1 {
+				t.Errorf("runtimes %v, live %v", x.hive.runtimes, x.hive.live)
+			}
+			var binds []mount
+			for _, m := range x.f.containers[testContainer].body.HostConfig.Mounts {
+				if m.Type != "volume" {
+					binds = append(binds, m)
+				}
+			}
+			want := mount{Type: "bind", Source: testLoginDir + "/l1", Target: "/run/workfort-auth/l1", ReadOnly: true}
+			if !slices.Equal(binds, []mount{want}) {
+				t.Errorf("binds = %+v, want only %+v", binds, want)
+			}
+			// A rejected sign-in is only worth another try with a newer file.
+			ok, err := x.d.AccountSignedIn(t.Context(), testImage, domain.WorkerAccount{CredentialRef: "l1", Harness: harness, RejectedAt: time.Now().Add(time.Hour)})
+			if ok || err != nil {
+				t.Errorf("rejected later than the file: %v, %v", ok, err)
+			}
+			if ok, err = x.d.AccountSignedIn(t.Context(), testImage, domain.WorkerAccount{CredentialRef: "l1", Harness: harness}); !ok || err != nil {
+				t.Errorf("signed in: %v, %v", ok, err)
+			}
+		})
+	}
+}
+
+// Several accounts of different kinds: each runtime gets keys of its own, and
+// the last one's keys are the only ones left.
+func TestSpawnWithAccount_MixedKinds(t *testing.T) {
+	for name, order := range map[string][]domain.WorkerSpec{
+		"native first": {accountSpec("n"), loginSpec("l", "agy")},
+		"login first":  {loginSpec("l", "agy"), accountSpec("n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newAccountFixture(t)
+			if name == "native first" {
+				x.loginSignIn("l", "agy", time.Now()) // n needs a sign-in
+			} else {
+				x.signIn("n", time.Now())
+			}
+			_, used, err := x.d.SpawnWorkerWithAccount(t.Context(), testSpec(), chooseSpecs(order...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRuntime := runtimeNative
+			if used.Account.Harness != "" {
+				wantRuntime = runtimeACP
+			}
+			if got := x.hive.runtimes[len(x.hive.runtimes)-1]; got != wantRuntime || x.hive.live[testPrincipal] != 1 {
+				t.Errorf("runtimes %v, live %v, want last %s", x.hive.runtimes, x.hive.live, wantRuntime)
+			}
+		})
+	}
+}
+
+func TestLoginAccountNeedsItsKeeper(t *testing.T) {
+	for name, set := range map[string]func(*Config){
+		"no login keeper": func(c *Config) { c.AuthKeeperDir = testKeeperDir },
+		"no auth keeper":  func(c *Config) { c.LoginKeeperDir = testLoginDir },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, sock := newFakeEngine(t)
+			d := newTestDriver(t, sock, set)
+			native, login := accountSpec("a"), loginSpec("a", "agy")
+			wantNative, wantLogin := name == "no login keeper", name == "no auth keeper"
+			for _, tc := range []struct {
+				spec domain.WorkerSpec
+				ok   bool
+			}{{native, wantNative}, {login, wantLogin}} {
+				err := d.checkSpec(tc.spec)
+				if tc.ok != (err == nil) || (err != nil && (!errors.Is(err, domain.ErrValidation) || !strings.Contains(err.Error(), "-keeper-dir"))) {
+					t.Errorf("%+v: %v", tc.spec.Account, err)
+				}
+			}
+			flag, set := d.AccountSetting(domain.AccountKind{Login: true})
+			if flag != "--local-login-keeper-dir" || set != wantLogin || !d.UsesAccounts() {
+				t.Errorf("setting %s %v", flag, set)
+			}
+		})
+	}
+	_, sock := newFakeEngine(t)
+	if d := newTestDriver(t, sock, nil); d.UsesAccounts() {
+		t.Error("uses accounts without a keeper")
+	}
+	bad := loginSpec("a", "copilot")
+	if err := newAccountFixture(t).d.checkSpec(bad); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("unknown harness: %v", err)
+	}
+}
+
+func TestKeeperDirs(t *testing.T) {
+	for _, tc := range []struct {
+		auth, login string
+		ok          bool
+	}{
+		{"", "", true}, {"/a/keeper", "", true}, {"", "/a/keeper", true},
+		{"/a/keeper", "/a/keeper2", true}, {"/a/keeper2", "/a/keeper", true}, {"/a/x", "/a/y", true},
+		{"/a/keeper", "/a/keeper", false}, {"/a/keeper", "/a/keeper/login", false}, {"/a/keeper/auth", "/a/keeper", false},
+		{"/a", "/a/b/c", false}, {"/a/keeper", "relative", false}, {"/a/keeper/", "/b", false},
+	} {
+		_, err := New(Config{MaxWorkers: 1, AuthKeeperDir: tc.auth, LoginKeeperDir: tc.login})
+		if (err == nil) != tc.ok || (err != nil && !errors.Is(err, domain.ErrValidation)) {
+			t.Errorf("%q, %q: %v", tc.auth, tc.login, err)
+		}
+	}
+}
+
+// Nothing but one account's folder, directly below the parent for its kind.
+func TestCreateContainerRefusesOtherBinds_TwoKeepers(t *testing.T) {
+	x := newAccountFixture(t)
+	for name, m := range map[string]mount{
+		"auth folder":  {Type: "bind", Source: testKeeperDir + "/a", Target: "/run/workfort-auth/a", ReadOnly: true},
+		"login folder": {Type: "bind", Source: testLoginDir + "/a", Target: "/run/workfort-auth/a", ReadOnly: true},
+	} {
+		if err := x.d.checkBinds([]mount{m}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, m := range map[string]mount{
+		"login parent":      {Type: "bind", Source: testLoginDir, Target: "/run/workfort-auth/login-keeper", ReadOnly: true},
+		"deeper login":      {Type: "bind", Source: testLoginDir + "/b/a", Target: "/run/workfort-auth/a", ReadOnly: true},
+		"writable login":    {Type: "bind", Source: testLoginDir + "/a", Target: "/run/workfort-auth/a"},
+		"sibling of keeper": {Type: "bind", Source: testLoginDir + "2/a", Target: "/run/workfort-auth/a", ReadOnly: true},
+		"file in folder":    {Type: "bind", Source: testLoginDir + "/a/.credentials.json", Target: "/run/workfort-auth/a/.credentials.json", ReadOnly: true},
+		"wrong target":      {Type: "bind", Source: testLoginDir + "/a", Target: "/run/workfort-auth/b", ReadOnly: true},
+	} {
+		if err := x.d.checkBinds([]mount{m}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// With one setting only, the other's folders are refused.
+	_, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, func(c *Config) { c.LoginKeeperDir = testLoginDir })
+	if err := d.checkBinds([]mount{{Type: "bind", Source: testKeeperDir + "/a", Target: "/run/workfort-auth/a", ReadOnly: true}}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("auth folder without the setting: %v", err)
+	}
+}
+
+func TestCreateAgentWithLoginAccount(t *testing.T) {
+	x := newAccountFixture(t)
+	spec := testAgentSpec()
+	spec.Secrets, spec.Account = nil, &domain.WorkerAccount{CandidateID: "a:m", CredentialRef: "a", Harness: "claude-agent-acp"}
+	x.loginSignIn("a", "claude-agent-acp", time.Now())
+	res, err := x.d.CreateAgentWithAccount(t.Context(), testAgentSpec(), func(context.Context) ([]domain.AgentContainerSpec, error) {
+		return []domain.AgentContainerSpec{spec}, nil
+	})
+	if err != nil || res.Status != domain.WakeStatusWaking {
+		t.Fatalf("res %+v, %v", res, err)
+	}
+	if got := mountsOf(x.f.containers["workfort-agent-onboarding"]); !slices.Contains(got, testLoginDir+"/a:/run/workfort-auth/a:ro") {
+		t.Errorf("mounts = %v", got)
+	}
+	if got := x.hive.runtimes[len(x.hive.runtimes)-1]; got != runtimeACP {
+		t.Errorf("runtimes %v", x.hive.runtimes)
 	}
 }

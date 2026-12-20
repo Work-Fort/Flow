@@ -100,6 +100,7 @@ func NewCmd() *cobra.Command {
 	flags.Int("local-worker-cores", docker.DefaultCores, "CPU cores per local worker")
 	flags.Int("local-worker-memory-gib", docker.DefaultMemoryGiB, "Memory in GiB per local worker")
 	flags.String("local-model-credentials-file", "", "File with model credentials to copy into every local worker (re-read at each spawn). Replaces the agent providers set up with flow providers")
+	flags.String("local-login-keeper-dir", "", "Folder of the login keeper on the engine's host (not a path inside Flow's container), used only for Claude and Antigravity accounts from Hive; --local-auth-keeper-dir is for all others. Each works without the other, and the two must be separate folders, neither inside the other. Each worker gets only its own account's subfolder, read-only, and runs the image of --local-worker-image (empty: no such accounts)")
 	flags.String("local-auth-keeper-dir", "", "Folder of the account keeper on the engine's host (not a path inside Flow's container). With it, local workers and agents run on the accounts that Hive allows for them, and each gets only its own account's subfolder, read-only (empty: only Flow's own agent providers)")
 	flags.String("local-model-credentials-path", docker.DefaultModelCredentialsPath, "Where the model credentials are placed in local workers (below /run/workfort)")
 	flags.String("local-flow-url", "", "Flow base URL given to local workers as FLOW_URL")
@@ -183,7 +184,7 @@ func NewCmd() *cobra.Command {
 		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
 		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-native-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
-		"local-model-credentials-file", "local-model-credentials-path", "local-auth-keeper-dir", "local-flow-url", "local-flow-key-scopes",
+		"local-model-credentials-file", "local-model-credentials-path", "local-auth-keeper-dir", "local-login-keeper-dir", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
 		"policy-file", "bootstrap-admin",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",

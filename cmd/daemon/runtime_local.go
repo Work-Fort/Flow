@@ -96,6 +96,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 		ModelCredentialsFile: viperTrimmed("local-model-credentials-file"),
 		ModelCredentialsPath: viperTrimmed("local-model-credentials-path"),
 		AuthKeeperDir:        viperTrimmed("local-auth-keeper-dir"),
+		LoginKeeperDir:       viperTrimmed("local-login-keeper-dir"),
 	}
 	drv, err := docker.New(dcfg)
 	if err != nil {
@@ -138,7 +139,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 		services = append(services, m.Service())
 	}
 	log.Info("local worker runtime enabled", "socket", dcfg.SocketPath, "network", dcfg.Network, "image", dcfg.Image, "native_image", cfg.WorkerDefaults.AgentProviders.APIImage,
-		"max_workers", dcfg.MaxWorkers, "key_services", services, "auth_keeper_dir", dcfg.AuthKeeperDir)
+		"max_workers", dcfg.MaxWorkers, "key_services", services, "auth_keeper_dir", dcfg.AuthKeeperDir, "login_keeper_dir", dcfg.LoginKeeperDir)
 	return nil
 }
 

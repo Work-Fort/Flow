@@ -194,7 +194,7 @@ func localHiveConfig(serviceToken string, stored *domain.LocalSettings) (svcclie
 }
 
 // injectRouting enables quota-aware worker routing when --hive-url is set, or
-// with --local-auth-keeper-dir in local mode.
+// with --local-auth-keeper-dir or --local-login-keeper-dir in local mode.
 func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
 	images, err := parseImageByRuntime(viper.GetString(imageByRuntimeKey))
 	if err != nil {
@@ -228,9 +228,9 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *do
 	}
 
 	hiveCfg, err := serviceClientConfig("hive", serviceToken)
-	if accounts := viperTrimmed("local-auth-keeper-dir") != ""; accounts && viperTrimmed("worker-runtime") == workerRuntimeLocal {
+	if accounts := viperTrimmed("local-auth-keeper-dir") != "" || viperTrimmed("local-login-keeper-dir") != ""; accounts && viperTrimmed("worker-runtime") == workerRuntimeLocal {
 		if hiveCfg, err = localHiveConfig(serviceToken, stored); err == nil && hiveCfg.BaseURL == "" {
-			log.Warn("--local-auth-keeper-dir has no effect: there is neither --hive-url nor a seeded Hive to ask for accounts")
+			log.Warn("--local-auth-keeper-dir and --local-login-keeper-dir have no effect: there is neither --hive-url nor a seeded Hive to ask for accounts")
 		}
 	}
 	if err != nil {
