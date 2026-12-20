@@ -549,6 +549,8 @@ warning and records `hand_in_notice_failed` in the audit log.
 A transition can run a Nexus job (a build, say) and move the item on when it ends. Nexus pushes the job's events
 to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never polls.
 
+`flow skills show flow-nexus-jobs` is a guide with a complete example: template, instance, rule, retries.
+
 ```json
 {"adapter_type": "nexus", "action": "submit_job", "transition_id": "trn_build",
  "config": {"job": {"build": {"profile": "go-release", "repo": "app", "ref": "{{field.combine_branch}}"}},

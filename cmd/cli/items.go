@@ -177,7 +177,13 @@ func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <instance-id-or-key>",
 		Short: "Create a work item in an instance",
-		Args:  cobra.ExactArgs(1),
+		Long: `Create a work item in an instance.
+
+--fields takes a JSON object. In an instance that runs Nexus jobs, the fields
+its job names as {{field.NAME}} must be strings: write "90", not 90. See
+"flow skills show flow-nexus-jobs".`,
+		Example: `  flow items create app-builds --title "Build v1.2.0" --fields '{"ref":"v1.2.0"}'`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
 			if err != nil {

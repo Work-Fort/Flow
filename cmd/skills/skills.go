@@ -36,8 +36,8 @@ func NewCmd() *cobra.Command {
 		Use:   "skills",
 		Short: "List and display embedded Flow usage skills",
 		Long: "Embedded skills document Flow CLI workflows, zero-trust access ticketing,\n" +
-			"and dual-forge Combine <-> GitHub SDLC pipelines.",
-		Example: "  flow skills list\n  flow skills show flow-cli",
+			"dual-forge Combine <-> GitHub SDLC pipelines, and Nexus job runs.",
+		Example: "  flow skills list\n  flow skills show flow-cli\n  flow skills show flow-nexus-jobs",
 	}
 
 	var jsonOut bool

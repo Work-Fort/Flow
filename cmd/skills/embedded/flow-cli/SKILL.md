@@ -75,6 +75,37 @@ flow items list <instance> [--active | --horizon planned|unassigned|icebox|all] 
 
 `complete` moves the milestone's open items (not at a final step) to the top of `--carry-over`, by default the next active milestone of the scope, else the first planned one, else the unassigned backlog. It promotes the first planned milestone only when no active one remains, unless `--promote-next` or `--no-promote` says otherwise. Icebox items never have a milestone and are never moved; an icebox item cannot enter an `in_progress` step until it is taken out (`--unicebox`). Templates can guard on `item.milestone_status`, `item.milestone_position`, `item.milestone_key`, `item.bucket` and `item.rank`. Project milestones need `work_item:read`/`work_item:write` on their project; team and org milestones need them on `*`. Linked milestones keep their own scope, cutline and items: a parent's `items` list adds the items of every milestone linked below it (transitively, each once), showing only items you may read; completing a parent carries over only its own items. Linking needs `work_item:write` on the parent and `work_item:read` on the child; cycles are refused.
 
+## Instance Rules
+
+A rule runs actions when something happens in an instance. Give rules as a JSON array; they need `instance:write` on the instance's project.
+
+```sh
+flow instances create ... --rules-file rules.json
+flow instances update <instance> --rules-file rules.json   # replaces all rules; --rules '[]' removes them
+flow instances get <instance> --json                       # shows the current rules
+```
+
+```json
+[
+  {"key": "auto-start", "on": "item.created",
+   "do": [{"transition": {"item": "source", "transition": "start"}}]},
+  {"key": "tell-ops", "on": "item.entered_step",
+   "when": "step == 'failed' && item.priority == 'high'",
+   "do": [{"post": {"channel": "ops", "mentions": ["ops"], "text": "{{item.id}} failed: {{item.title | truncate(80)}}"}}]}
+]
+```
+
+- `key`: unique within the instance.
+- `on`, the trigger: `item.created`, `item.entered_step`, `item.left_step`, `gate.approved`, `gate.rejected`, `schedule` (with `schedule`, a 5-field cron expression in UTC), `upstream.release.ready`, `upstream.release.failed`, `upstream.issue.opened`, `upstream.pull_request.<action>` and `upstream.ci.<action>` (`*` for any action).
+- `when`, optional: a CEL condition over the event's fields (such as `step`, `from_step`, `transition`, `tag`, `repo`), `item`, `instance` and the rule's `vars`. A field the item doesn't have makes the rule not run; test it with `has(item.fields.x)`.
+- `do`: 1 to 10 actions, run in order. Each is one of `transition`, `create_item`, `update_fields`, `post`, `link`, `gate_card`. `item` is `source` (the event's item, default), `created` (by an earlier `create_item`) or `linked`. A failed action ends the run, unless it has `"optional": true`.
+- Texts may use `{{item.id}}`, `{{item.fields.x}}`, `{{created.id}}`, `{{tag}}` and filters such as `default("x")`, `truncate(80)` and `code`.
+- `create_item` with another `instance` needs this instance's key in that instance's `accepts_items_from` (set it with `flow config apply`).
+
+A rule runs at most once per event, in the background, as `system:instance:<key>`. It does not run for items created before it was added, nor for events it caused itself. A failed run posts a notice to the instance's channel (`failure_notice` sets the text).
+
+To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
+
 ## Ephemeral Workers
 
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
