@@ -130,9 +130,12 @@ type TransitionRequest struct {
 // ApproveRequest holds all parameters for an approval decision.
 type ApproveRequest struct {
 	WorkItemID string
-	AgentID    string
-	CallerID   string
-	Comment    string
+	// AgentID is the approver the client names. It is the approver only
+	// without CallerID; otherwise another name is recorded as "on behalf of".
+	AgentID string
+	// CallerID is the authenticated caller's name: who approves.
+	CallerID string
+	Comment  string
 	// FieldsPatch, when set, is merged onto the item's fields (a null value
 	// deletes a key) as part of the approval, before the item advances, so
 	// that the step it advances to sees them (say, its timed_wake).
@@ -151,9 +154,8 @@ type ApproveRequest struct {
 // RejectRequest holds all parameters for a rejection decision.
 type RejectRequest struct {
 	WorkItemID string
-	AgentID    string
-	// CallerID is the authenticated caller's name; guards see it (or else
-	// AgentID) as actor.agent_id.
+	// AgentID and CallerID are as in ApproveRequest.
+	AgentID  string
 	CallerID string
 	Comment  string
 	// AuthMethod and Groups are as in ApproveRequest.
@@ -168,6 +170,26 @@ func transitionActor(req TransitionRequest) string {
 		return firstNonEmpty(req.CallerIDs[0], req.ActorAgentID)
 	}
 	return firstNonEmpty(req.ActorAgentID)
+}
+
+// onBehalfOf is the name a client gave for the actor when it is not actor, who
+// really acted; otherwise "". It is recorded next to the actor and decides
+// nothing.
+func onBehalfOf(actor, named string) string {
+	if named = strings.TrimSpace(named); !strings.EqualFold(named, actor) {
+		return named
+	}
+	return ""
+}
+
+// auditActor adds to an audit payload who acted and, when the client named
+// someone else, for whom.
+func auditActor(payload map[string]any, actor, named string) map[string]any {
+	payload["actor_agent_id"] = actor
+	if other := onBehalfOf(actor, named); other != "" {
+		payload["on_behalf_of"] = other
+	}
+	return payload
 }
 
 // guardRole is the role transition guards see as actor.role_id. A client may
@@ -336,6 +358,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		ToStepID:     tr.ToStepID,
 		TransitionID: tr.ID,
 		TriggeredBy:  actor,
+		OnBehalfOf:   onBehalfOf(actor, req.ActorAgentID),
 		Reason:       req.Reason,
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
@@ -370,6 +393,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		return nil, domain.ErrNotAtGateStep
 	}
 
+	approver := firstNonEmpty(req.CallerID, req.AgentID)
+
 	// Enforce no self-approval on gates requiring independent review (such as access-request).
 	if currentStep.Approval != nil && currentStep.Approval.NoSelfApproval {
 		if err := refuseSelfApproval(w, req.AgentID, req.CallerID); err != nil {
@@ -379,7 +404,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 	// Approver role check.
 	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
-		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
+		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, approver, currentStep.Approval.ApproverRoleID); err != nil {
 			return nil, err
 		}
 	}
@@ -387,7 +412,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	// Guards see the approver as actor. Refuse an approver the gate's
 	// transitions deny before anything is recorded, so a denied approval
 	// neither counts nor moves the item.
-	actor := domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID), Groups: req.Groups}
+	actor := domain.GuardActor{AgentID: approver, Groups: req.Groups}
 	explicit, err := s.checkApprover(ctx, tmpl, currentStep, w, actor, req.TransitionID)
 	if err != nil {
 		return nil, err
@@ -415,7 +440,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		ID:         newID("apr"),
 		WorkItemID: w.ID,
 		StepID:     w.CurrentStepID,
-		AgentID:    req.AgentID,
+		AgentID:    approver,
+		OnBehalfOf: onBehalfOf(approver, req.AgentID),
 		Decision:   domain.ApprovalDecisionApproved,
 		Comment:    req.Comment,
 	}
@@ -513,11 +539,11 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: firstNonEmpty(req.CallerID, req.AgentID)}); err != nil {
+				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: approver}); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				fromStepID := w.CurrentStepID
-				moveCtx := withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardApprove, transitionID: chosen.ID})
+				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID})
 				if err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID); err != nil {
 					return nil, err
 				}
@@ -527,7 +553,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					FromStepID:   fromStepID,
 					ToStepID:     chosen.ToStepID,
 					TransitionID: chosen.ID,
-					TriggeredBy:  req.AgentID,
+					TriggeredBy:  approver,
+					OnBehalfOf:   onBehalfOf(approver, req.AgentID),
 					Reason:       "auto-advance on approval threshold",
 				}
 				if err := s.store.RecordTransition(ctx, h); err != nil {
@@ -541,16 +568,16 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
 		s.recordAudit(ctx, inst, domain.AuditEvent{
 			Type:       domain.AuditEventAccessRequestApproved,
-			AgentID:    req.AgentID,
+			AgentID:    approver,
 			WorkflowID: w.InstanceID,
-			Payload: mustMarshalJSON(map[string]any{
+			Payload: mustMarshalJSON(auditActor(map[string]any{
 				"work_item_id": w.ID,
-				"approver":     req.AgentID,
+				"approver":     approver,
 				"requester":    stringField(w.Fields, "requester"),
 				"target_repo":  stringField(w.Fields, "target_repo"),
 				"scope":        stringField(w.Fields, "scope"),
 				"comment":      req.Comment,
-			}),
+			}, approver, req.AgentID)),
 		})
 	}
 
@@ -703,9 +730,11 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		return nil, domain.ErrNotAtGateStep
 	}
 
+	rejecter := firstNonEmpty(req.CallerID, req.AgentID)
+
 	// Approver role check.
 	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
-		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, req.AgentID, currentStep.Approval.ApproverRoleID); err != nil {
+		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, rejecter, currentStep.Approval.ApproverRoleID); err != nil {
 			return nil, err
 		}
 	}
@@ -729,7 +758,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		}
 		if err := domain.EvaluateGuard(rejTr.Guard, domain.GuardContext{
 			Item:     s.guardItem(ctx, w, itemFields(w)),
-			Actor:    domain.GuardActor{AgentID: firstNonEmpty(req.CallerID, req.AgentID), Groups: req.Groups},
+			Actor:    domain.GuardActor{AgentID: rejecter, Groups: req.Groups},
 			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},
 		}); err != nil {
 			return nil, err
@@ -740,7 +769,8 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		ID:         newID("apr"),
 		WorkItemID: w.ID,
 		StepID:     w.CurrentStepID,
-		AgentID:    req.AgentID,
+		AgentID:    rejecter,
+		OnBehalfOf: onBehalfOf(rejecter, req.AgentID),
 		Decision:   domain.ApprovalDecisionRejected,
 		Comment:    req.Comment,
 	}
@@ -757,9 +787,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				return nil, recordedBut("rejection recorded but routing blocked", err)
 			}
 		}
-		moveCtx := withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardReject})
+		moveCtx := withGateDecision(ctx, gateDecision{actor: rejecter, decision: domain.GateCardReject})
 		if rejTr != nil {
-			moveCtx = withGateDecision(ctx, gateDecision{actor: firstNonEmpty(req.CallerID, req.AgentID), decision: domain.GateCardReject, transitionID: rejTr.ID})
+			moveCtx = withGateDecision(ctx, gateDecision{actor: rejecter, decision: domain.GateCardReject, transitionID: rejTr.ID})
 		}
 		if err := s.moveItem(moveCtx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
 			return nil, err
@@ -771,7 +801,8 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				FromStepID:   fromStepID,
 				ToStepID:     currentStep.Approval.RejectionStepID,
 				TransitionID: rejTr.ID,
-				TriggeredBy:  req.AgentID,
+				TriggeredBy:  rejecter,
+				OnBehalfOf:   onBehalfOf(rejecter, req.AgentID),
 				Reason:       "rejected: " + req.Comment,
 			}
 			if err := s.store.RecordTransition(ctx, h); err != nil {
@@ -784,15 +815,15 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
 		s.recordAudit(ctx, inst, domain.AuditEvent{
 			Type:       domain.AuditEventAccessRequestRejected,
-			AgentID:    req.AgentID,
+			AgentID:    rejecter,
 			WorkflowID: w.InstanceID,
-			Payload: mustMarshalJSON(map[string]any{
+			Payload: mustMarshalJSON(auditActor(map[string]any{
 				"work_item_id": w.ID,
-				"approver":     req.AgentID,
+				"approver":     rejecter,
 				"requester":    stringField(w.Fields, "requester"),
 				"target_repo":  stringField(w.Fields, "target_repo"),
 				"comment":      req.Comment,
-			}),
+			}, rejecter, req.AgentID)),
 		})
 	}
 

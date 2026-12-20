@@ -487,6 +487,7 @@ export function WorkItemActivity(props: Props) {
             </span>
             <span data-void-type="caption">
               {who(t.triggered_by)}
+              {t.on_behalf_of ? ` (on behalf of ${who(t.on_behalf_of)})` : ''}
               {t.reason ? ` — ${t.reason}` : ''}
             </span>
           </void-row-text>
@@ -507,6 +508,7 @@ export function WorkItemActivity(props: Props) {
             </span>
             <span data-void-type="caption">
               {who(a.agent_id)}
+              {a.on_behalf_of ? ` (on behalf of ${who(a.on_behalf_of)})` : ''}
               {a.comment ? ` — ${a.comment}` : ''}
             </span>
           </void-row-text>

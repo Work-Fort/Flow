@@ -231,12 +231,9 @@ func newChecksOverride(tmpl *domain.WorkflowTemplate, transitionID string, req T
 	if !transitionHasAction(tmpl, transitionID, "merge_pr") {
 		return nil, fmt.Errorf("%w: checks can only be overridden on a transition that merges a pull request", domain.ErrValidation)
 	}
-	ov := &checksOverride{reason: strings.TrimSpace(*req.OverrideChecks), actor: req.ActorAgentID, caller: req.ActorAgentID}
+	ov := &checksOverride{reason: strings.TrimSpace(*req.OverrideChecks), actor: req.ActorAgentID, caller: transitionActor(req)}
 	if ov.reason == "" {
 		return nil, fmt.Errorf("%w: overriding the checks requires its own reason", domain.ErrValidation)
-	}
-	if len(req.CallerIDs) > 0 {
-		ov.caller = req.CallerIDs[0]
 	}
 	return ov, nil
 }
@@ -244,15 +241,14 @@ func newChecksOverride(tmpl *domain.WorkflowTemplate, transitionID string, req T
 // auditChecksOverride records a merge despite the checks. Without any check on
 // the commit, "checks" is empty and "checks_missing" is true.
 func (s *Service) auditChecksOverride(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, ov *checksOverride, repo string, num int64, commit string, r checkReport, missing bool, checksErr error) {
-	payload := map[string]any{
-		"work_item_id":   item.ID,
-		"repo":           repo,
-		"pr_number":      num,
-		"commit":         commit,
-		"reason":         ov.reason,
-		"actor_agent_id": ov.actor,
-		"checks":         append([]domain.CommitCheck{}, r.blocking...),
-	}
+	payload := auditActor(map[string]any{
+		"work_item_id": item.ID,
+		"repo":         repo,
+		"pr_number":    num,
+		"commit":       commit,
+		"reason":       ov.reason,
+		"checks":       append([]domain.CommitCheck{}, r.blocking...),
+	}, ov.caller, ov.actor)
 	if missing {
 		payload["checks_missing"] = true
 	}

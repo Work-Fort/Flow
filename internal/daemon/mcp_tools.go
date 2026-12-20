@@ -278,8 +278,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithDescription("Transition a work item to a new step."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, or the transition's key within the item's template")),
-			mcp.WithString("actor_agent_id", mcp.Required(), mcp.Description("Actor agent ID")),
-			mcp.WithString("actor_role_id", mcp.Required(), mcp.Description("Actor role ID")),
+			mcp.WithString("actor_agent_id", mcp.Description("Only without authentication: the actor. An authenticated caller is always the actor; another name given here is recorded as on_behalf_of.")),
+			mcp.WithString("actor_role_id", mcp.Description("Role guards see as actor.role_id. Ignored unless the authenticated caller holds it.")),
 			mcp.WithString("reason", mcp.Description("Reason for transition. Required to close an item without publishing.")),
 			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits, and new ones if it was sent back. Requires a reason; refused for the item's own worker.")),
 			mcp.WithString("override_checks", mcp.Description("Merge although checks on the approved commit have not passed, do not exist yet or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge.")),
@@ -290,7 +290,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			transitionID := req.GetString("transition_id", "")
-			actorAgentID := req.GetString("actor_agent_id", "")
+			actorAgentID := namedActor(ctx, req.GetString("actor_agent_id", ""))
 			actorRoleID := req.GetString("actor_role_id", "")
 			reason := req.GetString("reason", "")
 
@@ -327,7 +327,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		mcp.NewTool("approve_work_item",
 			mcp.WithDescription("Approve a work item at a gate step, or, with commit, approve the new head of its open GitHub pull request for merging."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
-			mcp.WithString("agent_id", mcp.Required(), mcp.Description("Agent ID")),
+			mcp.WithString("agent_id", mcp.Description("Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of.")),
 			mcp.WithString("comment", mcp.Description("Approval comment")),
 			mcp.WithString("commit", mcp.Description("Full SHA of the linked GitHub pull request's current head. Approves that commit for merging; the item keeps its step. Refused for the item's own worker.")),
 		),
@@ -336,7 +336,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			agentID := req.GetString("agent_id", "")
+			agentID := namedActor(ctx, req.GetString("agent_id", ""))
 			comment := req.GetString("comment", "")
 
 			if _, ok := req.GetArguments()["commit"]; ok {
@@ -373,7 +373,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		mcp.NewTool("reject_work_item",
 			mcp.WithDescription("Reject a work item at a gate step."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
-			mcp.WithString("agent_id", mcp.Required(), mcp.Description("Agent ID")),
+			mcp.WithString("agent_id", mcp.Description("Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of.")),
 			mcp.WithString("comment", mcp.Description("Rejection comment")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -381,7 +381,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			agentID := req.GetString("agent_id", "")
+			agentID := namedActor(ctx, req.GetString("agent_id", ""))
 			comment := req.GetString("comment", "")
 
 			updated, err := deps.Svc.RejectItem(ctx, workflow.RejectRequest{

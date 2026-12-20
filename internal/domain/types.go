@@ -202,21 +202,28 @@ type ExternalLink struct {
 }
 
 type TransitionHistory struct {
-	ID           string    `json:"id"`
-	WorkItemID   string    `json:"work_item_id"`
-	FromStepID   string    `json:"from_step_id"`
-	ToStepID     string    `json:"to_step_id"`
-	TransitionID string    `json:"transition_id"`
-	TriggeredBy  string    `json:"triggered_by"`
-	Reason       string    `json:"reason,omitempty"`
-	Timestamp    time.Time `json:"timestamp"`
+	ID           string `json:"id"`
+	WorkItemID   string `json:"work_item_id"`
+	FromStepID   string `json:"from_step_id"`
+	ToStepID     string `json:"to_step_id"`
+	TransitionID string `json:"transition_id"`
+	// TriggeredBy is who made the transition: the authenticated caller, or an
+	// internal actor such as "system:nexus".
+	TriggeredBy string `json:"triggered_by"`
+	// OnBehalfOf is another name the client gave for the actor, unverified.
+	OnBehalfOf string    `json:"on_behalf_of,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	Timestamp  time.Time `json:"timestamp"`
 }
 
 type Approval struct {
-	ID         string           `json:"id"`
-	WorkItemID string           `json:"work_item_id"`
-	StepID     string           `json:"step_id"`
-	AgentID    string           `json:"agent_id"`
+	ID         string `json:"id"`
+	WorkItemID string `json:"work_item_id"`
+	StepID     string `json:"step_id"`
+	// AgentID is who decided: the authenticated caller.
+	AgentID string `json:"agent_id"`
+	// OnBehalfOf is another name the client gave for the approver, unverified.
+	OnBehalfOf string           `json:"on_behalf_of,omitempty"`
 	Decision   ApprovalDecision `json:"decision"`
 	Comment    string           `json:"comment,omitempty"`
 	Timestamp  time.Time        `json:"timestamp"`

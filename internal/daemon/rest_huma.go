@@ -3,10 +3,12 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -159,14 +161,21 @@ func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	}
 }
 
-func resolveActorFromContext(ctx context.Context, explicit string) string {
-	if s := strings.TrimSpace(explicit); s != "" {
-		return s
+// resolveActorFromContext returns who makes the request: the authenticated
+// caller. Only without one does the name the client sent count.
+func resolveActorFromContext(ctx context.Context, named string) string {
+	return cmp.Or(strings.TrimSpace(callerID(ctx)), strings.TrimSpace(named), "anonymous")
+}
+
+// namedActor returns the actor the client named, for recording, or who makes
+// the request if the client named nobody or themselves by any of their names.
+// It must not decide anything for an authenticated caller.
+func namedActor(ctx context.Context, named string) string {
+	named = strings.TrimSpace(named)
+	if named == "" || slices.ContainsFunc(callerIDs(ctx), func(id string) bool { return strings.EqualFold(id, named) }) {
+		return resolveActorFromContext(ctx, "")
 	}
-	if id, ok := flowauth.IdentityFromContext(ctx); ok && strings.TrimSpace(id.CanonicalName()) != "" {
-		return strings.TrimSpace(id.CanonicalName())
-	}
-	return "anonymous"
+	return named
 }
 
 // callerID is the authenticated caller's canonical name, or "".
@@ -201,14 +210,14 @@ func callerAuthMethod(ctx context.Context) string {
 func historyToResponse(h *domain.TransitionHistory) historyResponse {
 	return historyResponse{
 		ID: h.ID, WorkItemID: h.WorkItemID, FromStepID: h.FromStepID, ToStepID: h.ToStepID,
-		TransitionID: h.TransitionID, TriggeredBy: h.TriggeredBy, Reason: h.Reason,
+		TransitionID: h.TransitionID, TriggeredBy: h.TriggeredBy, OnBehalfOf: h.OnBehalfOf, Reason: h.Reason,
 		Timestamp: h.Timestamp,
 	}
 }
 
 func approvalToResponse(a *domain.Approval) approvalResponse {
 	return approvalResponse{
-		ID: a.ID, WorkItemID: a.WorkItemID, StepID: a.StepID, AgentID: a.AgentID,
+		ID: a.ID, WorkItemID: a.WorkItemID, StepID: a.StepID, AgentID: a.AgentID, OnBehalfOf: a.OnBehalfOf,
 		Decision: string(a.Decision), Comment: a.Comment, Timestamp: a.Timestamp,
 	}
 }
@@ -1118,13 +1127,14 @@ func authMethodFromContext(ctx context.Context) string {
 
 // logTransitionFailed logs a refused transition request with its caller.
 // fromStep is empty when unknown.
-func logTransitionFailed(ctx context.Context, input *TransitionWorkItemInput, actor, fromStep string, err error) {
+func logTransitionFailed(ctx context.Context, input *TransitionWorkItemInput, actor, named, fromStep string, err error) {
 	meta := requestMetaFromContext(ctx)
 	log.Warn("work item transition failed",
 		"work_item", input.ID,
 		"transition", input.Body.TransitionID,
 		"from_step", fromStep,
 		"actor", actor,
+		"named_actor", named,
 		"remote_addr", meta.RemoteAddr,
 		"user_agent", meta.UserAgent,
 		"auth_method", authMethodFromContext(ctx),
@@ -1139,16 +1149,16 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Transition a work item to a new step",
 		Tags:        []string{"Transitions"},
 	}, func(ctx context.Context, input *TransitionWorkItemInput) (*WorkItemOutput, error) {
-		actor := resolveActorFromContext(ctx, input.Body.ActorAgentID)
+		actor, named := resolveActorFromContext(ctx, input.Body.ActorAgentID), namedActor(ctx, input.Body.ActorAgentID)
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
-			logTransitionFailed(ctx, input, actor, "", err)
+			logTransitionFailed(ctx, input, actor, named, "", err)
 			return nil, err
 		}
 		fromStep, _ := svc.CurrentStepID(ctx, input.ID)
 		updated, err := svc.TransitionItem(ctx, workflow.TransitionRequest{
 			WorkItemID:   input.ID,
 			TransitionID: input.Body.TransitionID,
-			ActorAgentID: actor,
+			ActorAgentID: named,
 			ActorRoleID:  input.Body.ActorRoleID,
 			Reason:       input.Body.Reason,
 
@@ -1161,7 +1171,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			},
 		})
 		if err != nil {
-			logTransitionFailed(ctx, input, actor, fromStep, err)
+			logTransitionFailed(ctx, input, actor, named, fromStep, err)
 			return nil, mapDomainErr(err)
 		}
 		meta := requestMetaFromContext(ctx)
@@ -1171,6 +1181,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			"from_step", fromStep,
 			"to_step", updated.CurrentStepID,
 			"actor", actor,
+			"named_actor", named,
 			"remote_addr", meta.RemoteAddr,
 			"user_agent", meta.UserAgent,
 			"auth_method", authMethodFromContext(ctx))
@@ -1284,7 +1295,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			updated, err := svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
 				WorkItemID: input.ID,
 				Commit:     *input.Body.Commit,
-				AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
+				AgentID:    namedActor(ctx, input.Body.AgentID),
 				CallerIDs:  callerIDs(ctx),
 				Comment:    input.Body.Comment,
 			})
@@ -1295,7 +1306,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
 			WorkItemID:   input.ID,
-			AgentID:      resolveActorFromContext(ctx, input.Body.AgentID),
+			AgentID:      namedActor(ctx, input.Body.AgentID),
 			CallerID:     callerID(ctx),
 			Comment:      input.Body.Comment,
 			FieldsPatch:  input.Body.FieldsPatch,
@@ -1321,7 +1332,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		updated, err := svc.RejectItem(ctx, workflow.RejectRequest{
 			WorkItemID: input.ID,
-			AgentID:    resolveActorFromContext(ctx, input.Body.AgentID),
+			AgentID:    namedActor(ctx, input.Body.AgentID),
 			CallerID:   callerID(ctx),
 			Comment:    input.Body.Comment,
 			AuthMethod: callerAuthMethod(ctx),

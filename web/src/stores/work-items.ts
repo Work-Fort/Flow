@@ -52,6 +52,8 @@ export interface WorkItemHistoryEntry {
   to_step_id: string;
   transition_id: string;
   triggered_by: string;
+  /** Another actor the client named; not verified. */
+  on_behalf_of?: string;
   reason?: string;
   timestamp: string;
 }

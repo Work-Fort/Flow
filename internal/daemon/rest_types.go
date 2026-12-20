@@ -288,7 +288,8 @@ type historyResponse struct {
 	FromStepID   string    `json:"from_step_id"`
 	ToStepID     string    `json:"to_step_id"`
 	TransitionID string    `json:"transition_id"`
-	TriggeredBy  string    `json:"triggered_by"`
+	TriggeredBy  string    `json:"triggered_by" doc:"Who made the transition: the authenticated caller, or an internal actor"`
+	OnBehalfOf   string    `json:"on_behalf_of,omitempty" doc:"Another actor the client named; not verified"`
 	Reason       string    `json:"reason,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 }
@@ -368,8 +369,8 @@ type TransitionWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
 		TransitionID string `json:"transition_id" doc:"Transition ID, or the transition's key within the item's template" minLength:"1"`
-		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Actor agent ID (defaults to authenticated caller)"`
-		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Actor role ID"`
+		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Only without authentication: the actor. An authenticated caller is always the actor; another name given here is recorded as on_behalf_of."`
+		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Role guards see as actor.role_id. Ignored unless the authenticated caller holds it."`
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition. Required to close an item without publishing."`
 
 		OverrideWorkCheck bool    `json:"override_work_check,omitempty" doc:"Skip the check that the item's branch has commits, and new ones if it was sent back. Requires a reason; refused for the item's own worker."`
@@ -380,7 +381,7 @@ type TransitionWorkItemInput struct {
 type ApproveWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		AgentID string  `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
+		AgentID string  `json:"agent_id,omitempty" doc:"Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of."`
 		Comment string  `json:"comment,omitempty" doc:"Approval comment"`
 		Commit  *string `json:"commit,omitempty" doc:"Full SHA of the linked GitHub PR's current head. Approves that commit for merging while the PR is open, instead of approving a gate step; the item keeps its step. Refused for the item's own worker."`
 		// FieldsPatch is merged onto the item's fields with the approval,
@@ -395,7 +396,7 @@ type ApproveWorkItemInput struct {
 type RejectWorkItemInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		AgentID string `json:"agent_id,omitempty" doc:"Agent ID (defaults to authenticated caller)"`
+		AgentID string `json:"agent_id,omitempty" doc:"Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of."`
 		Comment string `json:"comment,omitempty" doc:"Rejection comment"`
 	}
 }
@@ -660,7 +661,8 @@ type approvalResponse struct {
 	ID         string    `json:"id"`
 	WorkItemID string    `json:"work_item_id"`
 	StepID     string    `json:"step_id"`
-	AgentID    string    `json:"agent_id"`
+	AgentID    string    `json:"agent_id" doc:"Who decided: the authenticated caller"`
+	OnBehalfOf string    `json:"on_behalf_of,omitempty" doc:"Another approver the client named; not verified"`
 	Decision   string    `json:"decision"`
 	Comment    string    `json:"comment,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
