@@ -347,8 +347,11 @@ func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{"key":"peer-worker-key"}`)
 }
 
-func writeLocalSeed(t *testing.T, issuer, peerURL string) string {
+func writeLocalSeed(t *testing.T, issuer, peerURL string, identities ...map[string]any) string {
 	t.Helper()
+	if identities == nil {
+		identities = []map[string]any{}
+	}
 	peer := func(path string) map[string]any {
 		return map[string]any{"base_url": peerURL + path, "admin_key": seedPeerKey, "worker_scopes": []string{"s"}}
 	}
@@ -356,7 +359,7 @@ func writeLocalSeed(t *testing.T, issuer, peerURL string) string {
 		"schema": "workfort.local-seed/v1", "service": "flow", "generated_at": "2026-12-14T00:00:00Z",
 		"oidc":          map[string]any{"issuer": issuer, "jwks_url": issuer + "/jwks", "audience": "workfort-local", "client_id": "workfort-app"},
 		"human":         map[string]any{"sub": seedHumanSub, "username": "localuser", "role": "super_admin"},
-		"identities":    []any{},
+		"identities":    identities,
 		"worker_policy": map[string]any{"principal_prefix": "local-worker-", "role": "local-worker"},
 		"peers":         map[string]any{"sharkfin": peer("/sharkfin/api"), "hive": peer("/hive"), "combine": peer("/combine/api")},
 		"config":        map[string]any{},

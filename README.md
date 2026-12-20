@@ -462,6 +462,18 @@ never reads it in other modes.
   stops startup and stores nothing.
 - The seed's `human.sub` becomes super admin. Workers (`local-worker-*`) may read projects, templates, instances
   and vocabularies, and read and write work items.
+- Each of the seed's `identities` gets its keys and the rights of its role:
+
+  | Role | Rights |
+  |---|---|
+  | `admin` | Everything except changing the policy and agent providers |
+  | `local-worker` | The same as workers |
+  | `agent-runtime` | Only `runtime:agents:write`: start and stop [persistent agents](#persistent-agents). For Hive. |
+
+  An identity with any other role is skipped with a warning in the log, and gets no key and no rights. Invalid or
+  duplicate names and keys stop startup, whatever the role.
+- A seed is only read while the database has no policy. Adding an identity to the seed of an existing install has no
+  effect: create the key and the policy rule in Flow instead.
 - Flags win over stored settings: `--oidc-issuer` replaces all stored sign-in settings, and any
   `--local-<service>-admin-key-file` or `--local-<service>-key-scopes` (or the admin key's environment variable)
   replaces that service's stored peer for minting worker keys.
@@ -492,8 +504,9 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
   `started` or `already_running`, 429 `capacity_exceeded` with `retry_after_seconds` and `Retry-After`, 422
   `not_wakeable` with `error`, and 400 when `agent_id` is not the path's. `POST /v1/runtime/agents/{id}/stop` with
   `{"agent_id": "..."}` stops the container and keeps it; it answers 200 `stopped`, also when the container is stopped
-  or missing. Both need `runtime:agents:write` (grant it to `group:service-hive`; the seed's `admin` identities have
-  it) and answer 404 outside local mode. Neither calls Hive's wake.
+  or missing. Both need `runtime:agents:write` (grant it to `group:service-hive`; the seed roles
+  `agent-runtime`, which has nothing else, and `admin` include it) and answer 404 outside local mode. Neither calls
+  Hive's wake.
 - **What the container gets.** Like a worker: the default agent provider's settings, secret files or sign-in volume,
   the company proxy and certificates, the tools volume, freshly minted service keys (for the
   agent ID), and the daemon's worker env, image and sizing.

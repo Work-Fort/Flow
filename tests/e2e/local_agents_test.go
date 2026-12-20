@@ -333,6 +333,84 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	expect(t, other, http.StatusForbidden, "POST", "/v1/runtime/agents/onboarding/start", json.RawMessage(`{"agent_id":"onboarding"}`), nil)
 }
 
+// TestLocalAgents_SeededAgentRuntimeKey gives Hive a key through the seed. The
+// key may start and stop agents and do nothing else. A seeded identity with a
+// role from the future is skipped.
+func TestLocalAgents_SeededAgentRuntimeKey(t *testing.T) {
+	jwks := harness.StartJWKSStub()
+	defer jwks.Stop()
+	peer := &peerStub{git: http.NotFoundHandler(), sharkfin: http.NotFoundHandler(), mints: map[string]string{}}
+	peerSrv := httptest.NewServer(peer)
+	defer peerSrv.Close()
+	engine, sock := startAgentEngine(t)
+	creds := filepath.Join(t.TempDir(), "creds.json")
+	if err := os.WriteFile(creds, []byte(`{"model":"key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hiveKey, futureKey := "flk_"+strings.Repeat("a1", 32), "flk_"+strings.Repeat("b2", 32)
+	seed := writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL,
+		map[string]any{"username": "newer", "type": "service", "role": "from-the-future", "keys": []string{futureKey}},
+		map[string]any{"username": "hive", "type": "service", "role": "agent-runtime", "keys": []string{hiveKey}})
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("XDG_STATE_HOME="+t.TempDir()),
+		harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=", "--wake-controller=false",
+			"--worker-runtime=local", "--seed-file", seed,
+			"--local-engine-socket", sock, "--local-worker-image", "e2e-agent-image", "--local-model-credentials-file", creds))
+	defer env.Cleanup(t)
+	human := harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "workfort-local", nil))
+	hive := harness.NewClient(env.Daemon.BaseURL(), hiveKey)
+
+	var out runtimeAgentAnswer
+	expect(t, hive, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/start", json.RawMessage(`{"agent_id":"onboarding","wake_spec":{}}`), &out)
+	if c := engine.get("workfort-agent-onboarding"); out.Status != "started" || c == nil || !c.running {
+		t.Fatalf("start: %+v, container %+v", out, c)
+	}
+	expect(t, hive, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/stop", json.RawMessage(`{"agent_id":"onboarding"}`), &out)
+	if c := engine.get("workfort-agent-onboarding"); out.Status != "stopped" || c == nil || c.running {
+		t.Fatalf("stop: %+v, container %+v", out, c)
+	}
+
+	var project, inst, item struct {
+		ID string `json:"id"`
+	}
+	expect(t, human, http.StatusCreated, "POST", "/v1/projects", map[string]any{"name": "app", "channel_name": "app"}, &project)
+	expect(t, human, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "local", "name": "local", "project_id": project.ID,
+	}, &inst)
+	expect(t, human, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{"title": "x"}, &item)
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/v1/projects/" + project.ID, nil},
+		{"POST", "/v1/projects", map[string]any{"name": "other", "channel_name": "other"}},
+		{"GET", "/v1/instances/" + inst.ID + "/items", nil},
+		{"POST", "/v1/instances/" + inst.ID + "/items", map[string]any{"title": "y"}},
+		{"GET", "/v1/items/" + item.ID, nil},
+		{"PATCH", "/v1/items/" + item.ID, map[string]any{"title": "y"}},
+		{"GET", "/v1/policy", nil},
+		{"POST", "/v1/policy/groups/g/members", map[string]any{"principals": []string{"x"}}},
+		{"POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"hive"}, "capabilities": []string{"*"}}},
+		{"GET", "/v1/agent-providers", nil},
+		{"POST", "/v1/agent-providers", map[string]any{"name": "x"}},
+		{"GET", "/v1/keys", nil},
+		{"POST", "/v1/keys", map[string]any{"name": "k", "principal": "hive"}},
+	} {
+		expect(t, hive, http.StatusForbidden, c.method, c.path, c.body, nil)
+	}
+
+	// The skipped identity has no key.
+	expect(t, harness.NewClient(env.Daemon.BaseURL(), futureKey), http.StatusUnauthorized,
+		"POST", "/v1/runtime/agents/onboarding/stop", json.RawMessage(`{"agent_id":"onboarding"}`), nil)
+	logs := string(env.Daemon.Logs())
+	if !strings.Contains(logs, "identities[0].role") {
+		t.Error("the skipped identity was not logged")
+	}
+	if strings.Contains(logs, hiveKey[4:]) || strings.Contains(logs, futureKey[4:]) {
+		t.Error("the log reveals a key")
+	}
+}
+
 // TestLocalAgents_ClusterMode checks that the runtime API does not exist
 // outside local mode.
 func TestLocalAgents_ClusterMode(t *testing.T) {

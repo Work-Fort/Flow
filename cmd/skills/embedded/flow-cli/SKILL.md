@@ -160,6 +160,12 @@ After `key_rejected`, save a new key with `flow providers update <name-or-id> --
 
 Claude subscription sign-ins are refused. To choose a provider per item or instance, see flow-sdlc.
 
+## Seeded keys (local mode)
+
+With `--worker-runtime=local`, the seed file (`--seed-file`) can give services a Flow key. Each entry in `identities` has one role: `admin`, `local-worker`, or `agent-runtime`, which only grants `runtime:agents:write` (start and stop persistent agents with `POST /v1/runtime/agents/{id}/start` and `/stop`; for Hive). An identity with any other role is skipped with a warning in the log and gets no key.
+
+Flow reads a seed only while its database has no policy. On an existing install, editing the seed changes nothing: add the key and a policy rule instead.
+
 ## Schedules (heartbeats)
 
 A schedule wakes an agent (default: you) on a UTC cron expression, an interval or once. Your runner receives the wake on its wake stream and acknowledges it.
