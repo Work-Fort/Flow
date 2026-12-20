@@ -107,6 +107,9 @@ type ChatQuestion struct {
 	For []string
 	// AttachmentIDs are pending uploads shown with the question.
 	AttachmentIDs []string
+	// MediaID, when not empty, is the one of AttachmentIDs that plays inside
+	// the card. A provider that can't play it there posts the card without.
+	MediaID string
 }
 
 // ChatQuestionOption is one option of a ChatQuestion.

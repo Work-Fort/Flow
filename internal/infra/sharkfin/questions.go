@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -22,7 +24,9 @@ var (
 
 // AskQuestion implements domain.ChatQuestions with
 // POST /api/v1/channels/{channel}/ask. Answers arrive as a2ui.responded
-// webhooks to the question author's registered webhooks.
+// webhooks to the question author's registered webhooks. When Sharkfin
+// refuses the card with media, it is posted again without: the file is then
+// shown below the card.
 func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64, int64, error) {
 	type option struct {
 		ID           string `json:"id"`
@@ -36,7 +40,8 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 		AllowOther    bool     `json:"allow_other"`
 		For           []string `json:"for,omitempty"`
 		AttachmentIDs []string `json:"attachment_ids,omitempty"`
-	}{Question: q.Question, Multi: q.Multi, AllowOther: q.AllowOther, For: q.For, AttachmentIDs: q.AttachmentIDs}
+		Media         string   `json:"media,omitempty"`
+	}{Question: q.Question, Multi: q.Multi, AllowOther: q.AllowOther, For: q.For, AttachmentIDs: q.AttachmentIDs, Media: q.MediaID}
 	for _, o := range q.Options {
 		body.Options = append(body.Options, option(o))
 	}
@@ -45,7 +50,14 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 		Seq int64 `json:"seq"`
 	}
 	path := "/api/v1/channels/" + url.PathEscape(q.Channel) + "/ask"
-	if err := a.client.do(ctx, http.MethodPost, path, body, &out); err != nil {
+	err := a.client.do(ctx, http.MethodPost, path, body, &out)
+	// Only a refusal is certain not to have posted the card.
+	if body.Media != "" && errors.Is(err, domain.ErrValidation) {
+		log.Warn("sharkfin refused the card's media; posting it without", "channel", q.Channel, "media", body.Media, "err", err)
+		body.Media = ""
+		err = a.client.do(ctx, http.MethodPost, path, body, &out)
+	}
+	if err != nil {
 		return 0, 0, fmt.Errorf("sharkfin ask in %s: %w", q.Channel, err)
 	}
 	if out.ID == 0 {

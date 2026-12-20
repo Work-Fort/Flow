@@ -16,6 +16,10 @@ const (
 	GateCardOpen       = "open"
 	GateCardResolved   = "resolved"
 	GateCardSuperseded = "superseded"
+
+	// GateCardLatestVideo, in GateCardInput.ItemAttachmentIDs, is the
+	// newest video attached to the item.
+	GateCardLatestVideo = "latest_video"
 )
 
 // GateCardOption is one choice of a gate card.
@@ -35,13 +39,18 @@ type GateCardOption struct {
 // optional: by default Flow posts a single Approve option, with a free-text
 // answer that rejects, to the instance's notify channel.
 type GateCardInput struct {
-	Channel       string           `json:"channel,omitempty"`
-	Question      string           `json:"question,omitempty"`
-	Options       []GateCardOption `json:"options,omitempty"`
-	AllowOther    *bool            `json:"allow_other,omitempty"`
-	OtherAction   string           `json:"other_action,omitempty"`
-	For           []string         `json:"for,omitempty"`
-	AttachmentIDs []string         `json:"attachment_ids,omitempty"`
+	Channel     string           `json:"channel,omitempty"`
+	Question    string           `json:"question,omitempty"`
+	Options     []GateCardOption `json:"options,omitempty"`
+	AllowOther  *bool            `json:"allow_other,omitempty"`
+	OtherAction string           `json:"other_action,omitempty"`
+	For         []string         `json:"for,omitempty"`
+	// AttachmentIDs are Sharkfin attachments. The first video among them and
+	// ItemAttachmentIDs plays inside the card.
+	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	// ItemAttachmentIDs are attachments of the work item itself, or
+	// GateCardLatestVideo.
+	ItemAttachmentIDs []string `json:"item_attachment_ids,omitempty"`
 }
 
 // GateCard is a Sharkfin question card whose answer approves or rejects a

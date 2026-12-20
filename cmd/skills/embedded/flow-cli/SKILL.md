@@ -45,6 +45,7 @@ flow approve <item-id> --comment "Verified tests"
 flow approve <item-id> --commit <full-sha>  # approve the new head of the open GitHub PR after pushes; the item keeps its step
 flow reject <item-id> --comment "Needs rebase"
 flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them
+flow items gate-card <item-id> --item-attachment latest_video  # show the item's newest video inside the card; or an att_... of the item. --attachment takes Sharkfin attachments
 flow items gate-cards <item-id>        # the item's gate cards and who resolved them
 flow policy show                       # policy:read
 flow policy groups add-member <group> <principal>   # policy:operate
@@ -106,6 +107,8 @@ flow instances get <instance> --json                       # shows the current r
 - `create_item` with another `instance` needs this instance's key in that instance's `accepts_items_from` (set it with `flow config apply`).
 
 A rule runs at most once per event, in the background, as `system:instance:<key>`. It does not run for items created before it was added, nor for events it caused itself. A failed run posts a notice to the instance's channel (`failure_notice` sets the text).
+
+`gate_card` shows files with `attachment_ids` (Sharkfin attachments) and `item_attachment_ids` (attachments of the item; `["latest_video"]` is its newest video). The first video plays inside the card. A missing or too large one fails the run, without a card.
 
 To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
 

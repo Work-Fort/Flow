@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
@@ -1340,6 +1341,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Description:   "The answer is applied as the responder's approval or rejection, so the gate's guards and approver checks apply to the responder. Earlier open cards of the item at the step are superseded.",
 		Tags:          []string{"Approvals"},
 		DefaultStatus: http.StatusCreated,
+		Middlewares:   huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *CreateGateCardInput) (*GateCardOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
@@ -1347,11 +1349,14 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		req := workflow.CreateGateCardRequest{
 			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,
 			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For,
-			AttachmentIDs: input.Body.AttachmentIDs, Actor: resolveActorFromContext(ctx, ""),
+			AttachmentIDs: input.Body.AttachmentIDs, ItemAttachmentIDs: input.Body.ItemAttachmentIDs,
+			Actor: resolveActorFromContext(ctx, ""),
 		}
 		for _, o := range input.Body.Options {
 			req.Options = append(req.Options, domain.GateCardOption(o))
 		}
+		// Copying a clip may take longer than the server's timeouts.
+		extendDeadlines(ctx, workflow.GateCardBudget+10*time.Second)
 		card, err := svc.CreateGateCard(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
