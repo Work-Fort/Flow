@@ -218,6 +218,9 @@ const (
 	// activity for the rule's After, or whose worker exited and was not
 	// started again.
 	TriggerItemStale = "item.stale"
+	// TriggerHiveModelIssue fires once per Hive model issue: a model that
+	// agents or teams use and an account no longer offers. It has no item.
+	TriggerHiveModelIssue = "hive.model_issue"
 )
 
 // DefaultIdleFloor is the floor of instance.idle rules that set none: they
@@ -239,7 +242,7 @@ var (
 		TriggerReleaseReady, TriggerReleaseFailed, TriggerIssueOpened,
 		TriggerItemCreated, TriggerItemEnteredStep, TriggerItemLeftStep,
 		TriggerGateApproved, TriggerGateRejected, TriggerSchedule,
-		TriggerInstanceIdle, TriggerItemUnblocked, TriggerItemStale,
+		TriggerInstanceIdle, TriggerItemUnblocked, TriggerItemStale, TriggerHiveModelIssue,
 	}
 	RuleTriggerFamilies = []string{"upstream.pull_request.", "upstream.ci."}
 )
