@@ -233,9 +233,9 @@ func TestNexusJobsSkill_FollowedLiterally(t *testing.T) {
 		t.Fatalf("messages = %d, want only the result after %d", got, messages)
 	}
 
-	// Fields that are not non-empty strings are refused; sync does not help,
+	// Fields that are missing or not strings are refused; sync does not help,
 	// the way through failed does.
-	for _, bad := range []string{"", `"script": 3, `, `"script": "", `} {
+	for _, bad := range []string{"", `"script": 3, `} {
 		newItem(strings.Replace(createBlock, `"script": "scripts/intro.md", `, bad, 1))
 		waitFor("the job that cannot be built", "stp_nb_building", "submit_failed")
 		eventually(t, "the missing field", func() bool {

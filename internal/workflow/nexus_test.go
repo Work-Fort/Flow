@@ -782,6 +782,56 @@ func TestNexus_MissingFieldFailsTheSubmit(t *testing.T) {
 	}
 }
 
+func TestNexus_EmptyFieldIsSubmitted(t *testing.T) {
+	f := newNexusFixture(t, `{"job":{"build":{"params":{"takes":"{{field.takes}}"}}},"on_success":"build_ok"}`)
+	f.item.Fields = json.RawMessage(`{"takes":""}`)
+	if err := f.store.UpdateWorkItem(context.Background(), f.item); err != nil {
+		t.Fatal(err)
+	}
+	f.move(t, "trn_start")
+	if len(f.nexus.submitted) != 1 {
+		t.Fatalf("submitted = %v, job = %+v", f.nexus.submitted, f.job(t, "flow-wi_abc123-1"))
+	}
+	build, _ := f.nexus.submitted[0]["build"].(map[string]any)
+	params, _ := build["params"].(map[string]any)
+	if takes, ok := params["takes"]; !ok || takes != "" {
+		t.Fatalf("build = %v", build)
+	}
+}
+
+func TestExpandNexusValue_Fields(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, in, want string
+		fails                  bool
+	}{
+		{name: "text", fields: `{"takes":"1,2"}`, in: "{{field.takes}}", want: "1,2"},
+		{name: "text is trimmed", fields: `{"takes":" 1,2 "}`, in: "{{field.takes}}", want: "1,2"},
+		{name: "empty", fields: `{"takes":""}`, in: "{{field.takes}}", want: ""},
+		{name: "empty inside text", fields: `{"takes":""}`, in: "takes={{ field.takes }};", want: "takes=;"},
+		{name: "blank", fields: `{"takes":"  "}`, in: "{{field.takes}}", want: "  "},
+		{name: "missing", fields: `{"other":""}`, in: "{{field.takes}}", fails: true},
+		{name: "no fields", fields: ``, in: "{{field.takes}}", fails: true},
+		{name: "null", fields: `{"takes":null}`, in: "{{field.takes}}", fails: true},
+		{name: "number", fields: `{"takes":3}`, in: "{{field.takes}}", fails: true},
+		{name: "bool", fields: `{"takes":false}`, in: "{{field.takes}}", fails: true},
+		{name: "list", fields: `{"takes":[]}`, in: "{{field.takes}}", fails: true},
+		{name: "empty then missing", fields: `{"other":""}`, in: "{{field.other}}{{field.takes}}", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := expandNexusValue(tc.in, &domain.WorkItem{ID: "wi_x", Fields: json.RawMessage(tc.fields)})
+			if tc.fails {
+				if err == nil || !strings.Contains(err.Error(), `no string field "takes"`) {
+					t.Fatalf("got %q, err = %v", got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestNexus_ChatFailureIsRetried(t *testing.T) {
 	f := newNexusFixture(t, `{"job":{"steps":[]},"on_success":"build_ok"}`)
 	f.svc.nexus.retryDelays = []time.Duration{0}
