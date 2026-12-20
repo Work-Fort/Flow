@@ -134,6 +134,9 @@ drive, including another project's secrets.
   fails with 403. At startup, Flow logs a warning for each stored config it would refuse.
 - With drives listed, Flow looks up each drive in Nexus before it clones it, so its Nexus identity must be allowed to
   read drives. A drive whose lookup fails is never cloned.
+- `share:<name>/*=<project ID>` allows every account folder of a parent share (see below), and
+  `share:<name>/<account>=<project ID>` a single one. The two add up. An entry for `<name>` alone allows none of its
+  folders.
 - Images, networks and the choice of node are not limited. The setting has no effect on local workers.
 
 #### Quota-aware routing
@@ -161,7 +164,8 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 4. Of the credential shares only the chosen one is mounted. A candidate's share is
    `credential_source_shares[<credential_ref>]` from the `runtime` config, else the daemon's
    `--nexus-credential-source-shares` entry (`<credential_ref>=<share>,...`), else for `credential_source: auth_share`
-   the `credential_ref` itself, else none; an entry of `""` in the `runtime` config means none. The credential shares
+   the account's folder of `--nexus-auth-parent-share` if that is set (see below) or the share named like the
+   `credential_ref`, else none; an entry of `""` in the `runtime` config means none. The credential shares
    of the other candidates are dropped from the base shares: `routing_shares` from the `runtime` config, else the
    daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `--nexus-worker-shares`.
    Candidates whose share `--worker-resource-projects` refuses are skipped; `--nexus-routing-shares` stay allowed
@@ -179,6 +183,46 @@ when every candidate is used up, it waits as above; once the wait ends every can
 {"routing_agent": "flow-dev", "image_by_runtime": {"native": "ghcr.io/work-fort/adjutant-native:v0.57.0"},
  "credential_source_shares": {"openrouter": "openrouter-key"}}
 ```
+
+##### Accounts without setup: one parent share
+
+By default each `auth_share` account needs a Nexus share of its own. With `--nexus-auth-parent-share <share>`
+(`FLOW_NEXUS_AUTH_PARENT_SHARE`, off by default) Flow asks Nexus for `<share>/<credential_ref>` instead: only the chosen
+account's folder of one share that is set up once. An account added in Hive then works without any change here.
+
+The share needs subfolder mounts, so use it only with a Nexus that supports `allow_subpaths`. On each Nexus host:
+
+```yaml
+host_shares:
+  - name: workfort-auth
+    host_path: /srv/workfort/auth            # the keeper writes <credential_ref>/access-token
+    container_path: /run/workfort-auth       # workers read /run/workfort-auth/<credential_ref>/access-token
+    read_only: true
+    allow_subpaths: true
+    subpaths_only: true
+```
+
+and for Flow:
+
+```sh
+--nexus-auth-parent-share workfort-auth
+--nexus-credential-source-shares "claude=workfort-auth-claude"                        # accounts that keep their own share
+--worker-resource-projects "share:workfort-auth/*=prj_a,share:workfort-auth/acct=prj_b"  # only if you limit shares
+```
+
+- **Before you switch it on, map every account that needs a writable or differently named share.** It applies to every
+  `auth_share` candidate without an entry in `credential_source_shares` or `--nexus-credential-source-shares`, also to
+  those that so far used the share named like their `credential_ref`. Existing entries keep working unchanged.
+- A `credential_ref` must match `^[a-z0-9][a-z0-9._-]*$` and have at most 128 characters. Other candidates are skipped
+  with a warning in Flow's log.
+- The parent share itself is never mounted, even if a share list names it, and neither are the folders of accounts that
+  were not chosen.
+- **Not signed in yet.** If the folder does not exist, or the worker exits with code 77, Flow starts the worker on the
+  next candidate, from a fresh workspace. Without one, the item waits (`waiting_for_sign_in`) with one notice
+  that names the accounts. Flow cannot see a sign-in, so afterwards run `flow items worker restart <item>`. Every 15
+  minutes Flow asks Hive whether there is another account by now; it does not try the same one again by itself.
+- **Set up wrongly.** Anything else Nexus has against the share, such as a missing `allow_subpaths`, an unknown share or
+  a symlink that leads outside it, fails the start with Nexus's reason, like any other start error.
 
 `"routing": false` turns routing off for an instance. Without `--hive-url`, workers start as before.
 

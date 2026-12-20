@@ -50,6 +50,22 @@ func TestMetrics_WorkerExitCountedOnce(t *testing.T) {
 	m.want(t, "exit ins_wk "+domain.WorkerExitReason255)
 }
 
+// A worker whose account needs a sign-in is counted too, with and without
+// another candidate to move on to.
+func TestMetrics_SignInExitCountedOnce(t *testing.T) {
+	f, _ := newParentShareFixture(t, `{}`, "a", "b")
+	m := &recordingMetrics{}
+	f.svc.WithMetrics(m)
+	exit := "exit ins_wk " + domain.WorkerExitReasonSignInRejected
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	f.die("wi_a", domain.WorkerExitSignInRejected)
+	f.svc.SweepWorkerLiveness(context.Background())
+	m.want(t, exit)
+	f.die("wi_a", domain.WorkerExitSignInRejected)
+	f.svc.SweepWorkerLiveness(context.Background())
+	m.want(t, exit, exit)
+}
+
 func TestMetrics_RuleRuns(t *testing.T) {
 	f := newRulesFixture(t)
 	m := &recordingMetrics{}

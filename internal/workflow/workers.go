@@ -87,6 +87,10 @@ type WorkerDefaults struct {
 	// share holding it (--nexus-credential-source-shares); an instance's
 	// runtime.credential_source_shares entry for the same ref wins.
 	CredentialSourceShares map[string]string
+	// AuthParentShare holds one folder per account (--nexus-auth-parent-share).
+	// An auth_share candidate without an entry in either map gets only its
+	// folder <AuthParentShare>/<credential_ref>. Empty: off.
+	AuthParentShare string
 	domain.WorkerSizing
 }
 
@@ -136,8 +140,9 @@ type runtimeInstanceConfig struct {
 	// runtime.
 	ImageByRuntime map[string]string `json:"image_by_runtime,omitempty"`
 	// CredentialSourceShares maps a candidate's credential_ref to the host
-	// share holding it. Without an entry an auth_share candidate's share is
-	// its credential_ref, and a secret candidate gets no share.
+	// share holding it. Without an entry an auth_share candidate's share is its
+	// folder of the daemon's AuthParentShare, else its credential_ref, and a secret
+	// candidate gets no share.
 	CredentialSourceShares map[string]string `json:"credential_source_shares,omitempty"`
 	// RoutingShares, when non-nil, replaces Shares for routed workers. Either
 	// way the credential shares of candidates that were not chosen are left
@@ -384,7 +389,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
 		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
-		ExcludedCandidates: spec.ExcludedCandidates,
+		ExcludedCandidates: spec.ExcludedCandidates, SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}
@@ -456,7 +461,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 	err := remove(ctx, rec.WorkItemID, rec.NodeURL)
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
-	if rec.KeepWorkspace {
+	if rec.KeepWorkspace && s.workers.releaser != nil {
 		payload["workspace_kept"] = true
 	}
 	if transitionID != "" {
@@ -654,6 +659,9 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	for i := range shares {
 		shares[i] = strings.TrimSpace(shares[i])
 	}
+	if d.AuthParentShare != "" { // it would give the worker every account
+		shares = slices.DeleteFunc(shares, func(sh string) bool { return sh == d.AuthParentShare })
+	}
 	image = cmp.Or(strings.TrimSpace(cfg.Image), image)
 	allowLiveMaster := cfg.AllowLiveMaster == nil || *cfg.AllowLiveMaster
 	spec := domain.WorkerSpec{
@@ -717,6 +725,17 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
+	if errors.Is(err, domain.ErrCredentialShareRefused) {
+		refused := err
+		spec.SignInShares = addShare(spec.SignInShares, spec.CredentialShare)
+		q, qerr := s.putQueuedSpawn(ctx, spec, nil)
+		if qerr == nil {
+			s.noteRefusedAccount(ctx, inst, spec, transitionID, refused)
+			_ = s.attemptQueuedSpawn(ctx, q) // the next candidate, if any
+			return
+		}
+		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
+	}
 	if errors.Is(err, domain.ErrWorkerCapacity) || errors.Is(err, domain.ErrRemoteDeviceBusy) {
 		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
 		if qerr == nil {

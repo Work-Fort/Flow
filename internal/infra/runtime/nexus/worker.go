@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -104,7 +106,9 @@ func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (
 // from fresh state. Partial progress is rolled back on failure. When nodes refuse
 // because they are at their VM limit and no other node can host the worker, the
 // error is a *domain.WorkerCapacityError. A share or drive that the project may
-// not use is refused with ErrPermissionDenied before anything is created.
+// not use is refused with ErrPermissionDenied before anything is created. When the
+// folder of spec.CredentialShare is missing on a node and no other one hosts the
+// worker, the error wraps ErrCredentialShareRefused.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
@@ -154,7 +158,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 
-	var lastErr, fullErr error
+	var lastErr, fullErr, refusedErr error
 	var full []string
 	for _, node := range candidates {
 		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName)
@@ -164,6 +168,11 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		if errors.Is(err, domain.ErrWorkerCapacity) {
 			full, fullErr = append(full, node), err
 			log.Debug("nexus worker placement: node at its vm limit", "node", node)
+			continue
+		}
+		if errors.Is(err, domain.ErrCredentialShareRefused) {
+			refusedErr = err
+			log.Debug("nexus worker placement: credential folder missing", "node", node, "err", err)
 			continue
 		}
 		// Skip nodes that are unreachable, have VMs disabled, or do not hold
@@ -178,6 +187,9 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 			err = fmt.Errorf("%w: %w", err, domain.ErrRuntimeUnavailable)
 		}
 		return domain.WorkerHandle{}, err
+	}
+	if refusedErr != nil {
+		return domain.WorkerHandle{}, refusedErr
 	}
 	if len(full) > 0 {
 		return domain.WorkerHandle{}, &domain.WorkerCapacityError{Nodes: full, Err: fullErr}
@@ -247,6 +259,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		if len(spec.RemoteDevices) > 0 {
 			err = RemoteDeviceError(err)
 		}
+		err = credentialShareError(err, spec.CredentialShare)
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("create worker vm: %w", err))
 	}
 	// Rollback runs newest-first, so the (never-started) VM is deleted
@@ -264,7 +277,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.ID+"/start", nil, nil); err != nil {
-		return domain.WorkerHandle{}, rollback(fmt.Errorf("start worker vm: %w", err))
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("start worker vm: %w", credentialShareError(err, spec.CredentialShare)))
 	}
 
 	d.recordVMNode(vm.ID, node)
@@ -276,6 +289,23 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		h.RemoteDevices = remoteDeviceLeases(vm.RemoteDevices, spec.RemoteDevices)
 	}
 	return h, nil
+}
+
+// credentialShareError marks err as ErrCredentialShareRefused when Nexus answered
+// that the account's folder does not exist. Everything else Nexus can say about
+// the share, such as a parent without allow_subpaths, is a setup mistake that no
+// sign-in fixes, and stays as it is.
+func credentialShareError(err error, share string) error {
+	_, folder, ok := strings.Cut(share, "/")
+	if !ok || statusCode(err) != http.StatusBadRequest {
+		return err
+	}
+	missing := regexp.MustCompile(`host share "` + regexp.QuoteMeta(share) + `": directory "[^"]*/` + regexp.QuoteMeta(folder) + `" does not exist`)
+	// The message is part of a JSON body, with its quotes escaped.
+	if !missing.MatchString(strings.ReplaceAll(err.Error(), `\"`, `"`)) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", domain.ErrCredentialShareRefused, err)
 }
 
 // workerStop is how every worker VM is stopped.

@@ -29,7 +29,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			"last_exit_code": exit, "exit_reason": "oom", "saved_log": map[string]any{"available": true, "worker_ended": "crashed", "saved_at": "2026-12-15T10:25:00Z"},
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait" && r.URL.Query().Get("instance_id") != "ins_noprov":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers" && r.URL.Query().Get("instance_id") != "ins_wait" && r.URL.Query().Get("instance_id") != "ins_noprov" && r.URL.Query().Get("instance_id") != "ins_signin":
 			_ = json.NewEncoder(w).Encode([]any{worker})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker":
 			_ = json.NewEncoder(w).Encode(worker)
@@ -57,6 +57,9 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		case r.Method == http.MethodGet && r.URL.RequestURI() == "/v1/workers?instance_id=ins_noprov":
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"work_item_id": "wi_p", "state": "waiting_for_provider",
 				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "last_error": "no agent provider is set up"}}})
+		case r.Method == http.MethodGet && r.URL.RequestURI() == "/v1/workers?instance_id=ins_signin":
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"work_item_id": "wi_s", "state": "waiting_for_sign_in", "last_exit_code": exit,
+				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "last_error": "account `a` needs a sign-in"}}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_none/worker":
 			worker["work_item_id"] = "wi_none"
 			worker["saved_log"] = map[string]any{"available": false, "worker_ended": "normal", "error": "the runtime returned an empty log"}
@@ -179,6 +182,14 @@ func TestCLI_WorkerWaitsForProvider(t *testing.T) {
 	srv, tok, _ := newWorkersTestServer(t)
 	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_noprov")
 	if err != nil || !strings.Contains(out, "waiting_for_provider") || !strings.Contains(out, "no agent provider is set up") || strings.Contains(out, "VM limit") {
+		t.Fatalf("list = %q, %v", out, err)
+	}
+}
+
+func TestCLI_WorkerWaitsForSignIn(t *testing.T) {
+	srv, tok, _ := newWorkersTestServer(t)
+	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_signin")
+	if err != nil || !strings.Contains(out, "account `a` needs a sign-in") || strings.Contains(out, "exit 137") {
 		t.Fatalf("list = %q, %v", out, err)
 	}
 }

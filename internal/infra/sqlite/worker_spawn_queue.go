@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for, keep_workspace, excluded_candidates"
+const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for, keep_workspace, excluded_candidates, sign_in_shares"
 
 // PutQueuedSpawn inserts or replaces the record for a work item.
 func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error {
@@ -23,17 +23,22 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
+	signIn, err := marshalExcluded(q.SignInShares)
+	if err != nil {
+		return fmt.Errorf("put queued spawn: %w", err)
+	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO worker_spawn_queue (`+queuedSpawnCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (work_item_id) DO UPDATE SET
 			instance_id = excluded.instance_id, nodes = excluded.nodes,
 			token = excluded.token, queued_at = excluded.queued_at,
 			attempts = excluded.attempts, last_error = excluded.last_error,
 			next_retry_at = excluded.next_retry_at, notified = excluded.notified,
 			waiting_for = excluded.waiting_for, keep_workspace = excluded.keep_workspace,
-			excluded_candidates = excluded.excluded_candidates`,
-		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded)
+			excluded_candidates = excluded.excluded_candidates,
+			sign_in_shares = excluded.sign_in_shares`,
+		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, signIn)
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -42,8 +47,8 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 
 func scanQueuedSpawn(row interface{ Scan(...any) error }) (*domain.QueuedSpawn, error) {
 	var q domain.QueuedSpawn
-	var nodes, excluded string
-	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor, &q.KeepWorkspace, &excluded)
+	var nodes, excluded, signIn string
+	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor, &q.KeepWorkspace, &excluded, &signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +58,11 @@ func scanQueuedSpawn(row interface{ Scan(...any) error }) (*domain.QueuedSpawn, 
 	if excluded != "" {
 		if err := json.Unmarshal([]byte(excluded), &q.ExcludedCandidates); err != nil {
 			return nil, fmt.Errorf("decode excluded candidates: %w", err)
+		}
+	}
+	if signIn != "" {
+		if err := json.Unmarshal([]byte(signIn), &q.SignInShares); err != nil {
+			return nil, fmt.Errorf("decode sign-in shares: %w", err)
 		}
 	}
 	return &q, nil
@@ -100,10 +110,14 @@ func (s *Store) UpdateQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) er
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
+	signIn, err := marshalExcluded(q.SignInShares)
+	if err != nil {
+		return fmt.Errorf("update queued spawn: %w", err)
+	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?, excluded_candidates = ?
+		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?, excluded_candidates = ?, sign_in_shares = ?
 		WHERE work_item_id = ? AND token = ?`,
-		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), excluded, q.WorkItemID, q.Token)
+		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), excluded, signIn, q.WorkItemID, q.Token)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
@@ -126,7 +140,7 @@ func (s *Store) DeleteQueuedSpawnToken(ctx context.Context, workItemID, token st
 	return nil
 }
 
-// marshalExcluded stores a missing list as an empty one.
+// marshalExcluded encodes a list of strings; it stores a missing list as an empty one.
 func marshalExcluded(ids []string) (string, error) {
 	if ids == nil {
 		ids = []string{}

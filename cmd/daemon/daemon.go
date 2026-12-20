@@ -71,7 +71,7 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
 	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
 	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached to ephemeral worker VMs, unless the instance's runtime config lists its own (read-only or writable is set on the share in Nexus)")
-	flags.String(workerResourcesKey, "", "Limit which projects may use a Nexus share or drive for their workers: comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries. Once a drive is listed, every project may only use the drives listed for it; the same goes for shares (empty: no limits)")
+	flags.String(workerResourcesKey, "", "Limit which projects may use a Nexus share or drive for their workers: comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries. Once a drive is listed, every project may only use the drives listed for it; the same goes for shares. share:<name>/*=<project ID> allows every account folder of a parent share (empty: no limits)")
 	flags.Duration("nexus-teardown-reconcile-interval", workflow.DefaultTeardownReconcileInterval, "How often to retry outstanding ephemeral worker teardowns")
 	flags.String("nexus-network", "", "Nexus virtual network (ID or name) for ephemeral worker VMs (empty uses the default bridge)")
 	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
