@@ -44,11 +44,11 @@ func TestInstanceStatusNeedsWorkItemRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	run := &domain.RuleRun{InstanceID: "ins_s", RuleKey: "r", EventID: "e1", Trigger: "item.created", Status: domain.RuleRunPending}
+	run := &domain.RuleRun{InstanceID: "ins_s", RuleKey: "r", EventID: "item.created:wi_s", Trigger: "item.created", Status: domain.RuleRunPending}
 	if ok, err := store.ClaimRuleRun(ctx, run, nil); err != nil || !ok {
 		t.Fatalf("claim run: %v %v", ok, err)
 	}
-	run.Status, run.ItemIDs = domain.RuleRunSucceeded, []string{"wi_s"}
+	run.Status, run.ItemIDs, run.Error = domain.RuleRunFailed, []string{"wi_s"}, "wi_s could not be moved"
 	if err := store.FinishRuleRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -124,10 +124,10 @@ func TestInstanceStatusNeedsWorkItemRead(t *testing.T) {
 		}
 		return out
 	}
-	if r := runs("both"); len(r) != 1 || len(r[0].ItemIDs) != 1 {
+	if r := runs("both"); len(r) != 1 || len(r[0].ItemIDs) != 1 || r[0].EventID == "" || r[0].Error == "" {
 		t.Errorf("caller with both: %+v", r)
 	}
-	if r := runs("inst-only"); len(r) != 1 || len(r[0].ItemIDs) != 0 {
+	if r := runs("inst-only"); len(r) != 1 || r[0].RuleKey != "r" || len(r[0].ItemIDs) != 0 || r[0].EventID != "" || r[0].Error != "" {
 		t.Errorf("instance:read only: %+v", r)
 	}
 }
