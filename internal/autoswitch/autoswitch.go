@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package autoswitch moves agents that allow it to the first account on their
+// list that has quota, and wakes them once the switch is done (#hive#852).
+//
+// Allot says how much each account has left and when it resets; Hive lists
+// the agents with auto switch on and switches one agent at a time with its
+// account rollout. Allot sends no events, so the rule reads the state again on
+// every pass. An account counts as usable when its reading is fresh and has at
+// least MinPercent left, or when its window has reset since that reading: a
+// paused account is not read again until someone uses it (#hive#848).
+package autoswitch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+)
+
+// Modes of the rule.
+const (
+	ModeOff    = "off"
+	ModeDryRun = "dry-run"
+	ModeOn     = "on"
+)
+
+// ParseMode checks a --auto-switch value; empty is off.
+func ParseMode(s string) (string, error) {
+	switch m := strings.TrimSpace(s); m {
+	case "", ModeOff:
+		return ModeOff, nil
+	case ModeDryRun, ModeOn:
+		return m, nil
+	default:
+		return "", fmt.Errorf("auto switch: %q is not off, dry-run or on", s)
+	}
+}
+
+// Pool is what Allot says of one account.
+type Pool struct {
+	Provider string
+	Account  string
+	Fresh    bool
+	// Remaining is the percent left in the account's tightest window.
+	Remaining float64
+	// ReadAt is when the reading was taken.
+	ReadAt time.Time
+	// ResetsAt is the reset of the primary window, if it is running.
+	ResetsAt *time.Time
+}
+
+// PoolReader reads Allot's pools.
+type PoolReader interface {
+	Pools(ctx context.Context) ([]Pool, error)
+}
+
+// Agent is an agent with auto switch on, as Hive lists it.
+type Agent struct {
+	ID   string
+	Name string
+	// Account and Model are what the agent runs on now.
+	Account string
+	Model   string
+	// Accounts are the accounts it may run on, best first.
+	Accounts []Choice
+	// Switching is true while a rollout is switching the agent.
+	Switching bool
+}
+
+// Choice is one listed account. Usable is false when Hive can't switch the
+// agent to it, for example because its credential isn't mounted.
+type Choice struct {
+	Account string
+	Model   string
+	Usable  bool
+}
+
+// ErrBusy means another rollout is running; Flow tries again later.
+var ErrBusy = errors.New("another rollout is running")
+
+// Switcher is Hive.
+type Switcher interface {
+	ListAutoSwitchAgents(ctx context.Context) ([]Agent, error)
+	// StartSwitch starts one rollout that switches agents to account and
+	// model (empty: Hive's choice). It returns the rollout's ID, or ErrBusy.
+	StartSwitch(ctx context.Context, account, model string, agents []string) (string, error)
+	// SwitchFinished reports whether the rollout has ended, however it ended.
+	// Flow then reads each agent's account to see whether it moved.
+	SwitchFinished(ctx context.Context, rolloutID string) (bool, error)
+}
+
+// Waker queues a wake with a prompt for an agent.
+type Waker interface {
+	Wake(ctx context.Context, agentID, name, prompt string) error
+}
+
+// Poster posts one line in a chat channel.
+type Poster interface {
+	Post(ctx context.Context, channel, content string) error
+}
+
+// Config of the Service.
+type Config struct {
+	Mode       string
+	Pools      PoolReader
+	Switcher   Switcher
+	Waker      Waker
+	Poster     Poster
+	Channel    string
+	MinPercent float64
+	// MaxTries is how often one switch is tried per reset.
+	MaxTries int
+	Interval time.Duration
+	Now      func() time.Time
+}
+
+// Service runs the rule.
+type Service struct {
+	cfg Config
+
+	mu sync.Mutex
+	// run is the rollout Flow started and is waiting for.
+	run *rollout
+	// tries counts failed switches by agent and reset.
+	tries map[string]int
+	// told are the decisions already posted (dry run, give-ups).
+	told map[string]bool
+}
+
+type rollout struct {
+	id      string
+	account string
+	// agents are the switched agents with their try keys.
+	agents map[string]string
+}
+
+// New builds a Service; it fills in defaults.
+func New(cfg Config) *Service {
+	if cfg.MinPercent <= 0 {
+		cfg.MinPercent = 10
+	}
+	if cfg.MaxTries <= 0 {
+		cfg.MaxTries = 3
+	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = 2 * time.Minute
+	}
+	if cfg.Channel == "" {
+		cfg.Channel = "workfort"
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Service{cfg: cfg, tries: map[string]int{}, told: map[string]bool{}}
+}
+
+// Run passes every Interval until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	log.Info("auto switch enabled", "mode", s.cfg.Mode, "interval", s.cfg.Interval, "min_percent", s.cfg.MinPercent)
+	t := time.NewTicker(s.cfg.Interval)
+	defer t.Stop()
+	for {
+		s.Pass(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// usable reports whether p may take agents, and the key of its current reset
+// period, which tells resets apart.
+func (s *Service) usable(p Pool, now time.Time) (bool, string) {
+	key := p.Account
+	if p.ResetsAt != nil {
+		key += "@" + p.ResetsAt.UTC().Format(time.RFC3339)
+	}
+	if p.ResetsAt != nil && !p.ResetsAt.After(now) && p.ReadAt.Before(*p.ResetsAt) {
+		return true, key
+	}
+	return p.Fresh && p.Remaining >= s.cfg.MinPercent, key
+}
+
+// Target returns the choice a should run on, the key of its reset period
+// and whether there is one.
+func (s *Service) Target(a Agent, pools map[string]Pool, now time.Time) (Choice, string, bool) {
+	for _, c := range a.Accounts {
+		p, ok := pools[c.Account]
+		if !ok || !c.Usable {
+			continue
+		}
+		if ok, key := s.usable(p, now); ok {
+			return c, key, true
+		}
+	}
+	return Choice{}, "", false
+}
+
+type group struct{ account, model string }
+
+// Pass finishes the running rollout, then starts the next one if any agent
+// should move. Only one rollout runs at a time, for the agents of one account
+// and model.
+func (s *Service) Pass(ctx context.Context) {
+	if s.cfg.Mode != ModeOn && s.cfg.Mode != ModeDryRun {
+		return
+	}
+	s.mu.Lock()
+	run := s.run
+	s.mu.Unlock()
+	if run != nil {
+		done, err := s.cfg.Switcher.SwitchFinished(ctx, run.id)
+		if err != nil {
+			log.Warn("auto switch: can't read the rollout", "rollout", run.id, "err", err)
+			return
+		}
+		if !done {
+			return
+		}
+	}
+	agents, err := s.cfg.Switcher.ListAutoSwitchAgents(ctx)
+	if err != nil {
+		log.Warn("auto switch: can't list agents in Hive; nothing is switched", "err", err)
+		return
+	}
+	if run != nil {
+		s.settle(ctx, run, agents)
+	}
+	list, err := s.cfg.Pools.Pools(ctx)
+	if err != nil {
+		log.Warn("auto switch: can't read Allot; nothing is switched", "err", err)
+		return
+	}
+	pools := make(map[string]Pool, len(list))
+	for _, p := range list {
+		pools[p.Account] = p
+	}
+	now := s.cfg.Now()
+	groups := map[group][]string{}
+	keys := map[string]string{}
+	var order []group
+	for _, a := range agents {
+		c, key, ok := s.Target(a, pools, now)
+		if !ok || c.Account == a.Account || a.Switching {
+			continue
+		}
+		tk := a.ID + "|" + key
+		s.mu.Lock()
+		tries := s.tries[tk]
+		s.mu.Unlock()
+		if tries >= s.cfg.MaxTries {
+			continue
+		}
+		if s.cfg.Mode == ModeDryRun {
+			s.tellOnce(ctx, "dry|"+tk, fmt.Sprintf("Auto switch (dry run): would switch %s from `%s` to `%s`.", agentName(a), a.Account, c.Account))
+			continue
+		}
+		g := group{c.Account, c.Model}
+		if _, seen := groups[g]; !seen {
+			order = append(order, g)
+		}
+		groups[g] = append(groups[g], a.ID)
+		keys[a.ID] = tk
+	}
+	if len(order) == 0 {
+		return
+	}
+	g := order[0]
+	ids := groups[g]
+	id, err := s.cfg.Switcher.StartSwitch(ctx, g.account, g.model, ids)
+	if errors.Is(err, ErrBusy) {
+		log.Info("auto switch: another rollout is running; trying again later", "account", g.account)
+		return
+	}
+	if err != nil {
+		for _, a := range ids {
+			s.failed(ctx, a, g.account, keys[a], err.Error())
+		}
+		return
+	}
+	log.Info("auto switch: rollout started", "rollout", id, "account", g.account, "model", g.model, "agents", ids)
+	r := &rollout{id: id, account: g.account, agents: map[string]string{}}
+	for _, a := range ids {
+		r.agents[a] = keys[a]
+	}
+	s.mu.Lock()
+	s.run = r
+	s.mu.Unlock()
+}
+
+// settle wakes the agents the finished rollout moved and counts a failed try
+// for the others.
+func (s *Service) settle(ctx context.Context, run *rollout, agents []Agent) {
+	s.mu.Lock()
+	s.run = nil
+	s.mu.Unlock()
+	now := map[string]string{}
+	for _, a := range agents {
+		now[a.ID] = a.Account
+	}
+	for id, tk := range run.agents {
+		if now[id] != run.account {
+			s.failed(ctx, id, run.account, tk, "rollout "+run.id+" didn't move it")
+			continue
+		}
+		prompt := fmt.Sprintf("Flow switched your account to %s because it has quota again (%s). Read your Hive handoff and continue with your work.",
+			run.account, s.cfg.Now().UTC().Format(time.RFC3339))
+		if err := s.cfg.Waker.Wake(ctx, id, "auto-switch", prompt); err != nil {
+			log.Warn("auto switch: switched, but the wake failed", "agent", id, "err", err)
+			continue
+		}
+		log.Info("auto switch: switched and woken", "agent", id, "to", run.account, "rollout", run.id)
+	}
+}
+
+// failed counts a failed try and posts once when the tries are used up.
+func (s *Service) failed(ctx context.Context, agentID, account, tk, reason string) {
+	s.mu.Lock()
+	s.tries[tk]++
+	n := s.tries[tk]
+	s.mu.Unlock()
+	log.Warn("auto switch: switch failed", "agent", agentID, "to", account, "try", n, "reason", reason)
+	if n >= s.cfg.MaxTries {
+		s.tellOnce(ctx, "fail|"+tk, fmt.Sprintf("Auto switch: couldn't switch %s to `%s` after %d tries; it stays on its old account until the next reset. Last error: %s",
+			agentID, account, n, reason))
+	}
+}
+
+func (s *Service) tellOnce(ctx context.Context, key, content string) {
+	s.mu.Lock()
+	if s.told[key] {
+		s.mu.Unlock()
+		return
+	}
+	s.told[key] = true
+	s.mu.Unlock()
+	log.Info(content)
+	if s.cfg.Poster == nil {
+		return
+	}
+	if err := s.cfg.Poster.Post(ctx, s.cfg.Channel, content); err != nil {
+		log.Warn("auto switch: can't post", "channel", s.cfg.Channel, "err", err)
+	}
+}
+
+func agentName(a Agent) string {
+	if a.Name != "" {
+		return a.Name
+	}
+	return a.ID
+}

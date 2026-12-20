@@ -166,6 +166,7 @@ func NewCmd() *cobra.Command {
 	addScheduleFlags(flags)
 	addMediaFlags(flags)
 	addRoutingFlags(flags)
+	addAutoSwitchFlags(flags)
 	addWakeFlags(flags)
 	flags.Duration("rule-schedule-interval", workflow.DefaultRuleScheduleInterval, "How often to check instance rules with on: schedule (0 disables them)")
 	flags.Duration("stale-sweep-interval", workflow.DefaultStaleSweepInterval, "How often to check instance rules with on: item.stale (0 disables them)")
@@ -200,6 +201,7 @@ func NewCmd() *cobra.Command {
 	bindKeys = append(bindKeys, mediaKeys...)
 	bindKeys = append(bindKeys, routingKeys...)
 	bindKeys = append(bindKeys, wakeKeys...)
+	bindKeys = append(bindKeys, autoSwitchKeys...)
 	for _, svc := range localKeyServices {
 		prefix := "local-" + svc.name
 		bindKeys = append(bindKeys, prefix+"-url", prefix+"-admin-key-file", prefix+"-key-scopes")
@@ -517,6 +519,9 @@ func run() error {
 		return err
 	}
 	if err := injectRouting(&serverCfg, serviceToken, localSettings); err != nil {
+		return err
+	}
+	if err := injectAutoSwitch(&serverCfg, serviceToken); err != nil {
 		return err
 	}
 	if err := injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
