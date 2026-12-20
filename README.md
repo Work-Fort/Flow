@@ -1009,6 +1009,16 @@ inbox to join with a PR list on (`repo`, `number`).
 search` (`flow items inbox` for `--needs-my-action`), the MCP tool
 `search_work_items`.
 
+`GET /v1/boards` lists the active workflow instances whose work items the
+caller may read (`work_item:read`), sorted by project and name, with their
+progress: `done`, `total`, `in_progress`, `excluded`, `steps` (each with
+`phase` and `count`) and `updated_at`. Items at an end step named like
+declined, superseded, dropped, cancelled or failed are `excluded`: they are
+not part of `done` or `total`. `in_progress` counts the items at the
+template's `in_progress` step, or, if it has none, at any step between the
+first and the end steps. `?instance_id=` (ID or key) returns one board,
+whatever its status. The web UI shows them at `/flow/boards`.
+
 ```sh
 curl -sS "$FLOW_URL/v1/items?q=login&limit=10" -H "Authorization: Bearer $TOKEN"
 flow items search --needs-my-action --sort due_asc

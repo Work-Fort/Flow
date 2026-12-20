@@ -11,6 +11,7 @@ export interface IntegrationConfig {
 
 export interface Instance {
   id: string;
+  key?: string;
   template_id: string;
   template_version: number;
   team_id: string;

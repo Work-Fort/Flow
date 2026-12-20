@@ -185,3 +185,19 @@ func WorkItemCountSQL(f domain.WorkItemSearchFilter) (sql string, args []any, ok
 	}
 	return `SELECT COUNT(*) FROM work_items WHERE ` + where, args, true
 }
+
+// WorkItemStepCountSQL builds the query and arguments of CountWorkItemsByStep.
+// It picks the newest row of each step instead of using MAX(updated_at),
+// because SQLite returns an aggregated timestamp as text. ok is false without
+// instances.
+func WorkItemStepCountSQL(instanceIDs []string) (sql string, args []any, ok bool) {
+	if len(instanceIDs) == 0 {
+		return "", nil, false
+	}
+	return `SELECT instance_id, current_step_id, step_count, updated_at FROM (
+			SELECT instance_id, current_step_id, updated_at,
+				COUNT(*) OVER (PARTITION BY instance_id, current_step_id) AS step_count,
+				ROW_NUMBER() OVER (PARTITION BY instance_id, current_step_id ORDER BY updated_at DESC, id ASC) AS newest
+			FROM work_items WHERE instance_id IN (` + placeholders(len(instanceIDs)) + `)
+		) counted WHERE newest = 1 ORDER BY instance_id, current_step_id`, appendStrings(nil, instanceIDs), true
+}

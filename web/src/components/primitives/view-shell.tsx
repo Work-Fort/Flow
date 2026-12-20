@@ -14,6 +14,8 @@ export interface ViewOption {
 
 export interface ViewShellProps {
   title?: JSX.Element;
+  /** Shown under the title (e.g. a progress summary). */
+  summary?: JSX.Element;
   views: ViewOption[];
   activeView: string;
   onViewChange: (id: string) => void;
@@ -34,6 +36,7 @@ export function ViewShell(props: ViewShellProps) {
         <Show when={props.title}>
           <h1>{props.title}</h1>
         </Show>
+        {props.summary}
         <void-actions>{props.actions}</void-actions>
       </void-page-head>
       <void-toolbar label="View controls">

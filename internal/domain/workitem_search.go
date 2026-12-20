@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package domain
 
+import "time"
+
 // Work item search sort orders (WorkItemSearchFilter.Sort).
 const (
 	// SortUpdatedDesc orders by updated_at descending (the default).
@@ -54,4 +56,13 @@ type WorkItemSearchFilter struct {
 
 	// Sort is one of the Sort* constants; empty means SortUpdatedDesc.
 	Sort string
+}
+
+// WorkItemStepCount is how many items of an instance are at a step.
+type WorkItemStepCount struct {
+	InstanceID string
+	StepID     string
+	Count      int
+	// LastUpdatedAt is when an item at the step was last updated.
+	LastUpdatedAt time.Time
 }

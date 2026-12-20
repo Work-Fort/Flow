@@ -20,6 +20,7 @@ import type { Instance } from '../stores/instances';
 import { ActionQueue, type QueueNavigation } from './action-queue';
 import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
+import { BoardsView } from './boards-view';
 import { MilestonesView, type MilestoneScope } from './milestones-view';
 import { ProjectCreateDialog } from './project-create-dialog';
 import { ProjectDetail } from './project-detail';
@@ -31,6 +32,7 @@ const NAV: { screen: Screen; label: string; path: string }[] = [
   { screen: 'inbox', label: 'Action Queue', path: 'inbox' },
   { screen: 'projects', label: 'Projects', path: 'projects' },
   { screen: 'work-items', label: 'Work Items', path: 'work-items' },
+  { screen: 'boards', label: 'Boards', path: 'boards' },
   { screen: 'milestones', label: 'Milestones', path: 'milestones' },
   { screen: 'agents', label: 'Agents', path: 'agents' },
   { screen: 'audit', label: 'Audit', path: 'audit' },
@@ -43,6 +45,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   const [queueFilters, setQueueFilters] = createSignal<QueueFilters>({});
   const [drawerItemId, setDrawerItemId] = createSignal<string | null>(null);
   const [board, setBoard] = createSignal(false);
+  const [boardQuery, setBoardQuery] = createSignal('');
   // Screen the detail view's "back" returns to.
   const [detailFrom, setDetailFrom] = createSignal<Screen>('work-items');
   const [summary, { refetch: refetchSummary }] = createResource(() =>
@@ -88,6 +91,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         if (!board()) return { screen: s, filters: queueFilters(), drawerItemId: drawerItemId() ?? undefined };
         return { screen: s, board: true, projectId, instanceId: selectedInstanceId() ?? undefined };
       }
+      case 'boards':
+        return { screen: s, boardQuery: boardQuery() };
       case 'milestones': {
         const v = milestoneView();
         const scope = v.scope ?? projectScope();
@@ -165,6 +170,11 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       return;
     }
     setDrawerItemId(null);
+    if (target.screen === 'boards') {
+      openWorkItem(null);
+      setBoardQuery(target.boardQuery ?? '');
+      return;
+    }
     if (target.screen === 'work-items') {
       setBoard(!!target.board);
       setSelectedInstanceId(target.instanceId ?? null);
@@ -214,6 +224,25 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     syncUrl('push');
   }
 
+  const boardHref = (instanceId: string) => formatFlowRoute(base(), { screen: 'work-items', board: true, instanceId });
+
+  /** Opens the board of an instance, whatever project is selected. */
+  function openBoard(instanceId: string) {
+    const target: FlowNavigationTarget = { screen: 'work-items', board: true, instanceId };
+    setDetailFrom('work-items');
+    void applyTarget(target);
+    syncUrl('push', target);
+  }
+
+  /** "Board" in the issue queue: the filtered workflow's, else all boards. */
+  function openBoardFromQueue() {
+    const id = queueFilters().instance_id;
+    if (id && !id.includes(',')) return openBoard(id);
+    const target: FlowNavigationTarget = { screen: 'boards' };
+    void applyTarget(target);
+    syncUrl('push', target);
+  }
+
   /** Leaves the detail view for the screen it was opened from. */
   function backFromDetail() {
     openWorkItem(null);
@@ -225,7 +254,9 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     detailFrom() === 'inbox'
       ? `${base()}/inbox`
       : formatFlowRoute(base(), board() ? { screen: 'work-items', board: true, instanceId: selectedInstanceId() ?? undefined } : { screen: 'work-items' });
-  const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Work Items' : 'All Issues');
+  const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Board' : 'All Issues');
+  // A board belongs to "Boards", although its route is under /work-items.
+  const navScreen = (): Screen => (screen() === 'work-items' && board() ? 'boards' : screen());
   const queueShown = () => screen() === 'inbox' || (screen() === 'work-items' && !board() && !selectedWorkItemId());
 
   onSettled(() => {
@@ -257,7 +288,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               <a
                 href={`${base()}/${n.path}`}
                 data-nav={n.screen}
-                aria-current={screen() === n.screen ? 'page' : undefined}
+                aria-current={navScreen() === n.screen ? 'page' : undefined}
                 onClick={(e: MouseEvent) => {
                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                   e.preventDefault();
@@ -271,6 +302,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                     setQueueFilters(p ? { project_id: p } : {});
                     setDrawerItemId(null);
                   }
+                  if (n.screen === 'boards') setBoardQuery('');
                   if (n.screen === 'milestones') resetMilestones();
                   syncUrl('push');
                 }}
@@ -337,12 +369,16 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
             onSummaryChanged={() => void refetchSummary()}
             itemHref={(id, projectId) => formatFlowRoute(base(), { screen: 'work-items', workItemId: id, projectId })}
             onOpenDetail={openDetailFromQueue}
-            onOpenBoard={() => {
-              const f = queueFilters();
-              const target: FlowNavigationTarget = { screen: 'work-items', board: true, projectId: f.project_id, instanceId: f.instance_id };
-              void applyTarget(target);
-              syncUrl('push', target);
-            }}
+            onOpenBoard={openBoardFromQueue}
+          />
+        </Show>
+
+        <Show when={screen() === 'boards'}>
+          <BoardsView
+            query={boardQuery()}
+            onQueryChange={(q) => { setBoardQuery(q); syncUrl('replace'); }}
+            boardHref={boardHref}
+            onOpenBoard={openBoard}
           />
         </Show>
 
@@ -373,6 +409,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 onBack={backFromDetail}
                 backHref={detailBackHref()}
                 backLabel={detailBackLabel()}
+                boardHref={boardHref}
+                onOpenBoard={openBoard}
                 onChanged={(wi) => { setSelectedWorkItem(wi); void refetchSummary(); }}
               />
             )}

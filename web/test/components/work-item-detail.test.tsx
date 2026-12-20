@@ -54,6 +54,19 @@ describe('WorkItemDetail', () => {
     expect(button(el, '[data-action="approve"]')).toBeNull();
   });
 
+  it('links to the board of the item', async () => {
+    routes();
+    const el = document.createElement('div');
+    const opened: string[] = [];
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} boardHref={(id) => `/forts/main/flow/b/${id}`} onOpenBoard={(id) => opened.push(id)} />, el);
+    await tick();
+    const link = el.querySelector('a[data-action="open-board"]')!;
+    expect(link.textContent).toBe('flow-sdlc board');
+    expect(link.getAttribute('href')).toBe('/forts/main/flow/b/ins_1');
+    click(link);
+    expect(opened).toEqual(['ins_1']);
+  });
+
   it('saves only changed core fields plus a fields_patch with expected_updated_at', async () => {
     const calls = routes();
     const el = document.createElement('div');

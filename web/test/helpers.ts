@@ -181,3 +181,29 @@ export function planningItems() {
     workItem({ id: 'wi_i1', title: 'Someday idea', bucket: 'icebox', rank: 1024, horizon: 'icebox' }),
   ];
 }
+
+/** A GET /v1/boards entry shaped like a migration board: 2 of 5 done, 1 superseded. */
+export function board(over: Record<string, unknown> = {}) {
+  const step = (key: string, name: string, phase: string, count: number) => ({ id: `stp_${key}`, key, name, type: 'task', phase, count });
+  return {
+    instance_id: 'ins_mig',
+    instance_key: 'cluster-migration',
+    name: 'Cluster Migration',
+    status: 'active',
+    project_id: 'prj_infra' as string | undefined,
+    project_name: 'Infrastructure' as string | undefined,
+    done: 2,
+    total: 5,
+    in_progress: 1,
+    excluded: 1,
+    steps: [
+      step('requested', 'Requested', 'open', 0),
+      step('queued', 'Queued', 'open', 2),
+      step('in_progress', 'In Progress', 'in_progress', 1),
+      step('done', 'Done', 'done', 2),
+      step('declined', 'Declined or Superseded', 'excluded', 1),
+    ],
+    updated_at: '2026-01-05T00:00:00Z',
+    ...over,
+  };
+}

@@ -103,6 +103,8 @@ describe('formatFlowRoute', () => {
       '/work-items?q=fix+bug&assignee=unassigned&project_id=prj_1&priority=high&state=closed&offset=25',
     ],
     [{ screen: 'work-items', filters: { instance_id: 'ins_9', template_id: 'tpl_1' }, drawerItemId: 'wi_1' }, '/work-items?instance_id=ins_9&template_id=tpl_1&item=wi_1'],
+    [{ screen: 'boards' }, '/boards'],
+    [{ screen: 'boards', boardQuery: 'cluster migration' }, '/boards?q=cluster+migration'],
     [{ screen: 'work-items', board: true }, '/work-items?view=board'],
     [{ screen: 'work-items', board: true, projectId: 'prj_1' }, '/work-items?view=board&project_id=prj_1'],
     [{ screen: 'work-items', board: true, projectId: 'prj_1', instanceId: 'ins_9' }, '/work-items?view=board&project_id=prj_1&instance_id=ins_9'],

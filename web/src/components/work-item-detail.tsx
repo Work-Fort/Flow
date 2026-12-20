@@ -4,6 +4,7 @@
 // approvals, links and history.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
+import { isPlainClick } from './primitives/item-link';
 import { AssigneePicker, usePrincipals } from './assignee-picker';
 import { FlowAPIError } from '../client';
 import { errorText } from '../lib/errors';
@@ -48,6 +49,9 @@ interface Props {
   /** Text of that breadcrumb (default "Work Items"). */
   backLabel?: string;
   onChanged?: (item: WorkItem) => void;
+  /** Link target of the item's board. */
+  boardHref?: (instanceId: string) => string;
+  onOpenBoard?: (instanceId: string) => void;
 }
 
 interface Draft {
@@ -298,8 +302,20 @@ export function WorkItemDetail(props: Props) {
           <p>
             <span data-void-type="caption">
               {item()!.id}
-              <Show when={instance()}>{` · ${instance()!.name}`}</Show>
             </span>{' '}
+            <Show when={instance()}>
+              <a
+                href={props.boardHref?.(instance()!.id) ?? `/flow/work-items?view=board&instance_id=${encodeURIComponent(instance()!.id)}`}
+                data-action="open-board"
+                onClick={(e: MouseEvent) => {
+                  if (!props.onOpenBoard || !isPlainClick(e)) return;
+                  e.preventDefault();
+                  props.onOpenBoard(instance()!.id);
+                }}
+              >
+                {instance()!.name} board
+              </a>{' '}
+            </Show>
             <void-badge variant="outline" color={currentStep()?.type === 'gate' ? 'notice' : 'default'} data-testid="current-step">
               {sName(item()!.current_step_id)}
             </void-badge>

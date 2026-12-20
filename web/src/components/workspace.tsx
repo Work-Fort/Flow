@@ -4,6 +4,7 @@
 // delegated to the shared detail view via `onOpenItem`.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { Dynamic } from '@solidjs/web';
+import { BoardProgress } from './board-progress';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
@@ -13,6 +14,7 @@ import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
+import { boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
 import { fetchInstanceMilestones } from '../stores/milestones';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
@@ -59,19 +61,28 @@ export function Workspace(props: Props) {
   // with ?instance_id=; local picks override it until the next request.
   const [selectedId, setSelectedId] = createSignal<string | null>((prev) => props.instanceId ?? prev ?? null);
 
-  // Default to the requested instance, else the first active one.
+  // A requested instance (by ID or key) is shown or reported missing, never
+  // replaced by another; without one, the first active instance is shown.
   createEffect(
     () => instances(),
     (list) => {
       if (!list) return;
       const current = untrack(selectedId);
       if (current && list.some((i) => i.id === current)) return;
+      const byKey = list.find((i) => !!current && i.key === current);
+      if (byKey) setSelectedId(byKey.id);
+      if (byKey || (current && current === untrack(() => props.instanceId))) return;
       const pick = list.find((i) => i.status === 'active') ?? list[0];
       setSelectedId(pick?.id ?? null);
     }
   );
 
   const instance = createMemo(() => instances()?.find((i) => i.id === selectedId()) ?? null);
+  const missing = () => !!instances() && !!selectedId() && !instance();
+  const [summary, { refetch: refetchSummary }] = createResource(() => instance()?.id, boardsAPI.get);
+  // The previous board's summary stays until the next one has loaded.
+  const board = () => (summary()?.instance_id === instance()?.id ? summary() : undefined);
+  const projectLabel = () => board()?.project_name ?? props.projectName;
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
   const [items, { mutate: mutateItems, refetch: refetchItems }] = createResource(
     () => instance()?.id,
@@ -151,6 +162,7 @@ export function Workspace(props: Props) {
     setCreateOpen(false);
     void refetchItems();
     void refetchMilestones();
+    void refetchSummary();
   }
 
   function selectInstance(id: string) {
@@ -160,7 +172,15 @@ export function Workspace(props: Props) {
 
   return (
     <ViewShell
-      title={<>Work Items{props.projectName ? ` — ${props.projectName}` : ''}</>}
+      title={<>{instance()?.name ?? 'Board'}</>}
+      summary={
+        <>
+          <Show when={projectLabel()}>
+            <p data-testid="board-project">{projectLabel()}</p>
+          </Show>
+          <Show when={board()}>{(b) => <BoardProgress board={b()} />}</Show>
+        </>
+      }
       views={viewOptions()}
       activeView={activeView()}
       onViewChange={chooseView}
@@ -175,6 +195,9 @@ export function Workspace(props: Props) {
               disabled={!instances() || instances()!.length === 0}
               onChange={(e: Event) => selectInstance((e.target as HTMLSelectElement).value)}
             >
+              <Show when={missing()}>
+                <option value={selectedId()!} selected disabled>Choose a board</option>
+              </Show>
               <For each={instances() ?? []}>
                 {(i) => (
                   <option value={i.id} selected={i.id === selectedId()}>
@@ -216,6 +239,12 @@ export function Workspace(props: Props) {
         <void-banner color="error">
           <void-banner-description>Failed to load workflow data</void-banner-description>
         </void-banner>
+      </Show>
+      <Show when={missing() && instances()!.length > 0}>
+        <void-empty bordered size="sm" data-testid="board-missing">
+          <h3>Board not found</h3>
+          <p>It does not exist or you may not read it. Choose another one from the list.</p>
+        </void-empty>
       </Show>
       <Show when={instances() && instances()!.length === 0}>
         <void-empty bordered size="sm">

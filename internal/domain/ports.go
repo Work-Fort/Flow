@@ -59,6 +59,10 @@ type WorkItemStore interface {
 	// CountWorkItems returns how many items SearchWorkItems would match
 	// with no Limit or Offset.
 	CountWorkItems(ctx context.Context, filter WorkItemSearchFilter) (int, error)
+	// CountWorkItemsByStep returns the number of items of each instance in
+	// instanceIDs at each step, in one query, ordered by instance and step.
+	// Steps without items are left out.
+	CountWorkItemsByStep(ctx context.Context, instanceIDs []string) ([]WorkItemStepCount, error)
 
 	RecordTransition(ctx context.Context, h *TransitionHistory) error
 	GetTransitionHistory(ctx context.Context, workItemID string) ([]*TransitionHistory, error)

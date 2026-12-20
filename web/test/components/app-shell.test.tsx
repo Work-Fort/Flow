@@ -52,6 +52,14 @@ vi.mock('../../src/components/workspace', () => ({
     </div>
   ),
 }));
+vi.mock('../../src/components/boards-view', () => ({
+  BoardsView: (p: { query: string; onQueryChange: (q: string) => void; boardHref: (id: string) => string; onOpenBoard: (id: string) => void }) => (
+    <div data-view="boards" data-query={p.query} data-href={p.boardHref('ins_7')}>
+      <button data-action="search" onClick={() => p.onQueryChange('clu')} />
+      <button data-action="open" onClick={() => p.onOpenBoard('ins_7')} />
+    </div>
+  ),
+}));
 vi.mock('../../src/components/action-queue', () => ({
   ActionQueue: (p: {
     mode: string;
@@ -73,9 +81,10 @@ vi.mock('../../src/components/action-queue', () => ({
   ),
 }));
 vi.mock('../../src/components/work-item-detail', () => ({
-  WorkItemDetail: (p: { itemId: string; onBack: () => void; backLabel?: string }) => (
+  WorkItemDetail: (p: { itemId: string; onBack: () => void; backLabel?: string; onOpenBoard: (id: string) => void }) => (
     <div data-view="item" data-item={p.itemId} data-back={p.backLabel ?? ''}>
       <button data-action="back" onClick={() => p.onBack()} />
+      <button data-action="board" onClick={() => p.onOpenBoard('ins_8')} />
     </div>
   ),
 }));
@@ -293,6 +302,7 @@ describe('AppShell action queue routing', () => {
       'inbox',
       'projects',
       'work-items',
+      'boards',
       'milestones',
       'agents',
       'audit',
@@ -346,6 +356,54 @@ describe('AppShell action queue routing', () => {
     act(el, 'back');
     expect(url()).toBe('/flow/inbox?assignee=me');
     expect(view(el).getAttribute('data-view')).toBe('queue');
+  });
+
+  it.each(['', '?project_id=prj_1', '?instance_id=ins_1,ins_2'])('opens all boards without one workflow filter (%s)', async (q) => {
+    const el = mount(`/flow/work-items${q}`, { route: `/flow/work-items${q}` });
+    await tick();
+    act(el, 'board');
+    expect(url()).toBe('/flow/boards');
+    expect(view(el).getAttribute('data-view')).toBe('boards');
+  });
+
+  it('opens the filtered workflow even when a project is filtered too', async () => {
+    const route = '/flow/work-items?project_id=prj_1&instance_id=ins_4';
+    const el = mount(route, { route });
+    await tick();
+    act(el, 'board');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_4');
+    expect(view(el).getAttribute('data-project')).toBe('');
+  });
+
+  it('opens the boards page from the nav, syncs its search and opens a board', async () => {
+    const el = mount('/forts/main/flow/inbox', { route: '/forts/main/flow/inbox', fort: 'main' });
+    await tick();
+    const current = () => el.querySelector('a[data-nav][aria-current="page"]')!.getAttribute('data-nav');
+    nav(el, 'boards');
+    expect(url()).toBe('/forts/main/flow/boards');
+    expect(current()).toBe('boards');
+    expect(view(el).getAttribute('data-href')).toBe('/forts/main/flow/work-items?view=board&instance_id=ins_7');
+    act(el, 'search');
+    expect(url()).toBe('/forts/main/flow/boards?q=clu');
+    expect(replace).toHaveBeenCalledTimes(1);
+    act(el, 'open');
+    expect(url()).toBe('/forts/main/flow/work-items?view=board&instance_id=ins_7');
+    expect(view(el).getAttribute('data-instance')).toBe('ins_7');
+    expect(current()).toBe('boards');
+    await back();
+    expect(view(el).getAttribute('data-view')).toBe('boards');
+    expect(view(el).getAttribute('data-query')).toBe('clu');
+    nav(el, 'work-items');
+    expect(current()).toBe('work-items');
+  });
+
+  it('opens the board of an item that came from a deep link', async () => {
+    const el = mount('/flow/work-items/wi_7?project_id=prj_1', { route: '/flow/work-items/wi_7?project_id=prj_1' });
+    await tick();
+    act(el, 'board');
+    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_8');
+    expect(view(el).getAttribute('data-view')).toBe('workspace');
+    expect(view(el).getAttribute('data-instance')).toBe('ins_8');
   });
 
   it('opens the board for the queue facets', async () => {
