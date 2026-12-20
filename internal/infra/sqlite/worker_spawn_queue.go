@@ -23,7 +23,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
-	signIn, err := marshalExcluded(q.SignInShares)
+	signIn, err := json.Marshal(q.SignInShares)
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -38,7 +38,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 			waiting_for = excluded.waiting_for, keep_workspace = excluded.keep_workspace,
 			excluded_candidates = excluded.excluded_candidates,
 			sign_in_shares = excluded.sign_in_shares`,
-		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, signIn)
+		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn))
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -110,14 +110,14 @@ func (s *Store) UpdateQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) er
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
-	signIn, err := marshalExcluded(q.SignInShares)
+	signIn, err := json.Marshal(q.SignInShares)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?, excluded_candidates = ?, sign_in_shares = ?
 		WHERE work_item_id = ? AND token = ?`,
-		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), excluded, signIn, q.WorkItemID, q.Token)
+		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), excluded, string(signIn), q.WorkItemID, q.Token)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}

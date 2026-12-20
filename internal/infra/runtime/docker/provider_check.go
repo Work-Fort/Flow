@@ -26,7 +26,7 @@ const defaultTestCleanupWait = 5 * time.Second
 // fresh volumes of its own for the isolated subfolders that the spec names. It
 // never pulls the image.
 func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit time.Duration) (exitCode int, err error) {
-	if err := checkSpec(spec); err != nil {
+	if err := d.checkSpec(spec); err != nil {
 		return 0, err
 	}
 	image := strings.TrimSpace(spec.Image)

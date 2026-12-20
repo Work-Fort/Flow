@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/config"
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	allotinfra "github.com/Work-Fort/Flow/internal/infra/allot"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -177,8 +178,24 @@ func defaultAllotHubURL(cfg *flowDaemon.ServerConfig, allotURL string) {
 	cfg.WorkerDefaults.Env = env
 }
 
-// injectRouting enables quota-aware worker routing when --hive-url is set.
-func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
+// localHiveConfig is how Flow reaches Hive in local mode: at --hive-url (with
+// the --hive-* credentials) or else as the seeded peer. BaseURL is empty without
+// either.
+func localHiveConfig(serviceToken string, stored *domain.LocalSettings) (svcclient.Config, error) {
+	cfg, err := serviceClientConfig("hive", serviceToken)
+	if err != nil || cfg.BaseURL != "" {
+		return cfg, err
+	}
+	rootURL, key, ok := seededConnection(stored, "hive")
+	if !ok {
+		return svcclient.Config{}, nil
+	}
+	return svcclient.Config{Name: "hive", BaseURL: rootURL, Token: key}, nil
+}
+
+// injectRouting enables quota-aware worker routing when --hive-url is set, or
+// with --local-auth-keeper-dir in local mode.
+func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
 	images, err := parseImageByRuntime(viper.GetString(imageByRuntimeKey))
 	if err != nil {
 		return err
@@ -211,6 +228,11 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	}
 
 	hiveCfg, err := serviceClientConfig("hive", serviceToken)
+	if accounts := viperTrimmed("local-auth-keeper-dir") != ""; accounts && viperTrimmed("worker-runtime") == workerRuntimeLocal {
+		if hiveCfg, err = localHiveConfig(serviceToken, stored); err == nil && hiveCfg.BaseURL == "" {
+			log.Warn("--local-auth-keeper-dir has no effect: there is neither --hive-url nor a seeded Hive to ask for accounts")
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -499,7 +499,8 @@ func (s *Service) chooseAgentProvider(ctx context.Context, cfg runtimeInstanceCo
 }
 
 // currentSpec returns the spec to start a work item's worker with now. Outside
-// local mode that is spec itself. An unusableProviderError means that the start
+// local mode that is spec itself, and with accounts from Hive the choice is left
+// to launchWorker. An unusableProviderError means that the start
 // has to wait.
 func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, error) {
 	if s.agentProviderConfig() == nil {
@@ -512,19 +513,39 @@ func (s *Service) currentSpec(ctx context.Context, spec domain.WorkerSpec) (doma
 	if err != nil {
 		return spec, err
 	}
-	p, err := s.chooseAgentProvider(ctx, cfg, item)
-	if err != nil {
-		return spec, err
+	if s.usesHiveAccounts(cfg, item) {
+		base := s.workerSpec(cfg, inst, item, nil)
+		copyRequest(&base, spec)
+		base.HiveAccounts = true // launchWorker does the rest
+		return base, nil
 	}
+	return s.providerSpec(ctx, cfg, inst, item, spec)
+}
+
+// usable returns an unusableProviderError if p rejected its key or needs a
+// sign-in.
+func usable(p *domain.AgentProvider) error {
 	switch p.Status {
 	case domain.AgentProviderKeyRejected:
-		return spec, &rejectedKeyError{name: p.Name}
+		return &rejectedKeyError{name: p.Name}
 	case domain.AgentProviderSignInRequired:
-		return spec, &signInRequiredError{name: p.Name}
+		return &signInRequiredError{name: p.Name}
 	}
-	keep := spec.KeepWorkspace
-	spec = s.workerSpec(cfg, inst, item, p)
-	spec.KeepWorkspace = keep
+	return nil
+}
+
+// providerSpec returns the spec of a local worker that uses one of Flow's own
+// agent providers. request says what else the start was asked for.
+func (s *Service) providerSpec(ctx context.Context, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem, request domain.WorkerSpec) (domain.WorkerSpec, error) {
+	p, err := s.chooseAgentProvider(ctx, cfg, item)
+	if err == nil {
+		err = usable(p)
+	}
+	if err != nil {
+		return request, err
+	}
+	spec := s.workerSpec(cfg, inst, item, p)
+	copyRequest(&spec, request)
 	if spec.Image == "" {
 		flag := "--local-native-worker-image"
 		if p.Kind.IsSignIn() {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,13 @@ const (
 // LocalWorkerPrincipalPrefix starts the identity of every worker on the local
 // Docker/Podman runtime. The rest names its work item.
 const LocalWorkerPrincipalPrefix = "local-worker-"
+
+// LocalWorkerPrincipal is the identity that a work item's local worker uses on
+// every service. Principals are hyphen-only: wi_ab12 becomes
+// local-worker-wi-ab12.
+func LocalWorkerPrincipal(workItemID string) string {
+	return LocalWorkerPrincipalPrefix + strings.ReplaceAll(workItemID, "_", "-")
+}
 
 // ErrWorkerCapacity means a runtime node is at its VM limit or short of
 // memory. The spawn can succeed later, once a VM on that node is removed.

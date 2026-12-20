@@ -61,23 +61,15 @@ type RoutingDefaults struct {
 // sign-in asks Hive whether another account can be used by now.
 const accountRecheckInterval = 15 * time.Minute
 
-// accountSignInError means every candidate the item could still use belongs to
-// an account that needs a sign-in.
-type accountSignInError struct{ shares []string }
+// accountSignInError means that every account the item could still use needs a
+// sign-in. Work waits for it instead of moving to one of Flow's own providers.
+type accountSignInError struct{ *domain.AccountSignInError }
 
-func (e *accountSignInError) Error() string { return signInNeeded(e.shares) }
+func (accountSignInError) waitsFor() domain.SpawnWait { return domain.SpawnWaitAccount }
 
 // signInNeeded names the accounts of shares and what they lack.
 func signInNeeded(shares []string) string {
-	var names []string
-	for _, sh := range shares {
-		_, account, _ := strings.Cut(sh, "/")
-		names = append(names, "`"+account+"`")
-	}
-	if len(names) == 1 {
-		return "account " + names[0] + " needs a sign-in"
-	}
-	return "accounts " + strings.Join(names, ", ") + " need a sign-in"
+	return (&domain.AccountSignInError{Accounts: shares}).Error()
 }
 
 // addShare returns list with share, without changing list.
@@ -161,7 +153,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 			log.Warn("routing: candidate skipped", "work_item", item.ID, "candidate", c.ID, "err", err)
 			continue
 		}
-		if share != "" && slices.Contains(spec.SignInShares, share) {
+		if share != "" && spec.SignInShares.Has(share) {
 			signIn = addShare(signIn, share)
 			continue
 		}
@@ -182,49 +174,65 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		case exhausted && len(signIn) > 0:
 			return spec, &budgetWaitError{reason: fmt.Sprintf("no routing candidate of agent %q can be used now: %s, and the others have used up their quota", agent, signInNeeded(signIn))}
 		case len(signIn) > 0:
-			return spec, &accountSignInError{shares: signIn}
+			return spec, accountSignInError{&domain.AccountSignInError{Accounts: signIn}}
 		case len(spec.ExcludedCandidates) > 0:
 			return spec, &budgetWaitError{reason: fmt.Sprintf("every routing candidate of agent %q has used up its quota", agent)}
 		}
 		return spec, fmt.Errorf("%w: no routing candidate of agent %q may be used by project %q", domain.ErrPermissionDenied, agent, spec.ProjectID)
 	}
 
+	winner, route, err := s.selectCandidate(ctx, set, usable, s.projectName(ctx, inst), item.Priority, item.ID)
+	if err != nil {
+		var budget *budgetWaitError
+		if errors.As(err, &budget) && len(signIn) > 0 {
+			budget.reason += "; " + signInNeeded(signIn)
+		}
+		return spec, err
+	}
+	return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
+}
+
+// selectCandidate lets Allot choose one of usable, and takes the first when
+// Allot cannot say. subject is the work item or agent, for the log. A
+// *budgetWaitError means that none has quota now.
+func (s *Service) selectCandidate(ctx context.Context, set *domain.CandidateSet, usable []domain.RoutingCandidate, project string, priority domain.Priority, subject string) (domain.RoutingCandidate, domain.WorkerRouting, error) {
 	winner := usable[0]
 	route := domain.WorkerRouting{Strategy: set.Strategy, Verdict: domain.VerdictFailOpen}
-	if r.Selector == nil {
+	selector := s.workers.defaults.Routing.Selector
+	if selector == nil {
 		route.Reason = "allot is not configured"
-	} else {
-		priority := cmp.Or(item.Priority, domain.PriorityNormal)
-		sel, err := r.Selector.Select(ctx, domain.QuotaSelectRequest{
-			Project: s.projectName(ctx, inst), Priority: string(priority),
-			Strategy: set.Strategy, AvoidColdStart: set.AvoidColdStart, Candidates: usable,
-		})
-		switch {
-		case err != nil:
-			// Quota tracking must not stop the work: take Hive's order.
-			log.Warn("routing: Allot unavailable; taking Hive's first candidate", "work_item", item.ID, "err", err)
-			route.Reason = "allot unavailable: " + err.Error()
-		case !sel.Allow || sel.Selected == "":
-			reason := "no model quota left: " + cmp.Or(sel.Reason, "allot allows no candidate now")
-			if len(signIn) > 0 {
-				reason += "; " + signInNeeded(signIn)
-			}
-			return spec, &budgetWaitError{reason: reason, resetsAt: sel.ResetsAt}
-		default:
-			i := slices.IndexFunc(usable, func(c domain.RoutingCandidate) bool { return c.ID == sel.Selected })
-			if i < 0 {
-				log.Warn("routing: Allot chose an unknown candidate; taking Hive's first", "work_item", item.ID, "selected", sel.Selected)
-				route.Reason = fmt.Sprintf("allot selected unknown candidate %q", sel.Selected)
-				break
-			}
-			winner = usable[i]
-			route.Verdict, route.Reason, route.Fresh, route.Stale = sel.Verdict, sel.Reason, sel.Fresh, sel.Stale
-		}
+		return winner, candidateRoute(winner, route), nil
 	}
-	route.CandidateID, route.Tier = winner.ID, winner.Tier
-	route.Provider, route.Account, route.Group = winner.Allot.Provider, winner.Allot.Account, winner.Allot.Group
-	route.Model, route.Runtime = winner.Profile.Model, winner.Profile.Runtime
-	return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
+	sel, err := selector.Select(ctx, domain.QuotaSelectRequest{
+		Project: project, Priority: string(cmp.Or(priority, domain.PriorityNormal)),
+		Strategy: set.Strategy, AvoidColdStart: set.AvoidColdStart, Candidates: usable,
+	})
+	switch {
+	case err != nil:
+		// Quota tracking must not stop the work: take Hive's order.
+		log.Warn("routing: Allot unavailable; taking Hive's first candidate", "for", subject, "err", err)
+		route.Reason = "allot unavailable: " + err.Error()
+	case !sel.Allow || sel.Selected == "":
+		return winner, route, &budgetWaitError{reason: "no model quota left: " + cmp.Or(sel.Reason, "allot allows no candidate now"), resetsAt: sel.ResetsAt}
+	default:
+		i := slices.IndexFunc(usable, func(c domain.RoutingCandidate) bool { return c.ID == sel.Selected })
+		if i < 0 {
+			log.Warn("routing: Allot chose an unknown candidate; taking Hive's first", "for", subject, "selected", sel.Selected)
+			route.Reason = fmt.Sprintf("allot selected unknown candidate %q", sel.Selected)
+			break
+		}
+		winner = usable[i]
+		route.Verdict, route.Reason, route.Fresh, route.Stale = sel.Verdict, sel.Reason, sel.Fresh, sel.Stale
+	}
+	return winner, candidateRoute(winner, route), nil
+}
+
+// candidateRoute adds to route which candidate it is about.
+func candidateRoute(c domain.RoutingCandidate, route domain.WorkerRouting) domain.WorkerRouting {
+	route.CandidateID, route.Tier = c.ID, c.Tier
+	route.Provider, route.Account, route.Group = c.Allot.Provider, c.Allot.Account, c.Allot.Group
+	route.Model, route.Runtime = c.Profile.Model, c.Profile.Runtime
+	return route
 }
 
 // candidateShare is the host share that holds a candidate's credential: the
@@ -275,27 +283,33 @@ func (s *Service) isAccountFolder(share string) bool {
 	return parent != "" && strings.HasPrefix(share, parent+"/")
 }
 
+// profileEnv returns env with a candidate's dispatch profile and Allot account,
+// and without a runtime that would contradict the profile.
+func profileEnv(env map[string]string, c domain.RoutingCandidate) map[string]string {
+	env = maps.Clone(env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	delete(env, envACPMode)
+	profile := c.ProfileJSON
+	if len(profile) == 0 {
+		profile, _ = json.Marshal(c.Profile)
+	}
+	env[envDispatchProfile] = string(profile)
+	if acct := strings.TrimSpace(c.Allot.Account); acct != "" {
+		env[envAllotAccount] = acct
+	} else {
+		delete(env, envAllotAccount)
+	}
+	return env
+}
+
 // applyCandidate makes spec start on winner: its dispatch profile and Allot
 // account in the env, its runtime's image, and only its credential share. all
 // are every candidate Hive returned; their credential shares are not mounted
 // for another winner, and neither is anything else of the parent auth share.
 func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConfig, all []domain.RoutingCandidate, winner domain.RoutingCandidate, route domain.WorkerRouting) domain.WorkerSpec {
-	env := maps.Clone(spec.Env)
-	if env == nil {
-		env = map[string]string{}
-	}
-	delete(env, envACPMode)
-	profile := winner.ProfileJSON
-	if len(profile) == 0 {
-		profile, _ = json.Marshal(winner.Profile)
-	}
-	env[envDispatchProfile] = string(profile)
-	if acct := strings.TrimSpace(winner.Allot.Account); acct != "" {
-		env[envAllotAccount] = acct
-	} else {
-		delete(env, envAllotAccount)
-	}
-	spec.Env = env
+	spec.Env = profileEnv(spec.Env, winner)
 
 	if rt := strings.TrimSpace(winner.Profile.Runtime); rt != "" {
 		if img := strings.TrimSpace(cmp.Or(cfg.ImageByRuntime[rt], s.workers.defaults.ImageByRuntime[rt])); img != "" {
@@ -370,6 +384,8 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 	}
 	if spec.CredentialShare != "" {
 		out["credential_share"] = spec.CredentialShare
+	} else if spec.Account != nil && spec.Account.CredentialRef != "" {
+		out["credential_share"] = spec.Account.CredentialRef
 	}
 	if len(spec.SignInShares) > 0 {
 		out["sign_in_shares"] = spec.SignInShares
@@ -382,9 +398,10 @@ type spawnedRoute struct {
 	CandidateID string   `json:"candidate_id"`
 	Account     string   `json:"account"`
 	Excluded    []string `json:"excluded_candidates"`
-	// CredentialShare is set if the account is a folder of the parent share.
-	CredentialShare string   `json:"credential_share"`
-	SignInShares    []string `json:"sign_in_shares"`
+	// CredentialShare is the folder of an account that Flow delivers from the
+	// parent share or the keeper's folder; see domain.SignInShares.
+	CredentialShare string              `json:"credential_share"`
+	SignInShares    domain.SignInShares `json:"sign_in_shares"`
 }
 
 func spawnedRouting(spawned *domain.AuditEvent) spawnedRoute {
@@ -427,15 +444,22 @@ func (s *Service) noteBudgetWait(ctx context.Context, q *domain.QueuedSpawn, bud
 	s.notifyWaiting(ctx, q)
 }
 
-// noteAccountWait makes a queued start wait for a sign-in, with one notice.
-func (s *Service) noteAccountWait(ctx context.Context, q *domain.QueuedSpawn, reason string) {
+// noteAccountWait makes a queued start wait after a try that found no usable
+// account or, in local mode, no provider either. Waiting for the same thing
+// again posts no second notice.
+func (s *Service) noteAccountWait(ctx context.Context, q *domain.QueuedSpawn, waitsFor domain.SpawnWait, reason string) {
 	ctx = context.WithoutCancel(ctx)
-	if q.WaitingFor != domain.SpawnWaitAccount {
+	if q.WaitingFor != waitsFor && waitsFor != domain.SpawnWaitProvider {
 		q.Notified = false // an earlier notice was about something else
 	}
-	q.WaitingFor, q.LastError = domain.SpawnWaitAccount, reason
-	q.NextRetryAt = s.workers.now().Add(accountRecheckInterval).UTC()
-	log.Info("worker start waits for an account's sign-in", "work_item", q.WorkItemID, "reason", reason)
+	q.WaitingFor, q.LastError = waitsFor, reason
+	wait := accountRecheckInterval
+	if s.accountLauncher() != nil {
+		q.Attempts++
+		wait = spawnRetryDelay(q.Attempts)
+	}
+	q.NextRetryAt = s.workers.now().Add(wait).UTC()
+	log.Info("worker start waits for an account or agent provider", "work_item", q.WorkItemID, "waiting_for", waitsFor, "reason", reason)
 	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
 		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
 		return
@@ -452,15 +476,22 @@ func (s *Service) noteRefusedAccount(ctx context.Context, inst *domain.WorkflowI
 			"sign_in_share": spec.CredentialShare, "error": err.Error()})})
 }
 
-// failoverSignIn handles the death of a worker whose account, a folder of the
-// parent auth share, has no valid sign-in: the worker starts again on another
-// account, or waits. Each account is tried once, so this cannot loop. It runs on
-// the item's op queue.
+// failoverSignIn handles the death of a worker whose account, which Flow
+// delivered as a folder, has no valid sign-in: the worker starts again on
+// another account, or waits. Each account is tried once per sign-in, so this
+// cannot loop. It runs on the item's op queue.
 func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, typ domain.AuditEventType, p deathPayload, route spawnedRoute) {
 	spec := s.workerSpec(cfg, inst, item, nil)
 	spec.KeepWorkspace = s.workers.releaser != nil
 	spec.ExcludedCandidates = route.Excluded
-	spec.SignInShares = addShare(route.SignInShares, route.CredentialShare)
+	var rejectedAt time.Time
+	if s.accountLauncher() != nil { // it can tell whether the token was renewed since
+		rejectedAt = s.workers.now().UTC()
+		if p.StoppedAt != nil {
+			rejectedAt = p.StoppedAt.UTC()
+		}
+	}
+	spec.SignInShares = route.SignInShares.With(route.CredentialShare, rejectedAt)
 	// Queued first, so the start is not lost if Flow stops before the rest is
 	// done.
 	q, err := s.putQueuedSpawn(ctx, spec, nil)

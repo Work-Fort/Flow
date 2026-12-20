@@ -44,7 +44,7 @@ func agentContainerName(agentID string) string { return agentContainerPrefix + a
 func agentSessionPrefix(agentID string) string { return agentContainerPrefix + agentID + "-session" }
 
 // checkAgentSpec refuses specs that could name or mount something unexpected.
-func checkAgentSpec(spec domain.AgentContainerSpec) error {
+func (d *Driver) checkAgentSpec(spec domain.AgentContainerSpec) error {
 	if !workItemIDRe.MatchString(spec.AgentID) {
 		return fmt.Errorf("agent ID %q is not a valid container name: %w", spec.AgentID, domain.ErrValidation)
 	}
@@ -58,6 +58,9 @@ func checkAgentSpec(spec domain.AgentContainerSpec) error {
 		if err := checkSecretPath(f.Path); err != nil {
 			return err
 		}
+	}
+	if err := d.checkAccount(spec.Account); err != nil {
+		return err
 	}
 	if err := checkSignIn(spec.SignIn); err != nil {
 		return err
@@ -87,7 +90,13 @@ func checkAgentSpec(spec domain.AgentContainerSpec) error {
 // container of the agent is started instead. Anything the call created, other
 // than volumes, is rolled back on failure. The worker cap does not apply.
 func (d *Driver) CreateAgent(ctx context.Context, spec domain.AgentContainerSpec) (domain.WakeAgentResult, error) {
-	if err := checkAgentSpec(spec); err != nil {
+	return d.createAgent(ctx, spec, func(ctx context.Context) (string, error) { return d.launchAgent(ctx, spec, nil) })
+}
+
+// createAgent starts the existing container of spec's agent, or else prepares
+// its volumes and calls launch.
+func (d *Driver) createAgent(ctx context.Context, spec domain.AgentContainerSpec, launch func(context.Context) (string, error)) (domain.WakeAgentResult, error) {
+	if err := d.checkAgentSpec(spec); err != nil {
 		return domain.WakeAgentResult{}, err
 	}
 	// One create at a time, so that two wakes cannot race for the name.
@@ -110,7 +119,7 @@ func (d *Driver) CreateAgent(ctx context.Context, spec domain.AgentContainerSpec
 	if err := d.revokeKeysOf(ctx, spec.AgentID); err != nil {
 		log.Debug("revoke stale agent keys before create", "agent", spec.AgentID, "err", err)
 	}
-	id, err := d.launchAgent(ctx, spec)
+	id, err := launch(ctx)
 	if err != nil {
 		return domain.WakeAgentResult{}, err
 	}
@@ -206,8 +215,8 @@ func (d *Driver) checkAgentVolume(ctx context.Context, v agentVolume) (bool, err
 
 // launchAgent creates and starts the agent's container, undoing its own steps
 // on failure. Volumes stay: they hold the agent's state. The volumes that spec
-// names must have been prepared.
-func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec) (_ string, err error) {
+// names must have been prepared. keys are as for launch.
+func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec, keys []secretFile) (_ string, err error) {
 	name := agentContainerName(spec.AgentID)
 	var undo []func(context.Context) error
 	defer func() {
@@ -260,6 +269,11 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 		mounts, ownedDirs = append(mounts, siMounts...), dirs
 	}
 
+	if spec.Account != nil {
+		mounts = append(mounts, d.accountMount(spec.Account))
+		labels[labelCandidate] = spec.Account.CandidateID
+	}
+
 	base := domain.WorkerSpec{HostGateway: spec.HostGateway, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
 	body := d.baseBody(base, spec.Image, d.workerEnv(spec.Env), mounts, labels)
 	body.HostConfig.RestartPolicy = &restartPolicy{Name: spec.RestartPolicy}
@@ -267,13 +281,18 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	undo = append(undo, func(ctx context.Context) error { return d.forceRemove(ctx, name) })
 	id, err := d.createContainer(ctx, name, body)
 	if err != nil {
-		return "", fmt.Errorf("create agent container from %s: %w", spec.Image, err)
+		return "", d.accountError(spec.Account, fmt.Errorf("create agent container from %s: %w", spec.Image, err))
+	}
+	if err = d.checkSignedIn(ctx, id, spec.Account); err != nil {
+		return "", err
 	}
 
-	undo = append(undo, func(ctx context.Context) error { return d.revokeKeysOf(ctx, spec.AgentID) })
-	secrets, err := d.mintKeysFor(ctx, spec.AgentID, agentRuntime(spec.AgentProvider, spec.SignIn))
-	if err != nil {
-		return "", err
+	secrets := slices.Clone(keys)
+	if keys == nil {
+		undo = append(undo, func(ctx context.Context) error { return d.revokeKeysOf(ctx, spec.AgentID) })
+		if secrets, err = d.mintKeysFor(ctx, spec.AgentID, agentRuntime(spec.AgentProvider, spec.SignIn, nil)); err != nil {
+			return "", err
+		}
 	}
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
@@ -282,7 +301,7 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 		secrets = append(secrets, secretFile{path: f.Path, data: []byte(f.Data.Reveal())})
 	}
 	if err = d.startContainer(ctx, id, secrets, ownedDirs, uid, gid); err != nil {
-		return "", err
+		return "", d.accountError(spec.Account, err)
 	}
 	return id, nil
 }

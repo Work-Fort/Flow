@@ -724,10 +724,20 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 }
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
-	h, err := s.workers.launcher.SpawnWorker(ctx, spec)
+	h, used, err := s.launchWorker(ctx, spec)
+	var unusable unusableProviderError
+	var budget *budgetWaitError
+	switch {
+	case errors.As(err, &unusable):
+		s.spawnNotPossible(ctx, inst, spec, transitionID, err)
+		return
+	case errors.As(err, &budget):
+		s.routingNotPossible(ctx, inst, spec, transitionID, err)
+		return
+	}
 	if errors.Is(err, domain.ErrCredentialShareRefused) {
 		refused := err
-		spec.SignInShares = addShare(spec.SignInShares, spec.CredentialShare)
+		spec.SignInShares = spec.SignInShares.With(spec.CredentialShare, time.Time{})
 		q, qerr := s.putQueuedSpawn(ctx, spec, nil)
 		if qerr == nil {
 			s.noteRefusedAccount(ctx, inst, spec, transitionID, refused)
@@ -747,7 +757,7 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 		s.spawnFailed(ctx, inst, spec, transitionID, err)
 		return
 	}
-	s.workerSpawned(ctx, inst, spec, transitionID, h, false)
+	s.workerSpawned(ctx, inst, used, transitionID, h, false)
 }
 
 // workerSpawned records a successful spawn. adopted marks a worker that was

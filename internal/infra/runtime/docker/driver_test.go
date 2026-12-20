@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,20 @@ type fakeEngine struct {
 	// strictVolumes refuses to remove a volume that a container mounts, as
 	// real engines do.
 	strictVolumes bool
+	// host maps the folders on the host to the token file in them, nil if there
+	// is none. lateBinds reports a missing folder at the start, like Podman.
+	host      map[string]*fileStat
+	lateBinds bool
+}
+
+// missingBind returns the source of a bind mount that is not on the host.
+func (f *fakeEngine) missingBind(c *fakeContainer) string {
+	for _, m := range c.body.HostConfig.Mounts {
+		if _, ok := f.host[m.Source]; m.Type == "bind" && !ok {
+			return m.Source
+		}
+	}
+	return ""
 }
 
 // mounts reports whether c mounts volume.
@@ -212,6 +227,10 @@ func (f *fakeEngine) handler() http.Handler {
 		f.nextID++
 		c := &fakeContainer{id: fmt.Sprintf("cid%d", f.nextID), status: "created", raw: string(raw)}
 		_ = json.Unmarshal(raw, &c.body)
+		if src := f.missingBind(c); src != "" && !f.lateBinds {
+			reply(w, 400, map[string]string{"message": `invalid mount config for type "bind": bind source path does not exist: ` + src})
+			return
+		}
 		f.containers[name] = c
 		reply(w, 201, map[string]string{"Id": c.id})
 	})
@@ -228,7 +247,21 @@ func (f *fakeEngine) handler() http.Handler {
 		}
 		c.archive, _ = io.ReadAll(r.Body)
 	}))
+	mux.HandleFunc("HEAD /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
+		for _, m := range c.body.HostConfig.Mounts {
+			if tok := f.host[m.Source]; tok != nil && r.URL.Query().Get("path") == m.Target+"/access-token" {
+				b, _ := json.Marshal(map[string]any{"name": "access-token", "size": tok.Size, "mode": 0o440, "mtime": tok.Mtime, "linkTarget": ""})
+				w.Header().Set(pathStatHeader, base64.StdEncoding.EncodeToString(b))
+				return
+			}
+		}
+		w.WriteHeader(404)
+	}))
 	mux.HandleFunc("POST /containers/{ref}/start", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
+		if src := f.missingBind(c); src != "" {
+			reply(w, 500, map[string]string{"message": "statfs " + src + ": no such file or directory"})
+			return
+		}
 		c.status = "running"
 		w.WriteHeader(204)
 	}))

@@ -87,6 +87,10 @@ type Config struct {
 	// the worker at ModelCredentialsPath.
 	ModelCredentialsFile string
 	ModelCredentialsPath string
+	// AuthKeeperDir is the folder, on the engine's host, in which the keeper has
+	// one sign-in folder per account from Hive. Empty means that workers get no
+	// such accounts.
+	AuthKeeperDir string
 }
 
 // Driver launches ephemeral workers as containers on a local engine.
@@ -122,6 +126,9 @@ func New(cfg Config) (*Driver, error) {
 	}
 	if !path.IsAbs(cfg.ToolsMount) {
 		return nil, fmt.Errorf("tools mount %q must be an absolute path: %w", cfg.ToolsMount, domain.ErrValidation)
+	}
+	if err := checkAuthKeeperDir(cfg.AuthKeeperDir); err != nil {
+		return nil, err
 	}
 	seen := map[string]bool{}
 	for _, m := range cfg.Minters {
@@ -217,10 +224,13 @@ type containerInfo struct {
 		StartedAt  time.Time `json:"StartedAt"`
 		FinishedAt time.Time `json:"FinishedAt"`
 	} `json:"State"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
 }
 
 // checkSpec checks the settings that workers and provider tests share.
-func checkSpec(spec domain.WorkerSpec) error {
+func (d *Driver) checkSpec(spec domain.WorkerSpec) error {
 	if err := spec.WorkerSizing.Validate(); err != nil {
 		return err
 	}
@@ -229,7 +239,19 @@ func checkSpec(spec domain.WorkerSpec) error {
 			return err
 		}
 	}
+	if err := d.checkAccount(spec.Account); err != nil {
+		return err
+	}
 	return checkSignIn(spec.SignIn)
+}
+
+// workerImage returns the image a spec's worker runs.
+func (d *Driver) workerImage(spec domain.WorkerSpec) (string, error) {
+	image := cmp.Or(strings.TrimSpace(spec.Image), d.cfg.Image)
+	if image == "" {
+		return "", fmt.Errorf("no worker image configured: %w", domain.ErrValidation)
+	}
+	return image, nil
 }
 
 // SpawnWorker starts workfort-adjutant-<work item> with a fresh workspace
@@ -239,15 +261,21 @@ func checkSpec(spec domain.WorkerSpec) error {
 // rolled back on failure. The spec's drive, share and node settings belong to
 // multi-node runtimes and are ignored.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	image, err := d.workerImage(spec)
+	if err != nil {
+		return domain.WorkerHandle{}, err
+	}
+	return d.spawn(ctx, spec, func(ctx context.Context) (string, error) { return d.launch(ctx, spec, image, nil) })
+}
+
+// spawn returns the running worker of spec's work item, or else clears what is
+// left of an earlier one and calls launch, if there is room for a worker.
+func (d *Driver) spawn(ctx context.Context, spec domain.WorkerSpec, launch func(context.Context) (string, error)) (domain.WorkerHandle, error) {
 	if err := checkWorkItemID(spec.WorkItemID); err != nil {
 		return domain.WorkerHandle{}, err
 	}
-	if err := checkSpec(spec); err != nil {
+	if err := d.checkSpec(spec); err != nil {
 		return domain.WorkerHandle{}, err
-	}
-	image := cmp.Or(strings.TrimSpace(spec.Image), d.cfg.Image)
-	if image == "" {
-		return domain.WorkerHandle{}, fmt.Errorf("no worker image configured: %w", domain.ErrValidation)
 	}
 
 	select {
@@ -268,6 +296,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	switch {
 	case err == nil && existing.State.Running:
 		handle.VMID = existing.ID
+		handle.CandidateID, handle.CredentialRef = existing.Config.Labels[labelCandidate], existing.Config.Labels[labelAccount]
 		return handle, nil
 	case err != nil && !errors.Is(err, domain.ErrNotFound):
 		return domain.WorkerHandle{}, fmt.Errorf("inspect worker container: %w", err)
@@ -290,7 +319,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		log.Debug("revoke stale worker keys before spawn", "work_item", spec.WorkItemID, "err", err)
 	}
 
-	id, err := d.launch(ctx, spec, image)
+	id, err := launch(ctx)
 	if err != nil {
 		return domain.WorkerHandle{}, err
 	}
@@ -298,8 +327,10 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	return handle, nil
 }
 
-// launch creates and starts the worker, undoing its own steps on failure.
-func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image string) (_ string, err error) {
+// launch creates and starts the worker, undoing its own steps on failure. keys
+// are the worker's service keys; if nil, launch mints them, and revokes them on
+// failure.
+func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image string, keys []secretFile) (_ string, err error) {
 	container, workspace := resourceNames(spec.WorkItemID)
 
 	var undo []func(context.Context) error
@@ -329,6 +360,9 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	}
 
 	labels := map[string]string{labelLocal: "1", labelWorkItem: spec.WorkItemID}
+	if spec.Account != nil {
+		labels[labelCandidate], labels[labelAccount] = spec.Account.CandidateID, spec.Account.CredentialRef
+	}
 
 	// Each undo is registered before its step: a call that timed out may
 	// still have taken effect, and removing what is absent succeeds.
@@ -351,19 +385,24 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	undo = append(undo, func(ctx context.Context) error { return d.removeContainer(ctx, container) })
 	id, err := d.createContainer(ctx, container, d.containerBody(spec, image, workspace, labels, signInMounts))
 	if err != nil {
-		return "", fmt.Errorf("create worker container from %s: %w", image, err)
+		return "", d.accountError(spec.Account, fmt.Errorf("create worker container from %s: %w", image, err))
+	}
+	if err = d.checkSignedIn(ctx, id, spec.Account); err != nil {
+		return "", err
 	}
 
-	undo = append(undo, func(ctx context.Context) error { return d.revokeKeys(ctx, spec.WorkItemID) })
-	secrets, err := d.mintKeys(ctx, spec)
-	if err != nil {
-		return "", err
+	secrets := slices.Clone(keys)
+	if keys == nil {
+		undo = append(undo, func(ctx context.Context) error { return d.revokeKeys(ctx, spec.WorkItemID) })
+		if secrets, err = d.mintKeys(ctx, spec); err != nil {
+			return "", err
+		}
 	}
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
 	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), ownedDirs, uid, gid); err != nil {
-		return "", err
+		return "", d.accountError(spec.Account, err)
 	}
 	return id, nil
 }
@@ -402,8 +441,12 @@ func (d *Driver) startContainer(ctx context.Context, id string, secrets []secret
 //   - without NET_RAW and NET_ADMIN it cannot intercept other traffic on the
 //     container network, which carries secrets over plain HTTP;
 //   - no-new-privileges keeps setuid programs and file capabilities from
-//     giving rights back.
+//     giving rights back;
+//   - of the host's files it gets nothing but a read-only account folder.
 func (d *Driver) createContainer(ctx context.Context, name string, body createContainerBody) (string, error) {
+	if err := d.checkBinds(body.HostConfig.Mounts); err != nil {
+		return "", err
+	}
 	body.HostConfig.CapDrop = []string{"NET_RAW", "NET_ADMIN"}
 	body.HostConfig.SecurityOpt = []string{"no-new-privileges"}
 	var created struct {
@@ -437,6 +480,9 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
 	mounts = append(mounts, signIn...)
+	if spec.Account != nil {
+		mounts = append(mounts, d.accountMount(spec.Account))
+	}
 	return d.baseBody(spec, image, d.workerEnv(spec.Env), mounts, labels)
 }
 

@@ -487,14 +487,19 @@ type WorkerSpec struct {
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
 	// this item; routing skips them. Launchers ignore it.
 	ExcludedCandidates []string
-	// SignInShares are account folders (<parent share>/<credential_ref>) whose
-	// account turned out to need a sign-in; routing skips their candidates.
-	// Launchers ignore it.
-	SignInShares []string
+	// SignInShares are the accounts that turned out to need a sign-in; routing
+	// skips their candidates. Launchers ignore it.
+	SignInShares SignInShares
 	// CredentialShare is the entry of Shares that is the chosen account's folder
 	// of the parent auth share, if any. A launcher returns
 	// ErrCredentialShareRefused when that folder does not exist.
 	CredentialShare string
+	// HiveAccounts means that the worker's account is chosen from Hive's
+	// candidates once its keys are minted (local mode). Launchers ignore it.
+	HiveAccounts bool
+	// Account is the Hive account the worker runs on, nil for every other
+	// worker. Only an AccountLauncher supports it.
+	Account *WorkerAccount
 	// Routing is the candidate routing chose, nil without routing. Launchers
 	// ignore it.
 	Routing *WorkerRouting
@@ -602,6 +607,11 @@ type WorkerHandle struct {
 	// RemoteDevices are the leases Nexus reported for the worker's remote
 	// devices.
 	RemoteDevices []RemoteDeviceLease `json:"remote_devices,omitempty"`
+	// CandidateID and CredentialRef are the routing candidate and the account of
+	// a worker that was already running on an account from Hive (see
+	// AccountLauncher).
+	CandidateID   string `json:"candidate_id,omitempty"`
+	CredentialRef string `json:"credential_ref,omitempty"`
 }
 
 // WorkerLauncher spawns and tears down ephemeral per-work-item workers. It is

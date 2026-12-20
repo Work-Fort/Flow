@@ -59,17 +59,10 @@ func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.A
 	if spec == nil {
 		return notWakeable(noWakeSpec)
 	}
-	cs, err := s.agentContainerSpec(ctx, agentID, spec)
+	res, err = s.createAgent(ctx, rt, agentID, spec)
 	var unusable unusableProviderError
 	switch {
 	case errors.As(err, &unusable), errors.Is(err, domain.ErrValidation):
-		return notWakeable(err.Error())
-	case err != nil:
-		return domain.WakeAgentResult{}, err
-	}
-	res, err = rt.CreateAgent(ctx, cs)
-	switch {
-	case errors.Is(err, domain.ErrValidation):
 		return notWakeable(err.Error())
 	case errors.Is(err, domain.ErrInvalidState):
 		// The name belongs to a container that is not the agent's.
@@ -77,8 +70,66 @@ func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.A
 	case err != nil:
 		return domain.WakeAgentResult{}, err
 	}
-	log.Info("persistent agent container created", "agent", agentID, "container", res.NexusVMID, "image", cs.Image, "agent_provider", cs.AgentProvider)
+	log.Info("persistent agent container created", "agent", agentID, "container", res.NexusVMID)
 	return res, nil
+}
+
+// createAgent creates an agent's container with an account from Hive or Flow's
+// default agent provider.
+func (s *Service) createAgent(ctx context.Context, rt domain.AgentRuntime, agentID string, ws *domain.AgentWakeSpec) (domain.WakeAgentResult, error) {
+	if al := s.accountLauncher(); al != nil {
+		// Checked before any key is minted. Its image is never started.
+		base, err := s.agentContainerSpec(ctx, agentID, ws, nil, nil)
+		if err != nil {
+			return domain.WakeAgentResult{}, err
+		}
+		res, err := al.CreateAgentWithAccount(ctx, base, func(ctx context.Context) ([]domain.AgentContainerSpec, error) {
+			return s.agentChoices(ctx, agentID, ws)
+		})
+		var signIn *domain.AccountSignInError
+		var budget *budgetWaitError
+		switch {
+		case errors.As(err, &signIn):
+			return res, accountSignInError{signIn}
+		case errors.As(err, &budget):
+			return domain.WakeAgentResult{Status: domain.WakeStatusNotWakeable, AgentID: agentID, Error: budget.Error()}, nil
+		}
+		return res, err
+	}
+	if err := checkRunsAs(agentID, ws); err != nil {
+		return domain.WakeAgentResult{}, err
+	}
+	var p *domain.AgentProvider
+	if s.workersNeedProvider() {
+		var err error
+		if p, err = s.defaultAgentProvider(ctx); err != nil {
+			return domain.WakeAgentResult{}, err
+		}
+	}
+	cs, err := s.agentContainerSpec(ctx, agentID, ws, p, nil)
+	if err != nil {
+		return domain.WakeAgentResult{}, err
+	}
+	return rt.CreateAgent(ctx, cs)
+}
+
+// defaultAgentProvider returns the default provider if it can be used.
+func (s *Service) defaultAgentProvider(ctx context.Context) (*domain.AgentProvider, error) {
+	p, err := s.findAgentProvider(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return p, usable(p)
+}
+
+// checkRunsAs refuses another identity than the agent's own. Flow mints service
+// keys for the agent and first revokes its old ones, so another identity would
+// be taken over.
+func checkRunsAs(agentID string, ws *domain.AgentWakeSpec) error {
+	if r := strings.TrimSpace(ws.RunsAs); r != "" && r != agentID {
+		return fmt.Errorf("%w: runs_as %q is not the agent's own ID", domain.ErrValidation, r)
+	}
+	return nil
 }
 
 // StopAgent stops agentID's persistent container and keeps it. Stopping an
@@ -92,39 +143,31 @@ func (s *Service) StopAgent(ctx context.Context, agentID string) error {
 }
 
 // agentContainerSpec builds an agent's container from its wake spec with what
-// a worker gets: the default agent provider's settings and secrets, the
-// company network settings, the daemon's worker env and sizing.
-func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *domain.AgentWakeSpec) (domain.AgentContainerSpec, error) {
-	// Flow mints service keys for the agent and first revokes its old ones, so
-	// another identity here would be taken over.
-	if r := strings.TrimSpace(ws.RunsAs); r != "" && r != agentID {
-		return domain.AgentContainerSpec{}, fmt.Errorf("%w: runs_as %q is not the agent's own ID", domain.ErrValidation, r)
+// a worker gets: the settings and secrets of provider or account, of which at
+// most one is set, the company network settings, the daemon's worker env and
+// sizing.
+func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *domain.AgentWakeSpec, provider *domain.AgentProvider, account *domain.RoutingCandidate) (domain.AgentContainerSpec, error) {
+	if err := checkRunsAs(agentID, ws); err != nil {
+		return domain.AgentContainerSpec{}, err
 	}
 	d := s.workers.defaults
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
 	image := d.Image
 	var files []domain.WorkerSecret
-	var provider *domain.AgentProvider
-	if s.workersNeedProvider() {
-		p, err := s.findAgentProvider(ctx, "")
-		if err != nil {
-			return domain.AgentContainerSpec{}, err
-		}
-		switch p.Status {
-		case domain.AgentProviderKeyRejected:
-			return domain.AgentContainerSpec{}, &rejectedKeyError{name: p.Name}
-		case domain.AgentProviderSignInRequired:
-			return domain.AgentContainerSpec{}, &signInRequiredError{name: p.Name}
-		}
-		provider = p
+	switch {
+	case provider != nil:
 		var settings map[string]string
-		settings, files = providerEnv(p)
-		if !p.Kind.IsSignIn() {
+		settings, files = providerEnv(provider)
+		if !provider.Kind.IsSignIn() {
 			image = d.AgentProviders.APIImage
 		}
 		delete(env, envACPMode)
 		maps.Copy(env, settings)
+	case account != nil:
+		if image = d.AgentProviders.APIImage; image == "" {
+			return domain.AgentContainerSpec{}, errNoAccountImage
+		}
 	}
 	for k, v := range ws.Env {
 		if agentEnvAllowed(k) {
@@ -135,6 +178,12 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	}
 	if provider != nil && provider.Kind.IsSignIn() {
 		stripSignInEnv(env, provider)
+	}
+	if account != nil {
+		env = accountEnv(env, *account)
+	}
+	if provider == nil && account == nil && s.workersNeedProvider() { // not chosen yet
+		image = cmp.Or(image, d.AgentProviders.APIImage)
 	}
 	if image == "" {
 		return domain.AgentContainerSpec{}, fmt.Errorf("%w: no agent image configured", domain.ErrValidation)
@@ -164,7 +213,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		Image:           image,
 		Env:             network.Env,
 		Secrets:         network.Secrets,
-		HostGateway:     provider != nil,
+		HostGateway:     provider != nil || account != nil,
 		NetworkID:       d.NetworkID,
 		StateVolume:     cmp.Or(strings.TrimSpace(ws.StateDrive), agentContainerPrefix+agentID+"-state"),
 		SecretsVolume:   strings.TrimSpace(ws.SecretsDrive),
@@ -177,27 +226,30 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		cs.AgentProvider, cs.AgentProviderID, cs.AgentProviderGeneration = provider.Name, provider.ID, provider.Generation
 		cs.SignIn = signInWorker(provider, true)
 	}
+	if account != nil {
+		cs.Account = workerAccount(*account, nil)
+	}
 	return cs, nil
 }
 
 // Env variables that a wake spec may not set, in upper case. Whoever writes a
 // wake spec may be another agent, so it must not choose
 //   - where Flow's secrets go: the service addresses that keys and git
-//     credentials are sent to, the key and secret files, the agent provider's
-//     address and auth, and any proxy on the way;
+//     credentials are sent to, the key and secret files, the address and auth
+//     of the agent provider or account, and any proxy on the way;
 //   - which certificates are trusted;
 //   - what is executed: the search path, the loader, interpreter and shell
 //     start-up, and the programs that git and adjutant run;
 //   - who the agent is, or the work item variables of workers.
 var (
 	agentEnvDenied = slices.Concat(workerServiceVars, domain.SignInStrippedEnv, []string{
-		"ADJUTANT_PROVIDER", "ADJUTANT_AGENT_NAME", proxyFileVar, extraCAVar,
+		"ADJUTANT_PROVIDER", "ADJUTANT_AGENT_NAME", envDispatchProfile, envAllotAccount, proxyFileVar, extraCAVar,
 		"NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
 		"PATH", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
 		"GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_EDITOR", "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
 	})
 	agentEnvDeniedPrefixes = []string{
-		"GIT_CONFIG_", "GIT_SSH", "GIT_SSL_", "ADJUTANT_NATIVE_", "ADJUTANT_ANTHROPIC_",
+		"GIT_CONFIG_", "GIT_SSH", "GIT_SSL_", "ADJUTANT_NATIVE_", "ADJUTANT_ANTHROPIC_", "ADJUTANT_AUTH_",
 		"FLOW_WORK_ITEM_", "FLOW_INSTANCE_", "SSL_CERT_", "LD_",
 	}
 	agentEnvDeniedSuffixes = []string{"_TOKEN_FILE", "_PROXY", "_CA_CERT", "_CA_BUNDLE", "_BASE_URL"}

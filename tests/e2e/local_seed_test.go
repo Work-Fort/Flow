@@ -4,6 +4,7 @@ package e2e_test
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -62,6 +64,53 @@ type localEngine struct {
 	tests    []*providerTestContainer
 	testCode *int // exit code of the next tests; nil keeps them running
 	noImage  bool
+
+	// tokens maps an account's folder on the host to when its token was
+	// renewed, nil before the sign-in. binds are the bind mounts of the worker,
+	// and of the container that last looked for a token.
+	tokens            map[string]*time.Time
+	binds, checkBinds []engineMount
+}
+
+type engineMount struct {
+	Type, Source, Target string
+	ReadOnly             bool
+}
+
+// bindMounts returns the bind mounts among mounts, and the first whose folder is
+// not in tokens.
+func bindMounts(mounts []engineMount, tokens map[string]*time.Time) (binds []engineMount, missing string) {
+	for _, m := range mounts {
+		if m.Type != "bind" {
+			continue
+		}
+		binds = append(binds, m)
+		if _, ok := tokens[m.Source]; !ok && missing == "" {
+			missing = m.Source
+		}
+	}
+	return binds, missing
+}
+
+// replyTokenStat answers a HEAD for the token file in one of binds.
+func replyTokenStat(w http.ResponseWriter, r *http.Request, binds []engineMount, tokens map[string]*time.Time) {
+	for _, m := range binds {
+		if at := tokens[m.Source]; at != nil && r.URL.Query().Get("path") == m.Target+"/access-token" {
+			b, _ := json.Marshal(map[string]any{"name": "access-token", "size": 10, "mtime": at})
+			w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(b))
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+func (e *localEngine) setToken(folder string, at *time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.tokens == nil {
+		e.tokens = map[string]*time.Time{}
+	}
+	e.tokens[folder] = at
 }
 
 // providerTestContainer is the container of one provider test.
@@ -241,17 +290,35 @@ func (e *localEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(e.test)
 		e.tests = append(e.tests, e.test)
 		reply(http.StatusCreated, `{"Id":"tid"}`)
+	case strings.HasPrefix(r.URL.Query().Get("name"), "workfort-account-check-"):
+		var b struct {
+			HostConfig struct{ Mounts []engineMount }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		e.checkBinds, _ = bindMounts(b.HostConfig.Mounts, e.tokens)
+		reply(http.StatusCreated, `{"Id":"kid"}`)
+	case r.Method == http.MethodHead && path == "/containers/kid/archive":
+		replyTokenStat(w, r, e.checkBinds, e.tokens)
+	case r.Method == http.MethodHead && path == "/containers/cid/archive":
+		replyTokenStat(w, r, e.binds, e.tokens)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/workfort-account-check-"):
+		w.WriteHeader(http.StatusNoContent)
 	case path == "/containers/create":
 		var b struct {
 			Image      string
 			Env        []string
 			HostConfig struct {
 				ExtraHosts []string
-				Mounts     []struct{ Source, Target string }
+				Mounts     []engineMount
 			}
 		}
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		e.image, e.env, e.hosts, e.mounts = b.Image, b.Env, b.HostConfig.ExtraHosts, nil
+		var missing string
+		if e.binds, missing = bindMounts(b.HostConfig.Mounts, e.tokens); missing != "" {
+			reply(http.StatusBadRequest, `{"message":"invalid mount config for type \"bind\": bind source path does not exist: `+missing+`"}`)
+			return
+		}
 		for _, m := range b.HostConfig.Mounts {
 			e.mounts = append(e.mounts, m.Source+":"+m.Target)
 		}
@@ -313,6 +380,27 @@ type peerStub struct {
 	mu       sync.Mutex
 	mints    map[string]string
 	keyCalls int // requests to the key APIs
+
+	// candidates is Hive's answer about accounts, for agents that it knows
+	// because a key was minted; without it, Hive has no such endpoint.
+	candidates string
+	asked      []string        // agents, in order
+	known      map[string]bool // principals of the keys minted on Hive
+}
+
+func (p *peerStub) resolve(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Agent string `json:"agent"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, body.Agent)
+	if p.candidates == "" || !p.known[body.Agent] {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_, _ = io.WriteString(w, p.candidates)
 }
 
 func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -324,6 +412,7 @@ func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(r.URL.Path, "/v1/api-keys") {
 		mux := http.NewServeMux()
 		mux.Handle("/combine/", http.StripPrefix("/combine", p.git))
+		mux.HandleFunc("POST /hive/v1/profiles/resolve-candidates", p.resolve)
 		mux.Handle("/sharkfin/", http.StripPrefix("/sharkfin", p.sharkfin))
 		mux.ServeHTTP(w, r)
 		return
@@ -337,11 +426,18 @@ func (p *peerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Runtime string `json:"runtime"`
+		Principal string `json:"principal"`
+		Runtime   string `json:"runtime"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	p.mu.Lock()
 	p.mints[r.URL.Path] = body.Runtime
+	if r.URL.Path == "/hive/v1/api-keys" {
+		if p.known == nil {
+			p.known = map[string]bool{}
+		}
+		p.known[body.Principal] = true
+	}
 	p.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
 	_, _ = io.WriteString(w, `{"key":"peer-worker-key"}`)

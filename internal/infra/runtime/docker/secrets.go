@@ -40,14 +40,14 @@ const (
 	runtimeNative = "native" // adjutant-native, which API-key providers need
 )
 
-// workerRuntime is adjutant-native for API-key providers. Sign-in providers run
+// workerRuntime is adjutant-native for API-key providers and Hive's accounts. Sign-in providers run
 // the vendor's CLI under adjutant-acp, like workers without a provider.
 func workerRuntime(spec domain.WorkerSpec) string {
-	return agentRuntime(spec.AgentProvider, spec.SignIn)
+	return agentRuntime(spec.AgentProvider, spec.SignIn, spec.Account)
 }
 
-func agentRuntime(provider string, signIn *domain.WorkerSignIn) string {
-	if provider != "" && signIn == nil {
+func agentRuntime(provider string, signIn *domain.WorkerSignIn, account *domain.WorkerAccount) string {
+	if account != nil || (provider != "" && signIn == nil) {
 		return runtimeNative
 	}
 	return runtimeACP
@@ -57,10 +57,7 @@ func agentRuntime(provider string, signIn *domain.WorkerSignIn) string {
 func keyPath(service string) string { return path.Join(keysDir, service) }
 
 // workerPrincipal is the identity a work item's worker uses on every service.
-// Principals are hyphen-only: wi_ab12 becomes local-worker-wi-ab12.
-func workerPrincipal(workItemID string) string {
-	return domain.LocalWorkerPrincipalPrefix + strings.ReplaceAll(workItemID, "_", "-")
-}
+func workerPrincipal(workItemID string) string { return domain.LocalWorkerPrincipal(workItemID) }
 
 type secretFile struct {
 	path string // absolute, below secretsRoot

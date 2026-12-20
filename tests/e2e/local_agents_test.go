@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -25,6 +26,7 @@ type agentEngine struct {
 	containers map[string]*agentContainer // by name
 	volumes    map[string]map[string]string
 	next       int
+	tokens     map[string]*time.Time // as in localEngine
 }
 
 type agentContainer struct {
@@ -33,7 +35,7 @@ type agentContainer struct {
 	Env    []string
 	Labels map[string]string
 	Host   struct {
-		Mounts        []struct{ Source, Target string }
+		Mounts        []engineMount
 		RestartPolicy struct{ Name string }
 	} `json:"HostConfig"`
 	files   map[string]string
@@ -152,6 +154,10 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			notFound()
 			return
 		}
+		if r.Method == http.MethodHead {
+			replyTokenStat(w, r, c.Host.Mounts, e.tokens)
+			return
+		}
 		for tr := tar.NewReader(r.Body); ; {
 			h, err := tr.Next()
 			if err != nil {
@@ -174,6 +180,9 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		c.running = true
 		c.starts++
+		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		delete(e.containers, parts[0])
 		w.WriteHeader(http.StatusNoContent)
 	case len(parts) == 2 && parts[1] == "stop":
 		c := e.find(parts[0])
