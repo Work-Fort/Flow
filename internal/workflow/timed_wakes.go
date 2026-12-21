@@ -200,6 +200,7 @@ func (s *Service) ItemCreated(ctx context.Context, item *domain.WorkItem) {
 	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
 	s.ruleItemCreated(ctx, item)
+	s.checkAutoStart(ctx, item.InstanceID)
 }
 
 func (s *Service) itemTemplate(ctx context.Context, item *domain.WorkItem) (*domain.WorkflowTemplate, error) {
@@ -241,6 +242,7 @@ func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkIte
 	}
 	s.syncItemSchedules(ctx, tmpl, w, true)
 	s.ruleItemCreated(ctx, w)
+	s.checkAutoStart(ctx, w.InstanceID)
 	return nil
 }
 
@@ -280,6 +282,10 @@ func (s *Service) PatchWorkItem(ctx context.Context, id string, patch *domain.Wo
 	}
 	if timed {
 		s.syncItemSchedules(ctx, tmpl, updated, false)
+	}
+	if patch.Placement != nil {
+		// A new bucket, milestone or rank may make the item ready.
+		s.checkAutoStart(ctx, updated.InstanceID)
 	}
 	return updated, nil
 }

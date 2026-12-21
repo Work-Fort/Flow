@@ -121,6 +121,10 @@ type runtimeInstanceConfig struct {
 	Shares []string `json:"shares"`
 	// WorkerSteps lists step keys during which the worker stays up.
 	WorkerSteps []string `json:"worker_steps"`
+	// AutoStart starts ready items by itself (see auto_start.go). MaxParallel
+	// is how many items may be in worker steps at once (default 1).
+	AutoStart   bool `json:"auto_start,omitempty"`
+	MaxParallel *int `json:"max_parallel,omitempty"`
 	// NetworkID overrides the daemon --nexus-network.
 	NetworkID string `json:"network_id,omitempty"`
 	// NotifyChannel is the chat channel for worker failure notices.
