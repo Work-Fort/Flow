@@ -15,9 +15,12 @@ import (
 	"sync"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/feedlog"
 )
 
 // Compile-time checks: Driver implements the optional worker extensions.
@@ -375,8 +378,13 @@ func parseSSE(r io.Reader, fn func(eventType string, data []byte) bool) error {
 }
 
 // decodeWorkerEvent maps one Nexus VM event to a WorkerEvent; only exited and
-// reaped events of worker VMs pass.
+// reaped events of worker VMs pass. Events are read with their Proto type
+// (workfort.nexus.v1.VmEvent, sent by Nexus as ProtoJSON); the names older
+// Nexus nodes used (name, last_exit_code, exit_reason, time, Unix-second
+// timestamps) are still read. An event that can't be read is logged.
 func (d *Driver) decodeWorkerEvent(node, eventType string, data []byte) (domain.WorkerEvent, bool) {
+	var m nexusv1.VmEvent
+	protoErr := wire.Unmarshal(data, &m)
 	var raw struct {
 		Type         string   `json:"type"`
 		Event        string   `json:"event"`
@@ -390,43 +398,61 @@ func (d *Driver) decodeWorkerEvent(node, eventType string, data []byte) (domain.
 		Timestamp    flexTime `json:"timestamp"`
 		Time         flexTime `json:"time"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(data, &raw); err != nil && !errors.As(err, &typeErr) {
+		feedlog.Unparsed(feedlog.NexusVMEvents, eventType, err, "node", node)
 		return domain.WorkerEvent{}, false
 	}
 	typ := normalizeEventType(eventType)
 	if typ == "" || typ == "message" {
-		typ = normalizeEventType(raw.Type)
+		typ = normalizeEventType(firstNonEmpty(m.GetType(), raw.Type))
 	}
 	if typ == "" {
 		typ = normalizeEventType(raw.Event)
 	}
+	if protoErr != nil {
+		feedlog.Unparsed(feedlog.NexusVMEvents, typ, protoErr, "node", node)
+	}
 	if typ != domain.WorkerEventExited && typ != domain.WorkerEventReaped {
 		return domain.WorkerEvent{}, false
 	}
-	name := raw.VMName
-	if name == "" {
-		name = raw.Name
-	}
-	itemID := d.workerItem(name, raw.VMID)
+	vmID := firstNonEmpty(m.GetVmId(), raw.VMID)
+	name := firstNonEmpty(m.GetVmName(), raw.VMName, raw.Name)
+	itemID := d.workerItem(name, vmID)
 	if itemID == "" && !strings.HasPrefix(name, "worker-") {
 		return domain.WorkerEvent{}, false // not a worker VM
 	}
 	ev := domain.WorkerEvent{
-		Type: typ, VMName: name, VMID: raw.VMID, WorkItemID: itemID, Node: node,
-		ExitCode: raw.ExitCode, Reason: raw.Reason, Timestamp: time.Now().UTC(),
+		Type: typ, VMName: name, VMID: vmID, WorkItemID: itemID, Node: node,
+		Reason: firstNonEmpty(m.GetReason(), raw.Reason, raw.ExitReason), Timestamp: time.Now().UTC(),
 	}
-	if ev.ExitCode == nil {
+	switch {
+	case m.ExitCode != nil:
+		code := int(m.GetExitCode())
+		ev.ExitCode = &code
+	case raw.ExitCode != nil:
+		ev.ExitCode = raw.ExitCode
+	default:
 		ev.ExitCode = raw.LastExitCode
 	}
-	if ev.Reason == "" {
-		ev.Reason = raw.ExitReason
-	}
-	if raw.Timestamp.t != nil {
+	switch {
+	case m.GetTimestamp().IsValid() && m.GetTimestamp().AsTime().Unix() > 0:
+		ev.Timestamp = m.GetTimestamp().AsTime().UTC()
+	case raw.Timestamp.t != nil:
 		ev.Timestamp = *raw.Timestamp.t
-	} else if raw.Time.t != nil {
+	case raw.Time.t != nil:
 		ev.Timestamp = *raw.Time.t
 	}
 	return ev, true
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func normalizeEventType(t string) string {

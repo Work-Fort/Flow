@@ -4,46 +4,37 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/feedlog"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// sharkfinWebhookPayload is the JSON body Sharkfin POSTs to Flow.
-// Field names match WebhookPayload in Sharkfin's pkg/daemon/webhooks.go.
+// sharkfinWebhookPayload is a Sharkfin webhook as Flow reads it, from
+// either of Sharkfin's shapes (see decodeSharkfinWebhook).
 type sharkfinWebhookPayload struct {
-	Event       string  `json:"event"`
-	ChannelID   int64   `json:"channel_id"`
-	ChannelName string  `json:"channel_name"`
-	ChannelType string  `json:"channel_type"`
-	From        string  `json:"from"`
-	FromType    string  `json:"from_type"`
-	MessageID   int64   `json:"message_id"`
-	Body        string  `json:"body"`
-	Metadata    *string `json:"metadata"` // JSON string or null
-	SentAt      string  `json:"sent_at"`
-
-	// Legacy field — may be empty on per-identity webhooks.
-	Channel string `json:"channel,omitempty"`
+	Event       string
+	ChannelName string
+	From        string
+	MessageID   int64
+	Metadata    *string // JSON object as a string, or nil
 
 	// a2ui.responded: an answer to a question card Flow posted.
-	ChannelUUID       string   `json:"channel_uuid,omitempty"`
-	QuestionMessageID int64    `json:"question_message_id,omitempty"`
-	QuestionSeq       int64    `json:"question_seq,omitempty"`
-	ReplyMessageID    int64    `json:"reply_message_id,omitempty"`
-	ReplySeq          int64    `json:"reply_seq,omitempty"`
-	Responder         string   `json:"responder,omitempty"`
-	ResponderType     string   `json:"responder_type,omitempty"`
-	SelectedIDs       []string `json:"selected_ids,omitempty"`
-	OtherText         string   `json:"other_text,omitempty"`
-	RespondedAt       string   `json:"responded_at,omitempty"`
+	QuestionMessageID int64
+	ReplyMessageID    int64
+	Responder         string
+	ResponderType     string
+	SelectedIDs       []string
+	OtherText         string
 	// Source names who resolved a card without answering it ("flow" when
 	// Flow closed it itself).
-	Source string `json:"source,omitempty"`
+	Source string
 }
 
 // sharkfinEventA2UIResponded is the event of an answer to a question card.
@@ -108,8 +99,15 @@ func HandleSharkfinWebhook(handler CommandHandler) http.Handler {
 func HandleSharkfinWebhookWith(cfg SharkfinWebhookConfig) http.Handler {
 	handler := cfg.Commands
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload sharkfinWebhookPayload
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			feedlog.Unparsed(feedlog.SharkfinWebhook, "", err)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		payload, event, err := decodeSharkfinWebhook(body)
+		if err != nil {
+			feedlog.Unparsed(feedlog.SharkfinWebhook, event, err)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -147,24 +145,25 @@ func HandleSharkfinWebhookWith(cfg SharkfinWebhookConfig) http.Handler {
 			return
 		}
 
+		if payload.Event != sharkfinEventMessageNew && payload.Event != "" {
+			log.Debug("sharkfin webhook: event type ignored", "event", payload.Event)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		// Only act on messages that carry a Flow command in metadata.
-		if payload.Metadata != nil && *payload.Metadata != "" {
-			var meta sharkfinMessageMeta
-			if err := json.Unmarshal([]byte(*payload.Metadata), &meta); err == nil {
-				if meta.EventType == "flow_command" {
-					var cmdPayload sharkfinCommandPayload
-					if err := json.Unmarshal(meta.EventPayload, &cmdPayload); err == nil && handler != nil {
-						cmd := &FlowCommand{
-							Action:     cmdPayload.Action,
-							WorkItemID: cmdPayload.WorkItemID,
-							FromAgent:  payload.From,
-							Channel:    payload.ChannelName,
-							MessageID:  payload.MessageID,
-						}
-						handler(cmd)
-					}
-				}
-			}
+		cmdPayload, err := decodeSharkfinCommand(payload.Metadata)
+		switch {
+		case errors.Is(err, errSharkfinNoMetadata):
+		case err != nil:
+			feedlog.Unparsed(feedlog.SharkfinWebhook, payload.Event, err, "message", payload.MessageID)
+		case cmdPayload != nil && handler != nil:
+			handler(&FlowCommand{
+				Action:     cmdPayload.Action,
+				WorkItemID: cmdPayload.WorkItemID,
+				FromAgent:  payload.From,
+				Channel:    payload.ChannelName,
+				MessageID:  payload.MessageID,
+			})
 		}
 
 		w.WriteHeader(http.StatusNoContent)
