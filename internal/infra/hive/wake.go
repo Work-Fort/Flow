@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 )
 
 // Compile-time check.
@@ -39,22 +41,6 @@ func WakePath(agentID string) string {
 	return "/v1/agents/" + url.PathEscape(agentID) + "/wake"
 }
 
-type wakeRequest struct {
-	Reason      string `json:"reason,omitempty"`
-	Channel     string `json:"channel,omitempty"`
-	MessageID   int64  `json:"message_id,omitempty"`
-	RequestedBy string `json:"requested_by,omitempty"`
-}
-
-type wakeResponse struct {
-	Status            domain.WakeStatus `json:"status"`
-	AgentID           string            `json:"agent_id"`
-	NexusVMID         string            `json:"nexus_vm_id"`
-	Recreated         bool              `json:"recreated"`
-	RetryAfterSeconds int               `json:"retry_after_seconds"`
-	Error             string            `json:"error"`
-}
-
 // expectedStatuses are the wake statuses each HTTP status may carry.
 var expectedStatuses = map[int][]domain.WakeStatus{
 	http.StatusAccepted:            {domain.WakeStatusWaking},
@@ -74,22 +60,26 @@ func (w *WakeClient) WakeAgent(ctx context.Context, req domain.WakeAgentRequest)
 		return domain.WakeAgentResult{}, fmt.Errorf("hive wake: agent ID is required: %w", domain.ErrValidation)
 	}
 	path := WakePath(req.AgentID)
-	code, data, err := w.c.PostJSONWithStatus(ctx, path, wakeRequest{
-		Reason: req.Reason, Channel: req.Channel, MessageID: req.MessageID, RequestedBy: req.RequestedBy,
-	})
+	body := &hivev1.WakeAgentRequest{
+		Reason: req.Reason, Channel: req.Channel, RequestedBy: req.RequestedBy,
+	}
+	if req.MessageID != 0 {
+		body.MessageId = strconv.FormatInt(req.MessageID, 10)
+	}
+	code, data, err := w.c.PostJSONWithStatus(ctx, path, body)
 	if err != nil {
 		return domain.WakeAgentResult{}, err
 	}
 	allowed, known := expectedStatuses[code]
-	var resp wakeResponse
-	if !known || json.Unmarshal(data, &resp) != nil || !containsStatus(allowed, resp.Status) {
+	var resp hivev1.WakeAgentResponse
+	if !known || json.Unmarshal(data, &resp) != nil || !containsStatus(allowed, domain.WakeStatus(resp.Status)) {
 		return domain.WakeAgentResult{HTTPStatus: code}, w.c.StatusError(path, code, data)
 	}
 	res := domain.WakeAgentResult{
-		Status:     resp.Status,
-		AgentID:    resp.AgentID,
-		NexusVMID:  resp.NexusVMID,
-		Recreated:  resp.Recreated,
+		Status:     domain.WakeStatus(resp.Status),
+		AgentID:    resp.AgentId,
+		NexusVMID:  resp.NexusVmId,
+		Recreated:  resp.GetRecreated(),
 		Error:      resp.Error,
 		HTTPStatus: code,
 	}
