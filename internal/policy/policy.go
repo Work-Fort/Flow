@@ -43,6 +43,8 @@ var KnownCapabilities = map[string]struct{}{
 	// forge:merge gates transitions carrying a merge_pr hook (server-side
 	// merge of Flow-opened PRs with Flow's GitHub credentials).
 	"forge:merge": {},
+	// Reading the sanitized worker traces kept for model research.
+	CapWorkerTraceRead: {},
 	// Agent providers and network settings of local mode (global: they belong
 	// to no project).
 	CapProviderRead:   {},
@@ -73,6 +75,10 @@ const (
 	// secrets.
 	CapProviderManage = "provider:manage"
 )
+
+// CapWorkerTraceRead allows reading worker traces (GET /v1/items/{id}/traces).
+// Every read is audited. Without an active policy nobody may read them.
+const CapWorkerTraceRead = "worker_trace:read"
 
 // CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
 // (POST /v1/runtime/agents/{id}/start and /stop, local mode only).

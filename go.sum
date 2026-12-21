@@ -4,6 +4,8 @@ github.com/Work-Fort/Hive/client v0.19.0 h1:jkWUoQcdkHvY1aeVe8t2PIgUWhKoDGKGisfx
 github.com/Work-Fort/Hive/client v0.19.0/go.mod h1:V9c9zoHQtk6CMixMSLbYvNqoR1vULYbwb2lqbCKZCe8=
 github.com/Work-Fort/Proto v0.12.0 h1:vvYAf92uYvtFxZoWqtgJGeqaJSnBS+r2vSfYwQDVx4I=
 github.com/Work-Fort/Proto v0.12.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
+github.com/Work-Fort/Proto v0.13.1-0.20261221182146-e8a8a4639768 h1:EmzdvENGdAFHKWQyz0fHPhhsIkXELRvkhvV9dNICs5w=
+github.com/Work-Fort/Proto v0.13.1-0.20261221182146-e8a8a4639768/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/Work-Fort/Pylon/client/go v0.1.0 h1:Ruc33PrIw58XbMbI5tymWgB8vckcif5XgcJCt5LUmKE=
 github.com/Work-Fort/Pylon/client/go v0.1.0/go.mod h1:o60ni1goETmVWHhW0FqyclU4gwTQtU5qxtpavq4O9BY=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=

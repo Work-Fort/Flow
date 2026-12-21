@@ -413,6 +413,37 @@ func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLo
 func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
 func (*minimalFakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
+func (*minimalFakeStore) GetWorkerTracePolicy(context.Context, string) (*domain.WorkerTracePolicy, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) PutWorkerTracePolicy(context.Context, *domain.WorkerTracePolicy) error {
+	return nil
+}
+func (*minimalFakeStore) CreateWorkerTraceAttempt(context.Context, *domain.WorkerTraceAttempt) error {
+	return nil
+}
+func (*minimalFakeStore) GetWorkerTraceAttempt(context.Context, string) (*domain.WorkerTraceAttempt, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) LiveWorkerTraceAttempt(context.Context, string) (*domain.WorkerTraceAttempt, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) LatestWorkerTraceAttempt(context.Context, string) (*domain.WorkerTraceAttempt, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) SetWorkerTraceCapability(context.Context, string, string) error { return nil }
+func (*minimalFakeStore) AppendWorkerTraceEvents(context.Context, domain.TraceAppend) (int64, error) {
+	return 0, nil
+}
+func (*minimalFakeStore) MarkWorkerTraceIncomplete(context.Context, string) error { return nil }
+func (*minimalFakeStore) CloseWorkerTraceAttempts(context.Context, string, time.Time) (int, error) {
+	return 0, nil
+}
+func (*minimalFakeStore) ListWorkerTraceEvents(context.Context, string, int64, int) ([]domain.StoredTraceEvent, error) {
+	return nil, nil
+}
+func (*minimalFakeStore) PruneWorkerTraces(context.Context, time.Time) (int, error) { return 0, nil }
+
 func (*minimalFakeStore) ClaimRuleRun(context.Context, *domain.RuleRun, *domain.RuleCooldown) (bool, error) {
 	return false, nil
 }

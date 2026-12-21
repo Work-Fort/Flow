@@ -132,6 +132,10 @@ type runtimeInstanceConfig struct {
 	// NotifyMentions lists the chat handles pinged by worker and GitHub
 	// notices. The item field notify_mentions overrides it.
 	NotifyMentions handleList `json:"notify_mentions,omitempty"`
+	// Kernel names the kernel the instance's worker image boots. The worker
+	// trace policy's allowlist pairs an image digest with it; Flow cannot see
+	// the kernel itself, so this is the operator's statement.
+	Kernel string `json:"kernel,omitempty"`
 	// WorkerIdentity lists the names workers authenticate to Flow with. These
 	// callers may never override the require_commits check.
 	WorkerIdentity handleList `json:"worker_identity,omitempty"`
@@ -177,6 +181,8 @@ type workerState struct {
 	starting map[string]string
 	// startNoticeAfter is how long a start may take before Flow posts a notice.
 	startNoticeAfter time.Duration
+	// tracesPruned is when expired worker traces were last looked for.
+	tracesPruned time.Time
 
 	// Spawn queue passes, guarded by mu: draining while one runs, wake and
 	// wakePending for the next one.
@@ -490,6 +496,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 	storeCtx := context.WithoutCancel(ctx)
 
 	if err == nil {
+		s.closeTraces(storeCtx, rec.WorkItemID)
 		if derr := s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token); derr != nil {
 			log.Warn("worker teardown record not removed", "work_item", rec.WorkItemID, "err", derr)
 		}
@@ -541,6 +548,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	s.loops.Add(liveness.WorkerLiveness, s.workers.livenessInterval, workerLoopGrace)
 	s.sweepProviderTests(ctx)
 	s.pruneLastLogs(ctx)
+	s.pruneTraces(ctx)
 	s.ReconcileWorkerTeardowns(ctx, true)
 	s.retryQueuedSpawns(spawnWake{all: true})
 	t := time.NewTicker(interval)
@@ -561,6 +569,7 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 		case <-t.C:
 			s.sweepProviderTests(ctx)
 			s.pruneLastLogs(ctx)
+			s.pruneTraces(ctx)
 			s.ReconcileWorkerTeardowns(ctx, false)
 			s.retryQueuedSpawns(spawnWake{})
 			s.loops.Beat(liveness.WorkerReconciler)
@@ -790,6 +799,9 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	if spec.AgentProvider != "" {
 		payload["agent_provider"] = spec.AgentProvider
 		payload["agent_provider_id"], payload["agent_provider_generation"] = spec.AgentProviderID, spec.AgentProviderGeneration
+	}
+	if spec.TraceAttemptID != "" {
+		payload["trace_attempt_id"] = spec.TraceAttemptID
 	}
 	if len(h.RemoteDevices) > 0 {
 		payload["remote_devices"], payload["principal"] = h.RemoteDevices, spec.Principal

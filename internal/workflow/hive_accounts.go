@@ -266,12 +266,28 @@ func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 // launchWorker starts a worker and returns the spec it runs with, which for
 // HiveAccounts is only known afterwards.
 func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, domain.WorkerSpec, error) {
+	spec, trace := s.beginTrace(ctx, spec)
+	h, used, err := s.launchTraced(ctx, spec, trace)
+	s.settleTrace(ctx, trace, used, err)
+	return h, used, err
+}
+
+// launchTraced starts the worker. Every spec it starts goes through trace, so
+// only a worker whose image is allowlisted gets a trace config.
+func (s *Service) launchTraced(ctx context.Context, spec domain.WorkerSpec, trace *traceLaunch) (domain.WorkerHandle, domain.WorkerSpec, error) {
 	al := s.accountLauncher()
 	if !spec.HiveAccounts || al == nil {
+		spec = trace.apply(spec)
 		h, err := s.workers.launcher.SpawnWorker(ctx, spec)
 		return h, spec, err
 	}
-	h, used, err := al.SpawnWorkerWithAccount(ctx, spec, func(ctx context.Context) ([]domain.WorkerSpec, error) { return s.workerChoices(ctx, spec) })
+	h, used, err := al.SpawnWorkerWithAccount(ctx, spec, func(ctx context.Context) ([]domain.WorkerSpec, error) {
+		specs, err := s.workerChoices(ctx, spec)
+		for i := range specs {
+			specs[i] = trace.apply(specs[i])
+		}
+		return specs, err
+	})
 	var signIn *domain.AccountSignInError
 	if errors.As(err, &signIn) {
 		return h, spec, accountSignInError{signIn}

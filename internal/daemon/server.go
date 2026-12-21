@@ -433,6 +433,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerAgentNetworkRoutes(api, svc, authz)
 	registerRuntimeAgentRoutes(api, svc, authz)
 	registerMediaRoutes(api, mux, svc, authz)
+	registerWorkerTraceRoutes(mux, svc, authz)
+	registerE2ERoutes(mux, svc)
 
 	scheduleCfg := schedules.Config{
 		Store:         cfg.Store,

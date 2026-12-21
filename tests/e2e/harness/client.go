@@ -119,6 +119,29 @@ func (c *Client) Do(method, path string, body, out any) (int, []byte, error) {
 	return resp.StatusCode, respBody, nil
 }
 
+// DoWithHeaders is Do with extra request headers.
+func (c *Client) DoWithHeaders(method, path string, headers map[string]string, body, out any) (int, []byte, error) {
+	req, err := c.authedRequest(method, path, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && len(respBody) > 0 {
+		if err := json.Unmarshal(respBody, out); err != nil {
+			return resp.StatusCode, respBody, fmt.Errorf("decode response: %w (body: %s)", err, respBody)
+		}
+	}
+	return resp.StatusCode, respBody, nil
+}
+
 // GetJSON / PostJSON / PatchJSON / DeleteJSON are thin sugar.
 func (c *Client) GetJSON(path string, out any) (int, []byte, error) {
 	return c.Do(http.MethodGet, path, nil, out)
