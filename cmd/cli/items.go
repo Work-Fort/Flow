@@ -98,6 +98,7 @@ func newItemsCmd() *cobra.Command {
 		newItemsClosePRCmd(opts),
 		newItemsAdoptPRCmd(opts),
 		newItemsWorkerCmd(opts),
+		newItemsTracesCmd(opts),
 	)
 	return cmd
 }

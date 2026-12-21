@@ -405,6 +405,10 @@ const (
 	// AuditEventGateCardDenied: an answer to a gate card was refused (the
 	// responder may not answer, or the approval or rejection was denied).
 	AuditEventGateCardDenied AuditEventType = "gate_card_denied"
+
+	// AuditEventWorkerTraceRead: someone read a worker trace. The payload
+	// names the item, attempt and reader, never any event content.
+	AuditEventWorkerTraceRead AuditEventType = "worker_trace_read"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

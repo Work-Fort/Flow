@@ -24,3 +24,7 @@ func TestWorkerLogs(t *testing.T) {
 func TestWorkItemSearch(t *testing.T) {
 	storetest.RunWorkItemSearch(t, openTestStore)
 }
+
+func TestWorkerTraces(t *testing.T) {
+	storetest.RunWorkerTraces(t, openTestStore)
+}

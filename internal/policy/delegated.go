@@ -21,7 +21,7 @@ var privilegedCapabilities = []string{"*", CapPolicySuperAdmin, CapPolicyOperate
 
 // wildcardForbidden may not be granted to "*" or a prefix by a delegated
 // operator: each one lets any caller gain or exercise administrative power.
-var wildcardForbidden = []string{"*", CapPolicySuperAdmin, CapPolicyOperate, CapPolicyRead, "bot:manage", CapProviderManage, "forge:merge"}
+var wildcardForbidden = []string{"*", CapPolicySuperAdmin, CapPolicyOperate, CapPolicyRead, "bot:manage", CapProviderManage, "forge:merge", CapWorkerTraceRead}
 
 // ProtectedGroups returns "admin" plus every group that a rule grants "*",
 // policy:super_admin, or policy:operate.

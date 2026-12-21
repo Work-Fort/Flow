@@ -275,6 +275,20 @@ func (d *Daemon) SignJWT(id, username, displayName, userType string) string {
 	return d.signJWT(id, username, displayName, userType)
 }
 
+// LogText returns what the daemon has logged so far (stdout and stderr).
+func (d *Daemon) LogText() string {
+	var out []byte
+	for _, f := range []*os.File{d.stdoutFile, d.stderrFile} {
+		if f == nil {
+			continue
+		}
+		if b, err := os.ReadFile(f.Name()); err == nil {
+			out = append(out, b...)
+		}
+	}
+	return string(out)
+}
+
 // Stop sends SIGTERM to the daemon's process group, waits up to 5s,
 // then SIGKILLs the group. Cleans tempdir.
 func (d *Daemon) Stop(t testing.TB) {

@@ -63,8 +63,15 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 		t.Fatalf("fresh template has %d review rework marks, want 1", reviewMarks)
 	}
 
+	// Migration 041 (worker traces) runs again with 040, and creates its tables.
+	forgetTraces := func() {
+		for _, tbl := range []string{"worker_trace_events", "worker_trace_attempts", "worker_trace_policies"} {
+			exec(`DROP TABLE IF EXISTS ` + tbl)
+		}
+	}
 	// A database seeded before the transitions existed.
 	forget := func() {
+		forgetTraces()
 		exec(`DROP TABLE IF EXISTS pr_reworks`)
 		exec(`DELETE FROM integration_hooks WHERE transition_id IN ` + added)
 		exec(`DELETE FROM transitions WHERE id IN ` + added)
@@ -82,6 +89,7 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 	}
 
 	// Running it again changes nothing.
+	forgetTraces()
 	exec(`DELETE FROM goose_db_version WHERE version_id >= 40`)
 	if got := template(open(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)

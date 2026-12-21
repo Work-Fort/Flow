@@ -228,6 +228,7 @@ type Store interface {
 	VocabularyStore
 	WorkerTeardownStore
 	WorkerLogStore
+	WorkerTraceStore
 	WorkerSpawnQueueStore
 	GitHubEventCursorStore
 	RuleRunStore
@@ -463,7 +464,10 @@ type RuntimeDriver interface {
 // (MasterDrive) and a private clone of the repo secrets drive (SecretsDrive).
 type WorkerSpec struct {
 	WorkItemID string
-	InstanceID string
+	// TraceAttemptID is the worker trace attempt of this spawn (empty: none).
+	// Flow sets it; it is never part of the env a config supplies.
+	TraceAttemptID string
+	InstanceID     string
 	// ProjectID is the project the worker is for. The Nexus launcher checks it
 	// against its WorkerResources.
 	ProjectID string

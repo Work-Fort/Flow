@@ -68,3 +68,14 @@ func TestWorkItemSearch(t *testing.T) {
 		return s
 	})
 }
+
+func TestWorkerTraces(t *testing.T) {
+	storetest.RunWorkerTraces(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
