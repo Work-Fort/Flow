@@ -72,7 +72,7 @@ func TestWakeClient_Statuses(t *testing.T) {
 		if gotPath != "/v1/agents/a%2F1/wake" || gotAuth != "Bearer tok" {
 			t.Errorf("path %s auth %q", gotPath, gotAuth)
 		}
-		if gotBody["reason"] != "mention" || gotBody["channel"] != "flow" || gotBody["message_id"] != float64(9) || gotBody["requested_by"] != "kaz" {
+		if gotBody["reason"] != "mention" || gotBody["channel"] != "flow" || gotBody["message_id"] != "9" || gotBody["requested_by"] != "kaz" {
 			t.Errorf("body = %v", gotBody)
 		}
 	}
