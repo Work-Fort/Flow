@@ -132,6 +132,10 @@ type ServerConfig struct {
 	// with an http(s) target; nil refuses such targets.
 	ScheduleWebhookSigner *stdwebhook.Verifier
 
+	// AutoSwitch moves agents with auto switch on to an account with quota
+	// and wakes them (#hive#859). Its Mode is off unless set.
+	AutoSwitch AutoSwitchConfig
+
 	// WakeController enables the mention-triggered Wake Controller, which
 	// needs Sharkfin, BackgroundCtx and a waker: AgentWaker or, with
 	// WakeHiveFallback, the Hive that Pylon discovered.
@@ -449,6 +453,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
+	startAutoSwitch(cfg, scheduleSvc, chatAdapter)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {

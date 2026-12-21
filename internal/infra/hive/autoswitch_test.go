@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+package hive_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/autoswitch"
+	"github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+)
+
+func TestAutoSwitchClient(t *testing.T) {
+	var body string
+	state := "running"
+	conflict := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == hive.AutoSwitchAgentsPath:
+			_, _ = io.WriteString(w, `{"agents":[{"id":"agt_1","name":"flow-lead","account":"claude-personal","model":"claude-opus-5-5","switching":false,
+"accounts":[{"account":"claude-work","model":"claude-opus-5-5","usable":false},{"account":"claude-personal"}]}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == hive.AutoSwitchPath:
+			b, _ := io.ReadAll(r.Body)
+			body = string(b)
+			if conflict {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":"rol_1"}`)
+		case r.Method == http.MethodGet && r.URL.Path == hive.RolloutPath("rol_1"):
+			_, _ = io.WriteString(w, `{"id":"rol_1","state":"`+state+`"}`)
+		default:
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c, err := hive.NewAutoSwitchClient(svcclient.Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	agents, err := c.ListAutoSwitchAgents(ctx)
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("agents = %+v, %v", agents, err)
+	}
+	a := agents[0]
+	if a.ID != "agt_1" || a.Account != "claude-personal" || len(a.Accounts) != 2 || a.Accounts[0].Usable || !a.Accounts[1].Usable {
+		t.Errorf("agent = %+v", a)
+	}
+	id, err := c.StartSwitch(ctx, "claude-work", "claude-opus-5-5", []string{"agt_1"})
+	if err != nil || id != "rol_1" {
+		t.Fatalf("id = %q, %v", id, err)
+	}
+	if body != `{"account":"claude-work","model":"claude-opus-5-5","agents":["agt_1"]}` {
+		t.Errorf("body = %s", body)
+	}
+	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || done {
+		t.Errorf("running: %v, %v", done, err)
+	}
+	state = "paused"
+	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || done {
+		t.Errorf("paused: %v, %v", done, err)
+	}
+	state = "done"
+	if done, err := c.SwitchFinished(ctx, "rol_1"); err != nil || !done {
+		t.Errorf("done: %v, %v", done, err)
+	}
+	conflict = true
+	if _, err := c.StartSwitch(ctx, "claude-work", "", []string{"agt_1"}); !errors.Is(err, autoswitch.ErrBusy) {
+		t.Errorf("409: %v", err)
+	}
+}
