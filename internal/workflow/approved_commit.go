@@ -255,7 +255,7 @@ func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseItemWorker(inst, w, req.CallerIDs, req.AgentID, "approve a commit"); err != nil {
+	if err := s.refuseItemWorker(inst, w, req.CallerIDs, req.AgentID, "approve a commit"); err != nil {
 		return nil, err
 	}
 	for _, gate := range publishGates(tmpl) {

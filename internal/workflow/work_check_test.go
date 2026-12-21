@@ -226,7 +226,7 @@ func TestRefuseItemWorker_AfterReassignment(t *testing.T) {
 			t.Fatal(err)
 		}
 		for caller, refused := range map[string]bool{"flow-dev": true, "local-worker-wi-wk": true, "flow-lead": assignee == "flow-lead"} {
-			err := refuseItemWorker(inst, item, []string{caller}, "", "approve a commit")
+			err := f.svc.refuseItemWorker(inst, item, []string{caller}, "", "approve a commit")
 			if errors.Is(err, domain.ErrPermissionDenied) != refused {
 				t.Errorf("assigned to %s, caller %s: err = %v, want refused %v", assignee, caller, err, refused)
 			}

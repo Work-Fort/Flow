@@ -181,11 +181,11 @@ func trimBranch(s string) string {
 // authorizeWorkCheckOverride decides whether req may skip the require_commits
 // check. It goes by the authenticated caller, never by the actor the client
 // names, and refuses when it cannot tell the caller from the item's worker.
-func authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.WorkItem, req TransitionRequest) error {
+func (s *Service) authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.WorkItem, req TransitionRequest) error {
 	if strings.TrimSpace(req.Reason) == "" {
 		return fmt.Errorf("%w: overriding the work check requires a reason", domain.ErrValidation)
 	}
-	return refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "override the work check")
+	return s.refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "override the work check")
 }
 
 // refuseItemWorker returns domain.ErrPermissionDenied when the authenticated
@@ -197,13 +197,17 @@ func authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item *domain.Work
 // Earlier assignees are deliberately not: assignment says who should act next,
 // not who did the work, and anyone with work_item:write could otherwise block a
 // Lead for good by assigning them the item once.
-func refuseItemWorker(inst *domain.WorkflowInstance, item *domain.WorkItem, callerIDs []string, actorID, action string) error {
+//
+// Without worker_identity Flow refuses everyone, except when it runs the
+// workers on the local runtime: those always sign in under a local worker's
+// name, so the names are enough to tell them from the local user.
+func (s *Service) refuseItemWorker(inst *domain.WorkflowInstance, item *domain.WorkItem, callerIDs []string, actorID, action string) error {
 	if len(callerIDs) == 0 {
 		return fmt.Errorf("%w: an authenticated caller is required to %s", domain.ErrPermissionDenied, action)
 	}
 	var workers []string
 	if cfg, ok := runtimeConfig(inst); ok {
-		if len(cfg.WorkerIdentity) == 0 {
+		if len(cfg.WorkerIdentity) == 0 && !s.localWorkers() {
 			return fmt.Errorf("%w: nobody can %s until worker_identity is set in the instance's runtime config, because Flow cannot tell you from the item's worker", domain.ErrPermissionDenied, action)
 		}
 		workers = append(workers, cfg.WorkerIdentity...)
@@ -222,6 +226,11 @@ func refuseItemWorker(inst *domain.WorkflowInstance, item *domain.WorkItem, call
 	}
 	return nil
 }
+
+// localWorkers reports whether Flow runs its workers on the local runtime
+// (--worker-runtime=local), whose workers' keys are only ever minted for
+// domain.LocalWorkerPrincipal names.
+func (s *Service) localWorkers() bool { return s.agentProviderConfig() != nil }
 
 func (s *Service) auditWorkCheckOverride(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string, req TransitionRequest) {
 	s.recordAudit(ctx, inst, domain.AuditEvent{

@@ -26,7 +26,7 @@ func (s *Service) authorizeClose(ctx context.Context, tmpl *domain.WorkflowTempl
 	if strings.TrimSpace(req.Reason) == "" {
 		return fmt.Errorf("%w: closing an item without publishing requires a reason", domain.ErrValidation)
 	}
-	if err := refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "close it without publishing"); err != nil {
+	if err := s.refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "close it without publishing"); err != nil {
 		return err
 	}
 	caller := req.CallerIDs[0]

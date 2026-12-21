@@ -389,3 +389,56 @@ func TestClose_MarkedTransitionNeverChosen(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestClose_LocalRuntimeWithoutWorkerIdentity: with the local runtime, Flow
+// tells the local user from the item's worker by the local worker names, so an
+// instance without worker_identity does not refuse everyone. With another
+// runtime it still does.
+func TestClose_LocalRuntimeWithoutWorkerIdentity(t *testing.T) {
+	user := TransitionRequest{ActorAgentID: "local-user", CallerIDs: []string{"local-user"}, Reason: "Not needed"}
+	worker := TransitionRequest{CallerIDs: []string{domain.LocalWorkerPrincipal("wi_pr")}, Reason: "Not needed"}
+	actorWorker := TransitionRequest{ActorAgentID: domain.LocalWorkerPrincipal("wi_pr"), CallerIDs: []string{"local-user"}, Reason: "Not needed"}
+	assignee := TransitionRequest{CallerIDs: []string{"dev"}, Reason: "Not needed"}
+	listed := TransitionRequest{CallerIDs: []string{"flow-worker"}, Reason: "Not needed"}
+	cases := []struct {
+		name, runtime string
+		local         bool
+		req           TransitionRequest
+		want          error
+	}{
+		{"local user, local runtime", `{}`, true, user, nil},
+		{"local user, local runtime, empty list", `{"worker_identity":[]}`, true, user, nil},
+		{"local worker, local runtime", `{}`, true, worker, domain.ErrPermissionDenied},
+		{"local worker named as actor", `{}`, true, actorWorker, domain.ErrPermissionDenied},
+		{"assignee, local runtime", `{}`, true, assignee, domain.ErrPermissionDenied},
+		{"listed worker, local runtime", `{"worker_identity":"flow-worker"}`, true, listed, domain.ErrPermissionDenied},
+		{"local user, other runtime", `{}`, false, user, domain.ErrPermissionDenied},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCloseFixture(t, "stp_df_triage")
+			f.setRuntime(t, tc.runtime)
+			defaults := WorkerDefaults{}
+			if tc.local {
+				defaults.AgentProviders = &AgentProviderConfig{APIImage: "native"}
+			}
+			f.svc.WithWorkers(&fakeLauncher{}, defaults)
+			f.svc.workers.sync = true
+			err := f.close(t, tc.req)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.assertAt(t, "stp_df_done")
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if !tc.local && !strings.Contains(err.Error(), "worker_identity") {
+				t.Errorf("refusal does not name worker_identity: %v", err)
+			}
+			f.assertAt(t, "stp_df_triage")
+		})
+	}
+}

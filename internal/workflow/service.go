@@ -298,7 +298,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 			return nil, err
 		}
 	case reworksFromReview(tmpl, tr.ID):
-		if err := authorizeReviewRework(inst, w, req); err != nil {
+		if err := s.authorizeReviewRework(inst, w, req); err != nil {
 			return nil, err
 		}
 	}
@@ -357,7 +357,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 
 	overridden := req.OverrideWorkCheck && transitionHasAction(tmpl, tr.ID, actionRequireCommits)
 	if overridden {
-		if err := authorizeWorkCheckOverride(inst, w, req); err != nil {
+		if err := s.authorizeWorkCheckOverride(inst, w, req); err != nil {
 			return nil, err
 		}
 	}
