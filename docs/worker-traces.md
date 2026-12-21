@@ -16,7 +16,7 @@ A row in `worker_trace_policies` (the database, no API) per instance:
 |---|---|
 | `enabled` | off unless true |
 | `repo`, `work_item_id` | the approved repo and pilot item; both must match the spawn |
-| `images` | JSON `[{"image": "<ref>@sha256:<digest>", "kernel": "<name>"}]`: exact worker images that passed Adjutant's isolation canary. `kernel` is optional; when set it must equal the instance runtime config's `kernel` (Flow cannot see the kernel itself, so that is the operator's statement). |
+| `images` | JSON `[{"image": "<ref>@sha256:<digest>", "kernel": "<name>"}]`: exact worker images that passed Adjutant's isolation canary. `kernel` is optional; when set it must equal the `kernel` the instance declares in its runtime config (not one Flow detected). |
 | `max_bytes` | per-attempt budget (default and maximum 32 MiB) |
 | `retention_days`, `incomplete_retention_days` | days kept after the attempt closes (default 30 and 7) |
 

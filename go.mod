@@ -3,7 +3,7 @@ module github.com/Work-Fort/Flow
 go 1.26.0
 
 require (
-	github.com/Work-Fort/Proto v0.13.1-0.20261221182146-e8a8a4639768
+	github.com/Work-Fort/Proto v0.14.0
 	github.com/charmbracelet/log v1.0.0
 	github.com/coder/websocket v1.8.17
 	github.com/coreos/go-oidc/v3 v3.22.0
