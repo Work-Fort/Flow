@@ -4,6 +4,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -12,7 +13,11 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/feedlog"
 )
+
+// maxCombineWebhookBody bounds a Combine webhook body.
+const maxCombineWebhookBody = 8 << 20
 
 var workItemRefPattern = regexp.MustCompile(`\bwi_[0-9a-fA-F]{4,}\b`)
 
@@ -75,12 +80,32 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 		if event == "" {
 			event = strings.TrimSpace(r.Header.Get("X-SoftServe-Event"))
 		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCombineWebhookBody))
+		if err != nil {
+			feedlog.Unparsed(feedlog.CombineWebhook, event, err)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		standard := false
+		if typ := combineStandardWebhookType(raw); typ != "" {
+			standard = true
+			mapped, ok := combineStandardEvents[typ]
+			if !ok {
+				log.Debug("combine webhook: event type ignored", "event", typ)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			event = mapped
+		}
+		unreadable := func(err error) {
+			feedlog.Unparsed(feedlog.CombineWebhook, event, err)
+			w.WriteHeader(http.StatusNoContent)
+		}
 		switch event {
 		case "push":
-			var body combinePushPayload
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				log.Warn("combine webhook: bad push body", "err", err)
-				w.WriteHeader(http.StatusNoContent)
+			body, err := decodeCombinePush(raw, standard)
+			if err != nil {
+				unreadable(err)
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{
@@ -103,10 +128,9 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 			}
 
 		case "pull_request_merged":
-			var body combineMergePayload
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				log.Warn("combine webhook: bad merge body", "err", err)
-				w.WriteHeader(http.StatusNoContent)
+			body, err := decodeCombinePR(raw, standard)
+			if err != nil {
+				unreadable(err)
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{
@@ -129,10 +153,9 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 			}
 
 		case "pull_request_opened", "pull_request_closed":
-			var body combineMergePayload
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				log.Warn("combine webhook: bad pr body", "err", err)
-				w.WriteHeader(http.StatusNoContent)
+			body, err := decodeCombinePR(raw, standard)
+			if err != nil {
+				unreadable(err)
 				return
 			}
 			state := strings.TrimSpace(body.PullRequest.Status)
@@ -146,10 +169,9 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 			syncCombinePRLink(r.Context(), items, body, state)
 
 		case "issue_opened", "issue_closed":
-			var body combineIssuePayload
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				log.Warn("combine webhook: bad issue body", "err", err)
-				w.WriteHeader(http.StatusNoContent)
+			body, err := decodeCombineIssue(raw, standard)
+			if err != nil {
+				unreadable(err)
 				return
 			}
 			state := strings.TrimSpace(body.Issue.Status)
@@ -161,6 +183,9 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 				}
 			}
 			syncCombineIssueLink(r.Context(), items, body, state)
+
+		default:
+			log.Debug("combine webhook: event type ignored", "event", event)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

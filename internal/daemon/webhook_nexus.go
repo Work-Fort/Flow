@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/feedlog"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -82,20 +83,15 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 			_, _ = w.Write([]byte(`{"duplicate":true}`))
 			return
 		}
-		var env struct {
-			Type string                  `json:"type"`
-			Data workflow.NexusEventData `json:"data"`
-		}
-		if err := json.Unmarshal(body, &env); err != nil {
-			log.Warn("nexus webhook: event not readable", "webhook_id", id, "type", env.Type, "err", err)
+		typ, data, known, err := decodeNexusJobEvent(body)
+		if err != nil {
+			feedlog.Unparsed(feedlog.NexusJobWebhook, typ, err, "webhook_id", id)
 			writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus job event")
 			return
 		}
-		switch env.Type {
-		case workflow.NexusEventSubmitted, workflow.NexusEventStarted, workflow.NexusEventStepFinished,
-			workflow.NexusEventArtifactsReady, workflow.NexusEventFinished:
-			if err := cfg.Service.HandleNexusEvent(ctx, workflow.NexusEvent{WebhookID: id, Type: env.Type, Data: env.Data}); err != nil {
-				log.Error("nexus webhook: event not stored", "webhook_id", id, "type", env.Type, "err", err)
+		if known {
+			if err := cfg.Service.HandleNexusEvent(ctx, workflow.NexusEvent{WebhookID: id, Type: typ, Data: data}); err != nil {
+				log.Error("nexus webhook: event not stored", "webhook_id", id, "type", typ, "err", err)
 				status := http.StatusInternalServerError
 				if errors.Is(err, domain.ErrRuntimeUnavailable) {
 					status = http.StatusServiceUnavailable
@@ -103,10 +99,10 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 				writeNexusWebhookError(w, status, "event not stored")
 				return
 			}
-		default:
-			log.Info("nexus webhook: event type ignored", "webhook_id", id, "type", env.Type)
+		} else {
+			log.Info("nexus webhook: event type ignored", "webhook_id", id, "type", typ)
 		}
-		if err := cfg.Store.RecordNexusWebhookEvent(ctx, cfg.SubscriptionID, id, env.Type); err != nil {
+		if err := cfg.Store.RecordNexusWebhookEvent(ctx, cfg.SubscriptionID, id, typ); err != nil {
 			log.Error("nexus webhook: event id not stored", "webhook_id", id, "err", err)
 			writeNexusWebhookError(w, http.StatusInternalServerError, "event not stored")
 			return

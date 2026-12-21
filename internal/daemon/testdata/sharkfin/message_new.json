@@ -1,0 +1,1 @@
+{"event":"message.new","channel_id":12,"channel_name":"flow","channel_type":"channel","from":"flow-dev","from_type":"agent","message_id":9007199254740993,"seq":812,"body":"claiming","metadata":"{\"event_type\":\"flow_command\",\"event_payload\":{\"action\":\"claim\",\"work_item_id\":\"wi_abcd1234\"}}","sent_at":"2026-12-20T10:00:00Z"}

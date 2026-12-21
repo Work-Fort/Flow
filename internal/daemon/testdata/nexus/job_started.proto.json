@@ -1,0 +1,1 @@
+{"type":"job.started","timestamp":"2026-12-20T10:00:00Z","data":{"meta":{"source":"nexus","subject":"job_0123"},"job_id":"job_0123","owner":"flow","labels":{"flow.work_item":"wi_abcd1234"},"state":"running","at":"2026-12-20T10:00:00Z","links":{"api":"https://nexus.example.com/v1/jobs/job_0123","web":"/jobs/job_0123"},"attempt":1,"lane":"build"}}

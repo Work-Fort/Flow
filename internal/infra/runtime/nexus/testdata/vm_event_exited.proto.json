@@ -1,0 +1,1 @@
+{"meta":{"source":"nexus","subject":"vm_0123"},"type":"exited","vm_id":"vm_0123","vm_name":"worker-wi-abcd1234","node_id":"node-a","owner":"flow","state":"stopped","exit_code":3,"reason":"process_exit","timestamp":"2026-12-20T10:00:00Z","metadata":{"exit_detail":"exit status 3"}}

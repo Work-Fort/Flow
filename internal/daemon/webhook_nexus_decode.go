@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// nexusJobEvent is the part of a workfort.nexus.v1 job event Flow reads.
+type nexusJobEvent interface {
+	proto.Message
+	GetJobId() string
+	GetState() string
+	GetLabels() map[string]string
+	GetLinks() *nexusv1.JobLinks
+}
+
+// decodeNexusJobEvent reads a Nexus job webhook (Standard Webhooks body with
+// workfort.nexus.v1 job data, #workfort#2000). It returns the event type
+// also when the body can't be read; known reports whether Flow reads the
+// type (other types are acknowledged and dropped).
+func decodeNexusJobEvent(body []byte) (eventType string, data workflow.NexusEventData, known bool, err error) {
+	var env struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return "", data, false, err
+	}
+	var m nexusJobEvent
+	switch env.Type {
+	case workflow.NexusEventSubmitted:
+		m = &nexusv1.JobSubmitted{}
+	case workflow.NexusEventStarted:
+		m = &nexusv1.JobStarted{}
+	case workflow.NexusEventStepFinished:
+		m = &nexusv1.JobStepFinished{}
+	case workflow.NexusEventArtifactsReady:
+		m = &nexusv1.JobArtifactsReady{}
+	case workflow.NexusEventFinished:
+		m = &nexusv1.JobFinished{}
+	default:
+		return env.Type, data, false, nil
+	}
+	if len(env.Data) == 0 || string(env.Data) == "null" {
+		return env.Type, data, true, errors.New("no data")
+	}
+	if err := wire.Unmarshal(env.Data, m); err != nil {
+		return env.Type, data, true, err
+	}
+	data = workflow.NexusEventData{JobID: m.GetJobId(), State: m.GetState(), Labels: m.GetLabels()}
+	if l := m.GetLinks(); l != nil {
+		data.Links = map[string]string{}
+		if l.GetApi() != "" {
+			data.Links["api"] = l.GetApi()
+		}
+		if l.GetWeb() != "" {
+			data.Links["web"] = l.GetWeb()
+		}
+	}
+	switch e := m.(type) {
+	case *nexusv1.JobFinished:
+		data.Error, data.ErrorDetail = e.GetError(), e.GetErrorDetail()
+	case *nexusv1.JobArtifactsReady:
+		data.Artifacts = make([]domain.NexusArtifact, 0, len(e.GetArtifacts()))
+		for _, a := range e.GetArtifacts() {
+			data.Artifacts = append(data.Artifacts, domain.NexusArtifact{Name: a.GetName(), Bytes: a.GetBytes(), SHA256: a.GetSha256()})
+		}
+	}
+	return env.Type, data, true, nil
+}

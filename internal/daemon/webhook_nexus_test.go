@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,23 @@ func TestNexusWebhook_ArtifactsReadyWithStringBytes(t *testing.T) {
 	}
 	if last, _ := store.LastNexusWebhookEvent(context.Background(), "wh_flow"); last != "msg_flow_000000000001" {
 		t.Fatalf("last stored = %q", last)
+	}
+}
+
+// An unreadable event is answered 400 and logged with the feed, the event
+// type and the error, not the body.
+func TestNexusWebhook_LogsUnreadable(t *testing.T) {
+	logs := captureLogs(t)
+	srv, _, v := nexusWebhookServer(t, true)
+	body := []byte(`{"type":"job.finished","timestamp":"2026-12-20T11:00:00Z","data":{"job_id":"j","error":{"SECRET-TEXT":1}}}`)
+	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000001", body, time.Now()); got != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", got)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "feed=nexus_job_webhook") || !strings.Contains(out, "event=job.finished") || !strings.Contains(out, "err=") {
+		t.Fatalf("log = %q", out)
+	}
+	if strings.Contains(out, "SECRET-TEXT") {
+		t.Fatalf("log has the body: %q", out)
 	}
 }
