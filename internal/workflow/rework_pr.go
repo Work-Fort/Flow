@@ -44,11 +44,11 @@ func reworksFromReview(tmpl *domain.WorkflowTemplate, transitionID string) bool 
 // authorizeReviewRework decides whether req may send item back from local
 // review: a reason is required, and the item's own worker and assignee are
 // refused.
-func authorizeReviewRework(inst *domain.WorkflowInstance, item *domain.WorkItem, req TransitionRequest) error {
+func (s *Service) authorizeReviewRework(inst *domain.WorkflowInstance, item *domain.WorkItem, req TransitionRequest) error {
 	if strings.TrimSpace(req.Reason) == "" {
 		return fmt.Errorf("%w: sending an item back from local review requires a reason, which the worker's brief shows", domain.ErrValidation)
 	}
-	return refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "send it back from local review")
+	return s.refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "send it back from local review")
 }
 
 // reviewReworkHint names the transition that sends an item back from local
@@ -71,7 +71,7 @@ func (s *Service) authorizeRework(ctx context.Context, tmpl *domain.WorkflowTemp
 	if strings.TrimSpace(req.Reason) == "" {
 		return "", fmt.Errorf("%w: sending an item back for rework with its pull request open requires a reason, such as the failing check", domain.ErrValidation)
 	}
-	if err := refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "send it back for rework"); err != nil {
+	if err := s.refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "send it back for rework"); err != nil {
 		return "", err
 	}
 	if err := s.checkPublishRole(ctx, tmpl, req.CallerIDs[0]); err != nil {

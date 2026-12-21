@@ -1001,7 +1001,10 @@ whoever the item is assigned to at that moment. Earlier assignees are not refuse
 an assignment says who should act next, not who did the work, and anyone with
 `work_item:write` could otherwise lock a Lead out by assigning them the item once.
 Reassigning an item therefore never frees a worker listed in `worker_identity`,
-which takes `instance:write` to change. In an instance without a runtime config,
+which takes `instance:write` to change. If the instance has a runtime config but
+no `worker_identity`, Flow refuses everyone, because it cannot tell who the worker
+is; with `--worker-runtime=local` the local worker names are enough and nobody
+else is refused for it. In an instance without a runtime config,
 only the current assignee is refused, so give reviewers and authors different
 roles there.
 
@@ -1063,7 +1066,11 @@ flow items transition <item-id> --transition trn_df_review_close --reason "Super
 ```
 
 This publishes nothing and leaves PRs and GitHub issues alone. A reason is
-required, and the item's own worker and assigned agent are refused. At the gate
+required, and the item's own worker and assigned agent are refused. An instance
+with a runtime config needs `worker_identity` for this, so that Flow can tell you
+from the item's worker; without it nobody can close its items this way (403).
+With `--worker-runtime=local` it is not needed: local workers always sign in
+under `local-worker-...` names, which Flow refuses by themselves. At the gate
 and at GitHub PR Open, the caller needs the role that approving the gate needs.
 An open PR must be closed first with `flow items close-pr`. Existing databases
 get the transitions from a migration.
