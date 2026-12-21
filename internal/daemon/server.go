@@ -351,9 +351,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
+		go svc.RunAutoStart(cfg.BackgroundCtx)
 	}
 	if cfg.Drains != nil {
 		cfg.Drains.Add(svc.WaitRules)
+		cfg.Drains.Add(svc.WaitAutoStart)
 	}
 	if cfg.BackgroundCtx != nil {
 		svc.StartNexus(cfg.BackgroundCtx)

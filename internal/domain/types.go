@@ -302,7 +302,10 @@ const (
 	AuditEventAccessRequestApproved      AuditEventType = "access_request_approved"
 	AuditEventAccessRequestRejected      AuditEventType = "access_request_rejected"
 	AuditEventWorkerSpawned              AuditEventType = "worker_spawned"
-	AuditEventWorkerSpawnFailed          AuditEventType = "worker_spawn_failed"
+	// AuditEventWorkItemAutoStarted records an automatic start of a ready
+	// item (runtime config auto_start), or a start that was refused or failed.
+	AuditEventWorkItemAutoStarted AuditEventType = "work_item_auto_started"
+	AuditEventWorkerSpawnFailed   AuditEventType = "worker_spawn_failed"
 	// AuditEventWorkerSpawnQueued records a worker start that waits for a
 	// free VM slot. It is recorded once, not per attempt.
 	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"

@@ -43,6 +43,8 @@ type Service struct {
 	loops *liveness.Loops
 	// modelIssues: see WithModelIssues.
 	modelIssues modelIssueState
+	// autoStart: see auto_start.go.
+	autoStart autoStartState
 }
 
 // CurrentStepID returns the step work item id is at.

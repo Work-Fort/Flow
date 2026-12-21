@@ -85,6 +85,24 @@ not start.
 
 When `--local-max-workers` workers are running, further starts wait in a queue until one finishes.
 
+#### Auto start
+
+With `"auto_start": true` in an instance's `runtime` config, Flow starts ready items without anyone running the start
+transition. `max_parallel` (default `1`, at least `1`) is how many items may be in worker steps at once. Example, next
+to the other `runtime` keys:
+
+```json
+{"adapter_type": "runtime", "config": {"worker_steps": ["in_progress"], "notify_channel": "flow", "auto_start": true, "max_parallel": 3}}
+```
+
+A ready item is in the first step and the backlog (never the icebox), not blocked by an open item, and not waiting on a
+human. Flow starts the top one (stack order) as `service-flow` with the reason `auto_start`, while a slot is free. It
+checks after an item is created, after its bucket, milestone or rank changes, after an item is unblocked, after an
+item leaves a worker step, and once per instance when the daemon starts. A start that is refused or fails is audited
+once and the next item is tried. Each start is audited as `work_item_auto_started` and posted in the instance channel.
+The `idle_backlog` post is off while `auto_start` is on. With `auto_start` on every backlog item will start, so ideas
+that are not ready belong in the icebox.
+
 #### Worker starts and restarts of Flow
 
 Flow starts a worker in the background when its item enters a worker step, and stores the start before it runs it.

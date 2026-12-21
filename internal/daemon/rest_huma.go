@@ -540,6 +540,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstanceAutoStart(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceWorkerResources(ctx, inst, nil); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -640,6 +643,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstanceAutoStart(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceWorkerResources(ctx, existing, &stored); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -653,6 +659,8 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		// Turning auto_start on, or raising max_parallel, may free slots now.
+		svc.CheckAutoStart(ctx, updated.ID)
 		return &InstanceOutput{Body: instanceToResponse(updated)}, nil
 	})
 

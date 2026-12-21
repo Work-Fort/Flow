@@ -59,6 +59,16 @@ func wakePresets(inst *domain.WorkflowInstance) []domain.InstanceRule {
 	if inst == nil || inst.TemplateID != BuiltinDualForgeSDLCTemplateID {
 		return nil
 	}
+	rules := wakePresetList()
+	if cfg, ok := runtimeConfig(inst); ok && cfg.AutoStart {
+		// Auto start starts the top ready item itself: the post would ask
+		// someone to start an item that was just started.
+		rules = slices.DeleteFunc(rules, func(r domain.InstanceRule) bool { return r.Key == PresetIdleBacklog })
+	}
+	return rules
+}
+
+func wakePresetList() []domain.InstanceRule {
 	return []domain.InstanceRule{
 		{
 			Key: PresetIdleBacklog, Preset: PresetIdleBacklog, On: domain.TriggerInstanceIdle,
@@ -207,6 +217,9 @@ func (s *Service) emitWakeEvents(ctx context.Context, tmpl *domain.WorkflowTempl
 	if tmpl == nil || item == nil || rec == nil {
 		return
 	}
+	if s.leavesWorkerStep(tmpl, inst, rec) {
+		s.checkAutoStart(ctx, inst.ID)
+	}
 	final := finalSteps(tmpl)
 	if final[rec.ToStepID] {
 		if err := s.emitUnblocked(ctx, item, rec); err != nil {
@@ -246,6 +259,7 @@ func (s *Service) emitUnblocked(ctx context.Context, done *domain.WorkItem, rec 
 		if len(open) > 0 {
 			continue
 		}
+		s.checkAutoStart(ctx, w.InstanceID)
 		inst, err := s.store.GetInstance(ctx, w.InstanceID)
 		if err != nil {
 			return err
