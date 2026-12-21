@@ -270,3 +270,26 @@ func TestCheckInstanceAutoStart(t *testing.T) {
 		}
 	}
 }
+
+// Turning auto_start on starts the items that are already ready.
+func TestAutoStart_TurnedOn(t *testing.T) {
+	f := newAutoStartFixture(t, `{}`)
+	f.add(t, "wi_a", nil)
+	f.notStarted(t, "wi_a")
+	ctx := context.Background()
+	inst, err := f.store.GetInstance(ctx, "ins_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range inst.IntegrationConfigs {
+		if inst.IntegrationConfigs[i].AdapterType == RuntimeAdapterType {
+			inst.IntegrationConfigs[i].Config = []byte(`{"auto_start":true}`)
+		}
+	}
+	if err := f.store.UpdateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.CheckAutoStart(ctx, "ins_wk")
+	f.svc.WaitAutoStart()
+	f.started(t, "wi_a")
+}

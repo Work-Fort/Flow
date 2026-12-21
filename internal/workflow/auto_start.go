@@ -78,6 +78,12 @@ func (s *Service) checkAutoStart(ctx context.Context, instID string) {
 	})
 }
 
+// CheckAutoStart starts a check of the instance in the background, for
+// example after its runtime config changed.
+func (s *Service) CheckAutoStart(ctx context.Context, instID string) {
+	s.checkAutoStart(ctx, instID)
+}
+
 // RunAutoStart checks every active instance once, for items that became ready
 // while Flow was down.
 func (s *Service) RunAutoStart(ctx context.Context) {
