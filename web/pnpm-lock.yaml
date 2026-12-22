@@ -17,6 +17,9 @@ importers:
       '@voidable/ui':
         specifier: 0.47.1
         version: 0.47.1(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
+      '@workfort/proto':
+        specifier: 0.17.0
+        version: 0.17.0
       solid-js:
         specifier: ^2.0.5
         version: 2.0.5
@@ -48,6 +51,9 @@ packages:
 
   '@asamuzakjp/css-color@3.2.0':
     resolution: {integrity: sha512-K1A6z8tS3XsmCMM86xoWdn7Fkdn9m6RSVtocUrJYIwZnFVkng/PvkEoWtOWmP+Scc6saYWHWZYbndEEXxl24jw==}
+
+  '@bufbuild/protobuf@2.17.0':
+    resolution: {integrity: sha512-hcPkSz6D7MiTU/5VBBhK+kxaYDoOdQ6yJRFJ3kS8Nydp+VZXfg1vrpABKPNod8bXMufsVCmiUJVIKFzCzta4uw==}
 
   '@csstools/color-helpers@5.1.0':
     resolution: {integrity: sha512-S11EXWJyy0Mz5SYvRmY8nJYTFFd1LCNV+7cXyAgQtOOuzb4EsgfqDufL+9esx72/eLhsRdGZwaldu/h+E4t4BA==}
@@ -378,6 +384,9 @@ packages:
         optional: true
       vue:
         optional: true
+
+  '@workfort/proto@0.17.0':
+    resolution: {integrity: sha512-47sJty0ULZNc5eKETqmF/g6yoe2xcJwwPdulvVR2qxXzDUl+qLeQPjHmrHtcrLWTbbSrSulKDLHKmPWNDjw/qQ==}
 
   adm-zip@0.6.1:
     resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
@@ -945,6 +954,8 @@ snapshots:
       '@csstools/css-tokenizer': 3.0.4
       lru-cache: 10.4.3
 
+  '@bufbuild/protobuf@2.17.0': {}
+
   '@csstools/color-helpers@5.1.0': {}
 
   '@csstools/css-calc@2.1.4(@csstools/css-parser-algorithms@3.0.5(@csstools/css-tokenizer@3.0.4))(@csstools/css-tokenizer@3.0.4)':
@@ -1198,6 +1209,10 @@ snapshots:
     optionalDependencies:
       '@solidjs/web': 2.0.5(solid-js@2.0.5)
       solid-js: 2.0.5
+
+  '@workfort/proto@0.17.0':
+    dependencies:
+      '@bufbuild/protobuf': 2.17.0
 
   adm-zip@0.6.1: {}
 

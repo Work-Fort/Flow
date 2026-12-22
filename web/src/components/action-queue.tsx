@@ -30,7 +30,7 @@ import { createResource } from '../lib/resource';
 import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
 import type { Project } from '../stores/projects';
-import { searchAPI, type ActionSummary, type SearchEntry } from '../stores/search';
+import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 
@@ -184,7 +184,7 @@ export function ActionQueue(props: Props) {
     }
   }
   const canQuickComplete = (e: SearchEntry) =>
-    (e.template_id === HUMAN_ACTION.template || e.template_key === 'human-action') && e.current_step_id === HUMAN_ACTION.open;
+    (e.templateId === HUMAN_ACTION.template || e.templateKey === 'human-action') && e.currentStepId === HUMAN_ACTION.open;
 
   return (
     <>
@@ -327,7 +327,7 @@ export function ActionQueue(props: Props) {
               <tbody>
                 <For each={items()}>
                   {(entry) => {
-                    const badge = () => actionBadge(entry.action_kind);
+                    const badge = () => actionBadge(entry.actionKind);
                     return (
                       <tr
                         data-item={entry.id}
@@ -339,7 +339,7 @@ export function ActionQueue(props: Props) {
                       >
                         <td>
                           <a
-                            href={props.itemHref(entry.id, entry.project_id)}
+                            href={props.itemHref(entry.id, entry.projectId)}
                             data-action="open-item"
                             onClick={(e: MouseEvent) => {
                               if (!isPlainClick(e)) return;
@@ -353,27 +353,27 @@ export function ActionQueue(props: Props) {
                         </td>
                         <td>
                           <void-row-text>
-                            <span>{entry.project_name || entry.project_id || '—'}</span>
-                            <span data-void-type="caption">{entry.instance_name}</span>
+                            <span>{entry.projectName || entry.projectId || '—'}</span>
+                            <span data-void-type="caption">{entry.instanceName}</span>
                           </void-row-text>
                         </td>
                         <td>
                           <void-badge size="sm" variant="outline" color={toneColor(entry.tone)}>
-                            {entry.status || entry.current_step_id}
+                            {entry.status || entry.currentStepId}
                           </void-badge>
                           <Show when={badge()}>
                             {' '}
-                            <void-badge size="sm" color={badge()!.color} data-action-kind={entry.action_kind}>{badge()!.label}</void-badge>
+                            <void-badge size="sm" color={badge()!.color} data-action-kind={entry.actionKind}>{badge()!.label}</void-badge>
                           </Show>
                         </td>
-                        <td data-assignee="">{assigneeLabel(directory()?.principals, entry.assigned_agent_id)}</td>
+                        <td data-assignee="">{assigneeLabel(directory()?.principals, entry.assignedAgentId)}</td>
                         <td>
                           <void-badge size="sm" variant="outline" color={priorityColor(entry.priority)}>{entry.priority}</void-badge>
                         </td>
-                        <td title={entry.due_at ? formatDateTime(entry.due_at) : undefined}>
-                          {entry.due_at ? formatShortDateTime(entry.due_at) : '—'}
+                        <td title={entry.dueAt ? formatDateTime(entry.dueAt) : undefined}>
+                          {entry.dueAt ? formatShortDateTime(entry.dueAt) : '—'}
                         </td>
-                        <td title={formatDateTime(entry.updated_at)}>{formatShortDateTime(entry.updated_at)}</td>
+                        <td title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
                         <td>
                           <void-actions>
                             <Show when={canQuickComplete(entry)}>
@@ -389,7 +389,7 @@ export function ActionQueue(props: Props) {
                               </void-button>
                             </Show>
                             <void-button size="sm" variant="ghost" data-action="open-drawer" onClick={() => openDrawer(entry)}>
-                              {entry.action_kind === 'approval' || entry.action_kind === 'both' ? 'Review' : 'Open'}
+                              {entry.actionKind === 'approval' || entry.actionKind === 'both' ? 'Review' : 'Open'}
                             </void-button>
                           </void-actions>
                         </td>
@@ -427,7 +427,7 @@ export function ActionQueue(props: Props) {
         itemId={props.drawerItemId}
         entry={shownEntry()}
         directory={directory()}
-        detailHref={(id) => props.itemHref(id, shownEntry()?.project_id)}
+        detailHref={(id) => props.itemHref(id, shownEntry()?.projectId)}
         onOpenDetail={(id) => props.onOpenDetail(id, shownEntry() ?? undefined)}
         onClose={() => props.onNavigate({ drawerItemId: null }, 'push')}
         onChanged={(_item: WorkItem) => refresh()}

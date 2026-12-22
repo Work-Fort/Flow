@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
@@ -654,7 +655,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// search_work_items: the cross-project filters of GET /v1/items.
 	s.AddTool(
 		mcp.NewTool("search_work_items",
-			mcp.WithDescription("Search work items across the projects the caller may read, with the filters of GET /v1/items (needs_my_action is the caller's inbox). Returns {items, total}; each item has a pr object when it is linked to a pull request or Combine branch."),
+			mcp.WithDescription("Search work items across the projects the caller may read, with the filters of GET /v1/items (needs_my_action is the caller's inbox). Returns {items, total}, without items when none match; empty fields are left out. Each item has a pr object when it is linked to a pull request or Combine branch."),
 			mcp.WithString("q", mcp.Description("Work item ID (exact or prefix), title or description substring")),
 			mcp.WithString("assignee", mcp.Description("Comma-separated: me, unassigned, or a principal or username")),
 			mcp.WithBoolean("needs_my_action", mcp.Description("Only open items assigned to the caller or waiting for their approval at a gate that targets them")),
@@ -691,7 +692,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			return jsonResult(map[string]any{"items": res.Items, "total": res.Total})
+			raw, err := wire.Marshal(res)
+			if err != nil {
+				return nil, fmt.Errorf("marshal result: %w", err)
+			}
+			return mcp.NewToolResultText(string(raw)), nil
 		},
 	)
 

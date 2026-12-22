@@ -111,11 +111,11 @@ func TestAgentItemsAccess(t *testing.T) {
 	} {
 		same("MCP as "+who, mine(who, named), want...)
 
-		var found struct {
-			Items []item `json:"items"`
+		var found []item
+		for _, it := range searchItems(t, users[who].rest, "assignee=worker").GetItems() {
+			found = append(found, item{ID: it.GetId()})
 		}
-		expect(t, users[who].rest, http.StatusOK, "GET", "/v1/items?assignee=worker", nil, &found)
-		same("REST search as "+who, found.Items, want...)
+		same("REST search as "+who, found, want...)
 
 		code, out, errOut := runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"),
 			[]string{"FLOW_URL=" + env.Daemon.BaseURL(), "FLOW_TOKEN_FILE=" + users[who].file}, "items", "search", "--assignee", "worker", "--json")

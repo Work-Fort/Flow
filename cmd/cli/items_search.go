@@ -7,28 +7,10 @@ import (
 	"net/url"
 	"strconv"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/spf13/cobra"
 )
-
-type itemSearchEntryVM struct {
-	ID              string `json:"id"`
-	Title           string `json:"title"`
-	InstanceID      string `json:"instance_id"`
-	InstanceName    string `json:"instance_name"`
-	ProjectName     string `json:"project_name,omitempty"`
-	CurrentStepID   string `json:"current_step_id"`
-	Status          string `json:"status,omitempty"`
-	StepType        string `json:"step_type,omitempty"`
-	AssignedAgentID string `json:"assigned_agent_id,omitempty"`
-	ActionKind      string `json:"action_kind"`
-	Priority        string `json:"priority"`
-	DueAt           string `json:"due_at,omitempty"`
-}
-
-type itemSearchVM struct {
-	Items []itemSearchEntryVM `json:"items"`
-	Total int                 `json:"total"`
-}
 
 // itemSearchFlags maps flags to GET /v1/items query parameters.
 var itemSearchFlags = []struct{ flag, param, usage string }{
@@ -83,28 +65,32 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var res itemSearchVM
-			raw, err := client.DoJSON(c.Context(), http.MethodGet, reqPath, nil, &res)
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, reqPath, nil, nil)
 			if err != nil {
 				return err
+			}
+			// items is left out when there are none.
+			var res flowv1.SearchWorkItemsResponse
+			if err := wire.Unmarshal(raw, &res); err != nil {
+				return fmt.Errorf("the answer is not a SearchWorkItemsResponse: %w", err)
 			}
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintln(tw, "ID\tPRIORITY\tSTATUS\tACTION\tASSIGNED\tINSTANCE\tTITLE")
-			for _, it := range res.Items {
-				status := it.Status
+			for _, it := range res.GetItems() {
+				status := it.GetStatus()
 				if status == "" {
-					status = it.CurrentStepID
+					status = it.GetCurrentStepId()
 				}
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					it.ID, it.Priority, status, it.ActionKind, it.AssignedAgentID, it.InstanceName, it.Title)
+					it.GetId(), it.GetPriority(), status, it.GetActionKind(), it.GetAssignedAgentId(), it.GetInstanceName(), it.GetTitle())
 			}
 			if err := tw.Flush(); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "%d of %d items\n", len(res.Items), res.Total)
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%d of %d items\n", len(res.GetItems()), res.GetTotal())
 			return err
 		},
 	}

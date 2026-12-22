@@ -118,7 +118,7 @@ function routes(opts: Opts = {}) {
     if (path === '/v1/projects') return { body: [{ id: 'prj_ops', name: 'Ops' }, { id: 'prj_flow', name: 'Flow' }] };
     if (path === '/v1/instances') return { body: instances };
     if (path === '/v1/templates') return { body: [humanAction, gated] };
-    if (path === '/v1/items') return { body: { items, total: opts.total ?? items.length } };
+    if (path === '/v1/items') return { body: { ...(items.length ? { items } : {}), total: opts.total ?? items.length } };
     if (path === '/v1/instances/ins_ha') return { body: instances[0] };
     if (path === '/v1/instances/ins_dev') return { body: instances[1] };
     if (path === `/v1/templates/${HA}`) return { body: humanAction };
