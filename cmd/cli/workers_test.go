@@ -47,13 +47,17 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		case r.Method == http.MethodGet && (r.URL.RequestURI() == "/v1/workers?instance_id=ins_wait" || r.URL.Path == "/v1/items/wi_wait/worker"):
 			waiting := map[string]any{
 				"work_item_id": "wi_wait", "state": "waiting_for_slot", "last_exit_code": exit,
-				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "attempts": 3, "next_retry_at": "2026-12-15T01:07:03Z", "last_error": "vm count quota exceeded (17 > 16)"},
+				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "attempts": 3, "position": 2, "waiting": 5, "reason": "1 ahead in the queue", "next_retry_at": "2026-12-15T01:07:03Z", "last_error": "vm count quota exceeded (17 > 16)"},
 			}
 			if r.URL.Path == "/v1/workers" {
 				_ = json.NewEncoder(w).Encode([]any{waiting})
 			} else {
 				_ = json.NewEncoder(w).Encode(waiting)
 			}
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_share/worker":
+			_ = json.NewEncoder(w).Encode(map[string]any{"work_item_id": "wi_share", "state": "waiting_for_slot",
+				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "position": 3, "waiting": 34, "slot_priority": 30, "slot_share": 4,
+					"reason": "team is using its 4 of 4 shared slots"}})
 		case r.Method == http.MethodGet && r.URL.RequestURI() == "/v1/workers?instance_id=ins_noprov":
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"work_item_id": "wi_p", "state": "waiting_for_provider",
 				"spawn_queue": map[string]any{"queued_at": "2026-12-15T01:02:03Z", "last_error": "no agent provider is set up"}}})
@@ -164,7 +168,7 @@ func TestCLI_ItemsWorker(t *testing.T) {
 func TestCLI_WorkerWaitingForSlot(t *testing.T) {
 	srv, tok, _ := newWorkersTestServer(t)
 	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_wait")
-	if err != nil || !strings.Contains(out, "waiting_for_slot") || !strings.Contains(out, "host at its VM limit; 3 attempts") || strings.Contains(out, "exit 137") {
+	if err != nil || !strings.Contains(out, "waiting_for_slot") || !strings.Contains(out, "2 of 5") || !strings.Contains(out, "1 ahead in the queue; host at its VM limit; 3 attempts") || strings.Contains(out, "exit 137") {
 		t.Fatalf("list err=%v output:\n%s", err, out)
 	}
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_wait")
@@ -172,6 +176,19 @@ func TestCLI_WorkerWaitingForSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"waiting_for_slot", "2026-12-15T01:02:03Z", "2026-12-15T01:07:03Z", "vm count quota exceeded (17 > 16)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("inspect output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCLI_WorkerQueuePlace(t *testing.T) {
+	srv, tok, _ := newWorkersTestServer(t)
+	out, _, err := runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"3 of 34: team is using its 4 of 4 shared slots", "SLOT_PRIORITY", "30", "SLOT_SHARE"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("inspect output lacks %q:\n%s", want, out)
 		}

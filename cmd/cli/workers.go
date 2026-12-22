@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,6 +73,20 @@ type workerQueueVM struct {
 	Attempts    int        `json:"attempts"`
 	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
 	LastError   string     `json:"last_error,omitempty"`
+
+	Position     int    `json:"position,omitempty"`
+	Waiting      int    `json:"waiting,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	SlotPriority int    `json:"slot_priority,omitempty"`
+	SlotShare    int    `json:"slot_share,omitempty"`
+}
+
+// place is the item's place among the starts that wait for a slot.
+func (q *workerQueueVM) place() string {
+	if q == nil || q.Position == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d", q.Position, q.Waiting)
 }
 
 type workerActionVM struct {
@@ -115,10 +130,10 @@ func newWorkersListCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ITEM\tINSTANCE\tSTEP\tSTATE\tSINCE\tDETAIL\tTITLE")
+			_, _ = fmt.Fprintln(tw, "ITEM\tINSTANCE\tSTEP\tSTATE\tSINCE\tQUEUE\tDETAIL\tTITLE")
 			for _, w := range workers {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					w.WorkItemID, w.InstanceID, w.StepKey, w.State, ago(w.since()), oneLine(w.detail(), 50), oneLine(w.Title, 50))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					w.WorkItemID, w.InstanceID, w.StepKey, w.State, ago(w.since()), cmp.Or(w.SpawnQueue.place(), "-"), oneLine(w.detail(), 80), oneLine(w.Title, 50))
 			}
 			return tw.Flush()
 		},
@@ -169,6 +184,9 @@ func (w workerVM) detail() string {
 				parts = append(parts, w.SpawnQueue.LastError)
 			}
 			return strings.Join(parts, "; ")
+		}
+		if w.SpawnQueue.Reason != "" {
+			parts = append(parts, w.SpawnQueue.Reason)
 		}
 		parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
 		return strings.Join(parts, "; ") // the rest is about earlier workers
@@ -279,6 +297,11 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				row("SPAWNED", fmtTime(w.SpawnedAt))
 			}
 			if q := w.SpawnQueue; q != nil {
+				if q.Position > 0 {
+					row("QUEUE", q.place()+": "+q.Reason)
+					row("SLOT_PRIORITY", strconv.Itoa(q.SlotPriority))
+					row("SLOT_SHARE", map[bool]string{true: strconv.Itoa(q.SlotShare)}[q.SlotShare > 0])
+				}
 				row("QUEUED", fmtTime(&q.QueuedAt))
 				row("QUEUE_ATTEMPTS", strconv.Itoa(q.Attempts))
 				row("NEXT_RETRY", fmtTimeIf(q.NextRetryAt))
