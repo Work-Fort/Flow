@@ -52,6 +52,35 @@ func TestSignInGuard(t *testing.T) {
 	}
 }
 
+// Nobody from the main issuer may carry a name of an additional issuer, not
+// even an agent; that issuer's own people may.
+func TestSignInGuard_ExternalNames(t *testing.T) {
+	ns := []flowauth.Namespace{{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}}
+	for _, tc := range []struct {
+		id      flowauth.Identity
+		refused bool
+	}{
+		{flowauth.Identity{Subject: "s", Username: "t-bob"}, true},
+		{flowauth.Identity{Subject: "s", Username: "T-Bob"}, true},
+		{flowauth.Identity{Subject: "s", Username: "tester:s1"}, true},
+		{flowauth.Identity{Subject: "tester:s1", Username: "bob"}, true},
+		{flowauth.Identity{Subject: "t-bob", Username: "bob"}, true},
+		{flowauth.Identity{Subject: "s", Username: "t-bob", Agent: true}, true},
+		{flowauth.Identity{Subject: "tester:s1", Username: "t-bob", External: true}, false},
+		{flowauth.Identity{Subject: "s", Username: "tbob"}, false},
+		{flowauth.Identity{Subject: "s", Username: "bob", Agent: true}, false},
+	} {
+		_, err := (&signInGuard{next: idValidator(tc.id), names: newReservedNames(nil), external: ns}).Validate(context.Background(), "")
+		if errors.Is(err, flowauth.ErrReservedName) != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%+v: %v, want refused=%v", tc.id, err, tc.refused)
+		}
+	}
+	// Without an additional issuer the names are free.
+	if _, err := (&signInGuard{next: idValidator{Subject: "s", Username: "t-bob"}, names: newReservedNames(nil)}).Validate(context.Background(), ""); err != nil {
+		t.Errorf("without an additional issuer: %v", err)
+	}
+}
+
 // Without Hive people can sign in, and an attempt is not repeated for every
 // request; once a list was read, an outage does not lift the check.
 func TestSignInGuard_HiveUnavailable(t *testing.T) {

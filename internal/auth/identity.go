@@ -16,7 +16,8 @@ var (
 	// ErrInvalidToken indicates a malformed or unverified token.
 	ErrInvalidToken = errors.New("invalid token")
 	// ErrReservedName indicates a valid sign-in whose username or subject
-	// belongs to an agent or service. Its message is shown to the caller.
+	// belongs to an agent or service, or to another issuer. Its message is
+	// shown to the caller.
 	ErrReservedName = errors.New("sign-in refused")
 )
 

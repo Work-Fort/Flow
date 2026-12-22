@@ -96,6 +96,22 @@ func TestExtraIssuer(t *testing.T) {
 		expectStatus(t, env, who, token, "POST", "/v1/keys", map[string]any{"name": "k", "principal": "kazw"}, http.StatusForbidden)
 	}
 
+	// Nobody from the main issuer can take a tester's name, and so their rights.
+	for who, claims := range map[string]map[string]any{
+		"internal t-bob":              {"sub": "sub-bob", "preferred_username": "t-bob"},
+		"internal tester: subject":    {"sub": "tester:s2", "preferred_username": "bobby"},
+		"internal agent called t-bob": {"sub": "sub-bob", "preferred_username": "t-bob", "type": "agent"},
+	} {
+		claims["aud"] = "flow"
+		raw := expectStatus(t, env, who, env.JWKS.SignClaims(claims), "GET", "/v1/projects", nil, http.StatusForbidden)
+		if !strings.Contains(string(raw), "reserved for people of another sign-in issuer") {
+			t.Errorf("%s: unclear error %s", who, raw)
+		}
+	}
+	if !strings.Contains(env.Daemon.LogText(), "reserved for another sign-in issuer") {
+		t.Error("the refused sign-in was not logged")
+	}
+
 	// Rules for prefixed names and groups grant what they say, and no more.
 	for who, token := range map[string]string{"t-bob": tester("s2", "bob"), "tester:crew": tester("s3", "carol", "crew")} {
 		expectStatus(t, env, who, token, "GET", "/v1/projects/"+internal.ID, nil, http.StatusOK)
@@ -121,6 +137,45 @@ func TestExtraIssuer(t *testing.T) {
 		expectStatus(t, env, "key manager", keys, "POST", "/v1/keys", body, http.StatusForbidden)
 		expectStatus(t, env, "super admin", kaz, "POST", "/v1/keys", body, http.StatusCreated)
 	}
+}
+
+// TestExtraIssuer_SharkfinAttachments: a tester who may write items cannot make
+// Flow copy a Sharkfin attachment, which Flow reads with its own identity, but
+// can upload a file.
+func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
+	testers := harness.StartJWKSStub()
+	t.Cleanup(testers.Stop)
+	env := harness.NewEnv(t,
+		harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [
+			{"project": "*", "principals": ["lead"], "capabilities": ["*"]},
+			{"project": "*", "principals": ["dana", "t-bob"], "capabilities": ["work_item:read", "work_item:write"]}
+		]}`)),
+		harness.WithEnvExtraArgs("--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+	)
+	t.Cleanup(func() { env.Cleanup(t) })
+	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))
+	item := "/v1/items/" + submitToReview(t, lead, seedReviewGate(t, lead, "media", nil), nil)
+	env.Sharkfin.SeedAttachment("att_sf_still", "still.png", "image/png", []byte("png-bytes"))
+
+	bob := testers.SignClaims(map[string]any{"sub": "s2", "aud": "flow-testers", "preferred_username": "bob"})
+	dana := env.JWKS.SignJWT("sub-dana", "dana", "Dana", "user")
+	copied := map[string]any{"sharkfin_attachment_id": "att_sf_still"}
+	const refused = "can't copy Sharkfin attachments"
+	for path, body := range map[string]map[string]any{
+		"/attachments": copied,
+		"/gate-card":   {"attachment_ids": []string{"att_sf_still"}},
+	} {
+		// The reason shows that the 403 is not a missing work_item:write.
+		if raw := expectStatus(t, env, "tester", bob, "POST", item+path, body, http.StatusForbidden); !strings.Contains(string(raw), refused) {
+			t.Errorf("tester: POST %s: unclear error %s", path, raw)
+		}
+	}
+	resp, raw := rawRequest(t, http.MethodPost, env.Daemon.BaseURL()+item+"/attachments?filename=mine.txt", bob, "text/plain", strings.NewReader("mine"), nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("tester upload: %d %s", resp.StatusCode, raw)
+	}
+	expectStatus(t, env, "internal user", dana, "POST", item+"/attachments", copied, http.StatusCreated)
+	expectStatus(t, env, "internal user", dana, "POST", item+"/gate-card", map[string]any{"attachment_ids": []string{"att_sf_still"}}, http.StatusCreated)
 }
 
 // TestSignIn_AgentName: a person whose username is an agent's or a service's

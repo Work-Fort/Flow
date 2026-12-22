@@ -1625,9 +1625,22 @@ A token goes to the issuer that its `iss` claim names; any other issuer is refus
   those names: `t-bob`, `tester:<sub>`, `tester:*` (all its people) or `group:tester:<group>`.
 - Its people are never agents, services or bootstrap admins, whatever the token claims.
 - Only `policy:super_admin` may mint an API key for such a name or group.
-- **Rules for `*` (everyone) apply to them too.** Review those rules before adding an issuer.
 - Two additional issuers need different prefixes.
 - Flow does not start without an active policy, since everyone has full access then.
+- Nobody from the main issuer can sign in with a username or subject that starts with one of these prefixes, in any
+  case: they get `403`, as below, even if the token marks an agent.
+
+Before adding an issuer:
+
+1. **Review the rules for `*` (everyone).** They apply to its people too.
+2. **Do not rely on `team:<slug>` rules.** They match nobody in Flow today. Use `t-<name>`, `tester:*` or
+   `group:tester:<group>`, or list `t-<name>` in a policy group.
+3. **Set `--service-principals`**, for example `combine,sharkfin,hive`. Until then nothing keeps people from signing in
+   under a service's name; only agents are read from Hive.
+4. **Check agents and services that sign in through the main issuer under their own name.** Without the `type` claim
+   described below they get `403`. API keys and mTLS are not affected.
+
+Also rename main-issuer accounts whose username starts with `t-`, or choose another `username_prefix`.
 
 Nobody can sign in through OIDC under the name of an agent or service, because rules, gates and assignments match
 names. Such a sign-in gets `403` with the reason, and a `sign-in refused` log entry. Names are compared without regard

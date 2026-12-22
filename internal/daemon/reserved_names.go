@@ -26,19 +26,34 @@ const (
 	reservedFetchTimeout = 10 * time.Second
 )
 
-// signInGuard refuses OIDC sign-ins under the name of an agent or service.
-// Policy rules, gates and assignments match callers by name, so such a person
-// would act as that agent.
+// signInGuard refuses OIDC sign-ins under the name of an agent or service, and
+// main-issuer sign-ins under a name of an additional issuer. Policy rules,
+// gates and assignments match callers by name, so two callers with one name
+// would share their rights.
 type signInGuard struct {
 	next  flowauth.Validator
 	names *reservedNames
+	// external are the namespaces of the additional issuers.
+	external []flowauth.Namespace
 }
 
 // Validate implements flowauth.Validator.
 func (g *signInGuard) Validate(ctx context.Context, token string) (flowauth.Identity, error) {
 	id, err := g.next.Validate(ctx, token)
-	if err != nil || id.Agent {
+	if err != nil {
 		return id, err
+	}
+	// Also for agents: a mark in the token does not free an outside name.
+	if !id.External {
+		for _, name := range []string{id.Username, id.Subject} {
+			if ownedName(g.external, name) {
+				log.Warn("sign-in refused: the name is reserved for another sign-in issuer", "name", name, "subject", id.Subject, "username", id.Username, "agent", id.Agent)
+				return flowauth.Identity{}, fmt.Errorf("%w: the name %q is reserved for people of another sign-in issuer; ask an administrator to rename your account", flowauth.ErrReservedName, name)
+			}
+		}
+	}
+	if id.Agent {
+		return id, nil
 	}
 	for _, name := range []string{id.Username, id.Subject} {
 		if g.names.isReserved(ctx, name) {

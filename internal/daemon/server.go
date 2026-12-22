@@ -615,7 +615,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
 	if cfg.OIDCValidator != nil {
 		cfg.reserved = newReservedNames(cfg.ServicePrincipals)
-		cfg.OIDCValidator = &signInGuard{next: cfg.OIDCValidator, names: cfg.reserved}
+		cfg.OIDCValidator = &signInGuard{next: cfg.OIDCValidator, names: cfg.reserved, external: cfg.ExternalNamespaces}
 	}
 	mux, sch, authz, scheduleSvc, err := buildMux(cfg)
 	if err != nil {
