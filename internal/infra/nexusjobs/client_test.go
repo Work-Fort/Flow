@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -163,5 +165,45 @@ func TestClient_OpenArtifactFollowsMemberRedirect(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0] != want[0] || seen[1] != want[1] {
 		t.Fatalf("requests = %q, want %q", seen, want)
+	}
+}
+
+// A subscription lives on one node: a replay goes on to the next node until
+// one has it, and the error names every node when none does.
+func TestClient_ReplayFindsTheNode(t *testing.T) {
+	var seen []string
+	node := func(name, sub string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen = append(seen, name+" "+r.URL.RequestURI())
+			if r.URL.Path != "/v1/admin/webhooks/"+sub+"/replay" {
+				http.Error(w, "no such webhook", http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"queued":2}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	one, two := node("one", "wh_1"), node("two", "wh_2")
+	c, err := New(Config{BaseURL: one, NodeURLs: []string{one + "/", two, two}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sub  string
+		want []string
+	}{
+		{"wh_1", []string{"one /v1/admin/webhooks/wh_1/replay?after=m"}},
+		{"wh_2", []string{"one /v1/admin/webhooks/wh_2/replay?after=m", "two /v1/admin/webhooks/wh_2/replay?after=m"}},
+	} {
+		seen = nil
+		if n, err := c.ReplayWebhook(context.Background(), tc.sub, "m"); err != nil || n != 2 || !slices.Equal(seen, tc.want) {
+			t.Errorf("%s: %d, %v, asked %q; want %q", tc.sub, n, err, seen, tc.want)
+		}
+	}
+	if _, err := c.ReplayWebhook(context.Background(), "wh_3", ""); !errors.Is(err, domain.ErrNotFound) ||
+		!strings.Contains(err.Error(), one) || !strings.Contains(err.Error(), two) {
+		t.Errorf("unknown subscription: %v", err)
 	}
 }

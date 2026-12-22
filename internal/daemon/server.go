@@ -126,11 +126,10 @@ type ServerConfig struct {
 	Forges                  *domain.ForgeRegistry
 	GitHubWebhookSecret     string
 	GitHubWebhookSecretFile string
-	// Nexus, when set, runs Nexus jobs from "nexus" hooks. NexusWebhook and
-	// NexusSubscriptionID configure the receiver of its job events.
-	Nexus               domain.NexusJobs
-	NexusWebhook        *stdwebhook.Verifier
-	NexusSubscriptionID string
+	// Nexus, when set, runs Nexus jobs from "nexus" hooks. NexusSubscriptions
+	// configure the receiver of its events, one per Nexus node.
+	Nexus              domain.NexusJobs
+	NexusSubscriptions []NexusSubscription
 
 	// ScheduleTickInterval is how often due schedules fire (0 is the
 	// default, < 0 disables the scheduler loop). Requires BackgroundCtx.
@@ -360,7 +359,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithModelIssues(issues)
 	}
 	if cfg.Nexus != nil {
-		svc = svc.WithNexus(cfg.Nexus, cfg.NexusSubscriptionID).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
+		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
 	svc = svc.WithMedia(cfg.Media)
 
@@ -521,10 +520,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}))
 
 	mux.Handle("POST /v1/webhooks/nexus", HandleNexusWebhook(NexusWebhookConfig{
-		Verifier:       cfg.NexusWebhook,
-		SubscriptionID: cfg.NexusSubscriptionID,
-		Store:          cfg.Store,
-		Service:        nexusService(svc, cfg.Nexus),
+		Subscriptions: cfg.NexusSubscriptions,
+		Store:         cfg.Store,
+		Service:       nexusService(svc, cfg.Nexus),
 	}))
 
 	mcpHandler := NewMCPHandler(MCPDeps{
@@ -612,8 +610,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		GitHubWebhookSecret:     cfg.GitHubWebhookSecret,
 		GitHubWebhookSecretFile: cfg.GitHubWebhookSecretFile,
 		Nexus:                   cfg.Nexus,
-		NexusWebhook:            cfg.NexusWebhook,
-		NexusSubscriptionID:     cfg.NexusSubscriptionID,
+		NexusSubscriptions:      cfg.NexusSubscriptions,
 		ScheduleTickInterval:    cfg.ScheduleTickInterval,
 		WakeTTL:                 cfg.WakeTTL,
 		WakeKeepAlive:           cfg.WakeKeepAlive,

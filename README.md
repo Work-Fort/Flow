@@ -854,11 +854,12 @@ Configure Flow with:
 |---|---|
 | `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. |
 | `--nexus-jobs-token-file` | Flow's Nexus API key (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
-| `--nexus-webhook-id` | Flow's subscription (`wh_...`). |
-| `--nexus-webhook-secret-file` | Its `whsec_` secret (or `FLOW_NEXUS_WEBHOOK_SECRET`). Never logged. |
+| `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
+| `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
 | `--nexus-webhook-tolerance` | How far `webhook-timestamp` may be off (default `5m`). |
 
-An admin subscribes Flow in Nexus, owned by Flow's Nexus identity so that Flow may ask for replays:
+An admin subscribes Flow in Nexus, on every node whose events Flow needs, owned by Flow's Nexus identity so that
+Flow may ask for replays:
 
 ```sh
 nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label flow.item --owner <flow's subject> --secret-out flow-nexus.secret
@@ -866,9 +867,11 @@ nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label fl
 
 `POST /v1/webhooks/nexus` needs no Flow credentials: it verifies the signature and timestamp, drops a `webhook-id`
 it already has, and answers 2xx only once the event is stored. Without a subscription and secret it answers 503; a
-`webhook-id` of another subscription gets 422. When Flow starts, it asks Nexus once to replay the events after the
-last one it stored (`POST /v1/admin/webhooks/{id}/replay?after=...`). If neither the replay nor Nexus's retries
-bring an event, `flow items sync` does.
+`webhook-id` of a subscription not listed in `--nexus-webhook-id` gets 422. When Flow starts, it logs its
+subscriptions and asks Nexus once, for each of them, to replay the events after the last one it stored of it
+(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
+`--nexus-urls` or `--nexus-config-dir` until one has the subscription, always with the key of the job API, so that key
+must be valid on each node. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
 
 ### Schedules and agent wakes
 

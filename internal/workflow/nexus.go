@@ -60,8 +60,8 @@ const nexusSubmitTimeout = 30 * time.Second
 
 // nexusState is the Service's Nexus connection and the jobs it is settling.
 type nexusState struct {
-	client         domain.NexusJobs
-	subscriptionID string
+	client          domain.NexusJobs
+	subscriptionIDs []string
 	// webBase resolves relative job links (domain.NexusWebBase).
 	webBase     string
 	retryDelays []time.Duration
@@ -84,14 +84,14 @@ type settleRun struct {
 	again bool
 }
 
-// WithNexus connects the Nexus job API. subscriptionID is Flow's webhook
-// subscription in Nexus (for the replay at start); it may be empty.
-func (s *Service) WithNexus(client domain.NexusJobs, subscriptionID string) *Service {
+// WithNexus connects the Nexus job API. subscriptionIDs are Flow's webhook
+// subscriptions in Nexus, one per node (for the replay at start).
+func (s *Service) WithNexus(client domain.NexusJobs, subscriptionIDs ...string) *Service {
 	if client == nil {
 		return s
 	}
 	s.nexus = &nexusState{
-		client: client, subscriptionID: subscriptionID, retryDelays: nexusRetryDelays,
+		client: client, subscriptionIDs: subscriptionIDs, retryDelays: nexusRetryDelays,
 		rowLocks: map[string]*sync.Mutex{}, settling: map[string]*settleRun{},
 		deviceRetry: defaultDeviceRetryBackoff, deviceWaiting: map[string]bool{},
 	}
@@ -99,14 +99,6 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionID string) *Ser
 		s.nexus.webBase = wb.WebBaseURL()
 	}
 	return s
-}
-
-// NexusSubscriptionID returns the configured subscription, or "".
-func (s *Service) NexusSubscriptionID() string {
-	if s.nexus == nil {
-		return ""
-	}
-	return s.nexus.subscriptionID
 }
 
 // waitNexus waits for the background settles (tests).
@@ -1265,26 +1257,10 @@ func (s *Service) StartNexus(ctx context.Context) {
 	s.nexus.mu.Lock()
 	s.nexus.baseCtx = ctx
 	s.nexus.mu.Unlock()
+	s.replayNexusWebhooks(ctx)
 	s.nexus.wg.Add(1)
 	go func() {
 		defer s.nexus.wg.Done()
-		if sub := s.nexus.subscriptionID; sub != "" {
-			if n, err := s.store.CountNexusJobs(ctx); err != nil {
-				log.Warn("nexus replay not asked", "err", err)
-			} else if n > 0 {
-				after, err := s.store.LastNexusWebhookEvent(ctx, sub)
-				if err == nil {
-					var queued int
-					queued, err = s.nexus.client.ReplayWebhook(ctx, sub, after)
-					if err == nil {
-						log.Info("nexus replay asked", "subscription", sub, "after", after, "queued", queued)
-					}
-				}
-				if err != nil {
-					log.Warn("nexus replay failed; missed events come with flow items sync", "subscription", sub, "err", err)
-				}
-			}
-		}
 		jobs, err := s.store.ListUnsettledNexusJobs(ctx)
 		if err != nil {
 			log.Warn("nexus jobs not settled at start", "err", err)
@@ -1299,6 +1275,37 @@ func (s *Service) StartNexus(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// replayNexusWebhooks asks for a replay of every subscription, each after its
+// own last stored event. The last events are read before it returns, so that a
+// delivery arriving meanwhile cannot hide the ones missed before it. The
+// requests run side by side: a node that is down does not delay the others.
+func (s *Service) replayNexusWebhooks(ctx context.Context) {
+	if len(s.nexus.subscriptionIDs) == 0 {
+		return
+	}
+	if n, err := s.store.CountNexusJobs(ctx); err != nil {
+		log.Warn("nexus replay not asked", "err", err)
+		return
+	} else if n == 0 {
+		return
+	}
+	for _, sub := range s.nexus.subscriptionIDs {
+		after, err := s.store.LastNexusWebhookEvent(ctx, sub)
+		if err != nil {
+			log.Warn("nexus replay not asked", "subscription", sub, "err", err)
+			continue
+		}
+		s.nexus.wg.Go(func() {
+			queued, err := s.nexus.client.ReplayWebhook(ctx, sub, after)
+			if err != nil {
+				log.Warn("nexus replay failed; missed events come with flow items sync", "subscription", sub, "err", err)
+				return
+			}
+			log.Info("nexus replay asked", "subscription", sub, "after", after, "queued", queued)
+		})
+	}
 }
 
 // HasNexusJobs reports whether Flow submitted a Nexus job for the item.

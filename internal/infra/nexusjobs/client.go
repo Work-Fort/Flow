@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,9 @@ import (
 type Config struct {
 	// BaseURL is the scheduler's listener, e.g. https://nexus.example:7070.
 	BaseURL string
+	// NodeURLs are the other Nexus nodes. A webhook subscription lives on
+	// one node, so a replay BaseURL refuses is asked of these too.
+	NodeURLs []string
 	// Token is a bearer API key; TokenFile, when set, is read on every
 	// request instead, so a rotated key is picked up.
 	Token     string
@@ -36,9 +40,10 @@ type Config struct {
 
 // Client implements domain.NexusJobs.
 type Client struct {
-	cfg  Config
-	base string
-	http *http.Client
+	cfg   Config
+	base  string
+	nodes []string // cfg.NodeURLs without base
+	http  *http.Client
 }
 
 var (
@@ -64,6 +69,12 @@ func New(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("nexus jobs: base URL: %w", err)
 	}
 	c := &Client{cfg: cfg, base: base}
+	for _, n := range cfg.NodeURLs {
+		n = strings.TrimRight(strings.TrimSpace(n), "/")
+		if n != "" && n != base && !slices.Contains(c.nodes, n) {
+			c.nodes = append(c.nodes, n)
+		}
+	}
 	if cfg.TLS.ClientCertFile != "" || cfg.TLS.ClientKeyFile != "" || cfg.TLS.CACertFile != "" {
 		hc, err := nexus.NewTLSHTTPClient(cfg.TLS, 24*time.Hour)
 		if err != nil {
@@ -86,11 +97,15 @@ func (c *Client) token() string {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	return c.requestOn(ctx, c.base, method, path, body)
+}
+
+func (c *Client) requestOn(ctx context.Context, base, method, path string, body []byte) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, r)
 	if err != nil {
 		return nil, err
 	}
@@ -127,9 +142,13 @@ func statusError(resp *http.Response, what string) error {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, ok int, what string, out any) error {
+	return c.doJSONOn(ctx, c.base, method, path, body, ok, what, out)
+}
+
+func (c *Client) doJSONOn(ctx context.Context, base, method, path string, body []byte, ok int, what string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
 	defer cancel()
-	resp, err := c.request(ctx, method, path, body)
+	resp, err := c.requestOn(ctx, base, method, path, body)
 	if err != nil {
 		return fmt.Errorf("nexus %s: %w", what, err)
 	}
@@ -214,17 +233,26 @@ func (c *Client) OpenArtifact(ctx context.Context, jobID, name string) (io.ReadC
 	return resp.Body, nil
 }
 
-// ReplayWebhook implements domain.NexusJobs.
+// ReplayWebhook implements domain.NexusJobs. It asks BaseURL first, then the
+// other nodes until one has the subscription.
 func (c *Client) ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error) {
 	path := "/v1/admin/webhooks/" + url.PathEscape(subscriptionID) + "/replay"
 	if after != "" {
 		path += "?after=" + url.QueryEscape(after)
 	}
-	var out struct {
-		Queued int `json:"queued"`
+	var errs []error
+	for _, node := range append([]string{c.base}, c.nodes...) {
+		var out struct {
+			Queued int `json:"queued"`
+		}
+		err := c.doJSONOn(ctx, node, http.MethodPost, path, nil, http.StatusAccepted, "replay webhook", &out)
+		if err == nil {
+			return out.Queued, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", node, err))
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, http.StatusAccepted, "replay webhook", &out); err != nil {
-		return 0, err
-	}
-	return out.Queued, nil
+	return 0, errors.Join(errs...)
 }

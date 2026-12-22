@@ -31,6 +31,8 @@ type nexusJobsFake struct {
 	artifacts map[string][]map[string]any
 	files     map[string][]byte
 	replays   []string
+	// webhook, when set, is the only subscription this node has.
+	webhook string
 	// refuse is the statuses the next job submits answer with, in order,
 	// without taking the job (409: the remote device is leased; 404: no
 	// such device; 403: device:use denied).
@@ -98,8 +100,12 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 	})
 	mux.HandleFunc("POST /v1/admin/webhooks/{id}/replay", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.webhook != "" && f.webhook != r.PathValue("id") {
+			http.Error(w, `{"title":"no such webhook"}`, http.StatusNotFound)
+			return
+		}
 		f.replays = append(f.replays, r.PathValue("id")+"@"+r.URL.Query().Get("after"))
-		f.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"queued":0}`))
 	})
@@ -338,6 +344,68 @@ func TestNexusJobs_RunAndDeliver(t *testing.T) {
 	if step, _ := itemStepKey(t, c, item2); step != "bad" {
 		t.Fatalf("item2 at %s, want bad", step)
 	}
+}
+
+// Two Nexus nodes with a subscription each: Flow takes and deduplicates the
+// events of both, and asks each node for a replay of its own subscription.
+func TestNexusJobs_TwoSubscriptions(t *testing.T) {
+	nodeA, urlA := newNexusJobsFake(t)
+	nodeB, urlB := newNexusJobsFake(t)
+	nodeA.webhook, nodeB.webhook = "wh_a", "wh_b"
+	secretB := "whsec_" + base64.StdEncoding.EncodeToString([]byte("flow-e2e-nexus-secret-of-b"))
+	dir := t.TempDir()
+	write := func(name, secret string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs(
+		"--nexus-jobs-url", urlA, "--nexus-urls", urlA+","+urlB,
+		"--nexus-webhook-id", "wh_a", "--nexus-webhook-id", "wh_b",
+		"--nexus-webhook-secret-file", write("shared", nexusSecret), "--nexus-webhook-secret-file", "wh_b="+write("b", secretB)))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user"))
+	flow := env.Daemon.BaseURL()
+
+	instID := setupNexusInstance(t, c, "nexus-two-nodes")
+	itemID := createNexusItem(t, c, instID)
+	var tpl struct {
+		TemplateID string `json:"template_id"`
+	}
+	c.GetJSON("/v1/instances/"+instID, &tpl)
+	moveItem(t, c, itemID, "start_"+tpl.TemplateID)
+	job := "flow-" + itemID + "-1"
+
+	running := map[string]any{"job_id": job, "state": "running"}
+	done := map[string]any{"job_id": job, "state": "done", "error": "", "error_detail": ""}
+	nodeA.with(func() { nodeA.states[job] = "done" })
+	for _, d := range []struct {
+		name, secret, id, typ string
+		data                  map[string]any
+		want                  int
+	}{
+		{"node A", nexusSecret, "msg_a_000000000004", "job.started", running, http.StatusNoContent},
+		{"node A again", nexusSecret, "msg_a_000000000004", "job.started", running, http.StatusOK},
+		{"node B", secretB, "msg_b_000000000009", "job.finished", done, http.StatusNoContent},
+		{"node B again", secretB, "msg_b_000000000009", "job.finished", done, http.StatusOK},
+		{"node B with A's secret", nexusSecret, "msg_b_000000000010", "job.started", running, http.StatusUnauthorized},
+		{"unknown subscription", nexusSecret, "msg_c_000000000001", "job.started", running, http.StatusUnprocessableEntity},
+	} {
+		if status := deliverNexusEvent(t, flow, d.secret, d.id, d.typ, d.data); status != d.want {
+			t.Fatalf("%s: %d, want %d", d.name, status, d.want)
+		}
+	}
+	eventually(t, "the item to move on", func() bool { step, _ := itemStepKey(t, c, itemID); return step == "ok" })
+
+	env.Daemon.Restart(t)
+	eventually(t, "both replays", func() bool {
+		var a, b []string
+		nodeA.with(func() { a = slices.Clone(nodeA.replays) })
+		nodeB.with(func() { b = slices.Clone(nodeB.replays) })
+		return slices.Equal(a, []string{"wh_a@msg_a_000000000004"}) && slices.Equal(b, []string{"wh_b@msg_b_000000000009"})
+	})
 }
 
 func TestNexusJobs_ReceiverNotConfigured(t *testing.T) {
