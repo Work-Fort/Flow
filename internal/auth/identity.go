@@ -43,7 +43,8 @@ type Identity struct {
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`
 	// External marks a caller signed in by an additional OIDC issuer, such as
-	// an outside tester: never one of the team, whatever the token claims.
+	// an outside tester, or by an API key under such a caller's name: never one
+	// of the team, whatever the token claims.
 	External bool `json:"external,omitempty"`
 }
 

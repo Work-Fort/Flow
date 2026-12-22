@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,6 +73,8 @@ func IsScopedKey(token string) bool {
 type ScopedKeyValidator struct {
 	lookup ScopedKeyLookup
 	now    func() time.Time
+	// external are the namespaces of the additional OIDC issuers.
+	external []Namespace
 }
 
 // NewScopedKeyValidator constructs a ScopedKeyValidator backed by lookup.
@@ -80,6 +83,14 @@ func NewScopedKeyValidator(lookup ScopedKeyLookup) *ScopedKeyValidator {
 		lookup: lookup,
 		now:    func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithExternalNamespaces makes keys whose principal is in one of ns, the
+// namespaces of the additional OIDC issuers, authenticate as External. Returns
+// v for chaining.
+func (v *ScopedKeyValidator) WithExternalNamespaces(ns []Namespace) *ScopedKeyValidator {
+	v.external = ns
+	return v
 }
 
 // Validate hashes token and checks its lifecycle state via lookup.
@@ -110,5 +121,6 @@ func (v *ScopedKeyValidator) Validate(ctx context.Context, token string) (Identi
 		Project:    rec.Project,
 		Groups:     append([]string(nil), rec.Groups...),
 		AuthMethod: "key",
+		External:   slices.ContainsFunc(v.external, func(n Namespace) bool { return n.OwnsName(rec.Principal) }),
 	}, nil
 }

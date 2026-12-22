@@ -37,6 +37,8 @@ type Service struct {
 	principals domain.PrincipalDirectory
 	// gateCardAuthz: see WithGateCardAuthorizer.
 	gateCardAuthz GateCardAuthorizer
+	// external: see WithExternalCallers.
+	external ExternalCallers
 	// media: see WithMedia.
 	media *MediaConfig
 	// metrics: see WithMetrics.

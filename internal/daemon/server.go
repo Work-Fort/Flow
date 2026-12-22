@@ -243,6 +243,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	mux := http.NewServeMux()
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
+	if cfg.Store != nil {
+		cfg.Store = &externalEditStore{Store: cfg.Store}
+	}
 
 	if cfg.Metrics == nil {
 		cfg.Metrics = domain.NopMetrics{}
@@ -425,6 +428,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.RequirePolicy && cfg.Health != nil {
 		cfg.Health.RegisterPeriodicCheck("policy", policyCheck(authz))
 	}
+	svc.WithExternalCallers(externalCallers{authz})
 	svc.WithGateCardAuthorizer(func(ctx context.Context, handle, instanceID string) error {
 		return authz.AuthorizeGateResponder(ctx, svc.Principals(), handle, instanceID)
 	})
@@ -624,7 +628,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 
 	var keyValidator flowauth.Validator
 	if cfg.Store != nil {
-		keyValidator = flowauth.NewScopedKeyValidator(&storeKeyLookup{store: cfg.Store})
+		keyValidator = flowauth.NewScopedKeyValidator(&storeKeyLookup{store: cfg.Store}).WithExternalNamespaces(cfg.ExternalNamespaces)
 	}
 
 	var mainHandler http.Handler = mux

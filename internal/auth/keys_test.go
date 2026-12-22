@@ -70,3 +70,20 @@ func TestGenerateKeyAndValidator(t *testing.T) {
 		t.Fatal("expected format error for non-flk_ token")
 	}
 }
+
+func TestScopedKeyOfAnotherIssuersNameIsExternal(t *testing.T) {
+	plaintext, _, hash, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := []Namespace{{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}}
+	for principal, want := range map[string]bool{"t-bob": true, "T-Bob": true, "Tester:s2": true, " t-bob": true, "bob": false, "tim": false} {
+		lookup := &fakeKeyLookup{records: map[string]*ScopedKeyRecord{hash: {Principal: principal}}}
+		if id, err := NewScopedKeyValidator(lookup).WithExternalNamespaces(ns).Validate(context.Background(), plaintext); err != nil || id.External != want {
+			t.Errorf("key of %q = %+v, %v, want external %v", principal, id, err, want)
+		}
+		if id, err := NewScopedKeyValidator(lookup).Validate(context.Background(), plaintext); err != nil || id.External {
+			t.Errorf("key of %q without other issuers = %+v, %v", principal, id, err)
+		}
+	}
+}

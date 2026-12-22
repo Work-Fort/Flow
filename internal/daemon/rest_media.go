@@ -414,7 +414,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 // the caller may not, and Sharkfin cannot be asked what a caller may read.
 const externalCopyRefused = "outside accounts can't copy Sharkfin attachments; upload the file instead"
 
-// externalCaller reports whether an additional OIDC issuer signed the caller in.
+// externalCaller reports whether the caller belongs to an additional OIDC issuer.
 func externalCaller(ctx context.Context) bool {
 	id, ok := flowauth.IdentityFromContext(ctx)
 	return ok && id.External

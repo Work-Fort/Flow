@@ -877,7 +877,8 @@ such targets are refused. Other flags: `--schedule-tick-interval` (default 2s, n
 
 Callers manage their own schedules and wakes without a capability, as long as the schedule names no project or
 instance and has no webhook target. Anything else takes `schedule:read` or `schedule:write` (or `agent:schedule`) on
-the schedule's project, `*` for wakes and streams of other agents.
+the schedule's project, `*` for wakes and streams of other agents. Outside accounts (see
+[Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or create wakes.
 
 ### Guard expressions
 
@@ -1596,7 +1597,11 @@ name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-
 testers, with [tests](docs/examples/tester-policy-tests.hujson) that they get nothing outside the feedback project.
 
 Callers signed in by an additional OIDC issuer cannot make Flow copy a Sharkfin attachment (403), because Flow would
-read it with its own Sharkfin identity. They can upload files.
+read it with its own Sharkfin identity. They can upload files. Nor can their items make a rule's gate card copy one: see
+[docs/rules.md](docs/rules.md#sharkfin-attachments-and-outside-accounts).
+They cannot create or change schedules or create wakes either (403), whatever the policy grants. They can still list and
+delete schedules they already have. A step's `timed_wake` works for their items as for any other, since the template
+decides it.
 
 The offline `flow admin policy import` writes to the database directly; send the
 running daemon SIGHUP (or restart it) afterwards. A single daemon per database is
@@ -1631,7 +1636,8 @@ A token goes to the issuer that its `iss` claim names; any other issuer is refus
 - The subject becomes `tester:<sub>`, the username `t-<name>`, and every group `tester:<group>`. Policy rules match
   those names: `t-bob`, `tester:<sub>`, `tester:*` (all its people) or `group:tester:<group>`.
 - Its people are never agents, services or bootstrap admins, whatever the token claims.
-- Only `policy:super_admin` may mint an API key for such a name or group.
+- Only `policy:super_admin` may mint an API key for such a name or group. A key whose principal starts with the subject
+  or username prefix, in any case, has the same limits as the person.
 - Two additional issuers need different prefixes.
 - Flow does not start without an active policy, since everyone has full access then.
 - Nobody from the main issuer can sign in with a username or subject that starts with one of these prefixes, in any

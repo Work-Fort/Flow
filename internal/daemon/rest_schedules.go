@@ -344,6 +344,19 @@ func (a *scheduleAPI) canWrite(ctx context.Context, s *domain.Schedule) error {
 	return a.allowedOther(ctx, policy.CapScheduleWrite, a.scheduleProject(ctx, s))
 }
 
+// externalScheduleRefused answers an outside caller who creates or changes a
+// schedule, or creates a wake.
+const externalScheduleRefused = "outside accounts can't create or change schedules or wake agents"
+
+// refuseExternal refuses callers of an additional OIDC issuer, whatever the
+// policy grants them.
+func refuseExternal(ctx context.Context) error {
+	if externalCaller(ctx) {
+		return huma.NewError(http.StatusForbidden, externalScheduleRefused)
+	}
+	return nil
+}
+
 func humaAuthzErr(err error) error {
 	if err == nil {
 		return nil
@@ -380,6 +393,9 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		OperationID: "create-schedule", Method: http.MethodPost, Path: "/v1/schedules",
 		Summary: "Create a schedule", DefaultStatus: http.StatusCreated, Tags: tags,
 	}, func(ctx context.Context, in *scheduleCreateInput) (*scheduleOutput, error) {
+		if err := refuseExternal(ctx); err != nil {
+			return nil, err
+		}
 		s := &domain.Schedule{Enabled: true, CreatedBy: callerName(ctx)}
 		if err := in.Body.apply(s); err != nil {
 			return nil, mapDomainErr(err)
@@ -438,6 +454,9 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		OperationID: "update-schedule", Method: http.MethodPatch, Path: "/v1/schedules/{id}",
 		Summary: "Change a schedule; its next run is worked out again", Tags: tags,
 	}, func(ctx context.Context, in *scheduleUpdateInput) (*scheduleOutput, error) {
+		if err := refuseExternal(ctx); err != nil {
+			return nil, err
+		}
 		before, err := a.load(ctx, in.ID)
 		if err != nil {
 			return nil, err
@@ -479,6 +498,9 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		OperationID: "create-wake", Method: http.MethodPost, Path: "/v1/wakes",
 		Summary: "Wake an agent now", DefaultStatus: http.StatusCreated, Tags: tags,
 	}, func(ctx context.Context, in *wakeCreateInput) (*wakeOutput, error) {
+		if err := refuseExternal(ctx); err != nil {
+			return nil, err
+		}
 		agentID := strings.TrimSpace(in.Body.AgentID)
 		if agentID == "" {
 			agentID = callerName(ctx)
