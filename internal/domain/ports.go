@@ -231,6 +231,7 @@ type Store interface {
 	ExternalEditStore
 	NexusStore
 	ApprovalStore
+	GateSubjectStore
 	AuditEventStore
 	ProjectStore
 	BotStore

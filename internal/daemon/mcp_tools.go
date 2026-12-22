@@ -368,6 +368,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("agent_id", mcp.Description("Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of.")),
 			mcp.WithString("comment", mcp.Description("Approval comment")),
 			mcp.WithString("commit", mcp.Description("Full SHA of the linked GitHub pull request's current head. Approves that commit for merging; the item keeps its step. Refused for the item's own worker.")),
+			mcp.WithString("subject_digest", mcp.Description("subject.digest of GET /v1/items/{id}/gate, as the approver saw it. Required at a gate with an approval subject.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -398,6 +399,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Comment:    comment,
 				AuthMethod: callerAuthMethod(ctx),
 				Groups:     callerGroups(ctx),
+				Approver:   approverOf(ctx, deps.Svc),
+
+				SubjectDigest: req.GetString("subject_digest", ""),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -429,6 +433,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Comment:    comment,
 				AuthMethod: callerAuthMethod(ctx),
 				Groups:     callerGroups(ctx),
+				Approver:   approverOf(ctx, deps.Svc),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil

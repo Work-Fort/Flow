@@ -369,3 +369,7 @@ func (*minimalBotStore) MarkExternalEdit(context.Context, string) error { return
 func (*minimalBotStore) ExternallyEdited(context.Context, ...string) (bool, error) {
 	return false, nil
 }
+
+func (s *minimalBotStore) LatestGateSubject(context.Context, string, string) (*domain.GateSubject, error) {
+	return nil, domain.ErrNotFound
+}

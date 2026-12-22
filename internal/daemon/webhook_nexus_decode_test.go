@@ -35,12 +35,18 @@ func TestDecodeNexusJobEvent_Samples(t *testing.T) {
 		"finished": {read("job_finished.proto.json"), workflow.NexusEventFinished,
 			workflow.NexusEventData{JobID: "job_0123", State: "failed", Labels: labels, Links: links, Error: "step_failed", ErrorDetail: "step 0 exited 3"}},
 		"artifacts ready": {artifacts, workflow.NexusEventArtifactsReady,
-			workflow.NexusEventData{JobID: "job_0123", State: "collecting", Labels: labels, Links: links,
+			workflow.NexusEventData{JobID: "job_0123", State: "collecting", Labels: labels, Links: links, Commit: strings.Repeat("2", 40),
 				Artifacts: []domain.NexusArtifact{{Name: "flow-linux-amd64", Bytes: 3145728, SHA256: "aa"}}}},
 		// Sizes as plain numbers (what Nexus sent before ProtoJSON) read the same.
 		"artifacts ready, numbers": {[]byte(strings.ReplaceAll(string(artifacts), `"3145728"`, `3145728`)), workflow.NexusEventArtifactsReady,
-			workflow.NexusEventData{JobID: "job_0123", State: "collecting", Labels: labels, Links: links,
+			workflow.NexusEventData{JobID: "job_0123", State: "collecting", Labels: labels, Links: links, Commit: strings.Repeat("2", 40),
 				Artifacts: []domain.NexusArtifact{{Name: "flow-linux-amd64", Bytes: 3145728, SHA256: "aa"}}}},
+		// The receipt is sink_receipt, never the deprecated bundle_receipt.
+		"finished with a sink receipt": {[]byte(`{"type":"job.finished","data":{"job_id":"job_0123","state":"done","sink_receipt":{"type":"web-bundle","ref":"p/a@c","digest":"dd"}}}`),
+			workflow.NexusEventFinished, workflow.NexusEventData{JobID: "job_0123", State: "done",
+				SinkReceipt: &domain.NexusSinkReceipt{Type: "web-bundle", Ref: "p/a@c", Digest: "dd"}}},
+		"finished with a bundle receipt": {[]byte(`{"type":"job.finished","data":{"job_id":"job_0123","state":"done","bundle_receipt":{"project_id":"p","digest":"dd"}}}`),
+			workflow.NexusEventFinished, workflow.NexusEventData{JobID: "job_0123", State: "done"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			typ, data, known, err := decodeNexusJobEvent(c.body)

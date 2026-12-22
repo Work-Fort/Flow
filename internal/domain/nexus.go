@@ -80,6 +80,14 @@ func (a *NexusArtifact) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NexusSinkReceipt is what a job's output sink returned for the uploaded
+// outputs (Proto workfort.nexus.v1.OutputSinkReceipt).
+type NexusSinkReceipt struct {
+	Type   string `json:"type"`
+	Ref    string `json:"ref"`
+	Digest string `json:"digest"`
+}
+
 // NexusArtifactPolicy says which artifacts of a Nexus build job Flow attaches
 // to chat. Artifacts it does not attach are posted as a reference.
 type NexusArtifactPolicy struct {
@@ -225,6 +233,11 @@ type NexusJob struct {
 	// Artifacts is the job's artifact list once ArtifactsKnown.
 	Artifacts      []NexusArtifact `json:"artifacts,omitempty"`
 	ArtifactsKnown bool            `json:"artifacts_known"`
+	// Commit is the commit a build job built, once Nexus reported it.
+	Commit string `json:"commit,omitempty"`
+	// SinkReceipt is the receipt of the job's output sink. The first one
+	// stays.
+	SinkReceipt *NexusSinkReceipt `json:"sink_receipt,omitempty"`
 	// ArtifactsPosted, ResultPosted and Transitioned record what Flow did
 	// with the outcome, so that a restart does each at most once.
 	ArtifactsPosted bool `json:"artifacts_posted"`
@@ -273,6 +286,10 @@ type NexusJobStatus struct {
 	Artifacts          []NexusArtifact
 	ArtifactsCollected bool
 	ArtifactsRemoved   bool
+	// Commit is the commit a build job built, once known.
+	Commit string
+	// SinkReceipt is set once the job's output sink took its outputs.
+	SinkReceipt *NexusSinkReceipt
 	// Links are the job's links (links.web: its page in the Nexus UI,
 	// absolute or relative to the Nexus URL).
 	Links map[string]string

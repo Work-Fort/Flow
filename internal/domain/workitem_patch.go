@@ -88,6 +88,13 @@ type WorkItemPatch struct {
 	// step move a compare-and-swap, so two concurrent moves from the same
 	// step cannot both apply.
 	ExpectedStepID *string
+	// GateSubject is saved in the same transaction as the move to its step.
+	// Workflow code only.
+	GateSubject *GateSubject
+	// ExpectedSubjectID, when set, must be the ID of the subject saved last
+	// for the item's stored step, or the patch fails with ErrStaleWrite: the
+	// item left the gate and came back meanwhile.
+	ExpectedSubjectID *string
 	// Placement, when non-empty, moves the item between milestones and
 	// buckets and within its group in the same transaction as the other
 	// fields: a placement error rolls the whole patch back.

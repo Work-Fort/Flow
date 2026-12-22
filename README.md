@@ -1133,7 +1133,56 @@ approve (`can_approve`) or reject (`can_reject`) the item at its current gate,
 with the same checks as the two POSTs. A false field is left out, so an item that
 is not at a gate answers `{}`. It names no other approver and reserves nothing:
 every approval is still checked on its own. The body is Proto's
-`workfort.flow.v1.WorkItemGate`.
+`workfort.flow.v1.ItemGate`. `flow items gate <item>` prints it.
+
+#### Approving one exact action
+
+A gate step's `approval.subject` ties its approvals to one exact action. Flow
+works the action out when an item enters the gate and saves it in the same
+transaction as the move; editing the item later does not change it. If it cannot
+be worked out, the item does not enter the gate and the error (422) says why.
+
+`GET /v1/items/{id}/gate` returns it as `subject`: `kind`, an immutable `ref`,
+the `details` to show an approver, and `digest`, a SHA-256 over the whole action
+(so the same bytes for another destination have another digest). An approval must
+send that `digest` as `subject_digest` (`flow approve <item> --subject-digest`,
+MCP `approve_work_item`); a missing or different one is refused with 409. Every
+entry into the gate saves a new subject, and earlier approvals do not count for
+it. Approvals keep the digest and who approved (`approver_kind`,
+`approver_principal`). Gate cards are refused at such a gate, because a card
+cannot carry the digest. Rejecting needs no digest.
+
+A web app bundle release, checked with Combine (`--combine-url`):
+
+```json
+"subject": {"kind": "web-bundle-release",
+            "params": {"project_id": "{{field.project_id}}", "app_id": "{{field.app_id}}", "channel": "live"}}
+```
+
+- The build is the item's newest Nexus job with an `output_sink`. It must be
+  `done`, for the target and commit the item releases, with a receipt of the sink
+  type Flow submitted, and Combine must have a build with that job ID, commit and
+  digest. A build Combine does not list (never stored, or cleaned up) is refused.
+  The receipt's `ref` is opaque and not checked.
+- Submit the build by commit: job ID, target and commit come from the job Flow
+  submitted, so its `build.ref` must be a full lowercase commit SHA, and Nexus must
+  report that same commit. A build of a branch, tag or short SHA is refused. The
+  hook's `job` can pass the item's head with `"ref": "{{field.published_commit}}"`
+  (what Flow last published, also on the publishing transition itself),
+  `{{field.github_pr_head_sha}}` (the pull request's head) or
+  `{{field.github_pr_merge_sha}}` (after the merge). A rule that creates a build
+  item can copy one: `"fields": {"ref": "{{item.fields.github_pr_merge_sha}}"}`, with
+  `"ref": "{{field.ref}}"` in the job.
+- The subject also holds the revision that is live now, 0 if nothing was ever
+  promoted. Without access to it the item cannot enter the gate.
+- To release an already stored build (a rollback), give `source_sha` and `digest`
+  in `params` too. No job is needed then.
+- Flow needs `bundle:promote` on `bundle:<project>/<app>` in Combine.
+
+Any other kind is written out in the template: `{"kind": "container-image-deploy",
+"ref": "{{field.image_digest}}", "details": [{"key": "destination", "label":
+"Destination", "value": "{{field.cluster}}"}]}`. `ref` must be a full commit SHA or
+a SHA-256 digest.
 
 ### Who is the actor
 

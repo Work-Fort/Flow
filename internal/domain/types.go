@@ -74,6 +74,9 @@ type ApprovalConfig struct {
 	ApproverRoleID    string       `json:"approver_role_id"`
 	RejectionStepID   string       `json:"rejection_step_id,omitempty"`
 	NoSelfApproval    bool         `json:"no_self_approval,omitempty"`
+	// Subject, when set, makes approvals be for one exact action that Flow
+	// saves when an item enters the gate.
+	Subject *GateSubjectConfig `json:"subject,omitempty"`
 }
 
 type Transition struct {
@@ -243,6 +246,15 @@ type Approval struct {
 	Decision   ApprovalDecision `json:"decision"`
 	Comment    string           `json:"comment,omitempty"`
 	Timestamp  time.Time        `json:"timestamp"`
+	// ApproverKind and ApproverPrincipal say who the authenticated caller was:
+	// "user" with the OIDC subject, "agent" with the principal ID, "service",
+	// or "external" for a sign-in of an additional issuer. Empty when unknown.
+	ApproverKind      string `json:"approver_kind,omitempty"`
+	ApproverPrincipal string `json:"approver_principal,omitempty"`
+	// SubjectID and SubjectDigest name the GateSubject decided on, if the
+	// gate has one.
+	SubjectID     string `json:"subject_id,omitempty"`
+	SubjectDigest string `json:"subject_digest,omitempty"`
 }
 
 // IdentityAgent is Flow's view of a Hive agent — the fields Flow needs.

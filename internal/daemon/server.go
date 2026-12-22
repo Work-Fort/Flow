@@ -21,6 +21,7 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/domain"
+	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -353,6 +354,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
+		if f, ok := cfg.Forges.Get("combine"); ok {
+			if r, ok := f.(domain.GateSubjectResolver); ok {
+				svc = svc.WithGateSubjectResolver(combineinfra.BundleReleaseKind, r)
+			}
+		}
 	}
 	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {

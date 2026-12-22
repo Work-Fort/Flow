@@ -7,6 +7,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/domain"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 
@@ -15,31 +17,55 @@ import (
 
 // approveRequest is the caller's approval of an item. named is the approver the
 // client named, if any (see namedActor).
-func approveRequest(ctx context.Context, itemID, named string) workflow.ApproveRequest {
+func approveRequest(ctx context.Context, svc *workflow.Service, itemID, named string) workflow.ApproveRequest {
 	return workflow.ApproveRequest{
 		WorkItemID: itemID,
 		AgentID:    namedActor(ctx, named),
 		CallerID:   callerID(ctx),
 		AuthMethod: callerAuthMethod(ctx),
 		Groups:     callerGroups(ctx),
+		Approver:   approverOf(ctx, svc),
 	}
 }
 
+// approverOf is the authenticated caller as a principal.
+func approverOf(ctx context.Context, svc *workflow.Service) workflow.Approver {
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if !ok {
+		return workflow.Approver{}
+	}
+	person := id.AuthMethod == workflow.AuthMethodOIDC && !id.Agent
+	return svc.ApproverOf(ctx, id.Subject, id.CanonicalName(), person, id.External)
+}
+
 // rejectRequest is approveRequest for a rejection.
-func rejectRequest(ctx context.Context, itemID, named string) workflow.RejectRequest {
+func rejectRequest(ctx context.Context, svc *workflow.Service, itemID, named string) workflow.RejectRequest {
 	return workflow.RejectRequest{
 		WorkItemID: itemID,
 		AgentID:    namedActor(ctx, named),
 		CallerID:   callerID(ctx),
 		AuthMethod: callerAuthMethod(ctx),
 		Groups:     callerGroups(ctx),
+		Approver:   approverOf(ctx, svc),
 	}
 }
 
-// itemGateOutput is a flowv1.WorkItemGate as ProtoJSON.
+// itemGateOutput is a flowv1.ItemGate as ProtoJSON.
 type itemGateOutput struct {
 	ContentType string `header:"Content-Type"`
 	Body        []byte
+}
+
+// gateSubjectToProto returns nil for nil: the gate has no subject.
+func gateSubjectToProto(g *domain.GateSubject) *flowv1.ApprovalSubject {
+	if g == nil {
+		return nil
+	}
+	out := &flowv1.ApprovalSubject{Kind: g.Kind, Ref: g.Ref, Digest: g.Digest}
+	for _, d := range g.Details {
+		out.Details = append(out.Details, &flowv1.ApprovalSubjectDetail{Key: d.Key, Label: d.Label, Value: d.Value})
+	}
+	return out
 }
 
 func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzService) {
@@ -47,11 +73,11 @@ func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzServ
 		OperationID: "get-work-item-gate",
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/gate",
-		Summary:     "Whether the caller may approve or reject a work item at its current gate",
+		Summary:     "What an approval at a work item's current gate is for, and whether the caller may approve or reject",
 		Description: "Uses the same checks as approving and rejecting, which still check every decision on their own. Says nothing about who else may decide.",
 		Tags:        []string{"Approvals"},
 		Responses: map[string]*huma.Response{"200": {
-			Description: "workfort.flow.v1.WorkItemGate as ProtoJSON; false fields are left out",
+			Description: "workfort.flow.v1.ItemGate as ProtoJSON; false fields are left out",
 			Content:     map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: huma.TypeObject}}},
 		}},
 	}, func(ctx context.Context, input *IDPathInput) (*itemGateOutput, error) {
@@ -59,11 +85,11 @@ func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzServ
 		if err := requireAuthz(ctx, authz, "work_item:read", project); err != nil {
 			return nil, err
 		}
-		may, err := svc.GateDecisions(ctx, input.ID, approveRequest(ctx, input.ID, ""), rejectRequest(ctx, input.ID, ""))
+		may, err := svc.GateDecisions(ctx, input.ID, approveRequest(ctx, svc, input.ID, ""), rejectRequest(ctx, svc, input.ID, ""))
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		gate := &flowv1.WorkItemGate{}
+		gate := &flowv1.ItemGate{Subject: gateSubjectToProto(may.Subject)}
 		// Approving and rejecting need work_item:write first.
 		if requireAuthz(ctx, authz, "work_item:write", project) == nil {
 			gate.CanApprove, gate.CanReject = may.CanApprove, may.CanReject

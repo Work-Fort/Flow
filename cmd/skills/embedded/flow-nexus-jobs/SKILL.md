@@ -110,7 +110,7 @@ flow instances create --template nexus-build --team <team-id> --project <project
 
 - `owner`: the job's owner in Nexus, used when `job` has no `owner`.
 - `job`: the Nexus job document. A hook's own `job` replaces it key by key at the top level, so a hook with a `build` replaces the whole `build`. Flow sets `id` to `flow-<item-id>-<n>` (`n` counts the item's jobs) and the labels `flow.item` and `flow.instance`.
-- `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out), `params` (the profile's parameters) and `timeout_min`.
+- `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out; a build that a release gate approves needs a full commit SHA here, such as `{{field.published_commit}}`, not a branch), `params` (the profile's parameters) and `timeout_min`.
 - `artifacts`: which of the job's files are attached to the chat message. Files that are not attached are listed with size and sha256.
   - `attach`: globs. One with a `/` matches the full name, others the base name.
   - `allow_types`: media types, `application/pdf` or `image/*`.

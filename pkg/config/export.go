@@ -214,7 +214,7 @@ func exportTemplate(t *client.Template) (Template, error) {
 		if a := s.Approval; a != nil {
 			st.Approval = &Approval{
 				Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,
-				ApproverRoleID: a.ApproverRoleID, NoSelfApproval: a.NoSelfApproval,
+				ApproverRoleID: a.ApproverRoleID, NoSelfApproval: a.NoSelfApproval, Subject: a.Subject,
 			}
 			if a.RejectionStepID != "" {
 				k, ok := stepKeys[a.RejectionStepID]

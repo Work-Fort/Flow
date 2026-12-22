@@ -140,6 +140,10 @@ func (s *Service) prRework(ctx context.Context, itemID string) (*domain.PRRework
 // request open was for another commit and does not count.
 func (s *Service) stepApprovals(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem) ([]*domain.Approval, error) {
 	approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
+	if err != nil || len(approvals) == 0 {
+		return approvals, err
+	}
+	approvals, err = s.subjectApprovals(ctx, findStep(tmpl, w.CurrentStepID), w, approvals)
 	if err != nil || len(approvals) == 0 || !hasReworkHistory(tmpl) {
 		return approvals, err
 	}

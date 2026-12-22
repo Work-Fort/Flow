@@ -94,6 +94,8 @@ type StepApprovalInput struct {
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
+	// Subject ties approvals to one exact action.
+	Subject *ApprovalSubject `json:"subject,omitempty"`
 }
 
 // StepInput is a step as template updates take it. The ID is chosen by the

@@ -93,6 +93,10 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 	if err := CheckTimedWake(tmpl, item, toStepID); err != nil {
 		return err
 	}
+	subject, err := s.resolveGateSubject(ctx, tmpl, item, toStepID)
+	if err != nil {
+		return err
+	}
 	if cfg, ok := s.sendsBack(ctx, tmpl, item, toStepID); ok {
 		if err := s.recordSentBackCommit(ctx, inst, cfg, item); err != nil {
 			log.Warn("could not record the commit that was sent back; the next hand-in is not checked for new commits since then", "work_item", item.ID, "err", err)
@@ -104,11 +108,23 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 	// Compare-and-swap on the step: of two concurrent moves from the same
 	// step only one applies, the other gets domain.ErrStaleWrite. Only the
 	// step is written, so fields written meanwhile (say, by open_pr) stay.
-	moved, err := s.store.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{CurrentStepID: &toStepID, ExpectedStepID: &fromStepID})
+	// What a gate approves is saved in the same transaction.
+	patch := &domain.WorkItemPatch{CurrentStepID: &toStepID, ExpectedStepID: &fromStepID, GateSubject: subject}
+	decision := gateDecisionFrom(ctx)
+	if decision.subjectID != "" {
+		patch.ExpectedSubjectID = &decision.subjectID
+	}
+	moved, err := s.store.PatchWorkItem(ctx, item.ID, patch)
 	if err != nil {
 		return err
 	}
 	*item = *moved
+	if subject != nil {
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type: domain.AuditEventGateSubjectFrozen, AgentID: decision.actor, WorkflowID: item.InstanceID,
+			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "subject": subject}),
+		})
+	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
 	s.closeLeftGateCards(ctx, tmpl, inst, item, fromStepID)
 	return nil

@@ -15,6 +15,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
@@ -96,6 +99,7 @@ Flow ignores a depends_on field. "get" lists an item's open blockers.`,
 		newItemsTransitionCmd(opts),
 		newItemsHistoryCmd(opts),
 		newItemsApprovalsCmd(opts),
+		newItemsGateCmd(opts),
 		newItemsGateCardCmd(opts),
 		newItemsGateCardsCmd(opts),
 		newItemsCommentCmd(opts),
@@ -160,6 +164,42 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&priority, "priority", "", "Filter by priority")
 	plan.bindList(cmd)
 	return cmd
+}
+
+func newItemsGateCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "gate <item-id>",
+		Short: "Show what an approval at a work item's gate is for, and whether you may approve or reject",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var body json.RawMessage
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/gate", nil, &body)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			var gate flowv1.ItemGate
+			if err := wire.Unmarshal(body, &gate); err != nil {
+				return fmt.Errorf("decode gate: %w", err)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintf(tw, "CAN APPROVE\t%t\nCAN REJECT\t%t\n", gate.GetCanApprove(), gate.GetCanReject())
+			if s := gate.GetSubject(); s != nil {
+				_, _ = fmt.Fprintf(tw, "KIND\t%s\nREF\t%s\n", s.GetKind(), s.GetRef())
+				for _, d := range s.GetDetails() {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\n", strings.ToUpper(d.GetLabel()), d.GetValue())
+				}
+				_, _ = fmt.Fprintf(tw, "SUBJECT DIGEST\t%s\n", s.GetDigest())
+			}
+			return tw.Flush()
+		},
+	}
 }
 
 func newItemsGetCmd(opts *cliOptions) *cobra.Command {
@@ -836,7 +876,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition string
+	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition, subjectDigest string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -857,6 +897,9 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 				}
 				if transition != "" {
 					payload["transition_id"] = transition
+				}
+				if subjectDigest != "" {
+					payload["subject_digest"] = subjectDigest
 				}
 			}
 			if agentID != "" {
@@ -897,6 +940,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if approve {
 		cmd.Flags().StringVar(&fieldsPatch, "fields-patch", "", `JSON object merged onto the item's fields with the approval, before it advances (null deletes a key), e.g. '{"publish_at":"2026-12-20"}'`)
 		cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read --fields-patch from file (or - for stdin)")
+		cmd.Flags().StringVar(&subjectDigest, "subject-digest", "", "Digest of the exact action you approve, from `flow items gate <item-id>`; needed at a gate that has one")
 		cmd.Flags().StringVar(&transition, "transition", "", "Approval transition (ID or key) out of the gate to take once the threshold is met; its guard must pass for you")
 	}
 	if withCommit {

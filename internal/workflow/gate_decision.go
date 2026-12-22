@@ -75,6 +75,8 @@ func (s *Service) checkGateRole(ctx context.Context, step *domain.Step, authMeth
 type GateDecisions struct {
 	CanApprove bool
 	CanReject  bool
+	// Subject is what an approval is for, if the gate has a subject.
+	Subject *domain.GateSubject
 }
 
 // GateDecisions reports whether ApproveItem would accept approve, and
@@ -91,10 +93,14 @@ func (s *Service) GateDecisions(ctx context.Context, itemID string, approve Appr
 	if err != nil || step == nil || step.Type != domain.StepTypeGate {
 		return d, err
 	}
-	_, err = s.checkApproval(ctx, tmpl, step, w, approve)
+	subject, err := s.currentSubject(ctx, step, w)
+	if err == nil {
+		_, err = s.checkApproval(ctx, tmpl, step, w, approve)
+	}
 	if d.CanApprove, err = decisionAllowed(err); err != nil {
 		return GateDecisions{}, err
 	}
+	d.Subject = subject
 	_, err = s.checkRejection(ctx, tmpl, step, w, reject)
 	if d.CanReject, err = decisionAllowed(err); err != nil {
 		return GateDecisions{}, err
@@ -110,7 +116,7 @@ func decisionAllowed(err error) (bool, error) {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, domain.ErrPermissionDenied), errors.Is(err, domain.ErrGuardDenied),
-		errors.Is(err, domain.ErrInvalidGuard), errors.Is(err, domain.ErrNotFound):
+		errors.Is(err, domain.ErrInvalidGuard), errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrGateSubjectRefused):
 		return false, nil
 	}
 	return false, err
