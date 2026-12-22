@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -44,6 +45,10 @@ const WorkerStateWaitingBudget = "waiting_for_budget"
 // waits for a remote device that is leased to someone else.
 const WorkerStateWaitingDevice = "waiting_for_device"
 
+// WorkerStateWaitingImage is the WorkerInfo state of a work item whose worker
+// waits because Hive has no image for its profile's runtime and tool set.
+const WorkerStateWaitingImage = "waiting_for_image"
+
 // maxRoutingFailovers bounds how many candidates in a row one item may use up
 // before it waits for a quota reset instead of moving on at once.
 const maxRoutingFailovers = 8
@@ -59,6 +64,31 @@ type RoutingDefaults struct {
 	// Selector picks a candidate with quota (Allot). Without it, or when it
 	// fails, Flow takes Hive's first candidate ("fail open").
 	Selector domain.QuotaSelector
+	// Images picks the image of the chosen candidate's runtime (Hive). Without
+	// it workers use their usual image.
+	Images RuntimeImageResolver
+}
+
+// RuntimeImageResolver asks Hive, which owns the map of runtimes and tool sets
+// to images, for one image. The error wraps domain.ErrNotFound when Hive
+// answered that no image fits.
+type RuntimeImageResolver interface {
+	ResolveRuntimeImage(ctx context.Context, req *hivev1.ResolveRuntimeImageRequest) (*hivev1.RuntimeImage, error)
+}
+
+// imageRecheckInterval is how often a start that waits for an image asks Hive
+// again.
+const imageRecheckInterval = 15 * time.Minute
+
+// noImageError means that Hive has no image for the worker's runtime and tool
+// set. The start waits: any other image would not serve the runtime.
+type noImageError struct{ runtime, toolSet string }
+
+func (e *noImageError) Error() string {
+	if e.toolSet == "" {
+		return fmt.Sprintf("no %s image for the tool set of the instance's usual image", e.runtime)
+	}
+	return fmt.Sprintf("no %s image for tool set %s", e.runtime, e.toolSet)
 }
 
 // accountRecheckInterval is how often a start that waits for an account's
@@ -193,7 +223,40 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		}
 		return spec, err
 	}
+	image, fallback, err := s.runtimeImage(ctx, cfg, spec, winner)
+	if err != nil {
+		return spec, err
+	}
+	spec.Image, route.ImageFallback = image, fallback
 	return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
+}
+
+// runtimeImage returns Hive's image for winner's runtime and the instance's
+// tool set, which without a tool_set setting is that of the usual image. When
+// Hive cannot say, it is the usual image, and fallback says why. A
+// *noImageError means that no image fits.
+func (s *Service) runtimeImage(ctx context.Context, cfg runtimeInstanceConfig, spec domain.WorkerSpec, winner domain.RoutingCandidate) (image, fallback string, err error) {
+	images := s.workers.defaults.Routing.Images
+	req := &hivev1.ResolveRuntimeImageRequest{Runtime: strings.TrimSpace(winner.Profile.Runtime), ToolSet: strings.TrimSpace(cfg.ToolSet)}
+	if req.ToolSet == "" {
+		req.CurrentImage = spec.Image
+	}
+	if images == nil || req.Runtime == "" || req.ToolSet == "" && req.CurrentImage == "" {
+		return spec.Image, "", nil
+	}
+	img, err := images.ResolveRuntimeImage(ctx, req)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		log.Warn("routing: Hive has no image for the worker", "work_item", spec.WorkItemID, "runtime", req.Runtime, "tool_set", req.ToolSet, "current_image", req.CurrentImage, "err", err)
+		return "", "", &noImageError{runtime: req.Runtime, toolSet: req.ToolSet}
+	case err == nil && img.GetImage() == "":
+		err = errors.New("hive answered without an image")
+	}
+	if err != nil {
+		log.Warn("routing: Hive could not name the worker's image; using the usual one, which may not serve the runtime", "work_item", spec.WorkItemID, "runtime", req.Runtime, "tool_set", req.ToolSet, "image", spec.Image, "err", err)
+		return spec.Image, err.Error(), nil
+	}
+	return img.GetImage(), "", nil
 }
 
 // selectCandidate lets Allot choose one of usable, and takes the first when
@@ -309,17 +372,11 @@ func profileEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 }
 
 // applyCandidate makes spec start on winner: its dispatch profile and Allot
-// account in the env, its runtime's image, and only its credential share. all
+// account in the env, and only its credential share. all
 // are every candidate Hive returned; their credential shares are not mounted
 // for another winner, and neither is anything else of the parent auth share.
 func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConfig, all []domain.RoutingCandidate, winner domain.RoutingCandidate, route domain.WorkerRouting) domain.WorkerSpec {
 	spec.Env = profileEnv(spec.Env, winner)
-
-	if rt := strings.TrimSpace(winner.Profile.Runtime); rt != "" {
-		if img := strings.TrimSpace(cmp.Or(cfg.ImageByRuntime[rt], s.workers.defaults.ImageByRuntime[rt])); img != "" {
-			spec.Image = img
-		}
-	}
 
 	credential := map[string]bool{}
 	for _, c := range all {
@@ -377,6 +434,9 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 		"model": r.Model, "runtime": r.Runtime, "tier": r.Tier, "strategy": r.Strategy,
 		"verdict": r.Verdict, "reason": r.Reason,
 	}
+	if r.ImageFallback != "" {
+		out["image_fallback"] = r.ImageFallback
+	}
 	if len(r.Fresh) > 0 {
 		out["fresh"] = r.Fresh
 	}
@@ -420,10 +480,11 @@ func spawnedRouting(spawned *domain.AuditEvent) spawnedRoute {
 }
 
 // routingNotPossible handles a routeSpec error of a start that has not been
-// queued: a wait for quota or for Hive is queued, anything else has failed.
+// queued: a wait for quota, an image or Hive is queued, anything else has failed.
 func (s *Service) routingNotPossible(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
 	var budget *budgetWaitError
-	if errors.As(err, &budget) || errors.Is(err, domain.ErrRuntimeUnavailable) {
+	var noImage *noImageError
+	if errors.As(err, &budget) || errors.As(err, &noImage) || errors.Is(err, domain.ErrRuntimeUnavailable) {
 		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, err)
 		if qerr == nil {
 			return
@@ -444,6 +505,24 @@ func (s *Service) noteBudgetWait(ctx context.Context, q *domain.QueuedSpawn, bud
 	q.NextRetryAt = budget.retryAt(s.workers.now())
 	q.ExcludedCandidates = excluded
 	log.Info("worker start waits for model quota", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "reason", q.LastError)
+	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
+		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+		return
+	}
+	s.notifyWaiting(ctx, q)
+}
+
+// noteImageWait makes a queued start wait until Hive has an image for it.
+// excluded are the candidates its routing skipped.
+func (s *Service) noteImageWait(ctx context.Context, q *domain.QueuedSpawn, reason string, excluded []string) {
+	ctx = context.WithoutCancel(ctx)
+	if q.WaitingFor != domain.SpawnWaitImage || q.LastError != reason {
+		q.Notified = false // an earlier notice was about something else
+	}
+	q.WaitingFor, q.LastError = domain.SpawnWaitImage, reason
+	q.NextRetryAt = s.workers.now().Add(imageRecheckInterval).UTC()
+	q.ExcludedCandidates = excluded
+	log.Info("worker start waits for an image", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "reason", q.LastError)
 	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
 		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
 		return

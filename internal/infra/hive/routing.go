@@ -3,6 +3,11 @@ package hive
 
 import (
 	"context"
+	"errors"
+	"fmt"
+
+	hiveclient "github.com/Work-Fort/Hive/client"
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -36,4 +41,17 @@ func (h *CandidateClient) ResolveCandidates(ctx context.Context, req domain.Cand
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ResolveRuntimeImage returns Hive's image for a runtime and a tool set (Hive
+// v0.91.0). The error wraps domain.ErrNotFound when no image fits.
+func (a *Adapter) ResolveRuntimeImage(ctx context.Context, req *hivev1.ResolveRuntimeImageRequest) (*hivev1.RuntimeImage, error) {
+	img, err := a.client.ResolveRuntimeImage(ctx, req)
+	if errors.Is(err, hiveclient.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s image: %w", req.GetRuntime(), err)
+	}
+	return img, nil
 }

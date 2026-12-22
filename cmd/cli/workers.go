@@ -156,7 +156,7 @@ func (w workerVM) since() *time.Time {
 // waiting reports whether the worker waits for a free VM slot or a provider,
 // or for its start to end.
 func (w workerVM) waiting() bool {
-	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "start_pending" || w.State == "held")
+	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "waiting_for_image" || w.State == "start_pending" || w.State == "held")
 }
 
 // detail summarizes why a worker is not running.
@@ -169,7 +169,7 @@ func (w workerVM) detail() string {
 		if w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" {
 			return strings.Join(append(parts, w.SpawnQueue.LastError), "; ")
 		}
-		if w.State == "waiting_for_budget" {
+		if w.State == "waiting_for_budget" || w.State == "waiting_for_image" {
 			parts = append(parts, w.SpawnQueue.LastError)
 			if at := w.SpawnQueue.NextRetryAt; at != nil {
 				parts = append(parts, "retry at "+at.Format(time.RFC3339))

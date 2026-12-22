@@ -172,7 +172,8 @@ type WorkerInfo struct {
 	InWorkerSteps bool   `json:"in_worker_steps"`
 	// State is the live runtime state when the worker exists, otherwise
 	// one of not_spawned, waiting_for_slot, waiting_for_provider, waiting_for_sign_in,
-	// waiting_for_budget (no model quota until spawn_queue.next_retry_at), spawn_failed,
+	// waiting_for_budget (no model quota until spawn_queue.next_retry_at),
+	// waiting_for_image (Hive has no image for the runtime), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
@@ -376,6 +377,8 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			waiting, starting = WorkerStateStartPending, true
 		case q.WaitingFor == domain.SpawnWaitBudget:
 			waiting = WorkerStateWaitingBudget
+		case q.WaitingFor == domain.SpawnWaitImage:
+			waiting = WorkerStateWaitingImage
 		case q.WaitingFor == domain.SpawnWaitDevice:
 			waiting = WorkerStateWaitingDevice
 		case q.WaitingFor == domain.SpawnWaitHold:
@@ -694,11 +697,11 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 // something that the notice about it says to restart the worker after.
 func (s *Service) restartKeepsWorkspace(q *domain.QueuedSpawn) bool {
 	return q.KeepWorkspace && s.workers.releaser != nil &&
-		(q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitAccount && s.accountLauncher() == nil)
+		(q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitImage || q.WaitingFor == domain.SpawnWaitAccount && s.accountLauncher() == nil)
 }
 
 // restartWaitingSpawn ends the wait of a queued start that has a kept workspace.
-// Every account may be tried again. It runs on the item's op queue.
+// Every account may be tried again, unless it waited for an image. It runs on the item's op queue.
 func (s *Service) restartWaitingSpawn(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem) {
 	q, err := s.store.GetQueuedSpawn(ctx, item.ID)
 	if err != nil || !s.restartKeepsWorkspace(q) {
@@ -706,6 +709,9 @@ func (s *Service) restartWaitingSpawn(ctx context.Context, inst *domain.Workflow
 	}
 	spec := s.workerSpec(cfg, inst, item, nil)
 	spec.KeepWorkspace = true
+	if q.WaitingFor == domain.SpawnWaitImage { // which says nothing about the accounts
+		spec.ExcludedCandidates, spec.SignInShares = q.ExcludedCandidates, q.SignInShares
+	}
 	if q, err = s.putQueuedSpawn(ctx, spec, nil); err != nil {
 		log.Warn("worker start not queued; it still waits", "work_item", item.ID, "err", err)
 		return

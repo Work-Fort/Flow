@@ -76,9 +76,6 @@ type WorkerDefaults struct {
 	AgentProviders *AgentProviderConfig
 	// Routing enables quota-aware routing of worker starts (nil: off).
 	Routing *RoutingDefaults
-	// ImageByRuntime maps a routed candidate's profile runtime to the worker
-	// image (--nexus-vm-image-by-runtime); Image is the fallback.
-	ImageByRuntime map[string]string
 	// RoutingShares, when non-nil, replaces Shares for routed workers of
 	// instances without their own runtime.routing_shares
 	// (--nexus-routing-shares); empty means no base shares.
@@ -152,9 +149,9 @@ type runtimeInstanceConfig struct {
 	// RoutingAgent is the Hive agent whose routing candidates workers use
 	// (default: the single worker_identity, else <repo>-dev).
 	RoutingAgent string `json:"routing_agent,omitempty"`
-	// ImageByRuntime overrides the daemon's --nexus-vm-image-by-runtime per
-	// runtime.
-	ImageByRuntime map[string]string `json:"image_by_runtime,omitempty"`
+	// ToolSet names the tool set (Hive's image variant, such as "dev") of the
+	// image that routed workers run on (default: that of the usual image).
+	ToolSet string `json:"tool_set,omitempty"`
 	// CredentialSourceShares maps a candidate's credential_ref to the host
 	// share holding it. Without an entry an auth_share candidate's share is its
 	// folder of the daemon's AuthParentShare, else its credential_ref, and a secret
