@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -408,6 +409,17 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 	})
 }
 
+// externalCopyRefused answers an outside caller who names a Sharkfin attachment.
+// Flow would download it with its own Sharkfin identity, which reads channels
+// the caller may not, and Sharkfin cannot be asked what a caller may read.
+const externalCopyRefused = "outside accounts can't copy Sharkfin attachments; upload the file instead"
+
+// externalCaller reports whether an additional OIDC issuer signed the caller in.
+func externalCaller(ctx context.Context) bool {
+	id, ok := flowauth.IdentityFromContext(ctx)
+	return ok && id.External
+}
+
 // writeProblem writes a Huma-style problem answer.
 func writeProblem(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/problem+json")
@@ -455,6 +467,10 @@ func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Han
 			}
 			if derr := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); derr != nil || strings.TrimSpace(body.SharkfinAttachmentID) == "" {
 				writeProblem(w, http.StatusBadRequest, `JSON body must be {"sharkfin_attachment_id": "att_..."}`)
+				return
+			}
+			if externalCaller(ctx) {
+				writeProblem(w, http.StatusForbidden, externalCopyRefused)
 				return
 			}
 			a, err = svc.AttachSharkfinAttachment(ctx, id, body.SharkfinAttachmentID, actor)

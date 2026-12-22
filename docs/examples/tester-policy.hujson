@@ -1,0 +1,28 @@
+// Example policy for outside testers next to the team's own rules.
+//
+// Testers sign in with a separate OIDC issuer, so their usernames and groups
+// have a prefix of their own (t-..., tester:...) that no team rule names.
+// Adapt the names, then check it before every import:
+//
+//   flow policy check tester-policy.hujson tester-policy-tests.hujson
+{
+  "groups": {
+    "team": ["alice"],
+    // Exact usernames as Flow sees them, prefix included.
+    "testers": ["t-example"],
+  },
+  "flow": [
+    {"id": "team", "project": "*", "principals": ["group:team"], "capabilities": [
+      "project:read", "template:read", "instance:read", "work_item:read", "work_item:write",
+      // Also lets people list Hive's directory (the assignee picker).
+      "agent:read",
+    ]},
+    // Rules reach a whole project: give the feedback instance a project of its
+    // own. Leave out work_item:write, which also allows approving and moving
+    // items, and agent:read, which shows everyone in the directory. Never grant
+    // to "*": it includes testers.
+    {"id": "testers-feedback", "project": "feedback", "principals": ["group:testers"], "capabilities": [
+      "instance:read", "work_item:read",
+    ]},
+  ],
+}

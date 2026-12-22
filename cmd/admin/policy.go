@@ -62,7 +62,7 @@ func newPolicyCmd() *cobra.Command {
 				return err
 			}
 			// The log goes to a file, so tell the person importing here too.
-			warnings, err := mgr.UnknownProjects(c.Context(), mgr.Current())
+			warnings, err := mgr.Warnings(c.Context(), mgr.Current())
 			if err != nil {
 				fmt.Fprintf(c.ErrOrStderr(), "WARNING: could not check the project IDs in the policy: %v\n", err)
 			}

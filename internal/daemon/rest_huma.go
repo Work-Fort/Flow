@@ -1383,6 +1383,10 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		if externalCaller(ctx) && (len(input.Body.AttachmentIDs) > 0 ||
+			slices.ContainsFunc(input.Body.Options, func(o gateCardOptionBody) bool { return o.AttachmentID != "" })) {
+			return nil, huma.Error403Forbidden(externalCopyRefused)
+		}
 		req := workflow.CreateGateCardRequest{
 			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,
 			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For,

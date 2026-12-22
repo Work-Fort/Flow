@@ -11,6 +11,7 @@ import (
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const (
@@ -27,8 +28,10 @@ const (
 // /ui/health returns 503 — Scope's ServiceTracker treats that as
 // "service reachable, UI not built". advertiseNotifications sets the
 // manifest's notification_path to Flow's notification stream (never one of
-// its ws_paths: Pylon and Scope connect to it themselves).
-func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool) {
+// its ws_paths: Pylon and Scope connect to it themselves). When authz requires a
+// policy, the manifest's metadata says whether one is active, and its status is
+// "degraded" while none is.
+func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool, authz *AuthzService) {
 	hasRemoteEntry := fileExists(fsys, "remoteEntry.js")
 	ver := strings.TrimSpace(version)
 	if ver == "" {
@@ -41,8 +44,8 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 
 	// /ui/health serves the shared workfort.common.v1.ServiceManifest as
 	// snake_case ProtoJSON (wire.Marshal) so Scope and Pylon decode every
-	// service with one code path. Inputs are fixed at registration, so the
-	// body is encoded once.
+	// service with one code path. Only the policy state can change after
+	// registration, so the bodies are encoded once.
 	status, code := "unavailable", http.StatusServiceUnavailable
 	if hasRemoteEntry {
 		status, code = "ok", http.StatusOK
@@ -62,17 +65,43 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		path := NotificationPath
 		m.NotificationPath = &path
 	}
-	body, err := wire.Marshal(m)
-	if err != nil {
-		// Only reachable on a programming error (invalid UTF-8 in a
-		// constant); fail loudly at startup rather than serve bad JSON.
-		panic("ui/health: marshal service manifest: " + err.Error())
+	encode := func() []byte {
+		body, err := wire.Marshal(m)
+		if err != nil {
+			// Only reachable on a programming error (invalid UTF-8 in a
+			// constant); fail loudly at startup rather than serve bad JSON.
+			panic("ui/health: marshal service manifest: " + err.Error())
+		}
+		return body
+	}
+	policyMetadata := func(active bool) *structpb.Struct {
+		return &structpb.Struct{Fields: map[string]*structpb.Value{
+			"policy_required": structpb.NewBoolValue(true), "policy_active": structpb.NewBoolValue(active),
+		}}
+	}
+	required := authz != nil && authz.required
+	if required {
+		m.Metadata = policyMetadata(true)
+	}
+	body := encode()
+	noPolicyBody := body
+	if required {
+		m.Metadata = policyMetadata(false)
+		if hasRemoteEntry {
+			degraded := string(StatusDegraded)
+			m.Status = &degraded
+		}
+		noPolicyBody = encode()
 	}
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(code)
+		if authz.PolicyMissing() {
+			_, _ = w.Write(noPolicyBody)
+			return
+		}
 		_, _ = w.Write(body)
 	})
 

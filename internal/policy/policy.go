@@ -329,6 +329,27 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 	return false
 }
 
+// CanAnywhere is Can for data that belongs to no project but should be seen
+// only by people who work in one: it reports whether a rule grants capability
+// on any project. "self" rules count for callers that have a project.
+func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, capability string, caller ProjectRef) bool {
+	if p == nil {
+		return false
+	}
+	for _, r := range p.Flow {
+		target := caller
+		if r.Project != "self" {
+			// One rule at a time, with its project out of the way.
+			r.Project = "*"
+		}
+		one := Policy{Groups: p.Groups, Flow: []Rule{r}}
+		if one.Can(subject, username, tokenGroups, capability, target, caller) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchProject(pattern string, target, caller ProjectRef) bool {
 	switch {
 	case pattern == "*":
