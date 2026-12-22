@@ -86,7 +86,7 @@ func TestRuntimeImage(t *testing.T) {
 	item := e.start(t, inst, "alpha")
 	e.waitFor(t, item, "waiting_for_image")
 	eventually(t, "a notice", func() bool {
-		return slices.ContainsFunc(env.Sharkfin.Messages(), func(m harness.Message) bool {
+		return slices.ContainsFunc(env.Sharkfin.Messages(), func(m harness.SharkfinMessage) bool {
 			return strings.Contains(m.Body, item) && strings.Contains(m.Body, "no native image for tool set dev")
 		})
 	})
