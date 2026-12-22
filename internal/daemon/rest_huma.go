@@ -1307,6 +1307,8 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 // --- approval routes ---
 
 func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
+	registerItemGateRoute(api, svc, authz)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "approve-work-item",
 		Method:      http.MethodPost,
@@ -1336,16 +1338,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
-		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
-			WorkItemID:   input.ID,
-			AgentID:      namedActor(ctx, input.Body.AgentID),
-			CallerID:     callerID(ctx),
-			Comment:      input.Body.Comment,
-			FieldsPatch:  input.Body.FieldsPatch,
-			TransitionID: input.Body.TransitionID,
-			AuthMethod:   callerAuthMethod(ctx),
-			Groups:       callerGroups(ctx),
-		})
+		req := approveRequest(ctx, input.ID, input.Body.AgentID)
+		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
+		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -1362,14 +1357,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		updated, err := svc.RejectItem(ctx, workflow.RejectRequest{
-			WorkItemID: input.ID,
-			AgentID:    namedActor(ctx, input.Body.AgentID),
-			CallerID:   callerID(ctx),
-			Comment:    input.Body.Comment,
-			AuthMethod: callerAuthMethod(ctx),
-			Groups:     callerGroups(ctx),
-		})
+		req := rejectRequest(ctx, input.ID, input.Body.AgentID)
+		req.Comment = input.Body.Comment
+		updated, err := svc.RejectItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}

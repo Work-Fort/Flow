@@ -17,6 +17,7 @@ func TestApprovals_ApprovePath(t *testing.T) {
 	instID := seedActiveInstance(t, c, tplID, "team-AP")
 
 	wiID := createAndAdvance(t, c, instID, "stp_review")
+	wantGate(t, c, wiID, true)
 
 	approveReq := map[string]any{"agent_id": "a_reviewer", "comment": "LGTM"}
 	var approved struct {
@@ -29,6 +30,7 @@ func TestApprovals_ApprovePath(t *testing.T) {
 	if approved.CurrentStepID != "stp_done" {
 		t.Errorf("after approve: %q, want stp_done", approved.CurrentStepID)
 	}
+	wantGate(t, c, wiID, false) // no longer at a gate
 
 	// List approvals -- should have one approved entry.
 	var list []struct {
@@ -113,6 +115,19 @@ func TestApprovals_ListEmptyBeforeAnyDecision(t *testing.T) {
 	}
 	if len(list) != 0 {
 		t.Errorf("approvals empty: %+v", list)
+	}
+}
+
+// wantGate checks whether the caller may approve and reject the item now.
+func wantGate(t *testing.T, c *harness.Client, itemID string, want bool) {
+	t.Helper()
+	var gate struct {
+		CanApprove bool `json:"can_approve"`
+		CanReject  bool `json:"can_reject"`
+	}
+	status, body, err := c.GetJSON("/v1/items/"+itemID+"/gate", &gate)
+	if err != nil || status != http.StatusOK || gate.CanApprove != want || gate.CanReject != want {
+		t.Fatalf("gate: status=%d err=%v body=%s, want both %v", status, err, body, want)
 	}
 }
 
