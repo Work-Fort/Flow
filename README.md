@@ -1547,13 +1547,13 @@ of every worker and of every persistent agent it starts in local mode; the
 runner copies it into Sharkfin messages (`sender_metadata.hold_target`) as a
 hint, which Flow never trusts.
 
-Creating a hold records it in state `accepted`, and from then on Flow starts
-nothing for the target until the hold is released (delivering the hold to a
-running worker or agent comes later). Holds are never deleted. Each new hold of a target
+A new hold starts in state `accepted`, and from then on Flow starts nothing for
+the target until the hold is released. The hold is delivered to the runner and,
+for a worker, to its Nexus VM at the same time (see Delivery below). Holds are never deleted. Each new hold of a target
 gets the next `generation`, which is never reused. Every create and release is
 audited (`hold_created`, `hold_released`) with the actor and delegate. A hold
 stores no prompts and no secrets. `origin` says who created it (`flow` for
-Flow's own API, `nexus` later).
+Flow's own API, `nexus` for a Nexus VM hold Flow had not seen).
 
 ### Nothing starts while held
 
@@ -1611,6 +1611,40 @@ flow holds active worker:wkr_wi_073f0387
 flow holds get hld_1a2b3c4d
 flow holds release hld_1a2b3c4d --generation 1
 ```
+
+### Delivery
+
+The runner pulls its holds; Flow never pushes to it:
+
+| Route | Answer |
+|-------|--------|
+| `GET /v1/holds?target=<kind>:<id>&active=true&wait=30s` | Long-poll: answers as soon as a hold opens, or `{"active":false}` after `wait` (at most `30s`) |
+| `GET /v1/holds/{id}?wait=30s` | Long-poll: answers when the hold's state changes (the runner waits for `released`, then checks `hold_id` and `generation`) |
+| `POST /v1/holds/{id}/runner-status` | Body `workfort.adjutant.v1.RunnerControlStatus`; `200` with the hold, `409` `HoldConflict` with `stale_generation`, `attempt_mismatch` or `already_released` (nothing changes) |
+
+The target's runner may call these without `agent_control:read`: one of the
+instance's `worker_identity` names for a worker, the agent itself for a
+persistent agent. Only the runner may send `runner-status`, and only for the
+hold's generation and the target's current attempt. Runner acks move a hold
+forward only (`holding`, then `quiesced`, or `partial`; `refused` is recorded
+and the hold stays). They never release or shorten it. A runner that doesn't
+confirm `quiesced` within 30 seconds leaves the hold `partial`.
+
+Attempts: Flow mints a new `FLOW_SPAWN_ATTEMPT_ID` before every worker VM create
+(start, restart and rework) and records it with the VM ID Nexus answered. A
+worker's attempt is that pair. Flow never sets `NEXUS_VM_ID`. A persistent
+runner sends its incarnation in `X-Flow-Runner-Attempt` on every long-poll, and
+Flow keeps the newest one.
+
+At the same time as the runner, Flow holds the worker's VM in Nexus (`POST
+/v1/vms/{id}/hold` with `HoldVmRequest`). It never waits for the runner first.
+Nexus VM hold webhooks (`vm.held`, `vm.paused`, `vm.released`) update the hold. A
+pause that wins before the runner confirmed leaves it `paused_unconfirmed`. A
+Nexus hold Flow hasn't seen opens a hold of origin `nexus` (actor: the Nexus
+principal). Releasing a hold releases the VM hold for that generation with no
+thaw: a paused VM is stopped, and its next start is a fresh launch. Releasing a
+`nexus` hold releases it in Nexus, and the hold stays open until Nexus reports it
+released.
 
 ## Authorization policy
 
