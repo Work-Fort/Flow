@@ -29,21 +29,21 @@ const identityContextKey contextKey = iota
 
 // Identity represents an authenticated human, agent, bot, or service caller.
 type Identity struct {
-	Subject    string   `json:"subject"`
-	Username   string   `json:"username,omitempty"`
-	Name       string   `json:"name,omitempty"`
-	Project    string   `json:"project,omitempty"`
-	Groups     []string `json:"groups,omitempty"`
-	AuthMethod string   `json:"auth_method"` // "oidc", "mtls", or "key"
+	Subject  string   `json:"subject"`
+	Username string   `json:"username,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+	// Agent reports that a token of the main issuer marks its caller as an
+	// agent or service, which may therefore carry an agent's name.
+	Agent      bool   `json:"agent,omitempty"`
+	AuthMethod string `json:"auth_method"` // "oidc", "mtls", or "key"
 	// RestrictedScope is empty for full access. A non-empty value confines the
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`
-	// External marks a person from an additional OIDC issuer (see Namespace).
-	// They get rights from policy rules only, never as a bootstrap admin.
+	// External marks a caller signed in by an additional OIDC issuer, such as
+	// an outside tester: never one of the team, whatever the token claims.
 	External bool `json:"external,omitempty"`
-	// Agent reports that a token of the main issuer marks its caller as an
-	// agent or service, which may therefore carry an agent's name.
-	Agent bool `json:"agent,omitempty"`
 }
 
 // CanonicalName returns the preferred canonical identifier for the caller
