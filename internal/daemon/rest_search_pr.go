@@ -5,23 +5,42 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// workItemPRLink is the pull request a work item is linked to (the pr object
-// of a GET /v1/items row).
+// workItemPRLink is the pull request a work item is linked to. It also
+// documents the pr object of a GET /v1/items row in the OpenAPI document.
 type workItemPRLink struct {
 	Forge         string `json:"forge" enum:"github" doc:"Forge of the pull request"`
 	Repo          string `json:"repo,omitempty" doc:"Forge repository (owner/name): fields.github_repo, else the repo of the instance's github integration"`
-	Number        int64  `json:"number,omitempty" doc:"Pull request number (fields.github_pr_number); absent before the item is published"`
+	Number        int64  `json:"number,omitempty" format:"int32" doc:"Pull request number (fields.github_pr_number); absent before the item is published"`
 	URL           string `json:"url,omitempty" doc:"Pull request URL (fields.github_pr_url)"`
 	State         string `json:"state,omitempty" doc:"Pull request state (fields.github_pr_state: open or closed)"`
 	CombineRepo   string `json:"combine_repo,omitempty" doc:"Combine repository (fields.combine_repo, else the repo of the instance's combine integration)"`
 	CombineBranch string `json:"combine_branch,omitempty" doc:"Combine branch of the work (fields.combine_branch)"`
+}
+
+// proto returns l as the pr object of a row, nil for no link. A number that
+// does not fit the Proto field is left out.
+func (l *workItemPRLink) proto() *flowv1.WorkItemPullRequest {
+	if l == nil {
+		return nil
+	}
+	pr := &flowv1.WorkItemPullRequest{
+		Forge: l.Forge, Repo: l.Repo, Url: l.URL, State: l.State,
+		CombineRepo: l.CombineRepo, CombineBranch: l.CombineBranch,
+	}
+	if l.Number <= math.MaxInt32 {
+		pr.Number = int32(l.Number)
+	}
+	return pr
 }
 
 // integrationRepo returns the repo of inst's integration config of adapter.

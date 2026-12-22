@@ -1298,7 +1298,11 @@ by ID or key; an unknown or unreadable one returns no items):
 | `pr_number` | Only items whose `pr` link has one of these pull request numbers |
 | `limit`, `offset` | Page: `limit` defaults to 15 (1 to 200) |
 
-The answer is `{"items": [...], "total": n}`, `total` counting every match.
+The answer is a `workfort.flow.v1.SearchWorkItemsResponse` of
+[Proto](https://github.com/Work-Fort/Proto) as ProtoJSON:
+`{"items": [...], "total": n}`, `total` counting every match. Empty fields are
+left out, also `items` when the page has none; `total` and `is_terminal` are
+always sent.
 Each item has `id`, `title`, `instance_id`, `instance_name`, `project_id`,
 `project_name`, `template_id`, `template_key`, `current_step_id`, `status` and
 `tone` (as in `POST /v1/refs`), `step_type`, `is_terminal`,

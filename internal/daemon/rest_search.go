@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -52,6 +57,9 @@ type SearchWorkItemsInput struct {
 	HasPR         bool   `query:"has_pr" doc:"Only items with a pr link: a GitHub pull request, or a Combine branch before it is published"`
 }
 
+// workItemSearchEntry documents one row, workfort.flow.v1.WorkItemRow, in the
+// OpenAPI document (a test checks its fields against the Proto message). The
+// answer itself is written from the Proto type.
 type workItemSearchEntry struct {
 	ID              string          `json:"id"`
 	Title           string          `json:"title"`
@@ -67,7 +75,7 @@ type workItemSearchEntry struct {
 	StepType        string          `json:"step_type,omitempty" enum:"task,gate"`
 	IsTerminal      bool            `json:"is_terminal" doc:"The current step has no outgoing transitions"`
 	AssignedAgentID string          `json:"assigned_agent_id,omitempty"`
-	ActionKind      string          `json:"action_kind" doc:"What the item waits for from the caller, if anything"`
+	ActionKind      string          `json:"action_kind,omitempty" enum:"assigned,approval,both" doc:"What the item waits for from the caller, if anything"`
 	Priority        string          `json:"priority"`
 	Requester       string          `json:"requester,omitempty" doc:"fields.requester"`
 	DueAt           string          `json:"due_at,omitempty" doc:"fields.due_at"`
@@ -78,12 +86,17 @@ type workItemSearchEntry struct {
 	PR              *workItemPRLink `json:"pr,omitempty" doc:"Pull request the item is linked to; absent when it has neither a pull request nor a Combine branch"`
 }
 
-// SearchWorkItemsOutput is the response of GET /v1/items.
-type SearchWorkItemsOutput struct {
-	Body struct {
-		Items []workItemSearchEntry `json:"items"`
-		Total int                   `json:"total" doc:"Number of matching items before limit and offset"`
-	}
+// searchWorkItemsBody documents the answer, workfort.flow.v1.SearchWorkItemsResponse,
+// in the OpenAPI document.
+type searchWorkItemsBody struct {
+	Items []workItemSearchEntry `json:"items,omitempty" nullable:"false" doc:"The matching items after limit and offset; left out when there are none"`
+	Total int32                 `json:"total" doc:"Number of matching items before limit and offset"`
+}
+
+// searchWorkItemsOutput is a flowv1.SearchWorkItemsResponse as ProtoJSON.
+type searchWorkItemsOutput struct {
+	ContentType string `header:"Content-Type"`
+	Body        []byte
 }
 
 // ActionSummaryOutput is the response of GET /v1/me/action-summary.
@@ -106,7 +119,14 @@ func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflo
 		Description: "Items of instances whose project the caller may not read are never returned. " +
 			"An unknown or unreadable project_id, instance_id or template_id returns no items.",
 		Tags: []string{"WorkItems"},
-	}, func(ctx context.Context, input *SearchWorkItemsInput) (*SearchWorkItemsOutput, error) {
+		Responses: map[string]*huma.Response{"200": {
+			Description: "workfort.flow.v1.SearchWorkItemsResponse as ProtoJSON; empty fields are left out, except total and is_terminal",
+			Content: map[string]*huma.MediaType{"application/json": {
+				// Inline: Huma adds a $schema field, which is not sent, to a schema it refers to.
+				Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[searchWorkItemsBody](), false, "SearchWorkItemsResponse"),
+			}},
+		}},
+	}, func(ctx context.Context, input *SearchWorkItemsInput) (*searchWorkItemsOutput, error) {
 		if err := requireIdentity(ctx, authz); err != nil {
 			return nil, err
 		}
@@ -114,9 +134,11 @@ func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflo
 		if err != nil {
 			return nil, mapSearchErr(err)
 		}
-		out := &SearchWorkItemsOutput{}
-		out.Body.Items, out.Body.Total = res.Items, res.Total
-		return out, nil
+		body, err := wire.Marshal(res)
+		if err != nil {
+			return nil, err
+		}
+		return &searchWorkItemsOutput{ContentType: "application/json", Body: body}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -163,11 +185,6 @@ func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
 		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR,
 		Limit: in.Limit, Offset: in.Offset,
 	}
-}
-
-type itemSearchResult struct {
-	Items []workItemSearchEntry
-	Total int
 }
 
 // itemSearcher runs one search request.
@@ -414,8 +431,8 @@ func (x *itemSearcher) assigneeFilter(ctx context.Context, list string, f *domai
 }
 
 // search runs p for the caller.
-func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSearchResult, error) {
-	res := &itemSearchResult{Items: []workItemSearchEntry{}}
+func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.SearchWorkItemsResponse, error) {
+	res := &flowv1.SearchWorkItemsResponse{Total: proto.Int32(0)}
 	if err := validateSearch(&p); err != nil {
 		return nil, err
 	}
@@ -466,7 +483,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 				kept = append(kept, wi)
 			}
 		}
-		res.Total = len(kept)
+		res.Total = proto.Int32(int32(len(kept)))
 		for i := p.Offset; i < len(kept) && i < p.Offset+p.Limit; i++ {
 			kind, err := x.actionKind(ctx, sc, kept[i])
 			if err != nil {
@@ -491,7 +508,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 		if err != nil {
 			return nil, err
 		}
-		res.Total = total
+		res.Total = proto.Int32(int32(total))
 		for _, wi := range items {
 			kind, err := x.actionKind(ctx, sc, wi)
 			if err != nil {
@@ -529,7 +546,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*itemSea
 			kept = append(kept, m)
 		}
 	}
-	res.Total = len(kept)
+	res.Total = proto.Int32(int32(len(kept)))
 	for i := p.Offset; i < len(kept) && i < p.Offset+p.Limit; i++ {
 		entry, err := x.r.searchEntry(ctx, kept[i].item)
 		if err != nil {
@@ -675,27 +692,27 @@ func (x *itemSearcher) actionSummary(ctx context.Context) (actionSummary, error)
 	return sum, nil
 }
 
-func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (workItemSearchEntry, error) {
+func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (*flowv1.WorkItemRow, error) {
 	inst, err := r.instance(ctx, wi.InstanceID)
 	if err != nil {
-		return workItemSearchEntry{}, err
+		return nil, err
 	}
-	entry := workItemSearchEntry{
-		ID:              wi.ID,
+	entry := &flowv1.WorkItemRow{
+		Id:              wi.ID,
 		Title:           wi.Title,
-		InstanceID:      inst.ID,
+		InstanceId:      inst.ID,
 		InstanceName:    inst.Name,
-		ProjectID:       inst.ProjectID,
-		TemplateID:      inst.TemplateID,
-		CurrentStepID:   wi.CurrentStepID,
-		AssignedAgentID: wi.AssignedAgentID,
+		ProjectId:       inst.ProjectID,
+		TemplateId:      inst.TemplateID,
+		CurrentStepId:   wi.CurrentStepID,
+		AssignedAgentId: wi.AssignedAgentID,
 		Priority:        string(wi.Priority),
-		URL:             workItemURL(wi.ID, inst.ProjectID),
-		UpdatedAt:       wi.UpdatedAt,
+		Url:             workItemURL(wi.ID, inst.ProjectID),
+		UpdatedAt:       timestamppb.New(wi.UpdatedAt),
+		IsTerminal:      proto.Bool(false),
 	}
 	if !wi.CreatedAt.IsZero() {
-		created := wi.CreatedAt
-		entry.CreatedAt = &created
+		entry.CreatedAt = timestamppb.New(wi.CreatedAt)
 	}
 	fields := map[string]any{}
 	if len(wi.Fields) > 0 {
@@ -704,14 +721,16 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (wor
 	entry.Requester, _ = fields["requester"].(string)
 	entry.DueAt, _ = fields["due_at"].(string)
 	if urls, ok := fields["action_urls"].([]any); ok {
-		entry.ActionURLsCount = len(urls)
+		entry.ActionUrlsCount = int32(len(urls))
 	}
-	if entry.PR, err = r.prLink(ctx, inst.ID, fields); err != nil {
-		return workItemSearchEntry{}, err
+	link, err := r.prLink(ctx, inst.ID, fields)
+	if err != nil {
+		return nil, err
 	}
+	entry.Pr = link.proto()
 	project, err := r.project(ctx, inst.ProjectID)
 	if err != nil {
-		return workItemSearchEntry{}, err
+		return nil, err
 	}
 	entry.ProjectName = project.Name
 	tpl, err := r.template(ctx, inst.TemplateID)
@@ -719,14 +738,14 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (wor
 		return entry, nil
 	}
 	if err != nil {
-		return workItemSearchEntry{}, err
+		return nil, err
 	}
 	entry.TemplateKey = tpl.key
 	if step, ok := tpl.steps[wi.CurrentStepID]; ok {
 		entry.Status = step.Name
 		entry.Tone = tpl.stepTone(step)
 		entry.StepType = string(step.Type)
-		entry.IsTerminal = !tpl.hasOutgoing[step.ID]
+		entry.IsTerminal = proto.Bool(!tpl.hasOutgoing[step.ID])
 	}
 	return entry, nil
 }

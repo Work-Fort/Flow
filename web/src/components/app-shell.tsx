@@ -225,7 +225,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     setDetailFrom(screen());
     setDrawerItemId(null);
     setBoard(false);
-    if (entry) setSelectedInstanceId(entry.instance_id);
+    if (entry) setSelectedInstanceId(entry.instanceId);
     openWorkItem(id);
     setScreen('work-items');
     syncUrl('push');

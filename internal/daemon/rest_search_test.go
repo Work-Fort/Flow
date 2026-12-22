@@ -105,13 +105,14 @@ func getItems(t *testing.T, store domain.Store, policyJSON, username, query stri
 
 	var out struct {
 		Items []searchResult `json:"items"`
+		Total *int           `json:"total"`
 	}
 	if rec.Code == http.StatusOK {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode %s: %v", rec.Body, err)
 		}
-		if out.Items == nil {
-			t.Fatalf("items missing or null in %s", rec.Body)
+		if out.Total == nil || (out.Items == nil && *out.Total != 0) {
+			t.Fatalf("total or items missing in %s", rec.Body)
 		}
 	}
 	return rec.Code, out.Items

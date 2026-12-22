@@ -3,3 +3,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@voidable/theme'
   - '@voidable/ui'
+  - '@workfort/proto'

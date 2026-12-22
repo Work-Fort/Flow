@@ -1,41 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cross-project work item search (GET /v1/items) and the caller's action
 // summary (GET /v1/me/action-summary).
+import {
+  SearchWorkItemsResponseSchema,
+  fromWireJson,
+  type SearchWorkItemsResponse,
+  type WorkItemRow,
+} from '@workfort/proto';
 import { flowAPI } from '../client';
 
-export type ActionKind = '' | 'assigned' | 'approval' | 'both';
-export type StepTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+type JsonValue = Parameters<typeof fromWireJson>[1];
 
-/** One row of GET /v1/items. */
-export interface SearchEntry {
-  id: string;
-  title: string;
-  instance_id: string;
-  instance_name: string;
-  project_id?: string;
-  project_name?: string;
-  template_id?: string;
-  template_key?: string;
-  current_step_id: string;
-  /** Name of the current step. */
-  status?: string;
-  tone?: StepTone;
-  step_type?: 'task' | 'gate';
-  is_terminal: boolean;
-  assigned_agent_id?: string;
-  action_kind: ActionKind;
-  priority: string;
-  requester?: string;
-  due_at?: string;
-  action_urls_count?: number;
-  url: string;
-  created_at?: string;
-  updated_at: string;
+/** One row of GET /v1/items; text fields are '' when the item has none. */
+export type SearchEntry = WorkItemRow;
+
+/** Decodes the ProtoJSON body of GET /v1/items; `items` is [] when left out. */
+export function decodeSearch(body: JsonValue): SearchWorkItemsResponse {
+  return fromWireJson(SearchWorkItemsResponseSchema, body);
 }
 
-export interface SearchResult {
-  items: SearchEntry[];
-  total: number;
+/** The RFC 3339 time of a Proto timestamp ('' when unset). */
+export function timestampISO(ts: SearchEntry['updatedAt']): string {
+  return ts ? new Date(Number(ts.seconds) * 1000 + ts.nanos / 1e6).toISOString() : '';
 }
 
 export interface ActionSummary {
@@ -57,9 +43,9 @@ export function searchQueryString(q: SearchQuery): string {
 }
 
 export const searchAPI = {
-  search: (q: SearchQuery) => {
+  search: async (q: SearchQuery) => {
     const qs = searchQueryString(q);
-    return flowAPI.get<SearchResult>(`/v1/items${qs ? `?${qs}` : ''}`);
+    return decodeSearch(await flowAPI.get<JsonValue>(`/v1/items${qs ? `?${qs}` : ''}`));
   },
   actionSummary: () => flowAPI.get<ActionSummary>('/v1/me/action-summary'),
 };

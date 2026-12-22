@@ -17,7 +17,7 @@ import { actionBadge } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
 import { fetchInstance } from '../stores/instances';
 import { assigneeLabel, type PrincipalDirectory } from '../stores/principals';
-import type { SearchEntry } from '../stores/search';
+import { timestampISO, type SearchEntry } from '../stores/search';
 import { fetchTemplate, outgoingTransitions, requiresReason, stepName, type Transition } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 
@@ -70,7 +70,7 @@ export function ActionDrawer(props: Props) {
   };
   const entry = () => (props.entry && props.entry.id === props.itemId ? props.entry : null);
   const step = () => template()?.steps?.find((s) => s.id === current()?.current_step_id);
-  const isGate = () => (step()?.type ?? entry()?.step_type) === 'gate';
+  const isGate = () => (step()?.type ?? entry()?.stepType) === 'gate';
   const transitions = createMemo(() => outgoingTransitions(template(), current()?.current_step_id ?? ''));
   const fields = () => (current()?.fields ?? {}) as Record<string, unknown>;
   const str = (k: string) => {
@@ -84,9 +84,9 @@ export function ActionDrawer(props: Props) {
   const title = () => current()?.title || entry()?.title || props.itemId || '';
   const stepLabel = () => (template() ? stepName(template(), current()?.current_step_id ?? '') : entry()?.status || current()?.current_step_id || '');
   const priority = () => current()?.priority || entry()?.priority || 'normal';
-  const due = () => str('due_at') || entry()?.due_at || '';
+  const due = () => str('due_at') || entry()?.dueAt || '';
   const requester = () => str('requester') || entry()?.requester || '';
-  const badge = () => actionBadge(entry()?.action_kind);
+  const badge = () => actionBadge(entry()?.actionKind);
   const ready = () => !!current() && !busy();
   const terminal = () => !!template() && !isGate() && transitions().length === 0;
 
@@ -168,8 +168,8 @@ export function ActionDrawer(props: Props) {
       <void-drawer-description>
         <span data-void-type="caption">
           {props.itemId}
-          <Show when={entry()?.project_name || entry()?.project_id}>{` · ${entry()!.project_name || entry()!.project_id}`}</Show>
-          <Show when={instance()?.name || entry()?.instance_name}>{` · ${instance()?.name || entry()!.instance_name}`}</Show>
+          <Show when={entry()?.projectName || entry()?.projectId}>{` · ${entry()!.projectName || entry()!.projectId}`}</Show>
+          <Show when={instance()?.name || entry()?.instanceName}>{` · ${instance()?.name || entry()!.instanceName}`}</Show>
         </span>
       </void-drawer-description>
       <void-drawer-body>
@@ -206,17 +206,17 @@ export function ActionDrawer(props: Props) {
                   </div>
                   <div>
                     <dt>Updated</dt>
-                    <dd>{formatDateTime(current()?.updated_at || entry()?.updated_at)}</dd>
+                    <dd>{formatDateTime(current()?.updated_at || timestampISO(entry()?.updatedAt))}</dd>
                   </div>
                   <div>
                     <dt>Workflow</dt>
-                    <dd>{instance()?.name || entry()?.instance_name || current()?.instance_id || '—'}</dd>
+                    <dd>{instance()?.name || entry()?.instanceName || current()?.instance_id || '—'}</dd>
                   </div>
                 </dl>
               </void-description-list>
               <void-field label="Assignee">
                 <AssigneePicker
-                  value={current()?.assigned_agent_id ?? entry()?.assigned_agent_id ?? ''}
+                  value={current()?.assigned_agent_id ?? entry()?.assignedAgentId ?? ''}
                   directory={props.directory}
                   disabled={!ready()}
                   onChange={assign}

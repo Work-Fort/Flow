@@ -174,7 +174,7 @@ func (e *actionEnv) search(id flowauth.Identity, query string) ([]actionSearchEn
 		Items []actionSearchEntry `json:"items"`
 		Total *int                `json:"total"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil || out.Total == nil || out.Items == nil {
+	if err := json.Unmarshal(body, &out); err != nil || out.Total == nil || (out.Items == nil && *out.Total != 0) {
 		e.t.Fatalf("decode %s: %v", body, err)
 	}
 	return out.Items, *out.Total

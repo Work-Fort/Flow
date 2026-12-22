@@ -47,28 +47,15 @@ func TestHumanAction_InboxRoundTrip(t *testing.T) {
 		t.Fatalf("item = %+v fields=%s", item, item.Fields)
 	}
 
-	var res struct {
-		Items []struct {
-			ID              string `json:"id"`
-			ActionKind      string `json:"action_kind"`
-			TemplateKey     string `json:"template_key"`
-			Requester       string `json:"requester"`
-			ActionURLsCount int    `json:"action_urls_count"`
-			Tone            string `json:"tone"`
-		} `json:"items"`
-		Total int `json:"total"`
-	}
-	if status, body, err := kaz.GetJSON("/v1/items?needs_my_action=true", &res); err != nil || status != http.StatusOK {
-		t.Fatalf("inbox: %d %s %v", status, body, err)
-	}
-	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != item.ID || res.Items[0].ActionKind != "assigned" ||
-		res.Items[0].TemplateKey != "human-action" || res.Items[0].Requester != "requester-agent" ||
-		res.Items[0].ActionURLsCount != 1 || res.Items[0].Tone != "warning" {
-		t.Fatalf("inbox = %+v", res)
+	res := searchItems(t, kaz, "needs_my_action=true")
+	if row := res.GetItems(); res.GetTotal() != 1 || len(row) != 1 || row[0].GetId() != item.ID || row[0].GetActionKind() != "assigned" ||
+		row[0].GetTemplateKey() != "human-action" || row[0].GetRequester() != "requester-agent" ||
+		row[0].GetActionUrlsCount() != 1 || row[0].GetTone() != "warning" || row[0].IsTerminal == nil {
+		t.Fatalf("inbox = %v", res)
 	}
 	// The requester's inbox stays empty.
-	if status, _, _ := agent.GetJSON("/v1/items?needs_my_action=true", &res); status != http.StatusOK || res.Total != 0 {
-		t.Fatalf("requester inbox = %+v", res)
+	if res := searchItems(t, agent, "needs_my_action=true"); res.GetTotal() != 0 || len(res.GetItems()) != 0 {
+		t.Fatalf("requester inbox = %v", res)
 	}
 
 	var sum struct {
@@ -96,16 +83,13 @@ func TestHumanAction_InboxRoundTrip(t *testing.T) {
 		t.Fatalf("mcp initialize: %v", err)
 	}
 	text, err := mcp.Call("search_work_items", map[string]any{"needs_my_action": true, "template_id": "human-action"})
-	var mcpRes struct {
-		Items []struct {
-			ID         string `json:"id"`
-			ActionKind string `json:"action_kind"`
-		} `json:"items"`
-		Total int `json:"total"`
+	if err != nil {
+		t.Fatalf("search_work_items: %v", err)
 	}
-	if err != nil || json.Unmarshal([]byte(text), &mcpRes) != nil || mcpRes.Total != 1 || len(mcpRes.Items) != 1 ||
-		mcpRes.Items[0].ID != item.ID || mcpRes.Items[0].ActionKind != "assigned" {
-		t.Fatalf("search_work_items = %s, %v", text, err)
+	mcpRes := decodeItems(t, []byte(text))
+	if mcpRes.GetTotal() != 1 || len(mcpRes.GetItems()) != 1 ||
+		mcpRes.GetItems()[0].GetId() != item.ID || mcpRes.GetItems()[0].GetActionKind() != "assigned" {
+		t.Fatalf("search_work_items = %s", text)
 	}
 
 	dir := t.TempDir()
@@ -129,10 +113,10 @@ func TestHumanAction_InboxRoundTrip(t *testing.T) {
 	}, nil); err != nil || status != http.StatusOK {
 		t.Fatalf("complete: %d %s %v", status, body, err)
 	}
-	if status, _, _ := kaz.GetJSON("/v1/items?needs_my_action=true", &res); status != http.StatusOK || res.Total != 0 {
-		t.Fatalf("inbox after complete = %+v", res)
+	if res := searchItems(t, kaz, "needs_my_action=true"); res.GetTotal() != 0 || len(res.GetItems()) != 0 {
+		t.Fatalf("inbox after complete = %v", res)
 	}
-	if status, _, _ := kaz.GetJSON("/v1/items?assignee=me&state=closed", &res); status != http.StatusOK || res.Total != 1 {
+	if res := searchItems(t, kaz, "assignee=me&state=closed"); res.GetTotal() != 1 || len(res.GetItems()) != 1 {
 		t.Fatalf("closed = %+v", res)
 	}
 }
