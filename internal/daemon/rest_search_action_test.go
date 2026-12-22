@@ -29,6 +29,7 @@ import (
 const actionPolicy = `{"flow": [
 	{"project": "alpha", "principals": ["ann", "flow-lead"], "capabilities": ["work_item:read", "work_item:write"]},
 	{"project": "beta", "principals": ["ann"], "capabilities": ["work_item:read"]},
+	{"project": "alpha", "principals": ["ann"], "capabilities": ["agent:read"]},
 	{"project": "*", "principals": ["root"], "capabilities": ["work_item:read", "work_item:write"]}
 ]}`
 
@@ -376,6 +377,10 @@ func TestPrincipals(t *testing.T) {
 	}
 	if status, _ := e.do(&annIdentity, http.MethodGet, "/v1/principals?kind=robot", ""); status != http.StatusUnprocessableEntity {
 		t.Errorf("bad kind status = %d", status)
+	}
+	noGrant := flowauth.Identity{Subject: "flow-lead", Username: "flow-lead", AuthMethod: "key"}
+	if status, body := e.do(&noGrant, http.MethodGet, "/v1/principals", ""); status != http.StatusForbidden || strings.Contains(string(body), "sub-ann") {
+		t.Errorf("without agent:read = %d %s", status, body)
 	}
 	if status, _ := e.do(nil, http.MethodGet, "/v1/principals", ""); status != http.StatusForbidden {
 		t.Errorf("anonymous status = %d", status)

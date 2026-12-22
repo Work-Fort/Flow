@@ -543,6 +543,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceAutoStart(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstanceWorkerSlots(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceWorkerResources(ctx, inst, nil); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -644,6 +647,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceAutoStart(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
+		if err := svc.CheckInstanceWorkerSlots(existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceWorkerResources(ctx, existing, &stored); err != nil {
@@ -1382,6 +1388,10 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 	}, func(ctx context.Context, input *CreateGateCardInput) (*GateCardOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
+		}
+		if externalCaller(ctx) && (len(input.Body.AttachmentIDs) > 0 ||
+			slices.ContainsFunc(input.Body.Options, func(o gateCardOptionBody) bool { return o.AttachmentID != "" })) {
+			return nil, huma.Error403Forbidden(externalCopyRefused)
 		}
 		req := workflow.CreateGateCardRequest{
 			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,

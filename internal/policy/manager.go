@@ -133,7 +133,7 @@ func (m *Manager) load(ctx context.Context) error {
 	}
 	if cur := m.db.Load(); cur == nil || cur.revision != rev.Revision {
 		source := fmt.Sprintf("policy revision %d", rev.Revision)
-		pol.warnIgnored(source)
+		pol.warnLoaded(source)
 		m.logUnknownProjects(ctx, pol, source)
 	}
 	m.db.Store(&dbState{policy: pol, revision: rev.Revision, sha: rev.SHA256})
@@ -184,6 +184,13 @@ func (m *Manager) UnknownProjects(ctx context.Context, p *Policy) ([]string, err
 	return out, nil
 }
 
+// Warnings describes the rules of p that a person should look at: those for
+// projects that do not exist, and those that grant to everyone.
+func (m *Manager) Warnings(ctx context.Context, p *Policy) ([]string, error) {
+	unknown, err := m.UnknownProjects(ctx, p)
+	return append(unknown, p.WildcardWarnings()...), err
+}
+
 func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source string) {
 	warnings, err := m.UnknownProjects(ctx, p)
 	if err != nil {
@@ -196,6 +203,12 @@ func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source stri
 
 // BootstrapAdmins returns the principals that always hold every capability.
 func (m *Manager) BootstrapAdmins() []string { return slices.Clone(m.bootstrap) }
+
+// Configured reports whether the database or the policy file holds a policy.
+// Without one, Current is empty when there are bootstrap admins, else nil.
+func (m *Manager) Configured() bool {
+	return m != nil && (m.db.Load() != nil || m.file.Current() != nil)
+}
 
 // Current returns the active policy, or nil when nothing configures one.
 func (m *Manager) Current() *Policy {
@@ -323,6 +336,7 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	}
 	m.db.Store(&dbState{policy: next, revision: rev.Revision, sha: rev.SHA256})
 	m.audit(ctx, rev, snap.Revision)
+	next.logWildcards(fmt.Sprintf("policy revision %d", rev.Revision))
 	m.logUnknownProjects(ctx, next, fmt.Sprintf("policy revision %d", rev.Revision))
 	return rev, nil
 }

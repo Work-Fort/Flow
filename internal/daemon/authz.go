@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
@@ -17,13 +18,15 @@ import (
 )
 
 // AuthzService enforces policy authorization across REST, webhook, and MCP
-// handlers. While no policy is active, checks are skipped (local dev fallback).
+// handlers. While no policy is active, checks are skipped (local dev
+// fallback), unless a policy is required: then only bootstrap admins pass.
 type AuthzService struct {
 	store     domain.Store
 	policy    policy.Provider
 	bootstrap []string
 	// external are the namespaces of the additional OIDC issuers.
 	external []flowauth.Namespace
+	required bool
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
@@ -48,11 +51,58 @@ func (a *AuthzService) isExternalGroup(group string) bool {
 	return slices.ContainsFunc(a.external, func(n flowauth.Namespace) bool { return n.OwnsGroup(group) })
 }
 
+// WithRequirePolicy makes a missing policy deny everything except to bootstrap
+// admins, instead of allowing everything. Returns a for chaining.
+func (a *AuthzService) WithRequirePolicy(required bool) *AuthzService {
+	a.required = required
+	return a
+}
+
 func (a *AuthzService) current() *policy.Policy {
-	if a == nil || a.policy == nil {
+	if a == nil {
 		return nil
 	}
-	return a.policy.Current()
+	var p *policy.Policy
+	if a.policy != nil {
+		p = a.policy.Current()
+	}
+	if p == nil && a.required {
+		return &policy.Policy{} // grants nothing
+	}
+	return p
+}
+
+// PolicyMissing reports whether a policy is required but none is configured.
+func (a *AuthzService) PolicyMissing() bool {
+	if a == nil || !a.required {
+		return false
+	}
+	if a.policy == nil {
+		return true
+	}
+	if m, ok := a.policy.(interface{ Configured() bool }); ok {
+		return !m.Configured()
+	}
+	return a.policy.Current() == nil
+}
+
+// denyWithoutPolicy refuses every request but a bootstrap admin's while a
+// required policy is missing, also on routes that ask for no capability (such
+// as the caller's own schedules). It runs behind the auth middleware.
+func (a *AuthzService) denyWithoutPolicy(next http.Handler) http.Handler {
+	if a == nil || !a.required {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.PolicyMissing() {
+			id, ok := flowauth.IdentityFromContext(r.Context())
+			if !ok || !policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) {
+				writeJSONError(w, http.StatusForbidden, "no authorization policy is active, and this server requires one")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // PolicyActive reports whether a policy governs authorization.
@@ -76,6 +126,60 @@ func (a *AuthzService) Authorize(ctx context.Context, capability string, target 
 		return fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
 	return nil
+}
+
+// AuthorizeAnywhere is Authorize for data that belongs to no project: the
+// caller must hold capability on at least one project.
+func (a *AuthzService) AuthorizeAnywhere(ctx context.Context, capability string) error {
+	pol := a.current()
+	if pol == nil {
+		return nil
+	}
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
+	}
+	if !policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) &&
+		!pol.CanAnywhere(id.Subject, id.Username, id.Groups, capability, a.resolveCallerProject(ctx, id)) {
+		return fmt.Errorf("%w: principal %s lacks %s on every project", domain.ErrPermissionDenied, id.CanonicalName(), capability)
+	}
+	return nil
+}
+
+// AuthorizeGateResponder checks that the person or agent with a chat handle
+// may approve or reject items of an instance, as POST /v1/items/{id}/approve
+// would for them. The handle is compared exactly as a username. Hive's
+// directory adds a person's subject, so that rules naming it apply. Groups of
+// their sign-in token are unknown here: only groups of the policy count.
+func (a *AuthzService) AuthorizeGateResponder(ctx context.Context, dir domain.PrincipalDirectory, handle, instanceID string) error {
+	if !a.PolicyActive() {
+		return nil
+	}
+	id := flowauth.Identity{Username: handle}
+	if dir != nil {
+		if list, err := dir.ListPrincipals(ctx); err != nil {
+			log.Warn("gate card responder checked without hive's directory", "responder", handle, "err", err)
+		} else {
+			id.Subject = directorySubject(list, handle)
+		}
+	}
+	return a.Authorize(flowauth.ContextWithIdentity(ctx, id), "work_item:write", a.ResolveInstanceProject(ctx, instanceID))
+}
+
+// directorySubject is the subject of the one enabled person whose username is
+// exactly username, or "".
+func directorySubject(list []domain.Principal, username string) string {
+	subject := ""
+	for _, p := range list {
+		if p.Username != username || !p.Enabled || !strings.EqualFold(p.Kind, "user") {
+			continue
+		}
+		if subject != "" {
+			return ""
+		}
+		subject = p.Principal
+	}
+	return subject
 }
 
 // allows decides a request under pol. Authorize and the policy dry-run share it.

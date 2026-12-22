@@ -351,8 +351,11 @@ func (s *Service) retryQueuedSpawns(wake spawnWake) {
 // spawnQueuePass goes through the queue in order. Once a start finds its nodes
 // full, or is not due yet, later ones for the same nodes wait behind it. Starts
 // without a usable agent provider are skipped and hold nobody back.
+//
+// Starts of an instance that uses its whole slot_share are passed over, and go
+// last: they get the slots that no start of another instance is waiting for.
 func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
-	queue, err := s.orderedSpawnQueue(ctx)
+	view, err := s.orderedSpawnQueue(ctx)
 	if err != nil {
 		log.Warn("list queued worker starts", "err", err)
 		return
@@ -363,7 +366,31 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 			blocked[n] = true
 		}
 	}
-	for _, q := range queue {
+	// try starts q unless its nodes are full or it is not due yet.
+	try := func(q *domain.QueuedSpawn) {
+		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
+			s.notifyWaiting(ctx, q)
+			return
+		}
+		if !wake.covers(q) && q.NextRetryAt.After(s.workers.now()) {
+			block(q)
+			return
+		}
+		// On the item's op queue, so it cannot overlap a stop or restart.
+		done := make(chan spawnOutcome, 1)
+		s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { done <- s.attemptQueuedSpawn(ctx, q) })
+		switch <-done {
+		case spawnStarted: // there may be more free slots
+			wake.nodes = append(wake.nodes, q.Nodes...)
+			if n, ok := view.used[q.InstanceID]; ok {
+				view.used[q.InstanceID] = n + 1
+			}
+		case spawnWaiting:
+			block(q)
+		}
+	}
+	var passedOver []*domain.QueuedSpawn
+	for _, q := range view.queue {
 		leftover := q.WaitingFor == domain.SpawnWaitStart
 		if leftover {
 			s.noticeSlowStart(ctx, q)
@@ -397,24 +424,29 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 			s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { _ = s.attemptQueuedSpawn(ctx, q) })
 			continue
 		}
-		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
-			s.notifyWaiting(ctx, q)
+		if s.atSlotShare(ctx, view, q.InstanceID) {
+			passedOver = append(passedOver, q)
 			continue
 		}
-		if !wake.covers(q) && q.NextRetryAt.After(s.workers.now()) {
-			block(q)
-			continue
-		}
-		// On the item's op queue, so it cannot overlap a stop or restart.
-		done := make(chan spawnOutcome, 1)
-		s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { done <- s.attemptQueuedSpawn(ctx, q) })
-		switch <-done {
-		case spawnStarted: // there may be more free slots
-			wake.nodes = append(wake.nodes, q.Nodes...)
-		case spawnWaiting:
-			block(q)
-		}
+		try(q)
 	}
+	for _, q := range passedOver {
+		if s.workers.deferToNextPass(wake) {
+			return // a start of another instance may have joined the queue
+		}
+		try(q)
+	}
+}
+
+// deferToNextPass reports whether another pass is due, and hands wake to it.
+func (w *workerState) deferToNextPass(wake spawnWake) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.wakePending {
+		w.wake.all = w.wake.all || wake.all
+		w.wake.nodes = append(w.wake.nodes, wake.nodes...)
+	}
+	return w.wakePending
 }
 
 // waitsForProvider reports whether a queued start has no usable agent provider,
@@ -461,26 +493,6 @@ func (s *Service) noteUnusableProvider(ctx context.Context, q *domain.QueuedSpaw
 		}
 	}
 	s.notifyWaiting(ctx, q)
-}
-
-// orderedSpawnQueue returns the queue with critical and then high priority
-// items first, and oldest first within each group.
-func (s *Service) orderedSpawnQueue(ctx context.Context) ([]*domain.QueuedSpawn, error) {
-	queue, err := s.store.ListQueuedSpawns(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rank := make(map[string]int, len(queue))
-	for _, q := range queue {
-		rank[q.WorkItemID] = priorityRank("")
-		if item, err := s.store.GetWorkItem(ctx, q.WorkItemID); err == nil {
-			rank[q.WorkItemID] = priorityRank(item.Priority)
-		}
-	}
-	slices.SortStableFunc(queue, func(a, b *domain.QueuedSpawn) int {
-		return cmp.Compare(rank[a.WorkItemID], rank[b.WorkItemID])
-	})
-	return queue, nil
 }
 
 // attemptQueuedSpawn makes one attempt to start a queued worker, with the

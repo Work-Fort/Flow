@@ -59,8 +59,11 @@ type ServerConfig struct {
 	reserved *reservedNames
 	// Policy is a *policy.Manager in the daemon, which also enables the
 	// /v1/policy routes.
-	Policy        policy.Provider
-	RequireAuth   bool
+	Policy      policy.Provider
+	RequireAuth bool
+	// RequirePolicy denies everything except to bootstrap admins while no
+	// policy is configured, instead of allowing everything.
+	RequirePolicy bool
 	ServiceToken  string
 	PylonURL      string
 	PylonServices PylonServices
@@ -418,6 +421,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerPolicyRoutes(api, cfg.Store, mgr, authz)
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
+	authz.WithRequirePolicy(cfg.RequirePolicy)
+	if cfg.RequirePolicy && cfg.Health != nil {
+		cfg.Health.RegisterPeriodicCheck("policy", policyCheck(authz))
+	}
+	svc.WithGateCardAuthorizer(func(ctx context.Context, handle, instanceID string) error {
+		return authz.AuthorizeGateResponder(ctx, svc.Principals(), handle, instanceID)
+	})
 
 	registerTemplateRoutes(api, cfg.Store, authz)
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
@@ -471,7 +481,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
-		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath)
+		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz)
 	}
 	if notifyHub != nil {
 		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
@@ -560,6 +570,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,
 		RequireAuth:             cfg.RequireAuth,
+		RequirePolicy:           cfg.RequirePolicy,
 		ServiceToken:            cfg.ServiceToken,
 		PylonURL:                cfg.PylonURL,
 		PylonServices:           cfg.PylonServices,
@@ -606,7 +617,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		cfg.reserved = newReservedNames(cfg.ServicePrincipals)
 		cfg.OIDCValidator = &signInGuard{next: cfg.OIDCValidator, names: cfg.reserved}
 	}
-	mux, sch, _, scheduleSvc, err := buildMux(cfg)
+	mux, sch, authz, scheduleSvc, err := buildMux(cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -617,12 +628,12 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	}
 
 	var mainHandler http.Handler = mux
-	if cfg.OIDCValidator != nil || (cfg.Policy != nil && cfg.Policy.Current() != nil) || cfg.RequireAuth {
+	if cfg.OIDCValidator != nil || (cfg.Policy != nil && cfg.Policy.Current() != nil) || cfg.RequireAuth || cfg.RequirePolicy {
 		mw := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
 			JWTValidator: cfg.OIDCValidator,
 			KeyValidator: keyValidator,
 		})
-		mainHandler = publicPathSkip(mw(mux), mux)
+		mainHandler = publicPathSkip(mw(authz.denyWithoutPolicy(mux)), mux)
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port)
@@ -653,7 +664,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	})
 	mtlsSrv := &http.Server{
 		Addr:         cfg.MTLSConfig.Addr,
-		Handler:      withRequestMeta(publicPathSkip(mtlsMW(mux), mux)),
+		Handler:      withRequestMeta(publicPathSkip(mtlsMW(authz.denyWithoutPolicy(mux)), mux)),
 		TLSConfig:    reloader.TLSConfig(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,

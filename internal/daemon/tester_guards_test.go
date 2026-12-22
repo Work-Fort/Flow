@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/domain"
+	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/media"
+	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+type staticPolicy struct{ p *policy.Policy }
+
+func (f staticPolicy) Current() *policy.Policy { return f.p }
+
+func mustPolicy(t *testing.T, src string) staticPolicy {
+	t.Helper()
+	p, err := policy.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return staticPolicy{p}
+}
+
+type fixedDirectory struct {
+	list []domain.Principal
+	err  error
+}
+
+func (d fixedDirectory) ListPrincipals(context.Context) ([]domain.Principal, error) {
+	return d.list, d.err
+}
+
+func TestAuthorizeGateResponder(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc", Name: "v"})
+	if err := store.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl", Name: "t", Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"flow", "hive"} {
+		if err := store.CreateProject(ctx, &domain.Project{ID: "prj_" + n, Name: n, ChannelName: "#" + n, VocabularyID: "voc"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_" + n, TemplateID: "tpl", TemplateVersion: 1, Name: n, ProjectID: "prj_" + n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pol := mustPolicy(t, `{"groups": {"devs": ["dev"]}, "flow": [
+		{"project": "flow", "principals": ["kaz", "group:devs", "sub-ann", "sub-off", "sub-two", "pre*"], "capabilities": ["work_item:write"]},
+		{"project": "flow", "principals": ["reader"], "capabilities": ["work_item:read"]}]}`)
+	dir := fixedDirectory{list: []domain.Principal{
+		{Kind: "user", Principal: "sub-ann", Username: "ann", Enabled: true},
+		{Kind: "user", Principal: "sub-off", Username: "off"},
+		{Kind: "user", Principal: "sub-two", Username: "two", Enabled: true},
+		{Kind: "user", Principal: "sub-2", Username: "two", Enabled: true},
+	}}
+	authz := NewAuthzService(store, pol, "boss")
+	for _, c := range []struct {
+		handle, instance string
+		want             bool
+	}{
+		{"kaz", "ins_flow", true}, {"dev", "ins_flow", true}, {"ann", "ins_flow", true}, {"boss", "ins_hive", true},
+		{"kaz", "ins_hive", false}, {"kaz", "ins_gone", false}, {"reader", "ins_flow", false},
+		// Never by a stripped or otherwise changed form.
+		{"t-kaz", "ins_flow", false}, {"Kaz", "ins_flow", false}, {" kaz", "ins_flow", false}, {"tester:kaz", "ins_flow", false},
+		{"off", "ins_flow", false}, {"two", "ins_flow", false},
+		// People choose their handles, so prefix rules do not match them.
+		{"pre-x", "ins_flow", false}, {"", "ins_flow", false},
+	} {
+		err := authz.AuthorizeGateResponder(ctx, dir, c.handle, c.instance)
+		if (err == nil) != c.want || (err != nil && !errors.Is(err, domain.ErrPermissionDenied)) {
+			t.Errorf("%q on %s = %v, want allowed %v", c.handle, c.instance, err, c.want)
+		}
+	}
+	// Without the directory only rules by username apply.
+	down := fixedDirectory{err: errors.New("down")}
+	if err := authz.AuthorizeGateResponder(ctx, down, "kaz", "ins_flow"); err != nil {
+		t.Errorf("kaz without hive: %v", err)
+	}
+	if err := authz.AuthorizeGateResponder(ctx, down, "ann", "ins_flow"); err == nil {
+		t.Error("ann passed without hive")
+	}
+	if err := NewAuthzService(store, nil).AuthorizeGateResponder(ctx, nil, "anyone", "ins_flow"); err != nil {
+		t.Errorf("without a policy: %v", err)
+	}
+	if err := NewAuthzService(store, nil).WithRequirePolicy(true).AuthorizeGateResponder(ctx, nil, "anyone", "ins_flow"); err == nil {
+		t.Error("allowed although a policy is required")
+	}
+}
+
+// headerIdentity signs callers in by an X-User header; "x-" marks an outside
+// issuer.
+func headerIdentity(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u := r.Header.Get("X-User"); u != "" {
+			r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Subject: u, Username: u, External: strings.HasPrefix(u, "x-")}))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func TestExternalCallersCannotCopySharkfinAttachments(t *testing.T) {
+	e := newMediaEnv(t) // seeds the store
+	fs, err := media.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := media.NewSigner([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux, _, _, _, err := buildMux(ServerConfig{
+		Store: e.store, Health: NewHealthService(),
+		Policy:   mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["work_item:write", "work_item:read"]}]}`),
+		Sharkfin: sharkfininfra.Config{BaseURL: newTestServer(t, e.sf), APIKey: "sfk_test"},
+		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := headerIdentity(mux)
+	post := func(user, path, contentType, body string) (int, string) {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("X-User", user)
+		r.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	const attach, card = "/v1/items/wi_m/attachments", "/v1/items/wi_m/gate-card"
+	for _, c := range []struct {
+		user, path, contentType, body string
+		want                          int
+	}{
+		{"x-tester", attach, "application/json", `{"sharkfin_attachment_id":"att_sf"}`, http.StatusForbidden},
+		{"x-tester", card, "application/json", `{"attachment_ids":["att_sf"]}`, http.StatusForbidden},
+		{"x-tester", card, "application/json", `{"options":[{"label":"A","action":"approve","attachment_id":"att_sf"}]}`, http.StatusForbidden},
+		{"x-tester", attach + "?filename=a.txt", "text/plain", "mine", http.StatusCreated},
+		{"dev", attach, "application/json", `{"sharkfin_attachment_id":"att_sf"}`, http.StatusCreated},
+	} {
+		if code, body := post(c.user, c.path, c.contentType, c.body); code != c.want {
+			t.Errorf("%s POST %s %s = %d %s, want %d", c.user, c.path, c.body, code, body, c.want)
+		}
+	}
+	atts, err := e.store.ListWorkItemAttachments(context.Background(), "wi_m")
+	if err != nil || len(atts) != 2 {
+		t.Fatalf("attachments = %+v, %v", atts, err)
+	}
+}
+
+func TestRequirePolicy(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	mgr, err := policy.NewManager(ctx, store, nil, []string{"boss"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authz := NewAuthzService(store, mgr, mgr.BootstrapAdmins()...).WithRequirePolicy(true)
+	mux := http.NewServeMux()
+	registerUIRoutes(mux, fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("x")}}, "v1", false, authz)
+	mux.HandleFunc("GET /own", func(http.ResponseWriter, *http.Request) {})
+	h := headerIdentity(authz.denyWithoutPolicy(mux))
+	get := func(user, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("X-User", user)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	uiHealth := func(status string, active bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
+		var got struct {
+			Status   string          `json:"status"`
+			Metadata map[string]bool `json:"metadata"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Status != status ||
+			!got.Metadata["policy_required"] || got.Metadata["policy_active"] != active {
+			t.Fatalf("/ui/health = %d %s", w.Code, w.Body)
+		}
+	}
+
+	uiHealth("degraded", false)
+	if r := policyCheck(authz)(ctx); r.Severity != SeverityWarning {
+		t.Fatalf("health check = %+v", r)
+	}
+	// Also a route that asks for no capability is closed.
+	if w := get("dev", "/own"); w.Code != http.StatusForbidden {
+		t.Fatalf("dev = %d", w.Code)
+	}
+	if w := get("boss", "/own"); w.Code != http.StatusOK {
+		t.Fatalf("bootstrap admin = %d", w.Code)
+	}
+
+	if _, err := mgr.Replace(ctx, policy.Change{Caller: policy.Caller{Offline: true}}, &policy.Policy{Flow: []policy.Rule{
+		{Project: "*", Principals: []string{"dev"}, Capabilities: []string{"agent:read"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	uiHealth("ok", true)
+	if r := policyCheck(authz)(ctx); r.Severity != SeverityOK {
+		t.Fatalf("health check = %+v", r)
+	}
+	if w := get("dev", "/own"); w.Code != http.StatusOK {
+		t.Fatalf("dev with a policy = %d", w.Code)
+	}
+
+	// No policy source and no bootstrap admin at all.
+	none := NewAuthzService(store, nil)
+	devCtx := flowauth.ContextWithIdentity(ctx, flowauth.Identity{Subject: "dev", Username: "dev"})
+	if err := none.Authorize(devCtx, "project:read", policy.ProjectRef{}); err != nil {
+		t.Fatalf("default changed: %v", err)
+	}
+	none.WithRequirePolicy(true)
+	if none.Authorize(devCtx, "project:read", policy.ProjectRef{}) == nil || none.AuthorizeAnywhere(devCtx, "agent:read") == nil || !none.PolicyMissing() {
+		t.Fatal("allowed although a policy is required")
+	}
+}

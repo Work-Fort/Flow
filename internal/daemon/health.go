@@ -292,6 +292,17 @@ func nexusCheck(p domain.RuntimeProber) CheckFunc {
 	}
 }
 
+// policyCheck reports a missing policy that Flow requires. Flow runs, but
+// refuses everyone except bootstrap admins.
+func policyCheck(authz *AuthzService) CheckFunc {
+	return func(context.Context) CheckResult {
+		if authz.PolicyMissing() {
+			return CheckResult{Severity: SeverityWarning, Message: "no authorization policy is active; everything is denied except to bootstrap admins"}
+		}
+		return CheckResult{Severity: SeverityOK}
+	}
+}
+
 // HandleHealth returns an http.HandlerFunc for the GET /v1/health endpoint.
 func HandleHealth(health *HealthService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -74,8 +75,37 @@ func (p *Policy) ValidateForWrite() error {
 	return nil
 }
 
-// warnIgnored logs the entries of a loaded policy that match nobody.
-func (p *Policy) warnIgnored(source string) {
+// WildcardWarnings describes every rule that grants something to "*": to every
+// caller who can sign in, outside testers included.
+func (p *Policy) WildcardWarnings() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for i, r := range p.Flow {
+		if !slices.ContainsFunc(r.Principals, func(pr string) bool { return strings.TrimSpace(pr) == wildcardPrincipal }) {
+			continue
+		}
+		name := fmt.Sprintf("flow[%d]", i)
+		if r.ID != "" {
+			name += fmt.Sprintf(" (%s)", r.ID)
+		}
+		out = append(out, fmt.Sprintf("%s grants %s on project %q to \"*\": everyone who can sign in, including outside testers",
+			name, strings.Join(r.Capabilities, ", "), r.Project))
+	}
+	return out
+}
+
+func (p *Policy) logWildcards(source string) {
+	for _, w := range p.WildcardWarnings() {
+		log.Warn("policy rule grants to everyone", "source", source, "rule", w)
+	}
+}
+
+// warnLoaded logs the entries of a loaded policy that match nobody, and its
+// rules that match everyone.
+func (p *Policy) warnLoaded(source string) {
+	p.logWildcards(source)
 	for _, err := range p.globErrors() {
 		log.Warn("policy entry matches nobody", "source", source, "err", err)
 	}

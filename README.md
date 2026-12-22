@@ -125,6 +125,29 @@ A worker waits for a free slot when every node it may run on is at its VM limit 
 with its VM count quota, or with 503 and `insufficient_capacity`. Flow starts it once there is room. Any other 503 means
 that Nexus is down.
 
+#### Sharing worker slots between teams
+
+Two optional integers in an instance's `runtime` config decide who gets a free slot. Changing them needs the same
+permission as any other change of an instance's config (`instance:write`).
+
+- `slot_priority` (default `0`, may be negative): the instance with the higher value goes first. The queue is ordered by
+  `slot_priority`, then by item priority (`critical`, `high`, the rest), then oldest first. Running workers are never
+  stopped for a start with a higher priority.
+- `slot_share` (default `0`: no limit): how many workers the instance may run while a worker of another instance is
+  waiting that could use the slot. Further starts are passed over, not failed: they keep their place in the queue, and
+  a `critical` item is no exception. If nobody else can use a slot, the instance gets it, also beyond its share, so
+  no slot stays empty. Those extra workers then run to their end.
+
+Example: one team goes first, but runs at most 4 workers while others wait. Next to the other `runtime` keys:
+
+```json
+{"adapter_type": "runtime", "config": {"worker_steps": ["in_progress"], "slot_priority": 30, "slot_share": 4}}
+```
+
+`flow items worker inspect` shows a waiting item's place in the queue and the reason it waits, for example
+`2 of 34: team is using its 4 of 4 shared slots`, and `flow workers list` has the same in its `QUEUE` and `DETAIL`
+columns.
+
 #### Nexus shares and drives
 
 A Nexus worker gets clones of two drives, `<repo>-state` and `<repo>-secrets` unless the instance's `runtime` config
@@ -949,7 +972,11 @@ Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
 (`webhook:receive`). Flow applies it as the responder's approval or rejection:
 the gate's guards, approver role and self-approval checks apply to the
 responder, so a card does not let an agent past a gate whose transitions keep it
-out. Answers from handles outside the card's `for`, answers to superseded or
+out. While a policy is active, a card without `for` counts only answers from people and
+agents whose handle holds `work_item:write` on the item's project; others are refused with
+reason `no_grant`. The handle is compared exactly as Sharkfin sends it (without `@`), and with a
+person's subject from Hive's directory. Groups of their sign-in token are unknown there: only groups of
+the policy count. So name the people in `for`, or in the policy. Answers from handles outside the card's `for`, answers to superseded or
 resolved cards, and answers after the item left the step change nothing; refused
 answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
 Flow registers its Sharkfin webhook once: it reuses an active one with the same
@@ -1309,7 +1336,9 @@ roles. Guards see the caller's groups as `actor.groups`.
 
 `GET /v1/principals` (`?kind=user|agent&q=`) lists the people and agents of
 Hive's principal directory (`GET /v1/directory/principals`, cached for 30s and
-revalidated with its ETag) for any authenticated caller:
+revalidated with its ETag). While a policy is active, the caller needs `agent:read`
+on at least one project; others get 403, and the assignee picker of Flow's UI then
+offers no directory:
 `{"principals": [{"kind", "principal", "username", "display_name", "teams",
 "team_id", "is_lead", "enabled"}], "available": true}`. Without Hive, or while
 it is unreachable, the list is empty and `available` is false. Creating or
@@ -1502,6 +1531,11 @@ database, and the flag can then be removed.
 - `--bootstrap-admin` / `FLOW_BOOTSTRAP_ADMIN`: comma-separated principals that
   always hold every capability. Set it before cutover so no import can lock you
   out.
+- `--require-policy` / `FLOW_REQUIRE_POLICY`: while no policy is active, deny
+  everything except to bootstrap admins, instead of allowing everything. Set it on
+  servers that people outside the team can reach. `/v1/health` then has a `policy`
+  check, and the `metadata` of `/ui/health` has `policy_required` and
+  `policy_active`, with `status` `degraded` while none is active.
 - `policy:read`: read the policy, its history, and dry-run checks.
 - `policy:operate`: delegated changes to unprotected groups and rules. It cannot
   touch `admin`, any group granted `*`, `policy:super_admin` or
@@ -1550,12 +1584,19 @@ of `*`, including in group members, is rejected when a policy is written. Polici
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs
 `policy:operate`.
 
+A rule for `*` also reaches outside testers. `flow policy check`, the log and the `warnings` of a policy change
+name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-policy.hujson) is a starting point for
+testers, with [tests](docs/examples/tester-policy-tests.hujson) that they get nothing outside the feedback project.
+
+Callers signed in by an additional OIDC issuer cannot make Flow copy a Sharkfin attachment (403), because Flow would
+read it with its own Sharkfin identity. They can upload files.
+
 The offline `flow admin policy import` writes to the database directly; send the
 running daemon SIGHUP (or restart it) afterwards. A single daemon per database is
 assumed.
 
 With no policy file, no revision and no bootstrap admin, policy is inactive:
-authenticated callers have full access, as before.
+authenticated callers have full access, as before, unless `--require-policy` is set.
 
 ### Sign-in issuers and names
 

@@ -449,6 +449,62 @@ func TestAnswerGateCard_FreeTextRejectsWithNotes(t *testing.T) {
 	}
 }
 
+// A card that names nobody asks the authorizer, with the handle as sent; a card
+// that names the responder does not.
+func TestAnswerGateCard_NeedsGrantUnlessNamed(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	var asked []string
+	f.svc.WithGateCardAuthorizer(func(_ context.Context, handle, instanceID string) error {
+		asked = append(asked, handle+"@"+instanceID)
+		if handle != "kaz" {
+			return domain.ErrPermissionDenied
+		}
+		return nil
+	})
+	w := f.item(t, "wi_1", "")
+	open, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := func(card *domain.GateCard, reply int64, who string, selected []string, other string) string {
+		t.Helper()
+		out, err := f.svc.AnswerGateCard(ctx, GateCardAnswer{QuestionMessageID: card.QuestionMessageID, ReplyMessageID: reply, Responder: who, SelectedIDs: selected, OtherText: other})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := answer(open, 1, "@t-kaz", []string{"A"}, ""); out != GateCardOutcomeDenied {
+		t.Fatalf("tester approve = %s", out)
+	}
+	if out := answer(open, 2, "KAZ", nil, "no"); out != GateCardOutcomeDenied {
+		t.Fatalf("other case reject = %s", out)
+	}
+	denied := f.audits(t, domain.AuditEventGateCardDenied)
+	if len(denied) != 2 || denied[0].AgentID != "t-kaz" || !strings.Contains(string(denied[0].Payload), `"reason":"no_grant"`) {
+		t.Fatalf("denied = %+v", denied)
+	}
+	if f.stepOf(t, w.ID) != "stp_review" || len(f.approvals(t, w.ID)) != 0 {
+		t.Fatal("a refused answer acted")
+	}
+	if out := answer(open, 3, "@kaz", []string{"A"}, ""); out != GateCardOutcomeApproved {
+		t.Fatalf("kaz = %s", out)
+	}
+	if want := []string{"t-kaz@" + open.InstanceID, "KAZ@" + open.InstanceID, "kaz@" + open.InstanceID}; !slices.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
+
+	w2 := f.item(t, "wi_2", "")
+	named, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w2.ID, For: []string{"guest"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := answer(named, 4, "guest", []string{"A"}, ""); out != GateCardOutcomeApproved || len(asked) != 3 {
+		t.Fatalf("named = %s, asked %v", out, asked)
+	}
+}
+
 func TestAnswerGateCard_StaleStep(t *testing.T) {
 	ctx := context.Background()
 	f := newGateCardFixture(t)

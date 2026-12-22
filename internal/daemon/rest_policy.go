@@ -34,7 +34,7 @@ type policyRevisionResponse struct {
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
 	// Warnings is set on writes only.
-	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project has the ID they name"`
+	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project has the ID they name, and rules that grant to everyone (*)"`
 }
 
 type policyRevisionDetail struct {
@@ -242,7 +242,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 		out := revisionResponse(rev)
 		// The change is in place and the manager logs lookup errors.
 		if p, err := policy.FromRevision(rev); err == nil {
-			out.Warnings, _ = mgr.UnknownProjects(ctx, p)
+			out.Warnings, _ = mgr.Warnings(ctx, p)
 		}
 		return out
 	}

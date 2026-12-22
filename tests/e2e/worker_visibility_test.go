@@ -373,3 +373,102 @@ func TestWorkerQueue_WaitsForSlotAcrossRestart(t *testing.T) {
 	moveItem(t, c, ids[0], "trn_df_review")
 	eventually(t, "queued worker running", func() bool { return state(ids[1]) == "running" })
 }
+
+// A freed slot goes to the instance with the higher slot_priority, although a
+// worker of another instance has waited longer; at its slot_share that instance
+// lets the other one go first.
+func TestWorkerQueue_SlotPriorityAndShare(t *testing.T) {
+	nexus := &vmNexus{vms: map[string]string{}, limit: 1}
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/x", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--combine-url", combine.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+
+	create := func(path string, body map[string]any, want int) string {
+		t.Helper()
+		var out struct {
+			ID string `json:"id"`
+		}
+		if status, resp, err := c.PostJSON(path, body, &out); err != nil || status != want {
+			t.Fatalf("POST %s: status=%d body=%s err=%v, want %d", path, status, resp, err, want)
+		}
+		return out.ID
+	}
+	instance := func(name string, slots map[string]any, want int) string {
+		t.Helper()
+		cfg := map[string]any{"master_drive": "m", "secrets_drive": "s"}
+		for k, v := range slots {
+			cfg[k] = v
+		}
+		return create("/v1/instances", map[string]any{
+			"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": name,
+			"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": cfg}},
+		}, want)
+	}
+	type view struct {
+		State string `json:"state"`
+		Queue struct {
+			Position int    `json:"position"`
+			Waiting  int    `json:"waiting"`
+			Reason   string `json:"reason"`
+		} `json:"spawn_queue"`
+	}
+	inspect := func(id string) view {
+		t.Helper()
+		var w view
+		if status, body, err := c.GetJSON("/v1/items/"+id+"/worker", &w); err != nil || status != http.StatusOK {
+			t.Fatalf("inspect: status=%d body=%s err=%v", status, body, err)
+		}
+		return w
+	}
+	start := func(inst, state string) string {
+		t.Helper()
+		id := create("/v1/instances/"+inst+"/items", map[string]any{
+			"title": "w", "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/x", "base_branch": "master"},
+		}, http.StatusCreated)
+		moveItem(t, c, id, "trn_df_start")
+		eventually(t, state, func() bool { return inspect(id).State == state })
+		return id
+	}
+
+	instance("bad", map[string]any{"slot_share": -1}, http.StatusUnprocessableEntity)
+	low := instance("low", nil, http.StatusCreated)
+	high := instance("high", map[string]any{"slot_priority": 10, "slot_share": 1}, http.StatusCreated)
+
+	running := start(low, "running")
+	older := start(low, "waiting_for_slot")
+	first := start(high, "waiting_for_slot")
+	second := start(high, "waiting_for_slot")
+	if w := inspect(older); w.Queue.Position != 3 || w.Queue.Waiting != 3 || !strings.Contains(w.Queue.Reason, "higher slot priority") {
+		t.Fatalf("older start: %+v", w)
+	}
+
+	moveItem(t, c, running, "trn_df_review")
+	eventually(t, "the higher slot_priority first", func() bool { return inspect(first).State == "running" })
+	if got := inspect(older).State; got != "waiting_for_slot" {
+		t.Fatalf("older start of the lower instance: %s", got)
+	}
+	// The first start leaves the queue just after its VM runs.
+	eventually(t, "the start over the share to say so", func() bool {
+		w := inspect(second)
+		return w.Queue.Position == 1 && w.Queue.Reason == "team is using its 1 of 1 shared slots"
+	})
+
+	nexus.with(func() { nexus.limit = 2 })
+	// Any new start makes Flow look for free slots.
+	last := start(low, "waiting_for_slot")
+	eventually(t, "the other team at the share", func() bool { return inspect(older).State == "running" })
+	if got := inspect(second).State; got != "waiting_for_slot" {
+		t.Fatalf("start over the share: %s", got)
+	}
+	moveItem(t, c, last, "trn_df_review") // nobody else waits now
+	moveItem(t, c, older, "trn_df_review")
+	eventually(t, "a free slot used beyond the share", func() bool { return inspect(second).State == "running" })
+}

@@ -214,6 +214,26 @@ func normalizeHandle(h string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(h), "@"))
 }
 
+// exactHandle is a chat handle as sent, without "@". Permission checks use it,
+// so that one handle never passes for another.
+func exactHandle(h string) string { return strings.TrimPrefix(h, "@") }
+
+// gateCardNoGrant is the audited reason for refusing a responder whom the card
+// does not name and who may not approve or reject the instance's items.
+const gateCardNoGrant = "no_grant"
+
+// GateCardAuthorizer returns an error unless the principal with a chat handle
+// may approve and reject items of an instance.
+type GateCardAuthorizer func(ctx context.Context, handle, instanceID string) error
+
+// WithGateCardAuthorizer sets the check for answers to cards that name no
+// responders; nil allows everyone. Set it before serving. Returns s for
+// chaining.
+func (s *Service) WithGateCardAuthorizer(f GateCardAuthorizer) *Service {
+	s.gateCardAuthz = f
+	return s
+}
+
 // gateCardOptions checks the options of a card for the gate step: their
 // IDs (defaulting to letters), labels, actions and transitions.
 func gateCardOptions(tmpl *domain.WorkflowTemplate, step *domain.Step, in []domain.GateCardOption) ([]domain.GateCardOption, error) {
@@ -513,6 +533,13 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	}
 	if len(card.AllowedResponders) > 0 && !slices.Contains(card.AllowedResponders, responder) {
 		return deny("responder may not answer this card", nil)
+	}
+	// A card for nobody in particular can be answered by anyone who sees it
+	// in chat, so the responder needs the grant that approving in Flow does.
+	if len(card.AllowedResponders) == 0 && s.gateCardAuthz != nil {
+		if err := s.gateCardAuthz(ctx, exactHandle(ans.Responder), card.InstanceID); err != nil {
+			return deny(gateCardNoGrant, err)
+		}
 	}
 
 	var action, transitionID, optionID string
