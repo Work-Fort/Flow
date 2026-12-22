@@ -137,6 +137,100 @@ func TestAutoStart_Unblocked(t *testing.T) {
 	}
 }
 
+// TestAutoStart_UnblockedSweep closes blockers while nothing reacts to it (auto
+// start is off), and checks that a restarted daemon starts what was missed,
+// once.
+func TestAutoStart_UnblockedSweep(t *testing.T) {
+	nexus := newStatefulNexus("")
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/w", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--combine-url", combine.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+
+	type created struct {
+		ID string `json:"id"`
+	}
+	configs := func(mode any) []map[string]any {
+		return []map[string]any{{"adapter_type": "runtime", "config": map[string]any{
+			"master_drive": "m", "secrets_drive": "s", "notify_channel": "sweep-chan", "auto_start": mode}}}
+	}
+	var inst, proto created
+	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "proto"}, &proto)
+	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "sweep", "integration_configs": configs(false)}, &inst)
+	item := func(instID, title string, blockers ...string) string {
+		t.Helper()
+		var out created
+		expect(t, c, http.StatusCreated, "POST", "/v1/instances/"+instID+"/items", map[string]any{
+			"title": title, "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master"}}, &out)
+		for _, b := range blockers {
+			expect(t, c, http.StatusOK, "POST", "/v1/items/"+out.ID+"/links", map[string]any{
+				"adapter": "flow", "service_type": "blocked_by", "external_id": b}, nil)
+		}
+		return out.ID
+	}
+	step := func(id string) string {
+		t.Helper()
+		var out struct {
+			Step string `json:"current_step_id"`
+		}
+		expect(t, c, http.StatusOK, "GET", "/v1/items/"+id, nil, &out)
+		return out.Step
+	}
+	running := func(id string) bool {
+		vms, _, _ := nexus.snapshot()
+		return vms["worker-"+strings.ReplaceAll(id, "_", "-")] == "running"
+	}
+
+	done, open := item(proto.ID, "Done blocker"), item(proto.ID, "Open blocker")
+	triage, parked := item(inst.ID, "Triage", done), item(inst.ID, "Parked", done)
+	blocked, unlinked := item(inst.ID, "Blocked", done, open), item(inst.ID, "Unlinked")
+	moveItem(t, c, parked, "trn_df_start")
+	eventually(t, "worker of the parked item", func() bool { return running(parked) })
+	expect(t, c, http.StatusOK, "POST", "/v1/items/"+parked+"/worker/stop", map[string]any{}, nil)
+	eventually(t, "removed worker", func() bool { vms, _, _ := nexus.snapshot(); return len(vms) == 0 })
+	expect(t, c, http.StatusOK, "POST", "/v1/items/"+done+"/transition", map[string]any{"transition_id": "trn_df_triage_close", "reason": "released"}, nil)
+	expect(t, c, http.StatusOK, "PATCH", "/v1/instances/"+inst.ID, map[string]any{"integration_configs": configs("unblocked")}, nil)
+	if s := step(triage); s != "stp_df_triage" || running(parked) {
+		t.Fatalf("started before the restart: triage item at %s, parked running = %v", s, running(parked))
+	}
+
+	posted := func(id string) int {
+		n := 0
+		for _, m := range env.Sharkfin.Messages() {
+			if m.Channel == "sweep-chan" && strings.Contains(m.Body, "▶️ started "+id) && strings.Contains(m.Body, done) {
+				n++
+			}
+		}
+		return n
+	}
+	for range 2 { // the second restart finds nothing to start
+		env.Daemon.Restart(t)
+		eventually(t, "workers and posts of the swept items", func() bool {
+			return running(triage) && running(parked) && posted(triage) == 1 && posted(parked) == 1
+		})
+	}
+	if s := step(triage); s != "stp_df_in_progress" {
+		t.Errorf("triage item at %s", s)
+	}
+	for _, id := range []string{blocked, unlinked} {
+		if s := step(id); s != "stp_df_triage" {
+			t.Errorf("%s at %s", id, s)
+		}
+	}
+	if _, _, n := nexus.snapshot(); n != 3 {
+		t.Errorf("VMs created = %d, want 3", n)
+	}
+}
+
 // TestItems_DependsOnWarning sets a depends_on field through REST and the CLI.
 func TestItems_DependsOnWarning(t *testing.T) {
 	p := setupPlan(t, "")

@@ -113,7 +113,21 @@ A blocker is done when it reaches a final step; removing the link starts nothing
 
 Each start is audited as `work_item_auto_started` with `"reason": "unblocked"` and the `blockers`, and posted in the
 instance channel. A start that is refused, for example because of a hold, is audited and posted once and not tried
-again: start the item by hand. The same goes for a blocker that finishes while Flow is stopping.
+again: start the item by hand.
+
+**Sweep at daemon start** (`"unblocked"` only). So that no start is lost when Flow stops just as the last blocker is
+done, Flow searches each active instance once when it starts. It starts items in the first step and the backlog, and
+items in a worker step without a running or queued worker, that have at least one `blocked_by` link and whose blockers
+are all done. The checks, posts and audit are the same, plus `"sweep": true` in the audit. Left alone are:
+
+- items without a `blocked_by` link;
+- items that were started, refused, moved, or had their worker started or stopped after the last blocker was done:
+  their start was not lost.
+
+One sweep starts at most `unblocked_sweep_limit` items per instance (`runtime` config, default `10`, at least `1`;
+refused starts count). If more are left, a post in the instance channel says how many. They wait for the next start of
+Flow, or start them by hand. With `true` there is no sweep for parked items: if Flow stops just as their last blocker is
+done, restart the worker by hand.
 
 **With `true`**, `max_parallel` (default `1`, at least `1`) is how many items may be in worker steps at once. Example, next
 to the other `runtime` keys:

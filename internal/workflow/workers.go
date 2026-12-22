@@ -127,6 +127,9 @@ type runtimeInstanceConfig struct {
 	// it only applies to true.
 	AutoStart   autoStartMode `json:"auto_start,omitempty"`
 	MaxParallel *int          `json:"max_parallel,omitempty"`
+	// UnblockedSweepLimit is how many items the sweep at daemon start may start
+	// with auto_start "unblocked" (default 10; auto_start_sweep.go).
+	UnblockedSweepLimit *int `json:"unblocked_sweep_limit,omitempty"`
 	// workerSlots orders and limits the instance's workers against those of
 	// other instances (see worker_slots.go).
 	workerSlots
