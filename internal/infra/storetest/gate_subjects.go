@@ -379,19 +379,37 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 		e.at("wi_1", "gate")
 	})
 
-	t.Run("receipts swapped between items are refused", func(t *testing.T) {
-		// Same sink type, identical bytes, two apps.
+	// Two apps built from one commit, each job reporting the other's receipt.
+	swapped := func(t *testing.T, digest1, digest2 string) *gateEnv {
 		e := newGateEnv(t, open, bundleSubject(), 1)
-		for _, app := range []string{"app_1", "app_2"} {
+		for app, digest := range map[string]string{"app_1": digest1, "app_2": digest2} {
 			id := "wi_" + app
 			e.item(id, fmt.Sprintf(`{"project":"prj_1","app":%q,"channel":"live","source":%q,"sink":"web-bundle","target":"prj_1/%s"}`, app, shaA, app))
 			e.must(e.move(id, "build"))
-			e.bundles.store("prj_1", app, shaA, "flow-"+id+"-1", digestD)
+			e.bundles.store("prj_1", app, shaA, "flow-"+id+"-1", digest)
 		}
-		e.finish("flow-wi_app_1-1", shaA, webReceipt("app_2", shaA, digestD))
-		e.finish("flow-wi_app_2-1", shaA, webReceipt("app_1", shaA, digestD))
-		e.refused("wi_app_1", "ready", "build", domain.ErrGateSubjectRefused, `is for "prj_1/app_2@`)
-		e.refused("wi_app_2", "ready", "build", domain.ErrGateSubjectRefused, `is for "prj_1/app_1@`)
+		e.finish("flow-wi_app_1-1", shaA, webReceipt("app_2", shaA, digest2))
+		e.finish("flow-wi_app_2-1", shaA, webReceipt("app_1", shaA, digest1))
+		return e
+	}
+
+	t.Run("receipts swapped between items are refused", func(t *testing.T) {
+		e := swapped(t, digestD, digestE)
+		e.refused("wi_app_1", "ready", "build", domain.ErrGateSubjectRefused, "Combine has no build of prj_1/app_1 from job flow-wi_app_1-1")
+		e.refused("wi_app_2", "ready", "build", domain.ErrGateSubjectRefused, "Combine has no build of prj_1/app_2 from job flow-wi_app_2-1")
+	})
+
+	t.Run("the receipt's ref is opaque and never picks the target", func(t *testing.T) {
+		// With identical bytes only the ref differs: each item still gets its
+		// own job's target, which Combine's receipt for that job confirms.
+		e := swapped(t, digestD, digestD)
+		for _, app := range []string{"app_1", "app_2"} {
+			e.must(e.move("wi_"+app, "ready"))
+			g := e.gate("wi_" + app).Subject
+			if g == nil || g.Action["project_id"] != "prj_1" || g.Action["app_id"] != app || g.Action["source_sha"] != shaA || g.Action["digest"] != digestD {
+				t.Fatalf("subject of %s = %+v", app, g)
+			}
+		}
 	})
 
 	t.Run("a build that does not fit the item is refused", func(t *testing.T) {

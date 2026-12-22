@@ -46,7 +46,8 @@ var (
 //     of this item (a rollback).
 //
 // Combine's own receipt decides, not the copy the job returned: without one
-// for exactly this job, app, commit and digest the subject is refused.
+// for exactly this job, app, commit and digest the subject is refused. The ref
+// of the job's receipt is opaque and decides nothing.
 func (a *Adapter) ResolveGateSubject(ctx context.Context, req domain.GateSubjectRequest) (*domain.GateSubject, error) {
 	project, app, channel := req.Params["project_id"], req.Params["app_id"], req.Params["channel"]
 	source, digest := req.Params["source_sha"], req.Params["digest"]
@@ -82,10 +83,6 @@ func (a *Adapter) ResolveGateSubject(ctx context.Context, req domain.GateSubject
 			return nil, refuse("job %s built %s, but the item releases %s", b.JobID, b.Target, target)
 		case source != "" && b.Commit != source:
 			return nil, refuse("job %s built commit %s, but the item releases %s", b.JobID, b.Commit, source)
-		// The ref is never taken apart. It must be the one Nexus gives this
-		// build: two apps can have the same bytes, and so the same digest.
-		case b.Receipt.Ref != target+"@"+b.Commit:
-			return nil, refuse("the receipt of job %s is for %q, not for %s at commit %s", b.JobID, b.Receipt.Ref, target, b.Commit)
 		}
 		source, digest, jobID = b.Commit, b.Receipt.Digest, b.JobID
 	}
