@@ -79,6 +79,15 @@ type WorkItemPatch struct {
 	// ExpectedUpdatedAt, when set, must equal the stored updated_at or
 	// the patch fails with ErrStaleWrite.
 	ExpectedUpdatedAt *time.Time
+	// CurrentStepID moves the item to that step. Workflow code only: never
+	// fill it from a client's item update, which must go through a
+	// transition.
+	CurrentStepID *string
+	// ExpectedStepID, when set, must equal the stored current_step_id or
+	// the patch fails with ErrStaleWrite. With CurrentStepID it makes a
+	// step move a compare-and-swap, so two concurrent moves from the same
+	// step cannot both apply.
+	ExpectedStepID *string
 	// Placement, when non-empty, moves the item between milestones and
 	// buckets and within its group in the same transaction as the other
 	// fields: a placement error rolls the whole patch back.
@@ -129,6 +138,9 @@ func (p *WorkItemPatch) Apply(w *WorkItem) error {
 	}
 	if p.ApprovedCommit != nil {
 		w.ApprovedCommit = *p.ApprovedCommit
+	}
+	if p.CurrentStepID != nil {
+		w.CurrentStepID = *p.CurrentStepID
 	}
 	return nil
 }

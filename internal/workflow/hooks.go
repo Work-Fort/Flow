@@ -437,13 +437,74 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 	return nil
 }
 
+// saveItemFields stores the keys of fields that differ from item.Fields as a
+// fields patch (keys missing from fields are deleted), never by writing the
+// whole item, so that a concurrent write to the item's step or other fields
+// is not lost. item's fields are refreshed from the store; its step is left
+// as the caller loaded it, so a later step move still compares against it.
 func (s *Service) saveItemFields(ctx context.Context, item *domain.WorkItem, fields map[string]any) error {
-	raw, err := json.Marshal(fields)
+	patch, err := fieldsDiff(item.Fields, fields)
 	if err != nil {
-		return fmt.Errorf("marshal work_item fields: %w", err)
+		return err
 	}
-	item.Fields = raw
-	return s.store.UpdateWorkItem(ctx, item)
+	if len(patch) == 0 {
+		return nil
+	}
+	saved, err := s.store.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{FieldsPatch: patch})
+	if err != nil {
+		return err
+	}
+	item.Fields = saved.Fields
+	item.UpdatedAt = saved.UpdatedAt
+	return nil
+}
+
+// fieldsDiff returns the fields patch that turns the fields object before
+// into after: changed and new keys with their values, removed keys as null.
+func fieldsDiff(before json.RawMessage, after map[string]any) (map[string]json.RawMessage, error) {
+	old := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(before)) > 0 && !domain.IsJSONNull(before) {
+		if err := json.Unmarshal(before, &old); err != nil {
+			return nil, fmt.Errorf("decode work_item fields: %w", err)
+		}
+	}
+	patch := map[string]json.RawMessage{}
+	for k, v := range after {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("marshal work_item field %q: %w", k, err)
+		}
+		if prev, ok := old[k]; ok && jsonEqual(prev, raw) {
+			continue
+		}
+		if domain.IsJSONNull(raw) {
+			// A patch null deletes the key: a null value is stored as an
+			// absent key.
+			if _, ok := old[k]; !ok {
+				continue
+			}
+		}
+		patch[k] = raw
+	}
+	for k := range old {
+		if _, ok := after[k]; !ok {
+			patch[k] = json.RawMessage("null")
+		}
+	}
+	return patch, nil
+}
+
+func jsonEqual(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	xb, _ := json.Marshal(x)
+	yb, _ := json.Marshal(y)
+	return bytes.Equal(xb, yb)
 }
 
 func (s *Service) recordHookError(ctx context.Context, item *domain.WorkItem, err error) {

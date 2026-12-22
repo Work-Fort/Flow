@@ -82,7 +82,7 @@ func (s *Store) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 // updates its notifications.
 func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItemPatch) (*domain.WorkItem, error) {
 	var before *domain.WorkItem
-	if p != nil && p.AssignedAgentID != nil {
+	if p != nil && (p.AssignedAgentID != nil || p.CurrentStepID != nil) {
 		before, _ = s.Store.GetWorkItem(ctx, id)
 	}
 	after, err := s.Store.PatchWorkItem(ctx, id, p)
