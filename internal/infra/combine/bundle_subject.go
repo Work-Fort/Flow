@@ -93,9 +93,9 @@ func (a *Adapter) ResolveGateSubject(ctx context.Context, req domain.GateSubject
 	}
 	if !stored {
 		if jobID != "" {
-			return nil, refuse("Combine has no build of %s/%s from job %s with commit %s and digest %s; it was never stored or has been cleaned up", project, app, jobID, source, digest)
+			return nil, refuse("Combine has no build of %s/%s from job %s with commit %s and digest %s; it was never stored, has been cleaned up, or Flow may not see the project", project, app, jobID, source, digest)
 		}
-		return nil, refuse("Combine has no build of %s/%s with commit %s and digest %s; it was never stored or has been cleaned up", project, app, source, digest)
+		return nil, refuse("Combine has no build of %s/%s with commit %s and digest %s; it was never stored, has been cleaned up, or Flow may not see the project", project, app, source, digest)
 	}
 	revision, err := a.bundleRevision(ctx, project, app, channel)
 	if err != nil {
@@ -119,7 +119,8 @@ func (a *Adapter) ResolveGateSubject(ctx context.Context, req domain.GateSubject
 }
 
 // hasBundleBuild reports whether Combine has a receipt for this build of the
-// app, made by jobID unless that is empty.
+// app, made by jobID unless that is empty. Combine answers 404 not_found for an
+// app without builds (its cleanup may have removed them all): not listed either.
 func (a *Adapter) hasBundleBuild(ctx context.Context, project, app, source, digest, jobID string) (bool, error) {
 	token := ""
 	for range maxBundleBuildPages {
@@ -129,7 +130,8 @@ func (a *Adapter) hasBundleBuild(ctx context.Context, project, app, source, dige
 		}
 		var page combinev1.ListWebBundleBuildsResponse
 		path := "/api/v1/bundles/builds/" + url.PathEscape(project) + "/" + url.PathEscape(app) + "?" + q.Encode()
-		if _, err := a.getBundle(ctx, path, "list the builds of "+project+"/"+app, &page, ""); err != nil {
+		none, err := a.getBundle(ctx, path, "list the builds of "+project+"/"+app, &page, "not_found")
+		if err != nil || none {
 			return false, err
 		}
 		for _, b := range page.GetBuilds() {

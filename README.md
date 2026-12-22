@@ -1162,7 +1162,8 @@ A web app bundle release, checked with Combine (`--combine-url`):
 - The build is the item's newest Nexus job with an `output_sink`. It must be
   `done`, for the target and commit the item releases, with a receipt of the sink
   type Flow submitted, and Combine must have a build with that job ID, commit and
-  digest. The receipt's `ref` is opaque and not checked.
+  digest. A build Combine does not list (never stored, or cleaned up) is refused.
+  The receipt's `ref` is opaque and not checked.
 - The subject also holds the revision that is live now, 0 if nothing was ever
   promoted. Without access to it the item cannot enter the gate.
 - To release an already stored build (a rollback), give `source_sha` and `digest`

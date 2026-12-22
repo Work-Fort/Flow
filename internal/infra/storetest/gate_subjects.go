@@ -73,6 +73,10 @@ func (b *bundleServer) start(t *testing.T) *combine.Adapter {
 				all = append(all, map[string]any{"receipt": rc})
 			}
 		}
+		if len(all) == 0 {
+			answerCode(http.StatusNotFound, "not_found")(w)
+			return
+		}
 		from, size := 0, max(b.pageSize, 1)
 		_, _ = fmt.Sscan(r.URL.Query().Get("page_token"), &from)
 		out := map[string]any{}
@@ -428,6 +432,18 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 			{"still running", "is running, not done", domain.ErrGateSubjectRefused, func(*gateEnv) {}},
 			{"another commit than asked for", "but Flow asked for", domain.ErrGateSubjectRefused, func(e *gateEnv) {
 				e.finish("flow-wi_1-1", shaB, webReceipt("app_1", shaB, digestD))
+			}},
+			{"Combine has no builds of the app", "Combine has no build of prj_1/app_1 from job flow-wi_1-1", domain.ErrGateSubjectRefused, func(e *gateEnv) {
+				e.bundles.receipts = nil // 404 not_found, as after a cleanup
+				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
+			}},
+			{"no access to the builds", "Flow has no access", domain.ErrPermissionDenied, func(e *gateEnv) {
+				e.bundles.builds = answerCode(http.StatusForbidden, "forbidden")
+				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
+			}},
+			{"the builds list is down", "HTTP 503", domain.ErrRuntimeUnavailable, func(e *gateEnv) {
+				e.bundles.builds = answerCode(http.StatusServiceUnavailable, "not_found")
+				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
 			}},
 			{"another app", "but the item releases prj_1/app_2", domain.ErrGateSubjectRefused, func(e *gateEnv) {
 				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
