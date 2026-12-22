@@ -291,6 +291,7 @@ type historyResponse struct {
 	TriggeredBy  string    `json:"triggered_by" doc:"Who made the transition: the authenticated caller, or an internal actor"`
 	OnBehalfOf   string    `json:"on_behalf_of,omitempty" doc:"Another actor the client named; not verified"`
 	Reason       string    `json:"reason,omitempty"`
+	Report       string    `json:"report,omitempty" doc:"Markdown report sent with the transition (a worker's hand-in report), redacted of known secret shapes"`
 	Timestamp    time.Time `json:"timestamp"`
 }
 
@@ -372,6 +373,7 @@ type TransitionWorkItemInput struct {
 		ActorAgentID string `json:"actor_agent_id,omitempty" doc:"Only without authentication: the actor. An authenticated caller is always the actor; another name given here is recorded as on_behalf_of."`
 		ActorRoleID  string `json:"actor_role_id,omitempty" doc:"Role guards see as actor.role_id. Ignored unless the authenticated caller holds it."`
 		Reason       string `json:"reason,omitempty" doc:"Reason for transition. Required to close an item without publishing."`
+		Report       string `json:"report,omitempty" doc:"Markdown report sent with the transition, at most 16 KiB (longer is refused with 422). Stored redacted of known secret shapes with the history entry; a hand-in's ready-for-review notice shows it."`
 
 		OverrideWorkCheck bool    `json:"override_work_check,omitempty" doc:"Skip the check that the item's branch has commits, and new ones if it was sent back. Requires a reason; refused for the item's own worker."`
 		OverrideChecks    *string `json:"override_checks,omitempty" doc:"Merge although checks on the approved commit have not passed, do not exist yet or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge."`

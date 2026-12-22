@@ -771,6 +771,30 @@ posted without a ping. GitHub events and workers do not have to be enabled.
 Posting never delays or fails the hand-in. Flow tries three times, then logs a
 warning and records `hand_in_notice_failed` in the audit log.
 
+#### Hand-in reports
+
+Workers send their final report with the hand-in transition, so it is one
+message and cannot be lost when the worker stops:
+
+```
+flow items transition <item-id> --transition trn_df_review --report-file report.md
+```
+
+`--report <text>` and `--report-file <path|->` (stdin) set `report` (Markdown, at
+most 16 KiB; longer is refused with 422) on `POST /v1/items/{id}/transition` and
+the MCP `transition_work_item` tool. Without either flag, `flow items transition`
+reads the file named by `FLOW_REPORT_FILE` (for worker runners): a missing or
+empty file is skipped with one warning on stderr and the transition still goes
+through, and a file over 16 KiB is refused like the flag. MCP has no such
+fallback. Any transition may carry one. Flow redacts
+known secret shapes (the same ones as worker traces: `sfk_`, `flk_`, `ghp_`,
+`github_pat_`, `sk-ant-`, `sk-`, `AKIA`, PEM private keys, JWTs, bearer values)
+before storing it with the transition, never logs it, and returns it in the
+item's history (REST, MCP, `flow items history`, the web UI timeline). Only a
+hand-in's notice shows it, under the usual text and cut at about 3,000 characters
+with a pointer to the full report on the item. `/ui/health` lists `report` in
+`metadata.capabilities`, so clients can check once whether to send it.
+
 ### Nexus jobs
 
 A transition can run a Nexus job (a build, say) and move the item on when it ends. Nexus pushes the job's events

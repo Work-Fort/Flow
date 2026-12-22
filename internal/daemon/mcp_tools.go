@@ -300,6 +300,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("actor_agent_id", mcp.Description("Only without authentication: the actor. An authenticated caller is always the actor; another name given here is recorded as on_behalf_of.")),
 			mcp.WithString("actor_role_id", mcp.Description("Role guards see as actor.role_id. Ignored unless the authenticated caller holds it.")),
 			mcp.WithString("reason", mcp.Description("Reason for transition. Required to close an item without publishing.")),
+			mcp.WithString("report", mcp.Description("Markdown report sent with the transition, at most 16 KiB. Stored redacted with the history entry; a hand-in's ready-for-review notice shows it. Send your final report with the hand-in.")),
 			mcp.WithBoolean("override_work_check", mcp.Description("Skip the check that the item's branch has commits, and new ones if it was sent back. Requires a reason; refused for the item's own worker.")),
 			mcp.WithString("override_checks", mcp.Description("Merge although checks on the approved commit have not passed, do not exist yet or cannot be read. The value is the reason and is kept in the audit log; reason does not count. Needs the same permission as the merge.")),
 		),
@@ -325,6 +326,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				ActorAgentID: actorAgentID,
 				ActorRoleID:  actorRoleID,
 				Reason:       reason,
+				Report:       req.GetString("report", ""),
 
 				OverrideWorkCheck: req.GetBool("override_work_check", false),
 				OverrideChecks:    overrideChecks,

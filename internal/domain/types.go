@@ -224,9 +224,12 @@ type TransitionHistory struct {
 	// internal actor such as "system:nexus".
 	TriggeredBy string `json:"triggered_by"`
 	// OnBehalfOf is another name the client gave for the actor, unverified.
-	OnBehalfOf string    `json:"on_behalf_of,omitempty"`
-	Reason     string    `json:"reason,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
+	OnBehalfOf string `json:"on_behalf_of,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	// Report is the Markdown report the client sent with the transition (a
+	// worker's hand-in report), redacted of known secret shapes.
+	Report    string    `json:"report,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 type Approval struct {

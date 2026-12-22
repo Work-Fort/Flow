@@ -55,6 +55,8 @@ export interface WorkItemHistoryEntry {
   /** Another actor the client named; not verified. */
   on_behalf_of?: string;
   reason?: string;
+  /** Markdown report sent with the transition (a worker's hand-in report), redacted. */
+  report?: string;
   timestamp: string;
 }
 

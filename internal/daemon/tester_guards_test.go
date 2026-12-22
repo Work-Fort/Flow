@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -192,11 +193,15 @@ func TestRequirePolicy(t *testing.T) {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 		var got struct {
-			Status   string          `json:"status"`
-			Metadata map[string]bool `json:"metadata"`
+			Status   string `json:"status"`
+			Metadata struct {
+				PolicyRequired bool     `json:"policy_required"`
+				PolicyActive   bool     `json:"policy_active"`
+				Capabilities   []string `json:"capabilities"`
+			} `json:"metadata"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Status != status ||
-			!got.Metadata["policy_required"] || got.Metadata["policy_active"] != active {
+			!got.Metadata.PolicyRequired || got.Metadata.PolicyActive != active || !slices.Contains(got.Metadata.Capabilities, "report") {
 			t.Fatalf("/ui/health = %d %s", w.Code, w.Body)
 		}
 	}
