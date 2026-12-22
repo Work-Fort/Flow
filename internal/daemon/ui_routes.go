@@ -74,12 +74,21 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		}
 		return body
 	}
+	// capabilities lets clients check once what this Flow accepts; "report":
+	// transitions carry a report (see TransitionWorkItemInput).
+	capabilities := func() *structpb.Value {
+		return structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{
+			structpb.NewStringValue("report"),
+		}})
+	}
 	policyMetadata := func(active bool) *structpb.Struct {
 		return &structpb.Struct{Fields: map[string]*structpb.Value{
 			"policy_required": structpb.NewBoolValue(true), "policy_active": structpb.NewBoolValue(active),
+			"capabilities": capabilities(),
 		}}
 	}
 	required := authz != nil && authz.required
+	m.Metadata = &structpb.Struct{Fields: map[string]*structpb.Value{"capabilities": capabilities()}}
 	if required {
 		m.Metadata = policyMetadata(true)
 	}

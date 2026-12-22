@@ -138,6 +138,10 @@ type TransitionRequest struct {
 	// authenticated caller holds it (see guardRole).
 	ActorRoleID string
 	Reason      string
+	// Report is an optional Markdown report sent with the transition, at most
+	// MaxReportBytes. It is stored redacted with the history entry, and a
+	// hand-in's ready-for-review notice shows it.
+	Report string
 	// Authorize, when set, is called with any extra capability the chosen
 	// transition requires beyond work_item:write (currently MergeCapability
 	// for transitions carrying a merge_pr hook). A non-nil error aborts the
@@ -259,6 +263,7 @@ func newID(prefix string) string {
 //   - domain.ErrInvalidTransition if the transition ID is unknown or the item
 //     is not currently at the transition's from-step
 //   - domain.ErrGuardDenied if the transition guard expression evaluates false
+//   - ErrReportTooLarge if the report is over MaxReportBytes
 //   - domain.ErrInvalidGuard if the guard expression is malformed
 //   - domain.ErrHandInRefused if the transition requires commits and the item's
 //     branch has none, or none since it was sent back
@@ -267,6 +272,10 @@ func newID(prefix string) string {
 //   - domain.ErrGateRequiresApproval if the item is at a gate and the transition
 //     is not marked close_without_publishing (see authorizeClose for those)
 func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*domain.WorkItem, error) {
+	report, err := CleanReport(req.Report)
+	if err != nil {
+		return nil, err
+	}
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
 		return nil, err
@@ -423,6 +432,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		TriggeredBy:  actor,
 		OnBehalfOf:   onBehalfOf(actor, req.ActorAgentID),
 		Reason:       req.Reason,
+		Report:       report,
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
 		return nil, err

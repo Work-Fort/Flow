@@ -4,6 +4,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,13 +139,18 @@ func TestTesterGuards_RequirePolicy(t *testing.T) {
 	policyActive := func() bool {
 		t.Helper()
 		var m struct {
-			Metadata map[string]bool `json:"metadata"`
+			Metadata struct {
+				PolicyRequired bool     `json:"policy_required"`
+				PolicyActive   bool     `json:"policy_active"`
+				Capabilities   []string `json:"capabilities"`
+			} `json:"metadata"`
 		}
 		// The e2e binary may have no UI built (503); the manifest is served anyway.
-		if _, raw, err := boss.GetJSON("/ui/health", nil); err != nil || json.Unmarshal(raw, &m) != nil || !m.Metadata["policy_required"] {
+		if _, raw, err := boss.GetJSON("/ui/health", nil); err != nil || json.Unmarshal(raw, &m) != nil || !m.Metadata.PolicyRequired ||
+			!slices.Contains(m.Metadata.Capabilities, "report") {
 			t.Fatalf("/ui/health: %s %v", raw, err)
 		}
-		return m.Metadata["policy_active"]
+		return m.Metadata.PolicyActive
 	}
 	if policyActive() {
 		t.Fatal("a policy is active before the import")

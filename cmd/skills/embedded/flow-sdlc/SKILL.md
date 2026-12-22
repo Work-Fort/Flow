@@ -42,6 +42,8 @@ Other templates opt in with an integration hook on the transition: adapter `comb
 
 After a hand-in, including one that skipped the check, Flow posts `@<lead> 📥 <item-id> (<title>) is ready for review. Branch: <combine_branch>.` to the project channel. Workers do not need to announce it themselves. Each hand-in after rework is announced again; a refused one is not.
 
+Send your final report with the hand-in, not as a separate comment: `flow items transition <item-id> --transition trn_df_review --report-file report.md` (or `--report "<text>"`, or `--report-file -` for stdin). The report is Markdown, at most 16 KiB; Flow redacts known secret shapes, keeps it on the item's history (`flow items history <item-id>`) and shows it under the notice, cut at about 3,000 characters.
+
 - Who is pinged: `notify_mentions` in the instance's `runtime` config (a handle or a list). Unset: the notice is posted without a ping.
 - Where: `notify_channel` in the `runtime` config, then the `chat` config's channel, the repository name, the project name. In local mode set up from a seed, `general` replaces the last two.
 - The item fields `notify_channel` and `notify_mentions` override both for one item; `"notify_mentions": []` pings nobody.

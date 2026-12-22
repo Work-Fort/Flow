@@ -37,6 +37,8 @@ func mapDomainErr(err error) error {
 	// itself being missing or forbidden.
 	case errors.Is(err, domain.ErrHookFailed):
 		return huma.NewError(http.StatusBadGateway, err.Error())
+	case errors.Is(err, workflow.ErrReportTooLarge):
+		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, workflow.ErrAttachmentTooLarge):
 		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, domain.ErrHandInRefused):
@@ -210,7 +212,7 @@ func callerAuthMethod(ctx context.Context) string {
 func historyToResponse(h *domain.TransitionHistory) historyResponse {
 	return historyResponse{
 		ID: h.ID, WorkItemID: h.WorkItemID, FromStepID: h.FromStepID, ToStepID: h.ToStepID,
-		TransitionID: h.TransitionID, TriggeredBy: h.TriggeredBy, OnBehalfOf: h.OnBehalfOf, Reason: h.Reason,
+		TransitionID: h.TransitionID, TriggeredBy: h.TriggeredBy, OnBehalfOf: h.OnBehalfOf, Reason: h.Reason, Report: h.Report,
 		Timestamp: h.Timestamp,
 	}
 }
@@ -1193,6 +1195,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			ActorAgentID: named,
 			ActorRoleID:  input.Body.ActorRoleID,
 			Reason:       input.Body.Reason,
+			Report:       input.Body.Report,
 
 			OverrideWorkCheck: input.Body.OverrideWorkCheck,
 			OverrideChecks:    input.Body.OverrideChecks,

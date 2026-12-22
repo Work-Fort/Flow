@@ -4,6 +4,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +51,9 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 	if branch := cleanText(trimBranch(stringField(item.Fields, "combine_branch")), 200); branch != "" {
 		text += fmt.Sprintf(" Branch: %s.", branch)
 	}
+	if h.Report != "" {
+		text += "\n\n" + reportExcerpt(h.Report, item.ID)
+	}
 	// The key is per hand-in: a retry whose first post did arrive is dropped,
 	// while handing in again after rework is announced again.
 	notice := domain.ChatNotice{
@@ -83,4 +87,24 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 			"error":                 truncate(err.Error(), 400),
 		}),
 	})
+}
+
+// handInReportChars is about how much of a hand-in report the chat notice
+// shows; the full report stays on the item's history.
+const handInReportChars = 3000
+
+// reportExcerpt is report (already redacted) cut to about handInReportChars
+// characters, at a line end where one is near, pointing to the full report on
+// item itemID when cut.
+func reportExcerpt(report, itemID string) string {
+	report = strings.TrimSpace(report)
+	runes := []rune(report)
+	if len(runes) <= handInReportChars {
+		return report
+	}
+	cut := string(runes[:handInReportChars])
+	if i := strings.LastIndexByte(cut, '\n'); i > len(cut)*4/5 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " \t\n") + "\n\n… (full report on the item: " + itemID + ")"
 }

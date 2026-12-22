@@ -493,6 +493,13 @@ export function WorkItemActivity(props: Props) {
               {t.on_behalf_of ? ` (on behalf of ${who(t.on_behalf_of)})` : ''}
               {t.reason ? ` — ${t.reason}` : ''}
             </span>
+            <Show when={t.report}>
+              {(r) => (
+                <div data-timeline="transition-report">
+                  <Markdown text={r()} compact />
+                </div>
+              )}
+            </Show>
           </void-row-text>
           <span data-void-type="caption">
             <time datetime={t.timestamp} title={t.timestamp}>{formatDateTime(t.timestamp)}</time>

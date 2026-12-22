@@ -3,10 +3,12 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +56,7 @@ type historyVM struct {
 	TriggeredBy  string    `json:"triggered_by"`
 	OnBehalfOf   string    `json:"on_behalf_of,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
+	Report       string    `json:"report,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 }
 
@@ -318,7 +321,7 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
-	var transitionID, agentID, roleID, reason, overrideChecks string
+	var transitionID, agentID, roleID, reason, overrideChecks, report, reportFile string
 	var overrideWorkCheck bool
 	cmd := &cobra.Command{
 		Use:   "transition <item-id>",
@@ -334,6 +337,26 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 			}
 			if reason != "" {
 				payload["reason"] = reason
+			}
+			if report != "" && reportFile != "" {
+				return errors.New("give the report once: --report or --report-file")
+			}
+			if reportFile != "" {
+				body, err := commentBody(c, nil, "", reportFile)
+				if err != nil {
+					return fmt.Errorf("read --report-file: %w", err)
+				}
+				report = body
+			}
+			if report == "" && reportFile == "" {
+				body, err := reportFromEnv(c)
+				if err != nil {
+					return err
+				}
+				report = body
+			}
+			if strings.TrimSpace(report) != "" {
+				payload["report"] = report
 			}
 			if overrideWorkCheck {
 				payload["override_work_check"] = true
@@ -361,6 +384,8 @@ func newItemsTransitionCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&agentID, "agent-id", "", "Actor when the daemon has no authentication; otherwise you are the actor and another name is recorded as on behalf of")
 	cmd.Flags().StringVar(&roleID, "role-id", "", "Role for guards on actor.role_id; ignored unless you hold it")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for transition (required to close an item without publishing)")
+	cmd.Flags().StringVar(&report, "report", "", "Markdown report to send with the transition, at most 16 KiB (workers: your final report, with the hand-in)")
+	cmd.Flags().StringVar(&reportFile, "report-file", "", "Read the report from a `path`, or from stdin with - (without --report or --report-file, the file named by FLOW_REPORT_FILE is read)")
 	cmd.Flags().BoolVar(&overrideWorkCheck, "override-work-check", false, "Skip the check that the item's branch has commits, and new ones if it was sent back (requires --reason; refused for the item's own worker)")
 	cmd.Flags().StringVar(&overrideChecks, "override-checks", "", "Merge although checks have not passed, do not exist yet or cannot be read; the value is the `reason`, kept in the audit log (--reason does not count)")
 	_ = cmd.MarkFlagRequired("transition")
@@ -387,11 +412,22 @@ func newItemsHistoryCmd(opts *cliOptions) *cobra.Command {
 			}
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintln(tw, "TIMESTAMP\tTRANSITION\tFROM -> TO\tBY\tREASON")
+			var reports []historyVM
 			for _, h := range items {
 				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s -> %s\t%s\t%s\n",
 					h.Timestamp.Format(time.RFC3339), h.TransitionID, h.FromStepID, h.ToStepID, actorLabel(h.TriggeredBy, h.OnBehalfOf), oneLine(h.Reason, 40))
+				if strings.TrimSpace(h.Report) != "" {
+					reports = append(reports, h)
+				}
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			for _, h := range reports {
+				_, _ = fmt.Fprintf(c.OutOrStdout(), "\nReport with %s (%s, %s):\n%s\n",
+					h.TransitionID, actorLabel(h.TriggeredBy, h.OnBehalfOf), h.Timestamp.Format(time.RFC3339), strings.TrimRight(h.Report, "\n"))
+			}
+			return nil
 		},
 	}
 }
@@ -844,4 +880,30 @@ func stringsTitle(s string) string {
 		return ""
 	}
 	return string(s[0]-('a'-'A')) + s[1:]
+}
+
+// maxReportBytes is the largest report Flow accepts with a transition.
+const maxReportBytes = 16 << 10
+
+// reportFromEnv reads the report from the file FLOW_REPORT_FILE names, the
+// fallback when neither --report nor --report-file is given. A missing or
+// empty file is skipped with a warning, so the transition still goes through;
+// a file over 16 KiB is refused, as Flow refuses it.
+func reportFromEnv(c *cobra.Command) (string, error) {
+	path := os.Getenv("FLOW_REPORT_FILE")
+	if path == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(path)
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(c.ErrOrStderr(), "warning: FLOW_REPORT_FILE %s not read (%v); transitioning without a report\n", path, err)
+		return "", nil
+	case strings.TrimSpace(string(b)) == "":
+		_, _ = fmt.Fprintf(c.ErrOrStderr(), "warning: FLOW_REPORT_FILE %s is empty; transitioning without a report\n", path)
+		return "", nil
+	case len(b) > maxReportBytes:
+		return "", fmt.Errorf("FLOW_REPORT_FILE %s is %d bytes; a report is at most 16 KiB", path, len(b))
+	}
+	return string(b), nil
 }

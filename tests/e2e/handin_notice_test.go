@@ -91,3 +91,64 @@ func TestHandInNotice_PingsLead(t *testing.T) {
 		t.Fatalf("messages = %d, want 2", n)
 	}
 }
+
+// TestHandInNotice_Report hands an item in with a report: the report is
+// redacted, kept on the history and shown under the ready-for-review notice.
+// A transition without a report is unchanged, and one over 16 KiB is refused.
+func TestHandInNotice_Report(t *testing.T) {
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/w", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs("--combine-url", combine.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user"))
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "report",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "combine", "config": map[string]any{"repo": "app"}},
+			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master"}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "Add retries", "fields": map[string]any{"combine_branch": "feat/w"},
+	}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start") // no report: unchanged
+
+	tooLarge := strings.Repeat("a", 16<<10+1)
+	if status, body, _ := c.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "trn_df_review", "report": tooLarge}, nil); status != http.StatusUnprocessableEntity {
+		t.Fatalf("over-size report: status=%d body=%.200s", status, body)
+	}
+
+	report := "## Report\n\n- tests pass\n- token sfk_abcdefghijkl was used"
+	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "trn_df_review", "report": report}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("hand-in: status=%d body=%s err=%v", status, body, err)
+	}
+	redacted := "## Report\n\n- tests pass\n- token [REDACTED:sharkfin_key] was used"
+
+	eventually(t, "hand-in notice", func() bool { return len(env.Sharkfin.Messages()) == 1 })
+	want := "📥 " + item.ID + " (Add retries) is ready for review. Branch: feat/w.\n\n" + redacted
+	if msgs := env.Sharkfin.Messages(); msgs[0].Body != want {
+		t.Fatalf("notice = %q, want %q", msgs[0].Body, want)
+	}
+
+	var hist []struct {
+		TransitionID string  `json:"transition_id"`
+		Report       *string `json:"report"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+item.ID+"/history", &hist); err != nil || status != http.StatusOK {
+		t.Fatalf("history: status=%d body=%s err=%v", status, body, err)
+	}
+	if len(hist) != 2 || hist[0].TransitionID != "trn_df_start" || hist[0].Report != nil ||
+		hist[1].TransitionID != "trn_df_review" || hist[1].Report == nil || *hist[1].Report != redacted {
+		t.Fatalf("history = %+v", hist)
+	}
+}
