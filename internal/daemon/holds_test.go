@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -18,6 +19,15 @@ import (
 
 func newHoldTest(t *testing.T) (*HoldControl, domain.Store) {
 	t.Helper()
+	return newHoldTestWith(t, dirFunc(func(context.Context) ([]domain.Principal, error) {
+		return []domain.Principal{{Principal: "agent-x", Kind: "agent"}}, nil
+	}))
+}
+
+// newHoldTestWith uses dir as Hive's directory (nil: none). Its store has
+// an instance whose workers run as flow-worker, routed by flow-router.
+func newHoldTestWith(t *testing.T, dir domain.PrincipalDirectory) (*HoldControl, domain.Store) {
+	t.Helper()
 	store, err := sqlite.Open("")
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +35,7 @@ func newHoldTest(t *testing.T) (*HoldControl, domain.Store) {
 	t.Cleanup(func() { _ = store.Close() })
 	pol, err := policy.Parse([]byte(`{
 		"flow": [
-			{"project": "*", "principals": ["alice", "adjutant", "agent-x", "mallory-svc"], "capabilities": ["agent_control:hold", "agent_control:release", "agent_control:read"]},
+			{"project": "*", "principals": ["alice", "adjutant", "agent-x", "mallory-svc", "flow-worker", "flow-router"], "capabilities": ["agent_control:hold", "agent_control:release", "agent_control:read"]},
 			{"project": "*", "principals": ["adjutant"], "capabilities": ["agent_control:delegate"]},
 			{"project": "*", "principals": ["bob"], "capabilities": ["agent_control:read"]},
 		]
@@ -34,7 +44,21 @@ func newHoldTest(t *testing.T) (*HoldControl, domain.Store) {
 		t.Fatal(err)
 	}
 	authz := NewAuthzService(store, fixedPolicy{pol})
+	ctx := context.Background()
+	if err := workflow.SeedBuiltinTemplates(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateInstance(ctx, &domain.WorkflowInstance{
+		ID: "ins_hold", TemplateID: workflow.BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1, TeamID: "team_1", Name: "sdlc",
+		IntegrationConfigs: []domain.IntegrationConfig{{ID: "ic_hold_rt", InstanceID: "ins_hold", AdapterType: workflow.RuntimeAdapterType,
+			Config: json.RawMessage(`{"worker_identity":["flow-worker"],"routing_agent":"flow-router"}`)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	names := newReservedNames([]string{"adjutant", "mallory-svc"})
+	if dir != nil {
+		names.setDirectory(dir)
+	}
 	return NewHoldControl(workflow.New(store, nil), authz, names), store
 }
 
@@ -110,6 +134,9 @@ func TestHolds_PeopleOnly(t *testing.T) {
 		"service key":               as("mallory-svc", viaKey),
 		"mtls service":              as("mallory-svc", func(id *flowauth.Identity) { id.AuthMethod = "mtls" }),
 		"bot":                       as("bot_flow", viaKey),
+		"worker key":                as("flow-worker", viaKey),
+		"worker token":              as("flow-worker"),
+		"routing agent key":         as("flow-router", viaKey),
 		"person without permission": as("bob"),
 		"anonymous":                 context.Background(),
 	} {
@@ -133,6 +160,49 @@ func TestHolds_PeopleOnly(t *testing.T) {
 	}
 	if _, err := hc.Release(as("agent-x", asAgent), h.GetHoldId(), &flowv1.ReleaseHoldRequest{Generation: 1}); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Errorf("agent Release = %v, want permission denied", err)
+	}
+	// Workers can't hold or release one another, or themselves.
+	wh, _, err := hc.Create(as("alice"), &flowv1.CreateHoldRequest{TargetKind: "worker", TargetId: "wkr_wi_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := hc.Create(as("flow-worker", viaKey), &flowv1.CreateHoldRequest{TargetKind: "worker", TargetId: "wkr_wi_2"}); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("worker holding another worker = %v, want permission denied", err)
+	}
+	if _, err := hc.Release(as("flow-worker", viaKey), wh.GetHoldId(), &flowv1.ReleaseHoldRequest{Generation: 1}); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("worker Release = %v, want permission denied", err)
+	}
+	if wh.GetOrigin() != domain.HoldOriginFlow {
+		t.Errorf("origin = %q, want flow", wh.GetOrigin())
+	}
+}
+
+// Until Hive's agent list has loaded once, a key caller can't be told from
+// an agent: holding and releasing answer "try again"; OIDC people go ahead.
+func TestHolds_KeyCallerBeforeAgentsLoad(t *testing.T) {
+	for name, dir := range map[string]domain.PrincipalDirectory{
+		"no Hive": nil,
+		"Hive down": dirFunc(func(context.Context) ([]domain.Principal, error) {
+			return nil, errors.New("down")
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			hc, _ := newHoldTestWith(t, dir)
+			req := &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-y"}
+			if _, _, err := hc.Create(as("agent-x", viaKey), req); !errors.Is(err, errHoldCallerUnknown) {
+				t.Errorf("key Create = %v, want caller unknown", err)
+			}
+			h, _, err := hc.Create(as("alice"), req)
+			if err != nil {
+				t.Fatalf("OIDC Create = %v", err)
+			}
+			if _, err := hc.Release(as("alice", viaKey), h.GetHoldId(), &flowv1.ReleaseHoldRequest{Generation: 1}); !errors.Is(err, errHoldCallerUnknown) {
+				t.Errorf("key Release = %v, want caller unknown", err)
+			}
+			if _, err := hc.Release(as("alice"), h.GetHoldId(), &flowv1.ReleaseHoldRequest{Generation: 1}); err != nil {
+				t.Errorf("OIDC Release = %v", err)
+			}
+		})
 	}
 }
 

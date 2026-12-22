@@ -28,6 +28,12 @@ const (
 // errHoldForbidden is every refused hold request.
 var errHoldForbidden = fmt.Errorf("%w: forbidden", domain.ErrPermissionDenied)
 
+// errHoldCallerUnknown refuses a key caller to hold or release while Flow
+// cannot yet tell a person from an agent (Hive's agent list never loaded).
+var errHoldCallerUnknown = errors.New(holdCallerUnknownMsg)
+
+const holdCallerUnknownMsg = "Flow can't check yet whether this caller is a person; try again"
+
 // HoldControl authorizes and runs hold requests for REST and MCP. Holding and
 // releasing are for people only: agents and services are always refused,
 // whatever the policy grants them, unless a service with
@@ -61,10 +67,31 @@ func (c *HoldControl) callerKind(ctx context.Context, id flowauth.Identity) stri
 	return holdKindUser
 }
 
+// personKnown reports whether a caller classified as a person is surely one.
+// OIDC says so itself; any other caller (an API key under a plain name) is a
+// person only once Hive's agent list has loaded at least once.
+func (c *HoldControl) personKnown(ctx context.Context, id flowauth.Identity) bool {
+	if id.AuthMethod == "oidc" {
+		return true
+	}
+	return c.names.agentsLoaded(ctx)
+}
+
 func (c *HoldControl) reserved(ctx context.Context, name string) bool {
 	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
 	if strings.HasPrefix(name, "bot_") || strings.HasPrefix(name, "system:") {
 		return true
+	}
+	if c.svc != nil {
+		// Workers can never hold or release, whatever Hive says. When the
+		// instances can't be read, nobody counts as a person.
+		workers, err := c.svc.WorkerNames(ctx)
+		if err != nil || containsFold(workers, name) {
+			return true
+		}
 	}
 	return c.names != nil && c.names.isReserved(ctx, name)
 }
@@ -107,6 +134,9 @@ func (c *HoldControl) actors(ctx context.Context, capability, kind, targetID str
 	if callerKind == holdKindUser {
 		if named && !sameActor(id, ref) {
 			return actor, delegate, errHoldForbidden // only a delegate names someone else
+		}
+		if !c.personKnown(ctx, id) {
+			return actor, delegate, errHoldCallerUnknown
 		}
 		if err := c.authorize(ctx, capability, target); err != nil {
 			return actor, delegate, err
@@ -256,8 +286,7 @@ func deliveryProto(d domain.HoldDelivery) *flowv1.HoldDelivery {
 	return p
 }
 
-// holdProto converts a stored hold. Origin is kept in the database until
-// Proto's Hold carries it.
+// holdProto converts a stored hold.
 func holdProto(h *domain.Hold) *flowv1.Hold {
 	if h == nil {
 		return nil
@@ -268,7 +297,7 @@ func holdProto(h *domain.Hold) *flowv1.Hold {
 		State:  h.State, Actor: actorProto(h.Actor), Delegate: actorProto(h.Delegate), Reason: h.Reason,
 		CreatedAt: timestamppb.New(h.CreatedAt), UpdatedAt: timestamppb.New(h.UpdatedAt),
 		ReleasedBy: actorProto(h.ReleasedBy), ReleasedDelegate: actorProto(h.ReleasedDelegate),
-		Runner: deliveryProto(h.Runner), Vm: deliveryProto(h.VM),
+		Runner: deliveryProto(h.Runner), Vm: deliveryProto(h.VM), Origin: h.Origin,
 	}
 	if h.ReleasedAt != nil {
 		p.ReleasedAt = timestamppb.New(*h.ReleasedAt)

@@ -14,6 +14,7 @@ type holdBody struct {
 	HoldID     string `json:"hold_id"`
 	Generation uint32 `json:"generation"`
 	State      string `json:"state"`
+	Origin     string `json:"origin"`
 	Target     struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
@@ -61,7 +62,7 @@ func TestHolds_REST(t *testing.T) {
 
 	create := map[string]any{"target_kind": "worker", "target_id": "wkr_wi_073f0387", "reason": "look at it"}
 	h := decodeHold(t, expectStatus(t, env, "alice creates", alice, "POST", "/v1/holds", create, http.StatusCreated))
-	if h.HoldID == "" || h.Generation != 1 || h.State != "accepted" || h.Target.Kind != "worker" || h.Target.ID != "wkr_wi_073f0387" || h.Actor.Username != "alice" {
+	if h.HoldID == "" || h.Generation != 1 || h.State != "accepted" || h.Target.Kind != "worker" || h.Target.ID != "wkr_wi_073f0387" || h.Actor.Username != "alice" || h.Origin != "flow" {
 		t.Fatalf("created hold = %+v", h)
 	}
 	again := decodeHold(t, expectStatus(t, env, "alice creates again", alice, "POST", "/v1/holds", create, http.StatusOK))

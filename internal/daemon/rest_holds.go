@@ -96,6 +96,8 @@ func answerHoldError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, errHoldCallerUnknown):
+		writeProblem(w, http.StatusServiceUnavailable, holdCallerUnknownMsg)
 	case errors.Is(err, domain.ErrPermissionDenied):
 		writeProblem(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation):

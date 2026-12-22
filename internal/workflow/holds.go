@@ -111,3 +111,34 @@ func (s *Service) recordHoldAudit(ctx context.Context, e domain.AuditEvent, h *d
 	}
 	s.recordAudit(ctx, inst, e)
 }
+
+// WorkerNames lists every instance's runtime worker_identity and
+// routing_agent: the names workers run as. Holds count them as agents
+// whatever Hive says.
+func (s *Service) WorkerNames(ctx context.Context) ([]string, error) {
+	list, err := s.store.ListInstances(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, li := range list {
+		// The list leaves out integration configs.
+		inst, err := s.store.GetInstance(ctx, li.ID)
+		if err != nil {
+			return nil, err
+		}
+		cfg, ok := runtimeConfig(inst)
+		if !ok {
+			continue
+		}
+		for _, n := range cfg.WorkerIdentity {
+			if n = strings.TrimSpace(n); n != "" {
+				names = append(names, n)
+			}
+		}
+		if n := strings.TrimSpace(cfg.RoutingAgent); n != "" {
+			names = append(names, n)
+		}
+	}
+	return names, nil
+}

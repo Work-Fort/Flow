@@ -1551,7 +1551,8 @@ For now creating a hold only records it in state `accepted`; suppressing and
 delivering it come later. Holds are never deleted. Each new hold of a target
 gets the next `generation`, which is never reused. Every create and release is
 audited (`hold_created`, `hold_released`) with the actor and delegate. A hold
-stores no prompts and no secrets.
+stores no prompts and no secrets. `origin` says who created it (`flow` for
+Flow's own API, `nexus` later).
 
 Bodies are `workfort.flow.v1` messages as ProtoJSON (`Hold`,
 `CreateHoldRequest`, `ReleaseHoldRequest`, `ActiveHoldResponse`,
@@ -1568,8 +1569,12 @@ Permissions:
 
 - `agent_control:hold`, `agent_control:release`: people only. Agents and
   services are always refused, whatever the policy grants them, and so is the
-  target's own key. A person holding an API key under their own name counts as a
-  person.
+  target's own key. Every instance's runtime `worker_identity` and
+  `routing_agent` names count as agents whatever Hive says, so workers never hold
+  or release. A person holding an API key under their own name counts as a person
+  only once Hive's agent list has loaded at least once; until then Flow answers
+  `503` ("Flow can't check yet whether this caller is a person; try again"). OIDC
+  people are not affected.
 - `agent_control:delegate`: a service may pass `actor` (the person it acts for).
   Flow checks the actor's own `hold` or `release` permission again, refuses an
   agent or service as the actor, and records both the actor and the delegate.
