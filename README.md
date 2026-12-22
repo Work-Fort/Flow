@@ -1164,6 +1164,15 @@ A web app bundle release, checked with Combine (`--combine-url`):
   type Flow submitted, and Combine must have a build with that job ID, commit and
   digest. A build Combine does not list (never stored, or cleaned up) is refused.
   The receipt's `ref` is opaque and not checked.
+- Submit the build by commit: job ID, target and commit come from the job Flow
+  submitted, so its `build.ref` must be a full lowercase commit SHA, and Nexus must
+  report that same commit. A build of a branch, tag or short SHA is refused. The
+  hook's `job` can pass the item's head with `"ref": "{{field.published_commit}}"`
+  (what Flow last published, also on the publishing transition itself),
+  `{{field.github_pr_head_sha}}` (the pull request's head) or
+  `{{field.github_pr_merge_sha}}` (after the merge). A rule that creates a build
+  item can copy one: `"fields": {"ref": "{{item.fields.github_pr_merge_sha}}"}`, with
+  `"ref": "{{field.ref}}"` in the job.
 - The subject also holds the revision that is live now, 0 if nothing was ever
   promoted. Without access to it the item cannot enter the gate.
 - To release an already stored build (a rollback), give `source_sha` and `digest`

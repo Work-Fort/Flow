@@ -145,13 +145,13 @@ func (g *GateSubject) ComputeDigest() string {
 // SinkBuild is a finished Nexus job of an item whose outputs went to an
 // output sink: what Flow submitted and what the job returned.
 type SinkBuild struct {
-	JobID string
-	// SinkType and Target are what Flow submitted.
+	// JobID, SinkType, Target and Commit (build.ref, a full commit SHA) are
+	// what Flow submitted, never what the job or its receipt says.
+	JobID    string
 	SinkType string
 	Target   string
-	// Commit is the commit the job built.
-	Commit  string
-	Receipt NexusSinkReceipt
+	Commit   string
+	Receipt  NexusSinkReceipt
 }
 
 // GateSubjectRequest is what a resolver turns into a subject.

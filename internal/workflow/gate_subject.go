@@ -163,7 +163,9 @@ func jobSink(j *domain.NexusJob) (*nexusv1.JobOutputSink, string, error) {
 
 // latestSinkBuild returns the newest job Flow submitted for item that has an
 // output sink, if it ended well and its receipt fits what Flow submitted. An
-// older job never stands in for a newer one that failed or still runs.
+// older job never stands in for a newer one that failed or still runs. Job ID,
+// target and commit are those Flow submitted, so the build must have been
+// submitted by commit; what Nexus and the receipt say can only refuse it.
 func (s *Service) latestSinkBuild(ctx context.Context, item *domain.WorkItem) (*domain.SinkBuild, error) {
 	jobs, err := s.store.ListNexusJobsByWorkItem(ctx, item.ID)
 	if err != nil {
@@ -187,6 +189,9 @@ func (s *Service) latestSinkBuild(ctx context.Context, item *domain.WorkItem) (*
 	if job == nil {
 		return nil, subjectRefused("Flow submitted no build with an output sink for this item, so there is no receipt")
 	}
+	if !fullSHA.MatchString(ref) {
+		return nil, subjectRefused("job %s was submitted with build.ref %q, which is not a full lowercase commit SHA; submit the build by commit", job.JobID, ref)
+	}
 	// The events may have come in another order, or not at all.
 	if (job.SinkReceipt == nil || job.Commit == "") && !nexusJobUnsubmitted(job.State) && s.nexus != nil {
 		st, err := s.nexus.client.GetJob(ctx, job.JobID)
@@ -207,12 +212,12 @@ func (s *Service) latestSinkBuild(ctx context.Context, item *domain.WorkItem) (*
 		return nil, subjectRefused("the receipt of job %s is from a %q sink, but Flow asked for %q", job.JobID, r.Type, sink.GetType())
 	case !sha256Hex.MatchString(r.Digest):
 		return nil, subjectRefused("the receipt of job %s has no valid digest", job.JobID)
-	case !fullSHA.MatchString(job.Commit):
+	case job.Commit == "":
 		return nil, subjectRefused("Nexus did not report the commit job %s built", job.JobID)
-	case fullSHA.MatchString(ref) && ref != job.Commit:
+	case job.Commit != ref:
 		return nil, subjectRefused("job %s built commit %s, but Flow asked for %s", job.JobID, job.Commit, ref)
 	}
-	return &domain.SinkBuild{JobID: job.JobID, SinkType: sink.GetType(), Target: sink.GetTarget(), Commit: job.Commit, Receipt: *r}, nil
+	return &domain.SinkBuild{JobID: job.JobID, SinkType: sink.GetType(), Target: sink.GetTarget(), Commit: ref, Receipt: *r}, nil
 }
 
 // currentSubject returns what approvals of w at step are for, or nil if the

@@ -69,11 +69,11 @@ func TestGateSubject_BuildToApproval(t *testing.T) {
 			{"id": p("pass"), "key": "pass", "name": "Pass", "from_step_id": p("gate"), "to_step_id": p("done")},
 		},
 		"integration_hooks": []map[string]any{{"id": p("hook"), "transition_id": p("start"), "event": "transition", "adapter_type": "nexus", "action": "submit_job",
-			"config": map[string]any{"job": map[string]any{"owner": "agent:builder", "build": map[string]any{"profile": "web", "repo": "app", "ref": "main"},
+			"config": map[string]any{"job": map[string]any{"owner": "agent:builder", "build": map[string]any{"profile": "web", "repo": "app", "ref": "{{field.published_commit}}"},
 				"output_sink": map[string]any{"type": "web-bundle", "target": "prj_1/{{field.app}}", "output_names": []string{"dist"}}}}}},
 	}, nil))
 	must(http.StatusCreated)(c.PostJSON("/v1/instances", map[string]any{"template_id": tpl, "team_id": "team-eng", "name": "gate-subject"}, &made))
-	must(http.StatusCreated)(c.PostJSON("/v1/instances/"+made.ID+"/items", map[string]any{"title": "Release", "fields": map[string]any{"app": "app_1"}}, &made))
+	must(http.StatusCreated)(c.PostJSON("/v1/instances/"+made.ID+"/items", map[string]any{"title": "Release", "fields": map[string]any{"app": "app_1", "published_commit": sha}}, &made))
 	item := made.ID
 	job = "flow-" + item + "-1"
 	moveItem(t, c, item, p("start"))

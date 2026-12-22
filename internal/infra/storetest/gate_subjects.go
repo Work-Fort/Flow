@@ -433,6 +433,10 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 			{"another commit than asked for", "but Flow asked for", domain.ErrGateSubjectRefused, func(e *gateEnv) {
 				e.finish("flow-wi_1-1", shaB, webReceipt("app_1", shaB, digestD))
 			}},
+			{"no commit from Nexus", "did not report the commit", domain.ErrGateSubjectRefused, func(e *gateEnv) {
+				e.nexus.states["flow-wi_1-1"] = domain.NexusJobStatus{State: domain.NexusJobDone}
+				e.finish("flow-wi_1-1", "", webReceipt("app_1", shaA, digestD))
+			}},
 			{"Combine has no builds of the app", "Combine has no build of prj_1/app_1 from job flow-wi_1-1", domain.ErrGateSubjectRefused, func(e *gateEnv) {
 				e.bundles.receipts = nil // 404 not_found, as after a cleanup
 				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
@@ -486,6 +490,21 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 				e.bundles.store("prj_1", "app_1", shaA, "flow-wi_1-1", digestD)
 				tc.break_(e)
 				e.refused("wi_1", "ready", "build", tc.want, tc.why)
+			})
+		}
+	})
+
+	t.Run("a build not submitted by commit is refused", func(t *testing.T) {
+		// Nexus, the receipt and Combine all agree on the commit, but Flow
+		// never asked for it.
+		for _, ref := range []string{"main", "", shaA[:12], strings.ToUpper(shaA)} {
+			t.Run("ref "+ref, func(t *testing.T) {
+				e := newGateEnv(t, open, bundleSubject(), 1)
+				e.item("wi_1", fmt.Sprintf(`{"project":"prj_1","app":"app_1","channel":"live","source":%q,"sink":"web-bundle","target":"prj_1/app_1"}`, ref))
+				e.must(e.move("wi_1", "build"))
+				e.bundles.store("prj_1", "app_1", shaA, "flow-wi_1-1", digestD)
+				e.finish("flow-wi_1-1", shaA, webReceipt("app_1", shaA, digestD))
+				e.refused("wi_1", "ready", "build", domain.ErrGateSubjectRefused, "submit the build by commit")
 			})
 		}
 	})
