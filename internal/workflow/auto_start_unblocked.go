@@ -16,10 +16,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// Starting items whose last open blocker is done. emitUnblocked calls it, so
-// nothing is polled: with auto_start "unblocked" an item in the first step is
-// started, and with either mode the worker of an item parked in a worker step
-// is started again. Each start is tried once.
+// Starting items whose last open blocker is done. emitUnblocked calls it, and
+// the sweep in auto_start_sweep.go once per daemon start, so nothing is polled:
+// with auto_start "unblocked" an item in the first step is started, and with
+// either mode the worker of an item parked in a worker step is started again.
+// Each start is tried once.
 
 // autoStartMode is the auto_start setting of a runtime config.
 type autoStartMode string
@@ -85,19 +86,27 @@ type unblockedItem struct {
 	done *domain.WorkItem // the last blocker
 	// blockers are the IDs of all its blockers, the last one first.
 	blockers []string
+	// sweep is set when the sweep at daemon start found the item.
+	sweep bool
 }
 
-// startUnblocked starts or resumes items in the background, in the order of
-// the spawn queue: slot_priority, item priority, age.
-func (s *Service) startUnblocked(ctx context.Context, items []unblockedItem) {
-	if len(items) == 0 {
-		return
-	}
+// sortUnblocked puts items in the order of the spawn queue: slot_priority, item
+// priority, age.
+func sortUnblocked(items []unblockedItem) {
 	slices.SortStableFunc(items, func(a, b unblockedItem) int {
 		return cmp.Or(cmp.Compare(b.cfg.Priority, a.cfg.Priority),
 			cmp.Compare(readyPriority(a.item.Priority), readyPriority(b.item.Priority)),
 			a.item.CreatedAt.Compare(b.item.CreatedAt))
 	})
+}
+
+// startUnblocked starts or resumes items in the background, in the order of
+// the spawn queue.
+func (s *Service) startUnblocked(ctx context.Context, items []unblockedItem) {
+	if len(items) == 0 {
+		return
+	}
+	sortUnblocked(items)
 	ctx = context.WithoutCancel(ctx)
 	s.autoStart.wg.Go(func() {
 		for _, u := range items {
@@ -106,7 +115,9 @@ func (s *Service) startUnblocked(ctx context.Context, items []unblockedItem) {
 	})
 }
 
-func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) {
+// startUnblockedItem starts or resumes one item. It reports whether it tried:
+// a refused start counts, an item that is not to be started does not.
+func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool {
 	ctx, cancel := context.WithTimeout(ctx, autoStartTimeout)
 	defer cancel()
 	mu, _ := s.autoStart.locks.LoadOrStore(u.inst.ID, &sync.Mutex{})
@@ -116,46 +127,49 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) {
 	item, err := s.store.GetWorkItem(ctx, u.item.ID)
 	if err != nil {
 		log.Warn("unblocked item not started", "work_item", u.item.ID, "err", err)
-		return
+		return false
 	}
 	tmpl, err := s.store.GetTemplate(ctx, u.inst.TemplateID)
 	if err != nil {
 		log.Warn("unblocked item not started", "work_item", item.ID, "err", err)
-		return
+		return false
 	}
 	if item.CurrentStepID != u.item.CurrentStepID || waitingOnHuman(item) {
-		return // someone moved it meanwhile, or a person has to act first
+		return false // someone moved it meanwhile, or a person has to act first
 	}
 	payload := map[string]any{"work_item_id": item.ID, "reason": unblockedReason, "blockers": u.blockers}
+	if u.sweep {
+		payload["sweep"] = true
+	}
 
 	if _, parked := workerStepKeys(tmpl, u.cfg)[item.CurrentStepID]; parked {
 		has, err := s.hasWorker(ctx, u.cfg, item)
 		if err == nil && has {
-			return
+			return false
 		}
 		if err == nil {
 			err = s.resumeUnblocked(ctx, u, item)
 		}
 		payload["resumed"] = true
 		s.reportUnblockedStart(ctx, u, item, payload, err)
-		return
+		return true
 	}
 
 	first := firstStep(tmpl)
 	if u.cfg.AutoStart != autoStartUnblocked || first == nil || item.CurrentStepID != first.ID {
-		return // with auto_start true, autoStartCheck starts it when it is its turn
+		return false // with auto_start true, autoStartCheck starts it when it is its turn
 	}
 	tr := startTransition(tmpl, first, autoStartWorkerSteps(u.cfg))
 	if tr == nil {
-		return
+		return false
 	}
 	ready, err := s.readyItems(ctx, tmpl, u.inst)
 	if err != nil {
 		log.Warn("unblocked item not started", "work_item", item.ID, "err", err)
-		return
+		return false
 	}
 	if !slices.ContainsFunc(ready, func(w *domain.WorkItem) bool { return w.ID == item.ID }) {
-		return // in the icebox, waiting for a gate card, or blocked again
+		return false // in the icebox, waiting for a gate card, or blocked again
 	}
 	payload["transition_id"] = tr.ID
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
@@ -166,6 +180,7 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) {
 		})
 	}
 	s.reportUnblockedStart(ctx, u, item, payload, err)
+	return true
 }
 
 // hasWorker reports whether the item has a running worker or a queued start.

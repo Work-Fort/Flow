@@ -43,7 +43,7 @@ func (c runtimeInstanceConfig) maxParallel() int {
 }
 
 // CheckInstanceAutoStart refuses a runtime config with an unknown auto_start
-// mode or a max_parallel below 1.
+// mode, or a max_parallel or unblocked_sweep_limit below 1.
 func (s *Service) CheckInstanceAutoStart(configs []domain.IntegrationConfig) error {
 	if err := checkAutoStartMode(configs); err != nil {
 		return err
@@ -55,6 +55,9 @@ func (s *Service) CheckInstanceAutoStart(configs []domain.IntegrationConfig) err
 	}
 	if cfg.MaxParallel != nil && *cfg.MaxParallel < 1 {
 		return fmt.Errorf("%w: runtime config: max_parallel must be at least 1", domain.ErrValidation)
+	}
+	if cfg.UnblockedSweepLimit != nil && *cfg.UnblockedSweepLimit < 1 {
+		return fmt.Errorf("%w: runtime config: unblocked_sweep_limit must be at least 1", domain.ErrValidation)
 	}
 	return nil
 }
@@ -100,6 +103,7 @@ func (s *Service) RunAutoStart(ctx context.Context) {
 	for _, li := range list {
 		if li.Status == domain.InstanceStatusActive {
 			s.checkAutoStart(ctx, li.ID)
+			s.sweepUnblocked(ctx, li.ID)
 		}
 	}
 }
