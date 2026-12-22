@@ -22,7 +22,7 @@ For Nexus jobs in general (placeholders, chat messages, job failures) see `flow 
 
 ## What you need
 
-- **A Nexus build profile** that builds your app into static files, the name of the job output that holds them, and the job `owner` to use (`user:<subject>` or `agent:<id>`). Ask whoever runs Nexus. Any profile will do: a static site generator, a bundler, or an exporter such as a Redot web export.
+- **A Nexus build profile** that builds your app into static files, the name of the job output that holds them, and the job `owner` to use (`user:<subject>` or `agent:<id>`). Ask whoever runs Nexus. Any profile will do: a static site generator, a bundler, or any tool that exports to static files.
 - **The app in Combine:** the project ID and the app ID.
 - **A Flow daemon connected to both:** `--nexus-jobs-url`, `--nexus-webhook-id` and `--nexus-webhook-secret-file` for Nexus, `--combine-url` for Combine. In Combine, Flow needs to read the app's builds and `bundle:promote` on `bundle:<project-id>/<app-id>`.
 - **An approver role:** a Hive role, or a group of the approvers' sign-in. It keeps everybody else who may edit items from releasing.
