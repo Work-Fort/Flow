@@ -388,6 +388,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 		cfg.AgentWaker = svc.LocalAgentWaker(specs)
 	}
+	if cfg.AgentWaker != nil {
+		cfg.AgentWaker = heldWaker{next: cfg.AgentWaker, svc: svc}
+	}
 	if cfg.BackgroundCtx != nil {
 		if ctrl, err := newWakeController(cfg, chatAdapter, pylonHiveURL); err != nil {
 			log.Warn("wake controller disabled", "err", err)
@@ -488,7 +491,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
-	startAutoSwitch(cfg, scheduleSvc, chatAdapter)
+	startAutoSwitch(cfg, scheduleSvc, chatAdapter, func(ctx context.Context, agentID string) bool {
+		_, held := svc.AgentHeld(ctx, agentID)
+		return held
+	})
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {

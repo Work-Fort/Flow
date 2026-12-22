@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -80,6 +82,7 @@ func (s *Service) ReleaseHold(ctx context.Context, id string, generation uint32,
 		return nil, err
 	}
 	s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldReleased, h, by, delegate, before.State), h)
+	s.holdReleased(h)
 	return h, nil
 }
 
@@ -141,4 +144,84 @@ func (s *Service) WorkerNames(ctx context.Context) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// WorkerStateHeld is the WorkerInfo state of a work item whose worker has an
+// open hold: Flow starts nothing for it until the hold is released.
+const WorkerStateHeld = "held"
+
+// heldError is the cause of a start that waits for a hold's release.
+type heldError struct{ target, holdID string }
+
+func (e heldError) Error() string {
+	if e.holdID == "" {
+		return e.target + " is held"
+	}
+	return e.target + " is held by " + e.holdID
+}
+
+// targetHold reports whether a target has an open hold. A store error counts
+// as held: nothing starts while Flow can't tell.
+func (s *Service) targetHold(ctx context.Context, kind, id string) (heldError, bool) {
+	h, err := s.store.ActiveHold(context.WithoutCancel(ctx), kind, id)
+	switch {
+	case err == nil && h != nil:
+		return heldError{target: h.Target(), holdID: h.ID}, true
+	case err == nil || errors.Is(err, domain.ErrNotFound):
+		return heldError{}, false
+	default:
+		log.Warn("hold not checked; nothing starts for the target meanwhile", "target", kind+":"+id, "err", err)
+		return heldError{target: kind + ":" + id}, true
+	}
+}
+
+// workerHeld reports whether a work item's worker has an open hold.
+func (s *Service) workerHeld(ctx context.Context, itemID string) (heldError, bool) {
+	return s.targetHold(ctx, domain.HoldTargetWorker, "wkr_"+itemID)
+}
+
+// AgentHeld reports whether a persistent agent (its Hive agent ID) has an
+// open hold, and names the hold.
+func (s *Service) AgentHeld(ctx context.Context, agentID string) (string, bool) {
+	e, held := s.targetHold(ctx, domain.HoldTargetAgent, strings.TrimSpace(agentID))
+	return e.Error(), held
+}
+
+// holdSpawn queues a start of a held worker; it waits for the release without
+// a notice (people held it on purpose).
+func (s *Service) holdSpawn(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, held heldError) {
+	q, err := s.putQueuedSpawn(ctx, spec, held)
+	if err != nil {
+		log.Warn("held worker start not queued; it is lost", "work_item", spec.WorkItemID, "err", err)
+		return
+	}
+	log.Info("worker start held", "work_item", spec.WorkItemID, "hold", held.holdID)
+	s.spawnQueued(ctx, inst, q, transitionID, nil)
+}
+
+// heldQueued reports whether a queued start must wait for a hold, and moves
+// q in or out of the hold wait. A leftover start (SpawnWaitStart) keeps its
+// state so that it can still adopt a running worker after the release.
+func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
+	held, ok := s.workerHeld(ctx, q.WorkItemID)
+	switch {
+	case ok && q.WaitingFor != domain.SpawnWaitHold && q.WaitingFor != domain.SpawnWaitStart:
+		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
+	case !ok && q.WaitingFor == domain.SpawnWaitHold:
+		q.WaitingFor, q.LastError, q.Notified = domain.SpawnWaitSlot, "", false
+		q.NextRetryAt = s.workers.now().UTC()
+	default:
+		return ok
+	}
+	if err := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); err != nil {
+		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+	}
+	return ok
+}
+
+// holdReleased lets the next start of a released target through.
+func (s *Service) holdReleased(h *domain.Hold) {
+	if h.TargetKind == domain.HoldTargetWorker && s.workers != nil {
+		s.retryQueuedSpawns(spawnWake{all: true})
+	}
 }

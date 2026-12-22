@@ -374,6 +374,8 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			waiting = WorkerStateWaitingBudget
 		case q.WaitingFor == domain.SpawnWaitDevice:
 			waiting = WorkerStateWaitingDevice
+		case q.WaitingFor == domain.SpawnWaitHold:
+			waiting = WorkerStateHeld
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {
@@ -663,6 +665,9 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	}
 	if _, in := workerStepKeys(tmpl, cfg)[item.CurrentStepID]; !in {
 		return nil, fmt.Errorf("work item %s is not in a worker step: %w", item.ID, domain.ErrInvalidState)
+	}
+	if held, ok := s.workerHeld(ctx, item.ID); ok {
+		return nil, fmt.Errorf("worker of %s: %s; release the hold first: %w", item.ID, held.Error(), domain.ErrInvalidState)
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})

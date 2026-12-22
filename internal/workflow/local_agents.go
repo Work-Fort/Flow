@@ -49,6 +49,9 @@ func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.A
 	if rt == nil {
 		return domain.WakeAgentResult{}, ErrNoAgentRuntime
 	}
+	if reason, held := s.AgentHeld(ctx, agentID); held {
+		return domain.WakeAgentResult{Status: domain.WakeStatusHeld, AgentID: agentID, Error: reason}, nil
+	}
 	res, err := rt.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: agentID})
 	if err != nil || res.Status != domain.WakeStatusNotWakeable {
 		return res, err
