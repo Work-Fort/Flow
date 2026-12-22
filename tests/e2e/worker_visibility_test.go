@@ -455,9 +455,11 @@ func TestWorkerQueue_SlotPriorityAndShare(t *testing.T) {
 	if got := inspect(older).State; got != "waiting_for_slot" {
 		t.Fatalf("older start of the lower instance: %s", got)
 	}
-	if w := inspect(second); w.Queue.Position != 1 || w.Queue.Reason != "team is using its 1 of 1 shared slots" {
-		t.Fatalf("start over the share: %+v", w)
-	}
+	// The first start leaves the queue just after its VM runs.
+	eventually(t, "the start over the share to say so", func() bool {
+		w := inspect(second)
+		return w.Queue.Position == 1 && w.Queue.Reason == "team is using its 1 of 1 shared slots"
+	})
 
 	nexus.with(func() { nexus.limit = 2 })
 	// Any new start makes Flow look for free slots.
@@ -467,6 +469,6 @@ func TestWorkerQueue_SlotPriorityAndShare(t *testing.T) {
 		t.Fatalf("start over the share: %s", got)
 	}
 	moveItem(t, c, last, "trn_df_review") // nobody else waits now
-	nexus.with(func() { nexus.limit = 3 })
+	moveItem(t, c, older, "trn_df_review")
 	eventually(t, "a free slot used beyond the share", func() bool { return inspect(second).State == "running" })
 }
