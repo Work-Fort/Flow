@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"google.golang.org/protobuf/proto"
@@ -303,4 +305,108 @@ func holdProto(h *domain.Hold) *flowv1.Hold {
 		p.ReleasedAt = timestamppb.New(*h.ReleasedAt)
 	}
 	return p
+}
+
+// maxHoldWait caps a hold long-poll.
+const maxHoldWait = 30 * time.Second
+
+// headerRunnerAttempt carries a persistent runner's incarnation on its
+// long-polls (#adjutant#1489).
+const headerRunnerAttempt = "X-Flow-Runner-Attempt"
+
+// isRunner reports whether the caller is the runner of a hold target.
+func (c *HoldControl) isRunner(ctx context.Context, kind, id string) bool {
+	who, ok := flowauth.IdentityFromContext(ctx)
+	if !ok || c.svc == nil {
+		return false
+	}
+	return c.svc.IsHoldRunner(ctx, kind, id, who.Username, who.Subject, who.CanonicalName())
+}
+
+// runnerOrReader allows a target's runner, or a caller with
+// agent_control:read. A persistent agent's runner attempt is recorded.
+func (c *HoldControl) runnerOrReader(ctx context.Context, kind, id, attempt string) error {
+	if c.isRunner(ctx, kind, id) {
+		if kind == domain.HoldTargetAgent && attempt != "" {
+			if err := c.svc.RecordRunnerIncarnation(ctx, id, attempt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return c.readTarget(ctx, kind, id)
+}
+
+// WaitActive answers whether target has an open hold, waiting up to wait for
+// one to open. attempt is the runner's X-Flow-Runner-Attempt.
+func (c *HoldControl) WaitActive(ctx context.Context, target string, wait time.Duration, attempt string) (*flowv1.ActiveHoldResponse, error) {
+	kind, id, err := domain.ParseHoldTarget(target)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.runnerOrReader(ctx, kind, id, attempt); err != nil {
+		return nil, err
+	}
+	h, err := c.svc.WaitActiveHold(ctx, kind, id, min(wait, maxHoldWait))
+	if err != nil {
+		return nil, err
+	}
+	if h == nil {
+		return &flowv1.ActiveHoldResponse{Active: proto.Bool(false)}, nil
+	}
+	return &flowv1.ActiveHoldResponse{Active: proto.Bool(true), Hold: holdProto(h)}, nil
+}
+
+// WaitGet returns a hold, waiting up to wait for its state to change.
+func (c *HoldControl) WaitGet(ctx context.Context, id string, wait time.Duration, attempt string) (*flowv1.Hold, error) {
+	h, err := c.svc.GetHold(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.runnerOrReader(ctx, h.TargetKind, h.TargetID, attempt); err != nil {
+		return nil, err
+	}
+	if wait > 0 {
+		if h, err = c.svc.WaitHold(ctx, h.ID, min(wait, maxHoldWait)); err != nil {
+			return nil, err
+		}
+	}
+	return holdProto(h), nil
+}
+
+// attemptKey is an AgentAttempt in domain.HoldAttempt.Key form.
+func attemptKey(a *commonv1.AgentAttempt) string {
+	if w := a.GetWorker(); w != nil {
+		if w.GetSpawnAttemptId() == "" {
+			return ""
+		}
+		return "worker:" + w.GetSpawnAttemptId() + "/" + w.GetVmId()
+	}
+	if r := a.GetAgent(); r != nil && r.GetIncarnationId() != "" {
+		return "agent:" + r.GetIncarnationId()
+	}
+	return ""
+}
+
+// RunnerStatus applies a runner's ack to hold id. Only the target's runner
+// may send it, for the hold's generation and the target's current attempt.
+func (c *HoldControl) RunnerStatus(ctx context.Context, id string, st *adjutantv1.RunnerControlStatus) (*flowv1.Hold, error) {
+	h, err := c.svc.GetHold(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if !c.isRunner(ctx, h.TargetKind, h.TargetID) {
+		return nil, errHoldForbidden
+	}
+	if hid := strings.TrimSpace(st.GetHoldId()); hid != "" && hid != h.ID {
+		return nil, fmt.Errorf("%w: hold_id does not match the path", domain.ErrValidation)
+	}
+	updated, err := c.svc.ApplyRunnerAck(ctx, workflow.RunnerAck{
+		HoldID: h.ID, Generation: st.GetGeneration(), Attempt: attemptKey(st.GetAttempt()),
+		Status: strings.ToLower(strings.TrimSpace(st.GetStatus())), Reason: st.GetReason(), Detail: st.GetDetail(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return holdProto(updated), nil
 }

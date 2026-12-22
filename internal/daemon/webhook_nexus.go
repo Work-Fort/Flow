@@ -83,6 +83,15 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 			_, _ = w.Write([]byte(`{"duplicate":true}`))
 			return
 		}
+		if handled, ok := handleNexusHoldEvent(ctx, w, cfg.Service, body, id); handled {
+			if ok {
+				if err := cfg.Store.RecordNexusWebhookEvent(ctx, cfg.SubscriptionID, id, "vm.hold"); err != nil {
+					log.Error("nexus webhook: event id not stored", "webhook_id", id, "err", err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
 		typ, data, known, err := decodeNexusJobEvent(body)
 		if err != nil {
 			feedlog.Unparsed(feedlog.NexusJobWebhook, typ, err, "webhook_id", id)

@@ -414,6 +414,7 @@ const (
 	// delegate, never a prompt or a secret.
 	AuditEventHoldCreated  AuditEventType = "hold_created"
 	AuditEventHoldReleased AuditEventType = "hold_released"
+	AuditEventHoldUpdated  AuditEventType = "hold_updated"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

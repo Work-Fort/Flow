@@ -475,6 +475,9 @@ type RuntimeDriver interface {
 // (MasterDrive) and a private clone of the repo secrets drive (SecretsDrive).
 type WorkerSpec struct {
 	WorkItemID string
+	// SpawnAttemptID is the opaque attempt of this spawn, new on every VM
+	// create (FLOW_SPAWN_ATTEMPT_ID).
+	SpawnAttemptID string
 	// TraceAttemptID is the worker trace attempt of this spawn (empty: none).
 	// Flow sets it; it is never part of the env a config supplies.
 	TraceAttemptID string

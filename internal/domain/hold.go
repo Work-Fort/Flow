@@ -147,4 +147,129 @@ type HoldStore interface {
 	// ReleaseHold releases hold id if generation matches its generation and it
 	// is open; otherwise it returns a *HoldConflictError.
 	ReleaseHold(ctx context.Context, id string, generation uint32, by, delegate HoldActor, at time.Time) (*Hold, error)
+	// UpdateHold runs fn on the stored open hold of the given generation and
+	// stores its state, deliveries, attempt and updated time when fn reports a
+	// change. A released hold or another generation is a *HoldConflictError.
+	UpdateHold(ctx context.Context, id string, generation uint32, fn func(*Hold) (bool, error)) (*Hold, error)
+	HoldAttemptStore
+}
+
+// HoldOriginNexus marks a hold Flow learned of from a Nexus VM hold event.
+const HoldOriginNexus = "nexus"
+
+// HoldConflictAttemptMismatch refuses a runner ack from another attempt.
+const HoldConflictAttemptMismatch = "attempt_mismatch"
+
+// Runner statuses of workfort.adjutant.v1.RunnerControlStatus.
+const (
+	RunnerStatusAccepted = "accepted"
+	RunnerStatusHolding  = "holding"
+	RunnerStatusQuiesced = "quiesced"
+	RunnerStatusPartial  = "partial"
+	RunnerStatusReleased = "released"
+	RunnerStatusRefused  = "refused"
+)
+
+// HoldAttempt is the current attempt of a hold target: a worker's spawn
+// attempt and Nexus VM, or a persistent agent's runner incarnation.
+type HoldAttempt struct {
+	TargetKind     string
+	TargetID       string
+	SpawnAttemptID string
+	VMID           string
+	IncarnationID  string
+	UpdatedAt      time.Time
+}
+
+// Key is the attempt in the form a hold stores in AttemptID:
+// "worker:<spawn attempt ID>/<VM ID>" or "agent:<incarnation ID>".
+func (a *HoldAttempt) Key() string {
+	if a == nil {
+		return ""
+	}
+	if a.TargetKind == HoldTargetAgent {
+		if a.IncarnationID == "" {
+			return ""
+		}
+		return "agent:" + a.IncarnationID
+	}
+	if a.SpawnAttemptID == "" {
+		return ""
+	}
+	return "worker:" + a.SpawnAttemptID + "/" + a.VMID
+}
+
+// holdRank orders the open states. A runner ack only moves a hold up.
+func holdRank(state string) int {
+	switch state {
+	case HoldAccepted:
+		return 0
+	case HoldHolding:
+		return 1
+	case HoldPartial, HoldPausedUnconfirmed:
+		return 2
+	case HoldQuiesced:
+		return 3
+	}
+	return -1
+}
+
+// ApplyRunnerStatus applies a runner ack to the open hold h and reports
+// whether h changed. Acks only move holding, quiesced, partial and refused
+// forward: they never release, shorten or reopen a hold. A paused VM's runner
+// cannot confirm anything, so paused_unconfirmed stays.
+func ApplyRunnerStatus(h *Hold, status, reason, detail string, at time.Time) (bool, error) {
+	if !h.Open() {
+		return false, &HoldConflictError{Code: HoldConflictAlreadyReleased, Hold: h}
+	}
+	at = at.UTC()
+	note := func(st string) {
+		d := strings.TrimSpace(detail)
+		if reason != "" {
+			d = strings.TrimSpace(reason + ": " + d)
+		}
+		h.Runner = HoldDelivery{Status: st, Detail: strings.TrimSuffix(d, ":"), UpdatedAt: &at, VMGeneration: h.Runner.VMGeneration}
+		h.UpdatedAt = at
+	}
+	var next string
+	switch status {
+	case RunnerStatusAccepted:
+		if h.Runner.Status != "" {
+			return false, nil
+		}
+		note(status)
+		return true, nil
+	case RunnerStatusRefused:
+		if h.Runner.Status == RunnerStatusRefused {
+			return false, nil
+		}
+		note(status) // the hold stays: Nexus holds the VM whatever the runner says
+		return true, nil
+	case RunnerStatusHolding:
+		next = HoldHolding
+	case RunnerStatusQuiesced:
+		next = HoldQuiesced
+	case RunnerStatusPartial:
+		next = HoldPartial
+	case RunnerStatusReleased:
+		return false, fmt.Errorf("%w: a runner never releases a hold", ErrValidation)
+	default:
+		return false, fmt.Errorf("%w: unknown runner status %q", ErrValidation, status)
+	}
+	if h.State == HoldPausedUnconfirmed || holdRank(next) <= holdRank(h.State) {
+		return false, nil
+	}
+	h.State = next
+	note(status)
+	return true, nil
+}
+
+// HoldAttemptStore keeps the current attempt of each hold target.
+type HoldAttemptStore interface {
+	// PutHoldAttempt replaces a target's attempt.
+	PutHoldAttempt(ctx context.Context, a HoldAttempt) error
+	// GetHoldAttempt returns ErrNotFound when the target has none.
+	GetHoldAttempt(ctx context.Context, kind, id string) (*HoldAttempt, error)
+	// HoldAttemptByVM returns the attempt running in a Nexus VM, or ErrNotFound.
+	HoldAttemptByVM(ctx context.Context, vmID string) (*HoldAttempt, error)
 }

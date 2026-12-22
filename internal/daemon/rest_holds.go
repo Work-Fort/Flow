@@ -5,7 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
+	adjutantv1 "github.com/Work-Fort/Proto/gen/go/workfort/adjutant/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/proto"
@@ -36,7 +40,11 @@ func registerHoldRoutes(mux *http.ServeMux, holds *HoldControl) {
 		writeProto(w, status, h)
 	})
 	mux.HandleFunc("GET /v1/holds/{id}", func(w http.ResponseWriter, r *http.Request) {
-		h, err := holds.Get(r.Context(), r.PathValue("id"))
+		wait, ok := holdWait(w, r)
+		if !ok {
+			return
+		}
+		h, err := holds.WaitGet(r.Context(), r.PathValue("id"), wait, r.Header.Get(headerRunnerAttempt))
 		if err != nil {
 			answerHoldError(w, err)
 			return
@@ -53,12 +61,28 @@ func registerHoldRoutes(mux *http.ServeMux, holds *HoldControl) {
 			writeProblem(w, http.StatusBadRequest, "target=<kind>:<id> is required")
 			return
 		}
-		resp, err := holds.Active(r.Context(), q.Get("target"))
+		wait, ok := holdWait(w, r)
+		if !ok {
+			return
+		}
+		resp, err := holds.WaitActive(r.Context(), q.Get("target"), wait, r.Header.Get(headerRunnerAttempt))
 		if err != nil {
 			answerHoldError(w, err)
 			return
 		}
 		writeProto(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("POST /v1/holds/{id}/runner-status", func(w http.ResponseWriter, r *http.Request) {
+		var st adjutantv1.RunnerControlStatus
+		if !readHoldBody(w, r, &st) {
+			return
+		}
+		h, err := holds.RunnerStatus(r.Context(), r.PathValue("id"), &st)
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, h)
 	})
 	mux.HandleFunc("POST /v1/holds/{id}/release", func(w http.ResponseWriter, r *http.Request) {
 		var req flowv1.ReleaseHoldRequest
@@ -72,6 +96,27 @@ func registerHoldRoutes(mux *http.ServeMux, holds *HoldControl) {
 		}
 		writeProto(w, http.StatusOK, h)
 	})
+}
+
+// holdWait reads a long-poll's wait: seconds ("30") or a duration ("30s"),
+// at most 30 seconds.
+func holdWait(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := strings.TrimSpace(r.URL.Query().Get("wait"))
+	if v == "" {
+		return 0, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		n, nerr := strconv.Atoi(v)
+		d, err = time.Duration(n)*time.Second, nerr
+	}
+	if err != nil || d < 0 || d > maxHoldWait {
+		writeProblem(w, http.StatusBadRequest, "wait must be at most 30s")
+		return 0, false
+	}
+	// The server's write timeout is no longer than the longest wait.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d + 15*time.Second))
+	return d, true
 }
 
 func readHoldBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
