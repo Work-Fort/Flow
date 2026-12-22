@@ -224,3 +224,19 @@ func TestHeldAgentIsNotSwitchedOrWoken(t *testing.T) {
 		t.Fatalf("after the release: calls = %+v", hive.calls)
 	}
 }
+
+func TestOnPoolsSeesEveryRead(t *testing.T) {
+	var reads int
+	pools := &fakePools{pools: []Pool{{Account: "claude-work", ResetsAt: at(0)}}}
+	hive := &fakeHive{finished: map[string]bool{}}
+	s := New(Config{Mode: ModeOn, Pools: pools, Switcher: hive, Now: func() time.Time { return t0 },
+		OnPools: func(_ context.Context, p []Pool) { reads += len(p) }})
+	s.Pass(context.Background())
+	s.run = &rollout{id: "rol_1"} // a rollout that isn't finished
+	s.Pass(context.Background())
+	pools.err = errors.New("down")
+	s.Pass(context.Background())
+	if reads != 2 {
+		t.Fatalf("reads = %d, want 2: also while a rollout runs, not when Allot fails", reads)
+	}
+}

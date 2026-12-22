@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+package hive
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+)
+
+func TestTeamClient(t *testing.T) {
+	code, body := http.StatusOK, `{"etag":"x","team_count":1,"teams":[{"id":"tm_1","slug":"core","display_name":"Core",
+		"members":[{"kind":"agent","principal":"agt_1","username":"flow-lead","can_hold_handle":true}],
+		"projects":[{"id":"prj_1","name":"flow"}]}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != TeamsPath {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewTeamClient(svcclient.Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	got, err := c.ListTeams(ctx)
+	if err != nil || len(got) != 1 || got[0].Slug != "core" || got[0].Members[0].Username != "flow-lead" || got[0].Projects[0].Name != "flow" {
+		t.Fatalf("teams = %+v, %v", got, err)
+	}
+	body = `{}`
+	if _, err := c.ListTeams(ctx); err == nil {
+		t.Error("an answer without a list is not an empty directory")
+	}
+	code = http.StatusForbidden
+	if _, err := c.ListTeams(ctx); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("403: %v", err)
+	}
+}

@@ -6,6 +6,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,8 @@ type Service struct {
 	loops *liveness.Loops
 	// modelIssues: see WithModelIssues.
 	modelIssues modelIssueState
+	// teamDirectory: see WithTeamDirectory.
+	teamDirectory domain.TeamDirectory
 	// autoStart: see auto_start.go.
 	autoStart autoStartState
 	// advanceLocks: see lockItemAdvance.
@@ -303,6 +306,10 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		if err := req.Authorize(ctx, MergeCapability); err != nil {
 			return nil, err
 		}
+	}
+
+	if transitionHasAction(tmpl, tr.ID, actionRequireReason) && strings.TrimSpace(req.Reason) == "" {
+		return nil, fmt.Errorf("%w: the transition %s requires a reason", domain.ErrValidation, cmp.Or(tr.Key, tr.ID))
 	}
 
 	// Refuse to directly transition out of a gate step. Callers must use
