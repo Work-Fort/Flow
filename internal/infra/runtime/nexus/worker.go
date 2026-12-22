@@ -304,8 +304,14 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		// RemoteDevices are leased to the VM by Nexus, for Principal.
 		RemoteDevices []domain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
 		Principal     string                        `json:"principal,omitempty"`
+		// Labels go on the VM's webhook events, so that they pass the label
+		// filter of Flow's subscription.
+		Labels map[string]string `json:"labels"`
 		domain.WorkerSizing
-	}{Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
+	}{
+		Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing,
+		Labels: map[string]string{domain.NexusLabelItem: spec.WorkItemID, domain.NexusLabelInstance: spec.InstanceID},
+	}
 	if len(spec.RemoteDevices) > 0 {
 		createBody.RemoteDevices, createBody.Principal = spec.RemoteDevices, spec.Principal
 	}

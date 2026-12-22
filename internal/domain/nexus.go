@@ -31,7 +31,7 @@ const (
 	NexusJobCancelled     = "cancelled"
 )
 
-// Nexus job labels Flow sets on every job it submits.
+// Nexus labels Flow sets on every job it submits and every worker VM it creates.
 const (
 	NexusLabelItem     = "flow.item"
 	NexusLabelInstance = "flow.instance"

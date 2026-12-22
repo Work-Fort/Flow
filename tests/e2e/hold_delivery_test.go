@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -24,6 +25,7 @@ type holdNexus struct {
 	*vmNexus
 	mu       sync.Mutex
 	attempts []string // FLOW_SPAWN_ATTEMPT_ID of each VM create
+	labels   []map[string]string
 	holds    []map[string]any
 	releases []map[string]any
 	block    chan struct{} // when set, hold calls wait on it
@@ -32,8 +34,16 @@ type holdNexus struct {
 func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/vms" {
 		body, _ := io.ReadAll(r.Body)
+		var vm struct {
+			Labels map[string]string `json:"labels"`
+		}
+		if err := json.Unmarshal(body, &vm); err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
 		if m := spawnAttemptRe.FindSubmatch(body); m != nil {
 			n.mu.Lock()
+			n.labels = append(n.labels, vm.Labels)
 			n.attempts = append(n.attempts, string(m[1]))
 			n.mu.Unlock()
 		}
@@ -118,6 +128,12 @@ func TestHolds_DeliverToWorker(t *testing.T) {
 	moveItem(t, c, item.ID, "trn_df_start")
 	eventually(t, "the worker VM", func() bool { a, _, _ := nexus.snapshot(); return len(a) == 1 })
 	attempts, _, _ := nexus.snapshot()
+	nexus.mu.Lock()
+	labels := nexus.labels[0]
+	nexus.mu.Unlock()
+	if want := map[string]string{"flow.item": item.ID, "flow.instance": inst.ID}; !maps.Equal(labels, want) {
+		t.Errorf("worker VM labels = %v, want %v", labels, want)
+	}
 	vmID := "flow-worker-" + item.ID
 	nexus.with(func() {
 		for name := range nexus.vms {

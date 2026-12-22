@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -305,6 +306,15 @@ func workerSpec(node string) domain.WorkerSpec {
 	}
 }
 
+// checkLabels checks the labels of the last VM create, for a worker of workerSpec.
+func checkLabels(t *testing.T, n *statefulNexus) {
+	t.Helper()
+	want := map[string]any{"flow.item": "wi_6a4d6f5f", "flow.instance": "ins_1"}
+	if got := n.lastVM["labels"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("vm labels = %v, want %v", got, want)
+	}
+}
+
 func TestWorker_SpawnAndTeardown(t *testing.T) {
 	n := newStatefulNexus(t, "flow-state", "flow-secrets")
 	d := New(Config{BaseURLs: []string{n.srv.URL}})
@@ -338,6 +348,7 @@ func TestWorker_SpawnAndTeardown(t *testing.T) {
 	if _, tagged := n.lastVM["tags"]; tagged {
 		t.Fatalf("worker VM must be untagged (reapable), got tags=%v", n.lastVM["tags"])
 	}
+	checkLabels(t, n)
 	if img := n.lastVM["image"]; img != "localhost/adjutant-acp-dev:v0.9.0" {
 		t.Fatalf("image = %v", img)
 	}
