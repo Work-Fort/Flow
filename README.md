@@ -1380,7 +1380,9 @@ certificate; `401` without an identity) and the query
 `since=<id>&ping_interval=60s&pong_timeout=150s&dismiss=true` (`since` falls
 back to the `Last-Event-ID` header, then `0`).
 
-Frames are JSON text messages:
+Frames are JSON text messages. Notifications and dismisses are ProtoJSON of the
+Proto types named below (IDs are strings); Proto has no type for the badge and
+ping frames, which are plain JSON (`count` is a number):
 
 | Frame | When |
 |-------|------|
