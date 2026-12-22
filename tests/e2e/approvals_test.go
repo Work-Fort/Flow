@@ -2,7 +2,10 @@
 package e2e_test
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
@@ -157,4 +160,72 @@ func createAndAdvance(t *testing.T, c *harness.Client, instID, wantStep string) 
 		t.Fatalf("advance: at %q, want %q", moved.CurrentStepID, wantStep)
 	}
 	return wi.ID
+}
+
+// TestApprovals_ConcurrentApproveAdvancesOnce: approvals sent at the same
+// moment are all stored and all succeed, but move the item once.
+func TestApprovals_ConcurrentApproveAdvancesOnce(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	c := authedClient(t, env)
+
+	tplID := seedThreeStepTemplate(t, c)
+	instID := seedActiveInstance(t, c, tplID, "team-CC")
+	wiID := createAndAdvance(t, c, instID, "stp_review")
+
+	const approvers = 4
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	statuses := make([]int, approvers)
+	bodies := make([][]byte, approvers)
+	for i := range approvers {
+		wg.Go(func() {
+			<-start
+			statuses[i], bodies[i], _ = c.PostJSON("/v1/items/"+wiID+"/approve",
+				map[string]any{"agent_id": fmt.Sprintf("a_reviewer_%d", i)}, nil)
+		})
+	}
+	close(start)
+	wg.Wait()
+	// An approval that reads the item only after another one moved it
+	// finds it gone from the gate (422, as for any late approval); one
+	// that read it at the gate is stored and succeeds without moving it
+	// again. Nothing else may come back (no 409 or 5xx).
+	accepted := 0
+	for i := range approvers {
+		switch {
+		case statuses[i] == http.StatusOK:
+			accepted++
+		case statuses[i] == http.StatusUnprocessableEntity && strings.Contains(string(bodies[i]), "not at a gate step"):
+		default:
+			t.Errorf("approve %d: status=%d body=%s", i, statuses[i], bodies[i])
+		}
+	}
+	if accepted == 0 {
+		t.Error("no approval was accepted")
+	}
+
+	var hist []struct {
+		FromStepID string `json:"from_step_id"`
+		ToStepID   string `json:"to_step_id"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+wiID+"/history", &hist); err != nil || status != http.StatusOK {
+		t.Fatalf("history: status=%d err=%v body=%s", status, err, body)
+	}
+	moves := 0
+	for _, h := range hist {
+		if h.FromStepID == "stp_review" {
+			moves++
+		}
+	}
+	if moves != 1 {
+		t.Errorf("moves from stp_review = %d, want 1: %+v", moves, hist)
+	}
+	var list []map[string]any
+	if status, _, err := c.GetJSON("/v1/items/"+wiID+"/approvals", &list); err != nil || status != http.StatusOK {
+		t.Fatalf("list approvals: status=%d err=%v", status, err)
+	}
+	if len(list) != accepted {
+		t.Errorf("approvals = %d, want %d (one per accepted approval)", len(list), accepted)
+	}
 }
