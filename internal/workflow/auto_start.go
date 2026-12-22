@@ -13,11 +13,12 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// Auto start: an instance whose runtime config sets auto_start starts its
+// Auto start: an instance whose runtime config sets auto_start to true starts its
 // ready items by itself, as service-flow, while fewer than max_parallel of its
 // items are in worker steps. The check runs after an item is created, after
 // its bucket, milestone or rank changes, after item.unblocked, after a
 // transition that leaves a worker step, and once per instance at daemon start.
+// See auto_start_unblocked.go for what happens when an item's last blocker is done.
 
 const (
 	// autoStartActor is who starts the items.
@@ -41,8 +42,12 @@ func (c runtimeInstanceConfig) maxParallel() int {
 	return *c.MaxParallel
 }
 
-// CheckInstanceAutoStart refuses a runtime config whose max_parallel is below 1.
+// CheckInstanceAutoStart refuses a runtime config with an unknown auto_start
+// mode or a max_parallel below 1.
 func (s *Service) CheckInstanceAutoStart(configs []domain.IntegrationConfig) error {
+	if err := checkAutoStartMode(configs); err != nil {
+		return err
+	}
 	inst := &domain.WorkflowInstance{IntegrationConfigs: configs}
 	cfg, ok := runtimeConfig(inst)
 	if !ok {
@@ -58,7 +63,7 @@ func (s *Service) CheckInstanceAutoStart(configs []domain.IntegrationConfig) err
 func (s *Service) WaitAutoStart() { s.autoStart.wg.Wait() }
 
 // checkAutoStart starts a check of the instance in the background. It is cheap
-// for instances without auto_start.
+// for instances without auto_start true.
 func (s *Service) checkAutoStart(ctx context.Context, instID string) {
 	if s.workers == nil || instID == "" {
 		return
@@ -67,7 +72,7 @@ func (s *Service) checkAutoStart(ctx context.Context, instID string) {
 	if err != nil {
 		return
 	}
-	if cfg, ok := runtimeConfig(inst); !ok || !cfg.AutoStart {
+	if cfg, ok := runtimeConfig(inst); !ok || cfg.AutoStart != autoStartAll {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -100,10 +105,10 @@ func (s *Service) RunAutoStart(ctx context.Context) {
 }
 
 // leavesWorkerStep reports whether rec moved an item out of the worker steps of
-// an instance with auto_start.
+// an instance with auto_start true.
 func (s *Service) leavesWorkerStep(tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, rec *domain.TransitionHistory) bool {
 	cfg, ok := runtimeConfig(inst)
-	if !ok || !cfg.AutoStart {
+	if !ok || cfg.AutoStart != autoStartAll {
 		return false
 	}
 	steps := autoStartWorkerSteps(cfg)
@@ -148,7 +153,7 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		return
 	}
 	cfg, ok := runtimeConfig(inst)
-	if !ok || !cfg.AutoStart || s.workers == nil {
+	if !ok || cfg.AutoStart != autoStartAll || s.workers == nil {
 		return
 	}
 	max := cfg.maxParallel()

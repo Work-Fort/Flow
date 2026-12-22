@@ -87,8 +87,35 @@ When `--local-max-workers` workers are running, further starts wait in a queue u
 
 #### Auto start
 
-With `"auto_start": true` in an instance's `runtime` config, Flow starts ready items without anyone running the start
-transition. `max_parallel` (default `1`, at least `1`) is how many items may be in worker steps at once. Example, next
+`auto_start` in an instance's `runtime` config lets Flow start items without anyone running the start transition:
+
+| `auto_start` | Items in the first step | Items parked in a worker step |
+|---|---|---|
+| `false` (default) | started by people | restarted by people |
+| `"unblocked"` | an item starts when its last open blocker is done | its worker starts again when its last open blocker is done |
+| `true` | every ready item starts | as with `"unblocked"` |
+
+Any other value is refused when the instance is saved.
+
+**When the last blocker is done** (`"unblocked"` and `true`). Blockers are `blocked_by` links
+(`flow items link <item> --adapter flow --type blocked_by --external-id <blocker>`), also to items of other instances.
+A blocker is done when it reaches a final step; removing the link starts nothing.
+
+- With `"unblocked"`, an item in the first step starts if it is in the backlog (never the icebox) and not waiting on a
+  human. The transition is made by `service-flow` with the reason `unblocked`. `max_parallel` does not apply: the worker
+  takes its turn in the queue for VM slots (`slot_priority`, item priority, age). Other ready items are left alone, so
+  the `idle_backlog` post stays on.
+- An item in a worker step without a running or queued worker, and not waiting on a human, gets a new worker, as with
+  `flow items worker restart`. Flow writes which blockers are done to the item's `unblocked_by` field, which the
+  worker's brief shows. Until then `flow items worker inspect` shows `waiting for blockers: wi_...`.
+- An item in review (`local_review` or a gate) stays there, with any `auto_start`. The `unblocked` post says that it
+  waits for review.
+
+Each start is audited as `work_item_auto_started` with `"reason": "unblocked"` and the `blockers`, and posted in the
+instance channel. A start that is refused, for example because of a hold, is audited and posted once and not tried
+again: start the item by hand. The same goes for a blocker that finishes while Flow is stopping.
+
+**With `true`**, `max_parallel` (default `1`, at least `1`) is how many items may be in worker steps at once. Example, next
 to the other `runtime` keys:
 
 ```json
@@ -100,8 +127,8 @@ human. Flow starts the top one (stack order) as `service-flow` with the reason `
 checks after an item is created, after its bucket, milestone or rank changes, after an item is unblocked, after an
 item leaves a worker step, and once per instance when the daemon starts. A start that is refused or fails is audited
 once and the next item is tried. Each start is audited as `work_item_auto_started` and posted in the instance channel.
-The `idle_backlog` post is off while `auto_start` is on. With `auto_start` on every backlog item will start, so ideas
-that are not ready belong in the icebox.
+The `idle_backlog` post is off while `auto_start` is `true`. Every backlog item will start then, so ideas that are not
+ready belong in the icebox.
 
 #### Worker starts and restarts of Flow
 

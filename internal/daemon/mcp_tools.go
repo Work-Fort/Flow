@@ -226,7 +226,24 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get work item failed: %v", err)), nil
 			}
-			return jsonResult(created)
+			res, err := jsonResult(created)
+			if err != nil {
+				return nil, err
+			}
+			// The tool takes no fields, but agents send them anyway.
+			args := req.GetArguments()
+			raw, _ := json.Marshal(args["fields"])
+			if text, ok := args["fields"].(string); ok {
+				raw = json.RawMessage(text)
+			}
+			warnings := fieldWarnings(raw)
+			if args["depends_on"] != nil {
+				warnings = []string{dependsOnWarning}
+			}
+			for _, w := range warnings {
+				res.Content = append(res.Content, mcp.NewTextContent("Warning: "+w))
+			}
+			return res, nil
 		},
 	)
 

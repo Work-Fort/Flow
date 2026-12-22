@@ -508,6 +508,38 @@ func TestMCPCreateWorkItem_Requester(t *testing.T) {
 	}
 }
 
+// MCP create_work_item warns about depends_on, although it takes no fields.
+func TestMCPCreateWorkItem_DependsOnWarning(t *testing.T) {
+	e := newActionEnv(t, nil)
+	tools := server.NewMCPServer("test", "1.0")
+	RegisterTools(tools, MCPDeps{Store: e.store, Svc: e.svc, Authz: e.authz})
+	for name, tc := range map[string]struct {
+		key   string
+		value any
+		warn  bool
+	}{
+		"object":    {"fields", map[string]any{"depends_on": "wi_1"}, true},
+		"JSON text": {"fields", `{"depends_on":["wi_1"]}`, true},
+		"argument":  {"depends_on", "wi_1", true},
+		"other":     {"fields", map[string]any{"a": "b"}, false},
+		"none":      {"priority", "high", false},
+	} {
+		var req mcp.CallToolRequest
+		req.Params.Arguments = map[string]any{"instance_id": "ins_ha", "title": "x", tc.key: tc.value}
+		res, err := tools.GetTool("create_work_item").Handler(flowauth.ContextWithIdentity(context.Background(), annIdentity), req)
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+		var warned bool
+		for _, c := range res.Content[1:] {
+			warned = warned || c.(mcp.TextContent).Text == "Warning: "+dependsOnWarning
+		}
+		if warned != tc.warn {
+			t.Errorf("%s: warned = %v, content %+v", name, warned, res.Content)
+		}
+	}
+}
+
 // GET /v1/items/{id} tells the UI whether to offer changes; it must agree
 // with what PATCH then allows.
 func TestGetWorkItem_CanWrite(t *testing.T) {

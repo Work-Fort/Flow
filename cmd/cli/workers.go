@@ -46,6 +46,7 @@ type workerVM struct {
 	ExitedAt        *time.Time      `json:"exited_at,omitempty"`
 	SavedLog        *workerLogVM    `json:"saved_log,omitempty"`
 	OperatorStopped bool            `json:"operator_stopped"`
+	WaitingBlockers []string        `json:"waiting_for_blockers,omitempty"`
 	PendingTeardown bool            `json:"pending_teardown"`
 	TeardownWedged  bool            `json:"teardown_wedged,omitempty"`
 	TeardownError   string          `json:"teardown_error,omitempty"`
@@ -283,6 +284,9 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			row("STEP", w.StepKey)
 			row("IN_WORKER_STEPS", strconv.FormatBool(w.InWorkerSteps))
 			row("STATE", w.State)
+			if len(w.WaitingBlockers) > 0 {
+				row("BLOCKED", "waiting for blockers: "+strings.Join(w.WaitingBlockers, ", "))
+			}
 			if l := w.Live; l != nil {
 				row("VM", strings.TrimSpace(l.VMName+" "+l.VMID))
 				row("NODE", l.Node)
