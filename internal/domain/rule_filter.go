@@ -29,6 +29,8 @@ var RuleEventFields = []string{
 	// and teams use it, and who they are (affected, bounded, one text);
 	// reason and url are shared with other triggers.
 	"account", "model", "since", "agent_count", "team_count", "affected",
+	// allot.pool_reset: when the account's quota reset (with account).
+	"reset_at",
 }
 
 // Rule scope variables that are not maps: wip (instance.idle: the number of

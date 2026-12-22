@@ -10,6 +10,7 @@ import (
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
+	"github.com/Work-Fort/Flow/internal/domain"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/schedules"
 )
@@ -26,7 +27,7 @@ type AutoSwitchConfig struct {
 }
 
 // startAutoSwitch runs the auto switch in the background when it is on.
-func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfininfra.Adapter, held func(context.Context, string) bool) {
+func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfininfra.Adapter, held func(context.Context, string) bool, onReset func(context.Context, []domain.PoolReset)) {
 	a := cfg.AutoSwitch
 	if a.Mode == "" || a.Mode == autoswitch.ModeOff || cfg.BackgroundCtx == nil || cfg.Store == nil {
 		return
@@ -42,8 +43,22 @@ func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfini
 	svc := autoswitch.New(autoswitch.Config{
 		Mode: a.Mode, Pools: a.Pools, Switcher: a.Switcher, Waker: wakeQueue{wakes}, Poster: poster,
 		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent, Held: held,
+		OnPools: func(ctx context.Context, pools []autoswitch.Pool) { onReset(ctx, poolResets(pools, time.Now())) },
 	})
 	go svc.Run(cfg.BackgroundCtx)
+}
+
+// poolResets returns the pools whose primary window has reset by now. Allot
+// keeps the old reset time until the account is used again, so the time itself
+// tells, not a change of it (#workfort#2968).
+func poolResets(pools []autoswitch.Pool, now time.Time) []domain.PoolReset {
+	var out []domain.PoolReset
+	for _, p := range pools {
+		if p.ResetsAt != nil && !p.ResetsAt.After(now) {
+			out = append(out, domain.PoolReset{Provider: p.Provider, Account: p.Account, ResetAt: *p.ResetsAt})
+		}
+	}
+	return out
 }
 
 // wakeQueue queues the wake like a manual one, so the agent's runner gets it

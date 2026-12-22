@@ -81,6 +81,8 @@ type FakeHive struct {
 	// principals is the principal directory; nil answers 404 like an older
 	// Hive.
 	principals []HivePrincipal
+	// teams is the team directory; nil answers 404.
+	teams []HiveTeam
 	// modelIssues is the body of GET /v1/model-issues, and modelIssuesCode its
 	// status; 0 answers 404 like an older Hive.
 	modelIssues     any
@@ -101,6 +103,28 @@ type HivePrincipal struct {
 	Kind      string `json:"kind"`
 	Principal string `json:"principal"`
 	Username  string `json:"username"`
+	IsLead    bool   `json:"is_lead"`
+}
+
+// HiveTeam is an entry of GET /v1/directory/teams.
+type HiveTeam struct {
+	ID       string          `json:"id"`
+	Slug     string          `json:"slug"`
+	Members  []HivePrincipal `json:"members"`
+	Projects []HiveProject   `json:"projects"`
+}
+
+// HiveProject is a project of a HiveTeam.
+type HiveProject struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// SetTeams sets the team directory.
+func (h *FakeHive) SetTeams(t ...HiveTeam) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.teams = t
 }
 
 // SetPrincipals sets the principal directory.
@@ -162,6 +186,17 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"principals": list})
+	})
+
+	mux.HandleFunc("GET /v1/directory/teams", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		list := h.teams
+		h.mu.RUnlock()
+		if list == nil {
+			writeHiveError(w, http.StatusNotFound, "not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"teams": list, "team_count": len(list)})
 	})
 
 	mux.HandleFunc("POST /v1/agents/claim", func(w http.ResponseWriter, r *http.Request) {

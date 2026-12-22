@@ -367,6 +367,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if issues := modelIssueSource(cfg, pylonHiveURL); issues != nil {
 		svc = svc.WithModelIssues(issues)
 	}
+	if hiveCfg := hiveReadConfig(cfg, pylonHiveURL); hiveCfg.BaseURL != "" {
+		if teams, err := hiveinfra.NewTeamClient(hiveCfg); err != nil {
+			log.Warn("hive team directory disabled", "err", err)
+		} else {
+			svc = svc.WithTeamDirectory(teams)
+		}
+	}
 	if cfg.Nexus != nil {
 		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
@@ -505,7 +512,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	startAutoSwitch(cfg, scheduleSvc, chatAdapter, func(ctx context.Context, agentID string) bool {
 		_, held := svc.AgentHeld(ctx, agentID)
 		return held
-	})
+	}, svc.FirePoolResets)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
@@ -724,16 +731,22 @@ func ListenAndServeTLS(srv *http.Server) error {
 	return srv.Serve(ln)
 }
 
+// hiveReadConfig is the Hive Flow addresses, else the one Pylon discovered; its
+// BaseURL is empty without one.
+func hiveReadConfig(cfg ServerConfig, pylonHiveURL string) svcclient.Config {
+	if cfg.Hive.BaseURL == "" && pylonHiveURL != "" {
+		return svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}
+	}
+	return cfg.Hive
+}
+
 // modelIssueSource returns where Hive's model issues are read: cfg.ModelIssues,
 // else the Hive Flow addresses, else the one Pylon discovered; nil without one.
 func modelIssueSource(cfg ServerConfig, pylonHiveURL string) domain.ModelIssueSource {
 	if cfg.ModelIssues != nil {
 		return cfg.ModelIssues
 	}
-	hiveCfg := cfg.Hive
-	if hiveCfg.BaseURL == "" && pylonHiveURL != "" {
-		hiveCfg = svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}
-	}
+	hiveCfg := hiveReadConfig(cfg, pylonHiveURL)
 	if hiveCfg.BaseURL == "" {
 		return nil
 	}

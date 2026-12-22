@@ -120,6 +120,9 @@ type Config struct {
 	// Held reports whether an agent has an open hold. A held agent is
 	// neither switched nor woken. Optional.
 	Held func(ctx context.Context, agentID string) bool
+	// OnPools gets the pools of every successful read of Allot, also while a
+	// rollout runs or Hive can't be read. Optional.
+	OnPools func(ctx context.Context, pools []Pool)
 }
 
 func (s *Service) held(ctx context.Context, agentID string) bool {
@@ -218,6 +221,10 @@ func (s *Service) Pass(ctx context.Context) {
 	if s.cfg.Mode != ModeOn && s.cfg.Mode != ModeDryRun {
 		return
 	}
+	list, poolsErr := s.cfg.Pools.Pools(ctx)
+	if poolsErr == nil && s.cfg.OnPools != nil {
+		s.cfg.OnPools(ctx, list)
+	}
 	s.mu.Lock()
 	run := s.run
 	s.mu.Unlock()
@@ -239,9 +246,8 @@ func (s *Service) Pass(ctx context.Context) {
 	if run != nil {
 		s.settle(ctx, run, agents)
 	}
-	list, err := s.cfg.Pools.Pools(ctx)
-	if err != nil {
-		log.Warn("auto switch: can't read Allot; nothing is switched", "err", err)
+	if poolsErr != nil {
+		log.Warn("auto switch: can't read Allot; nothing is switched", "err", poolsErr)
 		return
 	}
 	pools := make(map[string]Pool, len(list))

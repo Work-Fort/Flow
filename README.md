@@ -767,7 +767,7 @@ these actions*. Triggers are upstream events (`upstream.release.ready`,
 `upstream.pull_request.*`, `upstream.ci.*`, ...), Flow events
 (`item.created`, `item.entered_step`, `gate.approved`, ...) and cron
 schedules; filters are CEL; actions are `create_item`, `transition`,
-`update_fields`, `post`, `link`, `gate_card` and `restart_worker`. A rule runs at most once per event, and
+`update_fields`, `post`, `link`, `gate_card`, `restart_worker` and `memory_review`. A rule runs at most once per event, and
 creates items in another instance only if that instance lists it in
 `accepts_items_from`. See [docs/rules.md](docs/rules.md).
 
@@ -779,6 +779,58 @@ Rules can set a `cooldown`. Dual-forge SDLC instances get presets for all
 three (`idle_backlog`, `unblocked`, `stale_gate`, `worker_exited`), which they
 can replace or turn off (`disabled: true`). See
 [docs/rules.md](docs/rules.md#wake-triggers).
+
+### Memory reviews
+
+A memory review ("nap time") lets agents clean up their Hive memory together, bottom level up, for example when an
+account's quota resets. Flow only orchestrates it: the agents review with Hive's memory commands and a skill document.
+
+A rule on [`allot.pool_reset`](docs/rules.md#triggers) (or any other trigger, such as `schedule`) starts a run with the
+action `memory_review`, in an instance of the built-in `memory-review` template:
+
+```yaml
+instances:
+  - key: memory-reviews
+    template: memory-review
+    # ...
+    integration_configs:
+      - adapter_type: runtime
+        config:
+          memory_review:
+            channel: team-naps              # where the run is posted and discussed
+            skill_doc: doc_0123456789abcdef # the Hive document with the procedure
+            summary_owner: main-lead        # agent that reviews the organization's memory
+            scope: {org: Example, teams: [core], projects: [app]}  # optional; default: everything
+            timeouts: {agent: 2h, team: 2h, project: 2h, org: 2h}  # optional; default: 2h each
+    rules:
+      - key: nap
+        on: allot.pool_reset
+        when: account in ["claude-work"]
+        do:
+          - memory_review: {}
+```
+
+The run creates one item per reviewer, from Hive's directory of teams (`GET /v1/directory/teams`) and principals at that
+moment. Flow needs `team:read` in Hive for it. Each level is `blocked_by` the one below:
+
+| Level | Items | Assignee | Blocked by |
+|---|---|---|---|
+| `agent` | one per agent in the scope | the agent | – |
+| `team` | one per Lead of the team | the Lead, or `summary_owner` in a team without one | all agents of the team |
+| `project` | one per project | the team's only Lead, or the one with the project's name (`app-lead` for `app`), else `summary_owner` | all `team` items of the team that owns it |
+| `org` | one | `summary_owner` | all projects, and the `team` items of teams without projects |
+
+- When an item is ready, Flow posts it once in the channel and mentions its assignee, which wakes a sleeping agent. No
+  worker is started.
+- The assignee finishes with the transition `done` and a `--report` that has the counts, such as
+  `merged=3 promoted=1 corrected=0 deleted=4 flagged=0`.
+- An item that is not done within its level's timeout is posted once, mentioning the Lead above (`summary_owner` above
+  teams and projects), who may take the transition `skip`. It needs a `--reason` and unblocks the level above.
+- When the `org` item is done or skipped, Flow posts the summary: the added counts, and which reviews were skipped, are
+  not finished or reported no counts.
+
+Timeouts, and ready items whose post failed, are checked by the stale sweep (`--stale-sweep-interval`). A name in `scope`
+or `summary_owner` that Hive doesn't know fails the run, which posts its failure notice.
 
 ### Hand-in check
 
@@ -1228,7 +1280,7 @@ lowercase letters, digits, `-` and `_`, starting with a letter or digit, and is
 unique per kind. A key may not start with a prefix Flow uses for IDs (`prj_`,
 `tpl_`, `ins_`, `voc_`, `wi_`, `stp_`, `trn_`, ...), since an ID always wins.
 The built-in templates have the fixed keys `access-request`,
-`dual-forge-sdlc` and `human-action` on every install. Steps and transitions already have keys, unique within their
+`dual-forge-sdlc`, `human-action` and `memory-review` on every install. Steps and transitions already have keys, unique within their
 template. Creating an object without a key derives one from its name, adding
 `-2`, `-3` and so on if that key is taken (a name that gives no valid key gets
 `project`, `template` and so on); `PATCH` with a `key` changes it.
@@ -1267,7 +1319,7 @@ steps and transitions by their key within the template, and every reference
 (an instance's template and project, a transition's steps, a hook's transition,
 a rule's `project_key`) is a key, never an ID. Work items, history, approvals
 given, audit logs, API keys, secrets and milestones are runtime data and are not
-declared. The built-in templates (`access-request`, `dual-forge-sdlc`, `human-action`) are
+declared. The built-in templates (`access-request`, `dual-forge-sdlc`, `human-action`, `memory-review`) are
 read-only: they can't be declared and never appear in exports or plans, but
 projects and instances may refer to them.
 

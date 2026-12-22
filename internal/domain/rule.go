@@ -62,6 +62,8 @@ type RuleAction struct {
 	GateCard     *RuleGateCard     `json:"gate_card,omitempty" yaml:"gate_card,omitempty"`
 	// RestartWorker starts the source item's worker again.
 	RestartWorker *RuleRestartWorker `json:"restart_worker,omitempty" yaml:"restart_worker,omitempty"`
+	// MemoryReview starts a memory review in the rule's instance.
+	MemoryReview *RuleMemoryReview `json:"memory_review,omitempty" yaml:"memory_review,omitempty"`
 	// Optional actions don't fail the run when they fail.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
@@ -152,6 +154,10 @@ type RuleGateCard struct {
 // loop.
 type RuleRestartWorker struct{}
 
+// RuleMemoryReview creates the work items of a memory review, bottom level
+// first, as memory_review in the instance's runtime config says.
+type RuleMemoryReview struct{}
+
 // RuleGateCardOption is one option of a RuleGateCard.
 type RuleGateCardOption struct {
 	// ID defaults to the option's letter (A, B, ...).
@@ -221,6 +227,9 @@ const (
 	// TriggerHiveModelIssue fires once per Hive model issue: a model that
 	// agents or teams use and an account no longer offers. It has no item.
 	TriggerHiveModelIssue = "hive.model_issue"
+	// TriggerPoolReset fires once per reset of an account's primary quota
+	// window, as the auto switch reads it from Allot. It has no item.
+	TriggerPoolReset = "allot.pool_reset"
 )
 
 // DefaultIdleFloor is the floor of instance.idle rules that set none: they
@@ -243,6 +252,7 @@ var (
 		TriggerItemCreated, TriggerItemEnteredStep, TriggerItemLeftStep,
 		TriggerGateApproved, TriggerGateRejected, TriggerSchedule,
 		TriggerInstanceIdle, TriggerItemUnblocked, TriggerItemStale, TriggerHiveModelIssue,
+		TriggerPoolReset,
 	}
 	RuleTriggerFamilies = []string{"upstream.pull_request.", "upstream.ci."}
 )
@@ -314,6 +324,9 @@ func (a *RuleAction) Kind() string {
 	}
 	if a.RestartWorker != nil {
 		kinds = append(kinds, "restart_worker")
+	}
+	if a.MemoryReview != nil {
+		kinds = append(kinds, "memory_review")
 	}
 	if len(kinds) != 1 {
 		return ""
@@ -522,7 +535,7 @@ func validItemRef(ref string, withLinked, createdOK bool) error {
 func validateAction(a *RuleAction, created bool) error {
 	kind := a.Kind()
 	if kind == "" {
-		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card, restart_worker", ErrValidation)
+		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card, restart_worker, memory_review", ErrValidation)
 	}
 	switch kind {
 	case "create_item":

@@ -168,6 +168,9 @@ type runtimeInstanceConfig struct {
 	// the worker VM and the item's Nexus jobs; a work item's remote_devices
 	// field wins. An owner of "requester" is the item's requester.
 	RemoteDevices []domain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
+	// MemoryReview sets up the memory_review rule action (memory_review.go). It
+	// is parsed there, so that a mistake in it doesn't turn workers off.
+	MemoryReview json.RawMessage `json:"memory_review,omitempty"`
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }

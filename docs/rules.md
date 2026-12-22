@@ -52,6 +52,7 @@ Without `work_item:read`, their `event_id`, `error` and `item_ids` are left out.
 | `item.unblocked` | the last open item blocking an item (a `blocks`/`blocked_by` link) reaches a final step, in any instance | the unblocked item |
 | `item.stale` | Flow's stale sweep (`--stale-sweep-interval`, default 5m): an active item without activity for the rule's `after`, or whose worker exited and wasn't started again for `after` | the stale item |
 | `hive.model_issue` | a Hive model issue: a model that agents or teams use and an account no longer offers (Flow reads Hive's `GET /v1/model-issues` every `--model-issue-interval`, default 5m, 0 turns it off) | – |
+| `allot.pool_reset` | the primary quota window of an account has reset, as the auto switch reads it from Allot (needs `--auto-switch` `dry-run` or `on`) | – |
 
 When several items match an upstream event, the source is one of the
 instance's own items, the most recently updated (then the greatest ID). An
@@ -141,6 +142,12 @@ model) having to look.
             mentions: [kaz]
             text: "⚠️ {{model | code}} is {{reason}} on {{account | code}} since {{since}}. Affected ({{agent_count}} agents): {{affected}}"
   ```
+- **`allot.pool_reset`** fires once per account and reset, also after a Flow
+  restart. Event fields: `account` and `reset_at` (RFC 3339, to the minute).
+  Allot lists a reset until the account is used again, so a rule that is new
+  also fires for the last reset of an account not used since. Choose the
+  accounts with `when: account in ["claude-work"]`. For an account whose
+  primary window is short (hours), add a `cooldown`.
 - **`cooldown`** (any rule, a duration from `1m` to `2160h`) is the least time
   between two runs of the rule for the same subject: the source item (for
   `instance.idle`, the top ready item; without one, the instance). Only a run
@@ -196,7 +203,7 @@ available by name and under `event.`: `trigger`, `type`, `action`, `result`,
 `tag`, `repo`, `upstream_repo`, `commit_sha`, `branch`, `head_repo`, `number`,
 `url`, `title`, `actor`, `author_association`, `run_id`, `step`, `from_step`,
 `to_step`, `transition`, `comment`, `slot`, `account`, `model`, `since`, `agent_count`,
-`team_count`, `affected` and the wake trigger fields above
+`team_count`, `affected`, `reset_at` and the wake trigger fields above
 (empty when the event has none),
 plus `event.id` and `event.backfill`. `item` (and `source`) is the source
 item: `id`, `title`, `priority`, `step` (key), `fields.<name>`, ...;
@@ -236,6 +243,7 @@ in the instance's channel instead.
 | `post` | posts `text` to `channel` (default: `instance`'s channel), mentioning `mentions` (omitted: the instance's `notify_mentions`; `[]`: nobody) |
 | `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`; `blocks` and `blocked_by` write the inverse type back, and one that would close a cycle fails the run) |
 | `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
+| `memory_review` | `{}`: starts a [memory review](../README.md#memory-reviews) in the rule's own instance, as `memory_review` in its `runtime` config says |
 | `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count), `attachment_ids` (Sharkfin attachments; a value may render to several IDs separated by commas or spaces) and `item_attachment_ids` (the same for attachments of the source item; `latest_video` is its newest video). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
 
 Starting workers stays a property of steps (`restart_worker` only replaces the worker of an item already in a worker step); there are no HTTP actions.

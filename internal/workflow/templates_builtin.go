@@ -18,16 +18,19 @@ const (
 	// BuiltinHumanActionTemplateID is the seeded template ID for tasks a
 	// person (or agent) is asked to do and complete or decline.
 	BuiltinHumanActionTemplateID = "tpl_builtin_human_action"
+	// BuiltinMemoryReviewTemplateID holds the items of memory reviews.
+	BuiltinMemoryReviewTemplateID = "tpl_builtin_memory_review"
 )
 
 // SeedBuiltinTemplates idempotently inserts Flow's built-in process templates
-// (access-request, dual-forge-sdlc and human-action). Existing templates with matching IDs are
+// (access-request, dual-forge-sdlc, human-action and memory-review). Existing templates with matching IDs are
 // left intact so operator customizations are preserved.
 func SeedBuiltinTemplates(ctx context.Context, store domain.TemplateStore) error {
 	for _, tpl := range []*domain.WorkflowTemplate{
 		builtinAccessRequestTemplate(),
 		builtinDualForgeSDLCTemplate(),
 		builtinHumanActionTemplate(),
+		builtinMemoryReviewTemplate(),
 	} {
 		if _, err := store.GetTemplate(ctx, tpl.ID); err == nil {
 			continue
@@ -235,5 +238,35 @@ func builtinHumanActionTemplate() *domain.WorkflowTemplate {
 				Config: json.RawMessage(humanActionDeclineNotice),
 			},
 		},
+	}
+}
+
+// actionRequireReason is the integration hook action (adapter flow) that
+// refuses its transition without a reason.
+const actionRequireReason = "require_reason"
+
+// builtinMemoryReviewTemplate holds the items of a memory review (see
+// memory_review.go). It has no worker step: the assigned agent does the review.
+func builtinMemoryReviewTemplate() *domain.WorkflowTemplate {
+	const id = BuiltinMemoryReviewTemplateID
+	return &domain.WorkflowTemplate{
+		ID:          id,
+		Key:         domain.BuiltinTemplateKeys[id],
+		Name:        "memory-review",
+		Description: "One reviewer's part of a memory review, done or skipped.",
+		Version:     1,
+		Steps: []domain.Step{
+			{ID: "stp_mr_review", TemplateID: id, Key: "review", Name: "Review", Type: domain.StepTypeTask, Position: 0},
+			{ID: "stp_mr_done", TemplateID: id, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_mr_skipped", TemplateID: id, Key: "skipped", Name: "Skipped", Type: domain.StepTypeTask, Position: 2},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_mr_done", TemplateID: id, Key: reviewDone, Name: "Done", FromStepID: "stp_mr_review", ToStepID: "stp_mr_done"},
+			{ID: "trn_mr_skip", TemplateID: id, Key: reviewSkip, Name: "Skip", FromStepID: "stp_mr_review", ToStepID: "stp_mr_skipped"},
+		},
+		IntegrationHooks: []domain.IntegrationHook{{
+			ID: "ih_mr_skip_reason", TemplateID: id, TransitionID: "trn_mr_skip",
+			Event: "on_transition", AdapterType: "flow", Action: actionRequireReason, Config: json.RawMessage(`{}`),
+		}},
 	}
 }

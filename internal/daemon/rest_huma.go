@@ -557,6 +557,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceAutoStart(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstanceMemoryReview(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceWorkerSlots(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -661,6 +664,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceAutoStart(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
+		if err := svc.CheckInstanceMemoryReview(existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceWorkerSlots(existing.IntegrationConfigs); err != nil {

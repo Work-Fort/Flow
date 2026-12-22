@@ -225,6 +225,7 @@ func (s *Service) emitWakeEvents(ctx context.Context, tmpl *domain.WorkflowTempl
 		if err := s.emitUnblocked(ctx, item, rec); err != nil {
 			log.Warn("rules: item.unblocked not fired", "work_item", item.ID, "err", err)
 		}
+		s.reviewFinished(ctx, inst, item)
 	}
 	if inst != nil && len(rulesOn(inst, domain.TriggerInstanceIdle)) > 0 {
 		if err := s.emitIdle(ctx, tmpl, inst, rec); err != nil {
@@ -275,6 +276,7 @@ func (s *Service) emitUnblocked(ctx context.Context, done *domain.WorkItem, rec 
 			}
 			starts = append(starts, unblockedItem{item: w, inst: inst, cfg: cfg, done: done, blockers: blockers})
 		}
+		s.reviewUnblocked(ctx, inst, w)
 		if !hasRules(inst) {
 			continue
 		}
@@ -475,6 +477,9 @@ func (s *Service) SweepStaleItems(ctx context.Context, now time.Time) {
 		}
 		if err := s.sweepInstance(ctx, inst, now); err != nil {
 			log.Warn("rules: stale items not checked for instance", "instance", inst.ID, "err", err)
+		}
+		if err := s.sweepMemoryReview(ctx, inst, now); err != nil {
+			log.Warn("memory review: late items not checked; trying again at the next sweep", "instance", inst.ID, "err", err)
 		}
 	}
 }
