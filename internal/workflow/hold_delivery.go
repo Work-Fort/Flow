@@ -41,6 +41,20 @@ type holdState struct {
 	// stop (0 means DefaultHoldStopPoll); polls is its per-target backoff.
 	stopPoll time.Duration
 	polls    map[string]*stopPollState
+	events   HoldEventSink
+}
+
+// HoldEventSink gets every hold state change: previous is the state before
+// it, empty for a new hold.
+type HoldEventSink interface {
+	HoldStateChanged(ctx context.Context, previous string, h *domain.Hold)
+}
+
+// WithHoldEvents sets where hold state changes are published (outgoing
+// webhooks).
+func (s *Service) WithHoldEvents(sink HoldEventSink) *Service {
+	s.holds.events = sink
+	return s
 }
 
 // WithHoldVM sets the Nexus VM hold client Flow delivers worker holds to.

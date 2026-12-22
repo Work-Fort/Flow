@@ -3,6 +3,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -142,6 +143,29 @@ func (s *Service) recordHoldAudit(ctx context.Context, e domain.AuditEvent, h *d
 		}
 	}
 	s.recordAudit(ctx, inst, e)
+	s.publishHoldChange(ctx, e, h)
+}
+
+// publishHoldChange hands a hold's state change to the event sink. Audit
+// events that changed no state (a delivery update) publish nothing.
+func (s *Service) publishHoldChange(ctx context.Context, e domain.AuditEvent, h *domain.Hold) {
+	if s.holds.events == nil {
+		return
+	}
+	var p struct {
+		PreviousState string `json:"previous_state"`
+	}
+	_ = json.Unmarshal(e.Payload, &p)
+	switch e.Type {
+	case domain.AuditEventHoldCreated:
+		p.PreviousState = ""
+	case domain.AuditEventHoldReleased:
+	default:
+		if p.PreviousState == h.State {
+			return
+		}
+	}
+	s.holds.events.HoldStateChanged(ctx, p.PreviousState, h)
 }
 
 // WorkerNames lists every instance's runtime worker_identity and
