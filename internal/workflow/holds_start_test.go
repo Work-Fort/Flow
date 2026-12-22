@@ -188,3 +188,24 @@ func TestHold_StartAgentHeld(t *testing.T) {
 		t.Fatalf("after release: %+v %v", res, err)
 	}
 }
+
+// A worker requeued after its provider rejected its key is not started while
+// held, even once a new key arrives; the release starts it.
+func TestHold_RequeuedStartWaits(t *testing.T) {
+	f := newProviderFixture(t, `{}`)
+	p := f.addProvider(t, domain.AgentProviderAnthropic, "work")
+	f.startWith(t, "wi_a", "", `{}`)
+	h := holdWorker(t, f.svc, "wi_a")
+	f.die("wi_a", 77) // rejected key: requeued
+	f.ll.started = nil
+	f.newKey(t, p, "key-good")
+	f.svc.retryQueuedSpawns(spawnWake{all: true})
+	if slices.Contains(f.ll.started, "wi_a") {
+		t.Fatalf("held worker started after the requeue: %v", f.ll.started)
+	}
+	if info := f.info(t, "wi_a"); info.State != WorkerStateHeld {
+		t.Fatalf("info = %+v", info)
+	}
+	releaseHold(t, f.svc, h)
+	wantIDs(t, "started", f.ll.started, "wi_a")
+}
