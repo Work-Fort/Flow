@@ -97,12 +97,12 @@ func (f *queueFixture) info(t *testing.T, id string) *WorkerInfo {
 
 func (f *queueFixture) queued(t *testing.T) []string {
 	t.Helper()
-	list, err := f.svc.orderedSpawnQueue(context.Background())
+	view, err := f.svc.orderedSpawnQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{}
-	for _, q := range list {
+	for _, q := range view.queue {
 		ids = append(ids, q.WorkItemID)
 	}
 	return ids

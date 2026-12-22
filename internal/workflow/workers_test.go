@@ -99,12 +99,18 @@ func (f *fakeComparer) BranchContains(_ context.Context, repo, branch, commit st
 // fields or the returned combine fake say otherwise.
 func newWorkerFixture(t *testing.T, runtimeCfg string, fields string, async bool) *workerFixture {
 	t.Helper()
-	ctx := context.Background()
 	store, err := sqlite.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	return newWorkerFixtureOn(t, store, runtimeCfg, fields, async)
+}
+
+// newWorkerFixtureOn is newWorkerFixture on an empty store.
+func newWorkerFixtureOn(t *testing.T, store domain.Store, runtimeCfg string, fields string, async bool) *workerFixture {
+	t.Helper()
+	ctx := context.Background()
 	if err := SeedBuiltinTemplates(ctx, store); err != nil {
 		t.Fatal(err)
 	}

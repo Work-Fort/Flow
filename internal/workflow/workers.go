@@ -125,6 +125,9 @@ type runtimeInstanceConfig struct {
 	// is how many items may be in worker steps at once (default 1).
 	AutoStart   bool `json:"auto_start,omitempty"`
 	MaxParallel *int `json:"max_parallel,omitempty"`
+	// workerSlots orders and limits the instance's workers against those of
+	// other instances (see worker_slots.go).
+	workerSlots
 	// NetworkID overrides the daemon --nexus-network.
 	NetworkID string `json:"network_id,omitempty"`
 	// NotifyChannel is the chat channel for worker failure notices.
@@ -358,7 +361,8 @@ func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node s
 // the old worker is removed first, and nothing is spawned while that fails: a
 // running worker that is marked for teardown must never be reused. While other
 // items wait for a VM slot the new one joins the queue, and so it does while it
-// has no agent provider to use.
+// has no agent provider to use. A start of an instance with a slot_share always
+// goes through the queue, whose passes count the slots one start at a time.
 //
 // The start is stored before it runs and the record is removed once its
 // outcome is stored, so a start that Flow stops in the middle of is run again
@@ -383,7 +387,7 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 			s.spawnNotPossible(ctx, inst, spec, transitionID, err)
 			return
 		}
-		if s.mustWaitForSlot(ctx, spec) {
+		if cfg, _ := runtimeConfig(inst); cfg.Share > 0 || s.mustWaitForSlot(ctx, spec) {
 			err := s.enqueueSpawn(ctx, inst, spec, transitionID, nil)
 			if err == nil {
 				s.retryQueuedSpawns(wakeNode(spec.NodeURL))

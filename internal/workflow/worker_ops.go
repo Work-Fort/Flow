@@ -77,10 +77,19 @@ type workerHistory struct {
 	// crashed means that death is about the latest spawned worker, also when a
 	// restart was requested since.
 	crashed bool
+	// up means that the latest spawned worker has not ended, as far as Flow
+	// knows, so it uses a VM slot.
+	up bool
 }
 
 func (h *workerHistory) add(e *domain.AuditEvent) {
 	h.latest = e
+	switch e.Type {
+	case domain.AuditEventWorkerSpawned:
+		h.up = true
+	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped, domain.AuditEventWorkerTornDown:
+		h.up = false
+	}
 	switch e.Type {
 	case domain.AuditEventWorkerSpawned:
 		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn, h.crashed = e, false, false, false
@@ -246,6 +255,16 @@ type WorkerQueueInfo struct {
 	// Unset when the item waits behind others.
 	NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
 	LastError   string     `json:"last_error,omitempty"`
+
+	// Position is the item's place (from 1) among the Waiting starts that wait
+	// for a slot, of all instances, and Reason says why it waits. They are unset
+	// while the item waits for something else.
+	Position int    `json:"position,omitempty"`
+	Waiting  int    `json:"waiting,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	// SlotPriority and SlotShare are the instance's runtime settings.
+	SlotPriority int `json:"slot_priority,omitempty"`
+	SlotShare    int `json:"slot_share,omitempty"`
 }
 
 // deathPayload is the payload of worker_exited / worker_reaped.
@@ -286,8 +305,11 @@ func timePtr(t time.Time) *time.Time {
 
 // buildWorkerInfo assembles a WorkerInfo, inspecting the live worker when
 // the launcher supports it.
-func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig, steps map[string]string, item *domain.WorkItem, h *workerHistory) WorkerInfo {
+func (s *Service) buildWorkerInfo(ctx context.Context, cfg runtimeInstanceConfig, steps map[string]string, item *domain.WorkItem, h *workerHistory, view *spawnQueueView) WorkerInfo {
 	info := s.buildWorkerState(ctx, cfg, steps, item, h)
+	if info.SpawnQueue != nil {
+		s.describeQueuePlace(ctx, view, item.ID, info.SpawnQueue)
+	}
 	var spawned *domain.AuditEvent
 	if h != nil {
 		spawned = h.spawned
@@ -422,6 +444,7 @@ func (s *Service) ListWorkers(ctx context.Context, f ListWorkersFilter) ([]Worke
 	if err != nil {
 		return nil, err
 	}
+	view := s.queueViewForInfo(ctx)
 	out := []WorkerInfo{}
 	for _, inst := range instances {
 		cfg, ok := runtimeConfig(inst)
@@ -443,7 +466,7 @@ func (s *Service) ListWorkers(ctx context.Context, f ListWorkersFilter) ([]Worke
 				return nil, err
 			}
 			for _, it := range items {
-				out = append(out, s.buildWorkerInfo(ctx, cfg, steps, it, hist[it.ID]))
+				out = append(out, s.buildWorkerInfo(ctx, cfg, steps, it, hist[it.ID], view))
 			}
 		}
 	}
@@ -507,7 +530,7 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 	if err != nil {
 		return nil, err
 	}
-	info := s.buildWorkerInfo(ctx, cfg, workerStepKeys(tmpl, cfg), item, hist[item.ID])
+	info := s.buildWorkerInfo(ctx, cfg, workerStepKeys(tmpl, cfg), item, hist[item.ID], s.queueViewForInfo(ctx))
 	return &info, nil
 }
 
