@@ -60,6 +60,8 @@ func NewCmd() *cobra.Command {
 	flags.String("sharkfin-client-key", "", "Path to TLS client private key PEM for Sharkfin mTLS")
 	flags.String("sharkfin-ca-cert", "", "Path to PEM CA bundle for verifying Sharkfin")
 	flags.Duration("worker-liveness-interval", workflow.DefaultWorkerLivenessInterval, "How often to check that ephemeral workers are still alive (0 disables the periodic sweep and the heartbeats that keep quiet workers from being reaped as idle)")
+	flags.Duration("hold-confirm-window", workflow.DefaultHoldConfirmWindow, "How long a runner has to confirm a hold quiesced before Flow marks it partial")
+	flags.Duration("hold-stop-poll", workflow.DefaultHoldStopPoll, "First delay of the Nexus VM read that ends the wait for a VM stop after a paused_unconfirmed hold release (backs off to 2m)")
 	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone, unless it is a local worker that exited")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
 	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
@@ -181,7 +183,7 @@ func NewCmd() *cobra.Command {
 		"bind", "port", "db", "service-token-file",
 		"webhook-base-url", "health-check-interval", "metrics-listen",
 		"sharkfin-url", "sharkfin-token-file", "sharkfin-client-cert", "sharkfin-client-key", "sharkfin-ca-cert",
-		"worker-liveness-interval", "worker-spawn-grace",
+		"worker-liveness-interval", "worker-spawn-grace", "hold-confirm-window", "hold-stop-poll",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"nexus-vm-image", "nexus-worker-shares", workerResourcesKey,
@@ -574,6 +576,8 @@ func run() error {
 	drains := &flowDaemon.Drains{}
 	serverCfg.Drains = drains
 	serverCfg.WorkerSpawnGrace = viper.GetDuration("worker-spawn-grace")
+	serverCfg.HoldConfirmWindow = viper.GetDuration("hold-confirm-window")
+	serverCfg.HoldStopPoll = viper.GetDuration("hold-stop-poll")
 	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
 		return err
 	}

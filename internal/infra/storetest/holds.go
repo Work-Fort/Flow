@@ -177,4 +177,28 @@ func RunHoldDelivery(t *testing.T, open func(t *testing.T) domain.Store) {
 	if a, err := s.GetHoldAttempt(ctx, "agent", "agt_1"); err != nil || a.Key() != "agent:inc_1" {
 		t.Errorf("agent attempt = %+v, %v", a, err)
 	}
+
+	// AwaitStop is stored and a new attempt clears it.
+	if a, err := s.GetHoldAttempt(ctx, "worker", "wkr_wi_d"); err != nil || a.AwaitStop {
+		t.Errorf("new attempt awaits a stop: %+v, %v", a, err)
+	}
+	waiting := domain.HoldAttempt{TargetKind: "worker", TargetID: "wkr_wi_d", SpawnAttemptID: "spa_2", VMID: "vm_2", AwaitStop: true, UpdatedAt: now.Add(2 * time.Second)}
+	if err := s.PutHoldAttempt(ctx, waiting); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.HoldAttemptByVM(ctx, "vm_2"); err != nil || !a.AwaitStop {
+		t.Errorf("AwaitStop not stored: %+v, %v", a, err)
+	}
+	if list, err := s.ListHoldAttemptsAwaitingStop(ctx); err != nil || len(list) != 1 || list[0].Key() != "worker:spa_2/vm_2" || !list[0].AwaitStop {
+		t.Errorf("attempts awaiting a stop = %+v, %v", list, err)
+	}
+	if err := s.PutHoldAttempt(ctx, domain.HoldAttempt{TargetKind: "worker", TargetID: "wkr_wi_d", SpawnAttemptID: "spa_3", VMID: "vm_3", UpdatedAt: now.Add(3 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.GetHoldAttempt(ctx, "worker", "wkr_wi_d"); err != nil || a.AwaitStop || a.Key() != "worker:spa_3/vm_3" {
+		t.Errorf("a new attempt kept AwaitStop: %+v, %v", a, err)
+	}
+	if list, err := s.ListHoldAttemptsAwaitingStop(ctx); err != nil || len(list) != 0 {
+		t.Errorf("attempts awaiting a stop after a new attempt = %+v, %v", list, err)
+	}
 }

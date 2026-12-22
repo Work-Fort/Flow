@@ -102,7 +102,14 @@ type ServerConfig struct {
 	// disables it); WorkerSpawnGrace is how long a fresh worker is left alone.
 	WorkerLivenessInterval time.Duration
 	WorkerSpawnGrace       time.Duration
-	WorkerDefaults         workflow.WorkerDefaults
+	// HoldConfirmWindow is how long a runner has to confirm a hold (0 means
+	// workflow.DefaultHoldConfirmWindow).
+	HoldConfirmWindow time.Duration
+	// HoldStopPoll is the first delay of the VM read that ends the wait for
+	// a VM stop after a paused_unconfirmed release when no Nexus stop event
+	// arrives (0 means workflow.DefaultHoldStopPoll).
+	HoldStopPoll   time.Duration
+	WorkerDefaults workflow.WorkerDefaults
 	// GitHubEventsInterval is how often opted-in instances read Combine's
 	// upstream event feed (<= 0 disables it). Requires BackgroundCtx.
 	GitHubEventsInterval time.Duration
@@ -343,6 +350,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
 	}
+	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {
 		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace)
 		if vm, ok := cfg.Workers.(workflow.HoldVM); ok { // holds reach the worker's Nexus VM
@@ -352,6 +360,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
 			go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
+			go svc.RunHoldStopPoller(cfg.BackgroundCtx)
 		}
 	}
 

@@ -182,11 +182,12 @@ func (s *Store) UpdateHold(ctx context.Context, id string, generation uint32, fn
 
 // PutHoldAttempt implements domain.HoldAttemptStore.
 func (s *Store) PutHoldAttempt(ctx context.Context, a domain.HoldAttempt) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO hold_attempts (target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO hold_attempts (target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, await_stop, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (target_kind, target_id) DO UPDATE SET spawn_attempt_id = excluded.spawn_attempt_id,
-			vm_id = excluded.vm_id, incarnation_id = excluded.incarnation_id, updated_at = excluded.updated_at`,
-		a.TargetKind, a.TargetID, a.SpawnAttemptID, a.VMID, a.IncarnationID, domain.NormalizeTimestamp(a.UpdatedAt))
+			vm_id = excluded.vm_id, incarnation_id = excluded.incarnation_id, await_stop = excluded.await_stop,
+			updated_at = excluded.updated_at`,
+		a.TargetKind, a.TargetID, a.SpawnAttemptID, a.VMID, a.IncarnationID, a.AwaitStop, domain.NormalizeTimestamp(a.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("put hold attempt: %w", err)
 	}
@@ -195,8 +196,8 @@ func (s *Store) PutHoldAttempt(ctx context.Context, a domain.HoldAttempt) error 
 
 func getHoldAttempt(ctx context.Context, db queryer, where string, args ...any) (*domain.HoldAttempt, error) {
 	var a domain.HoldAttempt
-	err := db.QueryRowContext(ctx, `SELECT target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, updated_at
-		FROM hold_attempts WHERE `+where, args...).Scan(&a.TargetKind, &a.TargetID, &a.SpawnAttemptID, &a.VMID, &a.IncarnationID, &a.UpdatedAt)
+	err := db.QueryRowContext(ctx, `SELECT target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, await_stop, updated_at
+		FROM hold_attempts WHERE `+where, args...).Scan(&a.TargetKind, &a.TargetID, &a.SpawnAttemptID, &a.VMID, &a.IncarnationID, &a.AwaitStop, &a.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: hold attempt", domain.ErrNotFound)
 	}
@@ -218,4 +219,27 @@ func (s *Store) HoldAttemptByVM(ctx context.Context, vmID string) (*domain.HoldA
 		return nil, fmt.Errorf("%w: hold attempt", domain.ErrNotFound)
 	}
 	return getHoldAttempt(ctx, s.db, `vm_id = $1 ORDER BY updated_at DESC LIMIT 1`, vmID)
+}
+
+// ListHoldAttemptsAwaitingStop implements domain.HoldAttemptStore.
+func (s *Store) ListHoldAttemptsAwaitingStop(ctx context.Context) ([]domain.HoldAttempt, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, await_stop, updated_at
+		FROM hold_attempts WHERE await_stop ORDER BY target_kind, target_id`)
+	if err != nil {
+		return nil, fmt.Errorf("list hold attempts awaiting stop: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.HoldAttempt
+	for rows.Next() {
+		var a domain.HoldAttempt
+		if err := rows.Scan(&a.TargetKind, &a.TargetID, &a.SpawnAttemptID, &a.VMID, &a.IncarnationID, &a.AwaitStop, &a.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan hold attempt: %w", err)
+		}
+		a.UpdatedAt = a.UpdatedAt.UTC()
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list hold attempts awaiting stop: %w", err)
+	}
+	return out, nil
 }

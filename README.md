@@ -1686,7 +1686,8 @@ persistent agent. Only the runner may send `runner-status`, and only for the
 hold's generation and the target's current attempt. Runner acks move a hold
 forward only (`holding`, then `quiesced`, or `partial`; `refused` is recorded
 and the hold stays). They never release or shorten it. A runner that doesn't
-confirm `quiesced` within 30 seconds leaves the hold `partial`.
+confirm `quiesced` within the confirm window (`--hold-confirm-window`, default
+30 seconds) leaves the hold `partial`.
 
 Attempts: Flow mints a new `FLOW_SPAWN_ATTEMPT_ID` before every worker VM create
 (start, restart and rework) and records it with the VM ID Nexus answered. A
@@ -1703,6 +1704,15 @@ principal). Releasing a hold releases the VM hold for that generation with no
 thaw: a paused VM is stopped, and its next start is a fresh launch. Releasing a
 `nexus` hold releases it in Nexus, and the hold stays open until Nexus reports it
 released.
+
+After a release of a `paused_unconfirmed` hold, Flow starts nothing for the
+worker (queued starts and restarts wait, shown as `held`) until Nexus reports
+its VM stopped: a `vm.stopped` or `vm.deleted` webhook, or an `exited` or
+`reaped` VM event for that VM. When no such event arrives, Flow reads the VM
+from Nexus itself (first after `--hold-stop-poll`, default 15s, then backing
+off to 2 minutes): a stopped, deleted or missing VM ends the wait the same way.
+While Nexus can't be read, the worker keeps waiting. The next start is a fresh
+launch with a new spawn attempt.
 
 ## Authorization policy
 

@@ -102,6 +102,7 @@ func (s *Service) ReleaseHold(ctx context.Context, id string, generation uint32,
 		return nil, err
 	}
 	s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldReleased, h, by, delegate, before.State), h)
+	s.awaitVMStop(ctx, h, before.State)
 	s.holdReleased(h)
 	s.notifyHold(h)
 	go func() {
@@ -179,9 +180,12 @@ func (s *Service) WorkerNames(ctx context.Context) ([]string, error) {
 const WorkerStateHeld = "held"
 
 // heldError is the cause of a start that waits for a hold's release.
-type heldError struct{ target, holdID string }
+type heldError struct{ target, holdID, vmID string }
 
 func (e heldError) Error() string {
+	if e.vmID != "" {
+		return e.target + " waits for VM " + e.vmID + " to stop after a paused_unconfirmed release"
+	}
 	if e.holdID == "" {
 		return e.target + " is held"
 	}
@@ -196,7 +200,7 @@ func (s *Service) targetHold(ctx context.Context, kind, id string) (heldError, b
 	case err == nil && h != nil:
 		return heldError{target: h.Target(), holdID: h.ID}, true
 	case err == nil || errors.Is(err, domain.ErrNotFound):
-		return heldError{}, false
+		return s.awaitingVMStop(ctx, kind, id)
 	default:
 		log.Warn("hold not checked; nothing starts for the target meanwhile", "target", kind+":"+id, "err", err)
 		return heldError{target: kind + ":" + id}, true
