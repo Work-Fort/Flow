@@ -37,11 +37,22 @@ type holdState struct {
 	waiters map[string]chan struct{}
 	vm      HoldVM
 	window  time.Duration
+	// stopPoll is the first delay of the VM-read fallback of an awaited VM
+	// stop (0 means DefaultHoldStopPoll); polls is its per-target backoff.
+	stopPoll time.Duration
+	polls    map[string]*stopPollState
 }
 
 // WithHoldVM sets the Nexus VM hold client Flow delivers worker holds to.
 func (s *Service) WithHoldVM(vm HoldVM) *Service {
 	s.holds.vm = vm
+	return s
+}
+
+// WithHoldStopPoll sets how often Flow first reads a VM whose stop it awaits
+// after a paused_unconfirmed release; it backs off from there.
+func (s *Service) WithHoldStopPoll(d time.Duration) *Service {
+	s.holds.stopPoll = d
 	return s
 }
 
@@ -447,6 +458,7 @@ func (s *Service) NexusHoldEvent(ctx context.Context, vmID, event string, vh *ne
 			return nil, err
 		}
 		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldReleased, released, actor, domain.HoldActor{}, open.State), released)
+		s.awaitVMStop(ctx, released, open.State)
 		s.notifyHold(released)
 		s.holdReleased(released)
 		return released, nil

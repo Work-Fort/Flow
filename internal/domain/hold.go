@@ -178,7 +178,11 @@ type HoldAttempt struct {
 	SpawnAttemptID string
 	VMID           string
 	IncarnationID  string
-	UpdatedAt      time.Time
+	// AwaitStop is set when a paused_unconfirmed hold of the attempt was
+	// released: nothing starts for the target until Nexus reports its VM
+	// stopped (or deleted). A new attempt clears it.
+	AwaitStop bool
+	UpdatedAt time.Time
 }
 
 // Key is the attempt in the form a hold stores in AttemptID:
@@ -272,4 +276,6 @@ type HoldAttemptStore interface {
 	GetHoldAttempt(ctx context.Context, kind, id string) (*HoldAttempt, error)
 	// HoldAttemptByVM returns the attempt running in a Nexus VM, or ErrNotFound.
 	HoldAttemptByVM(ctx context.Context, vmID string) (*HoldAttempt, error)
+	// ListHoldAttemptsAwaitingStop returns the attempts with AwaitStop set.
+	ListHoldAttemptsAwaitingStop(ctx context.Context) ([]HoldAttempt, error)
 }

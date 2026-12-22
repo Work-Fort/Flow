@@ -94,6 +94,19 @@ func handleNexusHoldEvent(ctx context.Context, w http.ResponseWriter, svc *workf
 		return false, false
 	}
 	event, isVM := strings.CutPrefix(env.Type, "vm.")
+	if isVM && (event == "stopped" || event == "deleted") {
+		var ev nexusv1.VmEvent
+		if len(env.Data) == 0 || wire.Unmarshal(env.Data, &ev) != nil {
+			writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus VM event")
+			return true, false
+		}
+		if err := svc.NexusVMStopped(ctx, ev.GetVmId()); err != nil {
+			log.Error("nexus webhook: VM stop not applied", "webhook_id", webhookID, "type", env.Type, "err", err)
+			writeNexusWebhookError(w, http.StatusInternalServerError, "event not stored")
+			return true, false
+		}
+		return true, true
+	}
 	if !isVM || (event != "held" && event != "paused" && event != "released") {
 		return false, false
 	}

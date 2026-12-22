@@ -787,6 +787,9 @@ func (s *Service) sweepWorkers(ctx context.Context, unattributed *domain.WorkerE
 // HandleWorkerEvent checks the worker a runtime event is about at once. An
 // event that names no work item triggers a full sweep.
 func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) {
+	if err := s.NexusVMStopped(ctx, ev.VMID); err != nil {
+		log.Warn("worker event: VM stop not recorded", "vm", ev.VMID, "err", err)
+	}
 	if s.workers == nil || s.workers.inspector == nil {
 		return
 	}
