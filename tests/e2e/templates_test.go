@@ -37,7 +37,7 @@ func TestTemplates_ListDefaultBuiltins(t *testing.T) {
 	for _, tpl := range out {
 		seen[tpl.ID] = true
 	}
-	for _, wantID := range []string{"tpl_builtin_access_request", "tpl_builtin_dual_forge_sdlc", "tpl_builtin_human_action"} {
+	for _, wantID := range []string{"tpl_builtin_access_request", "tpl_builtin_dual_forge_sdlc", "tpl_builtin_human_action", "tpl_builtin_memory_review"} {
 		if !seen[wantID] {
 			t.Errorf("missing built-in template %q in %s", wantID, body)
 		}
