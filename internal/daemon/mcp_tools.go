@@ -27,6 +27,41 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(data)), nil
 }
 
+// jsonResultWarn is jsonResult with each warning as text of its own.
+func jsonResultWarn(v any, warnings []string) (*mcp.CallToolResult, error) {
+	res, err := jsonResult(v)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range warnings {
+		res.Content = append(res.Content, mcp.NewTextContent("Warning: "+w))
+	}
+	return res, nil
+}
+
+// jsonArg returns an argument as JSON, "null" if it is missing. Agents also
+// send objects as JSON text.
+func jsonArg(req mcp.CallToolRequest, name string) json.RawMessage {
+	v := req.GetArguments()[name]
+	if text, ok := v.(string); ok && json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return raw
+}
+
+// dependsOnArg reads an argument that lists work item IDs.
+func dependsOnArg(req mcp.CallToolRequest, name string) ([]string, error) {
+	ids, err := domain.ParseDependsOn(jsonArg(req, name))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s must be a list of work item IDs", domain.ErrValidation, name)
+	}
+	return ids, nil
+}
+
 // agentToRead returns the agent whose items or project a caller asks for, by
 // default the authenticated caller, and whether that is the caller. What
 // belongs to another agent must be checked against the project it is in.
@@ -163,6 +198,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("bucket", mcp.Description("backlog (default) or icebox; icebox items have no milestone")),
 			mcp.WithString("before_item_id", mcp.Description("Place right before this item of the same milestone and bucket")),
 			mcp.WithString("after_item_id", mcp.Description("Place right after this item of the same milestone and bucket")),
+			mcp.WithArray("depends_on", mcp.WithStringItems(), mcp.Description("IDs of the work items this one waits for; each becomes a blocked_by link")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
@@ -197,6 +233,15 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				priority = domain.PriorityNormal
 			}
 
+			dependsOn, err := dependsOnArg(req, "depends_on")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			// The tool takes no fields, but agents send them anyway.
+			_, dependsOn, warnings, err := newItemDependencies(ctx, deps.Store, deps.Authz, jsonArg(req, "fields"), dependsOn)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			w := &domain.WorkItem{
 				ID:              NewID("wi"),
 				InstanceID:      instanceID,
@@ -209,7 +254,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Bucket:          domain.Bucket(req.GetString("bucket", "")),
 				Fields:          enrichRequesterField(ctx, inst, tmpl, nil),
 			}
-			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", "")}
+			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", ""), DependsOn: dependsOn}
 			if err := placement.Validate(); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -226,24 +271,58 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get work item failed: %v", err)), nil
 			}
-			res, err := jsonResult(created)
-			if err != nil {
-				return nil, err
+			return jsonResultWarn(created, warnings)
+		},
+	)
+
+	// update_work_item
+	s.AddTool(
+		mcp.NewTool("update_work_item",
+			mcp.WithDescription("Update a work item's title, description, priority, fields or dependencies. What is left out stays as it is."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("title", mcp.Description("Work item title")),
+			mcp.WithString("description", mcp.Description("Work item description; an empty string clears it")),
+			mcp.WithString("priority", mcp.Description("Priority: critical, high, normal, low")),
+			mcp.WithObject("fields_patch", mcp.Description("Keys to merge onto the item's fields; null deletes a key")),
+			mcp.WithArray("depends_on", mcp.WithStringItems(), mcp.Description("IDs of work items to add as dependencies (blocked_by links); those the item has stay")),
+			mcp.WithArray("remove_depends_on", mcp.WithStringItems(), mcp.Description("IDs of work items to remove as dependencies")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
 			}
-			// The tool takes no fields, but agents send them anyway.
 			args := req.GetArguments()
-			raw, _ := json.Marshal(args["fields"])
-			if text, ok := args["fields"].(string); ok {
-				raw = json.RawMessage(text)
+			if args["fields"] != nil {
+				return mcp.NewToolResultError("update_work_item takes no fields; use fields_patch"), nil
 			}
-			warnings := fieldWarnings(raw)
-			if args["depends_on"] != nil {
-				warnings = []string{dependsOnWarning}
+			patch := &domain.WorkItemPatch{}
+			for name, dst := range map[string]**string{"title": &patch.Title, "description": &patch.Description} {
+				if v, ok := args[name].(string); ok {
+					*dst = &v
+				}
 			}
-			for _, w := range warnings {
-				res.Content = append(res.Content, mcp.NewTextContent("Warning: "+w))
+			if v, ok := args["priority"].(string); ok {
+				p := domain.Priority(v)
+				patch.Priority = &p
 			}
-			return res, nil
+			if raw := jsonArg(req, "fields_patch"); !domain.IsJSONNull(raw) {
+				if err := json.Unmarshal(raw, &patch.FieldsPatch); err != nil {
+					return mcp.NewToolResultError("fields_patch must be a JSON object"), nil
+				}
+			}
+			var err error
+			if patch.DependsOn, err = dependsOnArg(req, "depends_on"); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if patch.RemoveDependsOn, err = dependsOnArg(req, "remove_depends_on"); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			updated, warnings, err := patchWorkItem(ctx, deps.Store, deps.Svc, deps.Authz, id, patch)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResultWarn(updated, warnings)
 		},
 	)
 
@@ -368,6 +447,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("agent_id", mcp.Description("Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of.")),
 			mcp.WithString("comment", mcp.Description("Approval comment")),
 			mcp.WithString("commit", mcp.Description("Full SHA of the linked GitHub pull request's current head. Approves that commit for merging; the item keeps its step. Refused for the item's own worker.")),
+			mcp.WithString("subject_digest", mcp.Description("subject.digest of GET /v1/items/{id}/gate, as the approver saw it. Required at a gate with an approval subject.")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -398,6 +478,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Comment:    comment,
 				AuthMethod: callerAuthMethod(ctx),
 				Groups:     callerGroups(ctx),
+				Approver:   approverOf(ctx, deps.Svc),
+
+				SubjectDigest: req.GetString("subject_digest", ""),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -429,6 +512,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Comment:    comment,
 				AuthMethod: callerAuthMethod(ctx),
 				Groups:     callerGroups(ctx),
+				Approver:   approverOf(ctx, deps.Svc),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil

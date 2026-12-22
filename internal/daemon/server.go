@@ -21,6 +21,7 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/domain"
+	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -30,6 +31,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
+	"github.com/Work-Fort/Flow/internal/webhookout"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowweb "github.com/Work-Fort/Flow/web"
 )
@@ -137,6 +139,9 @@ type ServerConfig struct {
 	// configure the receiver of its events, one per Nexus node.
 	Nexus              domain.NexusJobs
 	NexusSubscriptions []NexusSubscription
+	// HoldWebhooks, when set, sends hold state changes to the configured
+	// subscribers as Standard Webhooks. Requires BackgroundCtx.
+	HoldWebhooks *webhookout.Sender
 
 	// ScheduleTickInterval is how often due schedules fire (0 is the
 	// default, < 0 disables the scheduler loop). Requires BackgroundCtx.
@@ -349,6 +354,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
+		if f, ok := cfg.Forges.Get("combine"); ok {
+			if r, ok := f.(domain.GateSubjectResolver); ok {
+				svc = svc.WithGateSubjectResolver(combineinfra.BundleReleaseKind, r)
+			}
+		}
 	}
 	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {
@@ -485,6 +495,12 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		holdNames.setDirectory(principals)
 	}
 	holds := NewHoldControl(svc, authz, holdNames)
+	if cfg.HoldWebhooks != nil {
+		svc.WithHoldEvents(&holdEventPublisher{sender: cfg.HoldWebhooks, authz: authz})
+		if cfg.BackgroundCtx != nil {
+			go cfg.HoldWebhooks.Run(cfg.BackgroundCtx)
+		}
+	}
 	registerHoldRoutes(mux, holds)
 	registerE2ERoutes(mux, svc)
 

@@ -19,6 +19,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/log"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 )
@@ -182,7 +187,10 @@ type job struct {
 			Artifacts        []domain.NexusArtifact `json:"artifacts"`
 			Collected        bool                   `json:"collected"`
 			ArtifactsRemoved bool                   `json:"artifacts_removed"`
+			Commit           string                 `json:"commit"`
 		} `json:"build"`
+		// SinkReceipt is a nexusv1.OutputSinkReceipt.
+		SinkReceipt json.RawMessage `json:"sink_receipt"`
 	} `json:"run"`
 }
 
@@ -198,6 +206,15 @@ func (j *job) status() *domain.NexusJobStatus {
 		st.Artifacts = b.Artifacts
 		st.ArtifactsCollected = b.Collected || len(b.Artifacts) > 0
 		st.ArtifactsRemoved = b.ArtifactsRemoved
+		st.Commit = b.Commit
+	}
+	if raw := j.Run.SinkReceipt; len(raw) > 0 && string(raw) != "null" {
+		var r nexusv1.OutputSinkReceipt
+		if err := wire.Unmarshal(raw, &r); err != nil {
+			log.Warn("nexus job has a sink receipt that cannot be read", "job", j.ID, "err", err)
+		} else {
+			st.SinkReceipt = &domain.NexusSinkReceipt{Type: r.GetType(), Ref: r.GetRef(), Digest: r.GetDigest()}
+		}
 	}
 	return st
 }

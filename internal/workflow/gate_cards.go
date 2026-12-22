@@ -93,6 +93,9 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if step == nil || step.Type != domain.StepTypeGate {
 		return nil, domain.ErrNotAtGateStep
 	}
+	if stepSubject(step) != nil {
+		return nil, fmt.Errorf("%w: this gate approves one exact action, which a chat card cannot show or name. Approve it in Flow", domain.ErrInvalidState)
+	}
 	asker, ok := s.chat.(domain.ChatQuestions)
 	if s.chat == nil || !ok {
 		return nil, fmt.Errorf("%w: no chat provider that posts question cards is configured", domain.ErrInvalidState)
@@ -621,6 +624,9 @@ type gateDecision struct {
 	decision string // GateCardApprove, GateCardReject or "" (a transition)
 	// transitionID is the transition taken, if known.
 	transitionID string
+	// subjectID is the gate subject the decision is for, if any: the item
+	// moves only while it is still the current one.
+	subjectID string
 }
 
 type gateDecisionKey struct{}

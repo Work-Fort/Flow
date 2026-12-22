@@ -15,6 +15,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
@@ -80,10 +84,13 @@ func newItemsCmd() *cobra.Command {
 		Short: "Manage Flow work items, transitions, links, and PR sync",
 		Long: `Manage Flow work items, transitions, links, and PR sync.
 
-To record that an item waits for another one, link the two items:
-"link --adapter flow --type blocked_by|blocks|related --external-id <wi_id>".
-Flow ignores a depends_on field. "get" lists an item's open blockers.`,
+To record that an item waits for another one, use --depends-on with "create"
+or "update". It links the two items, which
+"link --adapter flow --type blocked_by|blocks|related --external-id <wi_id>"
+does too. "get" shows what an item depends on and its open blockers.`,
 		Example: `  # wi_1 waits until wi_2 is done
+  flow items update wi_1 --depends-on wi_2
+  # the same as
   flow items link wi_1 --adapter flow --type blocked_by --external-id wi_2`,
 	}
 	opts.bindPersistentFlags(cmd)
@@ -96,6 +103,7 @@ Flow ignores a depends_on field. "get" lists an item's open blockers.`,
 		newItemsTransitionCmd(opts),
 		newItemsHistoryCmd(opts),
 		newItemsApprovalsCmd(opts),
+		newItemsGateCmd(opts),
 		newItemsGateCardCmd(opts),
 		newItemsGateCardsCmd(opts),
 		newItemsCommentCmd(opts),
@@ -162,6 +170,42 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	return cmd
 }
 
+func newItemsGateCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "gate <item-id>",
+		Short: "Show what an approval at a work item's gate is for, and whether you may approve or reject",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var body json.RawMessage
+			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/gate", nil, &body)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), raw)
+			}
+			var gate flowv1.ItemGate
+			if err := wire.Unmarshal(body, &gate); err != nil {
+				return fmt.Errorf("decode gate: %w", err)
+			}
+			tw := newTabWriter(c.OutOrStdout())
+			_, _ = fmt.Fprintf(tw, "CAN APPROVE\t%t\nCAN REJECT\t%t\n", gate.GetCanApprove(), gate.GetCanReject())
+			if s := gate.GetSubject(); s != nil {
+				_, _ = fmt.Fprintf(tw, "KIND\t%s\nREF\t%s\n", s.GetKind(), s.GetRef())
+				for _, d := range s.GetDetails() {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\n", strings.ToUpper(d.GetLabel()), d.GetValue())
+				}
+				_, _ = fmt.Fprintf(tw, "SUBJECT DIGEST\t%s\n", s.GetDigest())
+			}
+			return tw.Flush()
+		},
+	}
+}
+
 func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <item-id>",
@@ -186,13 +230,30 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 			if len(it.BlockedBy) > 0 {
 				_, _ = fmt.Fprintf(tw, "BLOCKED_BY\t%s\n", strings.Join(it.BlockedBy, ", "))
 			}
-			return tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			for _, l := range it.ExternalLinks {
+				if l.Adapter != domain.RuleLinkAdapter || l.ServiceType != domain.LinkTypeBlockedBy {
+					continue
+				}
+				// An item the caller may not read is named without details.
+				line, dep := "Depends on: "+l.ExternalID, workItemVM{}
+				if _, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(l.ExternalID), nil, &dep); err == nil {
+					line += fmt.Sprintf(" (%s, %s)", oneLine(dep.Title, 200), dep.CurrentStepID)
+				}
+				if _, err := fmt.Fprintln(c.OutOrStdout(), line); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 }
 
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
+	var dependsOn []string
 	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "create <instance-id-or-key>",
@@ -202,8 +263,9 @@ func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 --fields takes a JSON object. In an instance that runs Nexus jobs, the fields
 its job names as {{field.NAME}} must be strings: write "90", not 90. See
 "flow skills show flow-nexus-jobs".`,
-		Example: `  flow items create app-builds --title "Build v1.2.0" --fields '{"ref":"v1.2.0"}'`,
-		Args:    cobra.ExactArgs(1),
+		Example: `  flow items create app-builds --title "Build v1.2.0" --fields '{"ref":"v1.2.0"}'
+  flow items create app-sdlc --title "Use the new API" --depends-on wi_1,wi_2`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
 			if err != nil {
@@ -225,6 +287,9 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 			}
 			if fieldsSet && len(fieldsRaw) > 0 {
 				payload["fields"] = fieldsRaw
+			}
+			if ids := domain.SplitItemIDs(dependsOn); len(ids) > 0 {
+				payload["depends_on"] = ids
 			}
 			if err := plan.placePayload(c, payload); err != nil {
 				return err
@@ -253,6 +318,7 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority (critical, high, normal, low)")
 	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of structured fields")
 	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	cmd.Flags().StringSliceVar(&dependsOn, "depends-on", nil, "ID of a work item this one waits for; repeat it or separate IDs with commas")
 	plan.bindPlace(cmd, false)
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
@@ -267,10 +333,11 @@ func printWarnings(c *cobra.Command, warnings []string) {
 
 func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, fieldsInline, fieldsFile, priority, fieldsPatchInline, fieldsPatchFile, expectedUpdatedAt string
+	var dependsOn, noDependsOn []string
 	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "update <item-id>",
-		Short: "Update a work item's title, description, assignee, priority, fields, milestone, bucket or rank",
+		Short: "Update a work item's title, description, assignee, priority, fields, dependencies, milestone, bucket or rank",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
@@ -307,6 +374,12 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 			if fieldsSet && len(fieldsRaw) > 0 {
 				payload["fields"] = fieldsRaw
 			}
+			if ids := domain.SplitItemIDs(dependsOn); len(ids) > 0 {
+				payload["depends_on"] = ids
+			}
+			if ids := domain.SplitItemIDs(noDependsOn); len(ids) > 0 {
+				payload["remove_depends_on"] = ids
+			}
 			if err := plan.placePayload(c, payload); err != nil {
 				return err
 			}
@@ -337,6 +410,8 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&fieldsPatchInline, "fields-patch", "", "JSON object merged per key onto existing fields (null deletes a key)")
 	cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read fields-patch JSON from file (or - for stdin)")
 	cmd.Flags().StringVar(&expectedUpdatedAt, "expected-updated-at", "", "Refuse the update (409) unless the item's updated_at equals this RFC3339 timestamp")
+	cmd.Flags().StringSliceVar(&dependsOn, "depends-on", nil, "ID of a work item this one waits for, added to those it has; repeat it or separate IDs with commas")
+	cmd.Flags().StringSliceVar(&noDependsOn, "no-depends-on", nil, "ID of a work item this one no longer waits for; repeat it or separate IDs with commas")
 	plan.bindPlace(cmd, true)
 	return cmd
 }
@@ -836,7 +911,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition string
+	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition, subjectDigest string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -857,6 +932,9 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 				}
 				if transition != "" {
 					payload["transition_id"] = transition
+				}
+				if subjectDigest != "" {
+					payload["subject_digest"] = subjectDigest
 				}
 			}
 			if agentID != "" {
@@ -897,6 +975,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if approve {
 		cmd.Flags().StringVar(&fieldsPatch, "fields-patch", "", `JSON object merged onto the item's fields with the approval, before it advances (null deletes a key), e.g. '{"publish_at":"2026-12-20"}'`)
 		cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read --fields-patch from file (or - for stdin)")
+		cmd.Flags().StringVar(&subjectDigest, "subject-digest", "", "Digest of the exact action you approve, from `flow items gate <item-id>`; needed at a gate that has one")
 		cmd.Flags().StringVar(&transition, "transition", "", "Approval transition (ID or key) out of the gate to take once the threshold is met; its guard must pass for you")
 	}
 	if withCommit {

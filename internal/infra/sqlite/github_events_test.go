@@ -55,6 +55,17 @@ func TestItemLinks(t *testing.T) {
 	})
 }
 
+func TestItemDependencies(t *testing.T) {
+	storetest.RunItemDependencies(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
+
 func TestNexusJobs(t *testing.T) {
 	storetest.RunNexusJobs(t, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open("")

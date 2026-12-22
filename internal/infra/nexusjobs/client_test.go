@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -205,5 +206,35 @@ func TestClient_ReplayFindsTheNode(t *testing.T) {
 	if _, err := c.ReplayWebhook(context.Background(), "wh_3", ""); !errors.Is(err, domain.ErrNotFound) ||
 		!strings.Contains(err.Error(), one) || !strings.Contains(err.Error(), two) {
 		t.Errorf("unknown subscription: %v", err)
+	}
+}
+
+func TestClient_SinkReceipt(t *testing.T) {
+	for name, c := range map[string]struct {
+		run  string
+		want *domain.NexusSinkReceipt
+	}{
+		"receipt":        {`"sink_receipt":{"type":"web-bundle","ref":"p/a@c","digest":"dd"}`, &domain.NexusSinkReceipt{Type: "web-bundle", Ref: "p/a@c", Digest: "dd"}},
+		"none":           {`"sink_receipt":null`, nil},
+		"unreadable":     {`"sink_receipt":{"type":7}`, nil},
+		"bundle receipt": {`"bundle_receipt":{"project_id":"p","digest":"dd"}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"id":"j1","state":"done","spec":{"build":{}},"run":{"build":{"commit":"abc","collected":true},` + c.run + `}}`))
+			}))
+			defer srv.Close()
+			cl, err := New(Config{BaseURL: srv.URL, Token: "t"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := cl.GetJob(context.Background(), "j1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Commit != "abc" || !reflect.DeepEqual(st.SinkReceipt, c.want) {
+				t.Fatalf("job = %+v, receipt %+v", st, st.SinkReceipt)
+			}
+		})
 	}
 }

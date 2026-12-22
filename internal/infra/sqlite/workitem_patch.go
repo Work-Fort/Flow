@@ -40,6 +40,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockDependencies(ctx, tx, p.DependsOn, p.RemoveDependsOn); err != nil {
+		return nil, err
+	}
 
 	var w domain.WorkItem
 	var fieldsStr string
@@ -63,6 +66,15 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, fmt.Errorf("%w: work_item %q is at step %q, expected %q", domain.ErrStaleWrite, id,
 			w.CurrentStepID, *p.ExpectedStepID)
 	}
+	if p.ExpectedSubjectID != nil {
+		cur, err := latestGateSubject(ctx, tx, id, w.CurrentStepID)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+		if cur == nil || cur.ID != *p.ExpectedSubjectID {
+			return nil, fmt.Errorf("%w: work_item %q entered its gate again", domain.ErrStaleWrite, id)
+		}
+	}
 	if err := p.Apply(&w); err != nil {
 		return nil, err
 	}
@@ -80,6 +92,14 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
 		orNull(w.MilestoneID), string(w.Bucket), w.Rank, domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
+	}
+	if err := changeDependencies(ctx, tx, w.ID, p.DependsOn, p.RemoveDependsOn); err != nil {
+		return nil, err
+	}
+	if p.GateSubject != nil {
+		if err := insertGateSubject(ctx, tx, p.GateSubject); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)

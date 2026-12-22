@@ -105,3 +105,82 @@ func RunItemLinks(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("concurrent links = %v, %v; want one refused", e1, e2)
 	}
 }
+
+// RunItemDependencies checks the dependencies saved with a new item or a
+// patch: all of the change is saved or none of it.
+func RunItemDependencies(t *testing.T, open func(t *testing.T) domain.Store) {
+	ctx := context.Background()
+	s := open(t)
+	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_l", Name: "t", Version: 1,
+		Steps: []domain.Step{{ID: "stp_l", TemplateID: "tpl_l", Key: "k", Name: "S", Type: domain.StepTypeTask}}}))
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_l", TemplateID: "tpl_l", TemplateVersion: 1, TeamID: "t", Name: "l"}))
+	create := func(id string, dependsOn ...string) error {
+		return s.CreatePlacedWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins_l", Title: id, CurrentStepID: "stp_l"},
+			&domain.WorkItemPlacement{DependsOn: dependsOn})
+	}
+	check := func(what, id string, want ...string) {
+		t.Helper()
+		g, err := s.GetBlockGraph(ctx)
+		must(t, err)
+		got := slices.Sorted(slices.Values(g.Blockers[id]))
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: %s depends on %v, want %v", what, id, got, want)
+		}
+	}
+	must(t, create("wi_a"))
+	must(t, create("wi_b"))
+	must(t, create("wi_c", "wi_a", "wi_b"))
+	check("created", "wi_c", "wi_a", "wi_b")
+	if err := create("wi_d", "wi_a", "wi_x"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("create with a missing dependency: %v", err)
+	}
+	if _, err := s.GetWorkItem(ctx, "wi_d"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the refused item was created: %v", err)
+	}
+
+	title := "changed"
+	for name, tc := range map[string]struct {
+		id    string
+		patch domain.WorkItemPatch
+	}{
+		"missing":   {"wi_c", domain.WorkItemPatch{DependsOn: []string{"wi_x"}}},
+		"itself":    {"wi_c", domain.WorkItemPatch{DependsOn: []string{"wi_c"}}},
+		"cycle":     {"wi_a", domain.WorkItemPatch{DependsOn: []string{"wi_c"}}},
+		"both":      {"wi_c", domain.WorkItemPatch{DependsOn: []string{"wi_a"}, RemoveDependsOn: []string{"wi_a"}}},
+		"not there": {"wi_c", domain.WorkItemPatch{RemoveDependsOn: []string{"wi_a", "wi_x"}}},
+	} {
+		tc.patch.Title = &title
+		if _, err := s.PatchWorkItem(ctx, tc.id, &tc.patch); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if w, err := s.GetWorkItem(ctx, tc.id); err != nil || w.Title != tc.id {
+			t.Errorf("%s: title %q, %v", name, w.Title, err)
+		}
+	}
+	check("refused", "wi_c", "wi_a", "wi_b")
+	check("refused", "wi_a")
+
+	// A dependency can be turned around once it is removed.
+	_, err := s.PatchWorkItem(ctx, "wi_c", &domain.WorkItemPatch{RemoveDependsOn: []string{"wi_a"}})
+	must(t, err)
+	w, err := s.PatchWorkItem(ctx, "wi_a", &domain.WorkItemPatch{DependsOn: []string{"wi_c"}})
+	must(t, err)
+	if len(w.ExternalLinks) != 1 || w.ExternalLinks[0].ExternalID != "wi_c" {
+		t.Errorf("patched item has the links %+v", w.ExternalLinks)
+	}
+	check("turned", "wi_c", "wi_b")
+
+	// Patches that would close a cycle together can't both be saved.
+	must(t, create("wi_e"))
+	must(t, create("wi_f"))
+	errs := make(chan error, 2)
+	for _, p := range [][2]string{{"wi_e", "wi_f"}, {"wi_f", "wi_e"}} {
+		go func() {
+			_, err := s.PatchWorkItem(ctx, p[0], &domain.WorkItemPatch{DependsOn: []string{p[1]}})
+			errs <- err
+		}()
+	}
+	if a, b := <-errs, <-errs; (a == nil) == (b == nil) {
+		t.Errorf("concurrent opposite dependencies: %v, %v", a, b)
+	}
+}

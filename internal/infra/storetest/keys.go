@@ -328,8 +328,19 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // notifications, 035 work item media and comments, 036 milestone links,
 // 037 rule cooldowns, 038 accounts that need a sign-in, 039 on behalf of,
 // 041 worker traces, 042 external item edits, 043 holds, 044 hold attempts,
-// 045 transition reports, 046 hold attempt await_stop), for tests that rerun migrations from before them.
+// 045 transition reports, 046 hold attempt await_stop,
+// 047 webhook outbox, 048 gate subjects), for tests that rerun migrations
+// from before them.
 var ForgetMilestones = []string{
+	`DROP TABLE gate_subjects`,
+	`ALTER TABLE approvals DROP COLUMN subject_digest`,
+	`ALTER TABLE approvals DROP COLUMN subject_id`,
+	`ALTER TABLE approvals DROP COLUMN approver_principal`,
+	`ALTER TABLE approvals DROP COLUMN approver_kind`,
+	`ALTER TABLE nexus_jobs DROP COLUMN sink_receipt`,
+	`ALTER TABLE nexus_jobs DROP COLUMN commit_sha`,
+	`ALTER TABLE steps DROP COLUMN approval_subject_json`,
+	`DROP TABLE webhook_outbox`,
 	`ALTER TABLE transition_history DROP COLUMN report`,
 	`DROP TABLE hold_attempts`,
 	`DROP TABLE holds`,

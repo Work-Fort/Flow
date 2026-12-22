@@ -146,6 +146,9 @@ type ApproveInput struct {
 	// TransitionID is the gate's approval transition (ID or key) to take
 	// once the threshold is met.
 	TransitionID string `json:"transition_id,omitempty"`
+	// SubjectDigest is the digest of the approval subject the approver saw;
+	// a gate that has one needs it.
+	SubjectDigest string `json:"subject_digest,omitempty"`
 }
 
 // ApproveWorkItem approves a work item at a gate step and returns the item

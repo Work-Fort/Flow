@@ -94,15 +94,15 @@ func replaceStepsAndTransitions(ctx context.Context, tx *sql.Tx, t *domain.Workf
 		if _, ok := oldSteps[step.ID]; ok {
 			_, err = tx.ExecContext(ctx,
 				`UPDATE steps SET key = ?, name = ?, type = ?, position = ?, approval_mode = ?, approval_required = ?,
-				approval_approver_role_id = ?, approval_rejection_step_id = ?, approval_no_self_approval = ?, timed_wake_json = ?
+				approval_approver_role_id = ?, approval_rejection_step_id = ?, approval_no_self_approval = ?, timed_wake_json = ?, approval_subject_json = ?
 				WHERE id = ? AND template_id = ?`,
-				step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), step.ID, t.ID)
+				step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval), step.ID, t.ID)
 		} else {
 			_, err = tx.ExecContext(ctx,
 				`INSERT INTO steps (id, template_id, key, name, type, position,
-				approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				step.ID, t.ID, step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake))
+				approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				step.ID, t.ID, step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval))
 		}
 		if err != nil {
 			if isUniqueViolation(err) {

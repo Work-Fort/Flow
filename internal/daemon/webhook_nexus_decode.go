@@ -73,7 +73,11 @@ func decodeNexusJobEvent(body []byte) (eventType string, data workflow.NexusEven
 	switch e := m.(type) {
 	case *nexusv1.JobFinished:
 		data.Error, data.ErrorDetail = e.GetError(), e.GetErrorDetail()
+		if r := e.GetSinkReceipt(); r != nil {
+			data.SinkReceipt = &domain.NexusSinkReceipt{Type: r.GetType(), Ref: r.GetRef(), Digest: r.GetDigest()}
+		}
 	case *nexusv1.JobArtifactsReady:
+		data.Commit = e.GetCommit()
 		data.Artifacts = make([]domain.NexusArtifact, 0, len(e.GetArtifacts()))
 		for _, a := range e.GetArtifacts() {
 			data.Artifacts = append(data.Artifacts, domain.NexusArtifact{Name: a.GetName(), Bytes: a.GetBytes(), SHA256: a.GetSha256()})

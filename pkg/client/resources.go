@@ -68,6 +68,25 @@ type StepApproval struct {
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
+	// Subject ties approvals to one exact action.
+	Subject *ApprovalSubject `json:"subject,omitempty"`
+}
+
+// ApprovalSubject ties the approvals of a gate to one exact action, saved when
+// an item enters the gate: either Params, which Flow resolves and checks for
+// the kind, or Ref and Details as they are.
+type ApprovalSubject struct {
+	Kind    string                  `json:"kind" yaml:"kind"`
+	Params  map[string]string       `json:"params,omitempty" yaml:"params,omitempty"`
+	Ref     string                  `json:"ref,omitempty" yaml:"ref,omitempty"`
+	Details []ApprovalSubjectDetail `json:"details,omitempty" yaml:"details,omitempty"`
+}
+
+// ApprovalSubjectDetail is one line shown to the approver.
+type ApprovalSubjectDetail struct {
+	Key   string `json:"key" yaml:"key"`
+	Label string `json:"label" yaml:"label"`
+	Value string `json:"value" yaml:"value"`
 }
 
 // Step is a step of a [Template].

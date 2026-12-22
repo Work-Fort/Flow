@@ -34,6 +34,7 @@ import (
 	"slices"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/pkg/client"
 )
 
 // Config is a declared (or exported) Flow configuration.
@@ -125,6 +126,8 @@ type Approval struct {
 	// RejectionStep is the key of the step a rejection sends items to.
 	RejectionStep  string `json:"rejection_step,omitempty" yaml:"rejection_step,omitempty"`
 	NoSelfApproval bool   `json:"no_self_approval,omitempty" yaml:"no_self_approval,omitempty"`
+	// Subject ties approvals to one exact action.
+	Subject *client.ApprovalSubject `json:"subject,omitempty" yaml:"subject,omitempty"`
 }
 
 // Transition is a transition of a template, identified by its key within the

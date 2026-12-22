@@ -30,7 +30,7 @@ func mapDomainErr(err error) error {
 	}
 	switch {
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
-		errors.Is(err, domain.ErrChecksNotPassed):
+		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch):
 		return huma.NewError(http.StatusConflict, err.Error())
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
@@ -41,7 +41,7 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, workflow.ErrAttachmentTooLarge):
 		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
-	case errors.Is(err, domain.ErrHandInRefused):
+	case errors.Is(err, domain.ErrHandInRefused), errors.Is(err, domain.ErrGateSubjectRefused):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
@@ -92,6 +92,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				ApproverRoleID:    s.Approval.ApproverRoleID,
 				RejectionStepID:   s.Approval.RejectionStepID,
 				NoSelfApproval:    s.Approval.NoSelfApproval,
+				Subject:           s.Approval.Subject,
 			}
 		}
 		sr.TimedWake = s.TimedWake
@@ -163,18 +164,6 @@ func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	}
 }
 
-// dependsOnWarning answers a depends_on field, which people take for a link.
-const dependsOnWarning = "Flow ignores fields.depends_on; link the item with --adapter flow --type blocked_by"
-
-// fieldWarnings returns warnings about the fields a request sets.
-func fieldWarnings(raw json.RawMessage) []string {
-	var fields map[string]any
-	if json.Unmarshal(raw, &fields) != nil || fields["depends_on"] == nil {
-		return nil
-	}
-	return []string{dependsOnWarning}
-}
-
 // resolveActorFromContext returns who makes the request: the authenticated
 // caller. Only without one does the name the client sent count.
 func resolveActorFromContext(ctx context.Context, named string) string {
@@ -233,6 +222,7 @@ func approvalToResponse(a *domain.Approval) approvalResponse {
 	return approvalResponse{
 		ID: a.ID, WorkItemID: a.WorkItemID, StepID: a.StepID, AgentID: a.AgentID, OnBehalfOf: a.OnBehalfOf,
 		Decision: string(a.Decision), Comment: a.Comment, Timestamp: a.Timestamp,
+		ApproverKind: a.ApproverKind, ApproverPrincipal: a.ApproverPrincipal, SubjectDigest: a.SubjectDigest,
 	}
 }
 
@@ -381,9 +371,13 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 						ApproverRoleID:    s.Approval.ApproverRoleID,
 						RejectionStepID:   s.Approval.RejectionStepID,
 						NoSelfApproval:    s.Approval.NoSelfApproval,
+						Subject:           s.Approval.Subject,
 					}
 				}
 				existing.Steps[i] = step
+			}
+			if err := domain.ValidateGateSubjects(existing.Steps); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
 		}
 		if input.Body.Transitions != nil {
@@ -791,6 +785,10 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			priority = domain.PriorityNormal
 		}
 
+		fields, dependsOn, warnings, err := newItemDependencies(ctx, store, authz, input.Body.Fields, input.Body.DependsOn)
+		if err != nil {
+			return nil, err
+		}
 		w := &domain.WorkItem{
 			ID:              NewID("wi"),
 			InstanceID:      input.ID,
@@ -799,11 +797,11 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			CurrentStepID:   firstStep.ID,
 			AssignedAgentID: svc.NormalizeAssignee(ctx, input.Body.AssignedAgentID),
 			Priority:        priority,
-			Fields:          enrichRequesterField(ctx, inst, tmpl, input.Body.Fields),
+			Fields:          enrichRequesterField(ctx, inst, tmpl, fields),
 			MilestoneID:     input.Body.MilestoneID,
 			Bucket:          domain.Bucket(input.Body.Bucket),
 		}
-		placement := &domain.WorkItemPlacement{Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID}
+		placement := &domain.WorkItemPlacement{Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID, DependsOn: dependsOn}
 		if err := placement.Validate(); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -822,7 +820,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapDomainErr(err)
 		}
 		resp := workItemToResponse(created)
-		resp.Warnings = fieldWarnings(input.Body.Fields)
+		resp.Warnings = warnings
 		return &WorkItemOutput{Body: resp}, nil
 	})
 
@@ -950,38 +948,19 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Fields:            input.Body.Fields,
 			FieldsPatch:       input.Body.FieldsPatch,
 			ExpectedUpdatedAt: input.Body.ExpectedUpdatedAt,
+			DependsOn:         input.Body.DependsOn,
+			RemoveDependsOn:   input.Body.RemoveDependsOn,
 		}
 		if input.Body.Priority != nil {
 			pr := domain.Priority(*input.Body.Priority)
 			patch.Priority = &pr
 		}
-		if err := patch.Validate(); err != nil {
-			return nil, huma.Error422UnprocessableEntity(err.Error())
-		}
-		fields := patch.Fields
-		if patch.FieldsPatch != nil {
-			var err error
-			if fields, err = domain.MergeFields(nil, patch.FieldsPatch); err != nil {
-				return nil, huma.Error422UnprocessableEntity(err.Error())
-			}
-		}
-		if err := svc.CheckItemAgentProvider(ctx, fields); err != nil {
-			return nil, mapAgentProviderErr(err)
-		}
-		if callerID(ctx) != "" {
-			if err := svc.CheckRequesterKept(ctx, input.ID, patch); err != nil {
-				return nil, mapDomainErr(err)
-			}
-		}
-		updated, err := svc.PatchWorkItem(ctx, input.ID, patch)
+		updated, warnings, err := patchWorkItem(ctx, store, svc, authz, input.ID, patch)
 		if err != nil {
-			if errors.Is(err, domain.ErrValidation) {
-				return nil, huma.Error422UnprocessableEntity(err.Error())
-			}
-			return nil, mapDomainErr(err)
+			return nil, err
 		}
 		resp := workItemToResponse(updated)
-		resp.Warnings = fieldWarnings(fields)
+		resp.Warnings = warnings
 		return &WorkItemOutput{Body: resp}, nil
 	})
 
@@ -1369,8 +1348,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
-		req := approveRequest(ctx, input.ID, input.Body.AgentID)
+		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
+		req.SubjectDigest = input.Body.SubjectDigest
 		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1388,7 +1368,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		req := rejectRequest(ctx, input.ID, input.Body.AgentID)
+		req := rejectRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment = input.Body.Comment
 		updated, err := svc.RejectItem(ctx, req)
 		if err != nil {

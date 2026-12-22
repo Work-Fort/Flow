@@ -98,8 +98,8 @@ When `--local-max-workers` workers are running, further starts wait in a queue u
 Any other value is refused when the instance is saved.
 
 **When the last blocker is done** (`"unblocked"` and `true`). Blockers are `blocked_by` links
-(`flow items link <item> --adapter flow --type blocked_by --external-id <blocker>`), also to items of other instances.
-A blocker is done when it reaches a final step; removing the link starts nothing.
+(`flow items create|update ... --depends-on <blocker>`, see [Dependencies](#dependencies)), also to items of other
+instances. A blocker is done when it reaches a final step; removing the link starts nothing.
 
 - With `"unblocked"`, an item in the first step starts if it is in the backlog (never the icebox) and not waiting on a
   human. The transition is made by `service-flow` with the reason `unblocked`. `max_parallel` does not apply: the worker
@@ -1027,6 +1027,33 @@ Transition conditions are expressed in [CEL (Common Expression Language)](https:
 assignee.role_id == "reviewer" && item.fields.tests_passing == true
 ```
 
+### Dependencies
+
+An item that waits for other items has a `blocked_by` link to each of them:
+
+```sh
+flow items create <instance> --title "Use the new API" --depends-on wi_1,wi_2
+flow items update <item> --depends-on wi_3 --no-depends-on wi_1
+flow items get <item>   # Depends on: wi_2 (title, step)
+```
+
+REST (`POST /v1/instances/{id}/items`, `PATCH /v1/items/{id}`) and MCP take the arrays `depends_on` and, for an update,
+`remove_depends_on`. An update adds to the dependencies the item has. The links are saved with the item or not at all, so
+auto-start never sees a new item without them. Unknown items, the item itself and cycles are refused (422). It needs
+`work_item:read` on the items named.
+
+`depends_on` is not a field: inside `fields` or `fields_patch` Flow turns it into the same links, does not store the key
+and answers with a warning. To convert keys stored by older versions, run this once on the database; it only prints what
+it would do until you add `--apply`:
+
+```sh
+flow admin convert-depends-on --db <dsn>
+```
+
+IDs that don't exist are skipped and listed. An item keeps its key when the key names no item or a link is refused. Look
+at the steps it prints: with `"auto_start": "unblocked"`, an item whose blockers are all done may start at the next
+daemon start.
+
 ## MCP tools
 
 | Tool | Description |
@@ -1035,7 +1062,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `get_template` | Get template details |
 | `create_instance` | Start a workflow from a template |
 | `list_instances` | List active workflow instances |
-| `create_work_item` | Add a work item to an instance |
+| `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for |
+| `update_work_item` | Change a work item's title, description, priority or fields, and add or remove dependencies (`depends_on`, `remove_depends_on`) |
 | `list_work_items` | List work items with filters |
 | `get_work_item` | Get work item details and history |
 | `transition_work_item` | Move a work item to the next step |
@@ -1146,7 +1174,56 @@ approve (`can_approve`) or reject (`can_reject`) the item at its current gate,
 with the same checks as the two POSTs. A false field is left out, so an item that
 is not at a gate answers `{}`. It names no other approver and reserves nothing:
 every approval is still checked on its own. The body is Proto's
-`workfort.flow.v1.WorkItemGate`.
+`workfort.flow.v1.ItemGate`. `flow items gate <item>` prints it.
+
+#### Approving one exact action
+
+A gate step's `approval.subject` ties its approvals to one exact action. Flow
+works the action out when an item enters the gate and saves it in the same
+transaction as the move; editing the item later does not change it. If it cannot
+be worked out, the item does not enter the gate and the error (422) says why.
+
+`GET /v1/items/{id}/gate` returns it as `subject`: `kind`, an immutable `ref`,
+the `details` to show an approver, and `digest`, a SHA-256 over the whole action
+(so the same bytes for another destination have another digest). An approval must
+send that `digest` as `subject_digest` (`flow approve <item> --subject-digest`,
+MCP `approve_work_item`); a missing or different one is refused with 409. Every
+entry into the gate saves a new subject, and earlier approvals do not count for
+it. Approvals keep the digest and who approved (`approver_kind`,
+`approver_principal`). Gate cards are refused at such a gate, because a card
+cannot carry the digest. Rejecting needs no digest.
+
+A web app bundle release, checked with Combine (`--combine-url`):
+
+```json
+"subject": {"kind": "web-bundle-release",
+            "params": {"project_id": "{{field.project_id}}", "app_id": "{{field.app_id}}", "channel": "live"}}
+```
+
+- The build is the item's newest Nexus job with an `output_sink`. It must be
+  `done`, for the target and commit the item releases, with a receipt of the sink
+  type Flow submitted, and Combine must have a build with that job ID, commit and
+  digest. A build Combine does not list (never stored, or cleaned up) is refused.
+  The receipt's `ref` is opaque and not checked.
+- Submit the build by commit: job ID, target and commit come from the job Flow
+  submitted, so its `build.ref` must be a full lowercase commit SHA, and Nexus must
+  report that same commit. A build of a branch, tag or short SHA is refused. The
+  hook's `job` can pass the item's head with `"ref": "{{field.published_commit}}"`
+  (what Flow last published, also on the publishing transition itself),
+  `{{field.github_pr_head_sha}}` (the pull request's head) or
+  `{{field.github_pr_merge_sha}}` (after the merge). A rule that creates a build
+  item can copy one: `"fields": {"ref": "{{item.fields.github_pr_merge_sha}}"}`, with
+  `"ref": "{{field.ref}}"` in the job.
+- The subject also holds the revision that is live now, 0 if nothing was ever
+  promoted. Without access to it the item cannot enter the gate.
+- To release an already stored build (a rollback), give `source_sha` and `digest`
+  in `params` too. No job is needed then.
+- Flow needs `bundle:promote` on `bundle:<project>/<app>` in Combine.
+
+Any other kind is written out in the template: `{"kind": "container-image-deploy",
+"ref": "{{field.image_digest}}", "details": [{"key": "destination", "label":
+"Destination", "value": "{{field.cluster}}"}]}`. `ref` must be a full commit SHA or
+a SHA-256 digest.
 
 ### Who is the actor
 
@@ -1792,6 +1869,52 @@ from Nexus itself (first after `--hold-stop-poll`, default 15s, then backing
 off to 2 minutes): a stopped, deleted or missing VM ends the wait the same way.
 While Nexus can't be read, the worker keeps waiting. The next start is a fresh
 launch with a new spawn attempt.
+
+### Hold events (outgoing webhooks)
+
+Flow sends every hold state change to the services subscribed to it, such as
+Sharkfin (to update a hold card) and Hive. A new hold is `hold.accepted`, and
+each change of `state` after it is `hold.<state>` (`hold.holding`,
+`hold.quiesced`, `hold.partial`, `hold.paused_unconfirmed`, `hold.released`). A
+delivery update that changes no state sends nothing. The body is a Standard
+Webhooks envelope (`{"type", "timestamp", "data"}`) whose `data` is a
+`workfort.flow.v1.HoldEvent` in ProtoJSON: the hold after the change and
+`previous_state` (empty for `hold.accepted`). Like the hold, it carries no
+prompts and no secrets. To fill a card when it opens, read
+`GET /v1/holds?target=<kind>:<id>&active=true`.
+
+Subscribers are runtime-wide (there is nothing to configure per item), in
+Flow's config file:
+
+```yaml
+webhook-subscribers:
+  - id: sharkfin
+    url: https://sharkfin.example/api/v1/webhooks/flow
+    secret_file: /run/secrets/flow-sharkfin-webhook   # whsec_<base64>
+    events: ["hold.*"]          # exact type, prefix.* or *
+    principal: sharkfin
+```
+
+or in a YAML or JSON file with the same list given with
+`--webhook-subscribers-file` (it replaces the config file's list). Every field
+is required. When a policy is active, a subscriber only gets the events of
+targets its `principal` may read (`agent_control:read`). Flow refuses to start
+with an invalid subscriber or secret.
+
+Each request carries `webhook-id`, `webhook-timestamp` and `webhook-signature`
+(`v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">` with the subscriber's
+secret). Events wait in a durable outbox (SQLite or Postgres) and survive a
+restart. A 2xx answer delivers the event; anything else is tried again with the
+same `webhook-id` (receivers drop repeats), after `--webhook-retry-base` (5s),
+doubling up to `--webhook-retry-max` (10m). A hold's events reach each
+subscriber in order: the next one waits until the one before is delivered or
+given up. After `--webhook-max-age` (24h) Flow gives up on an event and audits
+it as `webhook_delivery_failed` (subscriber, `webhook-id`, type, attempts,
+last error; never the body).
+
+Delivered and given-up events stay in the outbox for `--webhook-retention`
+(default `168h`, 7 days, counted from the event) and are then deleted; Flow
+checks once an hour and at start. Pending events are never deleted.
 
 ## Authorization policy
 
