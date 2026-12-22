@@ -24,6 +24,7 @@ import (
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
 	domain.PolicyStore        // unused
+	domain.HoldStore          // unused
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
 	domain.AgentNetworkStore

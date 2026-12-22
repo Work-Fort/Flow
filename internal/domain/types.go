@@ -409,6 +409,11 @@ const (
 	// AuditEventWorkerTraceRead: someone read a worker trace. The payload
 	// names the item, attempt and reader, never any event content.
 	AuditEventWorkerTraceRead AuditEventType = "worker_trace_read"
+
+	// Hold events name the hold, its target, generation, state, actor and
+	// delegate, never a prompt or a secret.
+	AuditEventHoldCreated  AuditEventType = "hold_created"
+	AuditEventHoldReleased AuditEventType = "hold_released"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

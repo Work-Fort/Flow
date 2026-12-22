@@ -107,6 +107,18 @@ func (r *reservedNames) isReserved(ctx context.Context, name string) bool {
 	return containsFold(r.services, name) || containsFold(r.currentAgents(ctx), name)
 }
 
+// agentsLoaded reports whether Hive's agent list has loaded at least once,
+// asking for it (and waiting a little) when it is due.
+func (r *reservedNames) agentsLoaded(ctx context.Context) bool {
+	if r == nil {
+		return false
+	}
+	r.currentAgents(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.fetchedAt.IsZero()
+}
+
 func containsFold(list []string, name string) bool {
 	for _, s := range list {
 		if strings.EqualFold(strings.TrimSpace(s), name) {

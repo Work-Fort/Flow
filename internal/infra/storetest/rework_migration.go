@@ -63,9 +63,9 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 		t.Fatalf("fresh template has %d review rework marks, want 1", reviewMarks)
 	}
 
-	// Migrations 041 and 042 run again with 040, and create their tables.
+	// Migrations 041 to 043 run again with 040, and create their tables.
 	forgetLater := func() {
-		for _, tbl := range []string{"worker_trace_events", "worker_trace_attempts", "worker_trace_policies", "external_item_edits"} {
+		for _, tbl := range []string{"worker_trace_events", "worker_trace_attempts", "worker_trace_policies", "external_item_edits", "holds"} {
 			exec(`DROP TABLE IF EXISTS ` + tbl)
 		}
 	}

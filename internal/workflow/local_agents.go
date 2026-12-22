@@ -183,6 +183,8 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	if account != nil {
 		env = accountEnv(env, *account)
 	}
+	// Set after the wake spec's env, which cannot change it.
+	env[EnvHoldTarget] = domain.AgentHoldTarget(agentID)
 	if provider == nil && account == nil && s.workersNeedProvider() { // not chosen yet
 		image = cmp.Or(image, d.AgentProviders.APIImage)
 	}

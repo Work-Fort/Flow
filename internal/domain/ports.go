@@ -253,6 +253,7 @@ type Store interface {
 	MilestoneStore
 	ConfigObjectStore
 	ConfigDeploymentStore
+	HoldStore
 	Ping(ctx context.Context) error
 	io.Closer
 }
