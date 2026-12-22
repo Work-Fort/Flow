@@ -161,6 +161,10 @@ list:
 - The daemon's list is not added to it, so Claude workers must repeat `workfort-auth-claude`. `[]` means no shares.
 - Whether a share is read-only or writable is set on the share in Nexus, not in Flow.
 
+Every worker VM is created with the Nexus labels `flow.item=<work item>` and `flow.instance=<instance>`. Nexus puts them on
+the VM's webhook events, so a subscription filtered on `flow.item` (see Nexus jobs) also gets the holds of workers. Nexus
+must support VM labels: an older one refuses the create (`422`), and no worker starts.
+
 Nexus sees the same identity for every worker, so it cannot keep projects apart. `--worker-resource-projects`
 (`FLOW_WORKER_RESOURCE_PROJECTS`) does. **Until it is set, nothing is protected:** any project can use any share and
 drive, including another project's secrets.

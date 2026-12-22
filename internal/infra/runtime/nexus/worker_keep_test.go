@@ -54,6 +54,7 @@ func twoNodes(t *testing.T) (a, b *statefulNexus, d *Driver) {
 func TestWorker_KeptDriveIsReused(t *testing.T) {
 	a, b, d := twoNodes(t)
 	spec, id := releasedWorker(t, d, b)
+	b.lastVM = nil
 	// An older copy on another node is not the workspace, and goes.
 	a.drives[keptWork] = &fakeDrive{ID: "d_old", Name: keptWork}
 
@@ -64,6 +65,7 @@ func TestWorker_KeptDriveIsReused(t *testing.T) {
 	if !slices.Equal(b.cloned, []string{"flow-secrets"}) || len(a.cloned) != 0 || a.drives[keptWork] != nil {
 		t.Errorf("cloned %v and %v, drives of the other node %v", a.cloned, b.cloned, a.drives)
 	}
+	checkLabels(t, b)
 	if w := b.drives[keptWork]; w.ID != id || w.VMID != h.VMID || w.ReadOnly {
 		t.Errorf("work drive = %+v, want %s attached to %s", w, id, h.VMID)
 	}
