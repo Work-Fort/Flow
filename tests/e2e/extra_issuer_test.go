@@ -61,7 +61,7 @@ func TestExtraIssuer(t *testing.T) {
 				{"project": "*", "principals": ["t-bob", "group:tester:crew"], "capabilities": ["project:read"]}
 			]
 		}`)),
-		harness.WithEnvExtraArgs("--bootstrap-admin", "root,t-rooty,tester:rooty-sub",
+		harness.WithEnvExtraArgs("--bootstrap-admin", "root,t-rooty,tester:rooty-sub,t-keyed",
 			"--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
@@ -137,6 +137,37 @@ func TestExtraIssuer(t *testing.T) {
 		expectStatus(t, env, "key manager", keys, "POST", "/v1/keys", body, http.StatusForbidden)
 		expectStatus(t, env, "super admin", kaz, "POST", "/v1/keys", body, http.StatusCreated)
 	}
+
+	// Such a key is a tester too, never a bootstrap admin.
+	for _, name := range []string{"t-keyed", "tester:rooty-sub"} {
+		expectStatus(t, env, "key of "+name, mintKey(t, env, kaz, name), "GET", "/v1/policy", nil, http.StatusForbidden)
+	}
+	expectStatus(t, env, "key of root", mintKey(t, env, kaz, "root"), "GET", "/v1/policy", nil, http.StatusOK)
+
+	// Testers create no schedules or wakes, not even for themselves.
+	schedule := map[string]any{"name": "mine", "interval": "1h"}
+	for who, token := range map[string]string{"t-bob": tester("s2", "bob"), "key of t-bob": mintKey(t, env, kaz, "t-bob")} {
+		for path, body := range map[string]map[string]any{"/v1/schedules": schedule, "/v1/wakes": {"prompt": "hi"}} {
+			if raw := expectStatus(t, env, who, token, "POST", path, body, http.StatusForbidden); !strings.Contains(string(raw), "outside accounts can't") {
+				t.Errorf("%s: POST %s: unclear error %s", who, path, raw)
+			}
+		}
+	}
+	expectStatus(t, env, "internal user", keys, "POST", "/v1/schedules", schedule, http.StatusCreated)
+	expectStatus(t, env, "internal user", keys, "POST", "/v1/wakes", map[string]any{"prompt": "hi"}, http.StatusCreated)
+}
+
+// mintKey creates an API key for principal and returns it.
+func mintKey(t *testing.T, env *harness.Env, admin, principal string) string {
+	t.Helper()
+	var out struct {
+		Plaintext string `json:"plaintext_api_key"`
+	}
+	raw := expectStatus(t, env, "admin", admin, "POST", "/v1/keys", map[string]any{"name": principal, "principal": principal}, http.StatusCreated)
+	if err := json.Unmarshal(raw, &out); err != nil || out.Plaintext == "" {
+		t.Fatalf("create key for %s: %v", principal, err)
+	}
+	return out.Plaintext
 }
 
 // TestExtraIssuer_SharkfinAttachments: a tester who may write items cannot make
@@ -150,7 +181,7 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 			{"project": "*", "principals": ["lead"], "capabilities": ["*"]},
 			{"project": "*", "principals": ["dana", "t-bob"], "capabilities": ["work_item:read", "work_item:write"]}
 		]}`)),
-		harness.WithEnvExtraArgs("--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+		harness.WithEnvExtraArgs("--bootstrap-admin", "t-bob", "--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
 	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))
@@ -159,6 +190,7 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 
 	bob := testers.SignClaims(map[string]any{"sub": "s2", "aud": "flow-testers", "preferred_username": "bob"})
 	dana := env.JWKS.SignJWT("sub-dana", "dana", "Dana", "user")
+	bobKey := mintKey(t, env, env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"), "t-bob")
 	copied := map[string]any{"sharkfin_attachment_id": "att_sf_still"}
 	const refused = "can't copy Sharkfin attachments"
 	for path, body := range map[string]map[string]any{
@@ -169,6 +201,9 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 		if raw := expectStatus(t, env, "tester", bob, "POST", item+path, body, http.StatusForbidden); !strings.Contains(string(raw), refused) {
 			t.Errorf("tester: POST %s: unclear error %s", path, raw)
 		}
+		if raw := expectStatus(t, env, "tester's key", bobKey, "POST", item+path, body, http.StatusForbidden); !strings.Contains(string(raw), refused) {
+			t.Errorf("tester's key: POST %s: unclear error %s", path, raw)
+		}
 	}
 	resp, raw := rawRequest(t, http.MethodPost, env.Daemon.BaseURL()+item+"/attachments?filename=mine.txt", bob, "text/plain", strings.NewReader("mine"), nil)
 	if resp.StatusCode != http.StatusCreated {
@@ -176,6 +211,96 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 	}
 	expectStatus(t, env, "internal user", dana, "POST", item+"/attachments", copied, http.StatusCreated)
 	expectStatus(t, env, "internal user", dana, "POST", item+"/gate-card", map[string]any{"attachment_ids": []string{"att_sf_still"}}, http.StatusCreated)
+}
+
+// TestExtraIssuer_RuleAttachments: a rule's gate card never copies a Sharkfin
+// attachment named by a tester's item, also not after another rule copied the
+// ID into an instance that testers cannot write to.
+func TestExtraIssuer_RuleAttachments(t *testing.T) {
+	testers := harness.StartJWKSStub()
+	t.Cleanup(testers.Stop)
+	env := harness.NewEnv(t,
+		harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [
+			{"project": "*", "principals": ["lead"], "capabilities": ["*"]},
+			{"project": "feedback", "principals": ["t-bob"], "capabilities": ["work_item:read", "work_item:write"]}
+		]}`)),
+		harness.WithEnvExtraArgs("--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+	)
+	t.Cleanup(func() { env.Cleanup(t) })
+	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))
+	bob := harness.NewClient(env.Daemon.BaseURL(), testers.SignClaims(map[string]any{"sub": "s2", "aud": "flow-testers", "preferred_username": "bob"}))
+	env.Sharkfin.SeedAttachment("att_private", "private.png", "image/png", []byte("secret"))
+
+	card := map[string]any{"key": "ask", "on": "item.entered_step", "when": `step == "review"`,
+		"do": []map[string]any{{"gate_card": map[string]any{"attachment_ids": []string{"{{item.fields.preview}}"}}}}}
+	forward := map[string]any{"key": "forward", "on": "item.created",
+		"do": []map[string]any{{"create_item": map[string]any{"instance": "core", "title": "From feedback", "fields": map[string]any{"preview": "{{item.fields.preview}}"}}}}}
+	var project struct {
+		ID string `json:"id"`
+	}
+	if status, raw, err := lead.PostJSON("/v1/projects", map[string]any{"name": "feedback", "channel_name": "#feedback"}, &project); err != nil || status != http.StatusCreated {
+		t.Fatalf("create project: %d %s %v", status, raw, err)
+	}
+	patch := func(id string, body map[string]any) {
+		t.Helper()
+		if status, raw, err := lead.PatchJSON("/v1/instances/"+id, body, nil); err != nil || status != http.StatusOK {
+			t.Fatalf("patch instance: %d %s %v", status, raw, err)
+		}
+	}
+	core := seedReviewGate(t, lead, "core", []any{card})
+	patch(core, map[string]any{"accepts_items_from": []string{"feedback"}})
+	var inst struct {
+		TemplateID string `json:"template_id"`
+	}
+	if status, raw, err := lead.GetJSON("/v1/instances/"+core, &inst); err != nil || status != http.StatusOK {
+		t.Fatalf("get instance: %d %s %v", status, raw, err)
+	}
+	var feedback struct {
+		ID string `json:"id"`
+	}
+	if status, raw, err := lead.PostJSON("/v1/instances", map[string]any{"template_id": inst.TemplateID, "team_id": "team-show", "name": "feedback", "key": "feedback",
+		"project_id": project.ID, "rules": []any{card, forward},
+		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{"notify_channel": "show"}}}}, &feedback); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: %d %s %v", status, raw, err)
+	}
+	preview := map[string]any{"preview": "att_private"}
+	refusals := func() int { return strings.Count(env.Daemon.LogText(), "outside accounts can write") }
+
+	submitToReview(t, bob, feedback.ID, preview)
+	eventually(t, "refused card for the tester's item", func() bool { return refusals() > 0 })
+
+	var forwarded string
+	eventually(t, "forwarded item", func() bool {
+		var list struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		_, raw, err := lead.GetJSON("/v1/instances/"+core+"/items", nil)
+		if err != nil {
+			return false
+		}
+		if json.Unmarshal(raw, &list.Items) != nil && json.Unmarshal(raw, &list) != nil || len(list.Items) != 1 {
+			return false
+		}
+		forwarded = list.Items[0].ID
+		return true
+	})
+	before := refusals()
+	if status, raw, err := lead.PostJSON("/v1/items/"+forwarded+"/transition", map[string]any{"transition_id": "trn_submit", "actor_agent_id": "show-dev"}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("submit: %d %s %v", status, raw, err)
+	}
+	eventually(t, "refused card for the forwarded item", func() bool { return refusals() > before })
+	if qs, ups := env.Sharkfin.Questions(), env.Sharkfin.Uploads(); len(qs) != 0 || len(ups) != 0 {
+		t.Fatalf("questions = %+v, uploads = %+v", qs, ups)
+	}
+
+	// Internal items keep working where testers cannot write.
+	submitToReview(t, lead, core, preview)
+	eventually(t, "card for the internal item", func() bool { return len(env.Sharkfin.Questions()) == 1 })
+	if ups := env.Sharkfin.Uploads(); len(ups) != 1 || string(ups[0].Body) != "secret" {
+		t.Fatalf("uploads = %+v", ups)
+	}
 }
 
 // TestSignIn_AgentName: a person whose username is an agent's or a service's

@@ -49,6 +49,12 @@ func (n Namespace) OwnsName(name string) bool {
 	return hasPrefixFold(name, n.SubjectPrefix) || hasPrefixFold(name, n.UsernamePrefix)
 }
 
+// MayOwnPrefix reports whether a subject or username of the namespace can start
+// with prefix, ignoring case.
+func (n Namespace) MayOwnPrefix(prefix string) bool {
+	return n.OwnsName(prefix) || hasPrefixFold(n.SubjectPrefix, prefix) || hasPrefixFold(n.UsernamePrefix, prefix)
+}
+
 // OwnsGroup reports whether group is a group of the namespace, ignoring case.
 func (n Namespace) OwnsGroup(group string) bool { return hasPrefixFold(group, n.GroupsPrefix) }
 

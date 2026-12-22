@@ -579,3 +579,8 @@ func (*minimalFakeStore) GetPRRework(context.Context, string) (*domain.PRRework,
 	return nil, domain.ErrNotFound
 }
 func (*minimalFakeStore) DeletePRRework(context.Context, string) error { return nil }
+
+func (*minimalFakeStore) MarkExternalEdit(context.Context, string) error { return nil }
+func (*minimalFakeStore) ExternallyEdited(context.Context, ...string) (bool, error) {
+	return false, nil
+}

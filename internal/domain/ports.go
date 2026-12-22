@@ -213,12 +213,22 @@ type AgentNetworkStore interface {
 	PutAgentNetwork(ctx context.Context, n AgentNetwork) (previous AgentNetwork, err error)
 }
 
+// ExternalEditStore remembers which work items outside callers, or rules using
+// their text, created or edited. A mark is never removed.
+type ExternalEditStore interface {
+	// MarkExternalEdit marks an item, which need not exist yet.
+	MarkExternalEdit(ctx context.Context, workItemID string) error
+	// ExternallyEdited reports whether any of the items is marked.
+	ExternallyEdited(ctx context.Context, workItemIDs ...string) (bool, error)
+}
+
 type Store interface {
 	TemplateStore
 	InstanceStore
 	WorkItemStore
 	SentBackCommitStore
 	PRReworkStore
+	ExternalEditStore
 	NexusStore
 	ApprovalStore
 	AuditEventStore

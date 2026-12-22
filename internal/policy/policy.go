@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -324,6 +325,38 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 		}
 		if matchesPrincipal(rule.Principals, subject, username, groupSet) {
 			return true
+		}
+	}
+	return false
+}
+
+// CallerSet describes a set of possible callers by their names and groups.
+type CallerSet interface {
+	OwnsName(name string) bool
+	// MayOwnPrefix reports whether a name of the set can start with prefix.
+	MayOwnPrefix(prefix string) bool
+	OwnsGroup(group string) bool
+}
+
+// MayGrant reports whether a rule can grant capability on target to a caller of
+// set. "self" rules count for every target, since a caller's project is not
+// known here.
+func (p *Policy) MayGrant(set CallerSet, capability string, target ProjectRef) bool {
+	if p == nil {
+		return false
+	}
+	for _, rule := range p.Flow {
+		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !matchCapability(rule.Capabilities, capability) {
+			continue
+		}
+		for _, entry := range rule.Principals {
+			switch kind, name := classify(entry); {
+			case kind == entryAny,
+				kind == entryExact && set.OwnsName(name),
+				kind == entryPrefix && set.MayOwnPrefix(name),
+				kind == entryGroup && (set.OwnsGroup(name) || slices.ContainsFunc(p.Groups[name], set.OwnsName)):
+				return true
+			}
 		}
 	}
 	return false

@@ -28,3 +28,7 @@ func TestWorkItemSearch(t *testing.T) {
 func TestWorkerTraces(t *testing.T) {
 	storetest.RunWorkerTraces(t, openTestStore)
 }
+
+func TestExternalEdits(t *testing.T) {
+	storetest.RunExternalEdits(t, openTestStore)
+}

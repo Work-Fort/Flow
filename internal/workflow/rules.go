@@ -545,6 +545,10 @@ func (s *Service) ruleCreateItem(ctx context.Context, inst *domain.WorkflowInsta
 	if err := CheckTimedWake(tmpl, item, first.ID); err != nil {
 		return "the new item's fields don't fit its first step: " + mdCode(err.Error(), 200), false, err
 	}
+	templates := append(slices.Collect(maps.Values(c.Fields)), c.Title, c.Description)
+	if err := s.markOutsideText(ctx, inst, st, item.ID, templates); err != nil {
+		return "whether outside accounts wrote the source could not be read", ruleRetry(err), err
+	}
 	create := s.store.CreateWorkItem
 	if s.rules.create != nil {
 		create = s.rules.create
@@ -682,6 +686,9 @@ func (s *Service) ruleUpdateFields(ctx context.Context, inst *domain.WorkflowIns
 		patch[k] = mustMarshalJSON(truncate(domain.RenderRuleTemplate(v, st.scope), ruleMaxField))
 	}
 	for _, w := range items {
+		if err := s.markOutsideText(ctx, inst, st, w.ID, slices.Collect(maps.Values(u.Fields))); err != nil {
+			return "whether outside accounts wrote the source could not be read", ruleRetry(err), err
+		}
 		updated, err := s.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{FieldsPatch: patch})
 		if err != nil {
 			return fmt.Sprintf("couldn't update the fields of %s: %s", w.ID, mdCode(err.Error(), 200)), ruleRetry(err), err
@@ -1030,6 +1037,16 @@ func (s *Service) ruleGateCard(ctx context.Context, inst *domain.WorkflowInstanc
 			ID: render(o.ID), Label: truncate(render(o.Label), maxGateCardLabel), Action: o.Action,
 			TransitionID: render(o.Transition), AttachmentID: render(o.AttachmentID),
 		})
+	}
+	chatIDs := slices.Clone(g.AttachmentIDs)
+	for _, o := range g.Options {
+		chatIDs = append(chatIDs, o.AttachmentID)
+	}
+	if outside, err := s.usesOutsideText(ctx, inst, st, chatIDs); err != nil {
+		return "whether outside accounts wrote the item could not be read", ruleRetry(err), err
+	} else if outside {
+		return "couldn't post a gate card for " + w.ID + ": " + outsideAttachmentRefused, false,
+			fmt.Errorf("%w: %s", domain.ErrPermissionDenied, outsideAttachmentRefused)
 	}
 	card, err := s.CreateGateCard(ctx, req)
 	if err != nil {

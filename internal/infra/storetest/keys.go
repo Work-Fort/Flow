@@ -330,6 +330,7 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // 041 worker traces),
 // for tests that rerun migrations from before them.
 var ForgetMilestones = []string{
+	`DROP TABLE external_item_edits`,
 	`DROP TABLE worker_trace_events`,
 	`DROP TABLE worker_trace_attempts`,
 	`DROP TABLE worker_trace_policies`,
