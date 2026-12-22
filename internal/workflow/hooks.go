@@ -71,7 +71,8 @@ func transitionHasAction(tmpl *domain.WorkflowTemplate, transitionID, action str
 // commits. publish_branch, open_pr and merge_pr move the item into a step whose
 // meaning depends on the external side effect (a published branch, an open or
 // merged PR); committing the step without it strands the item in a dead end
-// with no retry path. require_commits has no side effect: it refuses to move an
+// with no retry path; so does promote_release, which puts the approved release
+// live. require_commits has no side effect: it refuses to move an
 // item whose branch holds no work, or none since it was sent back. These run
 // pre-commit via runPreCommitHooks.
 func isBlockingForgeHook(h domain.IntegrationHook) bool {
@@ -81,7 +82,7 @@ func isBlockingForgeHook(h domain.IntegrationHook) bool {
 		return false
 	}
 	switch h.Action {
-	case actionRequireCommits, "publish_branch", "open_pr", "merge_pr":
+	case actionRequireCommits, "publish_branch", "open_pr", "merge_pr", domain.HookActionPromoteRelease:
 		return true
 	}
 	return false
@@ -97,6 +98,9 @@ type hookOverrides struct {
 	// actor is who the transition is made for. Forges that take it (Combine)
 	// only audit it.
 	actor string
+	// release is what the approval that takes the transition is for. Only
+	// ApproveItem sets it, so promote_release fails on any other move.
+	release *approvedRelease
 }
 
 // runPreCommitHooks runs the blocking forge hooks attached to transitionID, in
@@ -120,22 +124,31 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 		if ov.skipWorkCheck && h.Action == actionRequireCommits {
 			continue
 		}
-		if err := s.fireForgeHook(ctx, inst, h, item, ov); err != nil {
+		var err error
+		if h.Action == domain.HookActionPromoteRelease {
+			err = s.promoteRelease(ctx, tmpl, inst, h, item, ov)
+		} else {
+			err = s.fireForgeHook(ctx, inst, h, item, ov)
+		}
+		if err != nil {
 			log.Warn("blocking forge hook failed; transition not committed",
 				"work_item", item.ID, "transition", transitionID, "adapter", h.AdapterType, "action", h.Action, "err", err)
 			s.recordHookError(ctx, item, err)
-			s.recordAudit(ctx, inst, domain.AuditEvent{
-				Type:       domain.AuditEventForgeHookFailed,
-				WorkflowID: item.InstanceID,
-				Payload: mustMarshalJSON(map[string]any{
-					"work_item_id":  item.ID,
-					"transition_id": transitionID,
-					"step_id":       item.CurrentStepID,
-					"adapter":       h.AdapterType,
-					"action":        h.Action,
-					"error":         err.Error(),
-				}),
-			})
+			failed := domain.AuditEvent{Type: domain.AuditEventForgeHookFailed, WorkflowID: item.InstanceID}
+			payload := map[string]any{
+				"work_item_id":  item.ID,
+				"transition_id": transitionID,
+				"step_id":       item.CurrentStepID,
+				"adapter":       h.AdapterType,
+				"action":        h.Action,
+				"error":         err.Error(),
+			}
+			if h.Action == domain.HookActionPromoteRelease {
+				failed.AgentID = ov.actor
+				ov.release.addTo(payload)
+			}
+			failed.Payload = mustMarshalJSON(payload)
+			s.recordAudit(ctx, inst, failed)
 			if errors.Is(err, domain.ErrHandInRefused) {
 				return err
 			}

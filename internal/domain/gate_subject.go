@@ -97,6 +97,44 @@ func ValidateGateSubjects(steps []Step) error {
 	return nil
 }
 
+// HookActionPromoteRelease is the hook action that makes what a gate approved
+// live, before the item leaves the gate (see ReleasePromoter).
+const HookActionPromoteRelease = "promote_release"
+
+// ValidateReleaseHooks checks that every promote_release hook is on an approval
+// transition of a gate with an approval subject: only there is it known what
+// was approved. Elsewhere the hook could never run.
+func ValidateReleaseHooks(t *WorkflowTemplate) error {
+	for _, h := range t.IntegrationHooks {
+		if h.Action != HookActionPromoteRelease {
+			continue
+		}
+		if h.AdapterType != "combine" {
+			return fmt.Errorf("%w: a %s hook needs the adapter combine, not %q", ErrValidation, h.Action, h.AdapterType)
+		}
+		if !approvesSubject(t, h.TransitionID) {
+			return fmt.Errorf("%w: a %s hook goes on a transition that an approval takes out of a gate with an approval subject; %q is not one", ErrValidation, h.Action, h.TransitionID)
+		}
+	}
+	return nil
+}
+
+// approvesSubject reports whether an approval for a saved subject can take the
+// transition.
+func approvesSubject(t *WorkflowTemplate, transitionID string) bool {
+	for _, tr := range t.Transitions {
+		if tr.ID != transitionID {
+			continue
+		}
+		for _, st := range t.Steps {
+			if st.ID == tr.FromStepID {
+				return st.Type == StepTypeGate && st.Approval != nil && st.Approval.Subject != nil && st.Approval.RejectionStepID != tr.ToStepID
+			}
+		}
+	}
+	return false
+}
+
 // ImmutableRef reports whether ref is a full lowercase commit SHA or a SHA-256
 // digest: never a branch, a tag or another name that can move.
 func ImmutableRef(ref string) bool { return immutableRef.MatchString(ref) }

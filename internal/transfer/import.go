@@ -255,6 +255,9 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 		IntegrationHooks: hooks,
 	}
 
+	if err := domain.ValidateReleaseHooks(t); err != nil {
+		return nil, err
+	}
 	if err := store.CreateTemplate(ctx, t); err != nil {
 		return nil, fmt.Errorf("create template: %w", err)
 	}

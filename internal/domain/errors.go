@@ -68,6 +68,11 @@ var (
 	// request got new commits while it was being merged.
 	ErrPullRequestChanged = errors.New("pull request changed during the merge")
 
+	// ErrReleaseStale means another release went live on the target after an
+	// approver saw what theirs replaces, so nothing was released and the item
+	// needs a new approval.
+	ErrReleaseStale = errors.New("another release went live since the approval")
+
 	// ErrStaleWrite is returned when an optimistic-concurrency check
 	// fails: the caller's expected updated_at no longer matches the
 	// stored row, so the write was refused without mutating anything.
