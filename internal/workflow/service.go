@@ -439,26 +439,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	}
 
 	approver := firstNonEmpty(req.CallerID, req.AgentID)
-
-	// Enforce no self-approval on gates requiring independent review (such as access-request).
-	if currentStep.Approval != nil && currentStep.Approval.NoSelfApproval {
-		if err := refuseSelfApproval(w, req.AgentID, req.CallerID); err != nil {
-			return nil, err
-		}
-	}
-
-	// Approver role check.
-	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
-		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, approver, currentStep.Approval.ApproverRoleID); err != nil {
-			return nil, err
-		}
-	}
-
-	// Guards see the approver as actor. Refuse an approver the gate's
-	// transitions deny before anything is recorded, so a denied approval
-	// neither counts nor moves the item.
 	actor := domain.GuardActor{AgentID: approver, Groups: req.Groups}
-	explicit, err := s.checkApprover(ctx, tmpl, currentStep, w, actor, req.TransitionID)
+	explicit, err := s.checkApproval(ctx, tmpl, currentStep, w, req)
 	if err != nil {
 		return nil, err
 	}
@@ -827,37 +809,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 
 	rejecter := firstNonEmpty(req.CallerID, req.AgentID)
 
-	// Approver role check.
-	if currentStep.Approval != nil && currentStep.Approval.ApproverRoleID != "" {
-		if err := s.checkApproverRole(ctx, req.AuthMethod, req.Groups, rejecter, currentStep.Approval.ApproverRoleID); err != nil {
-			return nil, err
-		}
-	}
-
-	// Find the rejection transition first: its guard must pass for the
-	// rejecter before the rejection is recorded.
-	var rejTr *domain.Transition
-	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {
-		for i := range tmpl.Transitions {
-			tr := &tmpl.Transitions[i]
-			if tr.FromStepID == w.CurrentStepID && tr.ToStepID == currentStep.Approval.RejectionStepID && !closesWithoutPublishing(tmpl, tr.ID) {
-				rejTr = tr
-				break
-			}
-		}
-	}
-	if rejTr != nil && rejTr.Guard != "" {
-		approved, rejected, err := s.approvalCounts(ctx, tmpl, w)
-		if err != nil {
-			return nil, err
-		}
-		if err := domain.EvaluateGuard(rejTr.Guard, domain.GuardContext{
-			Item:     s.guardItem(ctx, w, itemFields(w)),
-			Actor:    domain.GuardActor{AgentID: rejecter, Groups: req.Groups},
-			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},
-		}); err != nil {
-			return nil, err
-		}
+	rejTr, err := s.checkRejection(ctx, tmpl, currentStep, w, req)
+	if err != nil {
+		return nil, err
 	}
 
 	a := &domain.Approval{

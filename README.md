@@ -1000,6 +1000,13 @@ authenticated caller, else `agent_id`). An approval or rejection a transition
 guard denies is refused (422) and not recorded. `flow approve --transition <key>`
 picks the gate's approval transition to take.
 
+`GET /v1/items/{id}/gate` (`work_item:read`) tells the caller whether they may
+approve (`can_approve`) or reject (`can_reject`) the item at its current gate,
+with the same checks as the two POSTs. A false field is left out, so an item that
+is not at a gate answers `{}`. It names no other approver and reserves nothing:
+every approval is still checked on its own. The body is Proto's
+`workfort.flow.v1.WorkItemGate`.
+
 ### Who is the actor
 
 For transitions, approvals and rejections the actor is the authenticated caller.
