@@ -147,7 +147,8 @@ func (r ProjectRef) Same(other ProjectRef) bool {
 
 // Rule grants capabilities on matching projects to matching principals. Project
 // is "*", "self", a project ID (prj_..., exact only) or a project name, which
-// may be a path.Match pattern. A
+// may be a path.Match pattern. The capability "*" stands for all of them, but
+// for privileged ones only if Project is "*". A
 // principal is a subject or username, "group:<name>", "*" for every caller, or
 // "<prefix>*" for every subject (never username) starting with prefix.
 type Rule struct {
@@ -336,7 +337,7 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 		if !matchProject(rule.Project, target, caller) {
 			continue
 		}
-		if !matchCapability(rule.Capabilities, capability) {
+		if !rule.gives(capability) {
 			continue
 		}
 		if matchesPrincipal(rule.Principals, subject, username, groupSet) {
@@ -362,7 +363,7 @@ func (p *Policy) MayGrant(set CallerSet, capability string, target ProjectRef) b
 		return false
 	}
 	for _, rule := range p.Flow {
-		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !matchCapability(rule.Capabilities, capability) {
+		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !rule.gives(capability) {
 			continue
 		}
 		for _, entry := range rule.Principals {
@@ -386,6 +387,10 @@ func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, cap
 		return false
 	}
 	for _, r := range p.Flow {
+		// Before the project is replaced: it decides what "*" gives.
+		if !r.gives(capability) {
+			continue
+		}
 		target := caller
 		if r.Project != "self" {
 			// One rule at a time, with its project out of the way.
@@ -415,9 +420,16 @@ func matchProject(pattern string, target, caller ProjectRef) bool {
 	}
 }
 
-func matchCapability(caps []string, want string) bool {
-	for _, c := range caps {
-		if c == "*" || c == want {
+// everyProject reports whether r is for all projects, and for operations that
+// belong to none.
+func (r Rule) everyProject() bool { return r.Project == "*" }
+
+// gives reports whether r lists want, or a capability that includes it. "*"
+// includes every capability in a rule for all projects. In any other rule
+// ("self" too) it never includes a privileged one: that has to be named.
+func (r Rule) gives(want string) bool {
+	for _, c := range r.Capabilities {
+		if c == want || c == "*" && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {
