@@ -40,7 +40,7 @@ type bundleServer struct {
 func (b *bundleServer) store(project, app, sha, job, digest string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.receipts = append(b.receipts, map[string]any{"project_id": project, "app_id": app, "game_id": app,
+	b.receipts = append(b.receipts, map[string]any{"project_id": project, "app_id": app,
 		"source_sha": sha, "job_id": job, "digest": digest, "uploaded_at": "2026-12-22T12:00:00Z"})
 }
 
