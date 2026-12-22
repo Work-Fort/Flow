@@ -913,6 +913,7 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
+| `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
 
 ## Approved commits
 
@@ -1535,6 +1536,52 @@ Flow starts. While the database is down, the metrics per instance are missing an
 
 ```bash
 claude mcp add flow -- flow mcp-bridge
+```
+
+## Holds
+
+A hold pauses a worker or a persistent agent. A target is
+`worker:wkr_<work item ID>` (for example `worker:wkr_wi_073f0387`) or
+`agent:<Hive agent ID>`. Flow sets `FLOW_HOLD_TARGET` to that string in the env
+of every worker and of every persistent agent it starts in local mode; the
+runner copies it into Sharkfin messages (`sender_metadata.hold_target`) as a
+hint, which Flow never trusts.
+
+For now creating a hold only records it in state `accepted`; suppressing and
+delivering it come later. Holds are never deleted. Each new hold of a target
+gets the next `generation`, which is never reused. Every create and release is
+audited (`hold_created`, `hold_released`) with the actor and delegate. A hold
+stores no prompts and no secrets.
+
+Bodies are `workfort.flow.v1` messages as ProtoJSON (`Hold`,
+`CreateHoldRequest`, `ReleaseHoldRequest`, `ActiveHoldResponse`,
+`HoldConflict`):
+
+| Route | Answer |
+|-------|--------|
+| `POST /v1/holds` | `201` with the new hold, or `200` with the target's open hold (one open hold per target) |
+| `GET /v1/holds/{id}` | The hold, or `404` |
+| `GET /v1/holds?target=<kind>:<id>&active=true` | `{"active":true,"hold":{...}}`, or `{"active":false}` (never `404`) |
+| `POST /v1/holds/{id}/release` | `200` with the released hold; `409` `HoldConflict` with `stale_generation` or `already_released` |
+
+Permissions:
+
+- `agent_control:hold`, `agent_control:release`: people only. Agents and
+  services are always refused, whatever the policy grants them, and so is the
+  target's own key. A person holding an API key under their own name counts as a
+  person.
+- `agent_control:delegate`: a service may pass `actor` (the person it acts for).
+  Flow checks the actor's own `hold` or `release` permission again, refuses an
+  agent or service as the actor, and records both the actor and the delegate.
+  Without an active policy nobody can delegate.
+- `agent_control:read`: `GET` the holds. A worker's hold belongs to its work
+  item's project; an agent's to no project (only `"project": "*"` rules apply).
+
+```sh
+flow holds create worker:wkr_wi_073f0387 --reason "check the deploy"
+flow holds active worker:wkr_wi_073f0387
+flow holds get hld_1a2b3c4d
+flow holds release hld_1a2b3c4d --generation 1
 ```
 
 ## Authorization policy
