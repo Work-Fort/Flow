@@ -53,13 +53,20 @@ func TestSharkfinWebhook_Samples(t *testing.T) {
 			}
 		})
 	}
-	t.Run("resolved by flow", func(t *testing.T) {
-		ans := &fakeAnswerer{}
-		h := daemon.HandleSharkfinWebhookWith(daemon.SharkfinWebhookConfig{GateCards: ans})
-		if code := postSharkfin(h, readSample(t, "sharkfin/a2ui_responded_by_flow.json")); code != http.StatusNoContent || len(ans.got) != 0 {
-			t.Fatalf("status = %d, answers = %+v", code, ans.got)
-		}
-	})
+	// Cards Flow closed itself are not answers.
+	for _, name := range []string{"sharkfin/a2ui_responded_by_flow.json", "sharkfin/a2ui_responded_by_flow.proto.json"} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			ans := &fakeAnswerer{}
+			h := daemon.HandleSharkfinWebhookWith(daemon.SharkfinWebhookConfig{GateCards: ans})
+			if code := postSharkfin(h, readSample(t, name)); code != http.StatusNoContent || len(ans.got) != 0 {
+				t.Fatalf("status = %d, answers = %+v", code, ans.got)
+			}
+			if strings.Contains(logs.String(), "not readable") {
+				t.Fatalf("logged a parse failure: %s", logs)
+			}
+		})
+	}
 }
 
 // IDs as strings in Sharkfin's JSON shape are read too (as after the

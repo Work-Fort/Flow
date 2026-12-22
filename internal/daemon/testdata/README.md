@@ -7,6 +7,8 @@ what the service sends:
   (Sharkfin `pkg/daemon/webhooks.go`, sent today); `*.proto.json` from
   `buildMessagePosted` / `buildA2UIResponded` and the `marshal*Webhook`
   helpers (`pkg/daemon/proto_events.go`, not sent yet).
+  `a2ui_responded_by_flow.proto.json` is written by hand from
+  `a2ui_responded.proto.json`, with `source` (Proto v0.18.0).
 - `combine/`: `*.json` from the webhook payload types (Combine
   `internal/infra/webhook`, sent today, event name in `X-Combine-Event`);
   `*.proto.json` from the `*ToProto` contract mappings and
