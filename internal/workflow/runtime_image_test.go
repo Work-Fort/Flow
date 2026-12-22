@@ -61,7 +61,7 @@ func TestRuntimeImage_WaitsWhenNoneFits(t *testing.T) {
 	f := newRoutingFixture(t, `{"image":"pinned","tool_set":"office","notify_channel":"flow"}`)
 	f.allot.answer = selectID("or:opus")
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
-	const reason = "no native image for tool set office"
+	const reason = "no claude-acp or native image for tool set office"
 	waits := func(when string) {
 		t.Helper()
 		info := f.info(t, "wi_a")
@@ -86,8 +86,8 @@ func TestRuntimeImage_WaitsWhenNoneFits(t *testing.T) {
 		f.svc.retryQueuedSpawns(spawnWake{})
 	}
 	due()
-	if len(f.images.reqs) != asked+1 {
-		t.Fatalf("Hive was asked %d times, want %d", len(f.images.reqs), asked+1)
+	if len(f.images.reqs) != asked+2 { // once per runtime
+		t.Fatalf("Hive was asked %d times, want %d", len(f.images.reqs), asked+2)
 	}
 	waits("still none")
 
@@ -129,5 +129,83 @@ func TestRuntimeImage_RestartKeepsWorkspace(t *testing.T) {
 	}
 	if s := f.spec(t, "wi_a"); !s.KeepWorkspace || s.Image != "adjutant-acp" || s.Env[envAllotAccount] == "" {
 		t.Errorf("spec = %+v", s)
+	}
+}
+
+// A candidate whose runtime has no image is skipped, and only for this start.
+func TestRuntimeImage_SkipsCandidateWithoutImage(t *testing.T) {
+	f := newRoutingFixture(t, `{"tool_set":"dev"}`)
+	delete(f.images.images, "claude-acp/dev")
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	wantIDs(t, "offered", f.allot.offered(t), "or:opus")
+	// Two candidates run claude-acp, but Hive is asked once for it.
+	wantIDs(t, "asked", f.images.reqs, "claude-acp|dev|", "native|dev|")
+	if s := f.spec(t, "wi_a"); s.Image != "adjutant-native" || s.Env[envAllotAccount] != "or" {
+		t.Errorf("spec = %+v", s)
+	}
+	p := spawnedPayload(t, f.store, "wi_a")
+	if p["candidate_id"] != "or:opus" || fmt.Sprint(p["excluded_candidates"]) != "[claude-a:opus claude-b:opus]" ||
+		fmt.Sprint(p["excluded_reasons"]) != "map[claude-a:opus:no_image claude-b:opus:no_image]" {
+		t.Errorf("worker_spawned = %v", p)
+	}
+
+	// Hive has the image by the time the account runs out.
+	f.images.images["claude-acp/dev"] = "adjutant-acp"
+	f.die("wi_a", domain.WorkerExitLimitReached)
+	wantIDs(t, "offered after the failover", f.allot.offered(t), "claude-a:opus", "claude-b:opus")
+	if p := spawnedPayload(t, f.store, "wi_a"); fmt.Sprint(p["excluded_candidates"]) != "[or:opus]" || p["excluded_reasons"] != nil {
+		t.Errorf("worker_spawned after the failover = %v", p)
+	}
+}
+
+// A start that is queued after routing does not keep the skipped candidates.
+func TestRuntimeImage_QueuedStartForgetsSkipped(t *testing.T) {
+	f := newRoutingFixture(t, `{"tool_set":"dev"}`)
+	delete(f.images.images, "claude-acp/dev")
+	f.ll.limit = 0
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
+	if err != nil || q.WaitingFor != domain.SpawnWaitSlot || len(q.ExcludedCandidates) != 0 {
+		t.Fatalf("queued = %+v, %v", q, err)
+	}
+}
+
+// When the candidates with an image have no quota, the wait for quota is short
+// enough to notice a new image.
+func TestRuntimeImage_NoQuotaForTheRest(t *testing.T) {
+	f := newRoutingFixture(t, `{"tool_set":"dev"}`)
+	delete(f.images.images, "claude-acp/dev")
+	f.allot.answer = func(req domain.QuotaSelectRequest) (string, error) {
+		if req.Candidates[0].ID == "claude-a:opus" {
+			return selectFirstOffered(req)
+		}
+		return fmt.Sprintf(`{"allow":false,"reason":"weekly limit reached","resetsAt":%q}`, f.clock.Add(48*time.Hour).Format(time.RFC3339)), nil
+	}
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
+	if err != nil || q.WaitingFor != domain.SpawnWaitBudget || !q.NextRetryAt.Equal(f.clock.Add(imageRecheckInterval).UTC()) ||
+		!strings.Contains(q.LastError, "weekly limit reached") || !strings.Contains(q.LastError, "no claude-acp image for tool set dev") {
+		t.Fatalf("queued = %+v, %v", q, err)
+	}
+	f.images.images["claude-acp/dev"] = "adjutant-acp"
+	f.clock = q.NextRetryAt.Add(time.Second)
+	f.svc.retryQueuedSpawns(spawnWake{})
+	if s := f.spec(t, "wi_a"); s.Image != "adjutant-acp" {
+		t.Errorf("spec = %+v", s)
+	}
+}
+
+// Hive failing after it had no image for the first choice still falls back to
+// the usual image for the second.
+func TestRuntimeImage_PinAfterSkip(t *testing.T) {
+	f := newRoutingFixture(t, `{"image":"pinned","tool_set":"dev"}`)
+	delete(f.images.images, "claude-acp/dev")
+	f.images.images["native/dev"] = "" // an answer that says nothing
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	if s := f.spec(t, "wi_a"); s.Image != "pinned" || s.Env[envAllotAccount] != "or" {
+		t.Errorf("spec = %+v", s)
+	}
+	if p := spawnedPayload(t, f.store, "wi_a"); p["image_fallback"] == nil || p["excluded_reasons"] == nil {
+		t.Errorf("worker_spawned = %v", p)
 	}
 }

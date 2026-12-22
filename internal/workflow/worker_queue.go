@@ -121,7 +121,7 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(),
 		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
-		ExcludedCandidates: spec.ExcludedCandidates, SignInShares: spec.SignInShares,
+		ExcludedCandidates: quotaExcluded(spec), SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}

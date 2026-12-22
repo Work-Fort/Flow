@@ -279,4 +279,7 @@ type WorkerRouting struct {
 	// ImageFallback says why the worker runs on its usual image instead of the
 	// one Hive names for the runtime; empty when it does not.
 	ImageFallback string
+	// NoImage are the ExcludedCandidates that were skipped only because Hive
+	// has no image for their runtime.
+	NoImage []string
 }

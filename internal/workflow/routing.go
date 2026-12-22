@@ -80,15 +80,25 @@ type RuntimeImageResolver interface {
 // again.
 const imageRecheckInterval = 15 * time.Minute
 
-// noImageError means that Hive has no image for the worker's runtime and tool
-// set. The start waits: any other image would not serve the runtime.
-type noImageError struct{ runtime, toolSet string }
+// excludedNoImage is the reason recorded for a candidate that was skipped
+// because Hive has no image for its runtime.
+const excludedNoImage = "no_image"
+
+// noImageError means that Hive has no image for the runtimes and the worker's
+// tool set. Their candidates are skipped, and with no other candidate the start
+// waits: any other image would not serve the runtime.
+type noImageError struct {
+	runtimes []string
+	toolSet  string
+}
 
 func (e *noImageError) Error() string {
+	// Sorted, so that Allot's order does not make it look like a new reason.
+	runtimes := strings.Join(slices.Sorted(slices.Values(e.runtimes)), " or ")
 	if e.toolSet == "" {
-		return fmt.Sprintf("no %s image for the tool set of the instance's usual image", e.runtime)
+		return fmt.Sprintf("no %s image for the tool set of the instance's usual image", runtimes)
 	}
-	return fmt.Sprintf("no %s image for tool set %s", e.runtime, e.toolSet)
+	return fmt.Sprintf("no %s image for tool set %s", runtimes, e.toolSet)
 }
 
 // accountRecheckInterval is how often a start that waits for an account's
@@ -150,9 +160,10 @@ func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowI
 }
 
 // routeSpec chooses the candidate a worker starts on and applies it to spec.
-// Without routing spec is returned as it is. A *budgetWaitError means the
-// start has to wait for quota; an error wrapping ErrRuntimeUnavailable that
-// Hive could not be asked.
+// Candidates whose runtime has no image are skipped. Without routing spec is
+// returned as it is. A *budgetWaitError means the start has to wait for quota;
+// a *noImageError that it has to wait for an image; an error wrapping
+// ErrRuntimeUnavailable that Hive could not be asked.
 func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, error) {
 	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, spec.WorkItemID)
 	if err != nil {
@@ -215,20 +226,66 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		return spec, fmt.Errorf("%w: no routing candidate of agent %q may be used by project %q", domain.ErrPermissionDenied, agent, spec.ProjectID)
 	}
 
-	winner, route, err := s.selectCandidate(ctx, set, usable, s.projectName(ctx, inst), item.Priority, item.ID)
-	if err != nil {
-		var budget *budgetWaitError
-		if errors.As(err, &budget) && len(signIn) > 0 {
-			budget.reason += "; " + signInNeeded(signIn)
+	project := s.projectName(ctx, inst)
+	var missing *noImageError // every runtime without an image so far
+	var skipped []string      // their candidates
+	for {
+		winner, route, err := s.selectCandidate(ctx, set, usable, project, item.Priority, item.ID)
+		if err != nil {
+			var budget *budgetWaitError
+			if errors.As(err, &budget) {
+				if len(signIn) > 0 {
+					budget.reason += "; " + signInNeeded(signIn)
+				}
+				if missing != nil {
+					// An image may be there long before the quota is back.
+					budget.reason += fmt.Sprintf("; the others have %s, which Flow asks Hive for again every %d minutes", missing, int(imageRecheckInterval.Minutes()))
+					if soon := s.workers.now().Add(imageRecheckInterval); budget.resetsAt.After(soon) {
+						budget.resetsAt = soon
+					}
+				}
+			}
+			return spec, err
 		}
-		return spec, err
+		image, fallback, err := s.runtimeImage(ctx, cfg, spec, winner)
+		var noImage *noImageError
+		if errors.As(err, &noImage) {
+			if missing == nil {
+				missing = noImage
+			} else {
+				missing.runtimes = append(missing.runtimes, noImage.runtimes...)
+			}
+			// All candidates of the runtime go, so Hive is asked once for each.
+			usable = slices.DeleteFunc(usable, func(c domain.RoutingCandidate) bool {
+				same := slices.Contains(noImage.runtimes, strings.TrimSpace(c.Profile.Runtime))
+				if same {
+					skipped = append(skipped, c.ID)
+				}
+				return same
+			})
+			if len(usable) == 0 {
+				return spec, missing
+			}
+			log.Info("routing: candidates skipped; Hive has no image for their runtime", "work_item", item.ID, "runtime", winner.Profile.Runtime, "left", len(usable))
+			continue
+		}
+		if err != nil {
+			return spec, err
+		}
+		spec.Image, route.ImageFallback, route.NoImage = image, fallback, skipped
+		spec.ExcludedCandidates = slices.Concat(spec.ExcludedCandidates, skipped)
+		return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
 	}
-	image, fallback, err := s.runtimeImage(ctx, cfg, spec, winner)
-	if err != nil {
-		return spec, err
+}
+
+// quotaExcluded returns the excluded candidates of spec that ran out of quota.
+// Only these stay excluded for the item's next start: Hive may have an image
+// for the others by then.
+func quotaExcluded(spec domain.WorkerSpec) []string {
+	if spec.Routing == nil || len(spec.Routing.NoImage) == 0 {
+		return spec.ExcludedCandidates
 	}
-	spec.Image, route.ImageFallback = image, fallback
-	return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
+	return slices.DeleteFunc(slices.Clone(spec.ExcludedCandidates), func(id string) bool { return slices.Contains(spec.Routing.NoImage, id) })
 }
 
 // runtimeImage returns Hive's image for winner's runtime and the instance's
@@ -248,7 +305,7 @@ func (s *Service) runtimeImage(ctx context.Context, cfg runtimeInstanceConfig, s
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		log.Warn("routing: Hive has no image for the worker", "work_item", spec.WorkItemID, "runtime", req.Runtime, "tool_set", req.ToolSet, "current_image", req.CurrentImage, "err", err)
-		return "", "", &noImageError{runtime: req.Runtime, toolSet: req.ToolSet}
+		return "", "", &noImageError{runtimes: []string{req.Runtime}, toolSet: req.ToolSet}
 	case err == nil && img.GetImage() == "":
 		err = errors.New("hive answered without an image")
 	}
@@ -446,6 +503,13 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 	if len(spec.ExcludedCandidates) > 0 {
 		out["excluded_candidates"] = spec.ExcludedCandidates
 	}
+	if len(r.NoImage) > 0 {
+		reasons := map[string]string{}
+		for _, id := range r.NoImage {
+			reasons[id] = excludedNoImage
+		}
+		out["excluded_reasons"] = reasons
+	}
 	if spec.CredentialShare != "" {
 		out["credential_share"] = spec.CredentialShare
 	} else if spec.Account != nil && spec.Account.CredentialRef != "" {
@@ -461,10 +525,13 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 type spawnedRoute struct {
 	// Node is the worker's node. Releasing the worker there does not depend on
 	// the other nodes.
-	Node        string   `json:"node"`
-	CandidateID string   `json:"candidate_id"`
-	Account     string   `json:"account"`
-	Excluded    []string `json:"excluded_candidates"`
+	Node        string `json:"node"`
+	CandidateID string `json:"candidate_id"`
+	Account     string `json:"account"`
+	// Excluded are the candidates that ran out of quota, without those that
+	// ExcludedReasons gives another reason for.
+	Excluded        []string          `json:"excluded_candidates"`
+	ExcludedReasons map[string]string `json:"excluded_reasons"`
 	// CredentialShare is the folder of an account that Flow delivers from the
 	// parent share or the keeper's folder; see domain.SignInShares.
 	CredentialShare string              `json:"credential_share"`
@@ -475,6 +542,7 @@ func spawnedRouting(spawned *domain.AuditEvent) spawnedRoute {
 	var r spawnedRoute
 	if spawned != nil {
 		_ = json.Unmarshal(spawned.Payload, &r)
+		r.Excluded = slices.DeleteFunc(r.Excluded, func(id string) bool { return r.ExcludedReasons[id] == excludedNoImage })
 	}
 	return r
 }
