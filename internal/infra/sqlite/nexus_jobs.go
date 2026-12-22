@@ -14,7 +14,7 @@ import (
 
 const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
 	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
-	result_posted, transitioned, settled, created_at, updated_at, artifact_policy`
+	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt`
 
 func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	if !j.ArtifactsKnown {
@@ -36,6 +36,14 @@ func nexusPolicyText(j *domain.NexusJob) (string, error) {
 	return string(b), err
 }
 
+func nexusReceiptText(j *domain.NexusJob) string {
+	if j.SinkReceipt == nil {
+		return ""
+	}
+	b, _ := json.Marshal(j.SinkReceipt)
+	return string(b)
+}
+
 func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	now := domain.NormalizeTimestamp(time.Now())
 	if j.CreatedAt.IsZero() {
@@ -51,10 +59,10 @@ func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 		return fmt.Errorf("create nexus job: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
 		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
-		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy)
+		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j))
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
 	}
@@ -80,11 +88,11 @@ func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE nexus_jobs SET
 		on_success = ?, on_failure = ?, build = ?, spec = ?, state = ?, error = ?, web_url = ?,
 		artifacts = ?, artifacts_known = ?, artifacts_posted = ?, result_posted = ?,
-		transitioned = ?, settled = ?, updated_at = ?, artifact_policy = ?
+		transitioned = ?, settled = ?, updated_at = ?, artifact_policy = ?, commit_sha = ?, sink_receipt = ?
 		WHERE job_id = ?`,
 		j.OnSuccess, j.OnFailure, j.Build, string(j.Spec), j.State, j.Error, j.WebURL,
 		arts, j.ArtifactsKnown, j.ArtifactsPosted, j.ResultPosted,
-		j.Transitioned, j.Settled, j.UpdatedAt, policy, j.JobID)
+		j.Transitioned, j.Settled, j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.JobID)
 	if err != nil {
 		return fmt.Errorf("update nexus job: %w", err)
 	}
@@ -96,10 +104,10 @@ func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 
 func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	var j domain.NexusJob
-	var spec, arts, policy string
+	var spec, arts, policy, receipt string
 	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
 		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
-		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy); err != nil {
+		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt); err != nil {
 		return nil, err
 	}
 	if spec != "" {
@@ -114,6 +122,12 @@ func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 		j.ArtifactPolicy = &domain.NexusArtifactPolicy{}
 		if err := json.Unmarshal([]byte(policy), j.ArtifactPolicy); err != nil {
 			return nil, fmt.Errorf("decode artifact policy of nexus job %q: %w", j.JobID, err)
+		}
+	}
+	if receipt != "" {
+		j.SinkReceipt = &domain.NexusSinkReceipt{}
+		if err := json.Unmarshal([]byte(receipt), j.SinkReceipt); err != nil {
+			return nil, fmt.Errorf("decode sink receipt of nexus job %q: %w", j.JobID, err)
 		}
 	}
 	return &j, nil

@@ -30,7 +30,7 @@ func mapDomainErr(err error) error {
 	}
 	switch {
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
-		errors.Is(err, domain.ErrChecksNotPassed):
+		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch):
 		return huma.NewError(http.StatusConflict, err.Error())
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
@@ -41,7 +41,7 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, workflow.ErrAttachmentTooLarge):
 		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
-	case errors.Is(err, domain.ErrHandInRefused):
+	case errors.Is(err, domain.ErrHandInRefused), errors.Is(err, domain.ErrGateSubjectRefused):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
@@ -92,6 +92,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				ApproverRoleID:    s.Approval.ApproverRoleID,
 				RejectionStepID:   s.Approval.RejectionStepID,
 				NoSelfApproval:    s.Approval.NoSelfApproval,
+				Subject:           s.Approval.Subject,
 			}
 		}
 		sr.TimedWake = s.TimedWake
@@ -381,9 +382,13 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 						ApproverRoleID:    s.Approval.ApproverRoleID,
 						RejectionStepID:   s.Approval.RejectionStepID,
 						NoSelfApproval:    s.Approval.NoSelfApproval,
+						Subject:           s.Approval.Subject,
 					}
 				}
 				existing.Steps[i] = step
+			}
+			if err := domain.ValidateGateSubjects(existing.Steps); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
 		}
 		if input.Body.Transitions != nil {
@@ -1369,8 +1374,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
-		req := approveRequest(ctx, input.ID, input.Body.AgentID)
+		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
+		req.SubjectDigest = input.Body.SubjectDigest
 		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1388,7 +1394,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		req := rejectRequest(ctx, input.ID, input.Body.AgentID)
+		req := rejectRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment = input.Body.Comment
 		updated, err := svc.RejectItem(ctx, req)
 		if err != nil {

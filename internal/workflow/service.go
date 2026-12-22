@@ -25,12 +25,14 @@ import (
 
 // Service executes workflow operations against a domain.Store.
 type Service struct {
-	store    domain.Store
-	identity domain.IdentityProvider
-	chat     domain.ChatProvider
-	forges   *domain.ForgeRegistry
-	workers  *workerState
-	handIns  handInNotices
+	// subjectResolvers resolve approval subjects by kind.
+	subjectResolvers map[string]domain.GateSubjectResolver
+	store            domain.Store
+	identity         domain.IdentityProvider
+	chat             domain.ChatProvider
+	forges           *domain.ForgeRegistry
+	workers          *workerState
+	handIns          handInNotices
 	// rules runs instance rules (see rules.go).
 	rules ruleEngine
 	nexus *nexusState
@@ -187,6 +189,11 @@ type ApproveRequest struct {
 	AuthMethod string
 	// Groups are the caller's identity groups.
 	Groups []string
+	// SubjectDigest is the digest of the subject the approver saw. A gate
+	// with an approval subject needs it to match the saved one.
+	SubjectDigest string
+	// Approver is the caller as a principal, recorded with the approval.
+	Approver Approver
 }
 
 // RejectRequest holds all parameters for a rejection decision.
@@ -199,6 +206,7 @@ type RejectRequest struct {
 	// AuthMethod and Groups are as in ApproveRequest.
 	AuthMethod string
 	Groups     []string
+	Approver   Approver
 }
 
 // transitionActor is who req is made by: the authenticated caller, or else the
@@ -475,6 +483,13 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 	approver := firstNonEmpty(req.CallerID, req.AgentID)
 	actor := domain.GuardActor{AgentID: approver, Groups: req.Groups}
+	subject, err := s.currentSubject(ctx, currentStep, w)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSubjectDigest(subject, req.SubjectDigest); err != nil {
+		return nil, err
+	}
 	explicit, err := s.checkApproval(ctx, tmpl, currentStep, w, req)
 	if err != nil {
 		return nil, err
@@ -506,6 +521,12 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		OnBehalfOf: onBehalfOf(approver, req.AgentID),
 		Decision:   domain.ApprovalDecisionApproved,
 		Comment:    req.Comment,
+
+		ApproverKind:      req.Approver.Kind,
+		ApproverPrincipal: req.Approver.Principal,
+	}
+	if subject != nil {
+		a.SubjectID, a.SubjectDigest = subject.ID, subject.Digest
 	}
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err
@@ -614,7 +635,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: approver}); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
-				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID})
+				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID, subjectID: a.SubjectID})
 				err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID)
 				switch {
 				case errors.Is(err, domain.ErrStaleWrite):
@@ -874,6 +895,18 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		OnBehalfOf: onBehalfOf(rejecter, req.AgentID),
 		Decision:   domain.ApprovalDecisionRejected,
 		Comment:    req.Comment,
+
+		ApproverKind:      req.Approver.Kind,
+		ApproverPrincipal: req.Approver.Principal,
+	}
+	// An item without a saved subject can still be rejected: that is how it
+	// gets one.
+	switch subject, err := s.currentSubject(ctx, currentStep, w); {
+	case errors.Is(err, domain.ErrGateSubjectRefused):
+	case err != nil:
+		return nil, err
+	case subject != nil:
+		a.SubjectID, a.SubjectDigest = subject.ID, subject.Digest
 	}
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err

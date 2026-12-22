@@ -46,6 +46,8 @@ type ApprovalFile struct {
 	RequiredApprovers int    `json:"required_approvers"`
 	ApproverRole      string `json:"approver_role"`
 	RejectionStep     string `json:"rejection_step"`
+	// Subject ties approvals to one exact action.
+	Subject *domain.GateSubjectConfig `json:"subject,omitempty"`
 }
 
 type TransitionFile struct {
@@ -153,9 +155,14 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 				RequiredApprovers: sf.Approval.RequiredApprovers,
 				ApproverRoleID:    resolveRole(sf.Approval.ApproverRole),
 				RejectionStepID:   rejectionStepID,
+				Subject:           sf.Approval.Subject,
 			}
 		}
 		steps = append(steps, step)
+	}
+
+	if err := domain.ValidateGateSubjects(steps); err != nil {
+		return nil, err
 	}
 
 	// Validate guard expressions in transitions

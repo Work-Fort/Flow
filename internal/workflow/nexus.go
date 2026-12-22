@@ -536,6 +536,11 @@ func (s *Service) recordNexusOnItem(ctx context.Context, item *domain.WorkItem, 
 	} else {
 		patch["nexus_artifacts"] = nil
 	}
+	// For display only: a gate reads the job record, never this field.
+	patch["nexus_sink_receipt"] = nil
+	if j.SinkReceipt != nil {
+		patch["nexus_sink_receipt"] = mustMarshalJSON(j.SinkReceipt)
+	}
 	updated, err := s.store.PatchWorkItem(ctx, j.WorkItemID, &domain.WorkItemPatch{FieldsPatch: patch})
 	if err != nil {
 		log.Warn("nexus job state not recorded on the item", "work_item", j.WorkItemID, "job", j.JobID, "err", err)
@@ -560,6 +565,10 @@ type NexusEventData struct {
 	ErrorDetail string                 `json:"error_detail"`
 	Links       map[string]string      `json:"links"`
 	Artifacts   []domain.NexusArtifact `json:"artifacts"`
+	// Commit is the built commit (job.artifacts_ready).
+	Commit string `json:"commit"`
+	// SinkReceipt is the output sink's receipt (job.finished).
+	SinkReceipt *domain.NexusSinkReceipt `json:"sink_receipt"`
 }
 
 // NexusEvent is one delivered Nexus job event.
@@ -670,6 +679,7 @@ func applyNexusEvent(j *domain.NexusJob, ev NexusEvent, base string) {
 		j.WebURL = w
 	}
 	terminal := domain.NexusJobTerminal(j.State)
+	keepBuildResult(j, ev.Data.Commit, ev.Data.SinkReceipt)
 	switch ev.Type {
 	case NexusEventFinished:
 		if !terminal && domain.NexusJobTerminal(ev.Data.State) {
@@ -691,6 +701,21 @@ func applyNexusEvent(j *domain.NexusJob, ev NexusEvent, base string) {
 	}
 }
 
+// keepBuildResult records the job's commit and sink receipt. A job uploads
+// once, so the first of each stays.
+func keepBuildResult(j *domain.NexusJob, commit string, r *domain.NexusSinkReceipt) {
+	if j.Commit == "" {
+		j.Commit = normalizeSHA(commit)
+	}
+	switch {
+	case r == nil:
+	case j.SinkReceipt == nil:
+		j.SinkReceipt = r
+	case *j.SinkReceipt != *r:
+		log.Warn("nexus reported another sink receipt for a job; the first one stays", "job", j.JobID, "kept", j.SinkReceipt.Digest, "ignored", r.Digest)
+	}
+}
+
 // applyNexusStatus changes the job record by what Nexus says about the job
 // (sync).
 func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus, base string) {
@@ -698,6 +723,7 @@ func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus, base string
 		j.WebURL = w
 	}
 	j.Build = j.Build || st.Build
+	keepBuildResult(j, st.Commit, st.SinkReceipt)
 	if !domain.NexusJobTerminal(j.State) || j.State == st.State {
 		j.State = st.State
 		if domain.NexusJobTerminal(st.State) {
@@ -893,7 +919,7 @@ func nexusPermanent(err error) bool {
 	for _, e := range []error{
 		domain.ErrInvalidTransition, domain.ErrGuardDenied, domain.ErrInvalidGuard, domain.ErrGateRequiresApproval,
 		domain.ErrHookFailed, domain.ErrHandInRefused, domain.ErrChecksNotPassed, domain.ErrCommitNotApproved,
-		domain.ErrPermissionDenied, domain.ErrNotFound, domain.ErrValidation, domain.ErrInvalidState,
+		domain.ErrPermissionDenied, domain.ErrNotFound, domain.ErrValidation, domain.ErrInvalidState, domain.ErrGateSubjectRefused,
 	} {
 		if errors.Is(err, e) {
 			return true

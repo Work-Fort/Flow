@@ -400,7 +400,7 @@ func templatePatch(t *Template, live *client.Template) (client.TemplatePatch, er
 		if ap := s.Approval; ap != nil {
 			in.Approval = &client.StepApprovalInput{
 				Mode: ap.Mode, RequiredApprovers: ap.RequiredApprovers,
-				ApproverRoleID: ap.ApproverRoleID, NoSelfApproval: ap.NoSelfApproval,
+				ApproverRoleID: ap.ApproverRoleID, NoSelfApproval: ap.NoSelfApproval, Subject: ap.Subject,
 			}
 			if ap.RejectionStep != "" {
 				id, ok := newStepIDs[ap.RejectionStep]

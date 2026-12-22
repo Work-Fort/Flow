@@ -45,6 +45,8 @@ type stepApprovalResponse struct {
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
+
+	Subject *domain.GateSubjectConfig `json:"subject,omitempty" doc:"Ties approvals to one exact action, saved when an item enters the gate"`
 }
 
 type transitionResponse struct {
@@ -160,6 +162,8 @@ type stepApprovalInput struct {
 	ApproverRoleID    string `json:"approver_role_id"`
 	RejectionStepID   string `json:"rejection_step_id,omitempty"`
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
+
+	Subject *domain.GateSubjectConfig `json:"subject,omitempty" doc:"Ties approvals to one exact action, saved when an item enters the gate"`
 }
 
 type transitionInput struct {
@@ -396,6 +400,8 @@ type ApproveWorkItemInput struct {
 		// TransitionID picks the gate's outgoing transition the
 		// approval takes.
 		TransitionID string `json:"transition_id,omitempty" doc:"Outgoing transition of the gate step the approval takes once the threshold is met (not the rejection branch); its guard must pass for the approver. Not with commit."`
+		// SubjectDigest is the digest of the subject the approver saw.
+		SubjectDigest string `json:"subject_digest,omitempty" doc:"subject.digest of GET /v1/items/{id}/gate, as the approver saw it. Required at a gate with an approval subject; another one is refused with 409."`
 	}
 }
 
@@ -672,6 +678,10 @@ type approvalResponse struct {
 	Decision   string    `json:"decision"`
 	Comment    string    `json:"comment,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
+
+	ApproverKind      string `json:"approver_kind,omitempty" doc:"user, agent, service or external; empty when unknown"`
+	ApproverPrincipal string `json:"approver_principal,omitempty" doc:"OIDC subject of a person, principal ID of an agent"`
+	SubjectDigest     string `json:"subject_digest,omitempty" doc:"Digest of the approval subject decided on"`
 }
 
 type ApprovalListOutput struct {
