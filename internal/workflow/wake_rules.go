@@ -60,7 +60,7 @@ func wakePresets(inst *domain.WorkflowInstance) []domain.InstanceRule {
 		return nil
 	}
 	rules := wakePresetList()
-	if cfg, ok := runtimeConfig(inst); ok && cfg.AutoStart {
+	if cfg, ok := runtimeConfig(inst); ok && cfg.AutoStart == autoStartAll {
 		// Auto start starts the top ready item itself: the post would ask
 		// someone to start an item that was just started.
 		rules = slices.DeleteFunc(rules, func(r domain.InstanceRule) bool { return r.Key == PresetIdleBacklog })
@@ -81,7 +81,7 @@ func wakePresetList() []domain.InstanceRule {
 		{
 			Key: PresetUnblocked, Preset: PresetUnblocked, On: domain.TriggerItemUnblocked, Cooldown: "1h",
 			Do: []domain.RuleAction{{Post: &domain.RulePost{
-				Text: "🔓 {{item.id | code}} {{item.title}} is now unblocked: {{blocker | code}} {{blocker_title}} is done.",
+				Text: "🔓 {{item.id | code}} {{item.title}} {{event.status}}: {{blocker | code}} {{blocker_title}} is done.",
 			}}},
 		},
 		{
@@ -244,6 +244,8 @@ func (s *Service) emitUnblocked(ctx context.Context, done *domain.WorkItem, rec 
 		return nil
 	}
 	f := &itemFinality{s: s}
+	var starts []unblockedItem
+	defer func() { s.startUnblocked(ctx, starts) }()
 	for _, id := range g.Blocked[done.ID] {
 		isDone, w, err := f.doneID(ctx, id)
 		if err != nil {
@@ -264,18 +266,38 @@ func (s *Service) emitUnblocked(ctx context.Context, done *domain.WorkItem, rec 
 		if err != nil {
 			return err
 		}
+		if cfg, ok := runtimeConfig(inst); ok && cfg.AutoStart != autoStartOff && s.workers != nil && inst.Status == domain.InstanceStatusActive {
+			blockers := []string{done.ID}
+			for _, b := range g.Blockers[w.ID] {
+				if b != done.ID {
+					blockers = append(blockers, b)
+				}
+			}
+			starts = append(starts, unblockedItem{item: w, inst: inst, cfg: cfg, done: done, blockers: blockers})
+		}
 		if !hasRules(inst) {
 			continue
 		}
-		fields := map[string]any{"blocker": done.ID, "blocker_title": cleanText(done.Title, 200), "actor": rec.TriggeredBy}
+		fields := map[string]any{"blocker": done.ID, "blocker_title": cleanText(done.Title, 200), "actor": rec.TriggeredBy, "status": "is now unblocked"}
 		if tmpl, err := s.itemTemplate(ctx, w); err == nil {
 			fields["step"] = stepKey(tmpl, w.CurrentStepID)
+			if isReviewStep(tmpl, w.CurrentStepID) {
+				fields["status"] = "is unblocked and waits for review"
+			}
 		}
 		s.emitRuleEvent(ctx, inst, ruleEvent{
 			ID: "item.unblocked:" + w.ID + ":" + rec.ID, Trigger: domain.TriggerItemUnblocked, Item: w, Fields: fields,
 		})
 	}
 	return nil
+}
+
+// isReviewStep reports whether items at the step wait for a reviewer: a gate, or
+// the dual-forge template's local review.
+func isReviewStep(tmpl *domain.WorkflowTemplate, stepID string) bool {
+	return slices.ContainsFunc(tmpl.Steps, func(st domain.Step) bool {
+		return st.ID == stepID && (st.Type == domain.StepTypeGate || st.Key == "local_review")
+	})
 }
 
 // readyItems returns an instance's items ready to start, in order (see the

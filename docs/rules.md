@@ -97,7 +97,9 @@ model) having to look.
   items). An item whose last open blocker is unlinked is ready again, without
   an `item.unblocked` event. A deleted blocker no longer blocks.
 - **`item.unblocked`** fires in the unblocked item's instance with the event
-  fields `blocker`, `blocker_title`, `step` and `actor`.
+  fields `blocker`, `blocker_title`, `step`, `actor` and `status` (`is now
+  unblocked`, or `is unblocked and waits for review` at `local_review` or a
+  gate; in templates `{{event.status}}`).
 - **`item.stale`** rules need `after` (a duration such as `24h`). The event
   fields are `reason` (`step`: no activity, measured from the item's last
   update; `worker_exited`: its worker exited, was reaped, went missing or

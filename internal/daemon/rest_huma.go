@@ -163,6 +163,18 @@ func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	}
 }
 
+// dependsOnWarning answers a depends_on field, which people take for a link.
+const dependsOnWarning = "Flow ignores fields.depends_on; link the item with --adapter flow --type blocked_by"
+
+// fieldWarnings returns warnings about the fields a request sets.
+func fieldWarnings(raw json.RawMessage) []string {
+	var fields map[string]any
+	if json.Unmarshal(raw, &fields) != nil || fields["depends_on"] == nil {
+		return nil
+	}
+	return []string{dependsOnWarning}
+}
+
 // resolveActorFromContext returns who makes the request: the authenticated
 // caller. Only without one does the name the client sent count.
 func resolveActorFromContext(ctx context.Context, named string) string {
@@ -803,7 +815,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &WorkItemOutput{Body: workItemToResponse(created)}, nil
+		resp := workItemToResponse(created)
+		resp.Warnings = fieldWarnings(input.Body.Fields)
+		return &WorkItemOutput{Body: resp}, nil
 	})
 
 	// Same capability as creating a work item in the instance.
@@ -884,6 +898,12 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		resp.Sharkfin = sharkfinLinkToResponse(svc.SharkfinLink(ctx, w))
 		canWrite := requireAuthz(ctx, authz, "work_item:write", project) == nil
 		resp.CanWrite = &canWrite
+		open, err := svc.OpenBlockers(ctx, w.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		blockedBy := append([]string{}, open...) // [] when nothing blocks it
+		resp.BlockedBy = &blockedBy
 		return &WorkItemOutput{Body: resp}, nil
 	})
 
@@ -954,7 +974,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return nil, mapDomainErr(err)
 		}
-		return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
+		resp := workItemToResponse(updated)
+		resp.Warnings = fieldWarnings(fields)
+		return &WorkItemOutput{Body: resp}, nil
 	})
 
 	huma.Register(api, huma.Operation{

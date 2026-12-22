@@ -43,6 +43,8 @@ type workItemVM struct {
 	Bucket          string           `json:"bucket,omitempty"`
 	Rank            int64            `json:"rank"`
 	Horizon         string           `json:"horizon,omitempty"`
+	BlockedBy       []string         `json:"blocked_by,omitempty"`
+	Warnings        []string         `json:"warnings,omitempty"`
 	CreatedAt       time.Time        `json:"created_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 }
@@ -76,6 +78,13 @@ func newItemsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "items",
 		Short: "Manage Flow work items, transitions, links, and PR sync",
+		Long: `Manage Flow work items, transitions, links, and PR sync.
+
+To record that an item waits for another one, link the two items:
+"link --adapter flow --type blocked_by|blocks|related --external-id <wi_id>".
+Flow ignores a depends_on field. "get" lists an item's open blockers.`,
+		Example: `  # wi_1 waits until wi_2 is done
+  flow items link wi_1 --adapter flow --type blocked_by --external-id wi_2`,
 	}
 	opts.bindPersistentFlags(cmd)
 	cmd.AddCommand(
@@ -174,6 +183,9 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintf(tw, "ID\t%s\nINSTANCE\t%s\nSTEP\t%s\nPRIORITY\t%s\nASSIGNED\t%s\nTITLE\t%s\nLINKS\t%d\n",
 				it.ID, it.InstanceID, it.CurrentStepID, it.Priority, it.AssignedAgentID, it.Title, len(it.ExternalLinks))
+			if len(it.BlockedBy) > 0 {
+				_, _ = fmt.Fprintf(tw, "BLOCKED_BY\t%s\n", strings.Join(it.BlockedBy, ", "))
+			}
 			return tw.Flush()
 		},
 	}
@@ -226,6 +238,7 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 			if err != nil {
 				return err
 			}
+			printWarnings(c, out.Warnings)
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
@@ -243,6 +256,13 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 	plan.bindPlace(cmd, false)
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
+}
+
+// printWarnings writes the server's warnings to stderr, also with --json.
+func printWarnings(c *cobra.Command, warnings []string) {
+	for _, w := range warnings {
+		_, _ = fmt.Fprintln(c.ErrOrStderr(), "warning: "+oneLine(w, 300))
+	}
 }
 
 func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
@@ -299,6 +319,7 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printWarnings(c, out.Warnings)
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
@@ -501,8 +522,24 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 	var adapter, serviceType, externalID, linkURL string
 	cmd := &cobra.Command{
 		Use:   "link <item-id>",
-		Short: "Attach or update an external forge link on a work item",
-		Args:  cobra.ExactArgs(1),
+		Short: "Link a work item to another one, or to an external forge object",
+		Long: `Link a work item to another one, or to an external forge object.
+
+"link <item-id> --adapter flow --type blocked_by|blocks|related --external-id <wi_id>"
+links two items, also of different instances, and saves the link on both:
+
+  blocked_by  <item-id> waits until <wi_id> is done
+  blocks      <wi_id> waits until <item-id> is done
+  related     neither waits
+
+When an item's last open blocker is done, Flow posts it and, if the instance's
+runtime config sets auto_start, starts the item or its worker.`,
+		Example: `  # wi_1 waits until wi_2 is done
+  flow items link wi_1 --adapter flow --type blocked_by --external-id wi_2
+
+  # an issue on GitHub
+  flow items link wi_1 --adapter github --type issue --external-id owner/repo#42`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -525,9 +562,9 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&adapter, "adapter", "", "Forge adapter name (combine, github)")
+	cmd.Flags().StringVar(&adapter, "adapter", "", "Adapter name: flow for another work item, or a forge (combine, github)")
 	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch); with --adapter flow and another item's ID: related, blocks or blocked_by")
-	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42)")
+	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42); with --adapter flow, the other item's ID")
 	cmd.Flags().StringVar(&linkURL, "link-url", "", "Canonical web URL")
 	_ = cmd.MarkFlagRequired("adapter")
 	_ = cmd.MarkFlagRequired("type")

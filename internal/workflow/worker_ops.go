@@ -208,6 +208,10 @@ type WorkerInfo struct {
 	// CrashLogError says why no crash log was saved.
 	CrashLogError string `json:"crash_log_error,omitempty"`
 
+	// WaitingForBlockers are the open blockers of an item that is in a worker
+	// step without a worker. Only InspectItemWorker sets it.
+	WaitingForBlockers []string `json:"waiting_for_blockers,omitempty"`
+
 	OperatorStopped bool   `json:"operator_stopped"`
 	PendingTeardown bool   `json:"pending_teardown"`
 	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
@@ -533,6 +537,11 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 		return nil, err
 	}
 	info := s.buildWorkerInfo(ctx, cfg, workerStepKeys(tmpl, cfg), item, hist[item.ID], s.queueViewForInfo(ctx))
+	if info.InWorkerSteps && info.SpawnQueue == nil && (info.Live == nil || domain.WorkerStateDead(info.Live.State)) {
+		if info.WaitingForBlockers, err = s.OpenBlockers(ctx, item.ID); err != nil {
+			return nil, err
+		}
+	}
 	return &info, nil
 }
 

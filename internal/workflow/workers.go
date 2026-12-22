@@ -121,10 +121,12 @@ type runtimeInstanceConfig struct {
 	Shares []string `json:"shares"`
 	// WorkerSteps lists step keys during which the worker stays up.
 	WorkerSteps []string `json:"worker_steps"`
-	// AutoStart starts ready items by itself (see auto_start.go). MaxParallel
-	// is how many items may be in worker steps at once (default 1).
-	AutoStart   bool `json:"auto_start,omitempty"`
-	MaxParallel *int `json:"max_parallel,omitempty"`
+	// AutoStart starts items by itself: true every ready one (auto_start.go),
+	// "unblocked" those whose last blocker is done (auto_start_unblocked.go).
+	// MaxParallel is how many items may be in worker steps at once (default 1);
+	// it only applies to true.
+	AutoStart   autoStartMode `json:"auto_start,omitempty"`
+	MaxParallel *int          `json:"max_parallel,omitempty"`
 	// workerSlots orders and limits the instance's workers against those of
 	// other instances (see worker_slots.go).
 	workerSlots
