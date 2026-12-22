@@ -322,7 +322,8 @@ func (s *notifyStream) write(ctx context.Context, frame []byte) error {
 }
 
 // sendBadge sends the caller's action count (as GET /v1/me/action-summary
-// counts it) when it changed.
+// counts it) when it changed. Proto has no message for the badge and ping
+// frames, so they are written as plain JSON.
 func (s *notifyStream) sendBadge(ctx context.Context) error {
 	sum, err := newItemSearcher(s.api.store, s.api.svc, s.api.authz).actionSummary(ctx)
 	if err != nil {
