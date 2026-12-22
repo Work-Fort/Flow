@@ -101,10 +101,14 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 		}
 	}
 	fromStepID := item.CurrentStepID
-	item.CurrentStepID = toStepID
-	if err := s.store.UpdateWorkItem(ctx, item); err != nil {
+	// Compare-and-swap on the step: of two concurrent moves from the same
+	// step only one applies, the other gets domain.ErrStaleWrite. Only the
+	// step is written, so fields written meanwhile (say, by open_pr) stay.
+	moved, err := s.store.PatchWorkItem(ctx, item.ID, &domain.WorkItemPatch{CurrentStepID: &toStepID, ExpectedStepID: &fromStepID})
+	if err != nil {
 		return err
 	}
+	*item = *moved
 	s.syncItemSchedules(ctx, tmpl, item, true)
 	s.closeLeftGateCards(ctx, tmpl, inst, item, fromStepID)
 	return nil

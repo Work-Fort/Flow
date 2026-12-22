@@ -197,12 +197,15 @@ func TestPRRework_MergedFromEveryStep(t *testing.T) {
 // failStore fails the calls it is told to.
 type failStore struct {
 	domain.Store
-	patch, set, update bool
+	patch, set, move bool
 }
 
 func (s *failStore) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItemPatch) (*domain.WorkItem, error) {
 	if s.patch {
 		return nil, errors.New("patch failed")
+	}
+	if s.move && p.CurrentStepID != nil {
+		return nil, errors.New("move failed")
 	}
 	return s.Store.PatchWorkItem(ctx, id, p)
 }
@@ -214,13 +217,6 @@ func (s *failStore) SetPRRework(ctx context.Context, r *domain.PRRework) error {
 	return s.Store.SetPRRework(ctx, r)
 }
 
-func (s *failStore) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
-	if s.update {
-		return errors.New("update failed")
-	}
-	return s.Store.UpdateWorkItem(ctx, w)
-}
-
 func TestPRRework_FailedResetNeverLeavesOldApproval(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -230,7 +226,7 @@ func TestPRRework_FailedResetNeverLeavesOldApproval(t *testing.T) {
 	}{
 		{"patch fails: nothing changed", failStore{patch: true}, sha1Approved},
 		{"record fails: approval already gone", failStore{set: true}, ""},
-		{"move fails: approval gone, no record", failStore{update: true}, ""},
+		{"move fails: approval gone, no record", failStore{move: true}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newReworkFixture(t)

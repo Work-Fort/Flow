@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
@@ -28,21 +29,31 @@ type dualForgeFixture struct {
 	failPR       atomic.Bool
 	failMerge    atomic.Bool
 	lastMergeSHA atomic.Value
+	// prDelay, when set, slows down POST /pulls to widen race windows.
+	prDelay atomic.Int64
+	reg     *domain.ForgeRegistry
 }
 
 func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 	t.Helper()
-	ctx := context.Background()
 	store, err := sqlite.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	return newDualForgeFixtureOn(t, store, workItemStep)
+}
+
+// newDualForgeFixtureOn is newDualForgeFixture on the given store.
+func newDualForgeFixtureOn(t *testing.T, store domain.Store, workItemStep string) *dualForgeFixture {
+	t.Helper()
+	ctx := context.Background()
 	if err := SeedBuiltinTemplates(ctx, store); err != nil {
 		t.Fatal(err)
 	}
 	f := &dualForgeFixture{store: store}
 	f.lastMergeSHA.Store("")
+	f.reg = domain.NewForgeRegistry()
 
 	combineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/app/upstream/publish" {
@@ -92,6 +103,7 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 				return
 			}
 			f.createPR.Add(1)
+			time.Sleep(time.Duration(f.prDelay.Load()))
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 5, "title": "X", "state": "open", "merged": false,
@@ -129,7 +141,7 @@ func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
 
 	comb, _ := combine.New(combine.Config{BaseURL: combineSrv.URL})
 	gh, _ := ghadapter.New(ghadapter.Config{APIBaseURL: githubSrv.URL})
-	reg := domain.NewForgeRegistry()
+	reg := f.reg
 	reg.Register(comb)
 	reg.Register(gh)
 

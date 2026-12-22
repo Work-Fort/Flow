@@ -59,6 +59,10 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, fmt.Errorf("%w: work_item %q updated_at is %s, expected %s", domain.ErrStaleWrite, id,
 			w.UpdatedAt.UTC().Format(time.RFC3339Nano), p.ExpectedUpdatedAt.UTC().Format(time.RFC3339Nano))
 	}
+	if p.ExpectedStepID != nil && *p.ExpectedStepID != w.CurrentStepID {
+		return nil, fmt.Errorf("%w: work_item %q is at step %q, expected %q", domain.ErrStaleWrite, id,
+			w.CurrentStepID, *p.ExpectedStepID)
+	}
 	if err := p.Apply(&w); err != nil {
 		return nil, err
 	}

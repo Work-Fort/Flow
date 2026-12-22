@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
@@ -49,6 +51,18 @@ type Service struct {
 	modelIssues modelIssueState
 	// autoStart: see auto_start.go.
 	autoStart autoStartState
+	// advanceLocks: see lockItemAdvance.
+	advanceLocks [64]sync.Mutex
+}
+
+// lockItemAdvance serializes, within this daemon, the auto-advance decisions
+// of one work item (striped by its ID) and returns the unlock function.
+func (s *Service) lockItemAdvance(itemID string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(itemID))
+	mu := &s.advanceLocks[h.Sum32()%uint32(len(s.advanceLocks))]
+	mu.Lock()
+	return mu.Unlock
 }
 
 // CurrentStepID returns the step work item id is at.
@@ -479,9 +493,19 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	}
 	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
+	// Concurrent approvals of the item take turns deciding the auto-advance,
+	// and each reads the item again: one that finds it gone from the gate
+	// (another approval moved it) is stored but moves nothing. Across
+	// daemons the step move's compare-and-swap below does the same.
+	unlock := s.lockItemAdvance(w.ID)
+	defer unlock()
+	if w, err = s.store.GetWorkItem(ctx, w.ID); err != nil {
+		return nil, err
+	}
+
 	// Auto-advance when approval threshold is met.
 	// Handles both mode=any and mode=unanimous.
-	if currentStep.Approval != nil {
+	if currentStep.Approval != nil && w.CurrentStepID == currentStep.ID {
 		approvals, err := s.stepApprovals(ctx, tmpl, w)
 		if err != nil {
 			return nil, err
@@ -571,15 +595,22 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: approver}); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
-				fromStepID := w.CurrentStepID
 				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID})
-				if err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID); err != nil {
+				err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID)
+				switch {
+				case errors.Is(err, domain.ErrStaleWrite):
+					// Another decision moved the item first: this
+					// approval stays recorded and moves nothing.
+					chosen = nil
+				case err != nil:
 					return nil, err
 				}
+			}
+			if chosen != nil {
 				h := &domain.TransitionHistory{
 					ID:           newID("th"),
 					WorkItemID:   w.ID,
-					FromStepID:   fromStepID,
+					FromStepID:   currentStep.ID,
 					ToStepID:     chosen.ToStepID,
 					TransitionID: chosen.ID,
 					TriggeredBy:  approver,
