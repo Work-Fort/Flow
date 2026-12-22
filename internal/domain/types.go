@@ -312,6 +312,7 @@ const (
 	AuditEventForgeCommitApproved        AuditEventType = "forge_commit_approved"
 	AuditEventForgeUnapprovedMerge       AuditEventType = "forge_unapproved_merge"
 	AuditEventForgeHookFailed            AuditEventType = "forge_hook_failed"
+	AuditEventReleasePromoted            AuditEventType = "release_promoted"
 	AuditEventGitHubWebhookReceived      AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced             AuditEventType = "github_pr_synced"
 	AuditEventAccessRequestApproved      AuditEventType = "access_request_approved"

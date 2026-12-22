@@ -10,3 +10,7 @@ import (
 func TestGateSubjects(t *testing.T) {
 	storetest.RunGateSubjects(t, openTestStore)
 }
+
+func TestReleases(t *testing.T) {
+	storetest.RunReleases(t, openTestStore)
+}

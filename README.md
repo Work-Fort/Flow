@@ -1207,6 +1207,28 @@ A web app bundle release, checked with Combine (`--combine-url`):
   in `params` too. No job is needed then.
 - Flow needs `bundle:promote` on `bundle:<project>/<app>` in Combine.
 
+To put the approved build live, add a hook to the gate's approval transition:
+
+```json
+{"adapter_type": "combine", "action": "promote_release", "transition_id": "trn_pass"}
+```
+
+- It runs once the gate has its approvals, before the item moves, and sends Combine
+  exactly the saved subject. The item's fields are not read. A rollback is the same
+  hook with an older build.
+- If another release went live since the subject was saved (Combine's 409
+  `stale_revision`), nothing goes live and Flow does not retry. The item enters the
+  gate again with a new subject, worked out as on any entry, and needs new approvals;
+  the approve call answers 409.
+- After any other failure the item stays at the gate with `last_hook_error` set, and
+  the approve call answers 502. Approving again sends the same target. That is safe
+  also when the first answer was lost or Flow restarted: Combine makes one target
+  live once.
+- The audit log has `release_promoted`, or `forge_hook_failed`, with the whole
+  `subject` and who approved it (`approved_by`).
+- The hook is refused (422) on any transition that is not an approval out of a gate
+  with a subject.
+
 Any other kind is written out in the template: `{"kind": "container-image-deploy",
 "ref": "{{field.image_digest}}", "details": [{"key": "destination", "label":
 "Destination", "value": "{{field.cluster}}"}]}`. `ref` must be a full commit SHA or

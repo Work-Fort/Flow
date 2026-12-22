@@ -263,6 +263,15 @@ type CheckReader interface {
 	ListCommitChecks(ctx context.Context, repo, sha string) ([]CommitCheck, error)
 }
 
+// ReleasePromoter is an optional capability implemented by forges (Combine)
+// that keep which release is live. It makes exactly the saved subject live and
+// returns the revision that made it so. Repeating a call that succeeded returns
+// the same revision. ErrReleaseStale means another release went live since the
+// subject was saved, and nothing changed.
+type ReleasePromoter interface {
+	PromoteRelease(ctx context.Context, subject *GateSubject) (revision int64, err error)
+}
+
 // ForgeRegistry holds named GitForge adapters (e.g. "combine" and "github")
 // so a single workflow instance can span multiple forges simultaneously.
 type ForgeRegistry struct {
@@ -318,6 +327,16 @@ func (r *ForgeRegistry) Comparer(name string) (BranchComparer, bool) {
 	}
 	c, ok := f.(BranchComparer)
 	return c, ok
+}
+
+// Promoter retrieves the named adapter if it implements ReleasePromoter.
+func (r *ForgeRegistry) Promoter(name string) (ReleasePromoter, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	p, ok := f.(ReleasePromoter)
+	return p, ok
 }
 
 // Merger retrieves the named adapter if it implements PullRequestMerger.

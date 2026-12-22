@@ -567,6 +567,16 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			// All required approvers must approve and no one may have rejected.
 			shouldAdvance = approvedCount >= currentStep.Approval.RequiredApprovers && rejectionCount == 0
 		}
+		if shouldAdvance && subject != nil {
+			// The item may have entered the gate again since the approval was
+			// checked: then the approvals counted above are for another
+			// subject, which this one must not carry out.
+			cur, err := s.currentSubject(ctx, currentStep, w)
+			if err != nil {
+				return nil, recordedBut("approval recorded but auto-advance blocked", err)
+			}
+			shouldAdvance = cur.ID == subject.ID
+		}
 
 		if shouldAdvance {
 			// Select the forward (approval) transition.
@@ -632,7 +642,18 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, hookOverrides{actor: approver}); err != nil {
+				ov := hookOverrides{actor: approver}
+				if transitionHasAction(tmpl, chosen.ID, domain.HookActionPromoteRelease) {
+					// Refuse what would stop the move before the release is live.
+					if err := CheckTimedWake(tmpl, w, chosen.ToStepID); err != nil {
+						return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					}
+					// A caller that hangs up must not leave a release without
+					// its record.
+					ctx = context.WithoutCancel(ctx)
+					ov.release = &approvedRelease{subject: subject, approvals: approvals}
+				}
+				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, ov); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID, subjectID: a.SubjectID})
@@ -862,6 +883,9 @@ func (s *Service) CheckRequesterKept(ctx context.Context, id string, patch *doma
 //   - domain.ErrNotFound if the work item does not exist
 //   - domain.ErrNotAtGateStep if the item is not currently at a gate step
 func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.WorkItem, error) {
+	// A rejection waits for an approval that is moving the item, so that it
+	// never sends back an item whose release is just going live.
+	defer s.lockItemAdvance(req.WorkItemID)()
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
 		return nil, err

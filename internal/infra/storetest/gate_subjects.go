@@ -15,6 +15,10 @@ import (
 	"sync"
 	"testing"
 
+	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -35,6 +39,31 @@ type bundleServer struct {
 	promotion func(w http.ResponseWriter) // overrides the promotion answer
 	builds    func(w http.ResponseWriter) // overrides the builds answer
 	pageSize  int
+	// promoted are the promotion requests received, as sent. promote answers
+	// one instead of the server; live is the last target that went live.
+	promoted []string
+	promote  func(w http.ResponseWriter)
+	live     *combinev1.WebBundleReleaseTarget
+}
+
+// answerPromote does what Combine's POST /bundles/promotions does.
+func (b *bundleServer) answerPromote(w http.ResponseWriter, body []byte) {
+	var req combinev1.PromoteWebBundleRequest
+	if err := wire.Unmarshal(body, &req); err != nil || req.GetTarget().ExpectedPriorRevision == nil {
+		answerCode(http.StatusBadRequest, "invalid_request")(w)
+		return
+	}
+	target := req.GetTarget()
+	if !proto.Equal(target, b.live) {
+		if target.GetExpectedPriorRevision() != int64(b.revision) {
+			answerCode(http.StatusConflict, "stale_revision")(w)
+			return
+		}
+		b.revision, b.live = b.revision+1, target
+	}
+	out, _ := wire.Marshal(&combinev1.PromoteWebBundleResponse{Promotion: &combinev1.WebBundlePromotion{ProjectId: target.GetProjectId(),
+		AppId: target.GetAppId(), Channel: target.GetChannel(), Digest: target.GetDigest(), SourceSha: target.GetSourceSha(), Revision: int64(b.revision)}})
+	_, _ = w.Write(out)
 }
 
 func (b *bundleServer) store(project, app, sha, job, digest string) {
@@ -99,6 +128,17 @@ func (b *bundleServer) start(t *testing.T) *combine.Adapter {
 				"channel": r.PathValue("channel"), "revision": fmt.Sprint(b.revision), "digest": digestE, "source_sha": shaB})
 		}
 	})
+	mux.HandleFunc("POST /api/v1/bundles/promotions", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.promoted = append(b.promoted, string(body))
+		if b.promote != nil {
+			b.promote(w)
+			return
+		}
+		b.answerPromote(w, body)
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	a, err := combine.New(combine.Config{BaseURL: srv.URL, Token: "t"})
@@ -144,6 +184,7 @@ type gateEnv struct {
 	store   domain.Store
 	svc     *workflow.Service
 	bundles *bundleServer
+	combine *combine.Adapter
 	nexus   *sinkNexus
 }
 
@@ -172,8 +213,16 @@ func newGateEnv(t *testing.T, open func(t *testing.T) domain.Store, subject *dom
 		IntegrationHooks: []domain.IntegrationHook{{ID: "hk_g", TemplateID: "tpl_g", TransitionID: "trn_build", Event: "transition", AdapterType: "nexus", Action: "submit_job", Config: hook}},
 	}))
 	e.must(e.store.CreateInstance(e.ctx, &domain.WorkflowInstance{ID: "ins_g", TemplateID: "tpl_g", TemplateVersion: 1, TeamID: "t", Name: "g", Status: domain.InstanceStatusActive}))
-	e.svc = workflow.New(e.store, nil).WithNexus(e.nexus, "wh").WithGateSubjectResolver(combine.BundleReleaseKind, e.bundles.start(t))
+	e.combine = e.bundles.start(t)
+	e.restart()
 	return e
+}
+
+// restart replaces the service by a new one on the same store.
+func (e *gateEnv) restart() {
+	forges := domain.NewForgeRegistry()
+	forges.Register(e.combine)
+	e.svc = workflow.New(e.store, nil).WithNexus(e.nexus, "wh").WithForges(forges).WithGateSubjectResolver(combine.BundleReleaseKind, e.combine)
 }
 
 func (e *gateEnv) must(err error) {

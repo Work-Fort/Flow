@@ -30,7 +30,7 @@ func mapDomainErr(err error) error {
 	}
 	switch {
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
-		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch):
+		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale):
 		return huma.NewError(http.StatusConflict, err.Error())
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
@@ -407,6 +407,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 					Event: ev, AdapterType: h.AdapterType, Action: h.Action, Config: h.Config,
 				}
 			}
+		}
+		if err := domain.ValidateReleaseHooks(existing); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		if err := store.UpdateTemplate(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
