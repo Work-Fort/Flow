@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	"github.com/Work-Fort/Proto/wire"
+
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 // assertManifestWire checks the raw /ui/health body uses exact snake_case
@@ -192,6 +196,38 @@ func TestUIHealth_NotificationPath(t *testing.T) {
 		m := assertManifestWire(t, raw, false)
 		if m.GetNotificationPath() != map[bool]string{true: NotificationPath}[advertise] || len(m.GetWsPaths()) != 0 {
 			t.Errorf("advertise=%v: manifest = %v", advertise, m)
+		}
+	}
+}
+
+// The shared policy API is listed only where it is served.
+func TestUIHealth_SharedPolicyContract(t *testing.T) {
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	mgr, err := policy.NewManager(context.Background(), store, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		authz *AuthzService
+		want  string
+	}{
+		{"none", nil, ""},
+		{"no manager", NewAuthzService(store, nil), ""},
+		{"manager", NewAuthzService(store, mgr), "/v1/policy/shared"},
+	} {
+		mux := http.NewServeMux()
+		registerUIRoutes(mux, fstest.MapFS{}, "v1", false, c.authz)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
+		m := assertManifestWire(t, rr.Body.Bytes(), false)
+		listed := len(m.GetCapabilities()) == 1 && m.GetCapabilities()[0] == "workfort.policy.v1"
+		if got := m.GetCapabilityBasePaths()["workfort.policy.v1"]; got != c.want || listed != (c.want != "") {
+			t.Errorf("%s: manifest = %v", c.name, m)
 		}
 	}
 }

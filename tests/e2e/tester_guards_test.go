@@ -176,7 +176,7 @@ func TestTesterGuards_DefaultUnchanged(t *testing.T) {
 	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("sub-any", "any", "Any", "user"))
 	expect(t, c, http.StatusOK, "GET", "/v1/principals", nil, nil)
 	expect(t, c, http.StatusOK, "GET", "/v1/templates", nil, nil)
-	if _, raw, err := c.GetJSON("/ui/health", nil); err != nil || strings.Contains(string(raw), "policy") {
+	if _, raw, err := c.GetJSON("/ui/health", nil); err != nil || strings.Contains(string(raw), "policy_") {
 		t.Fatalf("/ui/health: %s %v", raw, err)
 	}
 }

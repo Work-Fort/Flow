@@ -1995,6 +1995,17 @@ is an error. `flow policy check` runs without a server and cannot look anything 
 `project` is always the name there. `check` warns about a test that has only one of the two while the policy has rules
 of the other form.
 
+**What `*` gives:** in a rule for all projects (`"project": "*"`) the capability `*` gives everything, privileged
+capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
+capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
+rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
+`worker_trace:read` and `agent_control:delegate`. Earlier versions also gave the last three with `*` on one
+project, so before upgrading, check the rules that this lists:
+
+```sh
+flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'
+```
+
 A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or a prefix such as `local-worker-*`.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
@@ -2018,6 +2029,26 @@ assumed.
 
 With no policy file, no revision and no bootstrap admin, policy is inactive:
 authenticated callers have full access, as before, unless `--require-policy` is set.
+
+### Shared policy API
+
+Flow serves discovery and reading of `workfort.policy.v1`, the policy API that all WorkFort services share, under
+`/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
+`/v1/policy` are unchanged. Both routes need `policy:read`.
+
+| Route | Returns |
+| --- | --- |
+| `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may replace it |
+| `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it |
+
+Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`, and
+`flow:runtime_agents:write` for `runtime:agents:write`. Rules still use today's names, which are listed as `aliases`.
+
+- `*` stays `*` in a rule for all projects. In any other rule it becomes one grant per ordinary permission with the
+  rule's `project` as scope, never a privileged one. Permissions that no project can narrow, such as `template:read`,
+  are left out, because a rule for some projects never gives them.
+- `hujson` is written from the stored policy. Flow does not store comments, so it has none. `sha256` is the same as in
+  `GET /v1/policy`, not the hash of this text.
 
 ### Sign-in issuers and names
 

@@ -453,6 +453,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if mgr, ok := cfg.Policy.(*policy.Manager); ok && mgr != nil {
 		authz = NewAuthzService(cfg.Store, mgr, mgr.BootstrapAdmins()...)
 		registerPolicyRoutes(api, cfg.Store, mgr, authz)
+		registerSharedPolicyRoutes(mux, cfg.Store, mgr, authz)
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
 	authz.WithRequirePolicy(cfg.RequirePolicy)

@@ -28,7 +28,8 @@ const (
 // /ui/health returns 503 — Scope's ServiceTracker treats that as
 // "service reachable, UI not built". advertiseNotifications sets the
 // manifest's notification_path to Flow's notification stream (never one of
-// its ws_paths: Pylon and Scope connect to it themselves). When authz requires a
+// its ws_paths: Pylon and Scope connect to it themselves). The manifest lists
+// workfort.policy.v1 when Flow serves it. When authz requires a
 // policy, the manifest's metadata says whether one is active, and its status is
 // "degraded" while none is.
 func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool, authz *AuthzService) {
@@ -64,6 +65,10 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 	if advertiseNotifications {
 		path := NotificationPath
 		m.NotificationPath = &path
+	}
+	if authz.servesPolicy() {
+		m.Capabilities = []string{sharedPolicyContract}
+		m.CapabilityBasePaths = map[string]string{sharedPolicyContract: sharedPolicyBasePath}
 	}
 	encode := func() []byte {
 		body, err := wire.Marshal(m)
