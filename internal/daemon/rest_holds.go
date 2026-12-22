@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"errors"
+	"io"
+	"net/http"
+
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// maxHoldBody is how much of a hold request Flow reads.
+const maxHoldBody = 64 << 10
+
+// registerHoldRoutes registers the hold endpoints. Their bodies are
+// workfort.flow.v1 messages, so they are plain handlers.
+func registerHoldRoutes(mux *http.ServeMux, holds *HoldControl) {
+	mux.HandleFunc("POST /v1/holds", func(w http.ResponseWriter, r *http.Request) {
+		var req flowv1.CreateHoldRequest
+		if !readHoldBody(w, r, &req) {
+			return
+		}
+		h, created, err := holds.Create(r.Context(), &req)
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		status := http.StatusOK // the target's open hold
+		if created {
+			status = http.StatusCreated
+		}
+		writeProto(w, status, h)
+	})
+	mux.HandleFunc("GET /v1/holds/{id}", func(w http.ResponseWriter, r *http.Request) {
+		h, err := holds.Get(r.Context(), r.PathValue("id"))
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, h)
+	})
+	mux.HandleFunc("GET /v1/holds", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("active") != "true" {
+			writeProblem(w, http.StatusBadRequest, "only active=true is supported")
+			return
+		}
+		if q.Get("target") == "" {
+			writeProblem(w, http.StatusBadRequest, "target=<kind>:<id> is required")
+			return
+		}
+		resp, err := holds.Active(r.Context(), q.Get("target"))
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("POST /v1/holds/{id}/release", func(w http.ResponseWriter, r *http.Request) {
+		var req flowv1.ReleaseHoldRequest
+		if !readHoldBody(w, r, &req) {
+			return
+		}
+		h, err := holds.Release(r.Context(), r.PathValue("id"), &req)
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, h)
+	})
+}
+
+func readHoldBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHoldBody+1))
+	if err != nil || len(body) > maxHoldBody {
+		writeProblem(w, http.StatusBadRequest, "request body could not be read")
+		return false
+	}
+	if len(body) == 0 {
+		body = []byte("{}")
+	}
+	if err := wire.Unmarshal(body, m); err != nil {
+		writeProblem(w, http.StatusBadRequest, "request body is not a hold request")
+		return false
+	}
+	return true
+}
+
+func answerHoldError(w http.ResponseWriter, err error) {
+	if c := holdConflictProto(err); c != nil {
+		writeProto(w, http.StatusConflict, c)
+		return
+	}
+	switch {
+	case errors.Is(err, domain.ErrPermissionDenied):
+		writeProblem(w, http.StatusForbidden, "forbidden")
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrValidation):
+		writeDomainError(w, err)
+	default:
+		writeProblem(w, http.StatusInternalServerError, "hold request failed")
+	}
+}

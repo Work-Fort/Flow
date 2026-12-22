@@ -32,3 +32,7 @@ func TestWorkerTraces(t *testing.T) {
 func TestExternalEdits(t *testing.T) {
 	storetest.RunExternalEdits(t, openTestStore)
 }
+
+func TestHolds(t *testing.T) {
+	storetest.RunHolds(t, openTestStore)
+}

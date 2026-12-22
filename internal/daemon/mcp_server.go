@@ -19,6 +19,7 @@ type MCPDeps struct {
 	Store domain.Store
 	Svc   *workflow.Service
 	Authz *AuthzService
+	Holds *HoldControl
 }
 
 // NewMCPHandler creates the mcp-go StreamableHTTPServer and returns it as

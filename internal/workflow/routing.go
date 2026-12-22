@@ -30,6 +30,10 @@ const (
 	envDispatchProfile = "ADJUTANT_DISPATCH_PROFILE_JSON"
 	envAllotAccount    = "ALLOT_ACCOUNT"
 	envACPMode         = "ADJUTANT_ACP_MODE"
+	// EnvHoldTarget is the hold target of a worker or local persistent agent
+	// ("worker:wkr_<item ID>" or "agent:<Hive agent ID>"). The runner copies it
+	// into Sharkfin messages as a hint; Flow never trusts it.
+	EnvHoldTarget = "FLOW_HOLD_TARGET"
 )
 
 // WorkerStateWaitingBudget is the WorkerInfo state of a work item whose worker

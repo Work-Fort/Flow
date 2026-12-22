@@ -679,6 +679,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	}
 	env["FLOW_WORK_ITEM_ID"] = item.ID
 	env["FLOW_INSTANCE_ID"] = item.InstanceID
+	env[EnvHoldTarget] = domain.WorkerHoldTarget(item.ID)
 
 	shares := d.Shares
 	if cfg.Shares != nil {

@@ -721,4 +721,5 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 
 	registerMilestoneTools(s, deps)
 	registerCommentTools(s, deps)
+	registerHoldTools(s, deps)
 }

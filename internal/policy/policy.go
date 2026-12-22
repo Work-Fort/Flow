@@ -53,6 +53,12 @@ var KnownCapabilities = map[string]struct{}{
 	// Starting and stopping persistent agent containers in local mode, for
 	// Hive's wake (global).
 	CapRuntimeAgentsWrite: {},
+	// Holds of workers and persistent agents. Hold and release are for
+	// people only; delegate lets a service act for a person.
+	CapAgentControlHold:     {},
+	CapAgentControlRelease:  {},
+	CapAgentControlDelegate: {},
+	CapAgentControlRead:     {},
 	// Runtime policy administration (global: only project "*" rules grant
 	// these). super_admin implies operate, and operate implies read.
 	CapPolicyRead:       {},
@@ -84,6 +90,16 @@ const CapWorkerTraceRead = "worker_trace:read"
 // CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
 // (POST /v1/runtime/agents/{id}/start and /stop, local mode only).
 const CapRuntimeAgentsWrite = "runtime:agents:write"
+
+// Capabilities for holds (POST /v1/holds and friends). Agents and services
+// never hold or release, whatever the policy grants them.
+const (
+	CapAgentControlHold    = "agent_control:hold"
+	CapAgentControlRelease = "agent_control:release"
+	// CapAgentControlDelegate lets a service name the person it acts for.
+	CapAgentControlDelegate = "agent_control:delegate"
+	CapAgentControlRead     = "agent_control:read"
+)
 
 // Policy administration capabilities.
 const (

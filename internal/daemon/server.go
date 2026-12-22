@@ -458,6 +458,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerRuntimeAgentRoutes(api, svc, authz)
 	registerMediaRoutes(api, mux, svc, authz)
 	registerWorkerTraceRoutes(mux, svc, authz)
+	holdNames := cfg.reserved
+	if holdNames == nil { // no sign-in: agents and services are still named
+		holdNames = newReservedNames(cfg.ServicePrincipals)
+		holdNames.setDirectory(principals)
+	}
+	holds := NewHoldControl(svc, authz, holdNames)
+	registerHoldRoutes(mux, holds)
 	registerE2ERoutes(mux, svc)
 
 	scheduleCfg := schedules.Config{
@@ -515,6 +522,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		Store: cfg.Store,
 		Svc:   svc,
 		Authz: authz,
+		Holds: holds,
 	})
 	mux.Handle("/mcp", mcpHandler)
 
