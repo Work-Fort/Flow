@@ -585,3 +585,7 @@ func (*minimalFakeStore) MarkExternalEdit(context.Context, string) error { retur
 func (*minimalFakeStore) ExternallyEdited(context.Context, ...string) (bool, error) {
 	return false, nil
 }
+
+func (s *minimalFakeStore) LatestGateSubject(context.Context, string, string) (*domain.GateSubject, error) {
+	return nil, domain.ErrNotFound
+}
