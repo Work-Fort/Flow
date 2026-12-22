@@ -40,6 +40,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockDependencies(ctx, tx, p.DependsOn, p.RemoveDependsOn); err != nil {
+		return nil, err
+	}
 
 	var w domain.WorkItem
 	var fieldsStr string
@@ -89,6 +92,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
 		orNull(w.MilestoneID), string(w.Bucket), w.Rank, domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
+	}
+	if err := changeDependencies(ctx, tx, w.ID, p.DependsOn, p.RemoveDependsOn); err != nil {
+		return nil, err
 	}
 	if p.GateSubject != nil {
 		if err := insertGateSubject(ctx, tx, p.GateSubject); err != nil {

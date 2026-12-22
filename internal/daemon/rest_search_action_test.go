@@ -508,34 +508,110 @@ func TestMCPCreateWorkItem_Requester(t *testing.T) {
 	}
 }
 
-// MCP create_work_item warns about depends_on, although it takes no fields.
-func TestMCPCreateWorkItem_DependsOnWarning(t *testing.T) {
+// The MCP tools link the items in depends_on, also when it is sent in fields,
+// which create_work_item does not take.
+func TestMCP_DependsOn(t *testing.T) {
 	e := newActionEnv(t, nil)
+	ctx := flowauth.ContextWithIdentity(context.Background(), annIdentity)
 	tools := server.NewMCPServer("test", "1.0")
 	RegisterTools(tools, MCPDeps{Store: e.store, Svc: e.svc, Authz: e.authz})
-	for name, tc := range map[string]struct {
-		key   string
-		value any
-		warn  bool
-	}{
-		"object":    {"fields", map[string]any{"depends_on": "wi_1"}, true},
-		"JSON text": {"fields", `{"depends_on":["wi_1"]}`, true},
-		"argument":  {"depends_on", "wi_1", true},
-		"other":     {"fields", map[string]any{"a": "b"}, false},
-		"none":      {"priority", "high", false},
-	} {
+	call := func(tool string, args map[string]any) (_ *mcp.CallToolResult, w domain.WorkItem, warned bool) {
+		t.Helper()
 		var req mcp.CallToolRequest
-		req.Params.Arguments = map[string]any{"instance_id": "ins_ha", "title": "x", tc.key: tc.value}
-		res, err := tools.GetTool("create_work_item").Handler(flowauth.ContextWithIdentity(context.Background(), annIdentity), req)
-		if err != nil || res.IsError {
-			t.Fatalf("%s: %v %+v", name, err, res)
+		req.Params.Arguments = args
+		res, err := tools.GetTool(tool).Handler(ctx, req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		var warned bool
+		if res.IsError {
+			return res, w, false
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &w); err != nil {
+			t.Fatal(err)
+		}
 		for _, c := range res.Content[1:] {
 			warned = warned || c.(mcp.TextContent).Text == "Warning: "+dependsOnWarning
 		}
-		if warned != tc.warn {
-			t.Errorf("%s: warned = %v, content %+v", name, warned, res.Content)
+		return res, w, warned
+	}
+	blockers := func(id string) []string {
+		t.Helper()
+		open, err := e.svc.OpenBlockers(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return open
+	}
+	_, a, _ := call("create_work_item", map[string]any{"instance_id": "ins_ha", "title": "a"})
+	_, b, _ := call("create_work_item", map[string]any{"instance_id": "ins_ha", "title": "b"})
+	for name, tc := range map[string]struct {
+		key   string
+		value any
+		deps  int
+		warn  bool
+	}{
+		"object":    {"fields", map[string]any{"depends_on": a.ID}, 1, true},
+		"JSON text": {"fields", `{"depends_on":["` + a.ID + `"]}`, 1, true},
+		"argument":  {"depends_on", []any{a.ID, b.ID, a.ID}, 2, false},
+		"string":    {"depends_on", a.ID + "," + b.ID, 2, false},
+		"other":     {"fields", map[string]any{"a": "b"}, 0, false},
+		"none":      {"priority", "high", 0, false},
+	} {
+		res, w, warned := call("create_work_item", map[string]any{"instance_id": "ins_ha", "title": "x", tc.key: tc.value})
+		if res.IsError || warned != tc.warn || len(blockers(w.ID)) != tc.deps || strings.Contains(string(w.Fields), "depends_on") {
+			t.Errorf("%s: warned = %v, item %+v, content %+v", name, warned, w, res.Content)
+		}
+	}
+
+	res, w, warned := call("update_work_item", map[string]any{"id": b.ID, "title": "B", "depends_on": []any{a.ID}})
+	if res.IsError || warned || w.Title != "B" || !slices.Equal(blockers(b.ID), []string{a.ID}) {
+		t.Errorf("update = %+v, %+v", w, res.Content)
+	}
+	if res, _, warned = call("update_work_item", map[string]any{"id": b.ID, "fields_patch": map[string]any{"depends_on": a.ID, "k": "v"}}); res.IsError || !warned {
+		t.Errorf("fields_patch: warned = %v, content %+v", warned, res.Content)
+	}
+	for name, args := range map[string]map[string]any{
+		"unknown":   {"depends_on": []any{"wi_missing"}},
+		"itself":    {"depends_on": []any{b.ID}},
+		"cycle":     {"id": a.ID, "depends_on": []any{b.ID}},
+		"not IDs":   {"depends_on": 7},
+		"fields":    {"fields": map[string]any{"depends_on": a.ID}},
+		"not there": {"remove_depends_on": []any{"wi_missing"}},
+	} {
+		if args["id"] == nil {
+			args["id"] = b.ID
+		}
+		if res, _, _ := call("update_work_item", args); !res.IsError {
+			t.Errorf("%s: not refused: %+v", name, res.Content)
+		}
+	}
+	if res, _, _ = call("update_work_item", map[string]any{"id": b.ID, "remove_depends_on": []any{a.ID}}); res.IsError || len(blockers(b.ID)) != 0 {
+		t.Errorf("remove = %+v", res.Content)
+	}
+}
+
+// A dependency on an item the caller may not read is refused, and nothing is
+// created or changed.
+func TestDependsOn_NeedsReadOnBlocker(t *testing.T) {
+	e := newActionEnv(t, nil)
+	lead := flowauth.Identity{Subject: "sub-lead", Username: "flow-lead", AuthMethod: "oidc"} // can't read beta
+	for _, r := range [][3]string{
+		{http.MethodPost, "/v1/instances/ins_ha/items", `{"title":"sneaky","depends_on":["wi_rev_beta"]}`},
+		{http.MethodPatch, "/v1/items/wi_rev", `{"title":"sneaky","depends_on":["wi_rev_beta"]}`},
+		{http.MethodPatch, "/v1/items/wi_rev", `{"title":"sneaky","fields_patch":{"depends_on":"wi_rev_beta"}}`},
+		{http.MethodPatch, "/v1/items/wi_rev", `{"title":"sneaky","remove_depends_on":["wi_rev_beta"]}`},
+	} {
+		if status, body := e.do(&lead, r[0], r[1], r[2]); status != http.StatusForbidden {
+			t.Errorf("%v = %d %s, want 403", r, status, body)
+		}
+	}
+	items, err := e.store.ListWorkItems(context.Background(), "ins_ha", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range items {
+		if w.Title == "sneaky" {
+			t.Errorf("%s was changed", w.ID)
 		}
 	}
 }

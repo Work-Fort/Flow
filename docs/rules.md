@@ -88,7 +88,8 @@ model) having to look.
   so an opt-in auto-dispatch rule is just a `transition: trn_df_start`.
 - **Blocking links** are work item links of adapter `flow` with type
   `blocks` (the external ID is the item it blocks) or `blocked_by` (the item
-  blocking it). `flow items link <id> --adapter flow --type blocked_by
+  blocking it). `--depends-on <blocker>` on `flow items create` and
+  `update`, `flow items link <id> --adapter flow --type blocked_by
   --external-id <blocker>` and the `link` rule action save both directions
   together; `flow items unlink` with the same flags (`DELETE
   /v1/items/{id}/links?adapter=flow&service_type=blocked_by&external_id=<blocker>`)

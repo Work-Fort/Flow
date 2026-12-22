@@ -2,9 +2,12 @@
 package e2e_test
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -231,44 +234,176 @@ func TestAutoStart_UnblockedSweep(t *testing.T) {
 	}
 }
 
-// TestItems_DependsOnWarning sets a depends_on field through REST and the CLI.
-func TestItems_DependsOnWarning(t *testing.T) {
-	p := setupPlan(t, "")
-	const want = "Flow ignores fields.depends_on; link the item with --adapter flow --type blocked_by"
-	type body struct {
-		ID       string         `json:"id"`
-		Fields   map[string]any `json:"fields"`
-		Warnings []string       `json:"warnings"`
+// TestItems_DependsOn sets dependencies through REST and the CLI, with
+// depends_on and with the fields key people take for it.
+func TestItems_DependsOn(t *testing.T) {
+	nexus := newStatefulNexus("")
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	repo := harness.NewGitRepo(t, "app")
+	repo.Branch(t, "feat/w", true)
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--combine-url", combine.URL))
+	t.Cleanup(func() { env.Cleanup(t) })
+	jwt := env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")
+	c := harness.NewClient(env.Daemon.BaseURL(), jwt)
+
+	type link struct {
+		Adapter string `json:"adapter"`
+		Type    string `json:"service_type"`
+		ID      string `json:"external_id"`
 	}
-	create := func(fields map[string]any) (out body) {
+	type body struct {
+		ID        string         `json:"id"`
+		Title     string         `json:"title"`
+		Step      string         `json:"current_step_id"`
+		Fields    map[string]any `json:"fields"`
+		Links     []link         `json:"external_links"`
+		BlockedBy []string       `json:"blocked_by"`
+		Warnings  []string       `json:"warnings"`
+	}
+	var inst body
+	// auto_start true starts every ready item at once, so an item that shows
+	// up before its links would start too early.
+	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "waiting",
+		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{
+			"master_drive": "m", "secrets_drive": "s", "auto_start": true, "max_parallel": 9}}}}, &inst)
+	var proto body
+	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "proto"}, &proto)
+	create := func(inst string, status int, in map[string]any) (out body) {
 		t.Helper()
-		expect(t, p.c, http.StatusCreated, "POST", "/v1/instances/"+p.inst+"/items", map[string]any{"title": "x", "fields": fields}, &out)
+		fields := map[string]any{"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master"}
+		if more, ok := in["fields"].(map[string]any); ok {
+			maps.Copy(fields, more)
+		}
+		in["title"], in["fields"] = "x", fields
+		expect(t, c, status, "POST", "/v1/instances/"+inst+"/items", in, &out)
 		return out
 	}
-	it := create(map[string]any{"depends_on": "wi_1"})
-	if !slices.Equal(it.Warnings, []string{want}) || it.Fields["depends_on"] != "wi_1" {
-		t.Errorf("create = %+v", it)
+	patch := func(id string, status int, in map[string]any) (out body) {
+		t.Helper()
+		expect(t, c, status, "PATCH", "/v1/items/"+id, in, &out)
+		return out
 	}
-	if plain := create(map[string]any{"a": "b"}); plain.Warnings != nil {
-		t.Errorf("warnings without depends_on = %v", plain.Warnings)
+	get := func(id string) (out body) {
+		t.Helper()
+		expect(t, c, http.StatusOK, "GET", "/v1/items/"+id, nil, &out)
+		return out
 	}
-	for _, tc := range []struct {
-		patch map[string]any
-		warn  bool
-	}{
-		{map[string]any{"fields_patch": map[string]any{"depends_on": []string{"wi_1"}}}, true},
-		{map[string]any{"fields": map[string]any{"depends_on": "wi_1"}}, true},
-		{map[string]any{"title": "y"}, false},
-		{map[string]any{"fields_patch": map[string]any{"depends_on": nil}}, false},
+	dependsOn := func(b body, ids ...string) bool {
+		var have []string
+		for _, l := range b.Links {
+			if l.Adapter == "flow" && l.Type == "blocked_by" {
+				have = append(have, l.ID)
+			}
+		}
+		slices.Sort(have)
+		slices.Sort(ids)
+		_, stored := b.Fields["depends_on"]
+		return slices.Equal(have, ids) && !stored
+	}
+	b1, b2 := create(proto.ID, http.StatusCreated, map[string]any{}).ID, create(proto.ID, http.StatusCreated, map[string]any{}).ID
+
+	// The CLI does what REST does.
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "tok")
+	if err := os.WriteFile(tok, []byte(jwt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flow := func(wantCode int, args ...string) (string, string) {
+		t.Helper()
+		code, out, errOut := runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"),
+			[]string{"FLOW_URL=" + env.Daemon.BaseURL(), "FLOW_TOKEN_FILE=" + tok}, args...)
+		if code != wantCode {
+			t.Fatalf("flow %v exited %d: %s%s", args, code, out, errOut)
+		}
+		return out, errOut
+	}
+	const fields = `{"combine_repo":"app","combine_branch":"feat/w","base_branch":"master"}`
+	out, _ := flow(0, "items", "create", inst.ID, "--title", "cli", "--fields", fields, "--depends-on", b1+","+b2, "--json")
+	var cli body
+	if err := json.Unmarshal([]byte(out), &cli); err != nil || !dependsOn(cli, b1, b2) {
+		t.Fatalf("cli create = %s, %v", out, err)
+	}
+	if out, _ = flow(0, "items", "get", cli.ID); !strings.Contains(out, "Depends on: "+b1+" (x, stp_df_triage)") || !strings.Contains(out, "Depends on: "+b2+" (") {
+		t.Errorf("cli get = %s", out)
+	}
+	flow(0, "items", "update", cli.ID, "--no-depends-on", b1)
+	if got := get(cli.ID); !dependsOn(got, b2) {
+		t.Errorf("after --no-depends-on: %+v", got)
+	}
+	if _, errOut := flow(0, "items", "update", cli.ID, "--fields-patch", `{"depends_on":"`+b1+`"}`); !strings.Contains(errOut, "warning: fields.depends_on is not stored") {
+		t.Errorf("stderr = %q", errOut)
+	}
+	if got := get(cli.ID); !dependsOn(got, b1, b2) {
+		t.Errorf("after --fields-patch: %+v", got)
+	}
+	flow(1, "items", "update", cli.ID, "--depends-on", "wi_missing")
+
+	rest := create(inst.ID, http.StatusCreated, map[string]any{"depends_on": []string{b1, b2}})
+	inFields := create(inst.ID, http.StatusCreated, map[string]any{"fields": map[string]any{"depends_on": []string{b1, b2}}})
+	if !dependsOn(rest, b1, b2) || rest.Warnings != nil || !dependsOn(inFields, b1, b2) || len(inFields.Warnings) != 1 {
+		t.Errorf("created %+v and %+v", rest, inFields)
+	}
+	// The blockers know what they block.
+	if got := get(b1); !slices.Contains(got.Links, link{"flow", "blocks", rest.ID}) {
+		t.Errorf("links of the blocker = %+v", got.Links)
+	}
+
+	// What can't be linked changes nothing.
+	for _, bad := range []map[string]any{
+		{"depends_on": []string{"wi_missing"}}, {"fields": map[string]any{"depends_on": "wi_missing"}}, {"fields": map[string]any{"depends_on": 7}},
 	} {
-		var out body
-		expect(t, p.c, http.StatusOK, "PATCH", "/v1/items/"+it.ID, tc.patch, &out)
-		if (len(out.Warnings) == 1) != tc.warn {
-			t.Errorf("%v: warnings = %v", tc.patch, out.Warnings)
+		create(inst.ID, http.StatusUnprocessableEntity, bad)
+	}
+	for _, bad := range []map[string]any{
+		{"depends_on": []string{"wi_missing"}},
+		{"depends_on": []string{rest.ID}},
+		{"depends_on": []string{b1}, "remove_depends_on": []string{b1}},
+		{"remove_depends_on": []string{cli.ID}},
+		{"fields_patch": map[string]any{"depends_on": map[string]any{}}},
+	} {
+		bad["title"] = "changed"
+		patch(rest.ID, http.StatusUnprocessableEntity, bad)
+	}
+	patch(b1, http.StatusUnprocessableEntity, map[string]any{"title": "changed", "depends_on": []string{rest.ID}}) // a cycle
+	if got := get(rest.ID); got.Title != "x" || !dependsOn(got, b1, b2) {
+		t.Errorf("after refused changes: %+v", got)
+	}
+	if got := get(b1); got.Title != "x" {
+		t.Errorf("blocker = %+v", got)
+	}
+	if got := patch(rest.ID, http.StatusOK, map[string]any{"fields": map[string]any{
+		"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master", "depends_on": b1}}); !dependsOn(got, b1, b2) || len(got.Warnings) != 1 {
+		t.Errorf("after fields: %+v", got)
+	}
+	var listed []body
+	expect(t, c, http.StatusOK, "GET", "/v1/instances/"+inst.ID+"/items", nil, &listed)
+	if len(listed) != 3 {
+		t.Errorf("%d items, want the 3 created ones", len(listed))
+	}
+
+	// Only when both are done do the items start.
+	waiting := []string{cli.ID, rest.ID, inFields.ID}
+	closeItem := func(id string) {
+		t.Helper()
+		expect(t, c, http.StatusOK, "POST", "/v1/items/"+id+"/transition", map[string]any{"transition_id": "trn_df_triage_close", "reason": "released"}, nil)
+	}
+	closeItem(b1)
+	ready := create(inst.ID, http.StatusCreated, map[string]any{})
+	eventually(t, "start of the item without dependencies", func() bool { return get(ready.ID).Step == "stp_df_in_progress" })
+	for _, id := range waiting {
+		if got := get(id); got.Step != "stp_df_triage" || !slices.Equal(got.BlockedBy, []string{b2}) {
+			t.Errorf("after the first blocker: %+v", got)
 		}
 	}
-	help, err := exec.Command(p.env.Daemon.Binary(), "items", "link", "--help").CombinedOutput()
-	if err != nil || !strings.Contains(string(help), "--type blocked_by|blocks|related") {
-		t.Errorf("help: %v\n%s", err, help)
-	}
+	closeItem(b2)
+	eventually(t, "start of the unblocked items", func() bool {
+		return !slices.ContainsFunc(waiting, func(id string) bool { return get(id).Step != "stp_df_in_progress" })
+	})
 }

@@ -142,9 +142,12 @@ type WorkItemPlacement struct {
 	Rank         *int64
 	BeforeItemID string
 	AfterItemID  string
+	// DependsOn names the items a new item is blocked by. Only for
+	// CreatePlacedWorkItem; an existing item takes WorkItemPatch.DependsOn.
+	DependsOn []string
 }
 
-// Empty reports whether p changes nothing.
+// Empty reports whether p moves nothing.
 func (p *WorkItemPlacement) Empty() bool {
 	return p == nil || (p.MilestoneID == nil && p.Bucket == nil && p.Rank == nil && p.BeforeItemID == "" && p.AfterItemID == "")
 }
@@ -361,6 +364,8 @@ type MilestoneStore interface {
 	// CreatePlacedWorkItem creates w like CreateWorkItem and places it
 	// next to p.BeforeItemID or p.AfterItemID of its group in the same
 	// transaction, so a placement error creates nothing. w gives the
-	// milestone and bucket; p.MilestoneID and p.Bucket must be nil.
+	// milestone and bucket; p.MilestoneID and p.Bucket must be nil. The
+	// items in p.DependsOn are linked in that transaction too, so nobody
+	// sees the item without its blockers.
 	CreatePlacedWorkItem(ctx context.Context, w *WorkItem, p *WorkItemPlacement) error
 }

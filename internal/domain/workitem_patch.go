@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -99,6 +100,11 @@ type WorkItemPatch struct {
 	// buckets and within its group in the same transaction as the other
 	// fields: a placement error rolls the whole patch back.
 	Placement *WorkItemPlacement
+	// DependsOn and RemoveDependsOn add and remove blocked_by links to other
+	// items in the same transaction. An item that can't be linked, or a link
+	// to remove that is not there, fails the patch with ErrValidation.
+	DependsOn       []string
+	RemoveDependsOn []string
 }
 
 // Validate checks the patch for values that can never be applied.
@@ -111,6 +117,11 @@ func (p *WorkItemPatch) Validate() error {
 	}
 	if p.Fields != nil && p.FieldsPatch != nil {
 		return fmt.Errorf("%w: fields and fields_patch are mutually exclusive", ErrValidation)
+	}
+	for _, id := range p.DependsOn {
+		if slices.Contains(p.RemoveDependsOn, id) {
+			return fmt.Errorf("%w: dependency %s is both added and removed", ErrValidation, id)
+		}
 	}
 	return p.Placement.Validate()
 }

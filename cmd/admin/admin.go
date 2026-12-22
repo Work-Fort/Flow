@@ -24,6 +24,7 @@ func NewCmd() *cobra.Command {
 	cmd.AddCommand(newSeedTemplatesCmd())
 	cmd.AddCommand(newKeyCmd())
 	cmd.AddCommand(newPolicyCmd())
+	cmd.AddCommand(newConvertDependsOnCmd())
 	return cmd
 }
 
