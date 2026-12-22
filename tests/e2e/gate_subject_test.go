@@ -59,7 +59,7 @@ func TestGateSubject_BuildToApproval(t *testing.T) {
 			{"id": p("dev"), "key": "dev", "name": "Dev", "type": "task", "position": 0},
 			{"id": p("build"), "key": "build", "name": "Build", "type": "task", "position": 1},
 			{"id": p("gate"), "key": "gate", "name": "Release", "type": "gate", "position": 2, "approval": map[string]any{
-				"mode": "any", "required_approvers": 1, "rejection_step_id": p("dev"),
+				"mode": "any", "required_approvers": 1, "approver_role_id": "", "rejection_step_id": p("dev"),
 				"subject": map[string]any{"kind": "web-bundle-release", "params": map[string]any{"project_id": "prj_1", "app_id": "{{field.app}}", "channel": "live"}}}},
 			{"id": p("done"), "key": "done", "name": "Done", "type": "task", "position": 3},
 		},

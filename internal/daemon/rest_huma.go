@@ -234,6 +234,7 @@ func approvalToResponse(a *domain.Approval) approvalResponse {
 	return approvalResponse{
 		ID: a.ID, WorkItemID: a.WorkItemID, StepID: a.StepID, AgentID: a.AgentID, OnBehalfOf: a.OnBehalfOf,
 		Decision: string(a.Decision), Comment: a.Comment, Timestamp: a.Timestamp,
+		ApproverKind: a.ApproverKind, ApproverPrincipal: a.ApproverPrincipal, SubjectDigest: a.SubjectDigest,
 	}
 }
 
