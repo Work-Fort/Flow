@@ -241,7 +241,7 @@ func TestAlreadyRunningIsQuiet(t *testing.T) {
 }
 
 func TestSilentSkips(t *testing.T) {
-	for _, status := range []domain.WakeStatus{domain.WakeStatusDisabled, domain.WakeStatusNotWakeable} {
+	for _, status := range []domain.WakeStatus{domain.WakeStatusDisabled, domain.WakeStatusNotWakeable, domain.WakeStatusHeld} {
 		clk, chat := newClock(), &fakeChat{}
 		w := newWaker(domain.WakeAgentResult{Status: status, Error: "nope"})
 		c := newTestController(t, w, chat, clk, nil)

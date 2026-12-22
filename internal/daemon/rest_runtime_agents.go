@@ -34,7 +34,7 @@ type (
 		RawBody []byte `contentType:"application/json"`
 	}
 	runtimeAgentResponse struct {
-		Status            string `json:"status" enum:"started,already_running,capacity_exceeded,not_wakeable,stopped"`
+		Status            string `json:"status" enum:"started,already_running,capacity_exceeded,not_wakeable,held,stopped"`
 		AgentID           string `json:"agent_id"`
 		ContainerID       string `json:"container_id,omitempty"`
 		RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
@@ -83,6 +83,9 @@ func runtimeAgentResult(agentID string, res domain.WakeAgentResult) (*runtimeAge
 	case domain.WakeStatusNotWakeable:
 		out.Status = http.StatusUnprocessableEntity
 		out.Body.Status, out.Body.Error = runtimeAgentNotWakeable, res.Error
+	case domain.WakeStatusHeld:
+		out.Status = http.StatusConflict
+		out.Body.Status, out.Body.Error = string(domain.WakeStatusHeld), res.Error
 	default:
 		return nil, huma.Error500InternalServerError("unexpected wake status " + string(res.Status))
 	}
@@ -118,7 +121,7 @@ func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *Auth
 			"with the default agent provider and the network settings, as for workers. Body: {agent_id, wake_spec|null}; "+
 			"wake_spec has the fields of Hive's GET /v1/agents/{id}/wake-spec, and holds no secrets. "+
 			"Answers 200 started or already_running, 429 capacity_exceeded with retry_after_seconds and Retry-After, "+
-			"422 not_wakeable with error (for example without container and wake spec), 400 when agent_id is not the path's. "+
+			"422 not_wakeable with error (for example without container and wake spec), 409 held while the agent has an open hold, 400 when agent_id is not the path's. "+
 			"It never calls Hive's wake."),
 		func(ctx context.Context, in *runtimeAgentInput) (*runtimeAgentOutput, error) {
 			if err := guard(ctx); err != nil {
