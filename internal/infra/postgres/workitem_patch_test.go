@@ -36,3 +36,7 @@ func TestExternalEdits(t *testing.T) {
 func TestHolds(t *testing.T) {
 	storetest.RunHolds(t, openTestStore)
 }
+
+func TestHoldDelivery(t *testing.T) {
+	storetest.RunHoldDelivery(t, openTestStore)
+}

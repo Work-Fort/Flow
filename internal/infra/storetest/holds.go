@@ -99,3 +99,82 @@ func RunHolds(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Errorf("concurrent creates made holds %v, want one", seen)
 	}
 }
+
+// RunHoldDelivery runs the contract tests of UpdateHold and the hold
+// attempts.
+func RunHoldDelivery(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), context.Background()
+	now := time.Now()
+	h, _, err := s.CreateHold(ctx, &domain.Hold{ID: "hld_d", TargetKind: "worker", TargetID: "wkr_wi_d", State: domain.HoldAccepted,
+		Origin: domain.HoldOriginFlow, AttemptID: "worker:spa_1/vm_1", CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := uint32(5)
+	got, err := s.UpdateHold(ctx, h.ID, h.Generation, func(h *domain.Hold) (bool, error) {
+		at := time.Now().UTC()
+		h.State, h.UpdatedAt = domain.HoldHolding, at
+		h.Runner = domain.HoldDelivery{Status: "holding", UpdatedAt: &at}
+		h.VM = domain.HoldDelivery{Status: "held", VMGeneration: &gen}
+		return true, nil
+	})
+	if err != nil || got.State != domain.HoldHolding || got.Runner.Status != "holding" || got.VM.VMGeneration == nil || *got.VM.VMGeneration != 5 {
+		t.Fatalf("UpdateHold = %+v, %v", got, err)
+	}
+	// Concurrent updates all land.
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.UpdateHold(ctx, h.ID, h.Generation, func(h *domain.Hold) (bool, error) {
+				h.Reason = ""
+				h.Runner.Detail += string(rune('a' + i))
+				h.UpdatedAt = time.Now()
+				return true, nil
+			})
+			if err != nil {
+				t.Errorf("concurrent UpdateHold: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got, _ := s.GetHold(ctx, h.ID); len(got.Runner.Detail) != 4 {
+		t.Errorf("after concurrent updates detail = %q, want 4 letters", got.Runner.Detail)
+	}
+	var hc *domain.HoldConflictError
+	if _, err := s.UpdateHold(ctx, h.ID, h.Generation+1, func(*domain.Hold) (bool, error) { return true, nil }); !errors.As(err, &hc) || hc.Code != domain.HoldConflictStaleGeneration {
+		t.Errorf("stale UpdateHold = %v", err)
+	}
+	if _, err := s.ReleaseHold(ctx, h.ID, h.Generation, domain.HoldActor{Username: "alice"}, domain.HoldActor{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateHold(ctx, h.ID, h.Generation, func(*domain.Hold) (bool, error) { return true, nil }); !errors.As(err, &hc) || hc.Code != domain.HoldConflictAlreadyReleased {
+		t.Errorf("UpdateHold after release = %v", err)
+	}
+
+	if _, err := s.GetHoldAttempt(ctx, "worker", "wkr_wi_d"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("GetHoldAttempt without one = %v", err)
+	}
+	for _, a := range []domain.HoldAttempt{
+		{TargetKind: "worker", TargetID: "wkr_wi_d", SpawnAttemptID: "spa_1", VMID: "vm_1", UpdatedAt: now},
+		{TargetKind: "worker", TargetID: "wkr_wi_d", SpawnAttemptID: "spa_2", VMID: "vm_2", UpdatedAt: now.Add(time.Second)},
+		{TargetKind: "agent", TargetID: "agt_1", IncarnationID: "inc_1", UpdatedAt: now},
+	} {
+		if err := s.PutHoldAttempt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, err := s.GetHoldAttempt(ctx, "worker", "wkr_wi_d"); err != nil || a.Key() != "worker:spa_2/vm_2" {
+		t.Errorf("GetHoldAttempt = %+v, %v", a, err)
+	}
+	if a, err := s.HoldAttemptByVM(ctx, "vm_2"); err != nil || a.TargetID != "wkr_wi_d" {
+		t.Errorf("HoldAttemptByVM = %+v, %v", a, err)
+	}
+	if _, err := s.HoldAttemptByVM(ctx, "vm_1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("HoldAttemptByVM of a replaced VM = %v", err)
+	}
+	if a, err := s.GetHoldAttempt(ctx, "agent", "agt_1"); err != nil || a.Key() != "agent:inc_1" {
+		t.Errorf("agent attempt = %+v, %v", a, err)
+	}
+}
