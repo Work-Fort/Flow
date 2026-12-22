@@ -38,6 +38,8 @@ flow items transition <item-id> --transition trn_df_pr_rework --reason "CI faile
 flow items transition <item-id> --transition trn_df_review_rework --reason "<what to fix>"  # failed local review straight back to the worker; see flow-sdlc
 flow items transition <item-id> --transition trn_df_requeue --reason "<why>"  # in_progress back to triage (trn_df_review_requeue from local_review)
 flow items transition <item-id> --transition trn_df_merge --override-checks "<reason>"  # merge although a check has not passed; see flow-sdlc
+flow items create <instance-id> --title "Use the new API" --depends-on <blocker-id>,<blocker-id>  # waits for these items (blocked_by links); never put depends_on in --fields
+flow items update <item-id> --depends-on <blocker-id> --no-depends-on <other-id>  # add and remove dependencies; "items get" lists them
 flow items link <item-id> --adapter flow --type blocked_by --external-id <blocker-id>    # or --type blocks --external-id <blocked-id>; needs work_item:write on the blocked item, work_item:read on the blocker; cycles are refused
 flow items unlink <item-id> --adapter flow --type blocked_by --external-id <blocker-id>  # remove a link (from both items); same permissions
 flow items links <item-id>

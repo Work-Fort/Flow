@@ -27,6 +27,10 @@ func TestItemLinks(t *testing.T) {
 	storetest.RunItemLinks(t, openTestStore)
 }
 
+func TestItemDependencies(t *testing.T) {
+	storetest.RunItemDependencies(t, openTestStore)
+}
+
 func TestMigration031_RuleRuns(t *testing.T) {
 	_ = openTestStore(t)
 	db, err := sql.Open("pgx", dsn(t))

@@ -98,8 +98,8 @@ When `--local-max-workers` workers are running, further starts wait in a queue u
 Any other value is refused when the instance is saved.
 
 **When the last blocker is done** (`"unblocked"` and `true`). Blockers are `blocked_by` links
-(`flow items link <item> --adapter flow --type blocked_by --external-id <blocker>`), also to items of other instances.
-A blocker is done when it reaches a final step; removing the link starts nothing.
+(`flow items create|update ... --depends-on <blocker>`, see [Dependencies](#dependencies)), also to items of other
+instances. A blocker is done when it reaches a final step; removing the link starts nothing.
 
 - With `"unblocked"`, an item in the first step starts if it is in the backlog (never the icebox) and not waiting on a
   human. The transition is made by `service-flow` with the reason `unblocked`. `max_parallel` does not apply: the worker
@@ -1014,6 +1014,33 @@ Transition conditions are expressed in [CEL (Common Expression Language)](https:
 assignee.role_id == "reviewer" && item.fields.tests_passing == true
 ```
 
+### Dependencies
+
+An item that waits for other items has a `blocked_by` link to each of them:
+
+```sh
+flow items create <instance> --title "Use the new API" --depends-on wi_1,wi_2
+flow items update <item> --depends-on wi_3 --no-depends-on wi_1
+flow items get <item>   # Depends on: wi_2 (title, step)
+```
+
+REST (`POST /v1/instances/{id}/items`, `PATCH /v1/items/{id}`) and MCP take the arrays `depends_on` and, for an update,
+`remove_depends_on`. An update adds to the dependencies the item has. The links are saved with the item or not at all, so
+auto-start never sees a new item without them. Unknown items, the item itself and cycles are refused (422). It needs
+`work_item:read` on the items named.
+
+`depends_on` is not a field: inside `fields` or `fields_patch` Flow turns it into the same links, does not store the key
+and answers with a warning. To convert keys stored by older versions, run this once on the database; it only prints what
+it would do until you add `--apply`:
+
+```sh
+flow admin convert-depends-on --db <dsn>
+```
+
+IDs that don't exist are skipped and listed. An item keeps its key when the key names no item or a link is refused. Look
+at the steps it prints: with `"auto_start": "unblocked"`, an item whose blockers are all done may start at the next
+daemon start.
+
 ## MCP tools
 
 | Tool | Description |
@@ -1022,7 +1049,8 @@ assignee.role_id == "reviewer" && item.fields.tests_passing == true
 | `get_template` | Get template details |
 | `create_instance` | Start a workflow from a template |
 | `list_instances` | List active workflow instances |
-| `create_work_item` | Add a work item to an instance |
+| `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for |
+| `update_work_item` | Change a work item's title, description, priority or fields, and add or remove dependencies (`depends_on`, `remove_depends_on`) |
 | `list_work_items` | List work items with filters |
 | `get_work_item` | Get work item details and history |
 | `transition_work_item` | Move a work item to the next step |

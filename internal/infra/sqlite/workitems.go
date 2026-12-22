@@ -60,6 +60,13 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	var dependsOn []string
+	if p != nil {
+		dependsOn = p.DependsOn
+	}
+	if err := lockDependencies(ctx, tx, dependsOn); err != nil {
+		return err
+	}
 	if w.MilestoneID != "" {
 		if err := checkMilestoneTarget(ctx, tx, w.MilestoneID, w.InstanceID); err != nil {
 			return err
@@ -84,6 +91,9 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 			return fmt.Errorf("%w: work_item %q", domain.ErrAlreadyExists, w.ID)
 		}
 		return fmt.Errorf("insert work_item: %w", err)
+	}
+	if err := changeDependencies(ctx, tx, w.ID, dependsOn, nil); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)

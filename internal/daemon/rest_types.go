@@ -351,6 +351,7 @@ type CreateWorkItemInput struct {
 		Rank            *int64          `json:"rank,omitempty" doc:"Explicit rank; default: last in its milestone and bucket"`
 		BeforeItemID    string          `json:"before_item_id,omitempty" doc:"Place right before this item of the same milestone and bucket"`
 		AfterItemID     string          `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
+		DependsOn       []string        `json:"depends_on,omitempty" doc:"IDs of the work items this one waits for; each becomes a blocked_by link. Needs work_item:read on them. A depends_on key in fields is taken the same way and not stored."`
 	}
 }
 
@@ -371,6 +372,8 @@ type PatchWorkItemInput struct {
 		Rank              *int64     `json:"rank,omitempty" doc:"Explicit rank"`
 		BeforeItemID      string     `json:"before_item_id,omitempty" doc:"Place right before this item of the same milestone and bucket"`
 		AfterItemID       string     `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
+		DependsOn         []string   `json:"depends_on,omitempty" doc:"IDs of work items to add as dependencies (blocked_by links); those the item has stay. Needs work_item:read on them. A depends_on key in fields or fields_patch is taken the same way and not stored."`
+		RemoveDependsOn   []string   `json:"remove_depends_on,omitempty" doc:"IDs of work items to remove as dependencies; 422 if the item does not depend on one"`
 	}
 }
 
