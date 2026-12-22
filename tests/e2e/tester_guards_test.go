@@ -115,7 +115,7 @@ func TestTesterGuards_NoGrantReads(t *testing.T) {
 	tester := client("t-dev")
 	expect(t, tester, http.StatusForbidden, "GET", "/v1/principals", nil, nil)
 	// Lists that need only a sign-in are filtered: nothing of the project shows.
-	for _, path := range []string{"/v1/projects", "/v1/instances", "/v1/boards", "/v1/items", "/v1/items/action-summary", "/v1/milestones", "/v1/schedules", "/v1/workers"} {
+	for _, path := range []string{"/v1/projects", "/v1/instances", "/v1/boards", "/v1/items", "/v1/me/action-summary", "/v1/milestones", "/v1/schedules", "/v1/workers"} {
 		st, raw, err := tester.GetJSON(path, nil)
 		if err != nil || (st != http.StatusOK && st != http.StatusForbidden) {
 			t.Fatalf("GET %s = %d %s %v", path, st, raw, err)
