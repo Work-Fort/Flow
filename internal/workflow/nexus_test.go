@@ -29,10 +29,12 @@ type fakeNexus struct {
 	submitErr error
 	// busy makes that many job submits answer 409 without taking the job,
 	// as Nexus does when the job's remote device is leased.
-	busy     int
-	replays  []string
-	getCalls int
-	opened   []string // artifact names OpenArtifact was called for
+	busy    int
+	replays []string
+	// replayErr is what ReplayWebhook answers per subscription.
+	replayErr map[string]error
+	getCalls  int
+	opened    []string // artifact names OpenArtifact was called for
 }
 
 func newFakeNexus() *fakeNexus {
@@ -93,6 +95,9 @@ func (f *fakeNexus) ReplayWebhook(_ context.Context, sub, after string) (int, er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.replays = append(f.replays, sub+"@"+after)
+	if err := f.replayErr[sub]; err != nil {
+		return 0, err
+	}
 	return 3, nil
 }
 
@@ -874,6 +879,25 @@ func TestNexus_StartReplaysAndSettles(t *testing.T) {
 	}
 	if f.itemNow(t).CurrentStepID != stepOK {
 		t.Fatal("unsettled job not settled at start")
+	}
+}
+
+// Every subscription is asked for its own missed events; one that fails does
+// not keep the others from being asked.
+func TestNexus_StartReplaysEverySubscription(t *testing.T) {
+	f := newNexusFixture(t, buildHook)
+	ctx := context.Background()
+	f.svc.nexus.subscriptionIDs = []string{"wh_down", "wh_a", "wh_b"}
+	f.nexus.replayErr = map[string]error{"wh_down": errors.New("connection refused")}
+	f.move(t, "trn_start")
+	if err := f.store.RecordNexusWebhookEvent(ctx, "wh_a", "msg_a_000000000007", "job.started"); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.StartNexus(ctx)
+	f.svc.waitNexus()
+	slices.Sort(f.nexus.replays)
+	if !slices.Equal(f.nexus.replays, []string{"wh_a@msg_a_000000000007", "wh_b@", "wh_down@"}) {
+		t.Fatalf("replays = %v", f.nexus.replays)
 	}
 }
 

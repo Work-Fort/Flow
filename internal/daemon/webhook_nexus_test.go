@@ -37,23 +37,29 @@ func (idleNexus) ReplayWebhook(context.Context, string, string) (int, error) { r
 
 func nexusWebhookServer(t *testing.T, configured bool) (*httptest.Server, domain.Store, *stdwebhook.Verifier) {
 	t.Helper()
+	v, err := stdwebhook.NewVerifier(testWebhookSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subs []daemon.NexusSubscription
+	if configured {
+		subs = []daemon.NexusSubscription{{ID: "wh_flow", Verifier: v}}
+	}
+	srv, store := nexusWebhookServerFor(t, subs)
+	return srv, store, v
+}
+
+func nexusWebhookServerFor(t *testing.T, subs []daemon.NexusSubscription) (*httptest.Server, domain.Store) {
+	t.Helper()
 	store, err := sqlite.Open("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	v, err := stdwebhook.NewVerifier(testWebhookSecret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := daemon.NexusWebhookConfig{Store: store}
-	if configured {
-		cfg.Verifier, cfg.SubscriptionID = v, "wh_flow"
-		cfg.Service = workflow.New(store, nil).WithNexus(idleNexus{}, "wh_flow")
-	}
+	cfg := daemon.NexusWebhookConfig{Store: store, Subscriptions: subs, Service: workflow.New(store, nil).WithNexus(idleNexus{})}
 	srv := httptest.NewServer(daemon.HandleNexusWebhook(cfg))
 	t.Cleanup(srv.Close)
-	return srv, store, v
+	return srv, store
 }
 
 func postNexusEvent(t *testing.T, url string, v *stdwebhook.Verifier, id string, body []byte, at time.Time) int {
@@ -112,6 +118,48 @@ func TestNexusWebhook_VerifiesAndDropsRepeats(t *testing.T) {
 	}
 	if got := postNexusEvent(t, srv.URL, v, "msg_flow_000000000004", []byte(`{"type":"job.later"}`), now); got != http.StatusNoContent {
 		t.Errorf("unknown type: %d", got)
+	}
+}
+
+// Two subscriptions, each with its own secret: a delivery is checked with the
+// secret of the subscription its webhook-id names, and deduplicated per
+// subscription.
+func TestNexusWebhook_SeveralSubscriptions(t *testing.T) {
+	verifier := func(secret string) *stdwebhook.Verifier {
+		v, err := stdwebhook.NewVerifier(secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	va, vb := verifier(testWebhookSecret), verifier("whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0")
+	// wh_a_b extends wh_a, so its webhook-ids match both prefixes.
+	srv, store := nexusWebhookServerFor(t, []daemon.NexusSubscription{{ID: "wh_a", Verifier: va}, {ID: "wh_a_b", Verifier: vb}})
+	body, now := []byte(`{"type":"job.started","data":{"job_id":"someone-elses","state":"running"}}`), time.Now()
+	for _, c := range []struct {
+		name string
+		id   string
+		v    *stdwebhook.Verifier
+		want int
+	}{
+		{"first", "msg_a_000000000001", va, http.StatusNoContent},
+		{"second", "msg_a_b_000000000001", vb, http.StatusNoContent},
+		{"first again", "msg_a_000000000001", va, http.StatusOK},
+		{"second again", "msg_a_b_000000000001", vb, http.StatusOK},
+		{"first with the second's secret", "msg_a_000000000002", vb, http.StatusUnauthorized},
+		{"second with the first's secret", "msg_a_b_000000000002", va, http.StatusUnauthorized},
+		{"unknown", "msg_c_000000000001", va, http.StatusUnprocessableEntity},
+		{"longer ID", "msg_ab_000000000001", va, http.StatusUnprocessableEntity},
+		{"no webhook-id", "", va, http.StatusUnauthorized},
+	} {
+		if got := postNexusEvent(t, srv.URL, c.v, c.id, body, now); got != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
+		}
+	}
+	for sub, want := range map[string]string{"wh_a": "msg_a_000000000001", "wh_a_b": "msg_a_b_000000000001"} {
+		if last, err := store.LastNexusWebhookEvent(context.Background(), sub); err != nil || last != want {
+			t.Errorf("last of %s = %q, %v; want %q", sub, last, err, want)
+		}
 	}
 }
 
