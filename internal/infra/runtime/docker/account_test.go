@@ -354,7 +354,7 @@ func TestCreateAgentWithAccount(t *testing.T) {
 	}
 }
 
-var loginHarnesses = []string{"agy", "claude-agent-acp"}
+var loginHarnesses = []string{"agy", "claude-agent-acp", "copilot"}
 
 func TestSpawnWithLoginAccount(t *testing.T) {
 	for _, harness := range loginHarnesses {
@@ -402,6 +402,47 @@ func TestSpawnWithLoginAccount(t *testing.T) {
 				t.Errorf("signed in: %v, %v", ok, err)
 			}
 		})
+	}
+}
+
+// A Copilot account's sign-in is github-token in its folder below the login
+// keeper's folder; without that file, or with another kind's, it is not signed in.
+func TestCopilotAccountSignedIn(t *testing.T) {
+	x := newAccountFixture(t)
+	account := domain.WorkerAccount{CredentialRef: "work", Harness: "copilot"}
+	signedIn := func() bool {
+		t.Helper()
+		ok, err := x.d.AccountSignedIn(t.Context(), testImage, account)
+		if err != nil {
+			t.Fatalf("AccountSignedIn: %v", err)
+		}
+		return ok
+	}
+	if kind, ok := domain.AccountKindByHarness("copilot"); !ok || kind.File != "github-token" || !kind.Login {
+		t.Fatalf("kind = %+v, %v", kind, ok)
+	}
+	if flag, set := x.d.AccountSetting(domain.AccountKind{Harness: "copilot", File: "github-token", Login: true}); flag != "--local-login-keeper-dir" || !set {
+		t.Errorf("setting %s %v", flag, set)
+	}
+	if signedIn() {
+		t.Error("signed in without a file")
+	}
+	for name, file := range map[string]string{"access-token": "access-token", "claude's": ".credentials.json"} {
+		x.f.set(func() {
+			x.f.host[testLoginDir+"/work"] = &fileStat{Size: 10, Mtime: time.Now()}
+			x.f.hostFile = map[string]string{testLoginDir + "/work": file}
+		})
+		if signedIn() {
+			t.Errorf("signed in with %s file", name)
+		}
+	}
+	x.f.set(func() { x.f.host[testLoginDir+"/work"] = nil })
+	x.loginSignIn("work", "copilot", time.Now())
+	if !signedIn() {
+		t.Error("not signed in with github-token")
+	}
+	if m := x.d.accountMount(&account); m.Source != testLoginDir+"/work" || m.Target != "/run/workfort-auth/work" || !m.ReadOnly {
+		t.Errorf("mount = %+v", m)
 	}
 }
 
@@ -463,7 +504,7 @@ func TestLoginAccountNeedsItsKeeper(t *testing.T) {
 	if d := newTestDriver(t, sock, nil); d.UsesAccounts() {
 		t.Error("uses accounts without a keeper")
 	}
-	bad := loginSpec("a", "copilot")
+	bad := loginSpec("a", "codex-acp")
 	if err := newAccountFixture(t).d.checkSpec(bad); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("unknown harness: %v", err)
 	}
