@@ -277,3 +277,79 @@ func TestExternalCallersAreNeverBootstrapAdmins(t *testing.T) {
 		t.Errorf("AuthorizeGateResponder t-named: %v", err)
 	}
 }
+
+// Every way to write a work item marks it when the caller is external, and
+// only then.
+func TestExternalEditsAreMarked(t *testing.T) {
+	e := newMediaEnv(t)
+	store := &externalEditStore{Store: e.store}
+	title := "changed"
+	for _, c := range []struct {
+		user string
+		want bool
+	}{{"dev", false}, {"x-tester", true}} {
+		ctx := flowauth.ContextWithIdentity(context.Background(), flowauth.Identity{Username: c.user, External: c.want})
+		for name, write := range map[string]func(id string) error{
+			"create": func(id string) error {
+				return store.CreateWorkItem(ctx, &domain.WorkItem{ID: id + "_new", InstanceID: "ins_m", Title: "n", CurrentStepID: "stp_dev", Priority: domain.PriorityNormal})
+			},
+			"placed": func(id string) error {
+				return store.CreatePlacedWorkItem(ctx, &domain.WorkItem{ID: id + "_new", InstanceID: "ins_m", Title: "n", CurrentStepID: "stp_dev", Priority: domain.PriorityNormal}, nil)
+			},
+			"patch": func(id string) error {
+				_, err := store.PatchWorkItem(ctx, id, &domain.WorkItemPatch{Title: &title})
+				return err
+			},
+			"update": func(id string) error {
+				w, err := store.GetWorkItem(ctx, id)
+				if err != nil {
+					return err
+				}
+				return store.UpdateWorkItem(ctx, w)
+			},
+		} {
+			id := "wi_" + c.user + "_" + name
+			if err := e.store.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins_m", Title: "n", CurrentStepID: "stp_dev", Priority: domain.PriorityNormal}); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(id); err != nil {
+				t.Fatalf("%s by %s: %v", name, c.user, err)
+			}
+			if got, err := store.ExternallyEdited(ctx, id, id+"_new"); err != nil || got != c.want {
+				t.Errorf("%s by %s: marked %v, %v, want %v", name, c.user, got, err, c.want)
+			}
+		}
+	}
+}
+
+// Outside callers change no schedule either, also with an explicit grant.
+func TestExternalCallersCannotChangeSchedules(t *testing.T) {
+	e := newMediaEnv(t)
+	if err := e.store.CreateSchedule(context.Background(), &domain.Schedule{ID: "sch_old", Name: "old", AgentID: "x-tester", Interval: 3600e9}); err != nil {
+		t.Fatal(err)
+	}
+	mux, _, _, _, err := buildMux(ServerConfig{Store: e.store, Health: NewHealthService(),
+		Policy: mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["schedule:write", "schedule:read"]}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := headerIdentity(mux)
+	for _, c := range []struct {
+		user, method string
+		want         int
+	}{
+		{"x-tester", http.MethodPatch, http.StatusForbidden},
+		{"dev", http.MethodPatch, http.StatusOK},
+		{"x-tester", http.MethodGet, http.StatusOK},
+		{"x-tester", http.MethodDelete, http.StatusNoContent},
+	} {
+		r := httptest.NewRequest(c.method, "/v1/schedules/sch_old", strings.NewReader(`{"enabled":true}`))
+		r.Header.Set("X-User", c.user)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("%s %s = %d %s, want %d", c.user, c.method, w.Code, w.Body, c.want)
+		}
+	}
+}
