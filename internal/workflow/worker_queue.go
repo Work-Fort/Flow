@@ -128,7 +128,10 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	}
 	var unusable unusableProviderError
 	var budget *budgetWaitError
-	if errors.As(cause, &unusable) {
+	var held heldError
+	if errors.As(cause, &held) {
+		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
+	} else if errors.As(cause, &unusable) {
 		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 	} else if errors.As(cause, &budget) {
 		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitBudget, budget.Error(), budget.retryAt(now)
@@ -398,6 +401,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 				continue // running now
 			}
 		}
+		if s.heldQueued(ctx, q) {
+			continue // nothing starts while held; it holds nobody back
+		}
 		if q.WaitingFor == domain.SpawnWaitBudget && q.NextRetryAt.After(s.workers.now()) {
 			continue // no quota before then; it holds nobody back
 		}
@@ -508,6 +514,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		return spawnDropped
 	}
 	*q = *cur // may have changed since the pass listed it
+	if s.heldQueued(ctx, q) {
+		return spawnDropped // still stored; tried again once the hold is released
+	}
 	leftover := q.WaitingFor == domain.SpawnWaitStart
 	item, inst, tmpl, cfg, ok, err := s.itemWorkerContext(ctx, q.WorkItemID)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {

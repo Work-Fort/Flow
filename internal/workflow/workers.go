@@ -383,6 +383,10 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 			s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("previous worker is still awaiting teardown: %w", err))
 			return
 		}
+		if held, ok := s.workerHeld(ctx, spec.WorkItemID); ok {
+			s.holdSpawn(ctx, inst, spec, transitionID, held)
+			return
+		}
 		if spec, err = s.currentSpec(ctx, spec); err != nil {
 			s.spawnNotPossible(ctx, inst, spec, transitionID, err)
 			return

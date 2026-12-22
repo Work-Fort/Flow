@@ -307,6 +307,11 @@ func (c *Controller) wake(ctx context.Context, target string, ev domain.OfflineM
 			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.Cooldown)
 		})
 		logger.Info("wake controller: agent already running")
+	case domain.WakeStatusHeld:
+		c.finish(target, func(st *targetState) {
+			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.NegativeCooldown)
+		})
+		logger.Info("wake controller: agent is held, not woken", "reason", res.Error)
 	case domain.WakeStatusDisabled, domain.WakeStatusNotWakeable:
 		c.finish(target, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.NegativeCooldown)

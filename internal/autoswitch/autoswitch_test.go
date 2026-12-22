@@ -200,3 +200,27 @@ func TestParseMode(t *testing.T) {
 		t.Error("yes accepted")
 	}
 }
+
+// A held agent is neither switched nor woken; after the release it is.
+func TestHeldAgentIsNotSwitchedOrWoken(t *testing.T) {
+	_, s, hive, w, _ := tuesday(t0.Add(2 * time.Minute))
+	held := map[string]bool{"a2": true}
+	s.cfg.Held = func(_ context.Context, id string) bool { return held[id] }
+	ctx := context.Background()
+	s.Pass(ctx)
+	if len(hive.calls) != 1 || hive.calls[0].agents != "a1" {
+		t.Fatalf("calls = %+v", hive.calls)
+	}
+	held["a1"] = true // held while its rollout runs
+	hive.finished["rol_claude-work"] = true
+	hive.agents[0].Account = "claude-work"
+	s.Pass(ctx)
+	if len(w.woken) != 0 {
+		t.Fatalf("woken while held: %v", w.woken)
+	}
+	held = map[string]bool{}
+	s.Pass(ctx)
+	if len(hive.calls) != 2 || hive.calls[1].agents != "a2" {
+		t.Fatalf("after the release: calls = %+v", hive.calls)
+	}
+}

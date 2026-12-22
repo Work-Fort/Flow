@@ -39,6 +39,8 @@ const (
 	WakeStatusCapacityExceeded WakeStatus = "capacity_exceeded"
 	WakeStatusNexusUnavailable WakeStatus = "nexus_unavailable"
 	WakeStatusDriveAttached    WakeStatus = "drive_attached"
+	// WakeStatusHeld: the agent has an open hold, so Flow starts nothing for it.
+	WakeStatusHeld WakeStatus = "held"
 )
 
 // WakeAgentRequest asks for a persistent agent to be started.

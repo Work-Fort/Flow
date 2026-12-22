@@ -511,6 +511,9 @@ const (
 	// cannot, so there the start goes on when someone restarts the worker or
 	// Hive offers another account.
 	SpawnWaitAccount SpawnWait = "account"
+	// SpawnWaitHold waits until the worker's open hold is released: while a
+	// target is held, Flow starts nothing for it.
+	SpawnWaitHold SpawnWait = "hold"
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.

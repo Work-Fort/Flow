@@ -155,7 +155,7 @@ func (w workerVM) since() *time.Time {
 // waiting reports whether the worker waits for a free VM slot or a provider,
 // or for its start to end.
 func (w workerVM) waiting() bool {
-	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "start_pending")
+	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "start_pending" || w.State == "held")
 }
 
 // detail summarizes why a worker is not running.

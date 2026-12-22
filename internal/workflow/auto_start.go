@@ -193,6 +193,9 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		if running >= max {
 			return
 		}
+		if _, held := s.workerHeld(ctx, w.ID); held {
+			continue // nothing starts while held; the item stays in its step
+		}
 		_, err := s.TransitionItem(ctx, TransitionRequest{
 			WorkItemID: w.ID, TransitionID: tr.ID, ActorAgentID: autoStartActor, Reason: autoStartReason,
 		})

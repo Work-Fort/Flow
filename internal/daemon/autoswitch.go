@@ -26,7 +26,7 @@ type AutoSwitchConfig struct {
 }
 
 // startAutoSwitch runs the auto switch in the background when it is on.
-func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfininfra.Adapter) {
+func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfininfra.Adapter, held func(context.Context, string) bool) {
 	a := cfg.AutoSwitch
 	if a.Mode == "" || a.Mode == autoswitch.ModeOff || cfg.BackgroundCtx == nil || cfg.Store == nil {
 		return
@@ -41,7 +41,7 @@ func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfini
 	}
 	svc := autoswitch.New(autoswitch.Config{
 		Mode: a.Mode, Pools: a.Pools, Switcher: a.Switcher, Waker: wakeQueue{wakes}, Poster: poster,
-		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent,
+		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent, Held: held,
 	})
 	go svc.Run(cfg.BackgroundCtx)
 }

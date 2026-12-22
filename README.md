@@ -1547,12 +1547,35 @@ of every worker and of every persistent agent it starts in local mode; the
 runner copies it into Sharkfin messages (`sender_metadata.hold_target`) as a
 hint, which Flow never trusts.
 
-For now creating a hold only records it in state `accepted`; suppressing and
-delivering it come later. Holds are never deleted. Each new hold of a target
+Creating a hold records it in state `accepted`, and from then on Flow starts
+nothing for the target until the hold is released (delivering the hold to a
+running worker or agent comes later). Holds are never deleted. Each new hold of a target
 gets the next `generation`, which is never reused. Every create and release is
 audited (`hold_created`, `hold_released`) with the actor and delegate. A hold
 stores no prompts and no secrets. `origin` says who created it (`flow` for
 Flow's own API, `nexus` later).
+
+### Nothing starts while held
+
+While a target has an open hold:
+
+- **Workers.** A start on entering a worker step (also by reject, rework or
+  requeue), a start that waits in the spawn queue, its retries and a requeued
+  start after a rejected key or sign-in all wait. The item stays in its step;
+  `flow items worker inspect` and `flow workers list` show the worker as `held`
+  (not `waiting_for_slot`), and a held start holds no other start back. Flow
+  posts no waiting notice for it. `flow items worker restart` (and a
+  `restart_worker` rule) is refused with "release the hold first" and leaves the
+  running worker alone. `auto_start` passes the item over and leaves it in its
+  first step.
+- **Agents.** Wake controller wakes, local agent starts (`POST /v1/runtime/agents/{id}/start`)
+  and wakes through Hive answer `held` instead of starting the agent; the wake
+  controller stays quiet about it. The auto switch neither switches nor wakes a
+  held agent.
+
+Releasing the hold lets the next start through: a held worker start is tried
+at once, and the next wake or auto-switch pass starts a held agent again. When
+Flow can't read the holds, it treats the target as held and starts nothing.
 
 Bodies are `workfort.flow.v1` messages as ProtoJSON (`Hold`,
 `CreateHoldRequest`, `ReleaseHoldRequest`, `ActiveHoldResponse`,

@@ -117,6 +117,13 @@ type Config struct {
 	MaxTries int
 	Interval time.Duration
 	Now      func() time.Time
+	// Held reports whether an agent has an open hold. A held agent is
+	// neither switched nor woken. Optional.
+	Held func(ctx context.Context, agentID string) bool
+}
+
+func (s *Service) held(ctx context.Context, agentID string) bool {
+	return s.cfg.Held != nil && s.cfg.Held(ctx, agentID)
 }
 
 // Service runs the rule.
@@ -247,7 +254,7 @@ func (s *Service) Pass(ctx context.Context) {
 	var order []group
 	for _, a := range agents {
 		c, key, ok := s.Target(a, pools, now)
-		if !ok || c.Account == a.Account || a.Switching {
+		if !ok || c.Account == a.Account || a.Switching || s.held(ctx, a.ID) {
 			continue
 		}
 		tk := a.ID + "|" + key
@@ -307,6 +314,10 @@ func (s *Service) settle(ctx context.Context, run *rollout, agents []Agent) {
 	for id, tk := range run.agents {
 		if now[id] != run.account {
 			s.failed(ctx, id, run.account, tk, "rollout "+run.id+" didn't move it")
+			continue
+		}
+		if s.held(ctx, id) {
+			log.Info("auto switch: switched, but the agent is held; not woken", "agent", id)
 			continue
 		}
 		prompt := fmt.Sprintf("Flow switched your account to %s because it has quota again (%s). Read your Hive handoff and continue with your work.",
