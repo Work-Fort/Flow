@@ -120,6 +120,9 @@ func TestKeptWorkspace(t *testing.T) {
 		urls = append(urls, srv.URL)
 	}
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerRuntimeImage(w, r) {
+			return
+		}
 		if r.URL.Path != "/v1/profiles/resolve-candidates" {
 			http.Error(w, `{"detail":"not found"}`, http.StatusNotFound)
 			return

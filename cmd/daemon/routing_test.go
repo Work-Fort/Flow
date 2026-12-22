@@ -13,21 +13,6 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-func TestParseImageByRuntime(t *testing.T) {
-	got, err := parseImageByRuntime(" claude-acp = img-acp ,openai=img-openai,")
-	if err != nil || len(got) != 2 || got["claude-acp"] != "img-acp" || got["openai"] != "img-openai" {
-		t.Errorf("got %v, %v", got, err)
-	}
-	if got, err := parseImageByRuntime(""); err != nil || got != nil {
-		t.Errorf("empty: %v, %v", got, err)
-	}
-	for _, bad := range []string{"openai", "=img", "rt="} {
-		if _, err := parseImageByRuntime(bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
-	}
-}
-
 func TestInjectRouting(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Reset()
@@ -37,12 +22,12 @@ func TestInjectRouting(t *testing.T) {
 	}
 
 	viper.Set("hive-url", "https://hive.example")
-	viper.Set(imageByRuntimeKey, "openai=img")
+	viper.Set(imageByRuntimeKey, "openai=img") // ignored
 	if err := injectRouting(&cfg, "svc", nil); err != nil {
 		t.Fatal(err)
 	}
 	r := cfg.WorkerDefaults.Routing
-	if r == nil || r.Resolver == nil || r.Selector != nil || cfg.WorkerDefaults.ImageByRuntime["openai"] != "img" {
+	if r == nil || r.Resolver == nil || r.Images == nil || r.Selector != nil {
 		t.Fatalf("routing = %+v", r)
 	}
 

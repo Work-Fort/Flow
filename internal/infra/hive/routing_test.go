@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/hive"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -56,5 +58,38 @@ func TestResolveCandidates(t *testing.T) {
 	}
 	if _, err := c.ResolveCandidates(context.Background(), domain.CandidateRequest{Agent: "ghost"}); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("unknown agent: err = %v", err)
+	}
+}
+
+func TestResolveRuntimeImage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/runtime-images/resolve" || r.Header.Get("Authorization") != "Bearer hvk_x" {
+			t.Errorf("request = %s %s, auth %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		}
+		switch r.URL.RawQuery {
+		case "runtime=native&tool_set=dev", "current_image=acp%3Av1&runtime=native":
+			_, _ = io.WriteString(w, `{"runtime":"adjutant-native","tool_set":"dev","image":"native-dev:v2"}`)
+		case "runtime=native&tool_set=none":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"title":"Not Found","status":404,"detail":"no image","runtime":"adjutant-native","tool_set":"none"}`)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	a, err := hive.NewWithConfig(svcclient.Config{BaseURL: srv.URL, Token: "hvk_x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []*hivev1.ResolveRuntimeImageRequest{{Runtime: "native", ToolSet: "dev"}, {Runtime: "native", CurrentImage: "acp:v1"}} {
+		if img, err := a.ResolveRuntimeImage(context.Background(), req); err != nil || img.GetImage() != "native-dev:v2" || img.GetToolSet() != "dev" {
+			t.Errorf("%v: image = %v, %v", req, img, err)
+		}
+	}
+	if _, err := a.ResolveRuntimeImage(context.Background(), &hivev1.ResolveRuntimeImageRequest{Runtime: "native", ToolSet: "none"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("no image: err = %v", err)
+	}
+	if _, err := a.ResolveRuntimeImage(context.Background(), &hivev1.ResolveRuntimeImageRequest{Runtime: "x", ToolSet: "dev"}); err == nil || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Hive down: err = %v", err)
 	}
 }

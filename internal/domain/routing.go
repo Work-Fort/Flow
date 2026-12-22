@@ -276,4 +276,7 @@ type WorkerRouting struct {
 	Reason      string
 	Fresh       json.RawMessage
 	Stale       json.RawMessage
+	// ImageFallback says why the worker runs on its usual image instead of the
+	// one Hive names for the runtime; empty when it does not.
+	ImageFallback string
 }

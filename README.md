@@ -251,8 +251,8 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
    with `project`, `priority`, `strategy` and `avoid_cold_start` when Hive set it). Without `--allot-url`, or when
    Allot fails, Flow takes Hive's first candidate (`verdict: fail_open`).
 3. The worker gets the chosen candidate's `profile` verbatim in `ADJUTANT_DISPATCH_PROFILE_JSON`, its Allot account
-   in `ALLOT_ACCOUNT`, and no `ADJUTANT_ACP_MODE`. Its image is `image_by_runtime[<profile runtime>]` from the
-   `runtime` config, else from `--nexus-vm-image-by-runtime`, else the usual image.
+   in `ALLOT_ACCOUNT`, and no `ADJUTANT_ACP_MODE`. Its image is the one Hive names for the
+   profile's runtime (see below).
 4. Of the credential shares only the chosen one is mounted. A candidate's share is
    `credential_source_shares[<credential_ref>]` from the `runtime` config, else the daemon's
    `--nexus-credential-source-shares` entry (`<credential_ref>=<share>,...`), else for `credential_source: auth_share`
@@ -262,6 +262,19 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
    daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `--nexus-worker-shares`.
    Candidates whose share `--worker-resource-projects` refuses are skipped; `--nexus-routing-shares` stay allowed
    like `--nexus-worker-shares`, credential shares do not.
+
+**The image** comes from Hive, which owns the map of runtimes and tool sets to images (`hive runtime-images`; Hive
+`v0.91.0` or later). For each routed start Flow asks `GET /v1/runtime-images/resolve` for the chosen profile's runtime
+and the instance's `tool_set` from the `runtime` config (such as `"dev"`). Without `tool_set` it sends the usual image
+(`image`, else `--nexus-vm-image`) as `current_image`, and Hive keeps that image's tool set.
+
+- No image fits (404): the item waits (`waiting_for_image`) with one notice such as `no adjutant-native image for tool
+  set dev`. It never starts on the usual image, which could not serve the runtime. Flow asks again every 15 minutes, or
+  at once on `flow items worker restart`, which keeps a kept workspace.
+- Hive does not answer this request, or with another error: the worker starts on the usual image, and `worker_spawned`
+  records the reason as `image_fallback`.
+- `image_by_runtime` in the `runtime` config and `--nexus-vm-image-by-runtime` no longer have any effect. Add their
+  images to Hive's map and remove them.
 
 `worker_spawned` records `candidate_id`, `provider`, `account`, `group`, `model`, `runtime`, `tier`, `strategy`,
 `verdict`, `fresh`, `stale`, `reason` and `excluded_candidates`.
@@ -280,11 +293,11 @@ are removed, and the next worker gets the same drive instead of a new clone of t
   happens when the worker may no longer use the node. So to give up on a node that will not come back, remove it from
   `--nexus-urls` and restart Flow, or point the instance's `node_url` at another node.
 - Flow removes the drive when the item leaves its worker steps, on `flow items worker stop`, and on
-  `flow items worker restart`. One restart keeps it: that of an item that waits for quota or for a sign-in (see below). To
+  `flow items worker restart`. One restart keeps it: that of an item that waits for quota, an image or a sign-in (see below). To
   discard the workspace then, use `stop` before `restart`.
 
 ```json
-{"routing_agent": "flow-dev", "image_by_runtime": {"native": "ghcr.io/work-fort/adjutant-native:v0.57.0"},
+{"routing_agent": "flow-dev", "tool_set": "dev",
  "credential_source_shares": {"openrouter": "openrouter-key"}}
 ```
 

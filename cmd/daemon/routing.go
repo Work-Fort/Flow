@@ -22,7 +22,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// imageByRuntimeKey maps routed candidates' runtimes to worker images.
+// imageByRuntimeKey is accepted and ignored: Hive names the image of a runtime.
 const imageByRuntimeKey = "nexus-vm-image-by-runtime"
 
 // routingSharesKey replaces --nexus-worker-shares for routed workers.
@@ -55,7 +55,8 @@ func addRoutingFlags(flags *pflag.FlagSet) {
 	flags.String("allot-client-cert", "", "Path to TLS client certificate PEM for Allot mTLS")
 	flags.String("allot-client-key", "", "Path to TLS client private key PEM for Allot mTLS")
 	flags.String("allot-ca-cert", "", "Path to PEM CA bundle for verifying Allot")
-	flags.String(imageByRuntimeKey, "", "Worker image per routed runtime: comma-separated <runtime>=<image> entries (an instance's runtime.image_by_runtime overrides them; default: --nexus-vm-image)")
+	flags.String(imageByRuntimeKey, "", "Ignored: Hive names the worker image of a routed runtime (hive runtime-images)")
+	_ = flags.MarkDeprecated(imageByRuntimeKey, "it has no effect; Hive names the worker image of a routed runtime")
 	flags.String(routingSharesKey, "", "Comma-separated Nexus host shares attached to routed workers instead of --nexus-worker-shares, plus the chosen candidate's credential share (an instance's runtime.routing_shares overrides it; set to \"\" for none; default: --nexus-worker-shares)")
 	flags.String(credentialSourceSharesKey, "", "Host share holding each routing credential: comma-separated <credential_ref>=<share> entries (an instance's runtime.credential_source_shares overrides them; default: an auth_share candidate's credential_ref)")
 	flags.String(authParentShareKey, "", "Nexus host share (with allow_subpaths) that holds one folder per account, e.g. workfort-auth: an auth_share candidate without a credential source share entry gets only <share>/<credential_ref> (empty: the share named like its credential_ref)")
@@ -85,11 +86,6 @@ func serviceClientConfig(name, fallbackToken string) (svcclient.Config, error) {
 		cfg.Token = fallbackToken
 	}
 	return cfg, nil
-}
-
-// parseImageByRuntime parses <runtime>=<image> entries.
-func parseImageByRuntime(raw string) (map[string]string, error) {
-	return parsePairs(imageByRuntimeKey, raw, "<runtime>=<image>")
 }
 
 // parsePairs parses comma-separated <key>=<value> entries of flag key; what
@@ -196,11 +192,9 @@ func localHiveConfig(serviceToken string, stored *domain.LocalSettings) (svcclie
 // injectRouting enables quota-aware worker routing when --hive-url is set, or
 // with --local-auth-keeper-dir or --local-login-keeper-dir in local mode.
 func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
-	images, err := parseImageByRuntime(viper.GetString(imageByRuntimeKey))
-	if err != nil {
-		return err
+	if viperTrimmed(imageByRuntimeKey) != "" {
+		log.Warn("--" + imageByRuntimeKey + " has no effect any more; Hive names the worker image of a routed runtime")
 	}
-	cfg.WorkerDefaults.ImageByRuntime = images
 	credShares, err := parseCredentialSourceShares(viper.GetString(credentialSourceSharesKey))
 	if err != nil {
 		return err
@@ -248,7 +242,11 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *do
 	if err != nil {
 		return fmt.Errorf("init hive candidate client: %w", err)
 	}
-	routing := &workflow.RoutingDefaults{Resolver: resolver}
+	images, err := hiveinfra.NewWithConfig(hiveCfg)
+	if err != nil {
+		return fmt.Errorf("init hive runtime image client: %w", err)
+	}
+	routing := &workflow.RoutingDefaults{Resolver: resolver, Images: images}
 
 	if allotCfg.BaseURL != "" {
 		if routing.Selector, err = allotinfra.New(allotCfg); err != nil {
@@ -260,6 +258,6 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *do
 		log.Warn("--hive-url is set but no worker runtime is configured; routing has nothing to route")
 	}
 	log.Info("quota-aware worker routing enabled", "hive_mtls", hiveCfg.ClientCert != "", "allot", allotCfg.BaseURL != "",
-		"allot_mtls", allotCfg.ClientCert != "", "image_by_runtime", len(images))
+		"allot_mtls", allotCfg.ClientCert != "")
 	return nil
 }

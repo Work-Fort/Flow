@@ -105,7 +105,6 @@ func InitViper() {
 		viper.SetDefault(svc+"-client-key", "")
 		viper.SetDefault(svc+"-ca-cert", "")
 	}
-	viper.SetDefault("nexus-vm-image-by-runtime", "")
 	viper.SetDefault("worker-liveness-interval", 30*time.Second)
 	viper.SetDefault("worker-spawn-grace", 2*time.Minute)
 	viper.SetDefault("webhook-base-url", "")

@@ -128,6 +128,7 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	}
 	var unusable unusableProviderError
 	var budget *budgetWaitError
+	var noImage *noImageError
 	var held heldError
 	if errors.As(cause, &held) {
 		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
@@ -135,6 +136,8 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 		q.WaitingFor, q.LastError = unusable.waitsFor(), unusable.Error()
 	} else if errors.As(cause, &budget) {
 		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitBudget, budget.Error(), budget.retryAt(now)
+	} else if errors.As(cause, &noImage) {
+		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitImage, noImage.Error(), now.Add(imageRecheckInterval)
 	} else if errors.Is(cause, domain.ErrRemoteDeviceBusy) {
 		q.WaitingFor = domain.SpawnWaitDevice
 		s.noteSpawnAttempt(q, cause)
@@ -246,6 +249,15 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
 			"⏳ Flow worker for %s is waiting: %s.%s This notice is not repeated.\nSign in: in the app, under Hive's accounts · %s · Status: `flow items worker inspect %s`",
 			itemLabel(item), q.LastError, kept, next, item.ID))
+		return
+	case domain.SpawnWaitImage:
+		kept := ""
+		if q.KeepWorkspace && s.workers.releaser != nil {
+			kept = " Its workspace is kept."
+		}
+		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
+			"⏳ Flow worker for %s is waiting: %s.%s Add the image to Hive's runtime images, or correct `tool_set` in the instance's runtime config. Flow asks Hive again every %d minutes; this notice is not repeated.\nStatus: `flow items worker inspect %s` · Try now: `flow items worker restart %s`",
+			itemLabel(item), q.LastError, kept, int(imageRecheckInterval.Minutes()), item.ID, item.ID))
 		return
 	case domain.SpawnWaitDevice:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
@@ -410,6 +422,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		if q.WaitingFor == domain.SpawnWaitDevice && q.NextRetryAt.After(s.workers.now()) {
 			continue // its device is busy; it holds nobody back either
 		}
+		if q.WaitingFor == domain.SpawnWaitImage && q.NextRetryAt.After(s.workers.now()) {
+			continue // Hive has no image for it; it holds nobody back
+		}
 		if q.WaitingFor == domain.SpawnWaitAccount {
 			if wake.all && s.accountLauncher() != nil {
 				q.NextRetryAt = time.Time{} // checking is cheap
@@ -570,6 +585,16 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
 			return spawnDropped // holds nobody back
 		}
+		var noImage *noImageError
+		if errors.As(routeErr, &noImage) {
+			s.noteImageWait(ctx, q, noImage.Error(), base.ExcludedCandidates)
+			return spawnDropped // holds nobody back
+		}
+		if q.WaitingFor == domain.SpawnWaitImage && errors.Is(routeErr, domain.ErrRuntimeUnavailable) {
+			// Hive cannot be asked now; it still waits for the image.
+			s.noteImageWait(ctx, q, q.LastError, base.ExcludedCandidates)
+			return spawnDropped
+		}
 		var signIn accountSignInError
 		if errors.As(routeErr, &signIn) {
 			s.noteAccountWait(ctx, q, signIn.waitsFor(), signIn.Error())
@@ -680,9 +705,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		leftover && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// Hive could not be asked for the routing candidates.
 		routeErr != nil && errors.Is(err, domain.ErrRuntimeUnavailable):
-		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount || q.WaitingFor.ForProvider() {
-			// From now on it waits for a slot or for Hive, not for quota, a
-			// device, a sign-in or a provider.
+		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitImage || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount || q.WaitingFor.ForProvider() {
+			// From now on it waits for a slot or for Hive, not for quota, an
+			// image, a device, a sign-in or a provider.
 			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		}
 		q.ExcludedCandidates = base.ExcludedCandidates

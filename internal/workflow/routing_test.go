@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -98,6 +100,34 @@ func selectID(id string) func(domain.QuotaSelectRequest) (string, error) {
 	}
 }
 
+// fakeImages is Hive's image map: "<runtime>/<tool set>" to image. The usual
+// image "acp" has the tool set dev.
+type fakeImages struct {
+	images map[string]string
+	err    error
+	reqs   []string // runtime|tool_set|current_image
+}
+
+func newFakeImages() *fakeImages {
+	return &fakeImages{images: map[string]string{"native/dev": "adjutant-native", "claude-acp/dev": "adjutant-acp", "native/video": "native-video"}}
+}
+
+func (r *fakeImages) ResolveRuntimeImage(_ context.Context, req *hivev1.ResolveRuntimeImageRequest) (*hivev1.RuntimeImage, error) {
+	r.reqs = append(r.reqs, req.GetRuntime()+"|"+req.GetToolSet()+"|"+req.GetCurrentImage())
+	if r.err != nil {
+		return nil, r.err
+	}
+	set := req.GetToolSet()
+	if req.GetCurrentImage() == "acp" {
+		set = "dev"
+	}
+	img, ok := r.images[req.GetRuntime()+"/"+set]
+	if !ok {
+		return nil, fmt.Errorf("resolve: %w", domain.ErrNotFound)
+	}
+	return &hivev1.RuntimeImage{Runtime: req.GetRuntime(), ToolSet: set, Image: img}, nil
+}
+
 // projectStore binds every instance to project prj_1 (UpdateInstance keeps
 // the project).
 type projectStore struct{ domain.Store }
@@ -112,8 +142,9 @@ func (s projectStore) GetInstance(ctx context.Context, id string) (*domain.Workf
 
 type routingFixture struct {
 	*queueFixture
-	hive  *fakeResolver
-	allot *fakeSelector
+	hive   *fakeResolver
+	allot  *fakeSelector
+	images *fakeImages
 }
 
 // newRoutingFixture routes workers of ins_wk (repo flow) over hiveCandidates.
@@ -124,6 +155,7 @@ func newRoutingFixture(t *testing.T, runtimeCfg string) *routingFixture {
 		queueFixture: &queueFixture{livenessFixture: lf, clock: time.Now(), ll: &limitedLauncher{inspectingLauncher: lf.l, limit: 10, fail: map[string]error{}}},
 		hive:         &fakeResolver{set: hiveCandidates},
 		allot:        &fakeSelector{answer: selectFirstOffered},
+		images:       newFakeImages(),
 	}
 	ctx := context.Background()
 	if err := f.store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc", Name: "voc"}); err != nil {
@@ -140,9 +172,8 @@ func newRoutingFixture(t *testing.T, runtimeCfg string) *routingFixture {
 func (f *routingFixture) restartFlow(async bool) {
 	f.queueFixture.restartFlow(async)
 	f.svc.workers.defaults = WorkerDefaults{Image: "acp", Shares: []string{"workfort-auth-claude", "tools"},
-		Env:            map[string]string{"FLOW_URL": "http://flow"},
-		Routing:        &RoutingDefaults{Resolver: f.hive, Selector: f.allot},
-		ImageByRuntime: map[string]string{"native": "adjutant-native", "claude-acp": "adjutant-acp"}}
+		Env:     map[string]string{"FLOW_URL": "http://flow"},
+		Routing: &RoutingDefaults{Resolver: f.hive, Selector: f.allot, Images: f.images}}
 }
 
 // spawnedPayload returns the latest worker_spawned payload of an item.
@@ -259,11 +290,11 @@ func TestRouting_AgentPrecedence(t *testing.T) {
 }
 
 func TestRouting_OverflowSecretCandidate(t *testing.T) {
-	f := newRoutingFixture(t, `{"image_by_runtime":{"native":"instance-native"}}`)
+	f := newRoutingFixture(t, `{"tool_set":"video"}`)
 	f.allot.answer = selectID("or:opus")
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	s := f.spec(t, "wi_a")
-	if !slices.Equal(s.Shares, []string{"tools"}) || s.Image != "instance-native" || s.Env[envAllotAccount] != "or" {
+	if !slices.Equal(s.Shares, []string{"tools"}) || s.Image != "native-video" || s.Env[envAllotAccount] != "or" {
 		t.Errorf("shares = %v, image = %s, env = %v", s.Shares, s.Image, s.Env)
 	}
 	if p := spawnedPayload(t, f.store, "wi_a"); p["tier"] != "overflow" || p["candidate_id"] != "or:opus" {

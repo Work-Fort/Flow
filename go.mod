@@ -3,7 +3,7 @@ module github.com/Work-Fort/Flow
 go 1.26.0
 
 require (
-	github.com/Work-Fort/Proto v0.30.0
+	github.com/Work-Fort/Proto v0.31.0
 	github.com/charmbracelet/log v1.0.0
 	github.com/coder/websocket v1.8.17
 	github.com/coreos/go-oidc/v3 v3.22.0
@@ -40,7 +40,7 @@ require (
 
 require (
 	cel.dev/expr v0.25.1 // indirect
-	github.com/Work-Fort/Hive/client v0.19.0
+	github.com/Work-Fort/Hive/client v0.54.0
 	github.com/Work-Fort/Pylon/client/go v0.1.0
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
