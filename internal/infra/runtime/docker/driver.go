@@ -92,7 +92,7 @@ type Config struct {
 	// Antigravity. Empty means that workers get no such accounts.
 	AuthKeeperDir string
 	// LoginKeeperDir is the same for the login keeper, whose folders are only
-	// for Claude and Antigravity accounts. It must not be, or lie inside or
+	// for Claude, Antigravity and Copilot accounts. It must not be, or lie inside or
 	// around, AuthKeeperDir.
 	LoginKeeperDir string
 }

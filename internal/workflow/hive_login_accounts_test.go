@@ -25,7 +25,8 @@ func TestAccountKindOf(t *testing.T) {
 		{"adjutant-native", "whatever", "access-token", false, true},
 		{"adjutant-acp", "agy", "antigravity-oauth-token", true, true},
 		{"adjutant-acp", "claude-agent-acp", ".credentials.json", true, true},
-		{"adjutant-acp", "copilot", "", false, false},
+		{"adjutant-acp", "copilot", "github-token", true, true},
+		{"adjutant-acp", "codex-acp", "", false, false},
 		{"adjutant-acp", "", "", false, false},
 		{"claude-acp", "claude-agent-acp", "", false, false},
 	} {
@@ -56,14 +57,14 @@ func TestUndeliverable_LoginKinds(t *testing.T) {
 	if r := undeliverable(accountRuntime{nil, al}, c); !strings.Contains(r, "--local-auth-keeper-dir") {
 		t.Errorf("reason = %q", r)
 	}
-	c.Profile = domain.CandidateProfile{Runtime: "adjutant-acp", Harness: "copilot", CredentialRef: "a"}
+	c.Profile = domain.CandidateProfile{Runtime: "adjutant-acp", Harness: "codex-acp", CredentialRef: "a"}
 	if r := undeliverable(nil, c); r == "" {
-		t.Error("accepted copilot")
+		t.Error("accepted an unknown harness")
 	}
 }
 
 func TestHiveLoginAccounts_Worker(t *testing.T) {
-	for harness, ref := range map[string]string{"agy": "agy-1", "claude-agent-acp": "claude-1"} {
+	for harness, ref := range map[string]string{"agy": "agy-1", "claude-agent-acp": "claude-1", "copilot": "copilot-1"} {
 		t.Run(harness, func(t *testing.T) {
 			f := newAccountFixture(t, `{"env":{"ADJUTANT_CLAUDE_CREDENTIALS_FILE":"/x","ADJUTANT_GEMINI_TOKEN_FILE":"/y","COPILOT_GITHUB_TOKEN":"z","ADJUTANT_ACP_MODE":"claude","KEEP":"1"}}`, login(ref, harness))
 			f.tokens[ref] = f.clock
@@ -179,7 +180,7 @@ func TestHiveLoginAccounts_MissingSetting(t *testing.T) {
 		f.wantRunning(t, "wi_a", "cl")
 	})
 	t.Run("unknown harness", func(t *testing.T) {
-		f := newAccountFixture(t, `{}`, login("x", "copilot"))
+		f := newAccountFixture(t, `{}`, login("x", "codex-acp"))
 		f.addProvider(t, domain.AgentProviderAnthropic, "own")
 		f.tokens["x"] = f.clock
 		f.startWith(t, "wi_a", "", `{}`)

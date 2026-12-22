@@ -20,7 +20,7 @@ const (
 
 // AccountKind says how a local worker uses an account from Hive: which program
 // it runs, and which file in the account's folder is its sign-in. Login kinds
-// (Claude and Antigravity) run under adjutant-acp and have their folders in
+// (Claude, Antigravity and Copilot) run under adjutant-acp and have their folders in
 // the login keeper's parent folder; the others, under adjutant-native, in the
 // auth keeper's.
 type AccountKind struct {
@@ -40,6 +40,7 @@ var NativeAccountKind = AccountKind{File: AuthTokenFile}
 var loginAccountKinds = []AccountKind{
 	{Harness: "agy", File: "antigravity-oauth-token", Login: true},
 	{Harness: "claude-agent-acp", File: ".credentials.json", Login: true},
+	{Harness: "copilot", File: "github-token", Login: true},
 }
 
 // AccountKindOf returns the kind of a candidate's profile, or false if Flow

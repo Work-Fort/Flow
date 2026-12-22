@@ -58,8 +58,8 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-openai-worker-image` | Deprecated: fallback for `--local-native-worker-image` when that is unset. |
 | `--local-worker-image` | Image of all other workers (`adjutant-acp`). |
 | `--local-model-credentials-file` | Model credentials copied into each worker. Switches agent providers off, see below. |
-| `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive), except Claude and Antigravity. |
-| `--local-login-keeper-dir` | The login keeper's folder on the host (`FLOW_LOCAL_LOGIN_KEEPER_DIR`), only for Claude and Antigravity accounts from Hive. Workers run the `--local-worker-image`. Must not be, or lie inside or around, `--local-auth-keeper-dir`. |
+| `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive), except Claude, Antigravity and Copilot. |
+| `--local-login-keeper-dir` | The login keeper's folder on the host (`FLOW_LOCAL_LOGIN_KEEPER_DIR`), only for Claude, Antigravity and Copilot accounts from Hive. Workers run the `--local-worker-image`. Must not be, or lie inside or around, `--local-auth-keeper-dir`. |
 
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
@@ -483,7 +483,7 @@ flow daemon --worker-runtime=local --local-auth-keeper-dir /home/me/.local/state
 This is the path **on the host**, because the engine does the mount. It is not a path inside Flow's own container. Flow
 asks the Hive at `--hive-url`, or else the seeded one. Without the setting, nothing changes.
 
-Claude and Antigravity accounts have a folder of their own, so that the programs of the login keeper cannot read the
+Claude, Antigravity and Copilot accounts have a folder of their own, so that the programs of the login keeper cannot read the
 ChatGPT sign-ins and API keys in the first one: `--local-login-keeper-dir` (`FLOW_LOCAL_LOGIN_KEEPER_DIR`). Each setting
 works without the other. An account whose setting is missing is skipped with a warning that names it, and Flow never
 looks in the other folder. The daemon refuses to start when both name the same folder, or one lies inside the other
@@ -496,23 +496,25 @@ looks in the other folder. The daemon refuses to start when both name the same f
   With neither, the work waits as `waiting_for_provider`. An item or instance that names an `agent_provider` always gets
   that one, and `"routing": false` in the `runtime` config turns accounts off for an instance.
 - **What Flow can deliver:** accounts with `credential_source: auth_share` whose `credential_ref` matches
-  `^[a-z0-9][a-z0-9._-]*$` and has at most 128 characters, and whose profile is one of these kinds. Others (also
-  Copilot, and any other harness) are skipped with a warning in the log.
+  `^[a-z0-9][a-z0-9._-]*$` and has at most 128 characters, and whose profile is one of these kinds. Others (any
+  other harness) are skipped with a warning in the log.
 
   | Kind | Runtime | Harness | Sign-in file in the folder | Parent folder | Worker image |
   |---|---|---|---|---|---|
   | ChatGPT and other native accounts | `adjutant-native` | any | `access-token` | `--local-auth-keeper-dir` | `--local-native-worker-image` |
   | Antigravity | `adjutant-acp` | `agy` | `antigravity-oauth-token` | `--local-login-keeper-dir` | `--local-worker-image` |
   | Claude | `adjutant-acp` | `claude-agent-acp` | `.credentials.json` | `--local-login-keeper-dir` | `--local-worker-image` |
+  | Copilot | `adjutant-acp` | `copilot` | `github-token` (the GitHub token on one line) | `--local-login-keeper-dir` | `--local-worker-image` |
 
   An account whose worker image is not set is skipped with a warning too, unless no other account is left: then the
   start fails and names the setting.
 
-  Claude and Antigravity workers get Hive's dispatch profile and `ADJUTANT_LOCAL_MODE=true`, but never
+  Claude, Antigravity and Copilot workers get Hive's dispatch profile and `ADJUTANT_LOCAL_MODE=true`, but never
   `ADJUTANT_ACP_MODE` (the profile decides) or the variables that would make the program write a sign-in of its own
   (`ADJUTANT_CLAUDE_CREDENTIALS_FILE`, `ADJUTANT_GEMINI_TOKEN_FILE`, ...), whatever an instance sets. The runner copies
   the sign-in file to a private folder, so the read-only mount is enough, and session records go to the worker's own
-  storage and never to the account's folder. Their keys are minted for `adjutant-acp`.
+  storage and never to the account's folder. Their keys are minted for `adjutant-acp`. Copilot accounts need an
+  Adjutant `v0.79.0` or later image, which reads `github-token` from the account's folder again at each new session.
 - **Only the chosen account's folder** is mounted, read-only, from `<folder>/<credential_ref>` to
   `/run/workfort-auth/<credential_ref>`, where `<folder>` is the parent folder for its kind. The keeper must replace the
   sign-in file inside it and never the folder, or running workers keep the old sign-in. Flow never reads the file, and
