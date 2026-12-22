@@ -231,7 +231,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 			_, p := active()
 			out := &checkOutput{}
-			out.Body.Allowed = authz.allows(p, flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups, External: authz.isExternalName(b.Subject)},
+			out.Body.Allowed = authz.allows(p, flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups, External: authz.isExternalName(b.Subject) || authz.isExternalName(b.Username)},
 				b.Capability, target, caller)
 			out.Body.EffectiveGroups = append([]string{}, p.EffectiveGroups(b.Subject, b.Username, b.Groups)...)
 			return out, nil
