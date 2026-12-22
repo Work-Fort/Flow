@@ -139,9 +139,7 @@ func decodeSharkfinStandardWebhook(body []byte, eventType string) (sharkfinWebho
 			ResponderType:     m.GetResponder().GetKind(),
 			SelectedIDs:       m.GetChoices(),
 			OtherText:         m.GetOtherText(),
-			// The Proto event has no source field yet; Sharkfin's JSON
-			// has it at the top level. Read it from metadata until then.
-			Source: m.GetMetadata().GetFields()["source"].GetStringValue(),
+			Source:            m.GetSource(),
 		}, nil
 	case sharkfinEventMessagePosted:
 		var m sharkfinv1.MessagePosted
