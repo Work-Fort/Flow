@@ -87,6 +87,7 @@ func resolveOIDCConfig(stored *domain.LocalSettings) flowauth.OIDCConfig {
 		GroupsClaim: viper.GetString("oidc-groups-claim"),
 		CACertPath:  viperTrimmed("oidc-ca-cert"),
 		CacheFile:   viperTrimmed("jwks-cache-file"),
+		AgentClaim:  viperTrimmed("oidc-agent-claim"),
 	}
 	switch {
 	case cfg.Issuer != "":

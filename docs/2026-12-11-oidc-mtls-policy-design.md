@@ -14,6 +14,8 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
 - Canonical identity resolves `preferred_username` first, then `sub` (falling back to `username`/`email` only if both are empty).
 - Coarse groups are read from the configured `groups` claim and merged with policy `"groups"`.
 
+- Additional issuers (`oidc-extra-issuers`), with prefixed subjects, usernames and groups, and the refusal of sign-ins under an agent's or service's name: see "Sign-in issuers and names" in the README.
+
 #### Refs-only audiences
 - `--oidc-refs-audiences` (env `FLOW_OIDC_REFS_AUDIENCES`) lists audiences whose tokens may call only `POST /v1/refs`; every other authenticated route, `/mcp` included, returns `403`.
 - The daemon refuses to start if an audience is also the client ID or listed in `--oidc-audiences`.

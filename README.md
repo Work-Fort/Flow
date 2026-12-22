@@ -1598,6 +1598,60 @@ assumed.
 With no policy file, no revision and no bootstrap admin, policy is inactive:
 authenticated callers have full access, as before, unless `--require-policy` is set.
 
+### Sign-in issuers and names
+
+`--oidc-issuer` and the other `--oidc-*` flags configure the main issuer, for internal people. More issuers, for
+outside people such as testers, go into `oidc-extra-issuers`: a list in the config file, or the same list as JSON in
+`FLOW_OIDC_EXTRA_ISSUERS` or `--oidc-extra-issuers`.
+
+```yaml
+oidc-extra-issuers:
+  - issuer: https://testers.example.com   # must equal the token's iss exactly
+    client_id: flow                       # this or audiences is required
+    # Optional, with their defaults:
+    # audiences: []
+    # jwks_url: ""                        # default: OIDC discovery
+    # jwks_cache_file: ""                 # a file of its own
+    # ca_cert: ""
+    # groups_claim: groups
+    # subject_prefix: "tester:"
+    # username_prefix: "t-"
+    # groups_prefix: "tester:"
+```
+
+A token goes to the issuer that its `iss` claim names; any other issuer is refused. For an additional issuer:
+
+- The subject becomes `tester:<sub>`, the username `t-<name>`, and every group `tester:<group>`. Policy rules match
+  those names: `t-bob`, `tester:<sub>`, `tester:*` (all its people) or `group:tester:<group>`.
+- Its people are never agents, services or bootstrap admins, whatever the token claims.
+- Only `policy:super_admin` may mint an API key for such a name or group.
+- Two additional issuers need different prefixes.
+- Flow does not start without an active policy, since everyone has full access then.
+- Nobody from the main issuer can sign in with a username or subject that starts with one of these prefixes, in any
+  case: they get `403`, as below, even if the token marks an agent.
+
+Before adding an issuer:
+
+1. **Review the rules for `*` (everyone).** They apply to its people too.
+2. **Do not rely on `team:<slug>` rules.** They match nobody in Flow today. Use `t-<name>`, `tester:*` or
+   `group:tester:<group>`, or list `t-<name>` in a policy group.
+3. **Set `--service-principals`**, for example `combine,sharkfin,hive`. Until then nothing keeps people from signing in
+   under a service's name; only agents are read from Hive.
+4. **Check agents and services that sign in through the main issuer under their own name.** Without the `type` claim
+   described below they get `403`. API keys and mTLS are not affected.
+
+Also rename main-issuer accounts whose username starts with `t-`, or choose another `username_prefix`.
+
+Nobody can sign in through OIDC under the name of an agent or service, because rules, gates and assignments match
+names. Such a sign-in gets `403` with the reason, and a `sign-in refused` log entry. Names are compared without regard
+to case against the agents in Hive's principal directory (reread about every minute), `--service-principals`
+(comma-separated; Hive does not list services) and Flow's own `bot_` and `system:` names. An API key under a person's
+own name is not a conflict. A main-issuer token may carry such a name if its `type` claim (`--oidc-agent-claim`) is
+`agent`, `service` or `bot`, so only administrators may be able to set that claim.
+
+If Hive's directory cannot be reached, Flow uses the last list it read. If it has none since it started, people can
+still sign in, unchecked against agent names, and Flow logs a warning. Sign-ins wait two seconds for Hive at most.
+
 ## Architecture
 
 See [docs/2026-04-03-flow-architecture-design.md](docs/2026-04-03-flow-architecture-design.md) for the full design document.

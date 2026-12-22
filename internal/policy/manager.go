@@ -59,6 +59,8 @@ type Caller struct {
 	Subject  string
 	Username string
 	Groups   []string
+	// External callers are never bootstrap admins.
+	External bool
 	// Offline marks direct database access (flow admin), which is trusted.
 	Offline bool
 }
@@ -340,7 +342,7 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 }
 
 func (m *Manager) can(p *Policy, c Caller, capability string) bool {
-	return IsBootstrapAdmin(m.bootstrap, c.Subject, c.Username) ||
+	return !c.External && IsBootstrapAdmin(m.bootstrap, c.Subject, c.Username) ||
 		p.Can(c.Subject, c.Username, c.Groups, capability, ProjectRef{}, ProjectRef{})
 }
 

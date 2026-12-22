@@ -237,3 +237,43 @@ func TestRequirePolicy(t *testing.T) {
 		t.Fatal("allowed although a policy is required")
 	}
 }
+
+// A bootstrap admin entry in an additional issuer's namespace gives its people
+// nothing, on any path that checks bootstrap admins.
+func TestExternalCallersAreNeverBootstrapAdmins(t *testing.T) {
+	ctx := context.Background()
+	external := []flowauth.Namespace{{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}}
+	service := func(pol policy.Provider) *AuthzService {
+		return NewAuthzService(nil, pol, "boss", "t-boss", "tester:boss").WithExternalNamespaces(external)
+	}
+	boss := flowauth.Identity{Subject: "sub-boss", Username: "boss"}
+	tester := flowauth.Identity{Subject: "tester:boss", Username: "t-boss", External: true}
+	authz := service(mustPolicy(t, `{"flow": [{"project": "*", "principals": ["t-named"], "capabilities": ["work_item:write"]}]}`))
+	required := service(nil).WithRequirePolicy(true)
+
+	for _, c := range []struct {
+		id   flowauth.Identity
+		want bool
+	}{{boss, true}, {tester, false}} {
+		idCtx := flowauth.ContextWithIdentity(ctx, c.id)
+		if err := authz.Authorize(idCtx, "project:read", policy.ProjectRef{}); (err == nil) != c.want {
+			t.Errorf("Authorize %s = %v, want allowed %v", c.id.Username, err, c.want)
+		}
+		if err := authz.AuthorizeAnywhere(idCtx, "agent:read"); (err == nil) != c.want {
+			t.Errorf("AuthorizeAnywhere %s = %v, want allowed %v", c.id.Username, err, c.want)
+		}
+		if err := authz.AuthorizeGateResponder(ctx, nil, c.id.Username, "ins"); (err == nil) != c.want {
+			t.Errorf("AuthorizeGateResponder %s = %v, want allowed %v", c.id.Username, err, c.want)
+		}
+		w := httptest.NewRecorder()
+		required.denyWithoutPolicy(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+			ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(idCtx))
+		if (w.Code == http.StatusOK) != c.want {
+			t.Errorf("denyWithoutPolicy %s = %d, want allowed %v", c.id.Username, w.Code, c.want)
+		}
+	}
+	// A rule that names a tester still counts for their gate card answers.
+	if err := authz.AuthorizeGateResponder(ctx, nil, "t-named", "ins"); err != nil {
+		t.Errorf("AuthorizeGateResponder t-named: %v", err)
+	}
+}

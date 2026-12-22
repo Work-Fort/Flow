@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
@@ -23,13 +24,41 @@ type AuthzService struct {
 	store     domain.Store
 	policy    policy.Provider
 	bootstrap []string
-	required  bool
+	// external are the namespaces of the additional OIDC issuers.
+	external []flowauth.Namespace
+	required bool
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
 // bootstrapAdmins hold every capability whatever the policy says.
 func NewAuthzService(store domain.Store, pol policy.Provider, bootstrapAdmins ...string) *AuthzService {
 	return &AuthzService{store: store, policy: pol, bootstrap: bootstrapAdmins}
+}
+
+// WithExternalNamespaces sets the namespaces of the additional OIDC issuers,
+// whose names GuardKeyIdentity protects. Returns a for chaining.
+func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzService {
+	a.external = ns
+	return a
+}
+
+// isExternalName reports whether name is in an additional issuer's namespace.
+func (a *AuthzService) isExternalName(name string) bool {
+	return ownedName(a.external, name)
+}
+
+func ownedName(external []flowauth.Namespace, name string) bool {
+	return slices.ContainsFunc(external, func(n flowauth.Namespace) bool { return n.OwnsName(name) })
+}
+
+// isBootstrapAdmin reports whether id is a bootstrap admin, which an external
+// caller never is.
+func (a *AuthzService) isBootstrapAdmin(id flowauth.Identity) bool {
+	return !id.External && policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username)
+}
+
+func (a *AuthzService) isExternalGroup(group string) bool {
+	return slices.ContainsFunc(a.external, func(n flowauth.Namespace) bool { return n.OwnsGroup(group) })
 }
 
 // WithRequirePolicy makes a missing policy deny everything except to bootstrap
@@ -77,7 +106,7 @@ func (a *AuthzService) denyWithoutPolicy(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.PolicyMissing() {
 			id, ok := flowauth.IdentityFromContext(r.Context())
-			if !ok || !policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) {
+			if !ok || !a.isBootstrapAdmin(id) {
 				writeJSONError(w, http.StatusForbidden, "no authorization policy is active, and this server requires one")
 				return
 			}
@@ -120,7 +149,7 @@ func (a *AuthzService) AuthorizeAnywhere(ctx context.Context, capability string)
 	if !ok {
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
-	if !policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) &&
+	if !a.isBootstrapAdmin(id) &&
 		!pol.CanAnywhere(id.Subject, id.Username, id.Groups, capability, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: principal %s lacks %s on every project", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
@@ -136,7 +165,7 @@ func (a *AuthzService) AuthorizeGateResponder(ctx context.Context, dir domain.Pr
 	if !a.PolicyActive() {
 		return nil
 	}
-	id := flowauth.Identity{Username: handle}
+	id := flowauth.Identity{Username: handle, External: a.isExternalName(handle)}
 	if dir != nil {
 		if list, err := dir.ListPrincipals(ctx); err != nil {
 			log.Warn("gate card responder checked without hive's directory", "responder", handle, "err", err)
@@ -165,7 +194,7 @@ func directorySubject(list []domain.Principal, username string) string {
 
 // allows decides a request under pol. Authorize and the policy dry-run share it.
 func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capability string, target, caller policy.ProjectRef) bool {
-	return policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) ||
+	return a.isBootstrapAdmin(id) ||
 		pol.Can(id.Subject, id.Username, id.Groups, capability, target, caller)
 }
 
@@ -177,6 +206,9 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 	pol := a.current()
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
 		return nil
+	}
+	if a.isExternalName(principal) || slices.ContainsFunc(groups, a.isExternalGroup) {
+		return fmt.Errorf("%w: a key for a person or group of an additional sign-in issuer requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
 	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
 		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)

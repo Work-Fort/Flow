@@ -15,6 +15,10 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 	// ErrInvalidToken indicates a malformed or unverified token.
 	ErrInvalidToken = errors.New("invalid token")
+	// ErrReservedName indicates a valid sign-in whose username or subject
+	// belongs to an agent or service, or to another issuer. Its message is
+	// shown to the caller.
+	ErrReservedName = errors.New("sign-in refused")
 )
 
 // RestrictedScopeRefs marks an identity that may only call POST /v1/refs.
@@ -26,12 +30,15 @@ const identityContextKey contextKey = iota
 
 // Identity represents an authenticated human, agent, bot, or service caller.
 type Identity struct {
-	Subject    string   `json:"subject"`
-	Username   string   `json:"username,omitempty"`
-	Name       string   `json:"name,omitempty"`
-	Project    string   `json:"project,omitempty"`
-	Groups     []string `json:"groups,omitempty"`
-	AuthMethod string   `json:"auth_method"` // "oidc", "mtls", or "key"
+	Subject  string   `json:"subject"`
+	Username string   `json:"username,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+	// Agent reports that a token of the main issuer marks its caller as an
+	// agent or service, which may therefore carry an agent's name.
+	Agent      bool   `json:"agent,omitempty"`
+	AuthMethod string `json:"auth_method"` // "oidc", "mtls", or "key"
 	// RestrictedScope is empty for full access. A non-empty value confines the
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`

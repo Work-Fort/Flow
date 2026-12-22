@@ -125,6 +125,9 @@ func NewCmd() *cobra.Command {
 	flags.String("oidc-refs-audiences", "", "Comma-separated OIDC audiences accepted only for POST /v1/refs")
 	flags.String("oidc-groups-claim", "groups", "OIDC JWT claim name for groups")
 	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
+	flags.String("oidc-agent-claim", "type", "Claim in --oidc-issuer tokens that marks the caller as an agent or service (value agent, service or bot); without it nobody can sign in under an agent's or service's name")
+	flags.String("oidc-extra-issuers", "", "JSON list of additional trusted issuers for outside people, kept apart from internal users by name prefixes (config file: a YAML list); needs an authorization policy")
+	flags.String("service-principals", "", "Comma-separated service names no person may sign in with (agents are read from Hive's directory)")
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
 
 	// Policy flags
@@ -187,7 +190,7 @@ func NewCmd() *cobra.Command {
 		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-native-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-auth-keeper-dir", "local-login-keeper-dir", "local-flow-url", "local-flow-key-scopes",
-		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
+		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "oidc-agent-claim", "oidc-extra-issuers", "service-principals", "jwks-cache-file",
 		"policy-file", "bootstrap-admin", "require-policy",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
@@ -432,8 +435,14 @@ func run() error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
+	oidcCfg := resolveOIDCConfig(localSettings)
+	extraIssuers, err := resolveExtraIssuers(viper.Get(extraIssuersKey), oidcCfg)
+	if err != nil {
+		return err
+	}
 	var oidcValidator flowauth.Validator
-	if oidcCfg := resolveOIDCConfig(localSettings); oidcCfg.Issuer != "" {
+	var externalNamespaces []flowauth.Namespace
+	if oidcCfg.Issuer != "" {
 		oidcCfg.Loops = loops
 		prov, err := flowauth.NewOIDCProvider(rootCtx, oidcCfg)
 		if err != nil {
@@ -441,6 +450,23 @@ func run() error {
 		}
 		defer prov.Close()
 		oidcValidator = prov
+		if len(extraIssuers) > 0 {
+			providers := []*flowauth.OIDCProvider{prov}
+			for _, cfg := range extraIssuers {
+				extra, err := flowauth.NewOIDCProvider(rootCtx, cfg)
+				if err != nil {
+					return fmt.Errorf("init additional oidc provider: %w", err)
+				}
+				defer extra.Close()
+				providers = append(providers, extra)
+				externalNamespaces = append(externalNamespaces, *cfg.Namespace)
+				log.Info("additional sign-in issuer trusted", "issuer", cfg.Issuer, "subject_prefix", cfg.Namespace.SubjectPrefix,
+					"username_prefix", cfg.Namespace.UsernamePrefix, "groups_prefix", cfg.Namespace.GroupsPrefix)
+			}
+			if oidcValidator, err = flowauth.NewMultiIssuer(providers...); err != nil {
+				return err
+			}
+		}
 	}
 
 	var policyReloader *policy.Reloader
@@ -457,6 +483,9 @@ func run() error {
 	}
 	if err := requireLocalPolicy(policyManager.Current() != nil); err != nil {
 		return err
+	}
+	if len(extraIssuers) > 0 && policyManager.Current() == nil {
+		return fmt.Errorf("refusing to start: --%s needs an authorization policy; without one every signed-in caller has full access (set --bootstrap-admin or --policy-file)", extraIssuersKey)
 	}
 
 	var mtlsCfg *flowauth.MTLSConfig
@@ -483,6 +512,10 @@ func run() error {
 		Port:          port,
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
+
+		ExternalNamespaces: externalNamespaces,
+		ServicePrincipals:  splitList(viper.GetString("service-principals")),
+
 		MTLSConfig:    mtlsCfg,
 		Policy:        policyManager,
 		RequirePolicy: viper.GetBool("require-policy"),

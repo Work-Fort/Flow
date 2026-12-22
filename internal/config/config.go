@@ -163,6 +163,9 @@ func InitViper() {
 	viper.SetDefault("oidc-refs-audiences", "")
 	viper.SetDefault("oidc-groups-claim", "groups")
 	viper.SetDefault("oidc-ca-cert", "")
+	viper.SetDefault("oidc-agent-claim", "type")
+	viper.SetDefault("oidc-extra-issuers", "")
+	viper.SetDefault("service-principals", "")
 	viper.SetDefault("jwks-cache-file", "")
 
 	// Policy defaults

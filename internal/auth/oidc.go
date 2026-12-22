@@ -50,6 +50,13 @@ type OIDCConfig struct {
 	CACertPath      string
 	CacheFile       string
 	RefreshInterval time.Duration
+	// AgentClaim is the claim that marks a caller as an agent or service, with
+	// the value "agent", "service" or "bot". Empty: no token does. It is
+	// ignored for an issuer with a Namespace.
+	AgentClaim string
+	// Namespace, when set, makes this an additional issuer: every name in its
+	// tokens is prefixed, and its callers are external people.
+	Namespace *Namespace
 	// Loops, when set, tracks the ticks of the background refresh.
 	Loops *liveness.Loops
 }
@@ -94,7 +101,11 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	if strings.TrimSpace(cfg.Issuer) == "" {
 		return nil, errors.New("oidc issuer is required")
 	}
-	cfg.Issuer = strings.TrimRight(cfg.Issuer, "/")
+	if cfg.Namespace == nil {
+		cfg.Issuer = strings.TrimRight(cfg.Issuer, "/")
+	} else if err := cfg.Namespace.validate(); err != nil {
+		return nil, fmt.Errorf("oidc issuer %s: %w", cfg.Issuer, err)
+	}
 	cfg.JWKSURL = strings.TrimSpace(cfg.JWKSURL)
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"
@@ -441,7 +452,7 @@ func (p *OIDCProvider) Validate(ctx context.Context, rawJWT string) (Identity, e
 	username := firstNonEmpty(preferredUsername, tok.Subject, claimUsername, email)
 	groups := extractStringSlice(claims[p.cfg.GroupsClaim])
 
-	return Identity{
+	id := Identity{
 		Subject:    tok.Subject,
 		Username:   username,
 		Name:       firstNonEmpty(name, username),
@@ -449,7 +460,17 @@ func (p *OIDCProvider) Validate(ctx context.Context, rawJWT string) (Identity, e
 		AuthMethod: "oidc",
 
 		RestrictedScope: restrictedScope,
-	}, nil
+	}
+	if p.cfg.Namespace != nil {
+		return p.cfg.Namespace.apply(id), nil
+	}
+	if p.cfg.AgentClaim != "" {
+		switch kind, _ := claims[p.cfg.AgentClaim].(string); kind {
+		case "agent", "service", "bot":
+			id.Agent = true
+		}
+	}
+	return id, nil
 }
 
 // audienceScope returns the restricted scope for a token with these audiences.
