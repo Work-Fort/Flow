@@ -1780,6 +1780,52 @@ off to 2 minutes): a stopped, deleted or missing VM ends the wait the same way.
 While Nexus can't be read, the worker keeps waiting. The next start is a fresh
 launch with a new spawn attempt.
 
+### Hold events (outgoing webhooks)
+
+Flow sends every hold state change to the services subscribed to it, such as
+Sharkfin (to update a hold card) and Hive. A new hold is `hold.accepted`, and
+each change of `state` after it is `hold.<state>` (`hold.holding`,
+`hold.quiesced`, `hold.partial`, `hold.paused_unconfirmed`, `hold.released`). A
+delivery update that changes no state sends nothing. The body is a Standard
+Webhooks envelope (`{"type", "timestamp", "data"}`) whose `data` is a
+`workfort.flow.v1.HoldEvent` in ProtoJSON: the hold after the change and
+`previous_state` (empty for `hold.accepted`). Like the hold, it carries no
+prompts and no secrets. To fill a card when it opens, read
+`GET /v1/holds?target=<kind>:<id>&active=true`.
+
+Subscribers are runtime-wide (there is nothing to configure per item), in
+Flow's config file:
+
+```yaml
+webhook-subscribers:
+  - id: sharkfin
+    url: https://sharkfin.example/api/v1/webhooks/flow
+    secret_file: /run/secrets/flow-sharkfin-webhook   # whsec_<base64>
+    events: ["hold.*"]          # exact type, prefix.* or *
+    principal: sharkfin
+```
+
+or in a YAML or JSON file with the same list given with
+`--webhook-subscribers-file` (it replaces the config file's list). Every field
+is required. When a policy is active, a subscriber only gets the events of
+targets its `principal` may read (`agent_control:read`). Flow refuses to start
+with an invalid subscriber or secret.
+
+Each request carries `webhook-id`, `webhook-timestamp` and `webhook-signature`
+(`v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">` with the subscriber's
+secret). Events wait in a durable outbox (SQLite or Postgres) and survive a
+restart. A 2xx answer delivers the event; anything else is tried again with the
+same `webhook-id` (receivers drop repeats), after `--webhook-retry-base` (5s),
+doubling up to `--webhook-retry-max` (10m). A hold's events reach each
+subscriber in order: the next one waits until the one before is delivered or
+given up. After `--webhook-max-age` (24h) Flow gives up on an event and audits
+it as `webhook_delivery_failed` (subscriber, `webhook-id`, type, attempts,
+last error; never the body).
+
+Delivered and given-up events stay in the outbox for `--webhook-retention`
+(default `168h`, 7 days, counted from the event) and are then deleted; Flow
+checks once an hour and at start. Pending events are never deleted.
+
 ## Authorization policy
 
 Policy (`groups` and `flow` capability rules) lives in Flow's database as

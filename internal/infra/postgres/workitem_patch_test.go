@@ -40,3 +40,7 @@ func TestHolds(t *testing.T) {
 func TestHoldDelivery(t *testing.T) {
 	storetest.RunHoldDelivery(t, openTestStore)
 }
+
+func TestWebhookOutbox(t *testing.T) {
+	storetest.RunWebhookOutbox(t, openTestStore)
+}
