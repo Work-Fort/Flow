@@ -53,6 +53,8 @@ type Service struct {
 	autoStart autoStartState
 	// advanceLocks: see lockItemAdvance.
 	advanceLocks [64]sync.Mutex
+	// holds: see hold_delivery.go.
+	holds holdState
 }
 
 // lockItemAdvance serializes, within this daemon, the auto-advance decisions

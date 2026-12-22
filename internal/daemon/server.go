@@ -346,6 +346,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Workers != nil {
 		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace)
+		if vm, ok := cfg.Workers.(workflow.HoldVM); ok { // holds reach the worker's Nexus VM
+			svc = svc.WithHoldVM(vm)
+		}
 		// On this service, so reconciliation shares the per-item queue.
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)

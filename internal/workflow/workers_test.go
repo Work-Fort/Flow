@@ -546,3 +546,28 @@ func TestWorkers_AllotHubURLDefaultAndOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkers_SpawnAttemptPerSpawn(t *testing.T) {
+	f := newWorkerFixture(t, `{}`, `{"combine_repo":"flow"}`, false)
+	f.transition(t, "trn_df_start")
+	f.transition(t, "trn_df_review")
+	f.transition(t, "trn_df_gate")
+	f.reject(t)
+	if len(f.launcher.spawns) != 2 {
+		t.Fatalf("spawns = %d, want 2", len(f.launcher.spawns))
+	}
+	first, second := f.launcher.spawns[0].Env[EnvSpawnAttemptID], f.launcher.spawns[1].Env[EnvSpawnAttemptID]
+	if first == "" || second == "" || first == second {
+		t.Fatalf("spawn attempts = %q, %q: want two different ones", first, second)
+	}
+	if _, ok := f.launcher.spawns[0].Env["NEXUS_VM_ID"]; ok {
+		t.Fatal("Flow must never set NEXUS_VM_ID")
+	}
+	a, err := f.store.GetHoldAttempt(context.Background(), domain.HoldTargetWorker, "wkr_wi_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.SpawnAttemptID != second || a.VMID != "vm-1" {
+		t.Fatalf("recorded attempt = %+v, want %s on vm-1", a, second)
+	}
+}

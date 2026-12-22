@@ -25,7 +25,8 @@ type CreateHoldInput struct {
 }
 
 // CreateHold records a hold in state accepted, or returns the target's open
-// hold and false. It does nothing else yet.
+// hold and false. A new hold carries the target's current attempt and is
+// delivered to the runner (which pulls it) and to Nexus in parallel.
 func (s *Service) CreateHold(ctx context.Context, in CreateHoldInput) (*domain.Hold, bool, error) {
 	if err := domain.ValidateHoldTarget(in.TargetKind, in.TargetID); err != nil {
 		return nil, false, err
@@ -40,12 +41,16 @@ func (s *Service) CreateHold(ctx context.Context, in CreateHoldInput) (*domain.H
 		Actor: in.Actor, Delegate: in.Delegate, Reason: reason, Origin: domain.HoldOriginFlow,
 		CreatedAt: now, UpdatedAt: now,
 	}
+	if a, err := s.CurrentHoldAttempt(ctx, in.TargetKind, in.TargetID); err == nil {
+		h.AttemptID = a.Key()
+	}
 	stored, created, err := s.store.CreateHold(ctx, h)
 	if err != nil {
 		return nil, false, err
 	}
 	if created {
 		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldCreated, stored, in.Actor, in.Delegate, ""), stored)
+		go s.deliverHold(stored)
 	}
 	return stored, created, nil
 }
@@ -71,11 +76,26 @@ func (s *Service) ActiveHold(ctx context.Context, kind, id string) (*domain.Hold
 }
 
 // ReleaseHold releases a hold of the given generation. A stale generation or
-// a released hold is a *domain.HoldConflictError.
+// a released hold is a *domain.HoldConflictError. The Nexus VM hold is
+// released too, without a thaw. A hold of origin "nexus" stays open until
+// Nexus reports it released.
 func (s *Service) ReleaseHold(ctx context.Context, id string, generation uint32, by, delegate domain.HoldActor) (*domain.Hold, error) {
 	before, err := s.store.GetHold(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if before.Origin == domain.HoldOriginNexus {
+		if before.Generation != generation {
+			return nil, &domain.HoldConflictError{Code: domain.HoldConflictStaleGeneration, Hold: before}
+		}
+		if !before.Open() {
+			return nil, &domain.HoldConflictError{Code: domain.HoldConflictAlreadyReleased, Hold: before}
+		}
+		if err := s.releaseNexusVM(ctx, before); err != nil {
+			return nil, fmt.Errorf("release the Nexus VM hold: %w", err)
+		}
+		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldUpdated, before, by, delegate, before.State), before)
+		return before, nil
 	}
 	h, err := s.store.ReleaseHold(ctx, id, generation, by, delegate, time.Now())
 	if err != nil {
@@ -83,6 +103,14 @@ func (s *Service) ReleaseHold(ctx context.Context, id string, generation uint32,
 	}
 	s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldReleased, h, by, delegate, before.State), h)
 	s.holdReleased(h)
+	s.notifyHold(h)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.releaseNexusVM(ctx, h); err != nil {
+			log.Warn("hold: release nexus VM hold", "hold", h.ID, "err", err)
+		}
+	}()
 	return h, nil
 }
 

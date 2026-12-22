@@ -266,6 +266,7 @@ func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 // launchWorker starts a worker and returns the spec it runs with, which for
 // HiveAccounts is only known afterwards.
 func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, domain.WorkerSpec, error) {
+	spec = withSpawnAttempt(spec)
 	spec, trace := s.beginTrace(ctx, spec)
 	h, used, err := s.launchTraced(ctx, spec, trace)
 	s.settleTrace(ctx, trace, used, err)
@@ -284,7 +285,7 @@ func (s *Service) launchTraced(ctx context.Context, spec domain.WorkerSpec, trac
 	h, used, err := al.SpawnWorkerWithAccount(ctx, spec, func(ctx context.Context) ([]domain.WorkerSpec, error) {
 		specs, err := s.workerChoices(ctx, spec)
 		for i := range specs {
-			specs[i] = trace.apply(specs[i])
+			specs[i] = trace.apply(withAttemptOf(specs[i], spec))
 		}
 		return specs, err
 	})

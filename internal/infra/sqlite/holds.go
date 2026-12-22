@@ -142,3 +142,80 @@ func (s *Store) ReleaseHold(ctx context.Context, id string, generation uint32, b
 	}
 	return nil, &domain.HoldConflictError{Code: domain.HoldConflictStaleGeneration, Hold: h}
 }
+
+// UpdateHold implements domain.HoldStore. It compares the stored state and
+// deliveries, so a concurrent update makes it read the hold again.
+func (s *Store) UpdateHold(ctx context.Context, id string, generation uint32, fn func(*domain.Hold) (bool, error)) (*domain.Hold, error) {
+	for range 8 {
+		h, err := s.GetHold(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if h.Generation != generation {
+			return nil, &domain.HoldConflictError{Code: domain.HoldConflictStaleGeneration, Hold: h}
+		}
+		if !h.Open() {
+			return nil, &domain.HoldConflictError{Code: domain.HoldConflictAlreadyReleased, Hold: h}
+		}
+		oldState, oldRunner, oldVM, oldAttempt := h.State, holdJSON(h.Runner), holdJSON(h.VM), h.AttemptID
+		changed, err := fn(h)
+		if err != nil || !changed {
+			return h, err
+		}
+		h.UpdatedAt = domain.NormalizeTimestamp(h.UpdatedAt)
+		res, err := s.db.ExecContext(ctx, `UPDATE holds SET state = $1, runner_delivery = $2, vm_delivery = $3,
+			attempt_id = $4, updated_at = $5
+			WHERE id = $6 AND generation = $7 AND state = $8 AND runner_delivery = $9 AND vm_delivery = $10 AND attempt_id = $11`,
+			h.State, holdJSON(h.Runner), holdJSON(h.VM), h.AttemptID, h.UpdatedAt,
+			id, int64(generation), oldState, oldRunner, oldVM, oldAttempt)
+		if err != nil {
+			return nil, fmt.Errorf("update hold: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, fmt.Errorf("update hold: %w", err)
+		} else if n == 1 {
+			return s.GetHold(ctx, id)
+		}
+	}
+	return nil, fmt.Errorf("update hold: %w", domain.ErrInvalidState)
+}
+
+// PutHoldAttempt implements domain.HoldAttemptStore.
+func (s *Store) PutHoldAttempt(ctx context.Context, a domain.HoldAttempt) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO hold_attempts (target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (target_kind, target_id) DO UPDATE SET spawn_attempt_id = excluded.spawn_attempt_id,
+			vm_id = excluded.vm_id, incarnation_id = excluded.incarnation_id, updated_at = excluded.updated_at`,
+		a.TargetKind, a.TargetID, a.SpawnAttemptID, a.VMID, a.IncarnationID, domain.NormalizeTimestamp(a.UpdatedAt))
+	if err != nil {
+		return fmt.Errorf("put hold attempt: %w", err)
+	}
+	return nil
+}
+
+func getHoldAttempt(ctx context.Context, db queryer, where string, args ...any) (*domain.HoldAttempt, error) {
+	var a domain.HoldAttempt
+	err := db.QueryRowContext(ctx, `SELECT target_kind, target_id, spawn_attempt_id, vm_id, incarnation_id, updated_at
+		FROM hold_attempts WHERE `+where, args...).Scan(&a.TargetKind, &a.TargetID, &a.SpawnAttemptID, &a.VMID, &a.IncarnationID, &a.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: hold attempt", domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get hold attempt: %w", err)
+	}
+	a.UpdatedAt = a.UpdatedAt.UTC()
+	return &a, nil
+}
+
+// GetHoldAttempt implements domain.HoldAttemptStore.
+func (s *Store) GetHoldAttempt(ctx context.Context, kind, id string) (*domain.HoldAttempt, error) {
+	return getHoldAttempt(ctx, s.db, `target_kind = $1 AND target_id = $2`, kind, id)
+}
+
+// HoldAttemptByVM implements domain.HoldAttemptStore.
+func (s *Store) HoldAttemptByVM(ctx context.Context, vmID string) (*domain.HoldAttempt, error) {
+	if vmID == "" {
+		return nil, fmt.Errorf("%w: hold attempt", domain.ErrNotFound)
+	}
+	return getHoldAttempt(ctx, s.db, `vm_id = $1 ORDER BY updated_at DESC LIMIT 1`, vmID)
+}

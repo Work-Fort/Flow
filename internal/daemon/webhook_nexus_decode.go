@@ -2,8 +2,13 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/charmbracelet/log"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
@@ -75,4 +80,32 @@ func decodeNexusJobEvent(body []byte) (eventType string, data workflow.NexusEven
 		}
 	}
 	return env.Type, data, true, nil
+}
+
+// handleNexusHoldEvent applies a Nexus VM hold webhook (vm.held, vm.paused,
+// vm.released). handled is false for any other event; ok is false when it
+// already answered with an error.
+func handleNexusHoldEvent(ctx context.Context, w http.ResponseWriter, svc *workflow.Service, body []byte, webhookID string) (handled, ok bool) {
+	var env struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return false, false
+	}
+	event, isVM := strings.CutPrefix(env.Type, "vm.")
+	if !isVM || (event != "held" && event != "paused" && event != "released") {
+		return false, false
+	}
+	var ev nexusv1.VmEvent
+	if len(env.Data) == 0 || wire.Unmarshal(env.Data, &ev) != nil || ev.GetHold() == nil {
+		writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus VM hold event")
+		return true, false
+	}
+	if _, err := svc.NexusHoldEvent(ctx, ev.GetVmId(), event, ev.GetHold()); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		log.Error("nexus webhook: hold event not applied", "webhook_id", webhookID, "type", env.Type, "err", err)
+		writeNexusWebhookError(w, http.StatusInternalServerError, "event not stored")
+		return true, false
+	}
+	return true, true
 }
