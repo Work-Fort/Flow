@@ -35,6 +35,9 @@ type Identity struct {
 	// RestrictedScope is empty for full access. A non-empty value confines the
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`
+	// External marks a caller signed in by an additional OIDC issuer, such as
+	// an outside tester: never one of the team, whatever the token claims.
+	External bool `json:"external,omitempty"`
 }
 
 // CanonicalName returns the preferred canonical identifier for the caller

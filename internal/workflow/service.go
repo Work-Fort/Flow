@@ -35,6 +35,8 @@ type Service struct {
 	defaultNotifyChannel string
 	// principals: see WithPrincipals.
 	principals domain.PrincipalDirectory
+	// gateCardAuthz: see WithGateCardAuthorizer.
+	gateCardAuthz GateCardAuthorizer
 	// media: see WithMedia.
 	media *MediaConfig
 	// metrics: see WithMetrics.

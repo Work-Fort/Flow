@@ -129,6 +129,7 @@ func NewCmd() *cobra.Command {
 
 	// Policy flags
 	flags.String("policy-file", "", "Path to HuJSON authorization policy file")
+	flags.Bool("require-policy", false, "Deny everything except to bootstrap admins while no policy is active, instead of allowing everything (or set FLOW_REQUIRE_POLICY)")
 	flags.String("bootstrap-admin", "", "Comma-separated principals that always hold every capability (env FLOW_BOOTSTRAP_ADMIN)")
 
 	// Dedicated mTLS listener flags
@@ -187,7 +188,7 @@ func NewCmd() *cobra.Command {
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-auth-keeper-dir", "local-login-keeper-dir", "local-flow-url", "local-flow-key-scopes",
 		"oidc-issuer", "oidc-jwks-url", "oidc-client-id", "oidc-audiences", "oidc-refs-audiences", "oidc-groups-claim", "oidc-ca-cert", "jwks-cache-file",
-		"policy-file", "bootstrap-admin",
+		"policy-file", "bootstrap-admin", "require-policy",
 		"mtls-addr", "mtls-cert", "mtls-key", "mtls-client-ca", "mtls-san-suffix",
 		"audit-retention-interval", "audit-sink-file",
 		"audit-s3-endpoint", "audit-s3-bucket", "audit-s3-prefix", "audit-s3-region",
@@ -484,6 +485,7 @@ func run() error {
 		OIDCValidator: oidcValidator,
 		MTLSConfig:    mtlsCfg,
 		Policy:        policyManager,
+		RequirePolicy: viper.GetBool("require-policy"),
 		ServiceToken:  serviceToken,
 		PylonURL:      pylonURL,
 		PylonServices: flowDaemon.PylonServices{

@@ -31,6 +31,10 @@ func NewCmd() *cobra.Command {
 			}
 			fmt.Printf("policy OK: %s (%d groups, %d flow rules)\n", args[0], len(pol.Groups), len(pol.Flow))
 
+			for _, w := range pol.WildcardWarnings() {
+				fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s\n", w)
+			}
+
 			if len(args) == 2 {
 				results, err := internalpolicy.RunTestsFile(pol, args[1])
 				if err != nil {

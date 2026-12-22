@@ -33,11 +33,11 @@ func registerPrincipalRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		Method:      http.MethodGet,
 		Path:        "/v1/principals",
 		Summary:     "List the people and agents of the Hive principal directory",
-		Description: "Any authenticated caller may list them, for example to pick an assignee. Without Hive the list is empty and available is false.",
+		Description: "Needs agent:read on at least one project. Used, for example, to pick an assignee. Without Hive the list is empty and available is false.",
 		Tags:        []string{"Principals"},
 	}, func(ctx context.Context, input *ListPrincipalsInput) (*ListPrincipalsOutput, error) {
-		if err := requireIdentity(ctx, authz); err != nil {
-			return nil, err
+		if err := authz.AuthorizeAnywhere(ctx, "agent:read"); err != nil {
+			return nil, humaAuthzErr(err)
 		}
 		out := &ListPrincipalsOutput{}
 		out.Body.Principals = []domain.Principal{}
