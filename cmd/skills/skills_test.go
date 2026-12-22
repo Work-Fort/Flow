@@ -21,11 +21,11 @@ func TestSkills_ListAndShow(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("decode skills list: %v", err)
 	}
-	if len(got) != 4 {
-		t.Fatalf("want 4 embedded skills, got %d (%+v)", len(got), got)
+	if len(got) != 5 {
+		t.Fatalf("want 5 embedded skills, got %d (%+v)", len(got), got)
 	}
 
-	for _, name := range []string{"flow-cli", "flow-access", "flow-nexus-jobs", "flow-sdlc"} {
+	for _, name := range []string{"flow-cli", "flow-access", "flow-nexus-jobs", "flow-sdlc", "flow-web-bundles"} {
 		out.Reset()
 		c := NewCmd()
 		c.SetOut(&out)

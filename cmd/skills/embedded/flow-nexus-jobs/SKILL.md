@@ -5,7 +5,7 @@ description: Run Nexus jobs (builds, renders, other batch work) as Flow work ite
 
 # Nexus Jobs as Work Items
 
-A work item can run a Nexus job: Flow submits the job when the item takes a transition, the item waits while the job runs, and Flow moves it on when the job ends. Artifacts and the result are posted to chat. The example below renders voice takes from a script with a Nexus build profile; change the names to yours.
+A work item can run a Nexus job: Flow submits the job when the item takes a transition, the item waits while the job runs, and Flow moves it on when the job ends. Artifacts and the result are posted to chat. The example below renders voice takes from a script with a Nexus build profile; change the names to yours. To build a web app and release it after an approval, see `flow skills show flow-web-bundles`.
 
 ## Plain job run or worker item?
 
