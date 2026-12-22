@@ -15,6 +15,9 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 	// ErrInvalidToken indicates a malformed or unverified token.
 	ErrInvalidToken = errors.New("invalid token")
+	// ErrReservedName indicates a valid sign-in whose username or subject
+	// belongs to an agent or service. Its message is shown to the caller.
+	ErrReservedName = errors.New("sign-in refused")
 )
 
 // RestrictedScopeRefs marks an identity that may only call POST /v1/refs.
@@ -35,6 +38,12 @@ type Identity struct {
 	// RestrictedScope is empty for full access. A non-empty value confines the
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`
+	// External marks a person from an additional OIDC issuer (see Namespace).
+	// They get rights from policy rules only, never as a bootstrap admin.
+	External bool `json:"external,omitempty"`
+	// Agent reports that a token of the main issuer marks its caller as an
+	// agent or service, which may therefore carry an agent's name.
+	Agent bool `json:"agent,omitempty"`
 }
 
 // CanonicalName returns the preferred canonical identifier for the caller

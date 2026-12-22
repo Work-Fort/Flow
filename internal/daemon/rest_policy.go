@@ -79,7 +79,7 @@ func revisionResponse(r *domain.PolicyRevision) policyRevisionResponse {
 func policyChange(ctx context.Context, source, comment string, expected *int64) policy.Change {
 	c := policy.Change{Source: source, Comment: comment, Expected: expected}
 	if id, ok := flowauth.IdentityFromContext(ctx); ok {
-		c.Caller = policy.Caller{Name: id.CanonicalName(), Subject: id.Subject, Username: id.Username, Groups: id.Groups}
+		c.Caller = policy.Caller{Name: id.CanonicalName(), Subject: id.Subject, Username: id.Username, Groups: id.Groups, External: id.External}
 	}
 	return c
 }
@@ -231,7 +231,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 			_, p := active()
 			out := &checkOutput{}
-			out.Body.Allowed = authz.allows(p, flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups},
+			out.Body.Allowed = authz.allows(p, flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups, External: authz.isExternalName(b.Subject)},
 				b.Capability, target, caller)
 			out.Body.EffectiveGroups = append([]string{}, p.EffectiveGroups(b.Subject, b.Username, b.Groups)...)
 			return out, nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,12 +22,30 @@ type AuthzService struct {
 	store     domain.Store
 	policy    policy.Provider
 	bootstrap []string
+	// external are the namespaces of the additional OIDC issuers.
+	external []flowauth.Namespace
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
 // bootstrapAdmins hold every capability whatever the policy says.
 func NewAuthzService(store domain.Store, pol policy.Provider, bootstrapAdmins ...string) *AuthzService {
 	return &AuthzService{store: store, policy: pol, bootstrap: bootstrapAdmins}
+}
+
+// WithExternalNamespaces sets the namespaces of the additional OIDC issuers,
+// whose names GuardKeyIdentity protects. Returns a for chaining.
+func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzService {
+	a.external = ns
+	return a
+}
+
+// isExternalName reports whether name is in an additional issuer's namespace.
+func (a *AuthzService) isExternalName(name string) bool {
+	return slices.ContainsFunc(a.external, func(n flowauth.Namespace) bool { return n.OwnsName(name) })
+}
+
+func (a *AuthzService) isExternalGroup(group string) bool {
+	return slices.ContainsFunc(a.external, func(n flowauth.Namespace) bool { return n.OwnsGroup(group) })
 }
 
 func (a *AuthzService) current() *policy.Policy {
@@ -61,7 +80,7 @@ func (a *AuthzService) Authorize(ctx context.Context, capability string, target 
 
 // allows decides a request under pol. Authorize and the policy dry-run share it.
 func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capability string, target, caller policy.ProjectRef) bool {
-	return policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) ||
+	return !id.External && policy.IsBootstrapAdmin(a.bootstrap, id.Subject, id.Username) ||
 		pol.Can(id.Subject, id.Username, id.Groups, capability, target, caller)
 }
 
@@ -73,6 +92,9 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 	pol := a.current()
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
 		return nil
+	}
+	if a.isExternalName(principal) || slices.ContainsFunc(groups, a.isExternalGroup) {
+		return fmt.Errorf("%w: a key for a person or group of an additional sign-in issuer requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
 	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
 		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)

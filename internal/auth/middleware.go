@@ -3,6 +3,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -64,6 +65,11 @@ func NewMiddleware(opts MiddlewareOptions) func(http.Handler) http.Handler {
 				return
 			}
 			id, err := opts.JWTValidator.Validate(r.Context(), token)
+			if errors.Is(err, ErrReservedName) {
+				// Not 401: signing in again would not help.
+				writeAuthError(w, http.StatusForbidden, err.Error())
+				return
+			}
 			if err != nil {
 				writeAuthError(w, http.StatusUnauthorized, "invalid token")
 				return

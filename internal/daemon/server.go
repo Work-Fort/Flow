@@ -48,7 +48,15 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
-	MTLSConfig    *flowauth.MTLSConfig
+	// ExternalNamespaces are those of the additional issuers OIDCValidator
+	// trusts.
+	ExternalNamespaces []flowauth.Namespace
+	// ServicePrincipals are names no person may sign in with, besides those of
+	// the agents in Hive's directory.
+	ServicePrincipals []string
+	MTLSConfig        *flowauth.MTLSConfig
+	// reserved is set by NewServers; buildMux gives it Hive's directory.
+	reserved *reservedNames
 	// Policy is a *policy.Manager in the daemon, which also enables the
 	// /v1/policy routes.
 	Policy        policy.Provider
@@ -323,6 +331,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if principals != nil {
 		svc = svc.WithPrincipals(principals)
 	}
+	cfg.reserved.setDirectory(principals)
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
@@ -408,6 +417,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		authz = NewAuthzService(cfg.Store, mgr, mgr.BootstrapAdmins()...)
 		registerPolicyRoutes(api, cfg.Store, mgr, authz)
 	}
+	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
 
 	registerTemplateRoutes(api, cfg.Store, authz)
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
@@ -546,6 +556,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		ExternalNamespaces:      cfg.ExternalNamespaces,
+		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,
 		RequireAuth:             cfg.RequireAuth,
 		ServiceToken:            cfg.ServiceToken,
@@ -590,6 +602,10 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
+	if cfg.OIDCValidator != nil {
+		cfg.reserved = newReservedNames(cfg.ServicePrincipals)
+		cfg.OIDCValidator = &signInGuard{next: cfg.OIDCValidator, names: cfg.reserved}
+	}
 	mux, sch, _, scheduleSvc, err := buildMux(cfg)
 	if err != nil {
 		return nil, nil, nil, err

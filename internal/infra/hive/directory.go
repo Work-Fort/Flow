@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
@@ -35,6 +37,7 @@ type Directory struct {
 	hasCache  bool
 	etag      string
 	fetchedAt time.Time
+	warnedAt  time.Time
 }
 
 // NewDirectory returns a Directory using the Hive connection settings cfg
@@ -71,6 +74,7 @@ func (d *Directory) ListPrincipals(ctx context.Context) ([]domain.Principal, err
 	status, respHeader, body, err := d.client.GetWithStatus(ctx, directoryPath, header)
 	if err != nil {
 		if d.hasCache {
+			d.warnStale(err)
 			return slices.Clone(d.cached), nil
 		}
 		return nil, err
@@ -83,6 +87,7 @@ func (d *Directory) ListPrincipals(ctx context.Context) ([]domain.Principal, err
 	default:
 		statusErr := d.client.StatusError(directoryPath, status, body)
 		if d.hasCache && status >= 500 {
+			d.warnStale(statusErr)
 			return slices.Clone(d.cached), nil
 		}
 		return nil, statusErr
@@ -96,6 +101,15 @@ func (d *Directory) ListPrincipals(ctx context.Context) ([]domain.Principal, err
 	}
 	d.cached, d.hasCache, d.etag, d.fetchedAt = principals, true, etag, d.now()
 	return slices.Clone(principals), nil
+}
+
+// warnStale logs, at most once per TTL, that an old copy is served.
+func (d *Directory) warnStale(err error) {
+	if d.now().Sub(d.warnedAt) < d.ttl {
+		return
+	}
+	d.warnedAt = d.now()
+	log.Warn("hive principal directory unavailable, using the last copy", "age", d.now().Sub(d.fetchedAt).Round(time.Second), "err", err)
 }
 
 // directoryEntry is a principal as Hive sends it. Teams may be a list of

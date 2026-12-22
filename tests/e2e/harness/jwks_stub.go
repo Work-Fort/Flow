@@ -22,8 +22,18 @@ type JWKSStub struct {
 	srv            *http.Server
 	signJWT        func(id, username, displayName string, groups []string) string
 	signExpiredJWT func(id, username, displayName string) string
+	signClaims     func(claims map[string]any) string
 	signAudience   func(id, username, audience string, groups []string) string
 }
+
+// SignClaims signs a 1-hour token with exactly the given claims, which override
+// the defaults for iss (this stub), iat and exp.
+func (s *JWKSStub) SignClaims(claims map[string]any) string {
+	return s.signClaims(claims)
+}
+
+// Issuer returns the stub's issuer URL.
+func (s *JWKSStub) Issuer() string { return "http://" + s.Addr }
 
 // SignJWTForAudience produces a 1-hour OIDC token for the given audience.
 func (s *JWKSStub) SignJWTForAudience(id, username, audience string, groups []string) string {
@@ -130,6 +140,24 @@ func StartJWKSStub() *JWKSStub {
 	}
 	stub.signAudience = func(id, username, audience string, groups []string) string {
 		return sign(id, username, username, audience, groups)
+	}
+
+	stub.signClaims = func(claims map[string]any) string {
+		now := time.Now()
+		tok, err := jwt.NewBuilder().Issuer(issuer).IssuedAt(now).Expiration(now.Add(time.Hour)).Build()
+		if err != nil {
+			panic(fmt.Sprintf("jwks_stub: build JWT: %v", err))
+		}
+		for k, v := range claims {
+			if err := tok.Set(k, v); err != nil {
+				panic(fmt.Sprintf("jwks_stub: set claim %s: %v", k, err))
+			}
+		}
+		signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256, privJWK))
+		if err != nil {
+			panic(fmt.Sprintf("jwks_stub: sign JWT: %v", err))
+		}
+		return string(signed)
 	}
 
 	stub.signExpiredJWT = func(id, username, displayName string) string {
