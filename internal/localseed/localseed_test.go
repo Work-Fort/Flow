@@ -116,6 +116,8 @@ func TestLoadValid(t *testing.T) {
 		{"local-worker-wi-1", "", policy.CapProviderManage, false},
 		{"svc", "svc", policy.CapProviderRead, true},
 		{"svc", "svc", policy.CapProviderManage, false},
+		{"svc", "svc", policy.CapWebhookReceiveSharkfin, true},
+		{"svc", "svc", policy.CapWebhookReceive, false},
 		{"svc", "svc", policy.CapPolicyOperate, false},
 		{"svc", "svc", policy.CapPolicySuperAdmin, false},
 		{"idle", "idle", "instance:write", true},

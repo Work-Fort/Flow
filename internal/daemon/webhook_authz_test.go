@@ -24,55 +24,53 @@ func TestWebhookAuthz(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "policy.hujson")
 	if err := os.WriteFile(path, []byte(`{"flow": [
-		{"project": "*", "principals": ["new", "both"], "capabilities": ["webhook:receive:sharkfin"]},
-		{"project": "*", "principals": ["old", "old2", "both"], "capabilities": ["webhook:receive"]},
-		{"project": "*", "principals": ["other"], "capabilities": ["webhook:receive:combine"]},
+		{"project": "*", "principals": ["sharkfin", "both"], "capabilities": ["webhook:receive:sharkfin"]},
+		{"id": "old-rule", "project": "*", "principals": ["plain", "both"], "capabilities": ["webhook:receive"]},
+		{"project": "*", "principals": ["combine"], "capabilities": ["webhook:receive:combine"]},
 		{"project": "*", "principals": ["all"], "capabilities": ["*"]}
 	]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A policy that names the deprecated capability loads, with one warning.
 	pol, err := policy.NewReloader(t.Context(), path, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := logs.String(); strings.Count(got, "deprecated capability") != 1 || !strings.Contains(got, "old-rule") {
+		t.Errorf("want one warning about old-rule, got: %s", got)
+	}
+
 	authz := NewAuthzService(nil, pol)
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	withLegacy := withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, policy.CapWebhookReceive, ok)
-	strict := withWebhookAuthz(authz, policy.CapWebhookReceiveCombine, "", ok)
+	sharkfin := withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, ok)
+	combine := withWebhookAuthz(authz, policy.CapWebhookReceiveCombine, ok)
 
 	for _, c := range []struct {
-		caller                   string
-		legacyRoute, strictRoute int
-		warnings                 int
+		caller            string
+		sharkfin, combine int
 	}{
-		{"new", http.StatusNoContent, http.StatusForbidden, 0},
-		{"both", http.StatusNoContent, http.StatusForbidden, 0},
-		{"old", http.StatusNoContent, http.StatusForbidden, 1},
-		{"old2", http.StatusNoContent, http.StatusForbidden, 1},
-		{"other", http.StatusForbidden, http.StatusNoContent, 0},
-		{"all", http.StatusNoContent, http.StatusNoContent, 0},
-		{"nobody", http.StatusForbidden, http.StatusForbidden, 0},
-		{"", http.StatusForbidden, http.StatusForbidden, 0}, // not signed in
+		{"sharkfin", http.StatusNoContent, http.StatusForbidden},
+		{"both", http.StatusNoContent, http.StatusForbidden},
+		{"plain", http.StatusForbidden, http.StatusForbidden},
+		{"combine", http.StatusForbidden, http.StatusNoContent},
+		{"all", http.StatusNoContent, http.StatusNoContent},
+		{"nobody", http.StatusForbidden, http.StatusForbidden},
+		{"", http.StatusForbidden, http.StatusForbidden}, // not signed in
 	} {
-		logs.Reset()
-		for range 2 {
-			for _, route := range []struct {
-				h    http.Handler
-				want int
-			}{{withLegacy, c.legacyRoute}, {strict, c.strictRoute}} {
-				r := httptest.NewRequest(http.MethodPost, "/hook", nil)
-				if c.caller != "" {
-					r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Username: c.caller}))
-				}
-				w := httptest.NewRecorder()
-				route.h.ServeHTTP(w, r)
-				if w.Code != route.want {
-					t.Errorf("%q: status = %d, want %d", c.caller, w.Code, route.want)
-				}
+		for _, route := range []struct {
+			name string
+			h    http.Handler
+			want int
+		}{{"sharkfin", sharkfin, c.sharkfin}, {"combine", combine, c.combine}} {
+			r := httptest.NewRequest(http.MethodPost, "/hook", nil)
+			if c.caller != "" {
+				r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Username: c.caller}))
 			}
-		}
-		if got := strings.Count(logs.String(), "deprecated capability"); got != c.warnings {
-			t.Errorf("%q: %d warnings, want %d: %s", c.caller, got, c.warnings, logs.String())
+			w := httptest.NewRecorder()
+			route.h.ServeHTTP(w, r)
+			if w.Code != route.want {
+				t.Errorf("%q on %s: status = %d, want %d", c.caller, route.name, w.Code, route.want)
+			}
 		}
 	}
 }

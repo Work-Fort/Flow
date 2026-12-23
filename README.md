@@ -2150,8 +2150,9 @@ While a policy is active, each source needs its own capability to deliver webhoo
 | `POST /v1/webhooks/sharkfin` | `webhook:receive:sharkfin` |
 | `POST /v1/webhooks/combine` | `webhook:receive:combine` |
 
-Plain `webhook:receive` is deprecated. For now the Sharkfin route still accepts it, and logs a warning once per
-caller; the Combine route does not. A policy created from an older seed file lists the capabilities of `admin`
+Plain `webhook:receive` is deprecated and gives nothing: no route accepts it. Before you upgrade, give Sharkfin
+`webhook:receive:sharkfin`, or its events, including answers to gate cards, get 403. Policies that still name
+`webhook:receive` load, and each such rule is logged as a warning. A policy created from an older seed file lists the capabilities of `admin`
 identities one by one, so add the new ones there if such an identity delivers webhooks.
 
 ### Shared policy API
