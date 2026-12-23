@@ -16,6 +16,7 @@ import (
 // fakeStore is a minimal in-memory store for dispatcher tests.
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
+	domain.PendingWakeStore
 	domain.PolicyStore        // unused
 	domain.HoldStore          // unused
 	domain.LocalSeedStore     // unused

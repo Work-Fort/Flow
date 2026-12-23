@@ -147,6 +147,22 @@ type FakeSharkfin struct {
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
 	MaxUploadBytes int64
 	refuseMedia    bool
+	reactions      []string
+	wakeEvents     chan string // JSON of offline_mention events
+}
+
+// Mention sends the wake event of a message in channel that mentions the
+// offline agent target. It waits in a queue until Flow follows the stream.
+func (s *FakeSharkfin) Mention(target, channel string, seq int) {
+	b, _ := json.Marshal(map[string]any{"event": "offline_mention", "target": target, "target_type": "agent", "from": "kaz", "channel": channel, "seq": seq, "message_id": seq})
+	s.wakeEvents <- string(b)
+}
+
+// Reactions returns the reactions added so far, as "channel#seq emoji".
+func (s *FakeSharkfin) Reactions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.reactions)
 }
 
 // SetRefuseMedia makes /ask answer 400 to a card with files inside it.
@@ -163,7 +179,7 @@ func (s *FakeSharkfin) SetMaxUploadBytes(n int64) {
 	s.MaxUploadBytes = n
 }
 
-func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{} }
+func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{wakeEvents: make(chan string, 16)} }
 
 // Uploads returns the attachment uploads in order.
 func (s *FakeSharkfin) Uploads() []SharkfinUpload {
@@ -237,6 +253,21 @@ func (s *FakeSharkfin) Webhooks() []string {
 func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /api/v1/wake/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case data := <-s.wakeEvents:
+				_, _ = io.WriteString(w, "event: offline_mention\ndata: "+data+"\n\n")
+				w.(http.Flusher).Flush()
+			}
+		}
+	})
+
 	mux.HandleFunc("POST /api/v1/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.registered = true
@@ -271,6 +302,20 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		action := parts[1]
 		if seq, ok := strings.CutSuffix(strings.TrimPrefix(action, "messages/"), "/a2ui-resolve"); ok && strings.HasPrefix(action, "messages/") {
 			s.resolve(w, r, channel, seq, "")
+			return
+		}
+		if seq, ok := strings.CutSuffix(strings.TrimPrefix(action, "messages/"), "/reactions"); ok {
+			var req struct {
+				Emoji string `json:"emoji"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.mu.Lock()
+			s.reactions = append(s.reactions, channel+"#"+seq+" "+req.Emoji)
+			s.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		switch action {

@@ -2,12 +2,14 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	"github.com/Work-Fort/Proto/wire"
@@ -31,8 +33,9 @@ const (
 // its ws_paths: Pylon and Scope connect to it themselves). The manifest lists
 // workfort.policy.v1 when Flow serves it. When authz requires a
 // policy, the manifest's metadata says whether one is active, and its status is
-// "degraded" while none is.
-func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool, authz *AuthzService) {
+// "degraded" while none is. pendingWakes, when set, counts the agents that wait
+// to be woken, for the metadata's pending_agent_wakes.
+func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool, authz *AuthzService, pendingWakes func(context.Context) (int, error)) {
 	hasRemoteEntry := fileExists(fsys, "remoteEntry.js")
 	ver := strings.TrimSpace(version)
 	if ver == "" {
@@ -45,8 +48,8 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 
 	// /ui/health serves the shared workfort.common.v1.ServiceManifest as
 	// snake_case ProtoJSON (wire.Marshal) so Scope and Pylon decode every
-	// service with one code path. Only the policy state can change after
-	// registration, so the bodies are encoded once.
+	// service with one code path. Only the policy state and the pending wakes can
+	// change after registration; without wakes to count, the body is one of two.
 	status, code := "unavailable", http.StatusServiceUnavailable
 	if hasRemoteEntry {
 		status, code = "ok", http.StatusOK
@@ -109,13 +112,21 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 	}
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
+		body := body
+		if authz.PolicyMissing() {
+			body = noPolicyBody
+		}
+		if pendingWakes != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			n, err := pendingWakes(ctx)
+			cancel()
+			if err == nil { // else left out: the answer must not depend on the database
+				body = withPendingWakes(body, n)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(code)
-		if authz.PolicyMissing() {
-			_, _ = w.Write(noPolicyBody)
-			return
-		}
 		_, _ = w.Write(body)
 	})
 
@@ -138,6 +149,21 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		}
 		fileServer.ServeHTTP(w, r)
 	}))
+}
+
+// withPendingWakes adds the number of pending wakes to the metadata of an
+// encoded manifest.
+func withPendingWakes(body []byte, n int) []byte {
+	var m commonv1.ServiceManifest
+	if err := wire.Unmarshal(body, &m); err != nil {
+		return body
+	}
+	m.Metadata.Fields["pending_agent_wakes"] = structpb.NewNumberValue(float64(n))
+	out, err := wire.Marshal(&m)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func computeUIHash(fsys fs.FS) string {

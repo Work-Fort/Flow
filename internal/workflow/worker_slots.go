@@ -53,6 +53,8 @@ type spawnQueueView struct {
 	queue []*domain.QueuedSpawn
 	slots map[string]workerSlots // by instance ID
 	used  map[string]int         // slots in use, filled by usedSlots
+	// wakes are the agents that go before every start, for display.
+	wakes []string
 }
 
 // orderedSpawnQueue returns the queue in start order: the highest instance
@@ -129,6 +131,9 @@ func (s *Service) queueViewForInfo(ctx context.Context) *spawnQueueView {
 		log.Warn("list queued worker starts", "err", err)
 		return nil
 	}
+	if len(v.queue) > 0 {
+		v.wakes = s.waitingAgents(ctx)
+	}
 	return v
 }
 
@@ -152,6 +157,10 @@ func (s *Service) describeQueuePlace(ctx context.Context, v *spawnQueueView, ite
 	slots := v.slots[q.InstanceID]
 	info.Position, info.Waiting, info.SlotPriority, info.SlotShare = i+1, len(waiting), slots.Priority, slots.Share
 
+	if len(v.wakes) > 0 {
+		info.Reason = "waiting for agent wake of " + strings.Join(v.wakes, ", ")
+		return
+	}
 	if s.atSlotShare(ctx, v, q.InstanceID) && slices.ContainsFunc(waiting, func(o *domain.QueuedSpawn) bool {
 		return o.InstanceID != q.InstanceID && sharesNode(o, q) && !s.atSlotShare(ctx, v, o.InstanceID)
 	}) {

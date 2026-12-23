@@ -48,7 +48,7 @@ func assertManifestWire(t *testing.T, raw []byte, wantHash bool) *commonv1.Servi
 
 func TestUIHealth_ServiceUnavailable_NoEmbed(t *testing.T) {
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, fstest.MapFS{}, "v0.10.3", false, nil)
+	registerUIRoutes(mux, fstest.MapFS{}, "v0.10.3", false, nil, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ui/health", nil)
@@ -75,7 +75,7 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 		"assets/app-123.js": &fstest.MapFile{Data: []byte("console.log(1)")},
 	}
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, mustSub(t, fsys), "v0.10.4", false, nil)
+	registerUIRoutes(mux, mustSub(t, fsys), "v0.10.4", false, nil, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ui/health", nil)
@@ -99,7 +99,7 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 
 	mux2 := http.NewServeMux()
 	fsys["assets/app-123.js"] = &fstest.MapFile{Data: []byte("console.log(2)")}
-	registerUIRoutes(mux2, mustSub(t, fsys), "v0.10.4", false, nil)
+	registerUIRoutes(mux2, mustSub(t, fsys), "v0.10.4", false, nil, nil)
 	rr2 := httptest.NewRecorder()
 	mux2.ServeHTTP(rr2, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 	m2 := assertManifestWire(t, rr2.Body.Bytes(), true)
@@ -113,7 +113,7 @@ func TestUI_RemoteEntryServed(t *testing.T) {
 		"remoteEntry.js": &fstest.MapFile{Data: []byte("ENTRYBODY")},
 	}
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil)
+	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ui/remoteEntry.js", nil)
@@ -131,7 +131,7 @@ func TestUI_AssetsCacheImmutable(t *testing.T) {
 		"assets/app-abc.js": &fstest.MapFile{Data: []byte("X")},
 	}
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil)
+	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ui/assets/app-abc.js", nil)
@@ -150,7 +150,7 @@ func TestUI_UnknownPathFallsBackToIndexHTML(t *testing.T) {
 		"index.html":     &fstest.MapFile{Data: []byte("<html>SPA</html>")},
 	}
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil)
+	registerUIRoutes(mux, mustSub(t, fsys), "", false, nil, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/ui/some/spa/route", nil)
@@ -175,7 +175,7 @@ func mustSub(t *testing.T, fsys fs.FS) fs.FS {
 func TestUIHealth_NotificationPath(t *testing.T) {
 	for _, advertise := range []bool{false, true} {
 		mux := http.NewServeMux()
-		registerUIRoutes(mux, fstest.MapFS{}, "v1", advertise, nil)
+		registerUIRoutes(mux, fstest.MapFS{}, "v1", advertise, nil, nil)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 		raw := rr.Body.Bytes()
@@ -221,7 +221,7 @@ func TestUIHealth_SharedPolicyContract(t *testing.T) {
 		{"manager", NewAuthzService(store, mgr), "/v1/policy/shared"},
 	} {
 		mux := http.NewServeMux()
-		registerUIRoutes(mux, fstest.MapFS{}, "v1", false, c.authz)
+		registerUIRoutes(mux, fstest.MapFS{}, "v1", false, c.authz, nil)
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 		m := assertManifestWire(t, rr.Body.Bytes(), false)

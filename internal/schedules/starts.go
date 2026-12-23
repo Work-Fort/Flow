@@ -193,6 +193,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 
 	res, err := s.cfg.Waker.WakeAgent(ctx, domain.WakeAgentRequest{
 		AgentID: agentID, Reason: wakes[len(wakes)-1].Reason, RequestedBy: Source,
+		RequestedAt: wakes[len(wakes)-1].CreatedAt,
 	})
 	if err != nil {
 		log.Warn("schedules: agent start failed", "agent", agentID, "err", err, "retry_in", retry(0))

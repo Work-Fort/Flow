@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/charmbracelet/log"
@@ -10,7 +11,9 @@ import (
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	"github.com/Work-Fort/Flow/internal/pendingwakes"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // resolveAgentWaker returns cfg.AgentWaker or, without one and with
@@ -25,6 +28,34 @@ func resolveAgentWaker(cfg ServerConfig, pylonHiveURL string) (domain.AgentWaker
 		return nil, fmt.Errorf("hive wake client: %w", err)
 	}
 	return wc, nil
+}
+
+// newPendingWakes builds the queue of refused wakes around cfg.AgentWaker, or
+// returns nil when nothing wakes agents or Flow runs no background work.
+func newPendingWakes(cfg ServerConfig, svc *workflow.Service, chat *sharkfininfra.Adapter) (*pendingwakes.Queue, error) {
+	if cfg.AgentWaker == nil || cfg.BackgroundCtx == nil || cfg.Store == nil {
+		return nil, nil
+	}
+	pc := pendingwakes.Config{
+		Store: cfg.Store, Waker: cfg.AgentWaker, DefaultChannel: cfg.DefaultNotifyChannel,
+		MaxAge: cfg.WakeMaxAge, MaxHold: cfg.WakeMaxHold, Loops: cfg.Loops, OnRelease: svc.RetryWorkerStarts,
+	}
+	if chat != nil {
+		pc.Chat = chat
+	}
+	return pendingwakes.New(pc)
+}
+
+// pendingWakeCount counts the refused wakes that are tried again; nil without
+// a store.
+func pendingWakeCount(store domain.Store) func(context.Context) (int, error) {
+	if store == nil {
+		return nil
+	}
+	return func(ctx context.Context) (int, error) {
+		list, err := store.ListPendingWakes(ctx)
+		return len(list), err
+	}
 }
 
 // newWakeController builds the Wake Controller, or returns nil when it is

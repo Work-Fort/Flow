@@ -36,6 +36,7 @@ type Store interface {
 	GetTemplate(ctx context.Context, id string) (*domain.WorkflowTemplate, error)
 	CountWorkItemsByStep(ctx context.Context, instanceIDs []string) ([]domain.WorkItemStepCount, error)
 	CountRunningWorkers(ctx context.Context) (map[string]int, error)
+	ListPendingWakes(ctx context.Context) ([]*domain.PendingWake, error)
 }
 
 // Config configures New.
@@ -71,6 +72,7 @@ var (
 	itemsDesc          = desc("items", "Work items of an active instance at each step of its template", "instance", "step")
 	workersRunningDesc = desc("workers_running", "Ephemeral workers that were started and are not known to have stopped", "instance")
 	workerExitsDesc    = desc("worker_exits_total", "Workers that stopped or disappeared while their work item still needed them", "instance", "reason")
+	pendingWakesDesc   = desc("pending_agent_wakes", "Refused wakes of sleeping agents that are tried again, by what they wait for: room (no capacity) or retry (another failure)", "waiting_for")
 	loopTickDesc       = desc("loop_last_tick_timestamp_seconds", "Unix time of a background loop's last tick, 0 before the first one; loops that are switched off are left out", "loop")
 	loopIntervalDesc   = desc("loop_interval_seconds", "Configured interval of a background loop", "loop")
 )
@@ -133,7 +135,7 @@ func (m *Metrics) Server() *http.Server {
 
 // Describe implements prometheus.Collector.
 func (m *Metrics) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{databaseUpDesc, itemsDesc, workersRunningDesc, workerExitsDesc, loopTickDesc, loopIntervalDesc} {
+	for _, d := range []*prometheus.Desc{databaseUpDesc, itemsDesc, workersRunningDesc, workerExitsDesc, pendingWakesDesc, loopTickDesc, loopIntervalDesc} {
 		ch <- d
 	}
 }
@@ -163,6 +165,19 @@ func (m *Metrics) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	gauge(databaseUpDesc, 1)
+
+	if wakes, err := m.store.ListPendingWakes(ctx); err != nil {
+		log.Warn("metrics: pending wakes not counted", "err", err)
+	} else {
+		room := 0
+		for _, w := range wakes {
+			if w.WaitsForRoom() {
+				room++
+			}
+		}
+		gauge(pendingWakesDesc, float64(room), "room")
+		gauge(pendingWakesDesc, float64(len(wakes)-room), "retry")
+	}
 
 	instances, err := m.store.ListInstances(ctx, "")
 	if err != nil {

@@ -161,10 +161,13 @@ type ServerConfig struct {
 	// WakeController enables the mention-triggered Wake Controller, which
 	// needs Sharkfin, BackgroundCtx and a waker: AgentWaker or, with
 	// WakeHiveFallback, the Hive that Pylon discovered.
-	WakeController   bool
-	WakeCooldown     time.Duration
-	AgentWaker       domain.AgentWaker
-	WakeHiveFallback bool
+	WakeController bool
+	WakeCooldown   time.Duration
+	// WakeMaxAge and WakeMaxHold limit how long a refused wake is tried and
+	// how long it holds back new workers (0: 2h and 15m).
+	WakeMaxAge, WakeMaxHold time.Duration
+	AgentWaker              domain.AgentWaker
+	WakeHiveFallback        bool
 	// LocalAgentWake makes the Wake Controller start persistent agents with
 	// the local runtime (cfg.Workers), creating missing containers from the
 	// wake specs that AgentWakeSpecs (or else the Hive that Pylon discovered)
@@ -374,13 +377,47 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		// On this service, so reconciliation shares the per-item queue.
-		if cfg.BackgroundCtx != nil {
-			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
-			go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
-			go svc.RetryWorkerResourceImport(cfg.BackgroundCtx)
-			go svc.RunHoldStopPoller(cfg.BackgroundCtx)
+	}
+
+	// Before anything starts workers: agents that wait for room go first.
+	if cfg.AgentWaker == nil && cfg.LocalAgentWake && svc.RunsAgents() {
+		specs := cfg.AgentWakeSpecs
+		if specs == nil && pylonHiveURL != "" {
+			if c, err := hiveinfra.NewWakeSpecClient(svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}); err == nil {
+				specs = c
+			}
 		}
+		if specs == nil {
+			log.Warn("local agent wake: Hive is not configured; only existing agent containers are started")
+		}
+		cfg.AgentWaker = svc.LocalAgentWaker(specs)
+	}
+	if waker, err := resolveAgentWaker(cfg, pylonHiveURL); err != nil {
+		log.Warn("agents are not woken", "err", err)
+	} else {
+		cfg.AgentWaker = waker
+	}
+	if cfg.AgentWaker != nil {
+		cfg.AgentWaker = heldWaker{next: cfg.AgentWaker, svc: svc}
+	}
+	pending, err := newPendingWakes(cfg, svc, chatAdapter)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if pending != nil {
+		cfg.AgentWaker = pending
+		svc = svc.WithAgentWakes(pending)
+	}
+
+	if cfg.Workers != nil && cfg.BackgroundCtx != nil {
+		// On this service, so reconciliation shares the per-item queue.
+		go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
+		go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
+		go svc.RetryWorkerResourceImport(cfg.BackgroundCtx)
+		go svc.RunHoldStopPoller(cfg.BackgroundCtx)
+	}
+	if pending != nil {
+		go pending.Run(cfg.BackgroundCtx)
 	}
 
 	if issues := modelIssueSource(cfg, pylonHiveURL); issues != nil {
@@ -413,26 +450,6 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
-	if cfg.AgentWaker == nil && cfg.LocalAgentWake && svc.RunsAgents() {
-		specs := cfg.AgentWakeSpecs
-		if specs == nil && pylonHiveURL != "" {
-			if c, err := hiveinfra.NewWakeSpecClient(svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}); err == nil {
-				specs = c
-			}
-		}
-		if specs == nil {
-			log.Warn("local agent wake: Hive is not configured; only existing agent containers are started")
-		}
-		cfg.AgentWaker = svc.LocalAgentWaker(specs)
-	}
-	if waker, err := resolveAgentWaker(cfg, pylonHiveURL); err != nil {
-		log.Warn("agents are not woken", "err", err)
-	} else {
-		cfg.AgentWaker = waker
-	}
-	if cfg.AgentWaker != nil {
-		cfg.AgentWaker = heldWaker{next: cfg.AgentWaker, svc: svc}
-	}
 	if cfg.BackgroundCtx != nil {
 		if ctrl, err := newWakeController(cfg, chatAdapter); err != nil {
 			log.Warn("wake controller disabled", "err", err)
@@ -541,6 +558,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		// In this order: work wakes start agents.
 		cfg.Drains.Add(svc.WaitWorkWakes)
 		cfg.Drains.Add(scheduleSvc.WaitStarts)
+		if pending != nil {
+			cfg.Drains.Add(pending.Wait)
+		}
 	}
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
 	switch {
@@ -557,7 +577,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
-		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz)
+		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz, pendingWakeCount(cfg.Store))
 	}
 	if notifyHub != nil {
 		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
@@ -674,6 +694,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		ScheduleWebhookSigner:   cfg.ScheduleWebhookSigner,
 		WakeController:          cfg.WakeController,
 		WakeCooldown:            cfg.WakeCooldown,
+		WakeMaxAge:              cfg.WakeMaxAge,
+		WakeMaxHold:             cfg.WakeMaxHold,
 		AgentWaker:              cfg.AgentWaker,
 		WakeHiveFallback:        cfg.WakeHiveFallback,
 

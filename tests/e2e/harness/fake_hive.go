@@ -91,6 +91,16 @@ type FakeHive struct {
 	// counts the calls per agent.
 	asleep    map[string]bool
 	wakeCalls map[string]int
+	// wakeRoom decides, per agent, whether a wake finds room.
+	wakeRoom map[string]func() bool
+}
+
+// SetWakeRoom makes wakes of agent id answer capacity_exceeded, with a long
+// retry_after, whenever room returns false. A true answer starts the agent.
+func (h *FakeHive) SetWakeRoom(id string, room func() bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.wakeRoom[id] = room
 }
 
 // AddSleepingAgent registers an agent that wake calls start.
@@ -161,6 +171,7 @@ func NewFakeHive() *FakeHive {
 
 		asleep:    make(map[string]bool),
 		wakeCalls: make(map[string]int),
+		wakeRoom:  make(map[string]func() bool),
 	}
 }
 
@@ -214,10 +225,14 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		id := r.PathValue("id")
 		h.mu.Lock()
 		h.wakeCalls[id]++
-		asleep := h.asleep[id]
+		asleep, room := h.asleep[id], h.wakeRoom[id]
 		h.mu.Unlock()
 		if !asleep {
 			writeJSON(w, http.StatusNotFound, map[string]any{"status": "not_wakeable", "agent_id": id, "error": "no persistent VM"})
+			return
+		}
+		if room != nil && !room() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "capacity_exceeded", "agent_id": id, "retry_after_seconds": 300, "error": "no room"})
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "waking", "agent_id": id})

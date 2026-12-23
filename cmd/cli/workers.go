@@ -191,7 +191,9 @@ func (w workerVM) detail() string {
 		if w.SpawnQueue.Reason != "" {
 			parts = append(parts, w.SpawnQueue.Reason)
 		}
-		parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
+		if w.SpawnQueue.Attempts > 0 || w.SpawnQueue.Reason == "" {
+			parts = append(parts, fmt.Sprintf("host at its VM limit; %d attempts", w.SpawnQueue.Attempts))
+		}
 		return strings.Join(parts, "; ") // the rest is about earlier workers
 	}
 	if w.State == "spawn_failed" && w.LastSpawnError != "" {

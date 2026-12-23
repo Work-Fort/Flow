@@ -60,6 +60,8 @@ type Service struct {
 	advanceLocks [64]sync.Mutex
 	// workWakes: see work_wakes.go.
 	workWakes workWakeState
+	// agentWakes: see WithAgentWakes.
+	agentWakes AgentWakes
 	// holds: see hold_delivery.go.
 	holds holdState
 }
