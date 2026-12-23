@@ -161,6 +161,9 @@ type PolicyStore interface {
 	GetPolicyRevision(ctx context.Context, revision int64) (*PolicyRevision, error)
 	// ListPolicyRevisions returns revisions newest first; limit 0 = no limit.
 	ListPolicyRevisions(ctx context.Context, limit, offset int) ([]*PolicyRevision, error)
+	// ListPolicyRevisionsBefore returns at most limit revisions older than
+	// before, newest first.
+	ListPolicyRevisionsBefore(ctx context.Context, before int64, limit int) ([]*PolicyRevision, error)
 	// AppendPolicyRevision stores rev as expectedRevision+1. It returns
 	// ErrInvalidState when the latest revision is not expectedRevision
 	// (0 = no revision yet).

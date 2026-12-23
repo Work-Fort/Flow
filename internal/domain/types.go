@@ -581,6 +581,11 @@ type PolicyRevision struct {
 	Source     string // "import", "api", "rollback", "admin_cli", or "seed"
 	Actor      string
 	Comment    string
-	SHA256     string
+	SHA256     string // of groups and rules, not of Document
 	CreatedAt  time.Time
+	// Document is the HuJSON source, with its comments and the keys that Flow
+	// does not use. Empty in revisions saved by older versions.
+	Document string
+	// RolledBackFrom is the revision whose content a rollback restored.
+	RolledBackFrom *int64
 }

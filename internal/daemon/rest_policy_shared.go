@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/charmbracelet/log"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	policyv1 "github.com/Work-Fort/Proto/gen/go/workfort/policy/v1"
 
@@ -30,8 +29,7 @@ func (a *AuthzService) servesPolicy() bool {
 	return ok && mgr != nil
 }
 
-// registerSharedPolicyRoutes registers the reading part of workfort.policy.v1,
-// the policy API that every WorkFort service serves. Its bodies are Proto
+// registerSharedPolicyRoutes registers workfort.policy.v1, the policy API that every WorkFort service serves. Its bodies are Proto
 // messages, so these are plain handlers rather than Huma operations.
 func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mgr *policy.Manager, authz *AuthzService) {
 	reader := func(next http.HandlerFunc) http.HandlerFunc {
@@ -62,16 +60,18 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 			writeProblem(w, http.StatusInternalServerError, "policy instances could not be read")
 			return
 		}
-		rev := &policyv1.PolicyRevision{Revision: snap.Revision, Sha256: snap.SHA256}
+		rev := &policyv1.PolicyRevision{Sha256: sha256Hex(source)}
 		// A policy from the file or without rules is not a saved revision.
 		if snap.Revision > 0 {
 			saved, err := store.GetPolicyRevision(r.Context(), snap.Revision)
+			if err == nil {
+				rev, err = sharedRevision(saved)
+			}
 			if err != nil {
 				log.Error("shared policy: load revision", "revision", snap.Revision, "err", err)
 				writeProblem(w, http.StatusInternalServerError, "policy revision could not be read")
 				return
 			}
-			rev.CreatedBy, rev.Note, rev.CreatedAt = saved.Actor, saved.Comment, timestamppb.New(saved.CreatedAt)
 		}
 		writeProto(w, http.StatusOK, &policyv1.GetPolicyResponse{
 			Snapshot: &policyv1.PolicySnapshot{Revision: rev, Policy: resolved.Shared(), Hujson: source},
@@ -79,4 +79,7 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 			CanReplace: snap.Policy != nil && authz.Authorize(r.Context(), policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil,
 		})
 	}))
+
+	registerSharedPolicyRevisions(mux, store, mgr, reader)
+	registerSharedPolicyWrites(mux, mgr, authz, reader)
 }
