@@ -245,7 +245,7 @@ func historyToResponse(h *domain.TransitionHistory) historyResponse {
 	return historyResponse{
 		ID: h.ID, WorkItemID: h.WorkItemID, FromStepID: h.FromStepID, ToStepID: h.ToStepID,
 		TransitionID: h.TransitionID, TriggeredBy: h.TriggeredBy, OnBehalfOf: h.OnBehalfOf, Reason: h.Reason, Report: h.Report,
-		Timestamp: h.Timestamp,
+		Timestamp: h.Timestamp, PrincipalKind: h.PrincipalKind, Principal: h.Principal,
 	}
 }
 
@@ -1291,6 +1291,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			OverrideChecks:    input.Body.OverrideChecks,
 			CallerIDs:         callerIDs(ctx),
 			CallerGroups:      callerGroups(ctx),
+			Caller:            approverOf(ctx, svc),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
 			},

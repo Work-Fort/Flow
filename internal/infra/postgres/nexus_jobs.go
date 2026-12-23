@@ -14,7 +14,7 @@ import (
 
 const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
 	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
-	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt`
+	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt, owner, owner_kind`
 
 func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	if !j.ArtifactsKnown {
@@ -59,10 +59,10 @@ func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 		return fmt.Errorf("create nexus job: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
 		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
 		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
-		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j))
+		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.Owner, j.OwnerKind)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
 	}
@@ -107,7 +107,7 @@ func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	var spec, arts, policy, receipt string
 	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
 		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
-		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt); err != nil {
+		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt, &j.Owner, &j.OwnerKind); err != nil {
 		return nil, err
 	}
 	if spec != "" {

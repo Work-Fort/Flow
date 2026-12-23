@@ -30,7 +30,7 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	j := &domain.NexusJob{
 		JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1, WaitStepID: "stp_build",
 		OnSuccess: "ok", OnFailure: "bad", Build: true, Spec: json.RawMessage(`{"id":"flow-wi_1-1"}`),
-		State: domain.NexusJobSubmitting,
+		State: domain.NexusJobSubmitting, Owner: "sub-ann", OwnerKind: "user",
 	}
 	must(s.CreateNexusJob(ctx, j))
 	if err := s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 2, WaitStepID: "s", State: "x"}); !errors.Is(err, domain.ErrAlreadyExists) {
@@ -53,10 +53,13 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	got.State, got.WebURL, got.ArtifactsKnown = domain.NexusJobDone, "https://nexus.example/#/job/flow-wi_1-1", true
 	got.Artifacts = []domain.NexusArtifact{{Name: "bin/tool", Bytes: 42, SHA256: "ab"}}
 	got.Transitioned = true
+	// An update never changes the owner.
+	got.Owner, got.OwnerKind = "evil", "agent"
 	must(s.UpdateNexusJob(ctx, got))
 	again, err := s.GetNexusJob(ctx, "flow-wi_1-1")
 	must(err)
-	if again.State != domain.NexusJobDone || !reflect.DeepEqual(again.Artifacts, got.Artifacts) || !again.Transitioned || again.Settled {
+	if again.State != domain.NexusJobDone || !reflect.DeepEqual(again.Artifacts, got.Artifacts) || !again.Transitioned || again.Settled ||
+		again.Owner != "sub-ann" || again.OwnerKind != "user" {
 		t.Fatalf("updated job = %+v", again)
 	}
 

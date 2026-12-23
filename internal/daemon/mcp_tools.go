@@ -480,6 +480,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				OverrideChecks:    overrideChecks,
 				CallerIDs:         callerIDs(ctx),
 				CallerGroups:      callerGroups(ctx),
+				Caller:            approverOf(ctx, deps.Svc),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProject(ctx, id))
 				},

@@ -116,6 +116,16 @@ type PRReworkStore interface {
 	DeletePRRework(ctx context.Context, workItemID string) error
 }
 
+// PRMergerStore keeps at most one record per work item. Never write it from a
+// client's item update.
+type PRMergerStore interface {
+	SetPRMerger(ctx context.Context, m *PRMerger) error
+	// GetPRMerger returns ErrNotFound when none is recorded.
+	GetPRMerger(ctx context.Context, workItemID string) (*PRMerger, error)
+	// DeletePRMerger does nothing when none is recorded.
+	DeletePRMerger(ctx context.Context, workItemID string) error
+}
+
 type ApprovalStore interface {
 	RecordApproval(ctx context.Context, a *Approval) error
 	ListApprovals(ctx context.Context, workItemID, stepID string) ([]*Approval, error)
@@ -251,6 +261,7 @@ type Store interface {
 	WorkItemStore
 	SentBackCommitStore
 	PRReworkStore
+	PRMergerStore
 	ExternalEditStore
 	NexusStore
 	ApprovalStore

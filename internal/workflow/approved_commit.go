@@ -122,6 +122,9 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	}
 
 	title := fmt.Sprintf("%s (#%d)", commitTitle, num)
+	if err := s.recordMerger(ctx, item.ID, num, approved, ov.principal); err != nil {
+		return fmt.Errorf("%s refused: could not record who merges it, so nothing was merged: %w", ref, err)
+	}
 	var res *domain.MergePullRequestResult
 	if access.viaCombine() {
 		res, err = access.combine.MergeUpstreamPullRequest(ctx, domain.MergeUpstreamPullRequestInput{
@@ -140,6 +143,12 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 			Method:      method,
 			CommitTitle: title,
 		})
+	}
+	if err != nil {
+		// Whoever merges it later is not this caller.
+		if derr := s.store.DeletePRMerger(context.WithoutCancel(ctx), item.ID); derr != nil {
+			log.Warn("could not remove the merger record of a pull request that was not merged", "work_item", item.ID, "err", derr)
+		}
 	}
 	if errors.Is(err, domain.ErrPullRequestChanged) {
 		return fmt.Errorf("%s: the pull request changed during the merge, so nothing was merged. Run `flow items sync %s`, then retry the merge: %w", ref, item.ID, err)

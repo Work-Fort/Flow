@@ -248,7 +248,8 @@ func (e *gateEnv) fields(id string, set map[string]any) {
 }
 
 func (e *gateEnv) move(id, tr string) error {
-	_, err := e.svc.TransitionItem(e.ctx, workflow.TransitionRequest{WorkItemID: id, TransitionID: "trn_" + tr, ActorAgentID: "dev"})
+	_, err := e.svc.TransitionItem(e.ctx, workflow.TransitionRequest{WorkItemID: id, TransitionID: "trn_" + tr, ActorAgentID: "dev",
+		Caller: workflow.Approver{Kind: workflow.ApproverUser, Principal: "sub-dev"}})
 	return err
 }
 

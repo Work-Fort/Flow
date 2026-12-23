@@ -224,6 +224,11 @@ type NexusJob struct {
 	// ArtifactPolicy is the hook's (or the instance's) artifact attach
 	// policy as resolved at submit time; nil uses the defaults.
 	ArtifactPolicy *NexusArtifactPolicy `json:"artifact_policy,omitempty"`
+	// Owner and OwnerKind ("user" or "agent") name the principal who caused a
+	// job with an output sink, as sent to Nexus. They never change; both are
+	// empty for other jobs and refused ones.
+	Owner     string `json:"owner,omitempty"`
+	OwnerKind string `json:"owner_kind,omitempty"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`

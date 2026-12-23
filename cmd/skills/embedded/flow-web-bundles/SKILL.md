@@ -22,9 +22,10 @@ For Nexus jobs in general (placeholders, chat messages, job failures) see `flow 
 
 ## What you need
 
-- **A Nexus build profile** that builds your app into static files, the name of the job output that holds them, and the job `owner` to use (`user:<subject>` or `agent:<id>`). Ask whoever runs Nexus. Any profile will do: a static site generator, a bundler, or any tool that exports to static files.
+- **A Nexus build profile** that builds your app into static files and the name of the job output that holds them. Ask whoever runs Nexus. Any profile will do: a static site generator, a bundler, or any tool that exports to static files.
 - **The app in Combine:** the project ID and the app ID.
 - **A Flow daemon connected to both:** `--nexus-jobs-url`, `--nexus-webhook-id` and `--nexus-webhook-secret-file` for Nexus, `--combine-url` for Combine. In Combine, Flow needs to read the app's builds and `bundle:promote` on `bundle:<project-id>/<app-id>`.
+- **The right to upload:** whoever starts a build is the owner of its job, and Combine checks that they have `bundle:upload` on `bundle:<project-id>/<app-id>`. Flow itself does not need it.
 - **An approver role:** a Hive role, or a group of the approvers' sign-in. It keeps everybody else who may edit items from releasing.
 - **Capabilities in Flow:** `template:write` on `*` (once), `instance:write` on the project, and `work_item:write` to create, change and approve items.
 
@@ -87,13 +88,12 @@ flow templates update web-bundle-release --body-file template.json
 
 ## 2. The instance
 
-One instance per app. `<team-id>` is a Hive team ID, `<project>` a Flow project ID or key, `<combine-project-id>` the project ID in Combine, and `<job-owner>` the job owner from above. `docs-site` is the app ID and the Combine repository, `acme/docs-site` its GitHub repository.
+One instance per app. `<team-id>` is a Hive team ID, `<project>` a Flow project ID or key, and `<combine-project-id>` the project ID in Combine. `docs-site` is the app ID and the Combine repository, `acme/docs-site` its GitHub repository.
 
 ```sh
 cat > configs.json <<'JSON'
 [
   {"adapter_type": "nexus", "config": {
-    "owner": "<job-owner>",
     "job": {
       "notes": "Web app {{field.app_id}} at {{field.source_sha}} ({{item.id}})",
       "build": {
@@ -124,9 +124,6 @@ cat > rules.json <<'JSON'
      "title": "Release {{app_id}} from pull request {{number}}",
      "description": "Merged pull request: {{url}}",
      "fields": {"project_id": "{{project_id}}", "app_id": "{{app_id}}", "source_sha": "{{commit_sha}}"}}}]},
-  {"key": "start-build", "on": "item.created",
-   "when": "has(item.fields.source_sha) && !(has(item.fields.digest) && item.fields.digest != '')",
-   "do": [{"transition": {"item": "source", "transition": "start"}}]},
   {"key": "use-stored-build", "on": "item.created",
    "when": "has(item.fields.digest) && item.fields.digest != ''",
    "do": [{"transition": {"item": "source", "transition": "stored"}}]},
@@ -140,6 +137,7 @@ flow instances create --template web-bundle-release --team <team-id> --project <
 ```
 
 - `output_sink` makes Nexus upload the bundle to Combine: `target` is `<combine-project-id>/<app-id>`, and `output_names` are the names of the job's outputs that hold the files.
+- The job needs no `owner`: Flow sets it to the person or agent who starts the build and ignores one given here. That is why no rule starts the build: a rule is nobody who could own the upload, so Flow would refuse the job.
 - `artifacts` with `"include_defaults": false` and nothing else attaches no file to chat or to the item. If the profile also collects the files as job artifacts, the chat message only lists their names, sizes and checksums. Do not add `attach`, `allow_types` or `attach_to_work_item` here.
 - `release-merged` creates an item for each merged pull request, with the merge commit. `target_branch` is the branch it was merged into: put your release branch there. Merges into other branches create no item. If you release only by hand, leave out this rule and the `github` config.
 - With `"events": true` the instance also gets the repository's other GitHub notices, and an item for each new issue from the team. Those items have no `source_sha`, so they stay at `queued`. To keep them apart, put `release-merged` on the instance that already follows the repository, add `"instance": "docs-site-releases"` to its `create_item`, and list that instance in `accepts_items_from` here (`flow config apply`).
@@ -155,7 +153,13 @@ flow items create docs-site-releases --title "Release docs-site" \
   --fields '{"project_id": "<combine-project-id>", "app_id": "docs-site", "source_sha": "<commit-sha>"}'
 ```
 
-The build starts by itself. When it is done the item is at `approval`. See what an approval would release:
+The item waits at `queued`. Start the build. You become the owner of its upload:
+
+```sh
+flow items transition <item-id> --transition start
+```
+
+When it is done the item is at `approval`. See what an approval would release:
 
 ```sh
 flow items gate <item-id>
@@ -225,11 +229,12 @@ Look at `nexus_job_state` and `last_hook_error` in its fields.
 
   Otherwise build again: take the transition `failed`, then `retry`.
 
+- **`last_hook_error` says the job needs a person or agent as its owner.** A rule, a schedule or a service took the transition. Take the transition `failed`, then `retry`, yourself.
 - **The job was not submitted, or Flow did not hear that it ended.** Run `flow items sync <item-id>`, see `flow skills show flow-nexus-jobs`.
 
 ### The item stays at `queued`
 
-Flow posts why to the instance's channel. For a build, `source_sha` is missing or not a full SHA. For a rollback, Combine has no build with this commit and digest, for example because it was cleaned up. Correct the fields with `flow items update <item-id> --fields-patch`, then take the transition `start`, or `stored` for a rollback.
+A build waits there until somebody takes `start`, which is refused if `source_sha` is missing or not a full SHA. For a rollback, Flow posts why to the instance's channel: Combine has no build with this commit and digest, for example because it was cleaned up. Correct the fields with `flow items update <item-id> --fields-patch`, then take the transition `start`, or `stored` for a rollback.
 
 ### The item stays at `promoting`
 

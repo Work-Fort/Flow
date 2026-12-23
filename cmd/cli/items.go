@@ -735,6 +735,8 @@ GitHub pull request is read.`,
 					JobID string `json:"job_id"`
 					State string `json:"state"`
 					Error string `json:"error"`
+					Owner string `json:"owner"`
+					Kind  string `json:"owner_kind"`
 				} `json:"nexus_jobs"`
 				NexusErrors string `json:"nexus_errors"`
 			}
@@ -751,6 +753,9 @@ GitHub pull request is read.`,
 			}
 			for _, j := range res.NexusJobs {
 				line := fmt.Sprintf("nexus job %s state=%s", j.JobID, j.State)
+				if j.Kind != "" {
+					line += " owner=" + j.Kind + ":" + j.Owner
+				}
 				if j.Error != "" {
 					line += " error=" + oneLine(j.Error, 300)
 				}

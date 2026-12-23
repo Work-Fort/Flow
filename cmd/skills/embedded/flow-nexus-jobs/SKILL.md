@@ -108,7 +108,7 @@ flow instances create --template nexus-build --team <team-id> --project <project
 
 ### `nexus` config
 
-- `owner`: the job's owner in Nexus, used when `job` has no `owner`.
+- `owner`: the job's owner in Nexus, used when `job` has no `owner`. A job with an `output_sink` ignores both: its owner is the person or agent who took the transition or merged the pull request through Flow. A rule or schedule cannot start such a job.
 - `job`: the Nexus job document. A hook's own `job` replaces it key by key at the top level, so a hook with a `build` replaces the whole `build`. Flow sets `id` to `flow-<item-id>-<n>` (`n` counts the item's jobs) and the labels `flow.item` and `flow.instance`.
 - `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out; a build that a release gate approves needs a full commit SHA here, such as `{{field.published_commit}}`, not a branch), `params` (the profile's parameters) and `timeout_min`.
 - `artifacts`: which of the job's files are attached to the chat message. Files that are not attached are listed with size and sha256.
@@ -172,6 +172,7 @@ flow items get <item-id> --json
 | `nexus_job_state` | `submitting`, then Nexus's states (`pending`, `running`, `collecting`, ...), at the end `done`, `failed` or `cancelled`. `submit_failed`: see below. `waiting_for_device`: the job's remote device is in use, and Flow tries again by itself |
 | `nexus_job_error` | why it failed |
 | `nexus_job_url` | the job's page in Nexus, if known |
+| `nexus_job_owner` | who owns the upload of a job with an `output_sink`, `user:<subject>` or `agent:<id>` |
 | `nexus_artifacts` | the files: `name`, `bytes`, `sha256` |
 | `last_hook_error` | why a job was not submitted, or a transition not taken |
 

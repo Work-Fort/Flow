@@ -1013,6 +1013,15 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
   `{{field.NAME}}`. The named field must be a string: an empty or blank one is passed on as it is, but with a missing,
   null or non-string one the job is not submitted. An instance's `nexus` integration config may give `owner` (used
   when the document has none) and `job` defaults that the hook's document overrides key by key.
+- **Owner of a job with an `output_sink`:** Nexus trusts the owner Flow names, and the service that takes the upload
+  checks that owner's rights. So Flow always sets `owner` itself and ignores what the job document, the instance config
+  and the item's fields say. It is `user:<OIDC subject>` or `agent:<principal ID>` of whoever caused the build: the
+  authenticated caller of the transition, the approver whose approval took it, or, when the item only follows its pull
+  request's merge event, who merged that commit through Flow (`merge_pr`). Flow records that principal with the
+  transition (`principal_kind`, `principal` in the history); no client can change it. Without a person or agent the job
+  is not submitted, with the reason in `last_hook_error` and the audit log: rules, schedules, chained jobs, pull
+  requests merged outside Flow, answered gate cards, services, and people of an additional OIDC issuer. The owner is in
+  `nexus_job_owner` on the item, in the output of `flow items sync`, and as `owner` and `owner_kind` in the audit events.
 - The job is submitted after the transition commits; the item waits in the transition's target step.
   `on_success` (job `done`) and `on_failure` (`failed` or `cancelled`) name transitions by key; one is taken only
   while the item still waits there. A refused submit or transition is recorded in `last_hook_error` and the audit

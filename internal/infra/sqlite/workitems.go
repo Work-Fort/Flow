@@ -246,9 +246,9 @@ func (s *Store) RecordTransition(ctx context.Context, h *domain.TransitionHistor
 		h.Timestamp = time.Now().UTC()
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO transition_history (id, work_item_id, from_step_id, to_step_id, transition_id, triggered_by, on_behalf_of, reason, report, timestamp)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		h.ID, h.WorkItemID, h.FromStepID, h.ToStepID, h.TransitionID, h.TriggeredBy, h.OnBehalfOf, h.Reason, h.Report, h.Timestamp.UTC())
+		`INSERT INTO transition_history (id, work_item_id, from_step_id, to_step_id, transition_id, triggered_by, on_behalf_of, reason, report, timestamp, principal_kind, principal)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		h.ID, h.WorkItemID, h.FromStepID, h.ToStepID, h.TransitionID, h.TriggeredBy, h.OnBehalfOf, h.Reason, h.Report, h.Timestamp.UTC(), h.PrincipalKind, h.Principal)
 	if err != nil {
 		return fmt.Errorf("record transition: %w", err)
 	}
@@ -257,7 +257,7 @@ func (s *Store) RecordTransition(ctx context.Context, h *domain.TransitionHistor
 
 func (s *Store) GetTransitionHistory(ctx context.Context, workItemID string) ([]*domain.TransitionHistory, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, work_item_id, from_step_id, to_step_id, transition_id, triggered_by, on_behalf_of, reason, report, timestamp
+		`SELECT id, work_item_id, from_step_id, to_step_id, transition_id, triggered_by, on_behalf_of, reason, report, timestamp, principal_kind, principal
 		FROM transition_history WHERE work_item_id = ? ORDER BY timestamp ASC`, workItemID)
 	if err != nil {
 		return nil, fmt.Errorf("get transition_history: %w", err)
@@ -267,7 +267,7 @@ func (s *Store) GetTransitionHistory(ctx context.Context, workItemID string) ([]
 	var history []*domain.TransitionHistory
 	for rows.Next() {
 		var h domain.TransitionHistory
-		if err := rows.Scan(&h.ID, &h.WorkItemID, &h.FromStepID, &h.ToStepID, &h.TransitionID, &h.TriggeredBy, &h.OnBehalfOf, &h.Reason, &h.Report, &h.Timestamp); err != nil {
+		if err := rows.Scan(&h.ID, &h.WorkItemID, &h.FromStepID, &h.ToStepID, &h.TransitionID, &h.TriggeredBy, &h.OnBehalfOf, &h.Reason, &h.Report, &h.Timestamp, &h.PrincipalKind, &h.Principal); err != nil {
 			return nil, fmt.Errorf("scan transition_history: %w", err)
 		}
 		history = append(history, &h)
