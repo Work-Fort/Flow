@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 type transportError struct {
@@ -167,7 +168,7 @@ func (d *Driver) getJSONOn(ctx context.Context, nodeBase, path string, out any) 
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return decodeAnswer(resp.Body, out)
 }
 
 func (d *Driver) postJSONOn(ctx context.Context, nodeBase, path string, body, out any) error {
@@ -197,7 +198,19 @@ func (d *Driver) postJSONOn(ctx context.Context, nodeBase, path string, body, ou
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return decodeAnswer(resp.Body, out)
+}
+
+// maxAnswer bounds an answer of Nexus.
+const maxAnswer = 8 << 20
+
+// decodeAnswer reads an answer of Nexus, normally a Proto message.
+func decodeAnswer(r io.Reader, out any) error {
+	data, err := io.ReadAll(io.LimitReader(r, maxAnswer))
+	if err != nil {
+		return err
+	}
+	return svcclient.Decode(data, out)
 }
 
 func (d *Driver) deleteOn(ctx context.Context, nodeBase, path string) error {

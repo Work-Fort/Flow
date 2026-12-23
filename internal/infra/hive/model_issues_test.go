@@ -45,9 +45,12 @@ func TestModelIssueClient(t *testing.T) {
 		t.Errorf("issue = %+v", i)
 	}
 
-	code, body = 200, `{"issues":[]}`
-	if got, err := c.ListModelIssues(ctx); err != nil || len(got) != 0 {
-		t.Errorf("empty list: %v %v", got, err)
+	// The wire form leaves an empty list out.
+	for _, empty := range []string{`{"issues":[]}`, `{"issues":null}`, `{}`} {
+		code, body = 200, empty
+		if got, err := c.ListModelIssues(ctx); err != nil || len(got) != 0 {
+			t.Errorf("%s: %v %v", empty, got, err)
+		}
 	}
 	for name, tc := range map[string]struct {
 		code int
@@ -57,8 +60,6 @@ func TestModelIssueClient(t *testing.T) {
 		"too old":    {404, `{}`, domain.ErrNotFound},
 		"forbidden":  {403, `{}`, domain.ErrPermissionDenied},
 		"down":       {503, `{}`, domain.ErrRuntimeUnavailable},
-		"no list":    {200, `{}`, nil},
-		"null list":  {200, `{"issues":null}`, nil},
 		"not json":   {200, `<html>`, nil},
 		"empty body": {200, ``, nil},
 	} {

@@ -4,10 +4,11 @@ package hive
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -60,9 +61,14 @@ func (w *WakeSpecClient) GetAgentWakeSpec(ctx context.Context, agentID string) (
 	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		return nil, nil
 	}
-	var spec domain.AgentWakeSpec
-	if err := json.Unmarshal(data, &spec); err != nil {
+	var spec hivev1.WakeSpec
+	if err := svcclient.Decode(data, &spec); err != nil {
 		return nil, fmt.Errorf("decode hive wake spec of %s: %w", agentID, err)
 	}
-	return &spec, nil
+	return &domain.AgentWakeSpec{
+		StateDrive: spec.GetStateDrive(), SecretsDrive: spec.GetSecretsDrive(), SecretsDriveReadOnly: spec.GetSecretsDriveReadOnly(),
+		Shares: spec.GetShares(), Cores: int(spec.GetCores()), MemoryGiB: int(spec.GetMemoryGib()), RunsAs: spec.GetRunsAs(),
+		Env: spec.GetEnv(), RestartPolicy: spec.GetRestartPolicy(),
+		MaxIdleMinutes: int(spec.GetMaxIdleMinutes()), MaxDurationMinutes: int(spec.GetMaxDurationMinutes()),
+	}, nil
 }

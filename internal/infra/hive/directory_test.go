@@ -15,8 +15,8 @@ import (
 )
 
 const directoryBody = `{"principals":[
-	{"kind":"user","principal":"sub-kaz","username":"Kaz","display_name":"Kaz W","teams":["core"],"team_id":"tm_1","is_lead":true,"enabled":true},
-	{"kind":"agent","principal":"agt_flow","username":"flow-lead","teams":[{"slug":"flow","id":"tm_2"}]},
+	{"kind":"user","principal":"sub-kaz","username":"Kaz","display_name":"Kaz W","teams":["core"],"team_id":"tm_1","is_lead":true},
+	{"kind":"agent","principal":"agt_flow","username":"flow-lead","teams":["flow"]},
 	{"kind":"user","principal":"","username":"ghost"}
 ]}`
 
@@ -93,11 +93,11 @@ func TestDirectory_BareListAndStaleOnOutage(t *testing.T) {
 			http.Error(w, "boom", http.StatusBadGateway)
 			return
 		}
-		_, _ = w.Write([]byte(`[{"kind":"agent","principal":"agt_1","username":"a1","enabled":false}]`))
+		_, _ = w.Write([]byte(`[{"kind":"agent","principal":"agt_1","username":"a1"}]`))
 	})
 	ctx := context.Background()
 	got, err := d.ListPrincipals(ctx)
-	if err != nil || len(got) != 1 || got[0].Enabled || got[0].Teams == nil {
+	if err != nil || len(got) != 1 || !got[0].Enabled || got[0].Teams == nil {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	down.Store(true)

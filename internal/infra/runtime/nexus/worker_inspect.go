@@ -64,16 +64,14 @@ func (f *flexTime) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// nexusVM is the subset of GET /v1/vms/{ref} that worker inspection reads.
-// last_exit_code and exit_reason exist only on newer Nexus nodes.
-type nexusVM struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	State        string   `json:"state"`
-	StartedAt    flexTime `json:"started_at"`
-	StoppedAt    flexTime `json:"stopped_at"`
-	LastExitCode *int     `json:"last_exit_code"`
-	ExitReason   string   `json:"exit_reason"`
+// vmTime reads a time of a VM; nil when it is empty or not RFC 3339.
+func vmTime(s string) *time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil || t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
 }
 
 func (d *Driver) recordWorker(workItemID, vmName, vmID string) {
@@ -100,11 +98,11 @@ func (d *Driver) workerItem(vmName, vmID string) string {
 // ErrNotFound only when every node answered that the VM does not exist; an
 // unreachable node makes the result unknown, which is reported as an error
 // so callers never mistake an outage for a vanished worker.
-func (d *Driver) findWorker(ctx context.Context, candidates []string, vmName string) (nexusVM, string, error) {
+func (d *Driver) findWorker(ctx context.Context, candidates []string, vmName string) (*nexusv1.Vm, string, error) {
 	var lastErr error
 	for _, node := range candidates {
-		var vm nexusVM
-		err := d.getJSONOn(ctx, node, "/v1/vms/"+url.PathEscape(vmName), &vm)
+		vm := new(nexusv1.Vm)
+		err := d.getJSONOn(ctx, node, "/v1/vms/"+url.PathEscape(vmName), vm)
 		if err == nil {
 			return vm, node, nil
 		}
@@ -114,9 +112,9 @@ func (d *Driver) findWorker(ctx context.Context, candidates []string, vmName str
 		lastErr = fmt.Errorf("%s: inspect worker vm %s: %w", node, vmName, err)
 	}
 	if lastErr != nil {
-		return nexusVM{}, "", lastErr
+		return nil, "", lastErr
 	}
-	return nexusVM{}, "", fmt.Errorf("worker vm %s: %w", vmName, domain.ErrNotFound)
+	return nil, "", fmt.Errorf("worker vm %s: %w", vmName, domain.ErrNotFound)
 }
 
 // InspectWorker reports the live state of worker-<work item>.
@@ -133,21 +131,25 @@ func (d *Driver) InspectWorker(ctx context.Context, workItemID, nodeURL string) 
 	if err != nil {
 		return domain.WorkerStatus{}, err
 	}
-	d.recordVMNode(vm.ID, node)
-	d.recordWorker(workItemID, vmName, vm.ID)
-	return domain.WorkerStatus{
+	d.recordVMNode(vm.GetId(), node)
+	d.recordWorker(workItemID, vmName, vm.GetId())
+	st := domain.WorkerStatus{
 		WorkItemID:   workItemID,
 		VMName:       vmName,
-		VMID:         vm.ID,
+		VMID:         vm.GetId(),
 		Node:         node,
-		State:        strings.ToLower(strings.TrimSpace(vm.State)),
+		State:        strings.ToLower(strings.TrimSpace(vm.GetState())),
 		WorkDrive:    workName,
 		SecretsDrive: secName,
-		StartedAt:    vm.StartedAt.t,
-		StoppedAt:    vm.StoppedAt.t,
-		LastExitCode: vm.LastExitCode,
-		ExitReason:   vm.ExitReason,
-	}, nil
+		StartedAt:    vmTime(vm.GetStartedAt()),
+		StoppedAt:    vmTime(vm.GetStoppedAt()),
+		ExitReason:   vm.GetExitReason(),
+	}
+	if vm.LastExitCode != nil {
+		code := int(vm.GetLastExitCode())
+		st.LastExitCode = &code
+	}
+	return st, nil
 }
 
 // streamingClient is the driver's client without its overall timeout, for
@@ -179,7 +181,7 @@ func (d *Driver) WorkerLogs(ctx context.Context, workItemID, pinnedNode string, 
 	if err != nil {
 		return nil, err
 	}
-	ref := vm.ID
+	ref := vm.GetId()
 	if ref == "" {
 		ref = vmName
 	}

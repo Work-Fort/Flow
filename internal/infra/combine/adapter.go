@@ -18,8 +18,11 @@ import (
 	"strings"
 	"time"
 
+	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
+
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 // Config configures an Adapter against a Combine daemon.
@@ -81,11 +84,11 @@ func New(cfg Config) (*Adapter, error) {
 func (a *Adapter) Name() string { return "combine" }
 
 func (a *Adapter) GetIssue(ctx context.Context, repo string, number int64) (*domain.ForgeIssue, error) {
-	var resp issuePayload
+	var resp combinev1.Issue
 	if err := a.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/issues/%d", repoPath(repo), number), nil, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return issueToDomain(&resp), nil
 }
 
 func (a *Adapter) CreateIssue(ctx context.Context, in domain.CreateIssueInput) (*domain.ForgeIssue, error) {
@@ -93,11 +96,11 @@ func (a *Adapter) CreateIssue(ctx context.Context, in domain.CreateIssueInput) (
 	if len(in.Labels) > 0 {
 		req["labels"] = in.Labels
 	}
-	var resp issuePayload
+	var resp combinev1.Issue
 	if err := a.doJSON(ctx, http.MethodPost, repoPath(in.Repo)+"/issues", req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return issueToDomain(&resp), nil
 }
 
 func (a *Adapter) UpdateIssue(ctx context.Context, in domain.UpdateIssueInput) (*domain.ForgeIssue, error) {
@@ -111,11 +114,11 @@ func (a *Adapter) UpdateIssue(ctx context.Context, in domain.UpdateIssueInput) (
 	if in.State != nil {
 		req["status"] = *in.State
 	}
-	var resp issuePayload
+	var resp combinev1.Issue
 	if err := a.doJSON(ctx, http.MethodPatch, fmt.Sprintf("%s/issues/%d", repoPath(in.Repo), in.Number), req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return issueToDomain(&resp), nil
 }
 
 func (a *Adapter) AddComment(ctx context.Context, repo string, issueNumber int64, body string) error {
@@ -123,11 +126,11 @@ func (a *Adapter) AddComment(ctx context.Context, repo string, issueNumber int64
 }
 
 func (a *Adapter) GetPullRequest(ctx context.Context, repo string, number int64) (*domain.ForgePullRequest, error) {
-	var resp prPayload
+	var resp combinev1.PullRequest
 	if err := a.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath(repo), number), nil, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return pullRequestToDomain(&resp), nil
 }
 
 func (a *Adapter) CreatePullRequest(ctx context.Context, in domain.CreatePullRequestInput) (*domain.ForgePullRequest, error) {
@@ -137,11 +140,11 @@ func (a *Adapter) CreatePullRequest(ctx context.Context, in domain.CreatePullReq
 		"source_branch": in.SourceBranch,
 		"target_branch": in.TargetBranch,
 	}
-	var resp prPayload
+	var resp combinev1.PullRequest
 	if err := a.doJSON(ctx, http.MethodPost, repoPath(in.Repo)+"/pulls", req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return pullRequestToDomain(&resp), nil
 }
 
 func (a *Adapter) UpdatePullRequest(ctx context.Context, in domain.UpdatePullRequestInput) (*domain.ForgePullRequest, error) {
@@ -155,11 +158,11 @@ func (a *Adapter) UpdatePullRequest(ctx context.Context, in domain.UpdatePullReq
 	if in.State != nil {
 		req["status"] = *in.State
 	}
-	var resp prPayload
+	var resp combinev1.PullRequest
 	if err := a.doJSON(ctx, http.MethodPatch, fmt.Sprintf("%s/pulls/%d", repoPath(in.Repo), in.Number), req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return pullRequestToDomain(&resp), nil
 }
 
 // PublishBranch invokes Combine v0.2.0's POST /api/v1/repos/{repo}/upstream/publish
@@ -175,11 +178,14 @@ func (a *Adapter) PublishBranch(ctx context.Context, in domain.PublishBranchInpu
 	if c := strings.TrimSpace(in.ForceWithLease); c != "" {
 		req["force_with_lease"] = c
 	}
-	var res domain.PublishBranchResult
+	var res combinev1.PublishBranchResponse
 	if err := a.doJSON(ctx, http.MethodPost, repoPath(in.Repo)+"/upstream/publish", req, &res); err != nil {
 		return nil, err
 	}
-	return &res, nil
+	return &domain.PublishBranchResult{
+		Branch: res.GetBranch(), Commit: res.GetCommit(), UpstreamBranch: res.GetUpstreamBranch(),
+		UpstreamURL: res.GetUpstreamUrl(), DryRun: res.GetDryRun(),
+	}, nil
 }
 
 func (a *Adapter) readToken() (string, error) {
@@ -291,7 +297,7 @@ func (a *Adapter) send(ctx context.Context, method, path string, body any, heade
 
 func decodeBody(respBody []byte, out any) error {
 	if out != nil && len(bytes.TrimSpace(respBody)) > 0 {
-		if err := json.Unmarshal(respBody, out); err != nil {
+		if err := svcclient.Decode(respBody, out); err != nil {
 			return fmt.Errorf("decode combine response: %w", err)
 		}
 	}
@@ -310,42 +316,25 @@ func repoPath(repo string) string {
 	return "/api/v1/repos/" + strings.Join(parts, "/")
 }
 
-type issuePayload struct {
-	Number int64    `json:"number"`
-	Title  string   `json:"title"`
-	Body   string   `json:"body"`
-	Status string   `json:"status"`
-	Labels []string `json:"labels"`
-}
-
-func (p issuePayload) toDomain() *domain.ForgeIssue {
+func issueToDomain(p *combinev1.Issue) *domain.ForgeIssue {
 	return &domain.ForgeIssue{
-		Number: p.Number,
-		Title:  p.Title,
-		Body:   p.Body,
-		State:  p.Status,
-		Labels: p.Labels,
+		Number: p.GetNumber(),
+		Title:  p.GetTitle(),
+		Body:   p.GetBody(),
+		State:  p.GetStatus(),
+		Labels: p.GetLabels(),
 	}
 }
 
-type prPayload struct {
-	Number       int64  `json:"number"`
-	Title        string `json:"title"`
-	Body         string `json:"body"`
-	SourceBranch string `json:"source_branch"`
-	TargetBranch string `json:"target_branch"`
-	Status       string `json:"status"`
-}
-
-func (p prPayload) toDomain() *domain.ForgePullRequest {
+func pullRequestToDomain(p *combinev1.PullRequest) *domain.ForgePullRequest {
 	return &domain.ForgePullRequest{
-		Number:       p.Number,
-		Title:        p.Title,
-		Body:         p.Body,
-		SourceBranch: p.SourceBranch,
-		TargetBranch: p.TargetBranch,
-		State:        p.Status,
-		Merged:       strings.EqualFold(p.Status, "merged"),
+		Number:       p.GetNumber(),
+		Title:        p.GetTitle(),
+		Body:         p.GetBody(),
+		SourceBranch: p.GetSourceBranch(),
+		TargetBranch: p.GetTargetBranch(),
+		State:        p.GetStatus(),
+		Merged:       strings.EqualFold(p.GetStatus(), "merged"),
 	}
 }
 

@@ -37,6 +37,15 @@ func TestTeamClient(t *testing.T) {
 	if _, err := c.ListTeams(ctx); err == nil {
 		t.Error("an answer without a list is not an empty directory")
 	}
+	for _, body = range []string{`{"etag":"x"}`, `{"team_count":0}`, `{"etag":"x","teams":[]}`} {
+		if got, err := c.ListTeams(ctx); err != nil || len(got) != 0 {
+			t.Errorf("%s: %v %v, want an empty directory", body, got, err)
+		}
+	}
+	body = `{"etag":"x","team_count":2,"teams":[{"id":"tm_1"}]}`
+	if _, err := c.ListTeams(ctx); err == nil {
+		t.Error("a directory that misses a team was accepted")
+	}
 	code = http.StatusForbidden
 	if _, err := c.ListTeams(ctx); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Errorf("403: %v", err)

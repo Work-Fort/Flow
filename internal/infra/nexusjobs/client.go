@@ -26,6 +26,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 // Config addresses the Nexus job API.
@@ -164,7 +165,11 @@ func (c *Client) doJSONOn(ctx context.Context, base, method, path string, body [
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return fmt.Errorf("nexus %s: read answer: %w", what, err)
+	}
+	if err := svcclient.Decode(data, out); err != nil {
 		return fmt.Errorf("nexus %s: decode answer: %w", what, err)
 	}
 	return nil
@@ -259,12 +264,10 @@ func (c *Client) ReplayWebhook(ctx context.Context, subscriptionID, after string
 	}
 	var errs []error
 	for _, node := range append([]string{c.base}, c.nodes...) {
-		var out struct {
-			Queued int `json:"queued"`
-		}
+		var out nexusv1.ReplayWebhookResponse
 		err := c.doJSONOn(ctx, node, http.MethodPost, path, nil, http.StatusAccepted, "replay webhook", &out)
 		if err == nil {
-			return out.Queued, nil
+			return int(out.GetQueued()), nil
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", node, err))
 		if ctx.Err() != nil {

@@ -179,7 +179,7 @@ func TestRuntimeImage_NoQuotaForTheRest(t *testing.T) {
 		if req.Candidates[0].ID == "claude-a:opus" {
 			return selectFirstOffered(req)
 		}
-		return fmt.Sprintf(`{"allow":false,"reason":"weekly limit reached","resetsAt":%q}`, f.clock.Add(48*time.Hour).Format(time.RFC3339)), nil
+		return fmt.Sprintf(`{"allow":false,"reason":"weekly limit reached","resetsAt":%d}`, f.clock.Add(48*time.Hour).UnixMilli()), nil
 	}
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
