@@ -128,7 +128,8 @@ type nexusHookConfig struct {
 
 // nexusInstanceConfig is an instance's "nexus" integration config.
 type nexusInstanceConfig struct {
-	// Owner is the job owner when the job document has none.
+	// Owner is the job owner when the job document has none. Jobs with an
+	// output sink never use it (see withSinkOwner).
 	Owner string `json:"owner"`
 	// Job holds defaults for every job of the instance; a hook's job
 	// document overrides them key by key.
@@ -311,10 +312,15 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		if specErr == nil && policyErr != nil {
 			spec, specErr = nil, policyErr
 		}
+		var owner Approver
+		if specErr == nil {
+			spec, owner, specErr = withSinkOwner(spec, rec)
+		}
 		job = &domain.NexusJob{
 			JobID: jobID, WorkItemID: item.ID, InstanceID: item.InstanceID, Seq: seq,
 			WaitStepID: rec.ToStepID, OnSuccess: strings.TrimSpace(cfg.OnSuccess), OnFailure: strings.TrimSpace(cfg.OnFailure),
 			Build: build, Spec: spec, ArtifactPolicy: policy, State: domain.NexusJobSubmitting,
+			Owner: owner.Principal, OwnerKind: owner.Kind,
 		}
 		if specErr != nil {
 			job.State, job.Error = domain.NexusJobSubmitFailed, specErr.Error()
@@ -343,6 +349,15 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 // sendNexusJob submits a recorded job. Nexus answers 409 for a job ID it
 // has: the earlier submit did arrive, so the job is read instead.
 func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, job *domain.NexusJob) {
+	if job.OwnerKind == "" && specHasSink(job.Spec) {
+		// Recorded by a Flow that took the owner from the job document.
+		if _, err := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) { j.Spec = nil }); err != nil {
+			log.Warn("nexus job without a recorded owner not updated", "job", job.JobID, "err", err)
+		}
+		job.Spec = nil
+		s.nexusSubmitFailed(ctx, inst, item, job, errors.New("the job uploads its outputs, but no owner was recorded when it was created"), false)
+		return
+	}
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
 	asked := jobRemoteDevices(job.Spec)
@@ -381,7 +396,7 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type: domain.AuditEventNexusJobSubmitted, WorkflowID: item.InstanceID,
-		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "state": st.State}),
+		Payload: mustMarshalJSON(auditJobOwner(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "state": st.State}, job)),
 	})
 	s.clearHookError(ctx, item)
 	s.recordNexusOnItem(ctx, item, updated)
@@ -438,7 +453,7 @@ func (s *Service) nexusSubmitFailed(ctx context.Context, inst *domain.WorkflowIn
 	s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job %s: %s (%s)", job.JobID, msg, hint))
 	s.recordAudit(ctx, inst, domain.AuditEvent{
 		Type: domain.AuditEventNexusJobSubmitFailed, WorkflowID: item.InstanceID,
-		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "error": msg}),
+		Payload: mustMarshalJSON(auditJobOwner(map[string]any{"work_item_id": item.ID, "job_id": job.JobID, "error": msg}, job)),
 	})
 	if first {
 		s.postNexusSubmitFailedNotice(ctx, inst, item, job, msg)
@@ -526,6 +541,8 @@ func (s *Service) recordNexusOnItem(ctx context.Context, item *domain.WorkItem, 
 		"nexus_job_state": raw(j.State),
 		"nexus_job_error": raw(j.Error),
 		"nexus_job_url":   raw(j.WebURL),
+		// For display only, like nexus_sink_receipt.
+		"nexus_job_owner": raw(typedOwner(j)),
 	}
 	if j.ArtifactsKnown {
 		arts := j.Artifacts

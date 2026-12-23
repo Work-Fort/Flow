@@ -25,6 +25,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("ApprovedCommit", func(t *testing.T) { testApprovedCommit(t, open(t)) })
 	t.Run("SentBackCommit", func(t *testing.T) { testSentBackCommit(t, open(t)) })
 	t.Run("PRRework", func(t *testing.T) { testPRRework(t, open(t)) })
+	t.Run("PRMerger", func(t *testing.T) { testPRMerger(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {
@@ -336,6 +337,41 @@ func testPatchWorkItemStale(t *testing.T, s domain.Store) {
 		t.Fatalf("stale patch mutated item: %+v", after)
 	}
 	jsonEqual(t, after.Fields, `{"combine_branch":"feat/y","a":1,"b":2}`)
+}
+
+// testPRMerger checks that the record of who merged is replaced and deleted, and
+// that a transition keeps its principal.
+func testPRMerger(t *testing.T, s domain.Store) {
+	ctx := context.Background()
+	item := seedWorkItem(t, s)
+	if m, err := s.GetPRMerger(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("new item: got %+v, %v, want ErrNotFound", m, err)
+	}
+	want := domain.PRMerger{WorkItemID: item.ID, Number: 8, Head: "bbb", Kind: "user", Principal: "sub-ann"}
+	for _, m := range []domain.PRMerger{{WorkItemID: item.ID, Number: 7, Head: "aaa", Kind: "agent", Principal: "bot"}, want} {
+		if err := s.SetPRMerger(ctx, &m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.GetPRMerger(ctx, item.ID); err != nil || *got != want {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
+	}
+	for range 2 {
+		if err := s.DeletePRMerger(ctx, item.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.GetPRMerger(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("after delete: err = %v", err)
+	}
+	h := domain.TransitionHistory{ID: "th_principal", WorkItemID: item.ID, FromStepID: item.CurrentStepID, ToStepID: item.CurrentStepID,
+		TransitionID: "trn", TriggeredBy: "ann", PrincipalKind: "user", Principal: "sub-ann"}
+	if err := s.RecordTransition(ctx, &h); err != nil {
+		t.Fatal(err)
+	}
+	if hist, err := s.GetTransitionHistory(ctx, item.ID); err != nil || len(hist) != 1 || hist[0].PrincipalKind != "user" || hist[0].Principal != "sub-ann" {
+		t.Fatalf("history = %+v, %v", hist, err)
+	}
 }
 
 // testPRRework checks that the rework record is replaced, that item writes

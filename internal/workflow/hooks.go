@@ -98,6 +98,8 @@ type hookOverrides struct {
 	// actor is who the transition is made for. Forges that take it (Combine)
 	// only audit it.
 	actor string
+	// principal is the authenticated caller, recorded as who merged by merge_pr.
+	principal Approver
 	// release is what the approval that takes the transition is for. Only
 	// ApproveItem sets it, so promote_release fails on any other move.
 	release *approvedRelease

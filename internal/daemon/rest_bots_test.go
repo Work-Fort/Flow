@@ -366,7 +366,12 @@ func (*minimalBotStore) SetPRRework(context.Context, *domain.PRRework) error { r
 func (*minimalBotStore) GetPRRework(context.Context, string) (*domain.PRRework, error) {
 	return nil, domain.ErrNotFound
 }
-func (*minimalBotStore) DeletePRRework(context.Context, string) error { return nil }
+func (*minimalBotStore) DeletePRRework(context.Context, string) error        { return nil }
+func (*minimalBotStore) SetPRMerger(context.Context, *domain.PRMerger) error { return nil }
+func (*minimalBotStore) GetPRMerger(context.Context, string) (*domain.PRMerger, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) DeletePRMerger(context.Context, string) error { return nil }
 
 func (*minimalBotStore) MarkExternalEdit(context.Context, string) error { return nil }
 func (*minimalBotStore) ExternallyEdited(context.Context, ...string) (bool, error) {

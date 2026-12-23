@@ -169,6 +169,9 @@ type TransitionRequest struct {
 	// CallerGroups are the authenticated caller's identity groups; guards
 	// see them as actor.groups.
 	CallerGroups []string
+	// Caller is the authenticated caller as a principal, recorded with the
+	// transition. Internal callers leave it empty.
+	Caller Approver
 }
 
 // ApproveRequest holds all parameters for an approval decision.
@@ -413,7 +416,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err != nil {
 		return nil, err
 	}
-	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor}); err != nil {
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor, principal: req.Caller}); err != nil {
 		return nil, err
 	}
 
@@ -452,6 +455,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		OnBehalfOf:   onBehalfOf(actor, req.ActorAgentID),
 		Reason:       req.Reason,
 		Report:       report,
+
+		PrincipalKind: req.Caller.Kind,
+		Principal:     req.Caller.Principal,
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
 		return nil, err
@@ -646,7 +652,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				ov := hookOverrides{actor: approver}
+				ov := hookOverrides{actor: approver, principal: req.Approver}
 				if transitionHasAction(tmpl, chosen.ID, domain.HookActionPromoteRelease) {
 					// Refuse what would stop the move before the release is live.
 					if err := CheckTimedWake(tmpl, w, chosen.ToStepID); err != nil {
@@ -681,6 +687,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					TriggeredBy:  approver,
 					OnBehalfOf:   onBehalfOf(approver, req.AgentID),
 					Reason:       "auto-advance on approval threshold",
+
+					PrincipalKind: req.Approver.Kind,
+					Principal:     req.Approver.Principal,
 				}
 				if err := s.store.RecordTransition(ctx, h); err != nil {
 					return nil, err
@@ -966,6 +975,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 				TriggeredBy:  rejecter,
 				OnBehalfOf:   onBehalfOf(rejecter, req.AgentID),
 				Reason:       "rejected: " + req.Comment,
+
+				PrincipalKind: req.Approver.Kind,
+				Principal:     req.Approver.Principal,
 			}
 			if err := s.store.RecordTransition(ctx, h); err != nil {
 				return nil, err
@@ -1084,6 +1096,8 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 				TriggeredBy:  actor,
 				Reason:       fmt.Sprintf("GitHub PR #%d merged", pr.Number),
 			}
+			merger := s.flowMerger(ctx, w.ID, pr)
+			h.PrincipalKind, h.Principal = merger.Kind, merger.Principal
 			if err := s.store.RecordTransition(ctx, h); err != nil {
 				return nil, false, err
 			}

@@ -198,6 +198,20 @@ type SentBackCommit struct {
 	Commit     string
 }
 
+// PRMerger records which authenticated principal had Flow merge a work item's
+// pull request. It is saved before the merge, because the forge's merge event
+// may arrive before the merge call returns, and lives outside
+// work_items.fields because clients can write those.
+type PRMerger struct {
+	WorkItemID string
+	Number     int64
+	// Head is the merged head commit.
+	Head string
+	// Kind and Principal are as in Approval.ApproverKind and ApproverPrincipal.
+	Kind      string
+	Principal string
+}
+
 // PRRework records that a work item was sent back for rework with its pull
 // request open. It lives outside work_items.fields because clients can write
 // those: a worker must not be able to set the head, or clear the record to skip
@@ -236,6 +250,13 @@ type TransitionHistory struct {
 	// worker's hand-in report), redacted of known secret shapes.
 	Report    string    `json:"report,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
+	// PrincipalKind and Principal say which authenticated principal caused the
+	// transition, as Approval.ApproverKind and ApproverPrincipal do: the
+	// caller, or, when Flow only follows a pull request's merge, who merged it
+	// through Flow. Empty for internal actors (rules, schedules, Nexus) and
+	// pull requests merged elsewhere. Only the server sets them.
+	PrincipalKind string `json:"principal_kind,omitempty"`
+	Principal     string `json:"principal,omitempty"`
 }
 
 type Approval struct {

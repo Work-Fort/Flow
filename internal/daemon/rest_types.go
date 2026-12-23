@@ -307,6 +307,9 @@ type historyResponse struct {
 	Reason       string    `json:"reason,omitempty"`
 	Report       string    `json:"report,omitempty" doc:"Markdown report sent with the transition (a worker's hand-in report), redacted of known secret shapes"`
 	Timestamp    time.Time `json:"timestamp"`
+
+	PrincipalKind string `json:"principal_kind,omitempty" doc:"Kind of principal: user, agent, service or external; empty when unknown"`
+	Principal     string `json:"principal,omitempty" doc:"The authenticated principal who caused the transition, or who merged the pull request through Flow; empty for rules, schedules and other internal actors"`
 }
 
 type workItemDetailResponse struct {

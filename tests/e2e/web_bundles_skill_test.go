@@ -163,8 +163,7 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	devToken := write("dev-token", dev)
 	approverToken := write("approver-token", env.JWKS.SignJWTWithGroups("usr-lead", "lead", "Lead", []string{"web-approvers"}))
 	token := devToken
-	fill := map[string]string{"<team-id>": "team-eng", "<project>": "web", "<combine-project-id>": "prj_web",
-		"<job-owner>": "agent:builder", "<approver-role>": "web-approvers"}
+	fill := map[string]string{"<team-id>": "team-eng", "<project>": "web", "<combine-project-id>": "prj_web", "<approver-role>": "web-approvers"}
 	sh := func(script string) (string, error) {
 		for k, v := range fill {
 			script = strings.ReplaceAll(script, k, v)
@@ -195,14 +194,15 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
-	if len(blocks) != 12 {
-		t.Fatalf("the skill has %d sh blocks, want 12: extend this test with the new ones", len(blocks))
+	if len(blocks) != 13 {
+		t.Fatalf("the skill has %d sh blocks, want 13: extend this test with the new ones", len(blocks))
 	}
 	const (
 		getTemplate = iota
 		createTemplate
 		createInstance
 		createItem
+		start
 		showGate
 		approve
 		reject
@@ -259,6 +259,11 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 			t.Fatal("no item was created")
 		}
 		return m[1]
+	}
+	startBuild := func(id string) {
+		t.Helper()
+		fill["<item-id>"] = id
+		run(start, "flow items transition")
 	}
 	job := func(id string, n int) string { return fmt.Sprintf("flow-%s-%d", id, n) }
 	jobs := func(id string) (docs []map[string]any) {
@@ -335,8 +340,8 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	run(createInstance, "cat > configs.json")
 	eventually(t, "the first read of the feed", feed.CaughtUp)
 
-	// A merged pull request starts a build at the merge commit. An issue
-	// becomes an item that builds nothing. A merge into another branch, or one
+	// A merged pull request creates an item for the merge commit, which waits
+	// until somebody starts its build. An issue becomes an item that builds nothing. A merge into another branch, or one
 	// whose branch Combine did not report, creates no item.
 	feed.Append(map[string]any{"type": "issue", "action": "opened", "number": 7, "title": "Typo", "author_association": "MEMBER"})
 	feed.Append(merged(5, "release/1", strings.Repeat("5", 40)))
@@ -355,12 +360,16 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 		}
 		return first != "" && issue != ""
 	})
+	if w := read(first); w.Step != "queued" || len(jobs(first)) != 0 {
+		t.Fatalf("the item of the merge = %+v", w)
+	}
+	startBuild(first)
 	waitStep(first, "building")
 	eventually(t, "the first job", func() bool { return len(jobs(first)) == 1 })
 	doc := jobs(first)[0]
 	build, _ := doc["build"].(map[string]any)
 	sink, _ := doc["output_sink"].(map[string]any)
-	if doc["owner"] != "agent:builder" || build["profile"] != "static-site" || build["repo"] != "docs-site" || build["ref"] != shaA ||
+	if doc["owner"] != "user:usr-dev" || build["profile"] != "static-site" || build["repo"] != "docs-site" || build["ref"] != shaA ||
 		sink["type"] != "web-bundle" || sink["target"] != "prj_web/docs-site" || !slices.Equal(sink["output_names"].([]any), []any{"site"}) {
 		t.Fatalf("job = %v", doc)
 	}
@@ -404,6 +413,8 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	// Two builds by hand wait; the second is released first. The approval of
 	// the other one is then stale: nothing goes live until it is given again.
 	second, third := create(createItem, shaB), create(createItem, shaC)
+	startBuild(second)
+	startBuild(third)
 	finishJob(second, "docs-site", shaB, true)
 	finishJob(third, "docs-site", shaC, true)
 	waitStep(second, "approval")
@@ -479,7 +490,13 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, "the three refusals", func() bool { return failedRuns() == 3 })
+	for _, id := range []string{branch, short} {
+		fill["<item-id>"] = id
+		if _, err := sh(blocks[start]); err == nil {
+			t.Fatalf("the build of %s started", id)
+		}
+	}
+	eventually(t, "the refused rollback", func() bool { return failedRuns() == 1 })
 	for _, id := range []string{unknown, branch, short} {
 		if w := read(id); w.Step != "queued" || len(jobs(id)) != 0 {
 			t.Fatalf("refused item = %+v, %d jobs", w, len(jobs(id)))
@@ -489,6 +506,7 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	// A failed build is built again; a build Combine does not list yet waits at
 	// building; a rejected one goes to failed.
 	fourth := create(createItem, shaD)
+	startBuild(fourth)
 	waitStep(fourth, "building")
 	eventually(t, "the job", func() bool { return len(jobs(fourth)) == 1 })
 	nexus.with(func() { nexus.states[job(fourth, 1)] = "failed" })
@@ -525,6 +543,7 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	}
 	run(createInstance, "cat > configs.json")
 	board := create(createItem, shaB)
+	startBuild(board)
 	waitStep(board, "building")
 	eventually(t, "the job of the second app", func() bool { return len(jobs(board)) == 1 })
 	doc = jobs(board)[0]

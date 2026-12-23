@@ -63,15 +63,16 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 		t.Fatalf("fresh template has %d review rework marks, want 1", reviewMarks)
 	}
 
-	// Migrations 041 to 051 run again with 040, and create their tables.
+	// Migrations 041 to 053 run again with 040, and create their tables.
 	forgetLater := func() {
-		for _, tbl := range []string{"worker_trace_events", "worker_trace_attempts", "worker_trace_policies", "external_item_edits", "holds", "hold_attempts", "webhook_outbox", "gate_subjects", "worker_resource_import", "worker_resource_owners", "worker_resources", "pending_agent_wakes", "user_preferences"} {
+		for _, tbl := range []string{"worker_trace_events", "worker_trace_attempts", "worker_trace_policies", "external_item_edits", "holds", "hold_attempts", "webhook_outbox", "gate_subjects", "worker_resource_import", "worker_resource_owners", "worker_resources", "pending_agent_wakes", "user_preferences", "pr_mergers"} {
 			exec(`DROP TABLE IF EXISTS ` + tbl)
 		}
 		exec(`ALTER TABLE transition_history DROP COLUMN report`) // 045
 		exec(`ALTER TABLE workflow_instances DROP COLUMN lead`)   // 050
 		for _, c := range []string{"steps DROP COLUMN approval_subject_json", "nexus_jobs DROP COLUMN commit_sha", "nexus_jobs DROP COLUMN sink_receipt",
-			"approvals DROP COLUMN approver_kind", "approvals DROP COLUMN approver_principal", "approvals DROP COLUMN subject_id", "approvals DROP COLUMN subject_digest"} { // 048
+			"approvals DROP COLUMN approver_kind", "approvals DROP COLUMN approver_principal", "approvals DROP COLUMN subject_id", "approvals DROP COLUMN subject_digest", // 048
+			"nexus_jobs DROP COLUMN owner", "nexus_jobs DROP COLUMN owner_kind", "transition_history DROP COLUMN principal", "transition_history DROP COLUMN principal_kind"} { // 053
 			exec(`ALTER TABLE ` + c)
 		}
 	}

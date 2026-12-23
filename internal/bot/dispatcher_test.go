@@ -507,7 +507,12 @@ func (*fakeStore) SetPRRework(context.Context, *domain.PRRework) error { return 
 func (*fakeStore) GetPRRework(context.Context, string) (*domain.PRRework, error) {
 	return nil, domain.ErrNotFound
 }
-func (*fakeStore) DeletePRRework(context.Context, string) error { return nil }
+func (*fakeStore) DeletePRRework(context.Context, string) error        { return nil }
+func (*fakeStore) SetPRMerger(context.Context, *domain.PRMerger) error { return nil }
+func (*fakeStore) GetPRMerger(context.Context, string) (*domain.PRMerger, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) DeletePRMerger(context.Context, string) error { return nil }
 
 func (*fakeStore) MarkExternalEdit(context.Context, string) error { return nil }
 func (*fakeStore) ExternallyEdited(context.Context, ...string) (bool, error) {
