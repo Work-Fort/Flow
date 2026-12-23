@@ -135,7 +135,7 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 
 	// Created from the spec; Nexus-only and unknown fields are ignored.
 	out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/new/start", `{"agent_id":"new","wake_spec":{
-		"node_url":"http://n1","node_id":"n1","vm_name":"vm","network_id":"net","tags":{"a":"b"},"root_size":"10G","stopped_ttl_sec":5,
+		"node_url":"http://n1","node_id":"n1","vm_name":"vm","network_id":"net","tags":["agent"],"root_size":"10G","stopped_ttl_sec":5,
 		"cores":3,"memory_gib":6,"env":{"ROLE":"x"},"restart_policy":"always","runs_as":"new","shares":["s1"],
 		"state_drive":"st","secrets_drive":"se","secrets_drive_read_only":true,"max_idle_minutes":1,"max_duration_minutes":2,
 		"something_new":[1,2]}}`)

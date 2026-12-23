@@ -3,6 +3,7 @@ package hive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -36,11 +37,58 @@ func NewCandidateClient(cfg svcclient.Config) (*CandidateClient, error) {
 
 // ResolveCandidates returns the policy-filtered, ordered candidates of an agent.
 func (h *CandidateClient) ResolveCandidates(ctx context.Context, req domain.CandidateRequest) (*domain.CandidateSet, error) {
-	var out domain.CandidateSet
-	if err := h.c.PostJSON(ctx, ResolveCandidatesPath, req, &out); err != nil {
+	var raw json.RawMessage
+	if err := h.c.PostJSON(ctx, ResolveCandidatesPath, req, &raw); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	out, err := decodeCandidates(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode hive response: %w", err)
+	}
+	return out, nil
+}
+
+// decodeCandidates reads workfort.hive.v1.ResolveCandidatesResponse. Each
+// candidate and its profile are kept as sent too, for Allot and the worker.
+func decodeCandidates(data []byte) (*domain.CandidateSet, error) {
+	var r hivev1.ResolveCandidatesResponse
+	if err := svcclient.Decode(data, &r); err != nil {
+		return nil, err
+	}
+	var sent struct {
+		Candidates []json.RawMessage `json:"candidates"`
+	}
+	if err := json.Unmarshal(data, &sent); err != nil {
+		return nil, err
+	}
+	if len(sent.Candidates) != len(r.GetCandidates()) {
+		return nil, errors.New("candidates could not be matched to their JSON")
+	}
+	out := &domain.CandidateSet{
+		AgentID: r.GetAgentId(), CanonicalModel: r.GetCanonicalModel(), Strategy: r.GetStrategy(), AvoidColdStart: r.AvoidColdStart,
+	}
+	for i, c := range r.GetCandidates() {
+		var profile struct {
+			Profile json.RawMessage `json:"profile"`
+		}
+		if err := json.Unmarshal(sent.Candidates[i], &profile); err != nil {
+			return nil, err
+		}
+		if string(profile.Profile) == "null" {
+			profile.Profile = nil
+		}
+		q, p := c.GetAllot(), c.GetProfile()
+		out.Candidates = append(out.Candidates, domain.RoutingCandidate{
+			ID: c.GetId(), Tier: c.GetTier(), CredentialSource: c.GetCredentialSource(),
+			Allot: domain.CandidateAllot{Provider: q.GetProvider(), Account: q.GetAccount(), Group: q.GetGroup()},
+			Profile: domain.CandidateProfile{
+				Account: p.GetAccount(), AccountKind: p.GetAccountKind(), Runtime: p.GetRuntime(), Harness: p.GetHarness(),
+				Provider: p.GetProvider(), Model: p.GetModel(), BaseURL: p.GetBaseUrl(), CredentialRef: p.GetCredentialRef(),
+			},
+			ProfileJSON: profile.Profile, Raw: sent.Candidates[i],
+		})
+	}
+	return out, nil
 }
 
 // ResolveRuntimeImage returns Hive's image for a runtime and a tool set (Hive

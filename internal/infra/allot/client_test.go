@@ -34,7 +34,7 @@ func TestSelect_ForwardsCandidatesVerbatim(t *testing.T) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		body, auth = string(b), r.Header.Get("Authorization")
-		_, _ = io.WriteString(w, `{"allow":true,"selected":"b:m","verdict":"overflow","fresh":["a"],"stale":[],"resetsAt":"2026-12-19T00:00:00Z","reason":"subscription exhausted","ranked":[{"id":"b:m"}]}`)
+		_, _ = io.WriteString(w, `{"allow":true,"selected":{"id":"b:m"},"verdict":"overflow","fresh":true,"stale":false,"resetsAt":1797638400000,"reason":"subscription exhausted","ranked":[{"id":"b:m"}]}`)
 	}))
 	defer srv.Close()
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -57,7 +57,7 @@ func TestSelect_ForwardsCandidatesVerbatim(t *testing.T) {
 		t.Errorf("body =\n%s\nwant\n%s", body, want)
 	}
 	if !sel.Allow || sel.Selected != "b:m" || sel.Verdict != "overflow" || sel.Reason != "subscription exhausted" ||
-		!sel.ResetsAt.Equal(time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)) || string(sel.Fresh) != `["a"]` || string(sel.Ranked) != `[{"id":"b:m"}]` {
+		!sel.ResetsAt.Equal(time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)) || !sel.Fresh || sel.Stale {
 		t.Errorf("selection = %+v", sel)
 	}
 
@@ -124,8 +124,7 @@ func TestSelect_AllotHubV026(t *testing.T) {
 		t.Errorf("body = %s", body)
 	}
 	if !sel.Allow || sel.Selected != "claude-work:claude-opus-5-5" || sel.Verdict != "ok" || sel.Reason != "headroom available" ||
-		!sel.ResetsAt.IsZero() || string(sel.Fresh) != "true" || string(sel.Stale) != "false" ||
-		!strings.HasPrefix(string(sel.Ranked), `[{"id":"claude-work:claude-opus-5-5"`) {
+		!sel.ResetsAt.IsZero() || !sel.Fresh || sel.Stale {
 		t.Errorf("selection = %+v", sel)
 	}
 
@@ -135,7 +134,7 @@ func TestSelect_AllotHubV026(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sel.Allow || sel.Selected != "" || sel.Verdict != "exhausted" ||
-		!sel.ResetsAt.Equal(time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC)) || string(sel.Ranked) != `[]` {
+		!sel.ResetsAt.Equal(time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC)) {
 		t.Errorf("denied selection = %+v", sel)
 	}
 }

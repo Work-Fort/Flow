@@ -13,6 +13,8 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -50,20 +52,19 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 }
 
 type driveInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID, Name string
 }
 
 // lookupDrive finds a drive on a node by name or ID.
 func (d *Driver) lookupDrive(ctx context.Context, node, ref string) (driveInfo, error) {
-	var drive driveInfo
+	var drive nexusv1.Drive
 	if err := d.getJSONOn(ctx, node, "/v1/drives/"+url.PathEscape(ref), &drive); err != nil {
 		return driveInfo{}, fmt.Errorf("look up drive %q: %w", ref, err)
 	}
-	if drive.ID == "" || drive.Name == "" {
+	if drive.GetId() == "" || drive.GetName() == "" {
 		return driveInfo{}, fmt.Errorf("look up drive %q: nexus returned no id or name", ref)
 	}
-	return drive, nil
+	return driveInfo{ID: drive.GetId(), Name: drive.GetName()}, nil
 }
 
 // WorkerDriveName implements domain.WorkerDriveResolver.
@@ -149,21 +150,18 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 
 	// Idempotency: an already-running worker is reused.
 	for _, node := range candidates {
-		var vm struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
-			domain.WorkerRoot
-		}
+		var vm nexusv1.Vm
 		if err := d.getJSONOn(ctx, node, "/v1/vms/"+vmName, &vm); err != nil {
 			if isPlacementSkip(err) {
 				continue
 			}
 			return domain.WorkerHandle{}, fmt.Errorf("inspect worker vm: %w", err)
 		}
-		if vm.State == "running" {
-			d.recordVMNode(vm.ID, node)
-			d.recordWorker(spec.WorkItemID, vmName, vm.ID)
-			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: vm.WorkerRoot}, nil
+		if vm.GetState() == "running" {
+			d.recordVMNode(vm.GetId(), node)
+			d.recordWorker(spec.WorkItemID, vmName, vm.GetId())
+			return domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName,
+				WorkerRoot: domain.WorkerRoot{AllowRoot: vm.GetAllowRoot(), AllowRootReason: vm.GetAllowRootReason()}}, nil
 		}
 		break
 	}
@@ -286,11 +284,9 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		return origErr
 	}
 
-	var work struct {
-		ID string `json:"id"`
-	}
+	var work nexusv1.Drive
 	if kept != nil {
-		work.ID = kept.ID
+		work.Id = kept.ID
 	} else {
 		if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: masterSource, Name: workName, AllowLive: spec.AllowLiveMaster}, &work); err != nil {
 			return domain.WorkerHandle{}, fmt.Errorf("clone master drive %s: %w", spec.MasterDrive, err)
@@ -298,9 +294,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		created = append(created, "/v1/drives/"+workName)
 	}
 
-	var sec struct {
-		ID string `json:"id"`
-	}
+	var sec nexusv1.Drive
 	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: secretsSource, Name: secName}, &sec); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: %w", spec.SecretsDrive, err))
 	}
@@ -327,10 +321,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	if len(spec.RemoteDevices) > 0 {
 		createBody.RemoteDevices, createBody.Principal = spec.RemoteDevices, spec.Principal
 	}
-	var vm struct {
-		ID            string              `json:"id"`
-		RemoteDevices []nexusRemoteDevice `json:"remote_devices"`
-	}
+	var vm nexusv1.Vm
 	if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
 		if len(spec.RemoteDevices) > 0 {
 			err = RemoteDeviceError(err)
@@ -346,23 +337,23 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		VMID     string `json:"vm_id"`
 		ReadOnly bool   `json:"read_only,omitempty"`
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/"+workName+"/attach", attachBody{VMID: vm.ID}, nil); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+workName+"/attach", attachBody{VMID: vm.GetId()}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach work drive: %w", err))
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attachBody{VMID: vm.ID, ReadOnly: true}, nil); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attachBody{VMID: vm.GetId(), ReadOnly: true}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
-	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.ID+"/start", nil, nil); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("start worker vm: %w", credentialShareError(err, spec.CredentialShare)))
 	}
 
-	d.recordVMNode(vm.ID, node)
-	d.recordWorker(spec.WorkItemID, vmName, vm.ID)
-	d.recordDriveNode(work.ID, node)
-	d.recordDriveNode(sec.ID, node)
-	h := domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: spec.WorkerRoot}
+	d.recordVMNode(vm.GetId(), node)
+	d.recordWorker(spec.WorkItemID, vmName, vm.GetId())
+	d.recordDriveNode(work.GetId(), node)
+	d.recordDriveNode(sec.GetId(), node)
+	h := domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: spec.WorkerRoot}
 	if len(spec.RemoteDevices) > 0 {
-		h.RemoteDevices = remoteDeviceLeases(vm.RemoteDevices, spec.RemoteDevices)
+		h.RemoteDevices = vmDeviceLeases(vm.GetRemoteDevices(), spec.RemoteDevices)
 	}
 	return h, nil
 }

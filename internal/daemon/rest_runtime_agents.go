@@ -3,13 +3,15 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"strconv"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -47,22 +49,32 @@ type (
 	}
 )
 
-// runtimeAgentStartBody is a start request. wake_spec has the field names of
-// Hive's GET /v1/agents/{id}/wake-spec; fields Flow does not use are ignored.
-type runtimeAgentStartBody struct {
-	AgentID  string                `json:"agent_id"`
-	WakeSpec *domain.AgentWakeSpec `json:"wake_spec"`
+// runtimeAgentSpec is what Flow uses of a start request's wake_spec; nil
+// without one.
+func runtimeAgentSpec(p *flowv1.RuntimeAgentSpec) *domain.AgentWakeSpec {
+	if p == nil {
+		return nil
+	}
+	return &domain.AgentWakeSpec{
+		StateDrive: p.GetStateDrive(), SecretsDrive: p.GetSecretsDrive(), SecretsDriveReadOnly: p.GetSecretsDriveReadOnly(),
+		Shares: p.GetShares(), Cores: int(p.GetCores()), MemoryGiB: int(p.GetMemoryGib()), RunsAs: p.GetRunsAs(),
+		Env: p.GetEnv(), RestartPolicy: p.GetRestartPolicy(),
+		MaxIdleMinutes: int(p.GetMaxIdleMinutes()), MaxDurationMinutes: int(p.GetMaxDurationMinutes()),
+	}
 }
 
 // decodeRuntimeAgentBody decodes body into out and checks that its agent_id,
 // if set, is the path's.
-func decodeRuntimeAgentBody(pathID string, body []byte, out any, agentID func() string) error {
+func decodeRuntimeAgentBody(pathID string, body []byte, out interface {
+	proto.Message
+	GetAgentId() string
+}) error {
 	if len(body) > 0 {
-		if err := json.Unmarshal(body, out); err != nil {
+		if err := wire.Unmarshal(body, out); err != nil {
 			return huma.Error400BadRequest("invalid JSON body: " + err.Error())
 		}
 	}
-	if id := agentID(); id != "" && id != pathID {
+	if id := out.GetAgentId(); id != "" && id != pathID {
 		return huma.Error400BadRequest("agent_id " + strconv.Quote(id) + " does not match the path's " + strconv.Quote(pathID))
 	}
 	return nil
@@ -127,11 +139,11 @@ func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *Auth
 			if err := guard(ctx); err != nil {
 				return nil, err
 			}
-			var b runtimeAgentStartBody
-			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b, func() string { return b.AgentID }); err != nil {
+			var b flowv1.StartRuntimeAgentRequest
+			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b); err != nil {
 				return nil, err
 			}
-			res, err := svc.StartAgent(ctx, in.ID, b.WakeSpec)
+			res, err := svc.StartAgent(ctx, in.ID, runtimeAgentSpec(b.GetWakeSpec()))
 			if err != nil {
 				return nil, mapErr(err)
 			}
@@ -145,10 +157,8 @@ func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *Auth
 			if err := guard(ctx); err != nil {
 				return nil, err
 			}
-			var b struct {
-				AgentID string `json:"agent_id"`
-			}
-			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b, func() string { return b.AgentID }); err != nil {
+			var b flowv1.StopRuntimeAgentRequest
+			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b); err != nil {
 				return nil, err
 			}
 			if err := svc.StopAgent(ctx, in.ID); err != nil {

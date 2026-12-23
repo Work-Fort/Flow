@@ -4,34 +4,7 @@ package domain
 import (
 	"encoding/json"
 	"testing"
-	"time"
 )
-
-func TestQuotaSelection_ResetsAt(t *testing.T) {
-	at := time.Date(2026, 12, 19, 1, 2, 3, 0, time.UTC)
-	for raw, want := range map[string]time.Time{
-		`"2026-12-19T01:02:03Z"`:      at,
-		`"2026-12-19T02:02:03+01:00"`: at,
-		`1797642123`:                  at,
-		`1797642123000`:               at,
-		`null`:                        {},
-		`""`:                          {},
-		`0`:                           {},
-	} {
-		var q QuotaSelection
-		if err := json.Unmarshal([]byte(`{"allow":true,"resetsAt":`+raw+`}`), &q); err != nil {
-			t.Errorf("%s: %v", raw, err)
-			continue
-		}
-		if !q.ResetsAt.Equal(want) || !q.Allow {
-			t.Errorf("%s: resetsAt = %v, want %v", raw, q.ResetsAt, want)
-		}
-	}
-	var q QuotaSelection
-	if err := json.Unmarshal([]byte(`{"resetsAt":"tomorrow"}`), &q); err == nil {
-		t.Error("bad resetsAt accepted")
-	}
-}
 
 func TestRoutingCandidate_RoundTrip(t *testing.T) {
 	raw := `{"id":"a","tier":"t","credential_source":"secret","allot":{"provider":"p","account":"a","group":"g"},"profile":{"runtime":"r","zz":[1]},"unknown":{"x":1}}`
@@ -49,43 +22,6 @@ func TestRoutingCandidate_RoundTrip(t *testing.T) {
 	built := RoutingCandidate{ID: "b", Profile: CandidateProfile{Runtime: "r"}}
 	if b, err := json.Marshal(built); err != nil || len(b) == 0 {
 		t.Errorf("built = %s, %v", b, err)
-	}
-}
-
-func TestQuotaSelection_Selected(t *testing.T) {
-	for raw, want := range map[string]string{
-		`{"id":"claude-work:claude-opus-5-5","provider":"claude","account":"work","group":"","tier":"subscription"}`: "claude-work:claude-opus-5-5",
-		`"b:m"`: "b:m",
-		`null`:  "",
-		`""`:    "",
-	} {
-		var q QuotaSelection
-		if err := json.Unmarshal([]byte(`{"allow":true,"selected":`+raw+`}`), &q); err != nil {
-			t.Errorf("selected %s: %v", raw, err)
-			continue
-		}
-		if q.Selected != want {
-			t.Errorf("selected %s = %q, want %q", raw, q.Selected, want)
-		}
-	}
-	var q QuotaSelection
-	if err := json.Unmarshal([]byte(`{"allow":false}`), &q); err != nil || q.Selected != "" {
-		t.Errorf("absent selected = %q, %v", q.Selected, err)
-	}
-	for _, raw := range []string{`1`, `["a"]`, `true`, `{"id":1}`} {
-		if err := json.Unmarshal([]byte(`{"selected":`+raw+`}`), &q); err == nil {
-			t.Errorf("selected %s accepted", raw)
-		}
-	}
-}
-
-func TestQuotaSelection_BooleanFreshStale(t *testing.T) {
-	var q QuotaSelection
-	if err := json.Unmarshal([]byte(`{"allow":true,"selected":{"id":"a"},"fresh":true,"stale":false}`), &q); err != nil {
-		t.Fatal(err)
-	}
-	if string(q.Fresh) != "true" || string(q.Stale) != "false" {
-		t.Errorf("fresh = %s, stale = %s", q.Fresh, q.Stale)
 	}
 }
 

@@ -20,7 +20,7 @@ func TestWakeSpecClient(t *testing.T) {
 	}{
 		"/v1/agents/a1/wake-spec": {200, `{"agent_id":"a1","cores":2,"memory_gib":4,"env":{"ROLE":"x"},"state_drive":"st",
 			"secrets_drive_read_only":true,"shares":["s"],"restart_policy":"always","runs_as":"bot","max_idle_minutes":3,
-			"tags":{"k":"v"},"root_size":"10G","created_at":"2026-12-19T00:00:00Z","future":{"x":1}}`},
+			"tags":["agent"],"root_size":"10G","created_at":"2026-12-19T00:00:00Z","future":{"x":1}}`},
 		"/v1/agents/none/wake-spec": {404, `{"detail":"no wake spec"}`},
 		"/v1/agents/null/wake-spec": {200, `null`},
 		"/v1/agents/down/wake-spec": {503, `{"detail":"down"}`},

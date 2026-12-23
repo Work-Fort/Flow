@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	hiveclient "github.com/Work-Fort/Hive/client"
 
@@ -21,12 +22,16 @@ import (
 // Adapter implements domain.IdentityProvider using the Hive REST API.
 type Adapter struct {
 	client *hiveclient.Client
+	agents *agentAPI
 }
 
 // New creates a new Adapter. baseURL is the Hive daemon URL (e.g.,
 // "http://127.0.0.1:17000"). token is an OIDC Bearer JWT or hvk_ scoped key.
 func New(baseURL, token string) *Adapter {
-	return &Adapter{client: hiveclient.New(baseURL, token)}
+	return &Adapter{
+		client: hiveclient.New(baseURL, token),
+		agents: &agentAPI{http: &http.Client{Timeout: 30 * time.Second}, baseURL: trimBaseURL(baseURL), token: token},
+	}
 }
 
 // NewWithConfig creates an Adapter that addresses Hive directly with the
@@ -34,7 +39,7 @@ func New(baseURL, token string) *Adapter {
 // Bearer token is sent), a custom CA bundle, and a Bearer token that is fixed
 // or re-read from TokenFile on every request (so rotation needs no restart).
 func NewWithConfig(cfg svcclient.Config) (*Adapter, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	baseURL := trimBaseURL(cfg.BaseURL)
 	if baseURL == "" {
 		return nil, errors.New("hive base URL is required")
 	}
@@ -68,7 +73,10 @@ func NewWithConfig(cfg svcclient.Config) (*Adapter, error) {
 	default:
 		bearer = strings.TrimSpace(cfg.Token)
 	}
-	return &Adapter{client: hiveclient.New(baseURL, bearer, hiveclient.WithHTTPClient(hc))}, nil
+	return &Adapter{
+		client: hiveclient.New(baseURL, bearer, hiveclient.WithHTTPClient(hc)),
+		agents: &agentAPI{http: hc, baseURL: baseURL, token: bearer},
+	}, nil
 }
 
 // tokenFileTransport sets Authorization: Bearer from a file re-read on every
@@ -99,18 +107,18 @@ func (t *tokenFileTransport) RoundTrip(req *http.Request) (*http.Response, error
 // returns a Flow domain IdentityAgent. Returns domain.ErrNotFound if Hive
 // returns 404.
 func (a *Adapter) ResolveAgent(ctx context.Context, agentID string) (*domain.IdentityAgent, error) {
-	awr, err := a.client.GetAgent(ctx, agentID)
+	awr, err := a.agents.getAgent(ctx, agentID)
 	if err != nil {
 		return nil, mapHiveError(err, agentID, "agent")
 	}
-	roles := make([]domain.IdentityRole, 0, len(awr.Roles))
-	for _, ar := range awr.Roles {
-		roles = append(roles, domain.IdentityRole{ID: ar.RoleID})
+	roles := make([]domain.IdentityRole, 0, len(awr.GetRoles()))
+	for _, ar := range awr.GetRoles() {
+		roles = append(roles, domain.IdentityRole{ID: ar.GetRoleId()})
 	}
 	return &domain.IdentityAgent{
-		ID:     awr.ID,
-		Name:   awr.Name,
-		TeamID: awr.TeamID,
+		ID:     awr.GetId(),
+		Name:   awr.GetName(),
+		TeamID: awr.GetTeamId(),
 		Roles:  roles,
 	}, nil
 }
@@ -118,30 +126,30 @@ func (a *Adapter) ResolveAgent(ctx context.Context, agentID string) (*domain.Ide
 // ResolveRole fetches a single role by ID. Returns domain.ErrNotFound if Hive
 // returns 404.
 func (a *Adapter) ResolveRole(ctx context.Context, roleID string) (*domain.IdentityRole, error) {
-	r, err := a.client.GetRole(ctx, roleID)
+	r, err := a.agents.getRole(ctx, roleID)
 	if err != nil {
 		return nil, mapHiveError(err, roleID, "role")
 	}
 	return &domain.IdentityRole{
-		ID:       r.ID,
-		Name:     r.Name,
-		ParentID: r.ParentID,
+		ID:       r.GetId(),
+		Name:     r.GetName(),
+		ParentID: r.GetParentId(),
 	}, nil
 }
 
 // GetTeamMembers returns all agents in the given team. Each agent has no roles
 // populated — use ResolveAgent for role-aware lookups.
 func (a *Adapter) GetTeamMembers(ctx context.Context, teamID string) ([]domain.IdentityAgent, error) {
-	agents, err := a.client.ListAgents(ctx, teamID)
+	agents, err := a.agents.listAgents(ctx, map[string]string{"team_id": teamID})
 	if err != nil {
 		return nil, fmt.Errorf("hive list agents for team %s: %w", teamID, err)
 	}
 	out := make([]domain.IdentityAgent, 0, len(agents))
 	for _, ag := range agents {
 		out = append(out, domain.IdentityAgent{
-			ID:     ag.ID,
-			Name:   ag.Name,
-			TeamID: ag.TeamID,
+			ID:     ag.GetId(),
+			Name:   ag.GetName(),
+			TeamID: ag.GetTeamId(),
 		})
 	}
 	return out, nil
@@ -151,13 +159,13 @@ func (a *Adapter) GetTeamMembers(ctx context.Context, teamID string) ([]domain.I
 // role Name and ParentID are not populated — only IDs are returned, which is
 // sufficient for permission checks.
 func (a *Adapter) GetAgentRoles(ctx context.Context, agentID string) ([]domain.IdentityRole, error) {
-	awr, err := a.client.GetAgent(ctx, agentID)
+	awr, err := a.agents.getAgent(ctx, agentID)
 	if err != nil {
 		return nil, mapHiveError(err, agentID, "agent")
 	}
-	roles := make([]domain.IdentityRole, 0, len(awr.Roles))
-	for _, ar := range awr.Roles {
-		roles = append(roles, domain.IdentityRole{ID: ar.RoleID})
+	roles := make([]domain.IdentityRole, 0, len(awr.GetRoles()))
+	for _, ar := range awr.GetRoles() {
+		roles = append(roles, domain.IdentityRole{ID: ar.GetRoleId()})
 	}
 	return roles, nil
 }
@@ -171,28 +179,28 @@ func (a *Adapter) GetAgentRoles(ctx context.Context, agentID string) ([]domain.I
 // mismatch (see hive/lead/internal/daemon/rest_huma.go:34-37). This
 // adapter exploits that to map ErrConflict differently per method.
 func (a *Adapter) ClaimAgent(ctx context.Context, role, project, workflowID string, ttlSeconds int) (*domain.HiveAgent, error) {
-	ag, err := a.client.ClaimAgent(ctx, role, project, workflowID, ttlSeconds)
+	ag, err := a.agents.claimAgent(ctx, role, project, workflowID, ttlSeconds)
 	if err != nil {
-		if errors.Is(err, hiveclient.ErrConflict) {
+		if hasStatus(err, http.StatusConflict) {
 			return nil, domain.ErrPoolExhausted
 		}
 		return nil, fmt.Errorf("hive claim agent: %w", err)
 	}
 	return &domain.HiveAgent{
-		ID:             ag.ID,
-		Name:           ag.Name,
-		LeaseExpiresAt: ag.LeaseExpiresAt,
+		ID:             ag.GetId(),
+		Name:           ag.GetName(),
+		LeaseExpiresAt: svcclient.Time(ag.GetLeaseExpiresAt()),
 	}, nil
 }
 
 // ReleaseAgent implements domain.HiveAgentClient — maps 409 to
 // domain.ErrWorkflowMismatch (the only 409 case at /release).
 func (a *Adapter) ReleaseAgent(ctx context.Context, id, workflowID string) error {
-	if err := a.client.ReleaseAgent(ctx, id, workflowID); err != nil {
-		if errors.Is(err, hiveclient.ErrConflict) {
+	if _, err := a.agents.call(ctx, http.MethodPost, agentPath(id)+"/release", map[string]string{"workflow_id": workflowID}); err != nil {
+		if hasStatus(err, http.StatusConflict) {
 			return domain.ErrWorkflowMismatch
 		}
-		if errors.Is(err, hiveclient.ErrNotFound) {
+		if hasStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("agent %s: %w", id, domain.ErrNotFound)
 		}
 		return fmt.Errorf("hive release agent %s: %w", id, err)
@@ -202,11 +210,12 @@ func (a *Adapter) ReleaseAgent(ctx context.Context, id, workflowID string) error
 
 // RenewAgentLease implements domain.HiveAgentClient.
 func (a *Adapter) RenewAgentLease(ctx context.Context, id, workflowID string, ttlSeconds int) error {
-	if err := a.client.RenewAgentLease(ctx, id, workflowID, ttlSeconds); err != nil {
-		if errors.Is(err, hiveclient.ErrConflict) {
+	body := map[string]any{"workflow_id": workflowID, "lease_ttl_seconds": ttlSeconds}
+	if _, err := a.agents.call(ctx, http.MethodPost, agentPath(id)+"/renew", body); err != nil {
+		if hasStatus(err, http.StatusConflict) {
 			return domain.ErrWorkflowMismatch
 		}
-		if errors.Is(err, hiveclient.ErrNotFound) {
+		if hasStatus(err, http.StatusNotFound) {
 			return fmt.Errorf("agent %s: %w", id, domain.ErrNotFound)
 		}
 		return fmt.Errorf("hive renew lease %s: %w", id, err)
@@ -219,26 +228,26 @@ func (a *Adapter) RenewAgentLease(ctx context.Context, id, workflowID string, tt
 // LeaseExpiresAt; we convert that to nil *time.Time so JSON callers
 // see no field instead of "0001-01-01T00:00:00Z".
 func (a *Adapter) ListAgents(ctx context.Context, filter domain.HiveAgentFilter) ([]domain.HiveAgentRecord, error) {
-	agents, err := a.client.ListAgentsByAssignment(ctx,
-		filter.TeamID, filter.Assigned, filter.WorkflowID,
-		filter.Role, filter.Project)
+	agents, err := a.agents.listAgents(ctx, map[string]string{
+		"team_id": filter.TeamID, "assigned": filter.Assigned, "workflow_id": filter.WorkflowID,
+		"role": filter.Role, "project": filter.Project,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("hive list agents: %w", err)
 	}
 	out := make([]domain.HiveAgentRecord, 0, len(agents))
 	for _, ag := range agents {
 		rec := domain.HiveAgentRecord{
-			ID:                ag.ID,
-			Name:              ag.Name,
-			TeamID:            ag.TeamID,
-			Model:             ag.Model,
-			Runtime:           ag.Runtime,
-			CurrentRole:       ag.AssignedRole,
-			CurrentProject:    ag.CurrentProject,
-			CurrentWorkflowID: ag.CurrentWorkflowID,
+			ID:                ag.GetId(),
+			Name:              ag.GetName(),
+			TeamID:            ag.GetTeamId(),
+			Model:             ag.GetModel(),
+			Runtime:           ag.GetRuntime(),
+			CurrentRole:       ag.GetAssignedRole(),
+			CurrentProject:    ag.GetCurrentProject(),
+			CurrentWorkflowID: ag.GetCurrentWorkflowId(),
 		}
-		if !ag.LeaseExpiresAt.IsZero() {
-			t := ag.LeaseExpiresAt
+		if t := svcclient.Time(ag.GetLeaseExpiresAt()); !t.IsZero() {
 			rec.LeaseExpiresAt = &t
 		}
 		out = append(out, rec)
@@ -249,14 +258,15 @@ func (a *Adapter) ListAgents(ctx context.Context, filter domain.HiveAgentFilter)
 // GetAgentSwitch implements domain.AgentSwitchReader. It returns nil when
 // Hive is too old to switch agents.
 func (a *Adapter) GetAgentSwitch(ctx context.Context, agentID string) (*domain.AgentSwitch, error) {
-	ag, err := a.client.GetAgent(ctx, agentID)
+	ag, err := a.agents.getAgent(ctx, agentID)
 	if err != nil {
 		return nil, mapHiveError(err, agentID, "agent")
 	}
-	if ag.Switch == nil {
+	sw := ag.GetSwitch()
+	if sw == nil {
 		return nil, nil
 	}
-	return &domain.AgentSwitch{Enabled: ag.Switch.Enabled, Step: ag.Switch.Step}, nil
+	return &domain.AgentSwitch{Enabled: sw.GetEnabled(), Step: sw.GetStep()}, nil
 }
 
 // Compile-time assertions.
@@ -271,7 +281,7 @@ var _ domain.AgentSwitchReader = (*Adapter)(nil)
 // The Hive client uses sentinel errors via Unwrap — errors.Is is correct here.
 // Do not inspect APIError.StatusCode directly.
 func mapHiveError(err error, id, kind string) error {
-	if errors.Is(err, hiveclient.ErrNotFound) {
+	if hasStatus(err, http.StatusNotFound) {
 		return fmt.Errorf("%s %s: %w", kind, id, domain.ErrNotFound)
 	}
 	return fmt.Errorf("hive %s %s: %w", kind, id, err)

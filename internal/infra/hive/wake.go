@@ -3,7 +3,6 @@ package hive
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -72,7 +71,7 @@ func (w *WakeClient) WakeAgent(ctx context.Context, req domain.WakeAgentRequest)
 	}
 	allowed, known := expectedStatuses[code]
 	var resp hivev1.WakeAgentResponse
-	if !known || json.Unmarshal(data, &resp) != nil || !containsStatus(allowed, domain.WakeStatus(resp.Status)) {
+	if !known || svcclient.Decode(data, &resp) != nil || !containsStatus(allowed, domain.WakeStatus(resp.Status)) {
 		return domain.WakeAgentResult{HTTPStatus: code}, w.c.StatusError(path, code, data)
 	}
 	res := domain.WakeAgentResult{

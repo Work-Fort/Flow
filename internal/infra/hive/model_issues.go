@@ -2,11 +2,11 @@
 package hive
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -46,19 +46,25 @@ func (m *ModelIssueClient) ListModelIssues(ctx context.Context) ([]domain.ModelI
 	if code != http.StatusOK {
 		return nil, m.c.StatusError(ModelIssuesPath, code, data)
 	}
-	var out struct {
-		// A pointer tells a missing list from an empty one.
-		Issues *[]domain.ModelIssue `json:"issues"`
+	// The wire form leaves an empty list out, so an object without one means
+	// that there are no issues.
+	var r hivev1.ListModelIssuesResponse
+	if err := svcclient.Decode(data, &r); err != nil {
+		return nil, fmt.Errorf("decode hive model issues: %w", err)
 	}
-	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&out); err != nil || out.Issues == nil {
-		return nil, fmt.Errorf("decode hive model issues: %w", orMissing(err))
+	out := make([]domain.ModelIssue, 0, len(r.GetIssues()))
+	for _, i := range r.GetIssues() {
+		is := domain.ModelIssue{
+			ID: i.GetId(), Account: i.GetAccount(), Model: i.GetModel(), DisplayName: i.GetDisplayName(),
+			Reason: i.GetReason(), Since: svcclient.Time(i.GetSince()), URL: i.GetUrl(),
+		}
+		for _, t := range i.GetTeams() {
+			is.Teams = append(is.Teams, domain.ModelIssueTeam{ID: t.GetId(), Name: t.GetName(), InheritingAgents: int(t.GetInheritingAgents())})
+		}
+		for _, a := range i.GetAgents() {
+			is.Agents = append(is.Agents, domain.ModelIssueAgent{ID: a.GetId(), Name: a.GetName(), TeamID: a.GetTeamId()})
+		}
+		out = append(out, is)
 	}
-	return *out.Issues, nil
-}
-
-func orMissing(err error) error {
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("no issues list in the answer")
+	return out, nil
 }
