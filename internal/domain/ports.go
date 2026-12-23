@@ -518,7 +518,8 @@ type WorkerSpec struct {
 	// WorkspaceNode is the node of that earlier worker, and so of its workspace.
 	WorkspaceNode string
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
-	// this item; routing skips them. Launchers ignore it.
+	// this item; routing skips them. Once routed it also has Routing.NoImage.
+	// Launchers ignore it.
 	ExcludedCandidates []string
 	// SignInShares are the accounts that turned out to need a sign-in; routing
 	// skips their candidates. Launchers ignore it.

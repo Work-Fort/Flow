@@ -268,8 +268,11 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 and the instance's `tool_set` from the `runtime` config (such as `"dev"`). Without `tool_set` it sends the usual image
 (`image`, else `--nexus-vm-image`) as `current_image`, and Hive keeps that image's tool set.
 
-- No image fits (404): the item waits (`waiting_for_image`) with one notice such as `no adjutant-native image for tool
-  set dev`. It never starts on the usual image, which could not serve the runtime. Flow asks again every 15 minutes, or
+- No image fits (404): Flow skips the candidates with that runtime and picks again among the rest, Allot's choice first.
+  `worker_spawned` lists them in `excluded_candidates`, with `no_image` in `excluded_reasons`; the item's next start
+  considers them again. If the rest have no quota, the item waits for quota, but at most 15 minutes at a time.
+- No image fits any candidate that is left: the item waits (`waiting_for_image`) with one notice that names every
+  runtime without an image, such as `no adjutant-native or claude-acp image for tool set dev`. It never starts on the usual image, which could not serve the runtime. Flow asks again every 15 minutes, or
   at once on `flow items worker restart`, which keeps a kept workspace.
 - Hive does not answer this request, or with another error: the worker starts on the usual image, and `worker_spawned`
   records the reason as `image_fallback`.
@@ -277,7 +280,7 @@ and the instance's `tool_set` from the `runtime` config (such as `"dev"`). Witho
   images to Hive's map and remove them.
 
 `worker_spawned` records `candidate_id`, `provider`, `account`, `group`, `model`, `runtime`, `tier`, `strategy`,
-`verdict`, `fresh`, `stale`, `reason` and `excluded_candidates`.
+`verdict`, `fresh`, `stale`, `reason`, `excluded_candidates` and `excluded_reasons`.
 
 When Allot allows none (`allow: false`), the start waits (`waiting_for_budget`) until Allot's `resetsAt`, or 15 minutes
 when it gives none, with one notice. A worker that exits with code 80 (its account's limit is used up) has its VM
