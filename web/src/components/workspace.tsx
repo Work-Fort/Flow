@@ -11,6 +11,7 @@ import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
 import { eventValue, listen } from '../lib/events';
 import { matchesQuery } from '../lib/item-columns';
+import { tagsInUse } from '../lib/tags';
 import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
@@ -156,8 +157,13 @@ export function Workspace(props: Props) {
 
   const [query, setQuery] = createSignal('');
   const [priority, setPriority] = createSignal('');
+  // Items must have all of the picked tags.
+  const [tags, setTags] = createSignal<string[]>([]);
+  const tagOptions = createMemo(() => tagsInUse(items() ?? []).filter((t) => !tags().includes(t)));
   const filtered = createMemo(() =>
-    (items() ?? []).filter((i) => matchesQuery(i, query()) && (!priority() || i.priority === priority()))
+    (items() ?? []).filter(
+      (i) => matchesQuery(i, query()) && (!priority() || i.priority === priority()) && tags().every((t) => i.tags?.includes(t))
+    )
   );
 
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -174,6 +180,7 @@ export function Workspace(props: Props) {
 
   function selectInstance(id: string) {
     setSelectedId(id);
+    setTags([]);
     props.onInstanceChange?.(id);
   }
 
@@ -229,6 +236,39 @@ export function Workspace(props: Props) {
               <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
             </select>
           </void-select>
+          <Show when={tagOptions().length > 0}>
+            <void-select size="sm" aria-label="Tag filter">
+              <select
+                data-filter="tag"
+                onChange={(e: Event) => {
+                  const select = e.target as HTMLSelectElement;
+                  const tag = select.value;
+                  select.value = '';
+                  if (tag) setTags((prev) => [...prev, tag]);
+                }}
+              >
+                <option value="">{tags().length > 0 ? 'Add a tag' : 'All tags'}</option>
+                <For each={tagOptions()}>{(t) => <option value={t}>{t}</option>}</For>
+              </select>
+            </void-select>
+          </Show>
+          <For each={tags()}>
+            {(tag) => (
+              <void-tag
+                removable
+                size="sm"
+                color="info"
+                data-chip={tag}
+                ref={listen('void-remove', (e: Event) => {
+                  // Solid owns the chip list.
+                  e.preventDefault();
+                  setTags((prev) => prev.filter((t) => t !== tag));
+                })}
+              >
+                {tag}
+              </void-tag>
+            )}
+          </For>
           <Show when={activeView() === 'kanban' && activeMilestones().length > 0}>
             <void-segmented-control
               size="sm"

@@ -43,6 +43,9 @@ type WorkItemSearchFilter struct {
 	// Priorities, when non-empty, keeps items of one of these priorities.
 	Priorities []string
 
+	// Tags keeps items that have all of these (normalized) tags.
+	Tags []string
+
 	// FilterSteps restricts the items to those whose current step is one of
 	// StepIDs (an empty StepIDs then matches nothing).
 	FilterSteps bool

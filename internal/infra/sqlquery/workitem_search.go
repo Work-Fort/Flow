@@ -84,6 +84,10 @@ func whereClause(f domain.WorkItemSearchFilter) (string, []any, bool) {
 		conds = append(conds, `priority IN (`+placeholders(len(f.Priorities))+`)`)
 		args = appendStrings(args, f.Priorities)
 	}
+	for _, tag := range f.Tags {
+		conds = append(conds, HasTag)
+		args = append(args, TagPattern(tag))
+	}
 	if f.FilterSteps {
 		if len(f.StepIDs) == 0 {
 			return "", nil, false

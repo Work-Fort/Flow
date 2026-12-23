@@ -62,6 +62,19 @@ func dependsOnArg(req mcp.CallToolRequest, name string) ([]string, error) {
 	return ids, nil
 }
 
+// stringsArg returns the list of strings given as name; nil when it is not given.
+func stringsArg(req mcp.CallToolRequest, name string) ([]string, error) {
+	raw := jsonArg(req, name)
+	if len(raw) == 0 || domain.IsJSONNull(raw) {
+		return nil, nil
+	}
+	out := []string{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("%w: %s must be a list of strings", domain.ErrValidation, name)
+	}
+	return out, nil
+}
+
 // agentToRead returns the agent whose items or project a caller asks for, by
 // default the authenticated caller, and whether that is the caller. What
 // belongs to another agent must be checked against the project it is in.
@@ -200,6 +213,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("bucket", mcp.Description("backlog (default) or icebox; icebox items have no milestone")),
 			mcp.WithString("before_item_id", mcp.Description("Place right before this item of the same milestone and bucket")),
 			mcp.WithString("after_item_id", mcp.Description("Place right after this item of the same milestone and bucket")),
+			mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Tags, such as docs or security: 1 to 32 letters, digits or hyphens each, at most 10 per item")),
 			mcp.WithArray("depends_on", mcp.WithStringItems(), mcp.Description("IDs of the work items this one waits for; each becomes a blocked_by link")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -247,6 +261,13 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := checkNewItemMilestone(ctx, deps.Store, deps.Authz, instanceID, req.GetString("milestone_id", "")); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			tags, err := stringsArg(req, "tags")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if tags, err = domain.CheckedTags(tags); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			w := &domain.WorkItem{
 				ID:              NewID("wi"),
 				InstanceID:      instanceID,
@@ -258,6 +279,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				MilestoneID:     req.GetString("milestone_id", ""),
 				Bucket:          domain.Bucket(req.GetString("bucket", "")),
 				Fields:          enrichRequesterField(ctx, inst, tmpl, nil),
+				Tags:            tags,
 			}
 			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", ""), DependsOn: dependsOn}
 			if err := placement.Validate(); err != nil {
@@ -283,13 +305,16 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// update_work_item
 	s.AddTool(
 		mcp.NewTool("update_work_item",
-			mcp.WithDescription("Update a work item's title, description, priority, fields or dependencies. What is left out stays as it is."),
+			mcp.WithDescription("Update a work item's title, description, priority, tags, fields or dependencies. What is left out stays as it is."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("title", mcp.Description("Work item title")),
 			mcp.WithString("description", mcp.Description("Work item description; an empty string clears it")),
 			mcp.WithString("priority", mcp.Description("Priority: critical, high, normal, low")),
 			mcp.WithObject("fields_patch", mcp.Description("Keys to merge onto the item's fields; null deletes a key")),
 			mcp.WithArray("depends_on", mcp.WithStringItems(), mcp.Description("IDs of work items to add as dependencies (blocked_by links); those the item has stay")),
+			mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Replaces all tags; an empty list removes them. Not with add_tags or remove_tags")),
+			mcp.WithArray("add_tags", mcp.WithStringItems(), mcp.Description("Tags to add: 1 to 32 letters, digits or hyphens each, at most 10 per item")),
+			mcp.WithArray("remove_tags", mcp.WithStringItems(), mcp.Description("Tags to remove")),
 			mcp.WithArray("remove_depends_on", mcp.WithStringItems(), mcp.Description("IDs of work items to remove as dependencies")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -323,6 +348,19 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if patch.RemoveDependsOn, err = dependsOnArg(req, "remove_depends_on"); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			if patch.AddTags, err = stringsArg(req, "add_tags"); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if patch.RemoveTags, err = stringsArg(req, "remove_tags"); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if args["tags"] != nil {
+				tags, err := stringsArg(req, "tags")
+				if err != nil {
+					return mcp.NewToolResultError(err.Error()), nil
+				}
+				patch.Tags = &tags
+			}
 			updated, warnings, err := patchWorkItem(ctx, deps.Store, deps.Svc, deps.Authz, id, patch)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -339,6 +377,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("step_id", mcp.Description("Filter by step ID")),
 			mcp.WithString("agent_id", mcp.Description("Filter by agent ID")),
 			mcp.WithString("priority", mcp.Description("Filter by priority")),
+			mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Only items that have all of these tags")),
 			mcp.WithString("milestone_id", mcp.Description("Filter by milestone ID")),
 			mcp.WithString("bucket", mcp.Description("Filter by bucket: backlog or icebox")),
 			mcp.WithString("horizon", mcp.Description("Stack band: active, planned, unassigned, icebox, or all; default: all but the icebox")),
@@ -353,7 +392,15 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			agentID := req.GetString("agent_id", "")
 			priorityStr := req.GetString("priority", "")
 
+			tags, err := stringsArg(req, "tags")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if tags, err = tagFilter(tags); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			items, err := deps.Store.ListWorkItemsStacked(ctx, domain.WorkItemFilter{
+				Tags:       tags,
 				InstanceID: instanceID, StepID: stepID, AgentID: agentID, Priority: domain.Priority(priorityStr),
 				MilestoneID: req.GetString("milestone_id", ""), Bucket: domain.Bucket(req.GetString("bucket", "")),
 				Horizon: domain.WorkItemHorizon(req.GetString("horizon", "")), IncludeIcebox: req.GetBool("include_icebox", false),
@@ -629,7 +676,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				return mcp.NewToolResultError(fmt.Sprintf("get work item failed: %v", err)), nil
 			}
 			if deps.Svc != nil {
-				if _, err := deps.Svc.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{AssignedAgentID: &agentID}); err != nil {
+				if _, err := deps.Svc.EditWorkItem(ctx, w.ID, &domain.WorkItemPatch{AssignedAgentID: &agentID}, resolveActorFromContext(ctx, "")); err != nil {
 					return mcp.NewToolResultError(fmt.Sprintf("update work item failed: %v", err)), nil
 				}
 			} else {
@@ -649,7 +696,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	// get_instance_status
 	s.AddTool(
 		mcp.NewTool("get_instance_status",
-			mcp.WithDescription("Get instance status with work items grouped by step."),
+			mcp.WithDescription("Get instance status with work items grouped by step, and the tags in use with counts."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Instance ID or key")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -672,6 +719,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list work items failed: %v", err)), nil
 			}
+			tags, err := deps.Store.CountTags(ctx, id)
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("count tags failed: %v", err)), nil
+			}
+			result["tag_counts"] = tags
 			byStep := make(map[string][]*domain.WorkItem)
 			for _, item := range items {
 				byStep[item.CurrentStepID] = append(byStep[item.CurrentStepID], item)
@@ -776,6 +828,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("instance_id", mcp.Description("Comma-separated instance IDs or keys")),
 			mcp.WithString("template_id", mcp.Description("Comma-separated template IDs or keys")),
 			mcp.WithString("priority", mcp.Description("Comma-separated: critical, high, normal, low")),
+			mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Only items that have all of these tags")),
 			mcp.WithString("state", mcp.Description("open, closed or all (default open with needs_my_action, else all)")),
 			mcp.WithString("step_type", mcp.Description("task or gate")),
 			mcp.WithString("step_id", mcp.Description("Comma-separated step IDs or keys")),
@@ -790,8 +843,13 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err := deps.Authz.RequireIdentity(ctx); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			tags, err := stringsArg(req, "tags")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			res, err := newItemSearcher(deps.Store, deps.Svc, deps.Authz).search(ctx, itemSearchParams{
-				Q: req.GetString("q", ""), Assignee: req.GetString("assignee", ""),
+				Tags: tags,
+				Q:    req.GetString("q", ""), Assignee: req.GetString("assignee", ""),
 				NeedsMyAction: req.GetBool("needs_my_action", false), ActionKind: req.GetString("action_kind", ""),
 				ProjectID: req.GetString("project_id", ""), InstanceID: req.GetString("instance_id", ""),
 				TemplateID: req.GetString("template_id", ""), Priority: req.GetString("priority", ""),

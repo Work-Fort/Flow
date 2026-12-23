@@ -40,6 +40,10 @@ flow items transition <item-id> --transition trn_df_requeue --reason "<why>"  # 
 flow items transition <item-id> --transition trn_df_merge --override-checks "<reason>"  # merge although a check has not passed; see flow-sdlc
 flow items create <instance-id> --title "Use the new API" --depends-on <blocker-id>,<blocker-id>  # waits for these items (blocked_by links); never put depends_on in --fields
 flow items update <item-id> --depends-on <blocker-id> --no-depends-on <other-id>  # add and remove dependencies; "items get" lists them
+flow items create <instance-id> --title "Explain sign-in errors" --tag docs --tag security  # tags: see below
+flow items update <item-id> --tag ga --untag beta   # add and remove; --set-tags a,b replaces all
+flow items list <instance-id> --tag docs --tag ga   # items with all of these tags; also "items search --tag docs,ga"
+flow instances get <instance-id>                    # lists the tags in use, with counts
 flow items link <item-id> --adapter flow --type blocked_by --external-id <blocker-id>    # or --type blocks --external-id <blocked-id>; needs work_item:write on the blocked item, work_item:read on the blocker; cycles are refused
 flow items unlink <item-id> --adapter flow --type blocked_by --external-id <blocker-id>  # remove a link (from both items); same permissions
 flow items links <item-id>
@@ -59,6 +63,12 @@ flow policy eval work_item:read --username <name> --project <id-or-name>  # same
 flow policy check permissions.hujson tests.hujson  # offline
 flow policy import permissions.hujson  # policy:super_admin; prints "warnings" for rules with an unknown project ID
 ```
+
+### Titles and tags
+
+Item and PR titles are plain sentences: no commit prefixes (`fix(acp):`), no notes in brackets, no dates. The commit form goes in commit messages, labels go in tags, and dates in the `due_at` field.
+
+A tag is 1 to 32 lowercase letters, digits or hyphens (`ACP` is stored as `acp`), at most 10 per item. Any tag is allowed; look at the ones in use first.
 
 A rule's `instances` (`--instance <id-or-key>`, repeatable) limits it to those instances: only `instance:read`, `work_item:read`, `work_item:write` (create and comment) and `work_item:transition` (move, approve, assign, edit) can be given. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
 

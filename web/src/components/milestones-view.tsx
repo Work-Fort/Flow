@@ -8,6 +8,7 @@ import { ItemLink } from './primitives/item-link';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { MilestoneCompleteDialog, MilestoneEditDialog } from './milestone-dialogs';
 import { errorText } from '../lib/errors';
+import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
 import { compareRank, isTerminalStep } from '../lib/planning';
 import { createResource } from '../lib/resource';
@@ -202,6 +203,7 @@ export function MilestonesView(props: Props) {
         </void-badge>
       ),
     },
+    { key: 'tags', label: 'Tags', render: (i) => <void-actions><TagList tags={i.tags} /></void-actions> },
     { key: 'priority', label: 'Priority', render: (i) => <void-badge size="sm" variant="outline" color={priorityColor(i.priority)}>{i.priority}</void-badge> },
   ];
   const itemsOfFor = (i: WorkItem) => (i.milestone_id ? itemsOf(i.milestone_id) : []);

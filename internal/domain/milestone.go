@@ -125,6 +125,8 @@ type WorkItemFilter struct {
 	Priority    Priority
 	MilestoneID string
 	Bucket      Bucket
+	// Tags keeps items that have all of these (normalized) tags.
+	Tags []string
 	// Horizon "" lists every band except the icebox, which IncludeIcebox
 	// adds at the end.
 	Horizon       WorkItemHorizon

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 // nullableJSON maps an opaque JSON value to a nullable column: nil, empty
@@ -49,7 +50,7 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	err = tx.QueryRowContext(ctx,
 		`SELECT `+workItemColumns+`
 		FROM work_items WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}
@@ -87,9 +88,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE work_items SET title = $1, description = $2, current_step_id = $3, assigned_agent_id = $4, priority = $5, fields = $6, approved_commit = $7,
-		milestone_id = $8, bucket = $9, rank = $10, updated_at = $11
-		WHERE id = $12`,
-		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit,
+		tags = $8, milestone_id = $9, bucket = $10, rank = $11, updated_at = $12
+		WHERE id = $13`,
+		w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), w.ApprovedCommit, sqlquery.EncodeTags(w.Tags),
 		orNull(w.MilestoneID), string(w.Bucket), w.Rank, domain.NextUpdatedAt(w.UpdatedAt), w.ID); err != nil {
 		return nil, fmt.Errorf("update work_item: %w", err)
 	}

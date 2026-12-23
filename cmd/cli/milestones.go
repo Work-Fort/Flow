@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -569,13 +570,13 @@ func (f *planFlags) listQuery(q url.Values) error {
 // boundary after the last item above it.
 func writeItemTable(c *cobra.Command, items []workItemVM) error {
 	tw := newTabWriter(c.OutOrStdout())
-	_, _ = fmt.Fprintln(tw, "ID\tSTEP\tPRIORITY\tASSIGNED\tHORIZON\tMILESTONE\tTITLE")
+	_, _ = fmt.Fprintln(tw, "ID\tSTEP\tPRIORITY\tASSIGNED\tHORIZON\tMILESTONE\tTAGS\tTITLE")
 	for i, it := range items {
 		if i > 0 && items[i-1].Horizon == "active" && it.Horizon != "active" {
-			_, _ = fmt.Fprintln(tw, "-- active cutline --\t\t\t\t\t\t")
+			_, _ = fmt.Fprintln(tw, "-- active cutline --\t\t\t\t\t\t\t")
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			it.ID, it.CurrentStepID, it.Priority, it.AssignedAgentID, firstNonEmptyStr(it.Horizon, it.Bucket), it.MilestoneID, oneLine(it.Title, 60))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			it.ID, it.CurrentStepID, it.Priority, it.AssignedAgentID, firstNonEmptyStr(it.Horizon, it.Bucket), it.MilestoneID, strings.Join(it.Tags, ","), oneLine(it.Title, 60))
 	}
 	return tw.Flush()
 }

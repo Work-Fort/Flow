@@ -30,6 +30,8 @@ import { formatDateTime } from '../lib/datetime';
 import { ScheduledWakes } from './scheduled-wakes';
 import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { eventValue, listen } from '../lib/events';
+import { parseTags } from '../lib/tags';
+import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
@@ -72,6 +74,8 @@ interface Draft {
   title: string;
   description: string;
   priority: string;
+  /** As typed: separated by commas. */
+  tags: string;
   assigned_agent_id: string;
   fields: Record<string, unknown>;
 }
@@ -81,6 +85,7 @@ function toDraft(w: WorkItem): Draft {
     title: w.title ?? '',
     description: w.description ?? '',
     priority: w.priority || 'normal',
+    tags: (w.tags ?? []).join(', '),
     assigned_agent_id: w.assigned_agent_id ?? '',
     fields: { ...(w.fields ?? {}) },
   };
@@ -92,6 +97,8 @@ export function buildPatch(w: WorkItem, d: Draft): PatchWorkItemBody | null {
   if (d.title !== (w.title ?? '')) body.title = d.title;
   if (d.description !== (w.description ?? '')) body.description = d.description;
   if (d.priority !== (w.priority || 'normal')) body.priority = d.priority as Priority;
+  const tags = parseTags(d.tags);
+  if (tags.join() !== (w.tags ?? []).join()) body.tags = tags;
   if (d.assigned_agent_id !== (w.assigned_agent_id ?? '')) body.assigned_agent_id = d.assigned_agent_id;
   const fp = diffFields(w.fields ?? {}, d.fields);
   if (Object.keys(fp).length > 0) body.fields_patch = fp;
@@ -590,6 +597,16 @@ export function WorkItemDetail(props: Props) {
                     <void-badge size="sm" variant="outline" color={priorityColor(item()!.priority)}>{item()!.priority || 'normal'}</void-badge>
                   </dd>
                 </div>
+                <Show when={item()!.tags?.length}>
+                  <div>
+                    <dt>Tags</dt>
+                    <dd>
+                      <void-actions>
+                        <TagList tags={item()!.tags} />
+                      </void-actions>
+                    </dd>
+                  </div>
+                </Show>
                 <div>
                   <dt>Assignee</dt>
                   <dd>{assigneeLabel(principals()?.principals, item()!.assigned_agent_id)}</dd>
@@ -667,6 +684,14 @@ export function WorkItemDetail(props: Props) {
                     />
                   </void-field>
                 </void-split>
+                <void-field label="Tags" helper="Up to 10, separated by commas: letters, digits and hyphens">
+                  <void-input
+                    name="tags"
+                    value={draft()!.tags}
+                    disabled={busy()}
+                    ref={listen('void-input', (e: Event) => update('tags', eventValue(e)))}
+                  ></void-input>
+                </void-field>
 
                 <void-section>
                   <void-section-head>

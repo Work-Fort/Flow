@@ -105,6 +105,11 @@ type WorkItemPatch struct {
 	// to remove that is not there, fails the patch with ErrValidation.
 	DependsOn       []string
 	RemoveDependsOn []string
+	// Tags, when non-nil, replaces all tags. AddTags and RemoveTags change
+	// single ones; removing a tag the item doesn't have does nothing.
+	Tags       *[]string
+	AddTags    []string
+	RemoveTags []string
 }
 
 // Validate checks the patch for values that can never be applied.
@@ -122,6 +127,9 @@ func (p *WorkItemPatch) Validate() error {
 		if slices.Contains(p.RemoveDependsOn, id) {
 			return fmt.Errorf("%w: dependency %s is both added and removed", ErrValidation, id)
 		}
+	}
+	if err := p.validateTags(); err != nil {
+		return err
 	}
 	return p.Placement.Validate()
 }
@@ -153,6 +161,13 @@ func (p *WorkItemPatch) Apply(w *WorkItem) error {
 			return err
 		}
 		w.Fields = merged
+	}
+	if p.changesTags() {
+		tags, err := p.tagsOver(w.Tags)
+		if err != nil {
+			return err
+		}
+		w.Tags = tags
 	}
 	if p.ApprovedCommit != nil {
 		w.ApprovedCommit = *p.ApprovedCommit

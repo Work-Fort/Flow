@@ -42,6 +42,7 @@ type workItemVM struct {
 	Priority        string           `json:"priority"`
 	Fields          json.RawMessage  `json:"fields,omitempty"`
 	ApprovedCommit  string           `json:"approved_commit,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
 	ExternalLinks   []externalLinkVM `json:"external_links,omitempty"`
 	MilestoneID     string           `json:"milestone_id,omitempty"`
 	Bucket          string           `json:"bucket,omitempty"`
@@ -125,6 +126,7 @@ does too. "get" shows what an item depends on and its open blockers.`,
 
 func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	var stepID, agentID, priority string
+	var tags []string
 	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "list <instance-id-or-key>",
@@ -141,6 +143,9 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 			}
 			if priority != "" {
 				q.Set("priority", priority)
+			}
+			for _, tag := range tags {
+				q.Add("tag", tag)
 			}
 			if err := plan.listQuery(q); err != nil {
 				return err
@@ -166,6 +171,7 @@ func newItemsListCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&stepID, "step", "", "Filter by step ID")
 	cmd.Flags().StringVar(&agentID, "agent", "", "Filter by assigned agent ID")
 	cmd.Flags().StringVar(&priority, "priority", "", "Filter by priority")
+	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Only items with this tag; several (repeated or separated by commas) mean all of them")
 	plan.bindList(cmd)
 	return cmd
 }
@@ -227,6 +233,9 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintf(tw, "ID\t%s\nINSTANCE\t%s\nSTEP\t%s\nPRIORITY\t%s\nASSIGNED\t%s\nTITLE\t%s\nLINKS\t%d\n",
 				it.ID, it.InstanceID, it.CurrentStepID, it.Priority, it.AssignedAgentID, it.Title, len(it.ExternalLinks))
+			if len(it.Tags) > 0 {
+				_, _ = fmt.Fprintf(tw, "TAGS\t%s\n", strings.Join(it.Tags, ", "))
+			}
 			if len(it.BlockedBy) > 0 {
 				_, _ = fmt.Fprintf(tw, "BLOCKED_BY\t%s\n", strings.Join(it.BlockedBy, ", "))
 			}
@@ -253,18 +262,23 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
-	var dependsOn []string
+	var dependsOn, tags []string
 	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "create <instance-id-or-key>",
 		Short: "Create a work item in an instance",
 		Long: `Create a work item in an instance.
 
+Keep the title plain: no commit prefix such as "fix(acp):", no notes in
+brackets, no dates. Use --tag for labels, and --fields '{"due_at":"..."}' for a
+due date.
+
 --fields takes a JSON object. In an instance that runs Nexus jobs, the fields
 its job names as {{field.NAME}} must be strings: write "90", not 90. See
 "flow skills show flow-nexus-jobs".`,
 		Example: `  flow items create app-builds --title "Build v1.2.0" --fields '{"ref":"v1.2.0"}'
-  flow items create app-sdlc --title "Use the new API" --depends-on wi_1,wi_2`,
+  flow items create app-sdlc --title "Use the new API" --depends-on wi_1,wi_2
+  flow items create app-sdlc --title "Explain sign-in errors" --tag docs --tag security`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
@@ -287,6 +301,9 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 			}
 			if fieldsSet && len(fieldsRaw) > 0 {
 				payload["fields"] = fieldsRaw
+			}
+			if len(tags) > 0 {
+				payload["tags"] = tags
 			}
 			if ids := domain.SplitItemIDs(dependsOn); len(ids) > 0 {
 				payload["depends_on"] = ids
@@ -318,6 +335,7 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 	cmd.Flags().StringVar(&priority, "priority", "normal", "Priority (critical, high, normal, low)")
 	cmd.Flags().StringVar(&fieldsInline, "fields", "", "JSON object of structured fields")
 	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
+	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Tag, such as docs or security: letters, digits and hyphens, at most 10; repeat it or separate tags with commas")
 	cmd.Flags().StringSliceVar(&dependsOn, "depends-on", nil, "ID of a work item this one waits for; repeat it or separate IDs with commas")
 	plan.bindPlace(cmd, false)
 	_ = cmd.MarkFlagRequired("title")
@@ -333,11 +351,11 @@ func printWarnings(c *cobra.Command, warnings []string) {
 
 func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	var title, desc, descFile, agentID, fieldsInline, fieldsFile, priority, fieldsPatchInline, fieldsPatchFile, expectedUpdatedAt string
-	var dependsOn, noDependsOn []string
+	var dependsOn, noDependsOn, addTags, removeTags, setTags []string
 	var plan planFlags
 	cmd := &cobra.Command{
 		Use:   "update <item-id>",
-		Short: "Update a work item's title, description, assignee, priority, fields, dependencies, milestone, bucket or rank",
+		Short: "Update a work item's title, description, assignee, priority, tags, fields, dependencies, milestone, bucket or rank",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			resolvedDesc, descSet, err := readTextInput(desc, descFile, c.Flags().Changed("description"), c.Flags().Changed("description-file"), c.InOrStdin())
@@ -377,6 +395,15 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 			if ids := domain.SplitItemIDs(dependsOn); len(ids) > 0 {
 				payload["depends_on"] = ids
 			}
+			if len(addTags) > 0 {
+				payload["add_tags"] = addTags
+			}
+			if len(removeTags) > 0 {
+				payload["remove_tags"] = removeTags
+			}
+			if c.Flags().Changed("set-tags") {
+				payload["tags"] = append([]string{}, setTags...)
+			}
 			if ids := domain.SplitItemIDs(noDependsOn); len(ids) > 0 {
 				payload["remove_depends_on"] = ids
 			}
@@ -410,6 +437,11 @@ func newItemsUpdateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&fieldsPatchInline, "fields-patch", "", "JSON object merged per key onto existing fields (null deletes a key)")
 	cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read fields-patch JSON from file (or - for stdin)")
 	cmd.Flags().StringVar(&expectedUpdatedAt, "expected-updated-at", "", "Refuse the update (409) unless the item's updated_at equals this RFC3339 timestamp")
+	cmd.Flags().StringSliceVar(&addTags, "tag", nil, "Tag to add; repeat it or separate tags with commas")
+	cmd.Flags().StringSliceVar(&removeTags, "untag", nil, "Tag to remove; repeat it or separate tags with commas")
+	cmd.Flags().StringSliceVar(&setTags, "set-tags", nil, `Replace all tags with these, separated by commas ("" removes them)`)
+	cmd.MarkFlagsMutuallyExclusive("set-tags", "tag")
+	cmd.MarkFlagsMutuallyExclusive("set-tags", "untag")
 	cmd.Flags().StringSliceVar(&dependsOn, "depends-on", nil, "ID of a work item this one waits for, added to those it has; repeat it or separate IDs with commas")
 	cmd.Flags().StringSliceVar(&noDependsOn, "no-depends-on", nil, "ID of a work item this one no longer waits for; repeat it or separate IDs with commas")
 	plan.bindPlace(cmd, true)

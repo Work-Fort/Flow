@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { FilterPills } from '../primitives/filter-pills';
+import { TagList } from '../tag-list';
 import { DEFAULT_CARD_FIELDS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
 import { compareRank, isBelowCutlineStarted, itemHorizon } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
@@ -26,7 +27,7 @@ export function KanbanView(props: WorkspaceViewProps) {
   // Keys that tell a reader nothing stay off the card unless asked for.
   const cardFields = (item: WorkItem) =>
     (props.config.card_fields ?? DEFAULT_CARD_FIELDS.filter((k) => k !== 'priority' || item.priority !== 'normal')).filter(
-      (k) => itemText(item, k) !== '—'
+      (k) => k !== 'tags' && itemText(item, k) !== '—'
     );
   const cardText = (item: WorkItem, key: string) =>
     (key === 'assigned_agent_id' || key === 'assignee') && item.assigned_agent_id && props.ownerName
@@ -129,7 +130,7 @@ export function KanbanView(props: WorkspaceViewProps) {
     const below = () => isBelowCutlineStarted(props.template, item, milestoneById());
     const blocked = () => !!props.blocked?.has(item.id);
     const showMilestone = () => !!m() && !(activeOnly() && selectedPill() !== ALL_ACTIVE);
-    const bare = () => !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && cardFields(item).length === 0;
+    const bare = () => !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
     return (
       <void-card padding="sm" data-item={item.id}>
         <void-card-header>
@@ -168,6 +169,7 @@ export function KanbanView(props: WorkspaceViewProps) {
                   </Show>
                 )}
               </For>
+              <TagList tags={item.tags} />
             </void-actions>
           </void-card-body>
         </Show>

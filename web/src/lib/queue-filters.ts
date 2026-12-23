@@ -24,7 +24,7 @@ export const SORTS = [
 export { PRIORITIES };
 
 /** Facets that are chips (the search box and paging are not). */
-export const CHIP_FACETS = ['assignee', 'project_id', 'instance_id', 'template_id', 'priority', 'state', 'action_kind', 'sort'] as const;
+export const CHIP_FACETS = ['assignee', 'project_id', 'instance_id', 'template_id', 'priority', 'tag', 'state', 'action_kind', 'sort'] as const;
 export type ChipFacet = (typeof CHIP_FACETS)[number];
 
 const FACET_LABELS: Record<ChipFacet | 'q', string> = {
@@ -34,6 +34,7 @@ const FACET_LABELS: Record<ChipFacet | 'q', string> = {
   instance_id: 'Workflow',
   template_id: 'Template',
   priority: 'Priority',
+  tag: 'Tags',
   state: 'State',
   action_kind: 'Action',
   sort: 'Sort',

@@ -29,6 +29,8 @@ func mapDomainErr(err error) error {
 		return nil
 	}
 	switch {
+	case errors.Is(err, domain.ErrNeedsTypeTag):
+		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
 		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale):
 		return huma.NewError(http.StatusConflict, err.Error())
@@ -157,6 +159,25 @@ func instanceWithWarnings(ctx context.Context, svc *workflow.Service, i *domain.
 	return out
 }
 
+// tagFilter reads the tags a listing filters by, each also as a
+// comma-separated list. An item must have all of them.
+func tagFilter(tags []string) ([]string, error) {
+	return domain.NormalizeTags(splitList(strings.Join(tags, ",")))
+}
+
+// instanceTagCounts returns the tags in use on an instance's items, or nil when
+// the caller may not read its items.
+func instanceTagCounts(ctx context.Context, store domain.Store, authz *AuthzService, id string) (*[]domain.TagCount, error) {
+	if requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, id)) != nil {
+		return nil, nil
+	}
+	counts, err := store.CountTags(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &counts, nil
+}
+
 func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	links := make([]externalLinkResponse, len(w.ExternalLinks))
 	for i, l := range w.ExternalLinks {
@@ -168,7 +189,7 @@ func workItemToResponse(w *domain.WorkItem) workItemResponse {
 	return workItemResponse{
 		ID: w.ID, InstanceID: w.InstanceID, Title: w.Title, Description: w.Description,
 		CurrentStepID: w.CurrentStepID, AssignedAgentID: w.AssignedAgentID,
-		Priority: string(w.Priority), Fields: w.Fields, ApprovedCommit: w.ApprovedCommit, ExternalLinks: links,
+		Priority: string(w.Priority), Fields: w.Fields, ApprovedCommit: w.ApprovedCommit, Tags: w.Tags, ExternalLinks: links,
 		MilestoneID: w.MilestoneID, Bucket: string(w.Bucket), Rank: w.Rank, Horizon: string(w.Horizon),
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 	}
@@ -612,7 +633,11 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &InstanceOutput{Body: instanceWithWarnings(ctx, svc, inst)}, nil
+		out := instanceWithWarnings(ctx, svc, inst)
+		if out.TagCounts, err = instanceTagCounts(ctx, store, authz, inst.ID); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &InstanceOutput{Body: out}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -833,6 +858,10 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := checkNewItemMilestone(ctx, store, authz, input.ID, input.Body.MilestoneID); err != nil {
 			return nil, err
 		}
+		tags, err := domain.CheckedTags(input.Body.Tags)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		w := &domain.WorkItem{
 			ID:              NewID("wi"),
 			InstanceID:      input.ID,
@@ -844,6 +873,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Fields:          enrichRequesterField(ctx, inst, tmpl, fields),
 			MilestoneID:     input.Body.MilestoneID,
 			Bucket:          domain.Bucket(input.Body.Bucket),
+			Tags:            tags,
 		}
 		placement := &domain.WorkItemPlacement{Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID, DependsOn: dependsOn}
 		if err := placement.Validate(); err != nil {
@@ -912,7 +942,12 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		tags, err := tagFilter(input.Tag)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		items, err := store.ListWorkItemsStacked(ctx, domain.WorkItemFilter{
+			Tags:       tags,
 			InstanceID: input.ID, StepID: input.StepID, AgentID: input.AgentID, Priority: domain.Priority(input.Priority),
 			MilestoneID: input.MilestoneID, Bucket: domain.Bucket(input.Bucket),
 			Horizon: domain.WorkItemHorizon(input.Horizon), IncludeIcebox: input.IncludeIcebox,
@@ -995,6 +1030,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			ExpectedUpdatedAt: input.Body.ExpectedUpdatedAt,
 			DependsOn:         input.Body.DependsOn,
 			RemoveDependsOn:   input.Body.RemoveDependsOn,
+			Tags:              input.Body.Tags,
+			AddTags:           input.Body.AddTags,
+			RemoveTags:        input.Body.RemoveTags,
 		}
 		if input.Body.Priority != nil {
 			pr := domain.Priority(*input.Body.Priority)

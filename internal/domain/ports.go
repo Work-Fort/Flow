@@ -37,7 +37,8 @@ type InstanceStore interface {
 
 type WorkItemStore interface {
 	// CreateWorkItem and UpdateWorkItem ignore w.ApprovedCommit, so that a
-	// writer holding a stale item cannot revert an approval.
+	// writer holding a stale item cannot revert an approval. UpdateWorkItem
+	// ignores w.Tags for the same reason: PatchWorkItem changes them.
 	CreateWorkItem(ctx context.Context, w *WorkItem) error
 	GetWorkItem(ctx context.Context, id string) (*WorkItem, error)
 	// ListWorkItems filters by instanceID (required), stepID, agentID, priority (all optional except instanceID).
@@ -64,6 +65,9 @@ type WorkItemStore interface {
 	// instanceIDs at each step, in one query, ordered by instance and step.
 	// Steps without items are left out.
 	CountWorkItemsByStep(ctx context.Context, instanceIDs []string) ([]WorkItemStepCount, error)
+	// CountTags returns how many items of an instance, at any step, have each
+	// tag, the most used tag first.
+	CountTags(ctx context.Context, instanceID string) ([]TagCount, error)
 	// ListBlockingPairs returns each item of an instance that has blockers
 	// with each item blocking it, of any instance and at any step, oldest
 	// items first. A pair linked in both directions is returned once.

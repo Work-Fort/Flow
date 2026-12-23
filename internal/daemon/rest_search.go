@@ -39,23 +39,24 @@ const (
 
 // SearchWorkItemsInput is the query of GET /v1/items.
 type SearchWorkItemsInput struct {
-	Q             string `query:"q" doc:"Matches a work item ID (exact or prefix, with or without wi_), a title substring or a description substring, case-insensitively, ranked in that order. Empty returns all items in sort order."`
-	Limit         int    `query:"limit" default:"15" minimum:"1" maximum:"200" doc:"Maximum number of items"`
-	Offset        int    `query:"offset" default:"0" minimum:"0" doc:"Number of matching items to skip"`
-	ProjectID     string `query:"project_id" doc:"Only items of these projects (comma-separated IDs or keys)"`
-	InstanceID    string `query:"instance_id" doc:"Only items of these instances (comma-separated IDs or keys)"`
-	TemplateID    string `query:"template_id" doc:"Only items of instances of these templates (comma-separated IDs or keys)"`
-	Assignee      string `query:"assignee" doc:"Only items assigned to one of these (comma-separated): me (the caller), unassigned, or a principal or username"`
-	NeedsMyAction bool   `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve"`
-	ActionKind    string `query:"action_kind" doc:"Narrows needs_my_action (implied) to items assigned to the caller or waiting for their approval"`
-	Priority      string `query:"priority" doc:"Only items of these priorities (comma-separated: critical, high, normal, low)"`
-	State         string `query:"state" doc:"open: the current step has outgoing transitions; closed: it has none. Default open with needs_my_action, else all."`
-	StepType      string `query:"step_type" doc:"Only items at a step of this type"`
-	StepID        string `query:"step_id" doc:"Only items at these steps (comma-separated IDs or keys)"`
-	Sort          string `query:"sort" doc:"Order of the items (after the q ranking): updated_desc (default), priority_desc, created_desc or due_asc (fields.due_at, items without one last)"`
-	PRRepo        string `query:"pr_repo" doc:"Only items whose pr link is in one of these repositories (comma-separated, case-insensitive): its forge repo (owner/name) or its Combine repo"`
-	PRNumber      string `query:"pr_number" doc:"Only items whose pr link has one of these pull request numbers (comma-separated)"`
-	HasPR         bool   `query:"has_pr" doc:"Only items with a pr link: a GitHub pull request, or a Combine branch before it is published"`
+	Q             string   `query:"q" doc:"Matches a work item ID (exact or prefix, with or without wi_), a title substring or a description substring, case-insensitively, ranked in that order. Empty returns all items in sort order."`
+	Limit         int      `query:"limit" default:"15" minimum:"1" maximum:"200" doc:"Maximum number of items"`
+	Offset        int      `query:"offset" default:"0" minimum:"0" doc:"Number of matching items to skip"`
+	ProjectID     string   `query:"project_id" doc:"Only items of these projects (comma-separated IDs or keys)"`
+	InstanceID    string   `query:"instance_id" doc:"Only items of these instances (comma-separated IDs or keys)"`
+	TemplateID    string   `query:"template_id" doc:"Only items of instances of these templates (comma-separated IDs or keys)"`
+	Assignee      string   `query:"assignee" doc:"Only items assigned to one of these (comma-separated): me (the caller), unassigned, or a principal or username"`
+	NeedsMyAction bool     `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve"`
+	ActionKind    string   `query:"action_kind" doc:"Narrows needs_my_action (implied) to items assigned to the caller or waiting for their approval"`
+	Priority      string   `query:"priority" doc:"Only items of these priorities (comma-separated: critical, high, normal, low)"`
+	Tag           []string `query:"tag,explode" doc:"Only items with this tag; several (repeated or comma-separated) mean all of them"`
+	State         string   `query:"state" doc:"open: the current step has outgoing transitions; closed: it has none. Default open with needs_my_action, else all."`
+	StepType      string   `query:"step_type" doc:"Only items at a step of this type"`
+	StepID        string   `query:"step_id" doc:"Only items at these steps (comma-separated IDs or keys)"`
+	Sort          string   `query:"sort" doc:"Order of the items (after the q ranking): updated_desc (default), priority_desc, created_desc or due_asc (fields.due_at, items without one last)"`
+	PRRepo        string   `query:"pr_repo" doc:"Only items whose pr link is in one of these repositories (comma-separated, case-insensitive): its forge repo (owner/name) or its Combine repo"`
+	PRNumber      string   `query:"pr_number" doc:"Only items whose pr link has one of these pull request numbers (comma-separated)"`
+	HasPR         bool     `query:"has_pr" doc:"Only items with a pr link: a GitHub pull request, or a Combine branch before it is published"`
 }
 
 // workItemSearchEntry documents one row, workfort.flow.v1.WorkItemRow, in the
@@ -187,6 +188,7 @@ type itemSearchParams struct {
 	ActionKind, Priority, State, StepType, StepID  string
 	Sort                                           string
 	PRRepo, PRNumber                               string
+	Tags                                           []string
 	NeedsMyAction, HasPR                           bool
 	Limit, Offset                                  int
 }
@@ -196,7 +198,7 @@ func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
 		Q: in.Q, ProjectID: in.ProjectID, InstanceID: in.InstanceID, TemplateID: in.TemplateID,
 		Assignee: in.Assignee, ActionKind: in.ActionKind, Priority: in.Priority, State: in.State,
 		StepType: in.StepType, StepID: in.StepID, Sort: in.Sort, NeedsMyAction: in.NeedsMyAction,
-		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR,
+		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR, Tags: in.Tag,
 		Limit: in.Limit, Offset: in.Offset,
 	}
 }
@@ -258,6 +260,10 @@ func validateSearch(p *itemSearchParams) error {
 		default:
 			return bad("priority", pr)
 		}
+	}
+	var err error
+	if p.Tags, err = tagFilter(p.Tags); err != nil {
+		return err
 	}
 	if p.Limit <= 0 {
 		p.Limit = searchDefaultLimit
@@ -473,7 +479,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	}
 	f := domain.WorkItemSearchFilter{
 		InstanceIDs: sc.ids, Query: strings.TrimSpace(p.Q), Limit: p.Limit, Offset: p.Offset,
-		Priorities: splitList(p.Priority), Sort: p.Sort,
+		Priorities: splitList(p.Priority), Tags: p.Tags, Sort: p.Sort,
 	}
 	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
 	if !x.assigneeFilter(ctx, p.Assignee, &f) {
