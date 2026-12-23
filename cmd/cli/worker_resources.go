@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 const workerResourcesPath = "/v1/worker-resources"
@@ -33,19 +34,15 @@ func (r workerResourceVM) owners() string {
 }
 
 type workerResourceCheckVM struct {
-	Refused []struct {
-		InstanceID   string `json:"instance_id"`
-		InstanceName string `json:"instance_name"`
-		Kind         string `json:"kind"`
-		Name         string `json:"name"`
-		Source       string `json:"source"`
-	} `json:"refused"`
-	Shared    []workerResourceVM `json:"shared"`
-	Unowned   []workerResourceVM `json:"unowned"`
-	Unchecked []struct {
-		InstanceID string `json:"instance_id"`
-		Reason     string `json:"reason"`
-	} `json:"unchecked"`
+	Refused   []workflow.RefusedWorkerResource `json:"refused"`
+	Shared    []workerResourceVM               `json:"shared"`
+	Unowned   []workerResourceVM               `json:"unowned"`
+	Unchecked []workerResourceUncheckedVM      `json:"unchecked"`
+}
+
+type workerResourceUncheckedVM struct {
+	InstanceID string `json:"instance_id"`
+	Reason     string `json:"reason"`
 }
 
 func newWorkerResourcesCmd() *cobra.Command {
@@ -152,16 +149,45 @@ func newWorkerResourcesSetCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newWorkerResourcesCheckCmd(opts *cliOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "check",
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "check [--dry-run [-- <daemon flags>]]",
 		Short: "List the shares and drives that workers would be refused, and those with several owners or none",
-		Args:  cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
+		Long: "List the shares and drives that workers would be refused, and those with several owners or none.\n\n" +
+			"With --dry-run, this version of Flow answers instead of the running daemon: it reads the\n" +
+			"instances, items and owners from that daemon, which may be older, and says what it would\n" +
+			"refuse after an upgrade, including the import of owners at its first start. Nothing is\n" +
+			"changed. Run it with the daemon's FLOW_* environment and config file, and its flags after\n" +
+			"--, where Nexus and Hive can be reached. Use an identity that may read every instance:\n" +
+			"others are not checked.",
+		Example: "  flow worker-resources check\n" +
+			"  flow worker-resources check --dry-run --url https://flow.example -- --nexus-url https://nexus.example --hive-url https://hive.example",
+		Args: func(c *cobra.Command, args []string) error {
+			if len(args) > 0 && (!dryRun || c.ArgsLenAtDash() != 0) {
+				return errors.New("only --dry-run takes arguments: the daemon's flags, after --")
+			}
+			return nil
+		},
+		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
 			if err != nil {
 				return err
 			}
 			var res workerResourceCheckVM
+			if dryRun {
+				res, n, err := dryRunWorkerResources(c.Context(), client, args)
+				if err != nil {
+					return err
+				}
+				if opts.JSON {
+					return writeJSONValue(c.OutOrStdout(), res)
+				}
+				if err := printWorkerResourceCheck(c.OutOrStdout(), res); err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(c.OutOrStdout(), "dry run over %d instances; nothing was changed\n", n)
+				return err
+			}
 			raw, err := client.DoJSON(c.Context(), http.MethodGet, workerResourcesPath+"/check", nil, &res)
 			if err != nil {
 				return err
@@ -172,6 +198,8 @@ func newWorkerResourcesCheckCmd(opts *cliOptions) *cobra.Command {
 			return printWorkerResourceCheck(c.OutOrStdout(), res)
 		},
 	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Check with this version of Flow against the data of the running daemon, before an upgrade")
+	return cmd
 }
 
 func printWorkerResourceCheck(w io.Writer, res workerResourceCheckVM) error {

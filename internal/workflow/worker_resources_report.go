@@ -90,30 +90,46 @@ func (s *Service) reportInstance(ctx context.Context, inst *domain.WorkflowInsta
 	if err != nil {
 		return err
 	}
-	// Items without a repository of their own are covered by the empty one.
-	agents := map[string]bool{}
+	for _, item := range items {
+		spec := s.workerSpec(cfg, inst, item, nil)
+		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.MasterDrive}, "item "+item.ID)
+		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.SecretsDrive}, "item "+item.ID)
+	}
+	return s.candidateShares(ctx, cfg, inst, items, func(share, candidate string) {
+		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share}, "candidate "+candidate)
+	}, func(agent string, err error) error {
+		report.Unchecked[inst.ID] = fmt.Sprintf("the routing candidates of agent %q: %v", agent, err)
+		return nil
+	})
+}
+
+// candidateShares calls use for the credential share of every routing candidate
+// that Hive allows for the instance's workers: for its own agent and model, and
+// for those that items name. failed gets the error when Hive does not name an
+// agent's candidates; an error that it returns ends the listing.
+func (s *Service) candidateShares(ctx context.Context, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, items []*domain.WorkItem, use func(share, candidate string), failed func(agent string, err error) error) error {
+	asked := map[domain.CandidateRequest]bool{}
+	// Items that name nothing themselves are covered by the empty one.
 	for _, item := range append([]*domain.WorkItem{{InstanceID: inst.ID}}, items...) {
-		if item.ID != "" {
-			spec := s.workerSpec(cfg, inst, item, nil)
-			check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.MasterDrive}, "item "+item.ID)
-			check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.SecretsDrive}, "item "+item.ID)
-		}
-		agent := s.routingAgent(cfg, inst, item)
-		if agent == "" || agents[agent] {
+		_, model, _ := itemAgentOverride(item.Fields)
+		req := domain.CandidateRequest{Agent: s.routingAgent(cfg, inst, item), Model: cmp.Or(model, strings.TrimSpace(cfg.AgentModel))}
+		if req.Agent == "" || asked[req] {
 			continue
 		}
-		agents[agent] = true
-		set, err := s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: strings.TrimSpace(cfg.AgentModel)})
+		asked[req] = true
+		set, err := s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, req)
 		if errors.Is(err, domain.ErrNotFound) {
 			continue // its workers start without routing
 		}
 		if err != nil {
-			report.Unchecked[inst.ID] = fmt.Sprintf("the routing candidates of agent %q: %v", agent, err)
+			if err := failed(req.Agent, err); err != nil {
+				return err
+			}
 			continue
 		}
 		for _, c := range set.Candidates {
-			if share, err := s.candidateShare(cfg, c); err == nil {
-				check(domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share}, "candidate "+c.ID)
+			if share, err := s.candidateShare(cfg, c); err == nil && share != "" {
+				use(share, c.ID)
 			}
 		}
 	}
@@ -138,8 +154,8 @@ func (s *Service) openItems(ctx context.Context, inst *domain.WorkflowInstance) 
 // WarnRefusedWorkerResources logs a warning for everything that
 // CheckWorkerResources reports for the stored instances.
 func (s *Service) WarnRefusedWorkerResources(ctx context.Context) {
-	if s.workers == nil || !s.workers.limitsResources {
-		return
+	if s.workers == nil || !s.workers.limitsResources || s.workers.importPending.Load() {
+		return // a later import warns
 	}
 	instances, err := s.store.ListInstances(ctx, "")
 	if err != nil {

@@ -3,11 +3,17 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
@@ -340,6 +346,94 @@ func TestWorkerResources_Import(t *testing.T) {
 	list("after a restart", append(slices.Clone(want[:3]), "drive:unnamed-state project:"+e.prj["beta"]))
 	if out := e.Daemon.LogText(); !strings.Contains(out, "--worker-resource-projects is deprecated") {
 		t.Error("no deprecation warning in the log")
+	}
+}
+
+// An upgrade refuses no credential share that routed workers used before it, and
+// the new version can say beforehand what it will refuse.
+func TestWorkerResources_UpgradeRouted(t *testing.T) {
+	e := newResourceEnvWithoutNexus(t)
+	var hiveDown atomic.Bool
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerRuntimeImage(w, r) {
+			return
+		}
+		if r.URL.Path != "/v1/profiles/resolve-candidates" || hiveDown.Load() {
+			http.Error(w, `{"detail":"no answer"}`, http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"strategy":"s","candidates":[{"id":"claude-work:m","credential_source":"auth_share","allot":{"account":"claude-work"},`+
+			`"profile":{"runtime":"native","model":"m","credential_ref":"claude-work"}}]}`)
+	}))
+	t.Cleanup(hive.Close)
+	routed := map[string]string{}
+	for _, name := range []string{"alpha", "beta"} {
+		routed[name] = e.post(t, "/v1/instances", instanceBody(e.prj[name], map[string]any{"repo": name}))
+	}
+
+	// The version before the upgrade does not know worker resources.
+	target, _ := url.Parse(e.Daemon.BaseURL())
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	oldVersion := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("the dry run sent %s %s", r.Method, r.URL.Path)
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/worker-resources") {
+			http.NotFound(w, r)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(oldVersion.Close)
+	nexusSrv := httptest.NewServer(e.nexus)
+	t.Cleanup(nexusSrv.Close)
+	tok := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tok, []byte(e.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// alpha's project may use the share, and beta's may not, as before.
+	daemonFlags := []string{"--hive-url", hive.URL, "--worker-resource-projects", "share:claude-work=" + e.prj["alpha"]}
+	dryRun := func() (int, string) {
+		dir := t.TempDir()
+		code, out, errOut := runFlowCLI(t, e.Daemon.Binary(), dir, dir, []string{"FLOW_E2E_WORKER_NEXUS_URL=" + nexusSrv.URL},
+			slices.Concat([]string{"worker-resources", "check", "--dry-run", "--url", oldVersion.URL, "--token-file", tok, "--"}, daemonFlags)...)
+		return code, out + errOut
+	}
+	code, out := dryRun()
+	if code != 0 || !strings.Contains(out, "1 refused, 0 shared, 0 unowned, 0 unchecked") || !strings.Contains(out, "dry run over 2 instances") ||
+		!strings.Contains(out, "share:claude-work  "+routed["beta"]) {
+		t.Fatalf("dry run: exit %d\n%s", code, out)
+	}
+	hiveDown.Store(true)
+	if code, out := dryRun(); code == 0 || !strings.Contains(out, "resolve the routing candidates") {
+		t.Errorf("a dry run without Hive: exit %d\n%s", code, out)
+	}
+	if n := auditCount(t, e.c, "worker_resources_imported", ""); n != 0 {
+		t.Fatalf("the dry run imported owners")
+	}
+
+	// While Hive does not answer, a start waits instead of failing.
+	e.useNexus(t, daemonFlags...)
+	item := e.start(t, routed["alpha"], "alpha")
+	e.waitFor(t, item, "waiting_for_slot")
+	hiveDown.Store(false)
+	e.Daemon.Restart(t)
+	eventually(t, "the start after the import", func() (ok bool) {
+		e.nexus.with(func() { ok = len(e.nexus.shares) == 1 && slices.Equal(e.nexus.shares[0], []string{"claude-work"}) })
+		return ok
+	})
+	if n := spawnFailures(t, e.c, routed["alpha"]); n != 0 {
+		t.Errorf("%d refused starts of alpha", n)
+	}
+	var got []ownedResource
+	expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources?kind=share", nil, &got)
+	if lines := ownerLines(got); !slices.Equal(lines, []string{"share:claude-work instance:" + routed["alpha"]}) {
+		t.Errorf("imported %q", lines)
+	}
+	// As the dry run said.
+	if got := e.waitFor(t, e.start(t, routed["beta"], "beta"), "spawn_failed"); !strings.Contains(got.Error, "no routing candidate") {
+		t.Errorf("beta: error = %q", got.Error)
 	}
 }
 

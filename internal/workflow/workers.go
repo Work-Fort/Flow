@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -207,6 +208,9 @@ type workerState struct {
 	// limitsResources: the launcher uses shares and drives, which are checked
 	// (worker_resources.go).
 	limitsResources bool
+	// importPending: the owners of shares and drives could not be imported yet,
+	// so nobody knows what a start may use.
+	importPending atomic.Bool
 
 	// inspector, watcher, heartbeater, releaser, stopper and tester are the launcher's
 	// optional extensions (nil when it does not implement them).

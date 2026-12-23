@@ -217,6 +217,7 @@ flow worker-resources set share:media-work --owner instance:ins_1 --owner instan
 flow worker-resources set 'share:workfort-auth/*' --owner project:prj_a           # all instances of a project
 flow worker-resources set share:media-work --no-owner
 flow worker-resources check                                                       # what workers would be refused
+flow worker-resources check --dry-run -- <daemon flags>                           # what this version would refuse (see Upgrading)
 ```
 
 - The same is available as `GET` and `PUT /v1/worker-resources` and `GET /v1/worker-resources/check`, and as the MCP tools
@@ -248,15 +249,36 @@ To let an instance's workers use any share and drive, set this in its `runtime` 
 An instance can have only one `runtime` config; saving more is refused (422). The default is `true`. Turning it off needs `policy:operate` besides `instance:write`, and both turning it off and on again
 are recorded as `worker_resource_scope_changed`.
 
-**Upgrading.** At its first start with a Nexus runtime, Flow imports owners once (`worker_resources_imported`): the drives
-that an instance's config names (`master_drive`, `secrets_drive`, or the `<repo>-state` and `<repo>-secrets` defaults) belong
-to that instance, and to each of them if several name the same drive. Shares, and drives that only items name through
-`combine_repo`, are not imported. So right after the upgrade, run `flow worker-resources check` and assign what it lists as
-refused, including the credential shares of routed workers. `--worker-resource-projects` (`FLOW_WORKER_RESOURCE_PROJECTS`) is
-deprecated. The import still reads it: nobody gets what it refused, the shares it lists go to the project's instances that
-name them, and entries that no instance names are recorded without an owner. Afterwards it has no effect, and Flow logs a
-warning until you remove it. If Nexus cannot answer a drive lookup during the import, Flow starts, logs an error, imports
-nothing and tries again at its next start. Until then, workers are refused what has no owner yet.
+**Upgrading.** At its first start with a Nexus runtime, Flow imports owners once (`worker_resources_imported`), so that the
+upgrade alone refuses nothing that an instance's config or its routed workers used before. Each of these belongs to every
+instance that uses it:
+
+- the drives that the instance's config names (`master_drive`, `secrets_drive`, or the `<repo>-state` and `<repo>-secrets`
+  defaults);
+- the shares that its config names;
+- the credential shares of the routing candidates that Hive allows for its workers, including those of agents and models
+  that only its work items name.
+
+The shares in `--nexus-worker-shares` and `--nexus-routing-shares` get no owner, because every instance may use them without
+one. Drives that only items name through `combine_repo` are not imported; assign them if `check` lists them.
+`--worker-resource-projects` (`FLOW_WORKER_RESOURCE_PROJECTS`) is deprecated. The import still reads it: nobody gets what it
+refused, and entries that no instance uses are recorded without an owner. Afterwards it has no effect, and Flow logs a
+warning until you remove it.
+
+If Nexus or Hive cannot answer during the import, Flow starts, logs an error, imports nothing and tries again every 30
+seconds. Until then, worker starts wait in the queue instead of being refused. A database that Flow v0.125.0 already
+imported is not imported again: assign what `check` lists there.
+
+**Before an upgrade,** ask the new version what it would refuse. `check --dry-run` reads instances, items and owners from the
+running daemon, which may be older than worker resources, and applies the new version's import and checks to them. It
+changes nothing. Run it from the new image with the daemon's `FLOW_*` environment and config file, and its flags after `--`:
+
+```sh
+flow worker-resources check --dry-run --url https://flow.example --token-file key -- --nexus-url https://nexus.example --hive-url https://hive.example
+```
+
+It needs `instance:read`, `work_item:read` and `template:read` on every project, since instances that the identity may not
+read are left out; the last line says how many were checked. It fails if Nexus or Hive cannot answer.
 
 #### Worker images that start as root
 

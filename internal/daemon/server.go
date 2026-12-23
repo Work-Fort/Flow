@@ -392,6 +392,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
 			go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
+			go svc.RetryWorkerResourceImport(cfg.BackgroundCtx)
 			go svc.RunHoldStopPoller(cfg.BackgroundCtx)
 		}
 	}
