@@ -110,7 +110,8 @@ func TestTags(t *testing.T) {
 		t.Errorf("tag counts = %v and %v, want %v", viaREST, status, wantCounts)
 	}
 
-	// Edits, each audited once with its actor.
+	// Edits, each audited once with its actor. The API leaves out what an event
+	// recorded; TestEditWorkItem_Audit checks that.
 	var got taggedItem
 	expect(t, c, http.StatusOK, "PATCH", "/v1/items/"+both.ID, map[string]any{
 		"description": "private text", "add_tags": []string{"BUG"}, "remove_tags": []string{"ga"},
@@ -131,7 +132,7 @@ func TestTags(t *testing.T) {
 	if n := strings.Count(string(raw), "work_item_updated"); n != 2 {
 		t.Errorf("%d work_item_updated events, want 2: %s", n, raw)
 	}
-	for _, s := range []string{"tagger", "mcp-agent", "tags_added", "tags_removed", "description"} {
+	for _, s := range []string{"tagger", "mcp-agent"} {
 		if !strings.Contains(string(raw), s) {
 			t.Errorf("the audit log lacks %q: %s", s, raw)
 		}

@@ -1172,7 +1172,8 @@ duplicates, and refuses anything else, or more than 10 per item, with 422.
   `list_work_items` and `search_work_items`, and `tag_counts` in `get_instance_status`.
 - **Audit log:** each edit of an item through REST, the CLI or MCP adds one `work_item_updated` event with the actor and
   `changed`, the names of what changed. `fields` names the changed field keys. When tags changed, `tags` has the new
-  ones, and `tags_added` and `tags_removed` the difference. Other values are not logged.
+  ones, and `tags_added` and `tags_removed` the difference. Other values are not logged. As for every event, `GET
+  /v1/audit` shows the actor and time but not these details; they are only stored.
 - **Squash merges:** with `merge_method` `squash`, the merge commit title is `<type>: <PR title> (#<number>)`. The type is
   the item's one tag among `feat`, `fix`, `test`, `docs`, `chore`, `refactor`, `perf`, `ci` and `build`. Without exactly
   one, a PR title already in commit form (not a breaking one, `feat!:`) is kept; otherwise the hand-in and the merge are
