@@ -585,6 +585,17 @@ func applyPolicy(ctx context.Context, w Writer, a Action) (string, error) {
 			}
 			rule.Project = id
 		}
+		for _, ref := range r.Instances {
+			// By ID, so the rule stays with the instance when its key changes.
+			if !strings.HasPrefix(ref, "ins_") {
+				inst, err := w.GetInstance(ctx, ref)
+				if err != nil {
+					return "", fmt.Errorf("rule instance %q: %w", ref, err)
+				}
+				ref = inst.ID
+			}
+			rule.Instances = append(rule.Instances, ref)
+		}
 		in.Flow = append(in.Flow, rule)
 	}
 	rev, err := w.ReplacePolicy(ctx, in)

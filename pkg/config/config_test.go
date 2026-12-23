@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,6 +121,7 @@ func liveFlow() *fakeReader {
 			Groups:   map[string][]string{"admins": {"kaz", "alice"}},
 			Flow: []client.PolicyRule{
 				{ID: "polr_b", Project: "prj_1", Principals: []string{"group:admins"}, Capabilities: []string{"template:read", "instance:read"}},
+				{ID: "polr_c", Project: "prj_1", Instances: []string{"ins_1", "features"}, Principals: []string{"tess"}, Capabilities: []string{"work_item:read"}},
 				{ID: "polr_a", Project: "*", Principals: []string{"kaz"}, Capabilities: []string{"*"}},
 			},
 		},
@@ -172,8 +174,11 @@ func TestExport_ResolvesKeysAndExcludesBuiltins(t *testing.T) {
 	if c.Instances[0].Status != "paused" {
 		t.Errorf("paused status lost: %+v", c.Instances[0])
 	}
-	if c.Policy == nil || len(c.Policy.Rules) != 2 {
+	if c.Policy == nil || len(c.Policy.Rules) != 3 {
 		t.Fatalf("policy = %+v", c.Policy)
+	}
+	if got := c.Policy.Rules[2].Instances; !slices.Equal(got, []string{"features", "flow-sdlc"}) {
+		t.Errorf("instances of a rule = %q", got)
 	}
 	if c.Policy.Rules[1].ProjectKey != "flow" || c.Policy.Rules[1].Project != "" {
 		t.Errorf("rule by project ID not resolved to key: %+v", c.Policy.Rules[1])

@@ -17,10 +17,11 @@
       // Also lets people list Hive's directory (the assignee picker).
       "agent:read",
     ]},
-    // Rules reach a whole project: give the feedback instance a project of its
-    // own. Leave out work_item:write, which also allows approving and moving
-    // items, and agent:read, which shows everyone in the directory. Never grant
-    // to "*": it includes testers.
+    // Without "instances" a rule reaches a whole project: give the feedback
+    // instance a project of its own, or name it in "instances". Leave out
+    // work_item:write unless the rule has "instances": elsewhere it also allows
+    // approving and moving items. Leave out agent:read, which shows everyone in
+    // the directory. Never grant to "*": it includes testers.
     {"id": "testers-feedback", "project": "feedback", "principals": ["group:testers"], "capabilities": [
       "instance:read", "work_item:read",
     ]},

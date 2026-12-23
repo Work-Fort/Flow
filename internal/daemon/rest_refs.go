@@ -139,7 +139,7 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 	if err != nil {
 		return nil, err
 	}
-	if err := r.authorize(ctx, "work_item:read", project); err != nil {
+	if err := r.authorize(ctx, "work_item:read", project.In(inst)); err != nil {
 		return nil, err
 	}
 
@@ -239,7 +239,7 @@ func (r *refResolver) workflowInstance(ctx context.Context, id string) (*refEntr
 	if err != nil {
 		return nil, err
 	}
-	if err := r.authorize(ctx, "instance:read", project); err != nil {
+	if err := r.authorize(ctx, "instance:read", project.In(inst)); err != nil {
 		return nil, err
 	}
 
@@ -287,6 +287,15 @@ func instanceBoardURL(id, projectID string) string {
 func (r *refResolver) authorize(ctx context.Context, capability string, project policy.ProjectRef) error {
 	if r.authz == nil {
 		return nil
+	}
+	if project.Instance != (policy.InstanceRef{}) {
+		// A grant on the whole project covers its instances, and only rules for
+		// some instances tell these apart.
+		whole := project
+		whole.Instance = policy.InstanceRef{}
+		if err := r.authorize(ctx, capability, whole); !errors.Is(err, domain.ErrPermissionDenied) || r.authz.instanceRules() == nil {
+			return err
+		}
 	}
 	key := refGrant{capability, project}
 	err, ok := r.allowed[key]

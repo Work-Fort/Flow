@@ -1999,6 +1999,27 @@ A rule's `project` is one of:
 project's name only, while `flow policy eval` and `flow policy check` said "allow". Such rules now grant what they say,
 so review them before upgrading. A policy that has every rule in both forms grants the same as before.
 
+**Rules for some instances:** `instances` limits a rule to workflow instances of its projects, each by ID (`ins_...`)
+or key, both exact. Without it the rule covers every instance, as before.
+
+```hujson
+{"id": "testers", "project": "software", "instances": ["feedback"], "principals": ["group:testers"],
+ "capabilities": ["instance:read", "work_item:read", "work_item:write"]}
+```
+
+- Such a rule can give `instance:read`, `work_item:read`, `work_item:write` and `work_item:transition` only, and not `*`.
+- Items of other instances stay hidden everywhere: lists, search, boards, refs, comments, files, workers, MCP and the
+  notification stream. A milestone is readable if one of the readable items is in it, and shows only those.
+- `work_item:write` in it allows creating items and commenting on them (with files), nothing else. Moving, approving,
+  rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
+  `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
+- A key can be given to another instance later, by whoever has `instance:write` there. An ID can't.
+- `flow policy rules add --instance <id-or-key>` and `flow policy eval <capability> --instance <id-or-key>` take
+  instances too; in `flow policy check` tests, give both `instance` (the key) and `instance_id`. Flow warns about rules
+  that name an unknown instance.
+
+`GET /v1/items/{id}` answers `can_write` (the caller may change the item) and `can_comment`.
+
 No project can be created with, or renamed to, a name that starts with `prj_`. A project that already has such a name
 is matched by its real ID, never by a rule that happens to equal its name. Flow warns about rules with an ID that no
 project has: in its log at startup and on every policy change, and in the `warnings` of the response to the change.

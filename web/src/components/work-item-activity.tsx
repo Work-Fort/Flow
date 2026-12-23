@@ -85,8 +85,10 @@ interface Props {
   stepName: (id: string) => string;
   /** Drawer: tighter headings. */
   compact?: boolean;
-  /** The caller may not change the item: no composer, edit or delete. */
+  /** The caller may not comment: no composer, edit or delete. */
   readOnly?: boolean;
+  /** The caller may not change the item: no deleting its files. */
+  keepFiles?: boolean;
 }
 
 let uploadSeq = 0;
@@ -553,7 +555,7 @@ export function WorkItemActivity(props: Props) {
               controller={controller}
               onExpire={expire}
               onCapture={props.readOnly ? undefined : insertTimestamp}
-              onDelete={props.readOnly ? undefined : deleteAttachment}
+              onDelete={props.readOnly || props.keepFiles ? undefined : deleteAttachment}
               disabled={sending()}
             />
           </Show>

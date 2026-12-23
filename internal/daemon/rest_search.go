@@ -20,6 +20,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -301,7 +302,7 @@ func actionCallerOf(ctx context.Context, svc *workflow.Service) workflow.ActionC
 type searchScope struct {
 	instances []*domain.WorkflowInstance
 	ids       []string
-	writable  map[string]bool // instance ID -> caller holds work_item:write
+	writable  map[string]bool // instance ID -> caller holds work_item:transition
 }
 
 func (x *itemSearcher) resolveScope(ctx context.Context, p itemSearchParams, needWrite bool) (*searchScope, error) {
@@ -334,7 +335,8 @@ func (x *itemSearcher) resolveScope(ctx context.Context, p itemSearchParams, nee
 		if err != nil {
 			return nil, err
 		}
-		err = x.r.authorize(ctx, "work_item:read", project)
+		target := project.In(inst)
+		err = x.r.authorize(ctx, "work_item:read", target)
 		if errors.Is(err, domain.ErrPermissionDenied) {
 			continue
 		}
@@ -342,7 +344,7 @@ func (x *itemSearcher) resolveScope(ctx context.Context, p itemSearchParams, nee
 			return nil, err
 		}
 		if needWrite {
-			err = x.r.authorize(ctx, "work_item:write", project)
+			err = x.r.authorize(ctx, policy.CapWorkItemTransition, target)
 			if err != nil && !errors.Is(err, domain.ErrPermissionDenied) {
 				return nil, err
 			}

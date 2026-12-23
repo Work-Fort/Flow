@@ -60,6 +60,8 @@ flow policy check permissions.hujson tests.hujson  # offline
 flow policy import permissions.hujson  # policy:super_admin; prints "warnings" for rules with an unknown project ID
 ```
 
+A rule's `instances` (`--instance <id-or-key>`, repeatable) limits it to those instances: only `instance:read`, `work_item:read`, `work_item:write` (create and comment) and `work_item:transition` (move, approve, assign, edit) can be given. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
+
 A policy rule's `project` is `*`, `self`, a project name (patterns such as `app-*` allowed) or a project ID (`prj_...`, exact only; patterns never match IDs). Rules by ID had no effect up to v0.41.0. In tests for `flow policy check`, give both `project` (the name) and `project_id`: it cannot look either up, and warns when one is missing that the policy has rules for.
 
 ## Milestones, Cutline and Icebox

@@ -75,7 +75,7 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 		workers, err := svc.ListWorkers(ctx, workflow.ListWorkersFilter{
 			InstanceID: input.InstanceID,
 			Allow: func(inst *domain.WorkflowInstance) bool {
-				err := authz.Authorize(ctx, "work_item:read", authz.ResolveProject(ctx, inst.ProjectID))
+				err := authz.Authorize(ctx, "work_item:read", authz.ResolveProject(ctx, inst.ProjectID).In(inst))
 				if err != nil && !errors.Is(err, domain.ErrPermissionDenied) {
 					authzErr = err
 				}

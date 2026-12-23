@@ -484,7 +484,7 @@ func TestApply_FromScratchThenNoChanges(t *testing.T) {
 		c.Instances = append(c.Instances, Instance{Key: "infra-queue", Name: "Infra Queue", Template: "infra", Project: "infra", TeamID: "team-2",
 			Status: "paused", IntegrationConfigs: []IntegrationConfig{{AdapterType: "combine", Config: map[string]any{"repo": "infra"}}}})
 		c.Policy.Groups["ops"] = []string{"bob"}
-		c.Policy.Rules = append(c.Policy.Rules, PolicyRule{ProjectKey: "infra", Principals: []string{"group:ops"}, Capabilities: []string{"instance:read"}})
+		c.Policy.Rules = append(c.Policy.Rules, PolicyRule{ProjectKey: "infra", Instances: []string{"infra-queue"}, Principals: []string{"group:ops"}, Capabilities: []string{"instance:read"}})
 	})
 	f := newFakeFlow()
 	plan := planAgainst(t, f, desired)
@@ -508,10 +508,11 @@ func TestApply_FromScratchThenNoChanges(t *testing.T) {
 	if !f.marked["template/feature"] || !f.marked["project/flow"] || f.marked["template/infra"] {
 		t.Errorf("unchanged objects should be marked (written ones are marked by Flow): %v", f.marked)
 	}
-	// The policy rule names the new project by ID.
+	// The policy rule names the new project and instance by ID.
 	var found bool
 	for _, r := range f.policy.Flow {
-		found = found || (strings.HasPrefix(r.Project, "prj_new") && r.Capabilities[0] == "instance:read")
+		found = found || (strings.HasPrefix(r.Project, "prj_new") && r.Capabilities[0] == "instance:read" &&
+			len(r.Instances) == 1 && strings.HasPrefix(r.Instances[0], "ins_"))
 	}
 	if !found {
 		t.Errorf("policy rules = %+v", f.policy.Flow)

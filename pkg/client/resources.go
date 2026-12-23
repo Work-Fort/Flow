@@ -240,6 +240,7 @@ type PolicyRule struct {
 	ID           string   `json:"id,omitempty"`
 	Description  string   `json:"description,omitempty"`
 	Project      string   `json:"project"`
+	Instances    []string `json:"instances,omitempty"`
 	Principals   []string `json:"principals"`
 	Capabilities []string `json:"capabilities"`
 }

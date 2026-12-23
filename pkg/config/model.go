@@ -214,10 +214,13 @@ type Policy struct {
 type PolicyRule struct {
 	// ID is the rule's stable ID. Optional: a rule without one is matched
 	// with a live rule by its content.
-	ID           string   `json:"id,omitempty" yaml:"id,omitempty"`
-	Description  string   `json:"description,omitempty" yaml:"description,omitempty"`
-	ProjectKey   string   `json:"project_key,omitempty" yaml:"project_key,omitempty"`
-	Project      string   `json:"project,omitempty" yaml:"project,omitempty"`
+	ID          string `json:"id,omitempty" yaml:"id,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	ProjectKey  string `json:"project_key,omitempty" yaml:"project_key,omitempty"`
+	Project     string `json:"project,omitempty" yaml:"project,omitempty"`
+	// Instances limits the rule to these instances of the project, by key
+	// (applied as the instance's ID) or ID. Empty means every instance.
+	Instances    []string `json:"instances,omitempty" yaml:"instances,omitempty"`
 	Principals   []string `json:"principals" yaml:"principals"`
 	Capabilities []string `json:"capabilities" yaml:"capabilities"`
 }
