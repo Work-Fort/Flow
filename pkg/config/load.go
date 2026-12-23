@@ -423,10 +423,17 @@ func (b *builder) finish() (*Loaded, error) {
 		if in.Status != "" && !slices.Contains(instanceStatuses, in.Status) {
 			b.fail(s, KindInstance, in.Key, "status %q must be one of %s", in.Status, strings.Join(instanceStatuses, ", "))
 		}
+		runtimes := 0
 		for i, ic := range in.IntegrationConfigs {
 			if ic.AdapterType == "" {
 				b.fail(s, KindInstance, in.Key, "integration_configs[%d]: adapter_type is required", i)
 			}
+			if strings.EqualFold(ic.AdapterType, "runtime") {
+				runtimes++
+			}
+		}
+		if runtimes > 1 { // the server refuses it too, but only during the apply
+			b.fail(s, KindInstance, in.Key, "integration_configs: only one runtime config is allowed, got %d", runtimes)
 		}
 		b.checkRules(s, c, in)
 	}

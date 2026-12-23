@@ -35,6 +35,22 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
+// CheckInstanceRuntimeConfig refuses more than one runtime config. Only the first
+// one counts, and which one is first can change when the instance is loaded
+// again: the checks of a save would look at another one than its workers use.
+func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig) error {
+	n := 0
+	for _, ic := range configs {
+		if strings.EqualFold(ic.AdapterType, RuntimeAdapterType) {
+			n++
+		}
+	}
+	if n > 1 {
+		return fmt.Errorf("%w: an instance can have only one runtime config, got %d", domain.ErrValidation, n)
+	}
+	return nil
+}
+
 // CheckInstanceResourceScope refuses a keep_resources_in_scope of the wrong
 // type, which would turn the instance's workers off.
 func (s *Service) CheckInstanceResourceScope(configs []domain.IntegrationConfig) error {
@@ -189,16 +205,26 @@ func (s *Service) checkResourceRef(ctx context.Context, resources *domain.Worker
 // driveName returns the name of the drive that a config calls ref. If the
 // runtime cannot say, it is ref itself.
 func (s *Service) driveName(ctx context.Context, ref, nodeURL string) string {
-	resolver, ok := s.workers.launcher.(domain.WorkerDriveResolver)
-	if !ok {
-		return ref
-	}
-	name, err := resolver.WorkerDriveName(ctx, ref, nodeURL)
+	name, err := s.lookupDriveName(ctx, ref, nodeURL)
 	if err != nil {
 		log.Debug("worker resources: drive lookup", "drive", ref, "err", err)
 		return ref
 	}
 	return name
+}
+
+// lookupDriveName is driveName for callers that must know when the runtime
+// could not say. A drive that does not exist is called ref.
+func (s *Service) lookupDriveName(ctx context.Context, ref, nodeURL string) (string, error) {
+	resolver, ok := s.workers.launcher.(domain.WorkerDriveResolver)
+	if !ok {
+		return ref, nil
+	}
+	name, err := resolver.WorkerDriveName(ctx, ref, nodeURL)
+	if errors.Is(err, domain.ErrNotFound) {
+		return ref, nil
+	}
+	return name, err
 }
 
 // ImportWorkerResources gives existing instances what they use, once per
@@ -211,6 +237,10 @@ func (s *Service) driveName(ctx context.Context, ref, nodeURL string) string {
 //   - What else that setting lists is recorded without an owner.
 //
 // Nobody gets what the deprecated setting refused so far.
+//
+// If the runtime cannot say what a drive is called, nothing is imported and the
+// next start tries again: an owner recorded under a wrong name would stay wrong.
+// That is logged and not an error, so that Flow starts without its runtime.
 func (s *Service) ImportWorkerResources(ctx context.Context) error {
 	if s.workers == nil || !s.workers.limitsResources {
 		return nil
@@ -239,7 +269,19 @@ func (s *Service) ImportWorkerResources(ctx context.Context) error {
 	for _, inst := range instances {
 		for _, ref := range s.namedResources(inst) {
 			if ref.Kind == domain.WorkerResourceDrive {
-				ref.Name = s.driveName(lookupCtx, ref.Name, nodeURLOf(inst))
+				name, err := s.lookupDriveName(lookupCtx, ref.Name, nodeURLOf(inst))
+				if errors.Is(err, domain.ErrValidation) {
+					// Its node_url is unknown: no worker of it can start, and
+					// waiting for a fix would hold up all other instances.
+					log.Warn("worker resources: drive not imported", "instance", inst.ID, "drive", ref.Name, "err", err)
+					continue
+				}
+				if err != nil {
+					log.Error("worker shares and drives were not imported, so workers may be refused; restart Flow when Nexus answers",
+						"instance", inst.ID, "drive", ref.Name, "err", err)
+					return nil
+				}
+				ref.Name = name
 			}
 			limited := ref.Kind == domain.WorkerResourceShare || flag.Limits(ref.Kind)
 			if ref.Validate() != nil || (limited && !flag.Lists(ref, inst.ProjectID)) {

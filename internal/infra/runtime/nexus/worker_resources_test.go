@@ -141,6 +141,14 @@ func TestWorkerDriveName(t *testing.T) {
 	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", a.srv.URL); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("pinned elsewhere: %v", err)
 	}
+	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", "http://unknown"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("unknown node: %v", err)
+	}
+	// One node's "not found" does not hide that another one failed.
+	b.failures = map[string]bool{"GET /v1/drives/d_flow-state": true}
+	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", ""); err == nil || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("a failed node: %v", err)
+	}
 }
 
 // missingFolder is Nexus's answer when the folder of workfort-auth/acct does not

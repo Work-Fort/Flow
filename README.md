@@ -245,7 +245,7 @@ To let an instance's workers use any share and drive, set this in its `runtime` 
 {"keep_resources_in_scope": false}
 ```
 
-The default is `true`. Turning it off needs `policy:operate` besides `instance:write`, and both turning it off and on again
+An instance can have only one `runtime` config; saving more is refused (422). The default is `true`. Turning it off needs `policy:operate` besides `instance:write`, and both turning it off and on again
 are recorded as `worker_resource_scope_changed`.
 
 **Upgrading.** At its first start with a Nexus runtime, Flow imports owners once (`worker_resources_imported`): the drives
@@ -255,7 +255,8 @@ to that instance, and to each of them if several name the same drive. Shares, an
 refused, including the credential shares of routed workers. `--worker-resource-projects` (`FLOW_WORKER_RESOURCE_PROJECTS`) is
 deprecated. The import still reads it: nobody gets what it refused, the shares it lists go to the project's instances that
 name them, and entries that no instance names are recorded without an owner. Afterwards it has no effect, and Flow logs a
-warning until you remove it.
+warning until you remove it. If Nexus cannot answer a drive lookup during the import, Flow starts, logs an error, imports
+nothing and tries again at its next start. Until then, workers are refused what has no owner yet.
 
 #### Worker images that start as root
 

@@ -101,6 +101,21 @@ func TestWorkerResourceRoutes(t *testing.T) {
 		create[k] = v
 	}
 	do("lead", 403, "POST", "/v1/instances", create)
+	// A second runtime config, first once stored because of its ID, can't hide it.
+	two := []obj{{"id": "ic_z", "adapter_type": "runtime", "config": obj{}},
+		{"id": "ic_a", "adapter_type": "Runtime", "config": obj{"keep_resources_in_scope": false}}}
+	create["integration_configs"] = two
+	for _, user := range []string{"lead", "admin"} {
+		for method, path := range map[string]string{"POST": "/v1/instances", "PATCH": "/v1/instances/ins_a"} {
+			body := create
+			if method == "PATCH" {
+				body = obj{"integration_configs": two}
+			}
+			if out := do(user, 422, method, path, body); !strings.Contains(out, "only one runtime config") {
+				t.Errorf("%s: %s", method, out)
+			}
+		}
+	}
 	do("admin", 200, "PATCH", "/v1/instances/ins_a", cfg(`{"keep_resources_in_scope":false}`))
 	do("lead", 200, "PATCH", "/v1/instances/ins_a", obj{"name": "renamed"})
 	do("lead", 200, "PATCH", "/v1/instances/ins_a", cfg(`{"keep_resources_in_scope":false,"master_drive":"b-state"}`))

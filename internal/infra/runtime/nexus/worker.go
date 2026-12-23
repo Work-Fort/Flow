@@ -72,15 +72,22 @@ func (d *Driver) WorkerDriveName(ctx context.Context, ref, nodeURL string) (stri
 	if err != nil {
 		return "", err
 	}
-	var errs []error
+	var missing, failed []error
 	for _, node := range candidates {
 		drive, err := d.lookupDrive(ctx, node, ref)
-		if err == nil {
+		switch {
+		case err == nil:
 			return drive.Name, nil
+		case errors.Is(err, domain.ErrNotFound):
+			missing = append(missing, err)
+		default:
+			failed = append(failed, err)
 		}
-		errs = append(errs, err)
 	}
-	return "", errors.Join(errs...)
+	if len(failed) > 0 { // one of these nodes may have the drive
+		return "", errors.Join(failed...)
+	}
+	return "", errors.Join(missing...)
 }
 
 // cloneSource returns what to pass to Nexus to clone the drive ref for a worker

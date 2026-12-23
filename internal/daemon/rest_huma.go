@@ -548,6 +548,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceRules(ctx, &check); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := svc.CheckInstanceRuntimeConfig(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -663,6 +666,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if input.Body.AcceptsItemsFrom == nil {
 			existing.AcceptsItemsFrom = nil // unchanged
+		}
+		if err := svc.CheckInstanceRuntimeConfig(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)

@@ -18,7 +18,8 @@ import (
 type driveNexus struct {
 	mu     sync.Mutex
 	full   bool
-	asked  int // VMs asked for
+	down   bool // drive lookups fail
+	asked  int  // VMs asked for
 	cloned []string
 	shares [][]string
 }
@@ -33,6 +34,8 @@ func (n *driveNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, isDrive := strings.CutPrefix(r.URL.Path, "/v1/drives/")
 	switch {
+	case r.Method == http.MethodGet && isDrive && n.down:
+		http.Error(w, "database is locked", http.StatusInternalServerError)
 	case r.Method == http.MethodGet && isDrive:
 		name := strings.TrimPrefix(ref, "id-")
 		reply(map[string]string{"id": "id-" + name, "name": name})
@@ -276,7 +279,16 @@ func TestWorkerResources_Import(t *testing.T) {
 	for _, r := range []string{"drive:alpha-state", "drive:alpha-secrets", "drive:other-state", "drive:unnamed-state", "share:media"} {
 		flag = append(flag, r+"="+e.prj["alpha"])
 	}
+	// While Nexus fails, Flow starts but imports nothing; the next start does.
+	e.nexus.with(func() { e.nexus.down = true })
 	e.useNexus(t, "--worker-resource-projects", strings.Join(flag, ","))
+	var none []ownedResource
+	expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources", nil, &none)
+	if n := auditCount(t, e.c, "worker_resources_imported", ""); n != 0 || len(none) != 0 {
+		t.Fatalf("imported %v (%d events) while Nexus failed", none, n)
+	}
+	e.nexus.with(func() { e.nexus.down = false })
+	e.Daemon.Restart(t, "--worker-resource-projects", strings.Join(flag, ","))
 
 	both := []string{"instance:" + one, "instance:" + two}
 	slices.Sort(both)
@@ -377,6 +389,11 @@ func TestWorkerResources_ConfigSave(t *testing.T) {
 	save("other project's drives", http.StatusForbidden, create("beta", map[string]any{"repo": "alpha"}))
 	save("other project's drive by ID", http.StatusForbidden, create("beta", map[string]any{"secrets_drive": "id-alpha-secrets"}))
 	save("other project's share", http.StatusForbidden, create("beta", map[string]any{"shares": []string{"media"}}))
+	two := append(runtimeConfigs(map[string]any{"repo": "beta"}), runtimeConfigs(map[string]any{"keep_resources_in_scope": false})...)
+	body := instanceBody(e.prj["beta"], nil)
+	body["integration_configs"] = two
+	save("new with two runtime configs", http.StatusUnprocessableEntity, func() (int, []byte, error) { return e.c.PostJSON("/v1/instances", body, nil) })
+	save("two runtime configs", http.StatusUnprocessableEntity, patch(map[string]any{"integration_configs": two}))
 	save("rename", http.StatusOK, patch(map[string]any{"name": "new"}))
 	save("unchanged resources", http.StatusOK, patch(map[string]any{"integration_configs": append(runtimeConfigs(old),
 		map[string]any{"adapter_type": "combine", "config": map[string]any{"repo": "beta"}})}))

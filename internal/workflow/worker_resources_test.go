@@ -22,9 +22,16 @@ import (
 type resolvingLauncher struct {
 	*fakeLauncher
 	drives map[string]string // ID -> name
+	err    error             // of every lookup
 }
 
-func (l *resolvingLauncher) WorkerDriveName(_ context.Context, ref, _ string) (string, error) {
+func (l *resolvingLauncher) WorkerDriveName(_ context.Context, ref, nodeURL string) (string, error) {
+	if l.err != nil {
+		return "", l.err
+	}
+	if nodeURL != "" {
+		return "", fmt.Errorf("%w: unknown node", domain.ErrValidation)
+	}
 	if name, ok := l.drives[ref]; ok {
 		return name, nil
 	}
@@ -67,7 +74,7 @@ func newResourceFixture(t *testing.T, flag string) *resourceFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &resolvingLauncher{&fakeLauncher{}, map[string]string{"id-a": "a-state", "id-b": "b-secrets"}}
+	l := &resolvingLauncher{&fakeLauncher{}, map[string]string{"id-a": "a-state", "id-b": "b-secrets"}, nil}
 	svc := New(store, nil).WithWorkers(l, WorkerDefaults{Shares: []string{"auth", "auth-b"}, ResourceProjects: projects})
 	svc.workers.sync = true
 	return &resourceFixture{store: store, svc: svc, l: l}
@@ -239,6 +246,50 @@ func TestImportWorkerResources(t *testing.T) {
 				t.Errorf("a second import changed the owners to %v (%v)", f.owners(t), err)
 			}
 		})
+	}
+}
+
+// While Nexus fails, nothing is imported, and a later start does it.
+func TestImportWorkerResources_LookupFails(t *testing.T) {
+	f := newResourceFixture(t, "drive:a-state=prj_a,drive:a-secrets=prj_a,drive:old-state=prj_a")
+	ctx := context.Background()
+	f.add(t, "ins_a", "prj_a", `{"repo":"a","master_drive":"id-a"}`)
+	f.add(t, "ins_lost", "prj_a", `{"repo":"a","node_url":"http://gone"}`) // holds up nobody
+	for _, err := range []error{domain.ErrRuntimeUnavailable, context.DeadlineExceeded, errors.New("nexus: 500")} {
+		f.l.err = err
+		if err := f.svc.ImportWorkerResources(ctx); err != nil {
+			t.Fatalf("Flow would not start: %v", err)
+		}
+		if done, err := f.store.WorkerResourcesImported(ctx); done || err != nil {
+			t.Fatalf("marked as imported: %v, %v", done, err)
+		}
+		if got := f.owners(t); len(got) != 0 {
+			t.Fatalf("recorded %v", got)
+		}
+	}
+	f.l.err = nil
+	if err := f.svc.ImportWorkerResources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"drive:a-secrets [instance:ins_a]", "drive:a-state [instance:ins_a]", "drive:old-state []"}
+	if got := f.owners(t); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if n := len(f.audits(t, domain.AuditEventWorkerResourcesImported)); n != 1 {
+		t.Errorf("%d audit events", n)
+	}
+}
+
+func TestCheckInstanceRuntimeConfig(t *testing.T) {
+	svc := New(nil, nil)
+	for adapters, ok := range map[string]bool{"": true, "runtime": true, "runtime,combine,combine": true, "runtime,runtime": false, "Runtime,combine,runtime": false} {
+		var configs []domain.IntegrationConfig
+		for _, a := range strings.Split(adapters, ",") {
+			configs = append(configs, domain.IntegrationConfig{AdapterType: a})
+		}
+		if err := svc.CheckInstanceRuntimeConfig(configs); ok != (err == nil) || !ok && !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%q: %v", adapters, err)
+		}
 	}
 }
 

@@ -703,7 +703,9 @@ type WorkerLauncher interface {
 
 // WorkerDriveResolver is an optional WorkerLauncher extension for runtimes whose
 // drives can be given by name or ID. WorkerDriveName returns the name of the
-// drive on nodeURL or, if that is empty, on the first node that has it.
+// drive on nodeURL or, if that is empty, on the first node that has it. The
+// error is ErrNotFound only if every node said that it has no such drive, and
+// ErrValidation if nodeURL is not a node of the runtime.
 type WorkerDriveResolver interface {
 	WorkerDriveName(ctx context.Context, ref, nodeURL string) (string, error)
 }
