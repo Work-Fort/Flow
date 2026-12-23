@@ -138,13 +138,23 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 	}
 	return instanceResponse{
 		ID: i.ID, Key: i.Key, TemplateID: i.TemplateID, TemplateVersion: i.TemplateVersion,
-		TeamID: i.TeamID, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
+		TeamID: i.TeamID, Lead: i.Lead, ProjectID: i.ProjectID, Name: i.Name, Status: string(i.Status),
 		IntegrationConfigs: cfgs,
 		UIConfig:           i.UIConfig,
 		Rules:              i.Rules,
 		AcceptsItemsFrom:   i.AcceptsItemsFrom,
 		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
+}
+
+// instanceWithWarnings is the answer for one instance, with what is wrong with
+// its setup.
+func instanceWithWarnings(ctx context.Context, svc *workflow.Service, i *domain.WorkflowInstance) instanceResponse {
+	out := instanceToResponse(i)
+	if w := svc.InstanceLeadWarning(ctx, i); w != "" {
+		out.Warnings = []string{w}
+	}
+	return out
 }
 
 func workItemToResponse(w *domain.WorkItem) workItemResponse {
@@ -532,6 +542,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			TemplateID:         input.Body.TemplateID,
 			TemplateVersion:    tmpl.Version,
 			TeamID:             input.Body.TeamID,
+			Lead:               strings.TrimSpace(input.Body.Lead),
 			ProjectID:          input.Body.ProjectID,
 			Name:               input.Body.Name,
 			Status:             domain.InstanceStatusActive,
@@ -583,7 +594,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &InstanceOutput{Body: instanceToResponse(created)}, nil
+		return &InstanceOutput{Body: instanceWithWarnings(ctx, svc, created)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -601,7 +612,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &InstanceOutput{Body: instanceToResponse(inst)}, nil
+		return &InstanceOutput{Body: instanceWithWarnings(ctx, svc, inst)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -638,6 +649,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 				return nil, mapDomainErr(err)
 			}
 			existing.Key = input.Body.Key
+		}
+		if input.Body.Lead != nil {
+			existing.Lead = strings.TrimSpace(*input.Body.Lead)
 		}
 		if input.Body.Status != "" {
 			existing.Status = domain.InstanceStatus(input.Body.Status)
@@ -708,7 +722,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		// Turning auto_start on, or raising max_parallel, may free slots now.
 		svc.CheckAutoStart(ctx, updated.ID)
-		return &InstanceOutput{Body: instanceToResponse(updated)}, nil
+		return &InstanceOutput{Body: instanceWithWarnings(ctx, svc, updated)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

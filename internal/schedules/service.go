@@ -47,6 +47,9 @@ type Config struct {
 	// Switches reads the agents' switches from Hive; nil fires schedules
 	// without asking (Hive not configured).
 	Switches domain.AgentSwitchReader
+	// Waker starts agents that have a wake waiting and no open wake stream
+	// (see starts.go); nil starts none.
+	Waker domain.AgentWaker
 	// Hub is told about new wakes; nil makes a new one.
 	Hub *Hub
 	// WakeTTL is how long a wake waits to be acknowledged (default 24h).
@@ -78,6 +81,7 @@ type Service struct {
 	deliverWG sync.WaitGroup
 	hooksMu   sync.Mutex
 	onFired   []func(context.Context, FiredRun)
+	starts    agentStarts
 }
 
 // New returns a Service for cfg.
@@ -186,7 +190,8 @@ func (s *Service) Update(ctx context.Context, before, sc *domain.Schedule) error
 // way into the wake queue, for schedules and for other sources (mentions,
 // manual wakes). WakeID, Reason and FiredAt are filled in when empty. A wake
 // of a schedule replaces the agent's pending wake of the same schedule, so
-// that an agent that was away finds one wake, not a storm.
+// that an agent that was away finds one wake, not a storm. An agent without an
+// open wake stream is started (see starts.go).
 func (s *Service) EnqueueWake(ctx context.Context, m *flowv1.AgentWake) (*domain.AgentWake, error) {
 	w := WakeFromProto(m)
 	if w.AgentID == "" {
@@ -221,7 +226,19 @@ func (s *Service) EnqueueWake(ctx context.Context, m *flowv1.AgentWake) (*domain
 		return nil, err
 	}
 	s.cfg.Hub.Notify(w.AgentID)
+	s.requestStart(ctx, w.AgentID)
 	return w, nil
+}
+
+// EnqueueWorkWake queues a wake about waiting work. Like a schedule's run, it
+// is skipped (nil) when the agent is switched off in Hive.
+func (s *Service) EnqueueWorkWake(ctx context.Context, m *flowv1.AgentWake) (*domain.AgentWake, error) {
+	if decision, why := s.switchState(ctx, m.GetAgentId()); decision == switchSuppress {
+		log.Info("work wake skipped", "agent", m.GetAgentId(), "reason", why)
+		return nil, nil
+	}
+	m.Reason = domain.WakeReasonWork
+	return s.EnqueueWake(ctx, m)
 }
 
 // Run fires due schedules and deletes old wakes until ctx ends.
@@ -229,9 +246,11 @@ func (s *Service) Run(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.TickInterval)
 	defer tick.Stop()
 	s.cfg.Loops.Add(liveness.Schedules, s.cfg.TickInterval, 2*liveness.DefaultGrace)
+	s.recoverStarts(ctx)
 	var lastPurge time.Time
 	for {
 		s.Tick(ctx)
+		s.CheckStarts(ctx)
 		s.cfg.Loops.Beat(liveness.Schedules)
 		if now := s.cfg.Now(); now.Sub(lastPurge) >= s.cfg.PurgeInterval {
 			lastPurge = now
@@ -282,6 +301,12 @@ func (s *Service) Tick(ctx context.Context) int {
 	return fired
 }
 
+// Decisions of switchState.
+const (
+	switchSuppress = "suppress"
+	switchDefer    = "defer"
+)
+
 // switchState decides whether sc's agent may be woken: "" fires, "suppress"
 // skips this run and "defer" tries again on the next tick.
 func (s *Service) switchState(ctx context.Context, agentID string) (string, string) {
@@ -298,9 +323,9 @@ func (s *Service) switchState(ctx context.Context, agentID string) (string, stri
 	case sw == nil:
 		return "", ""
 	case !sw.Enabled:
-		return "suppress", "agent is switched off"
+		return switchSuppress, "agent is switched off"
 	case !sw.Settled():
-		return "defer", "agent is " + sw.Step
+		return switchDefer, "agent is " + sw.Step
 	}
 	return "", ""
 }
@@ -311,7 +336,7 @@ func (s *Service) switchState(ctx context.Context, agentID string) (string, stri
 // another Flow took, does not fire.
 func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) (bool, error) {
 	decision, why := s.switchState(ctx, sc.AgentID)
-	if decision == "defer" {
+	if decision == switchDefer {
 		log.Debug("schedules: deferred", "schedule", sc.ID, "agent", sc.AgentID, "reason", why)
 		return false, nil
 	}
@@ -330,7 +355,7 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 			return false, err
 		}
 		if run.skip != "" {
-			decision, why = "suppress", run.skip
+			decision, why = switchSuppress, run.skip
 		}
 		if run.cancel {
 			enabled, next = false, nil

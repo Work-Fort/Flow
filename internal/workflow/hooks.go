@@ -177,6 +177,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 		s.forgetSentBackCommit(ctx, item.ID)
 		s.announceHandIn(ctx, inst, item, rec)
 	}
+	s.wakeLead(ctx, tmpl, inst, item, rec.ToStepID, rec.TriggeredBy)
 	s.reconcileWorker(tmpl, inst, item, transitionID)
 	defer s.emitWakeEvents(ctx, tmpl, inst, item, rec)
 	defer s.emitTransitionRuleEvents(ctx, tmpl, inst, item, rec)

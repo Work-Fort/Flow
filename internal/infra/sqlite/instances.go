@@ -34,11 +34,11 @@ func (s *Store) CreateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 		return err
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO workflow_instances (id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO workflow_instances (id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json, lead)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		i.ID, i.TemplateID, i.TemplateVersion, i.TeamID,
 		sql.NullString{String: i.ProjectID, Valid: i.ProjectID != ""},
-		i.Name, string(i.Status), nullableJSON(i.UIConfig), i.CreatedAt.UTC(), i.UpdatedAt.UTC(), i.Key, encodeRules(i.Rules), encodeStrings(i.AcceptsItemsFrom))
+		i.Name, string(i.Status), nullableJSON(i.UIConfig), i.CreatedAt.UTC(), i.UpdatedAt.UTC(), i.Key, encodeRules(i.Rules), encodeStrings(i.AcceptsItemsFrom), i.Lead)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: instance %q (key %q)", domain.ErrAlreadyExists, i.ID, i.Key)
@@ -67,9 +67,9 @@ func (s *Store) GetInstance(ctx context.Context, id string) (*domain.WorkflowIns
 	var projectID, uiCfg sql.NullString
 	var rulesJSON, acceptsJSON string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json
+		`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json, lead
 		FROM workflow_instances WHERE id = ?`, id,
-	).Scan(&i.ID, &i.TemplateID, &i.TemplateVersion, &i.TeamID, &projectID, &i.Name, &i.Status, &uiCfg, &i.CreatedAt, &i.UpdatedAt, &i.Key, &rulesJSON, &acceptsJSON)
+	).Scan(&i.ID, &i.TemplateID, &i.TemplateVersion, &i.TeamID, &projectID, &i.Name, &i.Status, &uiCfg, &i.CreatedAt, &i.UpdatedAt, &i.Key, &rulesJSON, &acceptsJSON, &i.Lead)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: instance %q", domain.ErrNotFound, id)
 	}
@@ -125,11 +125,11 @@ func (s *Store) ListInstances(ctx context.Context, teamID string) ([]*domain.Wor
 	var err error
 	if teamID == "" {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json
+			`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json, lead
 			FROM workflow_instances ORDER BY created_at DESC`)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json
+			`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json, lead
 			FROM workflow_instances WHERE team_id = ? ORDER BY created_at DESC`, teamID)
 	}
 	if err != nil {
@@ -150,7 +150,7 @@ func (s *Store) ListInstances(ctx context.Context, teamID string) ([]*domain.Wor
 
 func (s *Store) ListInstancesByProject(ctx context.Context, projectID string) ([]*domain.WorkflowInstance, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json
+		`SELECT id, template_id, template_version, team_id, project_id, name, status, ui_config, created_at, updated_at, key, rules_json, accepts_items_from_json, lead
 		FROM workflow_instances WHERE project_id = ? ORDER BY created_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list instances by project: %w", err)
@@ -174,7 +174,7 @@ func (s *Store) scanInstance(r instanceRowScanner) (*domain.WorkflowInstance, er
 	var projectID, uiCfg sql.NullString
 	var rulesJSON, acceptsJSON string
 	if err := r.Scan(&i.ID, &i.TemplateID, &i.TemplateVersion, &i.TeamID, &projectID,
-		&i.Name, &i.Status, &uiCfg, &i.CreatedAt, &i.UpdatedAt, &i.Key, &rulesJSON, &acceptsJSON); err != nil {
+		&i.Name, &i.Status, &uiCfg, &i.CreatedAt, &i.UpdatedAt, &i.Key, &rulesJSON, &acceptsJSON, &i.Lead); err != nil {
 		return nil, fmt.Errorf("scan instance: %w", err)
 	}
 	i.ProjectID = projectID.String
@@ -198,8 +198,8 @@ func (s *Store) UpdateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE workflow_instances SET name = ?, status = ?, ui_config = ?, updated_at = datetime('now'), key = COALESCE(NULLIF(?, ''), key) WHERE id = ?`,
-		i.Name, string(i.Status), nullableJSON(i.UIConfig), i.Key, i.ID)
+		`UPDATE workflow_instances SET name = ?, status = ?, ui_config = ?, updated_at = datetime('now'), key = COALESCE(NULLIF(?, ''), key), lead = ? WHERE id = ?`,
+		i.Name, string(i.Status), nullableJSON(i.UIConfig), i.Key, i.Lead, i.ID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: instance key %q", domain.ErrAlreadyExists, i.Key)

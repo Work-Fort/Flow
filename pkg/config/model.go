@@ -161,6 +161,9 @@ type Instance struct {
 	// Project is the key of the instance's project, if any.
 	Project string `json:"project,omitempty" yaml:"project,omitempty"`
 	TeamID  string `json:"team_id" yaml:"team_id"`
+	// Lead is the Hive agent ID of the agent Flow wakes when an item enters a
+	// gate or review step.
+	Lead string `json:"lead,omitempty" yaml:"lead,omitempty"`
 	// Status is active, paused, completed or archived; empty means active.
 	Status             string              `json:"status,omitempty" yaml:"status,omitempty"`
 	IntegrationConfigs []IntegrationConfig `json:"integration_configs,omitempty" yaml:"integration_configs,omitempty"`

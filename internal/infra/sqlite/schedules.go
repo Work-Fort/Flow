@@ -321,6 +321,24 @@ func (s *Store) ListPendingAgentWakes(ctx context.Context, agentID string, after
 	return out, rows.Err()
 }
 
+func (s *Store) ListAgentsWithPendingWakes(ctx context.Context, now time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, q(`SELECT DISTINCT agent_id FROM agent_wakes
+		WHERE acked_at IS NULL AND expires_at > ? ORDER BY agent_id`), domain.NormalizeTimestamp(now))
+	if err != nil {
+		return nil, fmt.Errorf("list agents with pending wakes: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan agent with pending wakes: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) AckAgentWake(ctx context.Context, wakeID string, now time.Time) (*domain.AgentWake, error) {
 	if _, err := s.db.ExecContext(ctx, q(`UPDATE agent_wakes SET acked_at = ? WHERE wake_id = ? AND acked_at IS NULL`),
 		domain.NormalizeTimestamp(now), wakeID); err != nil {

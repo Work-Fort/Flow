@@ -662,6 +662,6 @@ type scheduleWorkItems struct {
 	svc *workflow.Service
 }
 
-func (w scheduleWorkItems) CreateScheduledWorkItem(ctx context.Context, item *domain.WorkItem) error {
-	return w.svc.CreateScheduledWorkItem(ctx, item)
+func (w scheduleWorkItems) CreateScheduledWorkItem(ctx context.Context, item *domain.WorkItem, wakes string) error {
+	return w.svc.CreateScheduledWorkItem(ctx, item, wakes)
 }

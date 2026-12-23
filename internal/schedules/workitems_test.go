@@ -21,8 +21,8 @@ type items struct {
 	svc *workflow.Service
 }
 
-func (i items) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem) error {
-	return i.svc.CreateScheduledWorkItem(ctx, w)
+func (i items) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem, wakes string) error {
+	return i.svc.CreateScheduledWorkItem(ctx, w, wakes)
 }
 
 type itemEnv struct {
@@ -175,7 +175,7 @@ func TestScheduledItemIsIdempotentPerRun(t *testing.T) {
 	}
 	// An earlier attempt of the run created the item, then stopped.
 	id := schedules.ScheduledItemID(sc.ID, *sc.NextRunAt)
-	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins", Title: "earlier attempt"}); err != nil {
+	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins", Title: "earlier attempt"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	e.advance(time.Hour)
@@ -304,7 +304,7 @@ func TestScheduledItemTargetGone(t *testing.T) {
 func TestScheduleWorkItemValidation(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, nil)
 	ctx := context.Background()
-	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_x", InstanceID: "ins", Title: "x"}); err != nil {
+	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_x", InstanceID: "ins", Title: "x"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	for name, sc := range map[string]*domain.Schedule{
@@ -337,7 +337,7 @@ func TestScheduleWorkItemValidation(t *testing.T) {
 func TestBoundScheduleLifecycle(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, nil)
 	ctx := context.Background()
-	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_b", InstanceID: "ins", Title: "b"}); err != nil {
+	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_b", InstanceID: "ins", Title: "b"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	at := e.clock().Add(time.Hour)
@@ -400,7 +400,7 @@ func TestBoundScheduleLifecycle(t *testing.T) {
 func TestBoundScheduleFireTimeGuard(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, nil)
 	ctx := context.Background()
-	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_g", InstanceID: "ins", Title: "g"}); err != nil {
+	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_g", InstanceID: "ins", Title: "g"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	at := e.clock().Add(time.Minute)
@@ -430,7 +430,7 @@ func TestBoundScheduleFireTimeGuard(t *testing.T) {
 func TestTimedWake(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, nil)
 	ctx := context.Background()
-	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_t", InstanceID: "ins", Title: "Post", AssignedAgentID: "agent-p"}); err != nil {
+	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_t", InstanceID: "ins", Title: "Post", AssignedAgentID: "agent-p"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.wf.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_t", TransitionID: "trn_review"}); err != nil {
@@ -556,7 +556,7 @@ func TestTimedWakeStrictDates(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, &domain.StepTimedWake{AtField: "due", AgentID: "agent-step", Prompt: "Due: {{item.title}} ({{work_item_id}})"})
 	ctx := context.Background()
 	if err := e.wf.CreateScheduledWorkItem(ctx, &domain.WorkItem{ID: "wi_s", InstanceID: "ins", Title: "S", AssignedAgentID: "agent-p",
-		Fields: json.RawMessage(`{"due":"2026-12-20"}`)}); err != nil {
+		Fields: json.RawMessage(`{"due":"2026-12-20"}`)}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.wf.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_s", TransitionID: "trn_direct"}); !errors.Is(err, domain.ErrValidation) {

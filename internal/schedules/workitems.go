@@ -23,8 +23,9 @@ type WorkItems interface {
 	GetWorkItem(ctx context.Context, id string) (*domain.WorkItem, error)
 	ListWorkItems(ctx context.Context, instanceID, stepID, agentID string, priority domain.Priority) ([]*domain.WorkItem, error)
 	// CreateScheduledWorkItem creates w at the first step of its instance's
-	// template. It returns ErrAlreadyExists when w.ID is taken.
-	CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem) error
+	// template. It returns ErrAlreadyExists when w.ID is taken. wakes is the
+	// agent the run wakes itself, if any.
+	CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem, wakes string) error
 }
 
 // FiredRun is a run of a schedule that fired, as told to OnFired hooks.
@@ -316,7 +317,7 @@ func (s *Service) createItem(ctx context.Context, sc *domain.Schedule, instanceI
 		Priority:        priority,
 		Fields:          raw,
 	}
-	err = s.cfg.Items.CreateScheduledWorkItem(ctx, item)
+	err = s.cfg.Items.CreateScheduledWorkItem(ctx, item, sc.AgentID)
 	if errors.Is(err, domain.ErrAlreadyExists) {
 		return s.cfg.Items.GetWorkItem(ctx, item.ID)
 	}

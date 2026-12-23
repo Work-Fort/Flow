@@ -325,7 +325,7 @@ func (f *fakeFlow) CreateInstance(ctx context.Context, in client.InstanceCreate)
 		return nil, err
 	}
 	f.instances = append(f.instances, client.Instance{ID: f.id("ins"), Key: in.Key, Name: in.Name, TemplateID: f.tplID(in.TemplateID),
-		TeamID: in.TeamID, ProjectID: prj, Status: "active", IntegrationConfigs: configsFrom(in.IntegrationConfigs), UIConfig: in.UIConfig,
+		TeamID: in.TeamID, Lead: in.Lead, ProjectID: prj, Status: "active", IntegrationConfigs: configsFrom(in.IntegrationConfigs), UIConfig: in.UIConfig,
 		Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom})
 	return &f.instances[len(f.instances)-1], nil
 }
@@ -373,6 +373,9 @@ func (f *fakeFlow) UpdateInstance(ctx context.Context, ref string, in client.Ins
 			return nil, err
 		}
 		x.Rules = *in.Rules
+	}
+	if in.Lead != nil {
+		x.Lead = *in.Lead
 	}
 	if in.AcceptsItemsFrom != nil {
 		x.AcceptsItemsFrom = *in.AcceptsItemsFrom

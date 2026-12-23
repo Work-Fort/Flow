@@ -32,7 +32,11 @@ func TestNewWakeController(t *testing.T) {
 		{"pylon hive", ServerConfig{WakeController: true, WakeHiveFallback: true, ServiceToken: "svc"}, chat, "http://hive", true},
 	}
 	for _, tc := range cases {
-		ctrl, err := newWakeController(tc.cfg, tc.chat, tc.pylon)
+		var err error
+		if tc.cfg.AgentWaker, err = resolveAgentWaker(tc.cfg, tc.pylon); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		ctrl, err := newWakeController(tc.cfg, tc.chat)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}

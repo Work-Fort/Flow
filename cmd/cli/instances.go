@@ -19,12 +19,14 @@ type instanceItem struct {
 	TemplateID         string                `json:"template_id"`
 	TemplateVersion    int                   `json:"template_version"`
 	TeamID             string                `json:"team_id"`
+	Lead               string                `json:"lead,omitempty"`
 	ProjectID          string                `json:"project_id,omitempty"`
 	Name               string                `json:"name"`
 	Status             string                `json:"status"`
 	IntegrationConfigs []integrationConfigVM `json:"integration_configs,omitempty"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	Warnings           []string              `json:"warnings,omitempty"`
 }
 
 type integrationConfigVM struct {
@@ -103,12 +105,13 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printWarnings(c, inst.Warnings)
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nTEAM\t%s\nPROJECT\t%s\nSTATUS\t%s\nCONFIGS\t%d\n",
-				inst.ID, inst.Key, inst.Name, inst.TemplateID, inst.TeamID, inst.ProjectID, inst.Status, len(inst.IntegrationConfigs))
+			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nTEAM\t%s\nLEAD\t%s\nPROJECT\t%s\nSTATUS\t%s\nCONFIGS\t%d\n",
+				inst.ID, inst.Key, inst.Name, inst.TemplateID, inst.TeamID, inst.Lead, inst.ProjectID, inst.Status, len(inst.IntegrationConfigs))
 			return tw.Flush()
 		},
 	}
@@ -173,7 +176,7 @@ func oneStdin(c *cobra.Command, flags ...string) error {
 }
 
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
-	var templateID, teamID, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
+	var templateID, teamID, lead, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workflow instance",
@@ -200,6 +203,9 @@ the rule's actions.
 				"template_id": templateID,
 				"team_id":     teamID,
 				"name":        name,
+			}
+			if lead != "" {
+				payload["lead"] = lead
 			}
 			if projectID != "" {
 				payload["project_id"] = projectID
@@ -250,6 +256,7 @@ the rule's actions.
 	}
 	cmd.Flags().StringVar(&templateID, "template", "", "Template ID or key (required)")
 	cmd.Flags().StringVar(&teamID, "team", "", "Team ID (required)")
+	cmd.Flags().StringVar(&lead, "lead", "", "Hive agent ID of the agent to wake when an item enters a gate or review step")
 	cmd.Flags().StringVar(&projectID, "project", "", "Project ID or key (optional)")
 	cmd.Flags().StringVar(&name, "name", "", "Instance name (required)")
 	cmd.Flags().StringVar(&key, "key", "", "Stable instance key (derived from the name if omitted)")
@@ -264,7 +271,7 @@ the rule's actions.
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var name, key, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
+	var name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	cmd := &cobra.Command{
 		Use:   "update <instance-id-or-key>",
 		Short: "Update a workflow instance",
@@ -287,6 +294,9 @@ in the new list is removed. Start from the current lists, which
 				return err
 			}
 			payload := map[string]any{}
+			if c.Flags().Changed("lead") {
+				payload["lead"] = lead
+			}
 			if name != "" {
 				payload["name"] = name
 			}
@@ -339,6 +349,7 @@ in the new list is removed. Start from the current lists, which
 	}
 	cmd.Flags().StringVar(&name, "name", "", "Instance name")
 	cmd.Flags().StringVar(&key, "key", "", "New stable instance key")
+	cmd.Flags().StringVar(&lead, "lead", "", "Hive agent ID of the agent to wake when an item enters a gate or review step (empty removes it)")
 	cmd.Flags().StringVar(&status, "status", "", "Status (active, paused, completed, archived)")
 	cmd.Flags().StringVar(&cfgInline, "configs", "", "JSON array of integration_configs; replaces all of them")
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")

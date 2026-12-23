@@ -123,6 +123,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithDescription("Create a workflow instance from a template."),
 			mcp.WithString("template_id", mcp.Required(), mcp.Description("Template ID or key")),
 			mcp.WithString("team_id", mcp.Required(), mcp.Description("Team ID")),
+			mcp.WithString("lead", mcp.Description("Hive agent ID of the agent to wake when an item enters a gate or review step")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Instance name")),
 			mcp.WithString("key", mcp.Description("Stable instance key, unique among instances (derived from the name if omitted)")),
 		),
@@ -148,6 +149,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				TemplateID:      templateID,
 				TemplateVersion: tmpl.Version,
 				TeamID:          teamID,
+				Lead:            strings.TrimSpace(req.GetString("lead", "")),
 				Name:            name,
 				Status:          domain.InstanceStatusActive,
 			}
