@@ -43,3 +43,26 @@ func TestListUpstreamEvents_TolerantDecoding(t *testing.T) {
 		t.Fatal("an event without seq must be an error, not skipped")
 	}
 }
+
+// target_branch is read from the typed event and from the field-by-field
+// fallback; it is empty when an older Combine doesn't send it.
+func TestListUpstreamEvents_TargetBranch(t *testing.T) {
+	_, a := listSample(t, []byte(`{"events":[
+		{"seq":1,"id":"e1","type":"pull_request","action":"merged","branch":"fix","target_branch":"main"},
+		{"seq":"2","id":"e2","type":"pull_request","action":"merged","branch":"fix","target_branch":"release/1"},
+		{"seq":3,"id":"e3","type":"pull_request","action":"merged","title":42,"branch":"fix","target_branch":"main"},
+		{"seq":4,"id":"e4","type":"pull_request","action":"merged","branch":"fix"}],"next_after":4}`))
+	page, err := a.ListUpstreamEvents(context.Background(), "flow", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"main", "release/1", "main", ""}
+	if len(page.Events) != len(want) {
+		t.Fatalf("page = %+v", page)
+	}
+	for i, e := range page.Events {
+		if e.TargetBranch != want[i] || e.Branch != "fix" {
+			t.Errorf("event %d: branch %q, target branch %q; want fix, %q", e.Seq, e.Branch, e.TargetBranch, want[i])
+		}
+	}
+}
