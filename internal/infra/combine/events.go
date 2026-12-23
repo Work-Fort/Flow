@@ -47,6 +47,7 @@ type eventPayload struct {
 	Title             string `json:"title"`
 	CommitSHA         string `json:"commit_sha"`
 	Branch            string `json:"branch"`
+	TargetBranch      string `json:"target_branch"`
 	HeadRepo          string `json:"head_repo"`
 	Number            int64  `json:"number"`
 	RunID             int64  `json:"run_id"`
@@ -141,7 +142,8 @@ func decodeUpstreamEvent(raw json.RawMessage) (domain.UpstreamEvent, error) {
 		OccurredAt: protoTime(m.GetOccurredAt()), RecordedAt: protoTime(m.GetRecordedAt()),
 		Backfill: m.GetBackfill(), Actor: m.GetActor(), AuthorAssociation: m.GetAuthorAssociation(),
 		URL: m.GetUrl(), Title: m.GetTitle(), CommitSHA: m.GetCommitSha(), Branch: m.GetBranch(), HeadRepo: m.GetHeadRepo(),
-		Number: int64(m.GetNumber()), RunAttempt: int64(m.GetRunAttempt()), Tag: m.GetTag(),
+		TargetBranch: m.GetTargetBranch(),
+		Number:       int64(m.GetNumber()), RunAttempt: int64(m.GetRunAttempt()), Tag: m.GetTag(),
 	}
 	if s := strings.TrimSpace(m.GetRunId()); s != "" {
 		id, err := strconv.ParseInt(s, 10, 64)
@@ -165,7 +167,8 @@ func decodeLegacyUpstreamEvent(raw json.RawMessage) (domain.UpstreamEvent, error
 		OccurredAt: parseTime(p.OccurredAt), RecordedAt: parseTime(p.RecordedAt),
 		Backfill: p.Backfill, Actor: p.Actor, AuthorAssociation: p.AuthorAssociation,
 		URL: p.URL, Title: p.Title, CommitSHA: p.CommitSHA, Branch: p.Branch, HeadRepo: p.HeadRepo,
-		Number: p.Number, RunID: p.RunID, RunAttempt: p.RunAttempt, Tag: p.Tag,
+		TargetBranch: p.TargetBranch,
+		Number:       p.Number, RunID: p.RunID, RunAttempt: p.RunAttempt, Tag: p.Tag,
 	}, nil
 }
 

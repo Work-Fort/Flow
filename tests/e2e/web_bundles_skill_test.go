@@ -127,11 +127,11 @@ func (f *webBundlesFake) current(app string) (revision int, sha, digest string) 
 func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	nexus, nexusURL := newNexusJobsFake(t)
 	feed := &harness.FakeCombine{Repo: "docs-site"}
-	merged := func(number int, sha string) map[string]any {
+	merged := func(number int, target, sha string) map[string]any {
 		return map[string]any{"type": "pull_request", "action": "merged", "number": number, "title": "Change", "author_association": "MEMBER",
-			"branch": "fix", "commit_sha": sha, "url": fmt.Sprintf("https://github.com/acme/docs-site/pull/%d", number)}
+			"branch": "fix", "target_branch": target, "commit_sha": sha, "url": fmt.Sprintf("https://github.com/acme/docs-site/pull/%d", number)}
 	}
-	feed.Append(merged(1, strings.Repeat("0", 40))) // history: releases nothing
+	feed.Append(merged(1, "main", strings.Repeat("0", 40))) // history: releases nothing
 	combine, combineURL := newWebBundlesFake(t, map[string]*harness.FakeCombine{"docs-site": feed, "status-board": {Repo: "status-board"}})
 
 	dir := t.TempDir()
@@ -336,9 +336,14 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	eventually(t, "the first read of the feed", feed.CaughtUp)
 
 	// A merged pull request starts a build at the merge commit. An issue
-	// becomes an item that builds nothing.
+	// becomes an item that builds nothing. A merge into another branch, or one
+	// whose branch Combine did not report, creates no item.
 	feed.Append(map[string]any{"type": "issue", "action": "opened", "number": 7, "title": "Typo", "author_association": "MEMBER"})
-	feed.Append(merged(8, shaA))
+	feed.Append(merged(5, "release/1", strings.Repeat("5", 40)))
+	unreported := merged(6, "", strings.Repeat("6", 40))
+	delete(unreported, "target_branch")
+	feed.Append(unreported)
+	feed.Append(merged(8, "main", shaA))
 	var first, issue string
 	eventually(t, "the items of the feed", func() bool {
 		for _, w := range list("docs-site-releases") {
@@ -389,6 +394,9 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	}
 	waitStep(first, "live")
 	wantLive("docs-site", 1, shaA)
+	if items := list("docs-site-releases"); len(items) != 2 {
+		t.Fatalf("items = %+v, want only those of pull request 8 and the issue", items)
+	}
 	if w := read(issue); w.Step != "queued" || len(jobs(issue)) != 0 {
 		t.Fatalf("the issue's item = %+v", w)
 	}

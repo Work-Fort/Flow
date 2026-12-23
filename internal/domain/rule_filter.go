@@ -16,7 +16,7 @@ import (
 // empty strings.
 var RuleEventFields = []string{
 	"trigger", "type", "action", "result", "tag", "repo", "upstream_repo", "commit_sha",
-	"branch", "head_repo", "number", "url", "title", "actor", "author_association",
+	"branch", "target_branch", "head_repo", "number", "url", "title", "actor", "author_association",
 	"run_id", "backfill", "step", "from_step", "to_step", "transition", "comment", "slot",
 	// instance.idle: the active work in progress, the floor and the ready
 	// items (ready_text lists them, one per line, for posts).

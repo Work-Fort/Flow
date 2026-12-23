@@ -118,7 +118,7 @@ JSON
 cat > rules.json <<'JSON'
 [
   {"key": "release-merged", "on": "upstream.pull_request.merged",
-   "when": "commit_sha != ''",
+   "when": "commit_sha != '' && target_branch == 'main'",
    "vars": {"project_id": "<combine-project-id>", "app_id": "docs-site"},
    "do": [{"create_item": {
      "title": "Release {{app_id}} from pull request {{number}}",
@@ -141,7 +141,7 @@ flow instances create --template web-bundle-release --team <team-id> --project <
 
 - `output_sink` makes Nexus upload the bundle to Combine: `target` is `<combine-project-id>/<app-id>`, and `output_names` are the names of the job's outputs that hold the files.
 - `artifacts` with `"include_defaults": false` and nothing else attaches no file to chat or to the item. If the profile also collects the files as job artifacts, the chat message only lists their names, sizes and checksums. Do not add `attach`, `allow_types` or `attach_to_work_item` here.
-- `release-merged` creates an item for each merged pull request, with the merge commit. The event does not name the branch that was merged into, so merges into other branches create items too: reject those. If you release only by hand, leave out this rule and the `github` config.
+- `release-merged` creates an item for each merged pull request, with the merge commit. `target_branch` is the branch it was merged into: put your release branch there. Merges into other branches create no item. If you release only by hand, leave out this rule and the `github` config.
 - With `"events": true` the instance also gets the repository's other GitHub notices, and an item for each new issue from the team. Those items have no `source_sha`, so they stay at `queued`. To keep them apart, put `release-merged` on the instance that already follows the repository, add `"instance": "docs-site-releases"` to its `create_item`, and list that instance in `accepts_items_from` here (`flow config apply`).
 
 For a second app, create another instance with its own files. The template stays the same.

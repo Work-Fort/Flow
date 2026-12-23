@@ -201,12 +201,17 @@ valid.
 
 `when` is a CEL expression, as in transition guards. Event fields are
 available by name and under `event.`: `trigger`, `type`, `action`, `result`,
-`tag`, `repo`, `upstream_repo`, `commit_sha`, `branch`, `head_repo`, `number`,
+`tag`, `repo`, `upstream_repo`, `commit_sha`, `branch`, `target_branch`,
+`head_repo`, `number`,
 `url`, `title`, `actor`, `author_association`, `run_id`, `step`, `from_step`,
 `to_step`, `transition`, `comment`, `slot`, `account`, `model`, `since`, `agent_count`,
 `team_count`, `affected`, `reset_at` and the wake trigger fields above
 (empty when the event has none),
-plus `event.id` and `event.backfill`. `item` (and `source`) is the source
+plus `event.id` and `event.backfill`. For pull request events `branch` is the
+head branch and `target_branch` the branch it merges into, so
+`target_branch == "main"` on `upstream.pull_request.merged` only runs for
+merges into `main`; `target_branch` is empty for other events and when Combine
+doesn't report it. `item` (and `source`) is the source
 item: `id`, `title`, `priority`, `step` (key), `fields.<name>`, ...;
 `instance` has `id`, `key` and `name`; rule `vars` are available by name and
 under `vars.`. `s.glob("v*")` matches shell patterns (`path.Match`). A
