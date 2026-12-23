@@ -393,7 +393,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				ID               string   `json:"id,omitempty"`
 				Description      string   `json:"description,omitempty"`
 				Project          string   `json:"project" minLength:"1"`
-				Instances        []string `json:"instances,omitempty" doc:"Limit the rule to these instances (IDs or keys) of the project; empty for all"`
+				Instances        []string `json:"instances,omitempty" doc:"Limit the rule to these instances (IDs or keys; keys are saved as IDs) of the project; empty for all"`
 				Principals       []string `json:"principals" minItems:"1"`
 				Capabilities     []string `json:"capabilities" minItems:"1"`
 				ExpectedRevision *int64   `json:"expected_revision,omitempty"`
@@ -428,7 +428,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			Body struct {
 				Description      *string   `json:"description,omitempty"`
 				Project          *string   `json:"project,omitempty"`
-				Instances        *[]string `json:"instances,omitempty" doc:"Replaces the rule's instances; [] removes the limit"`
+				Instances        *[]string `json:"instances,omitempty" doc:"Replaces the rule's instances (IDs or keys; keys are saved as IDs); [] removes the limit"`
 				Principals       []string  `json:"principals,omitempty"`
 				Capabilities     []string  `json:"capabilities,omitempty"`
 				ExpectedRevision *int64    `json:"expected_revision,omitempty"`

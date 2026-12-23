@@ -54,6 +54,14 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 			writeProblem(w, http.StatusInternalServerError, "policy could not be encoded")
 			return
 		}
+		// Clients compare scope values as text, and policies from the file or
+		// from older versions can name instances by key.
+		resolved, err := mgr.ResolveInstances(r.Context(), snap.Policy)
+		if err != nil {
+			log.Error("shared policy: resolve instances", "err", err)
+			writeProblem(w, http.StatusInternalServerError, "policy instances could not be read")
+			return
+		}
 		rev := &policyv1.PolicyRevision{Revision: snap.Revision, Sha256: snap.SHA256}
 		// A policy from the file or without rules is not a saved revision.
 		if snap.Revision > 0 {
@@ -66,7 +74,7 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 			rev.CreatedBy, rev.Note, rev.CreatedAt = saved.Actor, saved.Comment, timestamppb.New(saved.CreatedAt)
 		}
 		writeProto(w, http.StatusOK, &policyv1.GetPolicyResponse{
-			Snapshot: &policyv1.PolicySnapshot{Revision: rev, Policy: snap.Policy.Shared(), Hujson: source},
+			Snapshot: &policyv1.PolicySnapshot{Revision: rev, Policy: resolved.Shared(), Hujson: source},
 			// Without an active policy every check passes, but writes are refused.
 			CanReplace: snap.Policy != nil && authz.Authorize(r.Context(), policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil,
 		})
