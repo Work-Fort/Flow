@@ -127,6 +127,9 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	if err := spec.WorkerSizing.Validate(); err != nil {
 		return domain.WorkerHandle{}, err
 	}
+	if err := spec.WorkerRoot.Validate(); err != nil {
+		return domain.WorkerHandle{}, err
+	}
 	candidates, err := d.workerCandidates(spec.NodeURL)
 	if err != nil {
 		return domain.WorkerHandle{}, err
@@ -142,6 +145,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		var vm struct {
 			ID    string `json:"id"`
 			State string `json:"state"`
+			domain.WorkerRoot
 		}
 		if err := d.getJSONOn(ctx, node, "/v1/vms/"+vmName, &vm); err != nil {
 			if isPlacementSkip(err) {
@@ -152,7 +156,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		if vm.State == "running" {
 			d.recordVMNode(vm.ID, node)
 			d.recordWorker(spec.WorkItemID, vmName, vm.ID)
-			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}, nil
+			return domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: vm.WorkerRoot}, nil
 		}
 		break
 	}
@@ -307,9 +311,10 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		// Labels go on the VM's webhook events, so that they pass the label
 		// filter of Flow's subscription.
 		Labels map[string]string `json:"labels"`
+		domain.WorkerRoot
 		domain.WorkerSizing
 	}{
-		Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing,
+		Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerRoot: spec.WorkerRoot, WorkerSizing: spec.WorkerSizing,
 		Labels: map[string]string{domain.NexusLabelItem: spec.WorkItemID, domain.NexusLabelInstance: spec.InstanceID},
 	}
 	if len(spec.RemoteDevices) > 0 {
@@ -348,7 +353,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	d.recordWorker(spec.WorkItemID, vmName, vm.ID)
 	d.recordDriveNode(work.ID, node)
 	d.recordDriveNode(sec.ID, node)
-	h := domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName}
+	h := domain.WorkerHandle{VMName: vmName, VMID: vm.ID, Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: spec.WorkerRoot}
 	if len(spec.RemoteDevices) > 0 {
 		h.RemoteDevices = remoteDeviceLeases(vm.RemoteDevices, spec.RemoteDevices)
 	}

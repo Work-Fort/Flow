@@ -41,6 +41,7 @@ type statefulNexus struct {
 	noFolder        string
 	noFolderAtStart bool
 	lastVM          map[string]any // last POST /v1/vms body
+	lastVMRaw       string         // the same, as sent
 	// stopBodies are the bodies of the stop requests; stopLog is what a VM
 	// prints when it is asked to stop.
 	stopBodies []string
@@ -187,7 +188,8 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/vms":
 		var b map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&b)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &b)
 		name, _ := b["name"].(string)
 		if body, ok := n.unavailable["create"]; ok {
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -217,7 +219,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "remote device refused", n.deviceStatus)
 			return
 		}
-		n.lastVM = b
+		n.lastVM, n.lastVMRaw = b, string(raw)
 		v := &fakeVM{ID: n.id("vm_"), Name: name, State: "created"}
 		n.vms[name] = v
 		answer := map[string]any{"id": v.ID}

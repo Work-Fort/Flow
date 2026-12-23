@@ -231,6 +231,22 @@ drive, including another project's secrets.
   folders.
 - Images, networks and the choice of node are not limited. The setting has no effect on local workers.
 
+#### Worker images that start as root
+
+Nexus refuses a VM whose image runs as root unless the request opts in. For an image that starts as root and then drops
+its privileges, opt in with `allow_root` and a reason in the instance's `runtime` config:
+
+```json
+{"allow_root": true, "allow_root_reason": "the runner drops to UID 999"}
+```
+
+- The default is `false`, and Flow never turns it on by itself. Without it, Flow sends neither field.
+- Each needs the other: a config with only one of them is refused, and so is an empty reason.
+- With a Nexus policy, Flow's identity there also needs `allow_root`; otherwise the start fails with Nexus's reason.
+- `worker_spawned` records both, and `flow items worker inspect <item>` shows them as `ALLOW_ROOT`. The reason is not
+  secret, so don't put anything confidential in it.
+- A change applies to workers started afterwards. The setting has no effect on local workers.
+
 #### Quota-aware routing
 
 `--hive-url` addresses Hive directly for everything Flow asks of it: identity and agent APIs (`/v1/agents`, the
