@@ -174,6 +174,9 @@ func (s *minimalFakeStore) SearchWorkItems(context.Context, domain.WorkItemSearc
 func (s *minimalFakeStore) CountWorkItemsByStep(context.Context, []string) ([]domain.WorkItemStepCount, error) {
 	return nil, nil
 }
+func (*minimalFakeStore) CountTags(context.Context, string) ([]domain.TagCount, error) {
+	return nil, nil
+}
 func (s *minimalFakeStore) CountWorkItems(context.Context, domain.WorkItemSearchFilter) (int, error) {
 	panic("unimplemented")
 }

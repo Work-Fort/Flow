@@ -55,6 +55,11 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 		return fmt.Errorf("%w: an icebox item cannot be in a milestone", domain.ErrValidation)
 	}
 
+	var err error
+	if w.Tags, err = domain.CheckedTags(w.Tags); err != nil {
+		return err
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -82,9 +87,9 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, q(`INSERT INTO work_items (id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, milestone_id, bucket, rank, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		w.ID, w.InstanceID, w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields),
+	_, err = tx.ExecContext(ctx, q(`INSERT INTO work_items (id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, tags, milestone_id, bucket, rank, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		w.ID, w.InstanceID, w.Title, w.Description, w.CurrentStepID, w.AssignedAgentID, string(w.Priority), string(fields), sqlquery.EncodeTags(w.Tags),
 		orNull(w.MilestoneID), string(w.Bucket), w.Rank, w.CreatedAt.UTC(), w.UpdatedAt.UTC())
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -107,7 +112,7 @@ func (s *Store) GetWorkItem(ctx context.Context, id string) (*domain.WorkItem, e
 	err := s.db.QueryRowContext(ctx,
 		`SELECT `+workItemColumns+`
 		FROM work_items WHERE id = $1`, id,
-	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
+	).Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: work_item %q", domain.ErrNotFound, id)
 	}
@@ -170,7 +175,7 @@ func (s *Store) ListWorkItems(ctx context.Context, instanceID, stepID, agentID s
 	for rows.Next() {
 		var w domain.WorkItem
 		var fieldsStr string
-		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan work_item: %w", err)
 		}
 		w.Fields = json.RawMessage(fieldsStr)
@@ -193,7 +198,7 @@ func (s *Store) ListWorkItemsByAgent(ctx context.Context, agentID string) ([]*do
 	for rows.Next() {
 		var w domain.WorkItem
 		var fieldsStr string
-		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan work_item: %w", err)
 		}
 		w.Fields = json.RawMessage(fieldsStr)
@@ -217,7 +222,7 @@ func (s *Store) ListWorkItemsByProject(ctx context.Context, projectID string) ([
 	for rows.Next() {
 		var w domain.WorkItem
 		var fieldsStr string
-		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority, &fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan work_item: %w", err)
 		}
 		w.Fields = json.RawMessage(fieldsStr)
@@ -402,4 +407,12 @@ func (s *Store) CountWorkItemsByStep(ctx context.Context, instanceIDs []string) 
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) CountTags(ctx context.Context, instanceID string) ([]domain.TagCount, error) {
+	rows, err := s.db.QueryContext(ctx, q(sqlquery.TagSetCountSQL), instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("count tags: %w", err)
+	}
+	return sqlquery.CountTags(rows)
 }

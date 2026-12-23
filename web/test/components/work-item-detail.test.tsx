@@ -108,6 +108,22 @@ describe('WorkItemDetail', () => {
     expect(el.textContent).toContain('Saved');
   });
 
+  it('shows the tags and replaces them on save', async () => {
+    const calls = routes(undefined, undefined, { tags: ['docs', 'ga'] });
+    const el = document.createElement('div');
+    render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
+    await tick();
+    expect(Array.from(el.querySelectorAll('[data-testid="summary"] void-tag')).map((t) => t.textContent)).toEqual(['docs', 'ga']);
+    click(button(el, '[data-action="edit"]'));
+    const box = el.querySelector('void-input[name="tags"]');
+    input(box, 'ga docs');
+    expect(disabled(button(el, '[data-action="save"]'))).toBe(true); // the same tags
+    input(box, 'Security, docs, docs');
+    click(button(el, '[data-action="save"]'));
+    await tick();
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ tags: ['docs', 'security'], expected_updated_at: '2026-01-02T00:00:00Z' });
+  });
+
   it('assigns a person or agent through the principal picker', async () => {
     resetPrincipalsCache();
     const calls = routes();

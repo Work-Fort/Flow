@@ -78,6 +78,15 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	}
 	ref := fmt.Sprintf("%s%s#%d", mergeErrorPrefix, repo, num)
 
+	// With merge and rebase the branch's own commits stay, and releases read
+	// those. A squash leaves only this title.
+	method, commitTitle := mergeMethod(cfg, inst, adapterName, item), publicPRTitle(item)
+	if isSquash(method) {
+		if commitTitle, err = squashTitle(item); err != nil {
+			return fmt.Errorf("%s refused: %w", ref, err)
+		}
+	}
+
 	live, err := access.get(ctx, repo, num)
 	if err != nil {
 		return fmt.Errorf("%s refused: could not read its current head, so nothing was merged. Try again in a minute: %w", ref, err)
@@ -112,8 +121,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrChecksNotPassed, report.describeRefusal(item.ID, approved))
 	}
 
-	method := firstNonEmpty(cfg.MergeMethod, stringField(item.Fields, "merge_method"), instanceConfig(inst, adapterName).MergeMethod)
-	title := fmt.Sprintf("%s (#%d)", publicPRTitle(item), num)
+	title := fmt.Sprintf("%s (#%d)", commitTitle, num)
 	var res *domain.MergePullRequestResult
 	if access.viaCombine() {
 		res, err = access.combine.MergeUpstreamPullRequest(ctx, domain.MergeUpstreamPullRequestInput{

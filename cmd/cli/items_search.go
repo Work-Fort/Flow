@@ -21,6 +21,7 @@ var itemSearchFlags = []struct{ flag, param, usage string }{
 	{"instance", "instance_id", "Comma-separated instance IDs or keys"},
 	{"template", "template_id", "Comma-separated template IDs or keys"},
 	{"priority", "priority", "Comma-separated: critical, high, normal, low"},
+	{"tag", "tag", "Comma-separated tags; an item must have all of them"},
 	{"state", "state", "open, closed or all (default open with --needs-my-action, else all)"},
 	{"step-type", "step_type", "task or gate"},
 	{"step", "step_id", "Comma-separated step IDs or keys"},

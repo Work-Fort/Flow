@@ -25,6 +25,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("ApprovedCommit", func(t *testing.T) { testApprovedCommit(t, open(t)) })
 	t.Run("SentBackCommit", func(t *testing.T) { testSentBackCommit(t, open(t)) })
 	t.Run("PRRework", func(t *testing.T) { testPRRework(t, open(t)) })
+	t.Run("Tags", func(t *testing.T) { testTags(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {

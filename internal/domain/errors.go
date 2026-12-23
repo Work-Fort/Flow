@@ -56,6 +56,10 @@ var (
 	// was NOT committed. The message tells the worker how to fix it.
 	ErrHandInRefused = errors.New("hand-in refused")
 
+	// ErrNeedsTypeTag means a squash merge has no commit type for its title, so
+	// nothing was handed in or merged.
+	ErrNeedsTypeTag = errors.New("squash merge needs one type tag on the item")
+
 	// ErrCommitNotApproved means a pull request's head is not the commit a
 	// Lead approved, so Flow did not ask the forge to merge it.
 	ErrCommitNotApproved = errors.New("commit not approved")

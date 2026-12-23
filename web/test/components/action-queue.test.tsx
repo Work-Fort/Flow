@@ -277,6 +277,16 @@ describe('ActionQueue', () => {
     });
   });
 
+  it('filters by tags that must all match', async () => {
+    const calls = routes();
+    mount();
+    await tick();
+    q('void-input[data-filter="tag"]')!.dispatchEvent(new CustomEvent('void-change', { detail: { value: 'GA, docs' } }));
+    await tick();
+    expect(navs.at(-1)!.change.filters).toEqual({ tag: 'docs,ga' });
+    expect(params(searches(calls).at(-1)!)).toMatchObject({ tag: 'docs,ga' });
+  });
+
   it('debounces typing in the search box and commits on change', async () => {
     routes();
     mount();

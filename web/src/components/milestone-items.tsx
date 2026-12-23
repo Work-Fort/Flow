@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from './primitives/data-table';
 import { ItemLink } from './primitives/item-link';
 import { LaneBoard } from './primitives/lane-board';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
+import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
 import {
   buildBoard,
@@ -126,6 +127,7 @@ export function MilestoneItems(props: MilestoneItemsProps) {
       { key: 'rank', label: '#', render: (i) => <span data-void-type="caption">{position.get(i.id)}</span> },
       { key: 'title', label: 'Title', stack: 'title', render: link },
       { key: 'step', label: 'Step', render: stepBadge },
+      { key: 'tags', label: 'Tags', render: (i) => <void-actions><TagList tags={i.tags} /></void-actions> },
       { key: 'priority', label: 'Priority', render: priorityBadge },
       { key: 'origin', label: 'Origin', render: (i) => <>{originPill(i)} {linkedTag(i)}</> },
     ];
