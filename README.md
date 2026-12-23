@@ -2081,7 +2081,10 @@ or key, both exact. Without it the rule covers every instance, as before.
 - `work_item:write` in it allows creating items and commenting on them (with files), nothing else. Moving, approving,
   rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
   `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
-- A key can be given to another instance later, by whoever has `instance:write` there. An ID can't.
+- Saving or importing a policy replaces each key by the instance's ID, so the rule stays with the instance when its key
+  changes. A key that names no instance stays as written, with a warning. Policy files (`--policy-file`) and policies
+  saved by older versions keep their keys until the next save; there, a key can be given to another instance later, by
+  whoever has `instance:write` there. `GET /v1/policy/shared` always lists the grants of existing instances by ID.
 - `flow policy rules add --instance <id-or-key>` and `flow policy eval <capability> --instance <id-or-key>` take
   instances too; in `flow policy check` tests, give both `instance` (the key) and `instance_id`. Flow warns about rules
   that name an unknown instance.

@@ -272,9 +272,47 @@ func TestPolicyInstances(t *testing.T) {
 		return nil
 	}
 	expect(t, kaz, http.StatusOK, "PATCH", "/v1/policy/rules/tess", map[string]any{"description": "testers"}, nil)
-	if got := instancesOf(); !slices.Equal(got, []string{"feedback"}) {
-		t.Errorf("instances after an edit = %q", got)
+	if got := instancesOf(); !slices.Equal(got, []string{insA}) {
+		t.Errorf("instances after an edit = %q, want the ID", got)
 	}
+
+	// The key was saved as the ID, in both views of the policy, so the grant
+	// stays with the instance when its key changes and another one takes it.
+	var doc struct {
+		Flow []struct {
+			ID        string   `json:"id"`
+			Instances []string `json:"instances"`
+		} `json:"flow"`
+	}
+	expect(t, kaz, http.StatusOK, "GET", "/v1/policy", nil, &doc)
+	if len(doc.Flow) != 3 || !slices.Equal(doc.Flow[0].Instances, []string{insA}) || !slices.Equal(doc.Flow[1].Instances, []string{insA, "gone"}) {
+		t.Errorf("policy = %+v", doc.Flow)
+	}
+	var view sharedPolicyView
+	expect(t, kaz, http.StatusOK, "GET", "/v1/policy/shared", nil, &view)
+	for _, g := range view.Snapshot.Policy.Rules[0].Grants {
+		if g.Scope["instance"] != insA {
+			t.Errorf("shared grant = %+v, want instance %s", g, insA)
+		}
+	}
+	expect(t, kaz, http.StatusOK, "PATCH", "/v1/instances/"+insA, map[string]any{"key": "feedback-old"}, nil)
+	expect(t, kaz, http.StatusOK, "PATCH", "/v1/instances/"+insB, map[string]any{"key": "feedback"}, nil)
+	expect(t, tess, http.StatusOK, "GET", "/v1/items/"+itemA, nil, nil)
+	expect(t, tess, http.StatusForbidden, "GET", "/v1/items/"+itemB, nil, nil)
+
+	// A key that is still in the saved policy is an ID in the shared view as
+	// soon as an instance has it.
+	late := instance("gone")
+	view = sharedPolicyView{}
+	expect(t, kaz, http.StatusOK, "GET", "/v1/policy/shared", nil, &view)
+	var scopes []string
+	for _, g := range view.Snapshot.Policy.Rules[1].Grants {
+		scopes = append(scopes, g.Scope["instance"])
+	}
+	if !slices.Contains(scopes, late) || slices.Contains(scopes, "gone") {
+		t.Errorf("shared scopes = %q, want %s and no key", scopes, late)
+	}
+
 	expect(t, kaz, http.StatusOK, "PATCH", "/v1/policy/rules/tess", map[string]any{"instances": []string{}}, nil)
 	if got := instancesOf(); len(got) != 0 {
 		t.Errorf("instances after lifting the limit = %q", got)

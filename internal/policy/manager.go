@@ -210,6 +210,36 @@ func (m *Manager) UnknownInstances(ctx context.Context, p *Policy) ([]string, er
 	return out, nil
 }
 
+// ResolveInstances returns a copy of p in which every instance key in a rule is
+// replaced by the instance's ID, so that a rule stays with its instance when
+// the key changes. Entries that name no instance stay as written.
+func (m *Manager) ResolveInstances(ctx context.Context, p *Policy) (*Policy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	out := p.Clone()
+	for i := range out.Flow {
+		r := &out.Flow[i]
+		var refs []string
+		for _, ref := range r.Instances {
+			if !domain.LooksLikeInstanceID(ref) {
+				inst, err := m.store.GetInstanceByKey(ctx, ref)
+				if err == nil {
+					ref = inst.ID
+				} else if !errors.Is(err, domain.ErrNotFound) {
+					return nil, fmt.Errorf("look up instance %s: %w", ref, err)
+				}
+			}
+			// A rule can name one instance by both its ID and its key.
+			if !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+		r.Instances = refs
+	}
+	return out, nil
+}
+
 // unknownTargets describes the projects and instances that p names and that
 // do not exist.
 func (m *Manager) unknownTargets(ctx context.Context, p *Policy) ([]string, error) {
@@ -342,6 +372,12 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	if before == nil {
 		before = &Policy{}
 	}
+	// Resolved like next below: otherwise replacing a key in a protected rule
+	// would count as a change that a delegated operator may not make.
+	before, err := m.ResolveInstances(ctx, before)
+	if err != nil {
+		return nil, err
+	}
 
 	next, err := build(before)
 	if err != nil {
@@ -350,6 +386,9 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	next.normalize()
 	if err := next.ValidateForWrite(); err != nil {
 		return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	if next, err = m.ResolveInstances(ctx, next); err != nil {
+		return nil, err
 	}
 	if !super {
 		if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
