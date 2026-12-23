@@ -88,10 +88,45 @@ func priorityRank(p domain.Priority) int {
 	return 2
 }
 
+// AgentWakes are the wakes of sleeping agents that go before worker starts
+// (pendingwakes.Queue).
+type AgentWakes interface {
+	// RetryForRoom tries the wakes that wait for room again.
+	RetryForRoom(ctx context.Context)
+	// Holding returns the agents whose wakes hold back new workers.
+	Holding(ctx context.Context) []string
+}
+
+// WithAgentWakes makes worker starts wait for the wakes that wait for room. It
+// must be set before anything starts workers. Returns s for chaining.
+func (s *Service) WithAgentWakes(w AgentWakes) *Service {
+	s.agentWakes = w
+	return s
+}
+
+// RetryWorkerStarts tries the queued worker starts now, in the background.
+func (s *Service) RetryWorkerStarts() {
+	if s.workers != nil {
+		s.retryQueuedSpawns(spawnWake{all: true})
+	}
+}
+
+// waitingAgents returns the agents whose wakes go before new workers.
+func (s *Service) waitingAgents(ctx context.Context) []string {
+	if s.agentWakes == nil {
+		return nil
+	}
+	return s.agentWakes.Holding(ctx)
+}
+
 // mustWaitForSlot reports whether other starts already wait for a node this
-// worker could use, so that a new start does not take a slot out of turn. Starts
-// that wait for an agent provider do not count.
+// worker could use, or a sleeping agent waits for room, so that a new start does
+// not take a slot out of turn. Starts that wait for an agent provider do not
+// count.
 func (s *Service) mustWaitForSlot(ctx context.Context, spec domain.WorkerSpec) bool {
+	if len(s.waitingAgents(ctx)) > 0 {
+		return true
+	}
 	queue, err := s.store.ListQueuedSpawns(ctx)
 	if err != nil {
 		log.Warn("list queued worker starts", "err", err)
@@ -369,7 +404,13 @@ func (s *Service) retryQueuedSpawns(wake spawnWake) {
 //
 // Starts of an instance that uses its whole slot_share are passed over, and go
 // last: they get the slots that no start of another instance is waiting for.
+//
+// Wakes of agents that wait for room go before all of them. Only a start that
+// an earlier Flow process left is still run, since its worker may be running.
 func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
+	if s.agentWakes != nil {
+		s.agentWakes.RetryForRoom(ctx)
+	}
 	view, err := s.orderedSpawnQueue(ctx)
 	if err != nil {
 		log.Warn("list queued worker starts", "err", err)
@@ -383,6 +424,11 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 	}
 	// try starts q unless its nodes are full or it is not due yet.
 	try := func(q *domain.QueuedSpawn) {
+		// Asked every time: a wake may have been refused during this pass.
+		if len(s.waitingAgents(ctx)) > 0 {
+			s.notifyWaiting(ctx, q)
+			return
+		}
 		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
 			s.notifyWaiting(ctx, q)
 			return

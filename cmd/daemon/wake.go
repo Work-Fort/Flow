@@ -12,15 +12,18 @@ import (
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/pendingwakes"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 )
 
 // wakeKeys are the flags of the Wake Controller.
-var wakeKeys = []string{"wake-controller", "wake-cooldown"}
+var wakeKeys = []string{"wake-controller", "wake-cooldown", "wake-max-age", "wake-max-hold"}
 
 func addWakeFlags(flags *pflag.FlagSet) {
 	flags.Bool("wake-controller", true, "Start sleeping persistent agents when they are mentioned (Sharkfin wake events) or have a queued wake (schedules, waiting work, POST /v1/wakes; Hive in cluster mode, the container engine with --worker-runtime=local)")
 	flags.Duration("wake-cooldown", wakecontroller.DefaultCooldown, "How long after waking an agent further mentions of it start no new wake")
+	flags.Duration("wake-max-age", pendingwakes.DefaultMaxAge, "How long Flow keeps trying to wake an agent whose wake was refused")
+	flags.Duration("wake-max-hold", pendingwakes.DefaultMaxHold, "How long new workers wait for an agent that cannot be woken for lack of capacity; the wake is tried on after that")
 }
 
 // injectWakeController picks the Wake Controller's waker. It runs after
@@ -31,11 +34,16 @@ func addWakeFlags(flags *pflag.FlagSet) {
 func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
 	cfg.WakeController = viper.GetBool("wake-controller")
 	cfg.WakeCooldown = viper.GetDuration("wake-cooldown")
+	cfg.WakeMaxAge = viper.GetDuration("wake-max-age")
+	cfg.WakeMaxHold = viper.GetDuration("wake-max-hold")
 	if !cfg.WakeController {
 		return nil
 	}
 	if cfg.WakeCooldown < 0 {
 		return errors.New("--wake-cooldown must not be negative")
+	}
+	if cfg.WakeMaxAge < 0 || cfg.WakeMaxHold < 0 {
+		return errors.New("--wake-max-age and --wake-max-hold must not be negative")
 	}
 	if viperTrimmed("worker-runtime") == workerRuntimeLocal {
 		if _, ok := cfg.Workers.(domain.AgentRuntime); !ok {

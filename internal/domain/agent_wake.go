@@ -45,11 +45,15 @@ const (
 
 // WakeAgentRequest asks for a persistent agent to be started.
 type WakeAgentRequest struct {
-	AgentID     string
-	Reason      string
-	Channel     string
+	AgentID string
+	Reason  string
+	Channel string
+	// Seq is the message's number in Channel, for reactions and notices.
+	Seq         int64
 	MessageID   int64
 	RequestedBy string
+	// RequestedAt is when the wake was asked for; zero means now.
+	RequestedAt time.Time
 }
 
 // WakeAgentResult is a structured wake answer. A result is returned (with a
@@ -66,7 +70,45 @@ type WakeAgentResult struct {
 	Error string
 	// HTTPStatus is the backend's status code, when it has one.
 	HTTPStatus int
+	// Pending is set when Flow stored the refused wake and tries it again by
+	// itself. It may be set together with an error.
+	Pending bool
 }
+
+// PendingWake is a refused wake of an agent that Flow tries again until the
+// agent starts, cannot be woken, or the wake is too old.
+type PendingWake struct {
+	AgentID string
+	// ID identifies this wait in the idempotency keys of its notices.
+	ID string
+	// Reason to RequestedBy are those of the WakeAgentRequest; Channel is empty
+	// for a wake that no message asked for.
+	Reason      string
+	Channel     string
+	Seq         int64
+	MessageID   int64
+	RequestedBy string
+	// Status is the last answer, empty when there was none (an error).
+	Status    WakeStatus
+	LastError string
+	// Failures counts the transient failures in a row.
+	Failures  int
+	FirstSeen time.Time
+	// RequestedAt is when the wake was last asked for; its age counts from it.
+	RequestedAt time.Time
+	// HoldSince is when new workers began to wait for sleeping agents, this one
+	// or others that were refused before it; zero if this wake never waited for
+	// room. They wait for a limited time from then on.
+	HoldSince   time.Time
+	NextRetryAt time.Time
+	// Announced: the waiting notice was posted. HoldEnded: workers start
+	// again although the wake still waits for room.
+	Announced bool
+	HoldEnded bool
+}
+
+// WaitsForRoom reports whether the last answer was that there is no capacity.
+func (w *PendingWake) WaitsForRoom() bool { return w.Status == WakeStatusCapacityExceeded }
 
 // AgentWaker starts a persistent agent (Hive in cluster mode, the local
 // container engine in local mode).

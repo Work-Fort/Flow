@@ -79,6 +79,12 @@ func TestMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for id, status := range map[string]domain.WakeStatus{"a": domain.WakeStatusCapacityExceeded, "b": domain.WakeStatusCapacityExceeded, "c": domain.WakeStatusLocked} {
+		if err := store.PutPendingWake(ctx, &domain.PendingWake{AgentID: id, ID: id, Status: status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	loops := liveness.NewWithClock(func() time.Time { return time.Unix(1700000000, 0) })
 	loops.Add(liveness.Schedules, 2*time.Second, 0)
 	loops.Beat(liveness.Schedules)
@@ -101,6 +107,7 @@ func TestMetrics(t *testing.T) {
 		`flow_items{instance="app",step="triage"} 2`, `flow_items{instance="app",step="doing"} 0`,
 		`flow_items{instance="no-key",step="triage"} 0`,
 		`flow_workers_running{instance="app"} 1`, `flow_workers_running{instance="no-key"} 0`,
+		`flow_pending_agent_wakes{waiting_for="room"} 2`, `flow_pending_agent_wakes{waiting_for="retry"} 1`,
 		`flow_worker_exits_total{instance="app",reason="exit_255"} 2`, `flow_worker_exits_total{instance="app",reason="reaped"} 0`,
 		`flow_rule_runs_total{result="failed"} 1`, `flow_rule_runs_total{result="succeeded"} 0`,
 		`flow_schedule_runs_total{result="succeeded"} 1`, `flow_schedule_runs_total{result="skipped"} 0`,

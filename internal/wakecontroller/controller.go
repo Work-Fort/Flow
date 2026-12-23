@@ -274,11 +274,22 @@ func (c *Controller) wake(ctx context.Context, target string, ev domain.OfflineM
 			AgentID:     target,
 			Reason:      domain.WakeReasonMention,
 			Channel:     ev.Channel,
+			Seq:         ev.Seq,
 			MessageID:   ev.MessageID,
 			RequestedBy: ev.From,
 		})
 	}
 	cancel()
+	if res.Pending {
+		// The waker tries again and posts the notices. A new mention may try
+		// at once, too: only a burst of them is held back.
+		c.finish(target, func(st *targetState) {
+			st.failures, st.waking, st.until = 0, true, c.cfg.Now().Add(c.cfg.FailureMin)
+		})
+		logger.Info("wake controller: wake refused, tried again later", "status", res.Status, "err", err)
+		c.react(ctx, ev)
+		return
+	}
 	if ctx.Err() != nil {
 		c.finish(target, func(st *targetState) {})
 		return

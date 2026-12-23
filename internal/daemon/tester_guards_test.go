@@ -178,7 +178,7 @@ func TestRequirePolicy(t *testing.T) {
 	}
 	authz := NewAuthzService(store, mgr, mgr.BootstrapAdmins()...).WithRequirePolicy(true)
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("x")}}, "v1", false, authz)
+	registerUIRoutes(mux, fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("x")}}, "v1", false, authz, nil)
 	mux.HandleFunc("GET /own", func(http.ResponseWriter, *http.Request) {})
 	h := headerIdentity(authz.denyWithoutPolicy(mux))
 	get := func(user, path string) *httptest.ResponseRecorder {

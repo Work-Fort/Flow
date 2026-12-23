@@ -1074,6 +1074,24 @@ in local mode) to start it, once for the wakes waiting; the agent's runner then 
 capacity and errors are tried again with backoff while a wake waits; `not_wakeable` and `disabled` are not.
 `--wake-controller=false` turns this off, and a negative `--schedule-tick-interval` turns off the retries.
 
+**Refused wakes.** Flow stores a wake (from a mention or for waiting work) that found no capacity or failed, and tries
+it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or `--wake-max-age`
+(default `2h`) has passed since it was last asked for.
+
+- **No capacity:** agents go before workers. While such a wake waits, no queued or new worker starts on any node (Hive
+  does not say where an agent runs), and Flow tries the wake whenever a worker ends and before each pass of the worker
+  queue. This lasts at most `--wake-max-hold` (default `15m`) in all, however many agents wait; then workers start
+  again and Flow keeps trying the wakes. Agents refused after that hold no workers back until those wakes are settled.
+  `flow items worker inspect` says `waiting for agent wake of <agent>`.
+- **Other failures** are tried again with backoff and hold nobody back.
+- **No longer needed:** a wake that no mention asked for is dropped once the agent has no unacknowledged wake left or is
+  switched off in Hive.
+- **In chat:** the mention gets ⏳, and its channel one notice when the wake is first refused and one when the wait
+  ends; also one when workers start again. Notices about a wake that no mention asked for go to the default notify
+  channel, if there is one, and only when workers start again or Flow gives up. A notice that cannot be posted is
+  logged as a warning.
+- **Monitoring:** `flow_pending_agent_wakes` in `/metrics` and `metadata.pending_agent_wakes` in `/ui/health`.
+
 | Endpoint | |
 | --- | --- |
 | `POST /v1/schedules` | Create (201). `agent_id` defaults to the caller. |
@@ -1848,6 +1866,7 @@ only.
 | `flow_database_up` | 1 if the database answered a ping during the scrape |
 | `flow_items{instance,step}` | work items of each active instance at each step |
 | `flow_workers_running{instance}` | workers that were started and are not known to have stopped |
+| `flow_pending_agent_wakes{waiting_for}` | refused wakes of sleeping agents that are tried again: `room` (no capacity) or `retry` (another failure) |
 | `flow_worker_exits_total{instance,reason}` | workers that stopped while their item still needed them |
 | `flow_schedule_runs_total{result}`, `flow_rule_runs_total{result}` | runs by result: `succeeded`, `failed`, `skipped` |
 | `flow_loop_last_tick_timestamp_seconds{loop}`, `flow_loop_interval_seconds{loop}` | last tick (0 before the first) and interval of each background loop that is on |

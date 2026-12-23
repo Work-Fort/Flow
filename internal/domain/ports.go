@@ -257,6 +257,7 @@ type Store interface {
 	WorkerLogStore
 	WorkerTraceStore
 	WorkerSpawnQueueStore
+	PendingWakeStore
 	GitHubEventCursorStore
 	RuleRunStore
 	GateCardStore
@@ -321,6 +322,19 @@ type WorkerSpawnQueueStore interface {
 	// DeleteQueuedSpawnToken removes a work item's record if its token
 	// matches, so a start never removes the record of a newer one.
 	DeleteQueuedSpawnToken(ctx context.Context, workItemID, token string) error
+}
+
+// PendingWakeStore persists the wakes of agents that are tried again, at most
+// one per agent.
+type PendingWakeStore interface {
+	// PutPendingWake inserts or replaces the wake of w.AgentID.
+	PutPendingWake(ctx context.Context, w *PendingWake) error
+	// GetPendingWake returns ErrNotFound when the agent has none.
+	GetPendingWake(ctx context.Context, agentID string) (*PendingWake, error)
+	// ListPendingWakes returns every pending wake, oldest first.
+	ListPendingWakes(ctx context.Context) ([]*PendingWake, error)
+	// DeletePendingWake removes an agent's wake, if any.
+	DeletePendingWake(ctx context.Context, agentID string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

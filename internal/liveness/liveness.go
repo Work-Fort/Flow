@@ -24,6 +24,7 @@ const (
 	LeaseRenewer     = "lease-renewer"
 	AuditRetention   = "audit-retention"
 	OIDCRefresh      = "oidc-refresh"
+	PendingWakes     = "pending-wakes"
 )
 
 const (

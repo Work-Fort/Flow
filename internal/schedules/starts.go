@@ -193,6 +193,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 
 	res, err := s.cfg.Waker.WakeAgent(ctx, domain.WakeAgentRequest{
 		AgentID: agentID, Reason: wakes[len(wakes)-1].Reason, RequestedBy: Source,
+		RequestedAt: wakes[len(wakes)-1].CreatedAt,
 	})
 	if err != nil {
 		log.Warn("schedules: agent start failed", "agent", agentID, "err", err, "retry_in", retry(0))
@@ -222,6 +223,22 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 	default: // held, locked, no capacity, Nexus unavailable and unknown statuses
 		logger.Info("schedules: agent not started yet", "reason", res.Error, "retry_in", retry(res.RetryAfter))
 	}
+}
+
+// StartNeeded reports whether agentID still has to be started for a wake that
+// waits here, and whether that may happen now: not while Hive is switching the
+// agent on or off. An agent that is switched off needs no start; Hive starts it
+// when it is switched on again. It is a pendingwakes.Needed.
+func (s *Service) StartNeeded(ctx context.Context, agentID string) (needed, now bool, err error) {
+	wakes, err := s.cfg.Store.ListPendingAgentWakes(ctx, agentID, 0, s.now())
+	if err != nil {
+		return true, false, err
+	}
+	if len(wakes) == 0 {
+		return false, false, nil
+	}
+	decision, _ := s.switchState(ctx, agentID)
+	return decision != switchSuppress, decision == "", nil
 }
 
 // finishStart applies update to an agent's state.

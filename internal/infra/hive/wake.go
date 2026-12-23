@@ -45,7 +45,7 @@ func WakePath(agentID string) string {
 var expectedStatuses = map[int][]domain.WakeStatus{
 	http.StatusAccepted:            {domain.WakeStatusWaking},
 	http.StatusOK:                  {domain.WakeStatusAlreadyRunning, domain.WakeStatusWaking},
-	http.StatusConflict:            {domain.WakeStatusDisabled, domain.WakeStatusLocked},
+	http.StatusConflict:            {domain.WakeStatusDisabled, domain.WakeStatusLocked, domain.WakeStatusHeld},
 	http.StatusNotFound:            {domain.WakeStatusNotWakeable},
 	http.StatusUnprocessableEntity: {domain.WakeStatusNotWakeable},
 	http.StatusServiceUnavailable:  {domain.WakeStatusCapacityExceeded, domain.WakeStatusNexusUnavailable, domain.WakeStatusDriveAttached},

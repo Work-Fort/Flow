@@ -542,3 +542,25 @@ func TestRunWaitsForInflightWakes(t *testing.T) {
 		t.Fatal("Run did not return")
 	}
 }
+
+// A waker that keeps the wake posts its own notices; the mention gets ⏳, and a
+// new mention may soon try again.
+func TestPendingWakeReactsWithoutNotice(t *testing.T) {
+	for _, err := range []error{nil, errors.New("no answer")} {
+		clk, chat := newClock(), &fakeChat{}
+		w := newWaker(domain.WakeAgentResult{})
+		w.set(domain.WakeAgentResult{Status: domain.WakeStatusCapacityExceeded, RetryAfter: time.Hour, Pending: true}, err)
+		c := newTestController(t, w, chat, clk, nil)
+		handle(c, mention("a", 1))
+		handle(c, mention("a", 2)) // part of a burst
+		if w.count() != 1 {
+			t.Fatalf("calls = %d", w.count())
+		}
+		clk.Advance(DefaultFailureMin)
+		handle(c, mention("a", 3))
+		reactions, notices := chat.snapshot()
+		if w.count() != 2 || len(reactions) != 3 || len(notices) != 0 {
+			t.Fatalf("calls %d reactions %v notices %v", w.count(), reactions, notices)
+		}
+	}
+}
