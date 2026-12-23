@@ -342,7 +342,7 @@ func initialPolicy(humanSub string, byRole map[string][]string) *policy.Policy {
 	if admins := byRole[roleAdmin]; len(admins) > 0 {
 		var caps []string
 		for _, c := range slices.Sorted(maps.Keys(policy.KnownCapabilities)) {
-			if c != policy.CapPolicyOperate && c != policy.CapPolicySuperAdmin && c != policy.CapProviderManage {
+			if c != policy.CapPolicyOperate && c != policy.CapPolicySuperAdmin && c != policy.CapProviderManage && c != policy.CapWebhookReceive {
 				caps = append(caps, c)
 			}
 		}

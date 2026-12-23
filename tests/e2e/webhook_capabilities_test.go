@@ -16,7 +16,7 @@ import (
 )
 
 // Each webhook route accepts only its own source's capability, on the main and
-// the mTLS listener. The Sharkfin route still accepts plain webhook:receive.
+// the mTLS listener. No route accepts the deprecated plain webhook:receive.
 func TestWebhookCapabilities(t *testing.T) {
 	const suffix = ".services.example.internal"
 	dir := t.TempDir()
@@ -48,7 +48,7 @@ func TestWebhookCapabilities(t *testing.T) {
 		sharkfin, combine bool
 	}{
 		{"hook-combine", false, true},
-		{"hook-plain", true, false},
+		{"hook-plain", false, false},
 		{"hook-sharkfin", true, false},
 		{"hook-none", false, false},
 	} {

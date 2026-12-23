@@ -106,12 +106,18 @@ func (p *Policy) logWildcards(source string) {
 	}
 }
 
-// warnLoaded logs the entries of a loaded policy that match nobody, and its
-// rules that match everyone.
+// warnLoaded logs the entries of a loaded policy that match nobody, its rules
+// that match everyone, and its rules that name a capability without effect.
 func (p *Policy) warnLoaded(source string) {
 	p.logWildcards(source)
 	for _, err := range p.globErrors() {
 		log.Warn("policy entry matches nobody", "source", source, "err", err)
+	}
+	for i, r := range p.Flow {
+		if slices.Contains(r.Capabilities, CapWebhookReceive) {
+			log.Warn("policy rule names a deprecated capability that gives nothing: remove it",
+				"source", source, "rule", fmt.Sprintf("flow[%d]", i), "id", r.ID, "capability", CapWebhookReceive)
+		}
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -238,26 +237,13 @@ func (l *storeKeyLookup) LookupKeyByHash(ctx context.Context, keyHash string) (*
 	}, nil
 }
 
-// withWebhookAuthz lets only callers with capability through to next. A caller
-// with only the deprecated capability legacy (if not empty) passes too, with
-// one warning in the log per caller.
-func withWebhookAuthz(authz *AuthzService, capability, legacy string, next http.Handler) http.Handler {
+// withWebhookAuthz lets only callers with capability through to next.
+func withWebhookAuthz(authz *AuthzService, capability string, next http.Handler) http.Handler {
 	if authz == nil {
 		return next
 	}
-	var warned sync.Map // caller names
 	// Checked per request: a policy can become active at runtime.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if legacy != "" && authz.Authorize(r.Context(), capability, policy.ProjectRef{}) != nil &&
-			authz.Authorize(r.Context(), legacy, policy.ProjectRef{}) == nil {
-			id, _ := flowauth.IdentityFromContext(r.Context())
-			if _, seen := warned.LoadOrStore(id.CanonicalName(), true); !seen {
-				log.Warn("webhook accepted with a deprecated capability: grant the new one instead",
-					"caller", id.CanonicalName(), "path", r.URL.Path, "deprecated", legacy, "grant", capability)
-			}
-			next.ServeHTTP(w, r)
-			return
-		}
 		if !authz.AuthorizeHTTP(w, r, capability, policy.ProjectRef{}) {
 			return
 		}
@@ -564,11 +550,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
-	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, policy.CapWebhookReceive, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
+	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,
 	})))
-	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, policy.CapWebhookReceiveCombine, "", HandleCombineWebhookWithStore(cfg.Store, cfg.Store, cfg.Dispatcher, cfg.Store)))
+	mux.Handle("POST /v1/webhooks/combine", withWebhookAuthz(authz, policy.CapWebhookReceiveCombine, HandleCombineWebhookWithStore(cfg.Store, cfg.Store, cfg.Dispatcher, cfg.Store)))
 	mux.Handle("POST /v1/webhooks/github", HandleGitHubWebhook(GitHubWebhookConfig{
 		Secret:     cfg.GitHubWebhookSecret,
 		SecretFile: cfg.GitHubWebhookSecretFile,

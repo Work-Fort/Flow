@@ -90,8 +90,8 @@ const CapVocabularyWrite = "vocabulary:write"
 
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
-	// CapWebhookReceive is deprecated: only the Sharkfin route still accepts it,
-	// in place of CapWebhookReceiveSharkfin.
+	// CapWebhookReceive is deprecated and gives nothing: no route accepts it. It
+	// stays known because stored policies that name it must still load.
 	CapWebhookReceive         = "webhook:receive"
 	CapWebhookReceiveSharkfin = "webhook:receive:sharkfin"
 	CapWebhookReceiveCombine  = "webhook:receive:combine"

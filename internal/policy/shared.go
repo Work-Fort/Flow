@@ -66,7 +66,7 @@ var sharedCapabilities = []sharedCapability{
 
 	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", false, false, false},
 	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", false, false, false},
-	{CapWebhookReceive, "Integrations", "Send Sharkfin events (deprecated)", "The old permission for Sharkfin's webhooks. Give the one for Sharkfin events instead.", false, false, false},
+	{CapWebhookReceive, "Integrations", "Send webhooks (deprecated)", "Gives nothing any more. Give the permission for Sharkfin events or for Combine events instead.", false, false, false},
 	{CapProviderRead, "Integrations", "Read agent providers", "See the agent providers and network settings of a local install, without their secrets.", false, false, false},
 	{CapProviderManage, "Integrations", "Manage agent providers", "Change the agent providers and network settings of a local install, and their secrets.", true, false, false},
 
