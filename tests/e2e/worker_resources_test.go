@@ -75,16 +75,62 @@ type resourceEnv struct {
 
 func newResourceEnv(t *testing.T) *resourceEnv {
 	t.Helper()
+	e := newResourceEnvWithoutNexus(t)
+	e.useNexus(t)
+	return e
+}
+
+// newResourceEnvWithoutNexus starts Flow without a worker runtime, so that it
+// imports no owners yet, as before an upgrade.
+func newResourceEnvWithoutNexus(t *testing.T) *resourceEnv {
+	t.Helper()
 	e := &resourceEnv{nexus: &driveNexus{}, prj: map[string]string{}}
-	srv := httptest.NewServer(e.nexus)
-	t.Cleanup(srv.Close)
-	e.Env = harness.NewEnv(t, harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL))
+	e.Env = harness.NewEnv(t)
 	t.Cleanup(func() { e.Cleanup(t) })
 	e.c = harness.NewClient(e.Daemon.BaseURL(), e.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 	for _, name := range []string{"alpha", "beta"} {
 		e.prj[name] = e.post(t, "/v1/projects", map[string]any{"name": name, "channel_name": "#" + name})
 	}
 	return e
+}
+
+// useNexus restarts Flow with the fake Nexus and extraArgs.
+func (e *resourceEnv) useNexus(t *testing.T, extraArgs ...string) {
+	t.Helper()
+	srv := httptest.NewServer(e.nexus)
+	t.Cleanup(srv.Close)
+	e.Daemon.AddEnv("FLOW_E2E_WORKER_NEXUS_URL=" + srv.URL)
+	e.Daemon.Restart(t, extraArgs...)
+}
+
+// own replaces the owners ("instance:<ID>", "project:<ID>") of a resource
+// ("share:<name>", "drive:<name>").
+func (e *resourceEnv) own(t *testing.T, resource string, owners ...string) {
+	t.Helper()
+	list := []map[string]string{}
+	for _, o := range owners {
+		kind, id, _ := strings.Cut(o, ":")
+		list = append(list, map[string]string{"kind": kind, "id": id})
+	}
+	kind, name, _ := strings.Cut(resource, ":")
+	expect(t, e.c, http.StatusOK, "PUT", "/v1/worker-resources", map[string]any{"kind": kind, "name": name, "owners": list}, nil)
+}
+
+type ownedResource struct {
+	Kind, Name string
+	Owners     []struct{ Kind, ID string }
+}
+
+func ownerLines(list []ownedResource) []string {
+	out := []string{}
+	for _, r := range list {
+		line := r.Kind + ":" + r.Name
+		for _, o := range r.Owners {
+			line += " " + o.Kind + ":" + o.ID
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func (e *resourceEnv) post(t *testing.T, path string, body any) string {
@@ -107,15 +153,15 @@ func instanceBody(project string, cfg map[string]any) map[string]any {
 		"project_id": project, "integration_configs": runtimeConfigs(cfg)}
 }
 
-// limit restarts Flow so that alpha and beta each have their own drives and
-// only alpha has the media share.
+// limit gives alpha and beta each their own drives, and only alpha the media
+// share.
 func (e *resourceEnv) limit(t *testing.T) {
 	t.Helper()
-	var l []string
 	for name, id := range e.prj {
-		l = append(l, "drive:"+name+"-state="+id, "drive:"+name+"-secrets="+id)
+		e.own(t, "drive:"+name+"-state", "project:"+id)
+		e.own(t, "drive:"+name+"-secrets", "project:"+id)
 	}
-	e.Daemon.Restart(t, "--worker-resource-projects", strings.Join(append(l, "share:media="+e.prj["alpha"]), ","))
+	e.own(t, "share:media", "project:"+e.prj["alpha"])
 }
 
 // start creates an item and moves it into the worker step.
@@ -129,6 +175,19 @@ func (e *resourceEnv) start(t *testing.T, inst, repo string) string {
 type workerState struct {
 	State string `json:"state"`
 	Error string `json:"last_spawn_error"`
+}
+
+// starts starts an item's worker and returns the drives that were cloned for it.
+func (e *resourceEnv) starts(t *testing.T, inst, repo string) (cloned []string) {
+	t.Helper()
+	var before int
+	e.nexus.with(func() { before, e.nexus.cloned = len(e.nexus.shares), nil })
+	e.start(t, inst, repo)
+	eventually(t, "worker VM", func() (ok bool) {
+		e.nexus.with(func() { ok, cloned = len(e.nexus.shares) > before, slices.Clone(e.nexus.cloned) })
+		return ok
+	})
+	return cloned
 }
 
 func (e *resourceEnv) waitFor(t *testing.T, item, state string) workerState {
@@ -149,26 +208,29 @@ func TestWorkerResources_Starts(t *testing.T) {
 	media := e.post(t, "/v1/instances", instanceBody(e.prj["beta"], map[string]any{"shares": []string{"media"}}))
 	alpha := e.post(t, "/v1/instances", instanceBody(e.prj["alpha"], map[string]any{"shares": []string{" media "}, "master_drive": "id-alpha-state"}))
 
-	// Without limits nothing is refused, and a full node queues the start.
+	// While it owns the drives, beta's start is allowed, and a full node queues it.
+	e.own(t, "drive:alpha-state", "instance:"+beta)
+	e.own(t, "drive:alpha-secrets", "instance:"+beta)
 	e.nexus.with(func() { e.nexus.full = true })
 	queued := e.start(t, beta, "alpha")
 	e.waitFor(t, queued, "waiting_for_slot")
 	e.nexus.with(func() {
-		if !slices.Equal(e.nexus.cloned, []string{"alpha-state", "alpha-secrets"}) {
-			t.Errorf("without limits: cloned %v", e.nexus.cloned)
+		if !slices.Equal(e.nexus.cloned, []string{"id-alpha-state", "id-alpha-secrets"}) {
+			t.Errorf("own drives: cloned %v", e.nexus.cloned)
 		}
 		e.nexus.full, e.nexus.cloned = false, nil
 	})
 
 	e.limit(t)
+	e.Daemon.Restart(t) // tries the queued start at once
 	refused := func(what, item, resource string) {
 		t.Helper()
 		got := e.waitFor(t, item, "spawn_failed")
-		if !strings.Contains(got.Error, `"`+resource+`" is not allowed`) || strings.Contains(got.Error, "prj_") {
+		if !strings.Contains(got.Error, `"`+resource+`" is not allowed`) || strings.Contains(got.Error, "prj_") || strings.Contains(got.Error, "ins_") {
 			t.Errorf("%s: error = %q", what, got.Error)
 		}
 	}
-	refused("queued before the restart", queued, "alpha-state")
+	refused("queued before the owner changed", queued, "alpha-state")
 	refused("item field", e.start(t, beta, "alpha"), "alpha-state")
 	refused("drive ID in the config", e.start(t, thief, "beta"), "id-alpha-secrets")
 	refused("share in the config", e.start(t, media, "beta"), "media")
@@ -193,14 +255,93 @@ func TestWorkerResources_Starts(t *testing.T) {
 			t.Errorf("cloned %v, shares %v", e.nexus.cloned, e.nexus.shares)
 		}
 	})
+
+	// With the setting off, the same drives that were refused are used.
+	expect(t, e.c, http.StatusOK, "PATCH", "/v1/instances/"+beta, map[string]any{"integration_configs": runtimeConfigs(map[string]any{"keep_resources_in_scope": false})}, nil)
+	if got := e.starts(t, beta, "alpha"); !slices.Equal(got, []string{"alpha-state", "alpha-secrets"}) {
+		t.Errorf("setting off: cloned %v", got)
+	}
+	if n := auditCount(t, e.c, "worker_resource_scope_changed", beta); n != 1 {
+		t.Errorf("%d audit events for the setting, want 1", n)
+	}
+}
+
+// The first start with a Nexus runtime gives instances the drives they name.
+func TestWorkerResources_Import(t *testing.T) {
+	e := newResourceEnvWithoutNexus(t)
+	one := e.post(t, "/v1/instances", instanceBody(e.prj["alpha"], map[string]any{"repo": "alpha", "shares": []string{"media"}}))
+	two := e.post(t, "/v1/instances", instanceBody(e.prj["alpha"], map[string]any{"repo": "other", "secrets_drive": "id-alpha-secrets"}))
+	thief := e.post(t, "/v1/instances", instanceBody(e.prj["beta"], map[string]any{"repo": "alpha"}))
+	var flag []string
+	for _, r := range []string{"drive:alpha-state", "drive:alpha-secrets", "drive:other-state", "drive:unnamed-state", "share:media"} {
+		flag = append(flag, r+"="+e.prj["alpha"])
+	}
+	e.useNexus(t, "--worker-resource-projects", strings.Join(flag, ","))
+
+	both := []string{"instance:" + one, "instance:" + two}
+	slices.Sort(both)
+	want := []string{"drive:alpha-secrets " + strings.Join(both, " "), "drive:alpha-state instance:" + one, "drive:other-state instance:" + two,
+		"drive:unnamed-state", "share:media instance:" + one}
+	list := func(what string, want []string) {
+		t.Helper()
+		var got []ownedResource
+		expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources", nil, &got)
+		if lines := ownerLines(got); !slices.Equal(lines, want) {
+			t.Fatalf("%s: got %q, want %q", what, lines, want)
+		}
+	}
+	list("imported", want)
+	if n := auditCount(t, e.c, "worker_resources_imported", ""); n != 1 {
+		t.Errorf("%d import events, want 1", n)
+	}
+	var check struct {
+		Refused []struct {
+			InstanceID string `json:"instance_id"`
+			Name       string
+		}
+		Shared, Unowned []ownedResource
+	}
+	expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources/check", nil, &check)
+	var refused []string
+	for _, r := range check.Refused {
+		refused = append(refused, r.InstanceID+" "+r.Name)
+	}
+	if !slices.Equal(refused, []string{thief + " alpha-state", thief + " alpha-secrets"}) ||
+		!slices.Equal(ownerLines(check.Shared), want[:1]) || !slices.Equal(ownerLines(check.Unowned), []string{"drive:unnamed-state"}) {
+		t.Errorf("check = %+v", check)
+	}
+
+	if got := e.starts(t, one, "alpha"); !slices.Equal(got, []string{"id-alpha-state", "id-alpha-secrets"}) {
+		t.Errorf("one: cloned %v", got)
+	}
+	if got := e.starts(t, two, "alpha"); !slices.Equal(got, []string{"id-other-state", "id-alpha-secrets"}) {
+		t.Errorf("two: cloned %v", got)
+	}
+	if got := e.waitFor(t, e.start(t, thief, "alpha"), "spawn_failed"); !strings.Contains(got.Error, `"alpha-state" is not allowed`) {
+		t.Errorf("thief: error = %q", got.Error)
+	}
+
+	// Later starts of Flow import nothing, whatever the flag says.
+	e.own(t, "drive:unnamed-state", "project:"+e.prj["beta"])
+	e.own(t, "share:media")
+	e.Daemon.Restart(t, "--worker-resource-projects", "drive:late-state="+e.prj["beta"])
+	list("after a restart", append(slices.Clone(want[:3]), "drive:unnamed-state project:"+e.prj["beta"]))
+	if out := e.Daemon.LogText(); !strings.Contains(out, "--worker-resource-projects is deprecated") {
+		t.Error("no deprecation warning in the log")
+	}
 }
 
 func spawnFailures(t *testing.T, c *harness.Client, inst string) int {
 	t.Helper()
+	return auditCount(t, c, "worker_spawn_failed", inst)
+}
+
+func auditCount(t *testing.T, c *harness.Client, event, inst string) int {
+	t.Helper()
 	var got struct {
 		Events []struct{} `json:"events"`
 	}
-	if status, body, err := c.GetJSON("/v1/audit?event_type=worker_spawn_failed&workflow_id="+inst, &got); err != nil || status != http.StatusOK {
+	if status, body, err := c.GetJSON("/v1/audit?event_type="+event+"&workflow_id="+inst, &got); err != nil || status != http.StatusOK {
 		t.Fatalf("audit: status=%d body=%s err=%v", status, body, err)
 	}
 	return len(got.Events)
@@ -230,6 +371,9 @@ func TestWorkerResources_ConfigSave(t *testing.T) {
 	}
 	save("own resources", http.StatusCreated, create("alpha", old))
 	save("own drive by ID", http.StatusCreated, create("beta", map[string]any{"master_drive": "id-beta-state"}))
+	save("nobody's drives", http.StatusCreated, create("beta", map[string]any{"repo": "new"}))
+	save("setting of the wrong type", http.StatusUnprocessableEntity, create("beta", map[string]any{"keep_resources_in_scope": "no"}))
+	save("setting off", http.StatusCreated, create("beta", map[string]any{"repo": "alpha", "keep_resources_in_scope": false}))
 	save("other project's drives", http.StatusForbidden, create("beta", map[string]any{"repo": "alpha"}))
 	save("other project's drive by ID", http.StatusForbidden, create("beta", map[string]any{"secrets_drive": "id-alpha-secrets"}))
 	save("other project's share", http.StatusForbidden, create("beta", map[string]any{"shares": []string{"media"}}))

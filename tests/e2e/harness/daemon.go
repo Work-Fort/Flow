@@ -374,6 +374,9 @@ func resetPostgres(dsn string) error {
 	return nil
 }
 
+// AddEnv adds KEY=VALUE pairs to the environment from the next Restart on.
+func (d *Daemon) AddEnv(kv ...string) { d.cmd.Env = append(slices.Clone(d.cmd.Env), kv...) }
+
 // Restart kills the daemon without a chance to clean up and starts it again
 // with the same arguments, environment and database, plus extraArgs.
 func (d *Daemon) Restart(t testing.TB, extraArgs ...string) {

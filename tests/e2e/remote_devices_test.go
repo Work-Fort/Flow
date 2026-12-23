@@ -95,6 +95,7 @@ func (e *deviceEnv) post(t *testing.T, path string, body any) string {
 
 func (e *deviceEnv) instance(t *testing.T, cfg map[string]any) string {
 	t.Helper()
+	cfg["keep_resources_in_scope"] = false
 	return e.post(t, "/v1/instances", map[string]any{"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng",
 		"name": "devices", "integration_configs": runtimeConfigs(cfg)})
 }

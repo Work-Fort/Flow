@@ -129,6 +129,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	if n == 0 {
 		return fmt.Errorf("%w: project %s", domain.ErrNotFound, id)
 	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM worker_resource_owners WHERE owner_kind = 'project' AND owner_id = $1`, id); err != nil {
+		return fmt.Errorf("delete worker resource owner: %w", err)
+	}
 	return nil
 }
 

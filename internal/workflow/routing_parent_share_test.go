@@ -138,23 +138,19 @@ func TestParentShare_Allowlist(t *testing.T) {
 		allow string
 		want  []string
 	}{
-		"every folder":    {"share:auth/*=prj_1", []string{"a:m", "b:m"}},
-		"one folder":      {"share:auth/b=prj_1", []string{"b:m"}},
-		"another project": {"share:auth/*=prj_x,share:auth/a=prj_1", []string{"a:m"}},
+		"every folder":    {"share:auth/*", []string{"a:m", "b:m"}},
+		"one folder":      {"share:auth/b", []string{"b:m"}},
+		"another project": {"!share:auth/*,share:auth/a", []string{"a:m"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := newParentShareFixture(t, `{}`, "a", "b")
-			res, err := domain.ParseWorkerResources(tc.allow, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.svc.workers.defaults.Resources = res
+			f.ownResources(t, tc.allow)
 			f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 			wantIDs(t, "offered", f.allot.offered(t), tc.want...)
 		})
 	}
 	f, _ := newParentShareFixture(t, `{}`, "a")
-	f.svc.workers.defaults.Resources, _ = domain.ParseWorkerResources("share:auth=prj_1", nil)
+	f.ownResources(t, "share:auth")
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	if info := f.info(t, "wi_a"); info.State != "spawn_failed" || len(f.ll.attempts) != 0 {
 		t.Errorf("the bare parent allowed a folder: %+v", info)

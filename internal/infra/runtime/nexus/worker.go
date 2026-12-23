@@ -83,18 +83,18 @@ func (d *Driver) WorkerDriveName(ctx context.Context, ref, nodeURL string) (stri
 	return "", errors.Join(errs...)
 }
 
-// cloneSource returns what to pass to Nexus to clone the drive ref for a
-// project's worker. Where drives are limited, that is the ID of the drive whose
+// cloneSource returns what to pass to Nexus to clone the drive ref for a worker
+// with resources. Unless these are unlimited, that is the ID of the drive whose
 // name was checked: ref itself could be another drive's ID.
-func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (string, error) {
-	if !d.cfg.Resources.LimitsDrives() {
+func (d *Driver) cloneSource(ctx context.Context, node string, resources *domain.WorkerResources, ref string) (string, error) {
+	if resources.Unlimited() {
 		return ref, nil
 	}
 	drive, err := d.lookupDrive(ctx, node, ref)
 	if err != nil {
 		return "", err
 	}
-	if err := d.cfg.Resources.CheckDrive(projectID, drive.Name, ref); err != nil {
+	if err := resources.CheckDrive(drive.Name, ref); err != nil {
 		return "", err
 	}
 	return drive.ID, nil
@@ -107,8 +107,8 @@ func (d *Driver) cloneSource(ctx context.Context, node, projectID, ref string) (
 // worker or leftover clones are removed first so a re-entry (rework) starts
 // from fresh state. Partial progress is rolled back on failure. When nodes refuse
 // because they are at their VM limit and no other node can host the worker, the
-// error is a *domain.WorkerCapacityError. A share or drive that the project may
-// not use is refused with ErrPermissionDenied before anything is created. When the
+// error is a *domain.WorkerCapacityError. A share or drive that spec.Resources
+// does not allow is refused with ErrPermissionDenied before anything is created. When the
 // folder of spec.CredentialShare is missing on a node and no other one hosts the
 // worker, the error wraps ErrCredentialShareRefused.
 //
@@ -161,7 +161,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		break
 	}
 	for _, share := range spec.Shares {
-		if err := d.cfg.Resources.CheckShare(spec.ProjectID, share); err != nil {
+		if err := spec.Resources.CheckShare(share); err != nil {
 			return domain.WorkerHandle{}, err
 		}
 	}
@@ -261,11 +261,11 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		Name            string `json:"name"`
 		AllowLive       bool   `json:"allow_live,omitempty"`
 	}
-	masterSource, err := d.cloneSource(ctx, node, spec.ProjectID, spec.MasterDrive)
+	masterSource, err := d.cloneSource(ctx, node, spec.Resources, spec.MasterDrive)
 	if err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("master drive: %w", err)
 	}
-	secretsSource, err := d.cloneSource(ctx, node, spec.ProjectID, spec.SecretsDrive)
+	secretsSource, err := d.cloneSource(ctx, node, spec.Resources, spec.SecretsDrive)
 	if err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("secrets drive: %w", err)
 	}

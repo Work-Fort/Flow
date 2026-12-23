@@ -24,8 +24,8 @@ func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 	// Ephemeral workers against a test's fake Nexus nodes (comma-separated).
 	if urls := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); urls != "" {
 		resources, _ := workerResources() // injectWorkerRuntime reports the error
-		cfg.Workers = nexus.New(nexus.Config{BaseURLs: strings.Split(urls, ","), Resources: resources})
-		cfg.WorkerDefaults = workflow.WorkerDefaults{Image: "e2e-worker", Resources: resources}
+		cfg.Workers = nexus.New(nexus.Config{BaseURLs: strings.Split(urls, ",")})
+		cfg.WorkerDefaults = workflow.WorkerDefaults{Image: "e2e-worker", ResourceProjects: resources}
 	}
 }
 

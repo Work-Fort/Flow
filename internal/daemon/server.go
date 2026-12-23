@@ -366,6 +366,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		if vm, ok := cfg.Workers.(workflow.HoldVM); ok { // holds reach the worker's Nexus VM
 			svc = svc.WithHoldVM(vm)
 		}
+		// Before any worker starts. Failing here is better than refusing every start.
+		importCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err := svc.ImportWorkerResources(importCtx)
+		cancel()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
 		// On this service, so reconciliation shares the per-item queue.
 		if cfg.BackgroundCtx != nil {
 			go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
@@ -487,6 +494,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerWorkerRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
+	registerWorkerResourceRoutes(api, cfg.Store, svc, authz)
 	registerRuntimeAgentRoutes(api, svc, authz)
 	registerMediaRoutes(api, mux, svc, authz)
 	registerWorkerTraceRoutes(mux, svc, authz)

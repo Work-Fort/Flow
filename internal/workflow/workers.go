@@ -69,9 +69,9 @@ type WorkerDefaults struct {
 	Env    map[string]string
 	// NetworkID is the network (ID or name) workers join.
 	NetworkID string
-	// Resources limits the shares and drives of each project (nil: no limits).
-	// The launcher must have the same limits: its check is the one that counts.
-	Resources *domain.WorkerResources
+	// ResourceProjects is the deprecated --worker-resource-projects, which
+	// ImportWorkerResources reads once (nil: not set).
+	ResourceProjects domain.WorkerResourceProjects
 	// AgentProviders is nil except in local mode.
 	AgentProviders *AgentProviderConfig
 	// Routing enables quota-aware routing of worker starts (nil: off).
@@ -168,6 +168,10 @@ type runtimeInstanceConfig struct {
 	// MemoryReview sets up the memory_review rule action (memory_review.go). It
 	// is parsed there, so that a mistake in it doesn't turn workers off.
 	MemoryReview json.RawMessage `json:"memory_review,omitempty"`
+	// KeepResourcesInScope false lets the workers use any share and drive, not
+	// only those that the instance or its project owns (default true;
+	// worker_resources.go).
+	KeepResourcesInScope *bool `json:"keep_resources_in_scope,omitempty"`
 	// WorkerRoot lets an image that starts as root run (worker_root.go).
 	domain.WorkerRoot
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
@@ -199,6 +203,10 @@ type workerState struct {
 	draining    bool
 	wakePending bool
 	wake        spawnWake
+
+	// limitsResources: the launcher uses shares and drives, which are checked
+	// (worker_resources.go).
+	limitsResources bool
 
 	// inspector, watcher, heartbeater, releaser, stopper and tester are the launcher's
 	// optional extensions (nil when it does not implement them).
@@ -256,6 +264,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	w.releaser, _ = launcher.(domain.WorkerReleaser)
 	w.stopper, _ = launcher.(domain.WorkerStopper)
 	w.tester, _ = launcher.(domain.ProviderTester)
+	_, w.limitsResources = launcher.(domain.WorkerDriveResolver)
 	s.workers = w
 	return s
 }

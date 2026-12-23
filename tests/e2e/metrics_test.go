@@ -101,7 +101,7 @@ func TestMetricsAndDegradedHealth(t *testing.T) {
 	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "key": "app", "name": "Secret name",
 		"integration_configs": []map[string]any{
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "repo-state", "secrets_drive": "repo-secrets", "notify_channel": "ops"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "repo-state", "secrets_drive": "repo-secrets", "notify_channel": "ops"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)

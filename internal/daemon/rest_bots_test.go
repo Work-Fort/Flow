@@ -25,6 +25,7 @@ type minimalBotStore struct {
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
 	domain.AgentNetworkStore
+	domain.WorkerResourceStore
 	domain.ScheduleStore
 
 	minimalFakeStore

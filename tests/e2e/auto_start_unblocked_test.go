@@ -45,7 +45,7 @@ func TestAutoStart_Unblocked(t *testing.T) {
 	}
 	runtime := func(mode any) map[string]any {
 		return map[string]any{"adapter_type": "runtime", "config": map[string]any{
-			"master_drive": "m", "secrets_drive": "s", "notify_channel": "waiting-chan", "auto_start": mode}}
+			"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "notify_channel": "waiting-chan", "auto_start": mode}}
 	}
 	instance(http.StatusUnprocessableEntity, "bad", runtime("sometimes"))
 	proto, waiting := instance(http.StatusCreated, "proto"), instance(http.StatusCreated, "waiting", runtime("unblocked"))
@@ -162,7 +162,7 @@ func TestAutoStart_UnblockedSweep(t *testing.T) {
 	}
 	configs := func(mode any) []map[string]any {
 		return []map[string]any{{"adapter_type": "runtime", "config": map[string]any{
-			"master_drive": "m", "secrets_drive": "s", "notify_channel": "sweep-chan", "auto_start": mode}}}
+			"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "notify_channel": "sweep-chan", "auto_start": mode}}}
 	}
 	var inst, proto created
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
@@ -271,7 +271,7 @@ func TestItems_DependsOn(t *testing.T) {
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "waiting",
 		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{
-			"master_drive": "m", "secrets_drive": "s", "auto_start": true, "max_parallel": 9}}}}, &inst)
+			"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "auto_start": true, "max_parallel": 9}}}}, &inst)
 	var proto body
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "proto"}, &proto)

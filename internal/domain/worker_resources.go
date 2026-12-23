@@ -2,22 +2,189 @@
 package domain
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
-// WorkerResources says which projects may use which runtime shares and drives
-// for their workers. Shares and drives are each unlimited until one is listed;
-// from then on, a project may only use those listed for it. The nil value
-// allows everything.
+// Audit events of worker resources.
+const (
+	// AuditEventWorkerResourceOwnersChanged records new owners of a share or drive.
+	AuditEventWorkerResourceOwnersChanged AuditEventType = "worker_resource_owners_changed"
+	// AuditEventWorkerResourcesImported records the one-time import of owners.
+	AuditEventWorkerResourcesImported AuditEventType = "worker_resources_imported"
+	// AuditEventWorkerResourceScopeChanged records that an instance's
+	// keep_resources_in_scope was turned off or on again.
+	AuditEventWorkerResourceScopeChanged AuditEventType = "worker_resource_scope_changed"
+)
+
+// WorkerResourceKind is a kind of Nexus resource that workers use.
+type WorkerResourceKind string
+
+const (
+	WorkerResourceShare WorkerResourceKind = "share"
+	WorkerResourceDrive WorkerResourceKind = "drive"
+)
+
+// WorkerResourceRef names a share or drive. A share name "<parent>/*" stands
+// for every account folder of that parent share, but not for the parent.
+type WorkerResourceRef struct {
+	Kind WorkerResourceKind `json:"kind"`
+	Name string             `json:"name"`
+}
+
+func (r WorkerResourceRef) String() string { return string(r.Kind) + ":" + r.Name }
+
+// Validate checks the kind and the form of the name.
+func (r WorkerResourceRef) Validate() error {
+	if r.Name == "" || strings.ContainsAny(r.Name, " \t\r\n,=") {
+		return fmt.Errorf("%w: the name must not be empty or contain spaces, commas or equals signs", ErrValidation)
+	}
+	switch r.Kind {
+	case WorkerResourceShare:
+		if parent, _ := strings.CutSuffix(r.Name, "/*"); strings.Contains(parent, "*") || parent == "" {
+			return fmt.Errorf("%w: * may only stand for all folders of a share, as in share:<name>/*", ErrValidation)
+		}
+	case WorkerResourceDrive:
+		if strings.Contains(r.Name, "*") {
+			return fmt.Errorf("%w: a drive name must not contain *", ErrValidation)
+		}
+	default:
+		return fmt.Errorf("%w: unknown kind %q (want share or drive)", ErrValidation, r.Kind)
+	}
+	return nil
+}
+
+// ParseWorkerResourceRef reads share:<name> or drive:<name>.
+func ParseWorkerResourceRef(s string) (WorkerResourceRef, error) {
+	kind, name, ok := strings.Cut(s, ":")
+	if !ok {
+		return WorkerResourceRef{}, fmt.Errorf("%w: want share:<name> or drive:<name>", ErrValidation)
+	}
+	r := WorkerResourceRef{Kind: WorkerResourceKind(strings.TrimSpace(kind)), Name: strings.TrimSpace(name)}
+	return r, r.Validate()
+}
+
+// WorkerResourceOwnerKind says what owns a share or drive.
+type WorkerResourceOwnerKind string
+
+const (
+	WorkerResourceOwnerInstance WorkerResourceOwnerKind = "instance"
+	// WorkerResourceOwnerProject stands for all instances of a project.
+	WorkerResourceOwnerProject WorkerResourceOwnerKind = "project"
+)
+
+// WorkerResourceOwner is an instance or project whose workers may use a share
+// or drive.
+type WorkerResourceOwner struct {
+	Kind WorkerResourceOwnerKind `json:"kind"`
+	ID   string                  `json:"id"`
+}
+
+func (o WorkerResourceOwner) String() string { return string(o.Kind) + ":" + o.ID }
+
+// WorkerResource records who owns a share or drive. One without owners was
+// imported and waits for somebody to assign it; no worker in scope may use it.
+type WorkerResource struct {
+	WorkerResourceRef
+	Owners    []WorkerResourceOwner
+	UpdatedBy string
+	UpdatedAt time.Time
+}
+
+// SortWorkerResourceOwners sorts owners and removes duplicates.
+func SortWorkerResourceOwners(owners []WorkerResourceOwner) []WorkerResourceOwner {
+	owners = slices.Clone(owners)
+	slices.SortFunc(owners, func(a, b WorkerResourceOwner) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
+	})
+	return slices.Compact(owners)
+}
+
+// WorkerResources says which shares and drives the workers of one instance may
+// use. The nil value allows nothing.
 type WorkerResources struct {
-	// Project IDs by name; nil when that kind is not limited. A share name
-	// "<parent>/*" stands for every account folder of that parent share.
-	shares, drives map[string][]string
-	defaultShares  []string
+	unlimited     bool
+	allowUnowned  bool
+	owned         map[WorkerResourceRef]bool // recorded resources; true: owned by the instance or its project
+	assigned      map[WorkerResourceRef]bool // recorded resources that have any owner
+	defaultShares []string
+}
+
+// UnlimitedWorkerResources allows everything, for an instance that turned
+// keep_resources_in_scope off.
+func UnlimitedWorkerResources() *WorkerResources { return &WorkerResources{unlimited: true} }
+
+// NewWorkerResources returns what an instance of a project (which may be "")
+// may use. defaultShares are allowed unless they are recorded.
+func NewWorkerResources(instanceID, projectID string, recorded []*WorkerResource, defaultShares []string) *WorkerResources {
+	r := &WorkerResources{owned: map[WorkerResourceRef]bool{}, assigned: map[WorkerResourceRef]bool{}, defaultShares: defaultShares}
+	for _, res := range recorded {
+		r.owned[res.WorkerResourceRef] = slices.ContainsFunc(res.Owners, func(o WorkerResourceOwner) bool {
+			switch o.Kind {
+			case WorkerResourceOwnerInstance:
+				return o.ID != "" && o.ID == instanceID
+			case WorkerResourceOwnerProject:
+				return o.ID != "" && o.ID == projectID
+			}
+			return false
+		})
+		r.assigned[res.WorkerResourceRef] = len(res.Owners) > 0
+	}
+	return r
+}
+
+// AllowUnowned returns a copy of r that also allows what nobody owns. It is
+// only for checking the config of an instance that does not exist yet, and so
+// cannot own anything.
+func (r *WorkerResources) AllowUnowned() *WorkerResources {
+	c := *r
+	c.allowUnowned = true
+	return &c
+}
+
+// Unlimited reports whether everything is allowed.
+func (r *WorkerResources) Unlimited() bool { return r != nil && r.unlimited }
+
+// CheckShare returns ErrPermissionDenied if the instance may not use the share.
+func (r *WorkerResources) CheckShare(name string) error {
+	if r.Unlimited() {
+		return nil
+	}
+	if r == nil || strings.Contains(name, "*") { // a pattern is not a share
+		return resourceRefused(WorkerResourceShare, name)
+	}
+	ref := WorkerResourceRef{WorkerResourceShare, name}
+	owned, recorded := r.owned[ref]
+	assigned := r.assigned[ref]
+	if parent, folder, ok := strings.Cut(name, "/"); ok && ValidCredentialRef(folder) {
+		all := WorkerResourceRef{WorkerResourceShare, parent + "/*"}
+		ownsAll, recordedAll := r.owned[all]
+		owned, recorded, assigned = owned || ownsAll, recorded || recordedAll, assigned || r.assigned[all]
+	}
+	if owned || (!recorded && slices.Contains(r.defaultShares, name)) || (r.allowUnowned && !assigned) {
+		return nil
+	}
+	return resourceRefused(WorkerResourceShare, name)
+}
+
+// CheckDrive is CheckShare for a drive. ref is the name or ID that the instance
+// gave; the error shows it instead of name, which the instance may not know.
+func (r *WorkerResources) CheckDrive(name, ref string) error {
+	key := WorkerResourceRef{WorkerResourceDrive, name}
+	if r.Unlimited() || (r != nil && (r.owned[key] || (r.allowUnowned && !r.assigned[key]))) {
+		return nil
+	}
+	return resourceRefused(WorkerResourceDrive, ref)
+}
+
+// resourceRefused does not say who may use the resource.
+func resourceRefused(kind WorkerResourceKind, name string) error {
+	return fmt.Errorf("%s %q is not allowed for this instance's workers: %w", kind, name, ErrPermissionDenied)
 }
 
 // ProjectIDPrefix starts every project ID.
@@ -32,91 +199,60 @@ func LooksLikeProjectID(s string) bool {
 
 var projectIDPattern = regexp.MustCompile(`^prj_[A-Za-z0-9_-]+$`)
 
-// ParseWorkerResources reads a comma-separated list of share:<name>=<project ID>
-// and drive:<name>=<project ID> entries. It returns nil for a blank list.
-// The share name <parent>/* allows every account folder of a parent share, but
-// not the parent itself. defaultShares stay allowed for every project unless
-// they are listed.
-func ParseWorkerResources(raw string, defaultShares []string) (*WorkerResources, error) {
+// WorkerResourceProjects is the deprecated setting --worker-resource-projects,
+// which is imported once: the project IDs listed for each share and drive.
+type WorkerResourceProjects map[WorkerResourceRef][]string
+
+// ParseWorkerResourceProjects reads a comma-separated list of
+// share:<name>=<project ID> and drive:<name>=<project ID> entries. It returns
+// nil for a blank list.
+func ParseWorkerResourceProjects(raw string) (WorkerResourceProjects, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
-	r := &WorkerResources{defaultShares: defaultShares}
+	p := WorkerResourceProjects{}
 	for entry := range strings.SplitSeq(raw, ",") {
-		if err := r.add(strings.TrimSpace(entry)); err != nil {
+		if err := p.add(strings.TrimSpace(entry)); err != nil {
 			return nil, fmt.Errorf("entry %q: %w", strings.TrimSpace(entry), err)
 		}
 	}
-	return r, nil
+	return p, nil
 }
 
-func (r *WorkerResources) add(entry string) error {
+func (p WorkerResourceProjects) add(entry string) error {
 	resource, project, ok := strings.Cut(entry, "=")
-	kind, name, ok2 := strings.Cut(resource, ":")
-	if !ok || !ok2 {
+	if !ok {
 		return errors.New("want share:<name>=<project ID> or drive:<name>=<project ID>")
 	}
-	name, project = strings.TrimSpace(name), strings.TrimSpace(project)
-	if name == "" || strings.ContainsAny(name, " \t\r\n") {
-		return errors.New("the name must not be empty or contain spaces")
+	ref, err := ParseWorkerResourceRef(resource)
+	if err != nil {
+		return err
 	}
-	if !projectIDPattern.MatchString(project) {
+	if project = strings.TrimSpace(project); !projectIDPattern.MatchString(project) {
 		return fmt.Errorf("%q is not a project ID (prj_...); names are not accepted because they can change", project)
 	}
-	var list *map[string][]string
-	switch strings.TrimSpace(kind) {
-	case "share":
-		if parent, _ := strings.CutSuffix(name, "/*"); strings.Contains(parent, "*") || parent == "" {
-			return errors.New("* may only stand for all folders of a share, as in share:<name>/*=<project ID>")
-		}
-		list = &r.shares
-	case "drive":
-		list = &r.drives
-	default:
-		return fmt.Errorf("unknown kind %q (want share or drive)", kind)
-	}
-	if *list == nil {
-		*list = map[string][]string{}
-	}
-	(*list)[name] = append((*list)[name], project)
+	p[ref] = append(p[ref], project)
 	return nil
 }
 
-// LimitsDrives reports whether projects may only use the drives listed for them.
-func (r *WorkerResources) LimitsDrives() bool { return r != nil && r.drives != nil }
-
-// CheckShare returns ErrPermissionDenied if the project may not use the share.
-func (r *WorkerResources) CheckShare(projectID, name string) error {
-	if r == nil || r.shares == nil {
-		return nil
+// Limits reports whether the setting has entries of a kind. If so, it refused
+// every resource of that kind that is not listed.
+func (p WorkerResourceProjects) Limits(kind WorkerResourceKind) bool {
+	for ref := range p {
+		if ref.Kind == kind {
+			return true
+		}
 	}
-	if strings.Contains(name, "*") {
-		return resourceRefused("share", name) // an entry's pattern, not a share
-	}
-	projects, listed := r.shares[name]
-	if parent, folder, ok := strings.Cut(name, "/"); ok && ValidCredentialRef(folder) {
-		all, any := r.shares[parent+"/*"]
-		projects, listed = slices.Concat(projects, all), listed || any
-	}
-	if slices.Contains(projects, projectID) {
-		return nil
-	}
-	if !listed && slices.Contains(r.defaultShares, name) {
-		return nil
-	}
-	return resourceRefused("share", name)
+	return false
 }
 
-// CheckDrive is CheckShare for a drive. ref is the name or ID that the project
-// gave; the error shows it instead of name, which the project may not know.
-func (r *WorkerResources) CheckDrive(projectID, name, ref string) error {
-	if !r.LimitsDrives() || slices.Contains(r.drives[name], projectID) {
-		return nil
+// Lists reports whether ref is listed for the project, itself or as a folder of
+// a listed parent share.
+func (p WorkerResourceProjects) Lists(ref WorkerResourceRef, projectID string) bool {
+	if slices.Contains(p[ref], projectID) {
+		return true
 	}
-	return resourceRefused("drive", ref)
-}
-
-// resourceRefused does not say who may use the resource.
-func resourceRefused(kind, name string) error {
-	return fmt.Errorf("%s %q is not allowed for this project's workers: %w", kind, name, ErrPermissionDenied)
+	parent, folder, ok := strings.Cut(ref.Name, "/")
+	return ok && ref.Kind == WorkerResourceShare && ValidCredentialRef(folder) &&
+		slices.Contains(p[WorkerResourceRef{WorkerResourceShare, parent + "/*"}], projectID)
 }

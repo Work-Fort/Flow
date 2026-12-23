@@ -188,7 +188,10 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		return spec, fmt.Errorf("%w: Hive allows no routing candidate for agent %q", domain.ErrValidation, agent)
 	}
 
-	resources := s.workers.defaults.Resources
+	resources, err := s.workerResources(ctx, inst)
+	if err != nil {
+		return spec, fmt.Errorf("look up the instance's shares: %w", err)
+	}
 	var usable []domain.RoutingCandidate
 	var signIn []string // folders of accounts skipped for want of a sign-in
 	exhausted := false
@@ -207,8 +210,8 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 			continue
 		}
 		if share != "" && resources != nil {
-			if err := resources.CheckShare(spec.ProjectID, share); err != nil {
-				log.Warn("routing: candidate skipped; its credential share may not be used by the project", "work_item", item.ID, "candidate", c.ID, "err", err)
+			if err := resources.CheckShare(share); err != nil {
+				log.Warn("routing: candidate skipped; its credential share may not be used by the instance", "work_item", item.ID, "candidate", c.ID, "err", err)
 				continue
 			}
 		}
@@ -223,7 +226,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		case len(spec.ExcludedCandidates) > 0:
 			return spec, &budgetWaitError{reason: fmt.Sprintf("every routing candidate of agent %q has used up its quota", agent)}
 		}
-		return spec, fmt.Errorf("%w: no routing candidate of agent %q may be used by project %q", domain.ErrPermissionDenied, agent, spec.ProjectID)
+		return spec, fmt.Errorf("%w: no routing candidate of agent %q may be used by this instance", domain.ErrPermissionDenied, agent)
 	}
 
 	project := s.projectName(ctx, inst)

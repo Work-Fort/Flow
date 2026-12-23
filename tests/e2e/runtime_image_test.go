@@ -82,7 +82,7 @@ func TestRuntimeImage(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	e := &resourceEnv{Env: env, c: harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))}
 	project := e.post(t, "/v1/projects", map[string]any{"name": "alpha", "channel_name": "#alpha"})
-	inst := e.post(t, "/v1/instances", instanceBody(project, map[string]any{"notify_channel": "alpha", "tool_set": "dev"}))
+	inst := e.post(t, "/v1/instances", instanceBody(project, map[string]any{"keep_resources_in_scope": false, "notify_channel": "alpha", "tool_set": "dev"}))
 	item := e.start(t, inst, "alpha")
 	e.waitFor(t, item, "waiting_for_image")
 	eventually(t, "a notice", func() bool {
