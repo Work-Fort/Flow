@@ -131,7 +131,6 @@ route get-agent-provider response
 route get-bot response
 route get-instance response
 route get-milestone response
-route get-my-action-summary response
 route get-policy response
 route get-policy-revision response
 route get-project response
