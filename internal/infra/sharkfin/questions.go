@@ -9,12 +9,14 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
 )
 
 var (
@@ -25,46 +27,57 @@ var (
 // AskQuestion implements domain.ChatQuestions with
 // POST /api/v1/channels/{channel}/ask. Answers arrive as a2ui.responded
 // webhooks to the question author's registered webhooks. When Sharkfin
-// refuses the card with media, it is posted again without: the file is then
-// shown below the card.
+// refuses the card with files inside it, it is posted again without: the
+// files are then shown below the card.
 func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64, int64, error) {
-	type option struct {
-		ID           string `json:"id"`
-		Label        string `json:"label"`
-		AttachmentID string `json:"attachment_id,omitempty"`
-	}
-	body := struct {
-		Question      string   `json:"question"`
-		Options       []option `json:"options"`
-		Multi         bool     `json:"multi"`
-		AllowOther    bool     `json:"allow_other"`
-		For           []string `json:"for,omitempty"`
-		AttachmentIDs []string `json:"attachment_ids,omitempty"`
-		Media         string   `json:"media,omitempty"`
-	}{Question: q.Question, Multi: q.Multi, AllowOther: q.AllowOther, For: q.For, AttachmentIDs: q.AttachmentIDs, Media: q.MediaID}
-	for _, o := range q.Options {
-		body.Options = append(body.Options, option(o))
-	}
-	var out struct {
-		ID  int64 `json:"id"`
-		Seq int64 `json:"seq"`
-	}
+	body, inCard := askRequest(q)
+	var out sharkfinv1.AskQuestionResponse
 	path := "/api/v1/channels/" + url.PathEscape(q.Channel) + "/ask"
 	err := a.client.do(ctx, http.MethodPost, path, body, &out)
 	// Only a refusal is certain not to have posted the card.
-	if body.Media != "" && errors.Is(err, domain.ErrValidation) {
-		log.Warn("sharkfin refused the card's media; posting it without", "channel", q.Channel, "media", body.Media, "err", err)
+	if inCard && errors.Is(err, domain.ErrValidation) {
+		log.Warn("sharkfin refused the files inside the card; posting them below it", "channel", q.Channel, "err", err)
 		body.Media = ""
+		for _, o := range body.Options {
+			o.Image, o.Media = "", ""
+		}
 		err = a.client.do(ctx, http.MethodPost, path, body, &out)
 	}
 	if err != nil {
 		a.postFailed()
 		return 0, 0, fmt.Errorf("sharkfin ask in %s: %w", q.Channel, err)
 	}
-	if out.ID == 0 {
+	if out.GetId() == 0 {
 		return 0, 0, fmt.Errorf("sharkfin ask in %s: answer has no message id", q.Channel)
 	}
-	return out.ID, out.Seq, nil
+	return out.GetId(), out.GetSeq(), nil
+}
+
+// askRequest is the request that posts q, and whether it shows files inside
+// the card. Sharkfin refuses a file inside the card that is not also in
+// attachment_ids.
+func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCard bool) {
+	req = &sharkfinv1.AskQuestionRequest{
+		Question: q.Question, Multi: q.Multi, Other: q.AllowOther, For: q.For,
+		AttachmentIds: slices.Clone(q.AttachmentIDs), Media: q.MediaID,
+	}
+	inCard = q.MediaID != ""
+	for _, o := range q.Options {
+		opt := &sharkfinv1.QuestionOption{Id: o.ID, Label: o.Label}
+		if o.AttachmentID != "" {
+			inCard = true
+			if o.Video {
+				opt.Media = o.AttachmentID
+			} else {
+				opt.Image = o.AttachmentID
+			}
+			if !slices.Contains(req.AttachmentIds, o.AttachmentID) {
+				req.AttachmentIds = append(req.AttachmentIds, o.AttachmentID)
+			}
+		}
+		req.Options = append(req.Options, opt)
+	}
+	return req, inCard
 }
 
 // DownloadAttachment implements domain.ChatAttachmentDownloader with

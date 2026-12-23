@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Proto/wire"
 )
 
 // keyPrefix starts Sharkfin's own API keys.
@@ -55,7 +58,7 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 	}
 	var payload io.Reader
 	if body != nil {
-		raw, err := json.Marshal(body)
+		raw, err := marshalBody(body)
 		if err != nil {
 			return fmt.Errorf("marshal sharkfin request: %w", err)
 		}
@@ -93,10 +96,26 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 	if out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(respBody, out); err != nil {
+	if err := unmarshalBody(respBody, out); err != nil {
 		return fmt.Errorf("decode sharkfin response: %w", err)
 	}
 	return nil
+}
+
+// marshalBody encodes a request: Proto messages as ProtoJSON.
+func marshalBody(body any) ([]byte, error) {
+	if m, ok := body.(proto.Message); ok {
+		return wire.Marshal(m)
+	}
+	return json.Marshal(body)
+}
+
+// unmarshalBody decodes a response: Proto messages from ProtoJSON.
+func unmarshalBody(raw []byte, out any) error {
+	if m, ok := out.(proto.Message); ok {
+		return wire.Unmarshal(raw, m)
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // authorize sets the request's API key, if there is one.

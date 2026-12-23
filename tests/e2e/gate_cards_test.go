@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -189,7 +190,7 @@ func TestGateCards_AnswerFromSharkfin(t *testing.T) {
 		t.Fatalf("card = %+v, questions = %+v", card, qs)
 	}
 	ups := env.Sharkfin.Uploads()
-	if len(ups) != 1 || string(ups[0].Body) != "cut-bytes" || ups[0].Filename != "cut.mp4" || qs[0].Options[0].AttachmentID != ups[0].ID {
+	if len(ups) != 1 || string(ups[0].Body) != "cut-bytes" || ups[0].Filename != "cut.mp4" || qs[0].Options[0].Media != ups[0].ID {
 		t.Fatalf("attachment not copied: uploads = %+v, question = %+v", ups, qs[0])
 	}
 
@@ -325,6 +326,70 @@ func TestGateCards_RuleAction(t *testing.T) {
 	answer(t, sf, cards[0].QuestionMessageID, 801, "kaz", []string{"A"}, "")
 	if step := itemStep(t, c, wi); step != "stp_published" {
 		t.Fatalf("item at %s, want stp_published", step)
+	}
+}
+
+// The request has the fields Sharkfin reads: other, and image or media on
+// options, whose files are also in attachment_ids.
+func TestGateCards_WireBody(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user"))
+	wi := submitToReview(t, c, seedReviewGate(t, c, "show", nil), nil)
+	env.Sharkfin.SeedAttachment("att_still", "still.png", "image/png", []byte("png"))
+	env.Sharkfin.SeedAttachment("att_cut", "cut.mp4", "video/mp4", []byte("mp4"))
+	card := map[string]any{
+		"question": "Which?", "for": []string{"kaz"}, "allow_other": true, "other_action": "reject",
+		"options": []map[string]any{
+			{"label": "Still", "action": "approve", "transition_id": "trn_publish", "attachment_id": "att_still"},
+			{"label": "Cut", "action": "approve", "transition_id": "trn_publish", "attachment_id": "att_cut"},
+			{"label": "Neither", "action": "reject"},
+		},
+	}
+	post := func(want int) {
+		t.Helper()
+		status, raw, err := c.PostJSON("/v1/items/"+wi+"/gate-card", card, nil)
+		if err != nil || status != want {
+			t.Fatalf("gate card: status=%d err=%v body=%s", status, err, raw)
+		}
+	}
+	check := func(n int, options []any) {
+		t.Helper()
+		qs, ups := env.Sharkfin.Questions(), env.Sharkfin.Uploads()
+		if len(qs) != n || len(ups) != 2*n {
+			t.Fatalf("%d questions, %d uploads, want %d and %d", len(qs), len(ups), n, 2*n)
+		}
+		want := map[string]any{"question": "Which?", "for": []any{"kaz"}, "other": true,
+			"attachment_ids": []any{ups[2*n-2].ID, ups[2*n-1].ID}, "options": options}
+		if got := qs[n-1].Body; !reflect.DeepEqual(got, want) {
+			t.Fatalf("sent %v, want %v", got, want)
+		}
+	}
+	post(http.StatusCreated)
+	ups := env.Sharkfin.Uploads()
+	if len(ups) != 2 {
+		t.Fatalf("uploads = %+v", ups)
+	}
+	check(1, []any{
+		map[string]any{"id": "A", "label": "Still", "image": ups[0].ID},
+		map[string]any{"id": "B", "label": "Cut", "media": ups[1].ID},
+		map[string]any{"id": "C", "label": "Neither"},
+	})
+
+	// Refused inside the card: the files are shown below it.
+	env.Sharkfin.SetRefuseMedia(true)
+	post(http.StatusCreated)
+	check(2, []any{
+		map[string]any{"id": "A", "label": "Still"},
+		map[string]any{"id": "B", "label": "Cut"},
+		map[string]any{"id": "C", "label": "Neither"},
+	})
+
+	// Files of options count toward the limit; nothing is uploaded.
+	card["attachment_ids"] = slices.Repeat([]string{"att_still"}, 9)
+	post(http.StatusBadRequest)
+	if n := len(env.Sharkfin.Uploads()); n != 4 {
+		t.Fatalf("%d uploads, want 4", n)
 	}
 }
 
