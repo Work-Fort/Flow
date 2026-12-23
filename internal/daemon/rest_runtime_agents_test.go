@@ -150,6 +150,12 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 		t.Errorf("spec = %+v", cs)
 	}
 
+	// The wire form leaves default values out and may write numbers as strings.
+	e.post(hiveIdentity, 200, "/v1/runtime/agents/wire/start", `{"agent_id":"wire","wake_spec":{"state_drive":"st","cores":"3","drives":[{"id":"d"}]}}`)
+	if cs := l.created[len(l.created)-1]; cs.AgentID != "wire" || cs.Cores != 3 || cs.SecretsReadOnly {
+		t.Errorf("wire form spec = %+v", cs)
+	}
+
 	// Capacity answers carry the retry time twice.
 	l.result = &domain.WakeAgentResult{Status: domain.WakeStatusCapacityExceeded, RetryAfter: 1500 * time.Millisecond}
 	out, h := e.post(hiveIdentity, 429, "/v1/runtime/agents/full/start", `{"agent_id":"full","wake_spec":{}}`)
