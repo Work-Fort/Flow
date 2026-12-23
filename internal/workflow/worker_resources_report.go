@@ -18,9 +18,8 @@ import (
 // resourceReportTimeout bounds the questions to Nexus and Hive for one report.
 const resourceReportTimeout = 20 * time.Second
 
-// RefusedWorkerResource is a share or drive that an instance's workers would
-// use and may not.
-type RefusedWorkerResource struct {
+// WorkerResourceUse is a share or drive that an instance's workers would use.
+type WorkerResourceUse struct {
 	InstanceID   string                    `json:"instance_id"`
 	InstanceName string                    `json:"instance_name"`
 	Kind         domain.WorkerResourceKind `json:"kind"`
@@ -33,16 +32,20 @@ type RefusedWorkerResource struct {
 
 // WorkerResourceReport lists what keep_resources_in_scope refuses now.
 type WorkerResourceReport struct {
-	Refused []RefusedWorkerResource
+	Refused []WorkerResourceUse
+	// Implicit are the credential shares without an owner record that workers
+	// may use because Hive names them for a routing candidate.
+	Implicit []WorkerResourceUse
 	// Unchecked says what could not be checked, by instance ID.
 	Unchecked map[string]string
 }
 
 // CheckWorkerResources reports the shares and drives that workers of instances
 // would be refused: those that the configs and the open items name, and the
-// credential shares of the routing candidates.
+// credential shares of the routing candidates. It also reports those of the
+// latter that are allowed implicitly.
 func (s *Service) CheckWorkerResources(ctx context.Context, instances []*domain.WorkflowInstance) (*WorkerResourceReport, error) {
-	report := &WorkerResourceReport{Refused: []RefusedWorkerResource{}, Unchecked: map[string]string{}}
+	report := &WorkerResourceReport{Refused: []WorkerResourceUse{}, Implicit: []WorkerResourceUse{}, Unchecked: map[string]string{}}
 	if s.workers == nil || !s.workers.limitsResources {
 		return report, nil
 	}
@@ -73,17 +76,20 @@ func (s *Service) reportInstance(ctx context.Context, inst *domain.WorkflowInsta
 		return err
 	}
 	seen := map[domain.WorkerResourceRef]bool{}
-	check := func(ref domain.WorkerResourceRef, source string) {
+	use := func(ref domain.WorkerResourceRef, source string) WorkerResourceUse {
+		return WorkerResourceUse{InstanceID: inst.ID, InstanceName: inst.Name, Kind: ref.Kind, Name: ref.Name, Source: source}
+	}
+	check := func(resources *domain.WorkerResources, ref domain.WorkerResourceRef, source string) {
 		if ref.Name == "" || seen[ref] {
 			return
 		}
 		seen[ref] = true
 		if s.checkResourceRef(ctx, resources, ref, nodeURLOf(inst)) != nil {
-			report.Refused = append(report.Refused, RefusedWorkerResource{InstanceID: inst.ID, InstanceName: inst.Name, Kind: ref.Kind, Name: ref.Name, Source: source})
+			report.Refused = append(report.Refused, use(ref, source))
 		}
 	}
 	for _, ref := range s.namedResources(inst) {
-		check(ref, "config")
+		check(resources, ref, "config")
 	}
 
 	items, err := s.openItems(ctx, inst)
@@ -92,11 +98,19 @@ func (s *Service) reportInstance(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	for _, item := range items {
 		spec := s.workerSpec(cfg, inst, item, nil)
-		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.MasterDrive}, "item "+item.ID)
-		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.SecretsDrive}, "item "+item.ID)
+		check(resources, domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.MasterDrive}, "item "+item.ID)
+		check(resources, domain.WorkerResourceRef{Kind: domain.WorkerResourceDrive, Name: spec.SecretsDrive}, "item "+item.ID)
 	}
-	return s.candidateShares(ctx, cfg, inst, items, func(share, candidate string) {
-		check(domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share}, "candidate "+candidate)
+	implicit := map[string]bool{}
+	return s.candidateShares(ctx, cfg, inst, items, func(share string, c domain.RoutingCandidate) {
+		ref, source := domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share}, "candidate "+c.ID
+		resources := resources.WithProfileShare(profileShare(c)) // as at the start
+		if !resources.ImplicitShare(share) {
+			check(resources, ref, source)
+		} else if !implicit[share] {
+			implicit[share] = true
+			report.Implicit = append(report.Implicit, use(ref, source))
+		}
 	}, func(agent string, err error) error {
 		report.Unchecked[inst.ID] = fmt.Sprintf("the routing candidates of agent %q: %v", agent, err)
 		return nil
@@ -107,7 +121,7 @@ func (s *Service) reportInstance(ctx context.Context, inst *domain.WorkflowInsta
 // that Hive allows for the instance's workers: for its own agent and model, and
 // for those that items name. failed gets the error when Hive does not name an
 // agent's candidates; an error that it returns ends the listing.
-func (s *Service) candidateShares(ctx context.Context, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, items []*domain.WorkItem, use func(share, candidate string), failed func(agent string, err error) error) error {
+func (s *Service) candidateShares(ctx context.Context, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, items []*domain.WorkItem, use func(share string, c domain.RoutingCandidate), failed func(agent string, err error) error) error {
 	asked := map[domain.CandidateRequest]bool{}
 	// Items that name nothing themselves are covered by the empty one.
 	for _, item := range append([]*domain.WorkItem{{InstanceID: inst.ID}}, items...) {
@@ -129,7 +143,7 @@ func (s *Service) candidateShares(ctx context.Context, cfg runtimeInstanceConfig
 		}
 		for _, c := range set.Candidates {
 			if share, err := s.candidateShare(cfg, c); err == nil && share != "" {
-				use(share, c.ID)
+				use(share, c)
 			}
 		}
 	}

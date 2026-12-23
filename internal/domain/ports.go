@@ -562,6 +562,10 @@ type WorkerSpec struct {
 	// of the parent auth share, if any. A launcher returns
 	// ErrCredentialShareRefused when that folder does not exist.
 	CredentialShare string
+	// ProfileShare is the entry of Shares that Hive named for the chosen
+	// candidate, if any. Without an owner record the instance may use it all the
+	// same (see WorkerResources.WithProfileShare). Launchers ignore it.
+	ProfileShare string
 	// HiveAccounts means that the worker's account is chosen from Hive's
 	// candidates once its keys are minted (local mode). Launchers ignore it.
 	HiveAccounts bool

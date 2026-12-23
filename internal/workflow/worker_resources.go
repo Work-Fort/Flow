@@ -125,7 +125,38 @@ func (s *Service) withResources(ctx context.Context, spec domain.WorkerSpec) (do
 	if spec.Resources, err = s.workerResources(ctx, inst); err != nil {
 		return spec, fmt.Errorf("look up the instance's shares and drives: %w", err)
 	}
+	spec.Resources = spec.Resources.WithProfileShare(spec.ProfileShare)
 	return spec, nil
+}
+
+// recordImplicitShare records in the audit log that a started worker got its
+// credential share only because the Hive profile names it, once per instance and
+// share.
+func (s *Service) recordImplicitShare(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec) {
+	share := spec.ProfileShare
+	if !spec.Resources.ImplicitShare(share) {
+		return
+	}
+	s.workers.implicitShareMu.Lock()
+	defer s.workers.implicitShareMu.Unlock()
+	ctx = context.WithoutCancel(ctx)
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: spec.InstanceID, EventType: string(domain.AuditEventWorkerShareImplicitlyUsed)})
+	if err != nil { // rather twice than never
+		log.Warn("worker resources: audit history", "instance", spec.InstanceID, "err", err)
+	}
+	for _, e := range events {
+		var p struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.Name == share {
+			return
+		}
+	}
+	payload := map[string]any{"kind": domain.WorkerResourceShare, "name": share, "work_item_id": spec.WorkItemID}
+	if spec.Routing != nil {
+		payload["candidate_id"], payload["account"] = spec.Routing.CandidateID, spec.Routing.Account
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerShareImplicitlyUsed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 
 // CheckInstanceWorkerResources returns ErrPermissionDenied if inst names a share
@@ -392,7 +423,7 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 		if err != nil {
 			return nil, err
 		}
-		err = s.candidateShares(lookupCtx, cfg, inst, items, func(share, _ string) {
+		err = s.candidateShares(lookupCtx, cfg, inst, items, func(share string, _ domain.RoutingCandidate) {
 			own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
 		}, func(agent string, err error) error {
 			if errors.Is(err, domain.ErrValidation) { // its workers cannot start either

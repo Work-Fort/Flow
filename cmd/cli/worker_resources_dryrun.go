@@ -29,7 +29,7 @@ func dryRunWorkerResources(ctx context.Context, client *flowclient.APIClient, da
 	if err != nil {
 		return res, 0, err
 	}
-	res = workerResourceCheckVM{Refused: report.Refused, Shared: []workerResourceVM{}, Unowned: []workerResourceVM{}, Unchecked: []workerResourceUncheckedVM{}}
+	res = workerResourceCheckVM{Refused: report.Refused, Implicit: report.Implicit, Shared: []workerResourceVM{}, Unowned: []workerResourceVM{}, Unchecked: []workerResourceUncheckedVM{}}
 	for _, r := range resources {
 		vm := workerResourceVM{Kind: string(r.Kind), Name: r.Name, Owners: append([]domain.WorkerResourceOwner{}, r.Owners...), UpdatedBy: r.UpdatedBy}
 		switch {

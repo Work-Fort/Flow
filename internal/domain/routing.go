@@ -33,6 +33,19 @@ func ValidCredentialRef(ref string) bool {
 	return len(ref) <= 128 && credentialRefPattern.MatchString(ref)
 }
 
+// credentialShareParentPattern is the form of a parent auth share's name.
+var credentialShareParentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ValidCredentialShare reports whether share has a form in which Hive names the
+// share of an account: <credential_ref>, or <parent share>/<credential_ref>.
+func ValidCredentialShare(share string) bool {
+	parent, folder, ok := strings.Cut(share, "/")
+	if !ok {
+		return ValidCredentialRef(share)
+	}
+	return credentialShareParentPattern.MatchString(parent) && ValidCredentialRef(folder)
+}
+
 // ErrCredentialShareRefused means the chosen account's folder of the parent auth
 // share does not exist, so nobody has signed the account in yet. A share that is
 // set up wrongly is an ordinary error instead.
@@ -67,8 +80,11 @@ type RoutingCandidate struct {
 	ID               string
 	Tier             string
 	CredentialSource string
-	Allot            CandidateAllot
-	Profile          CandidateProfile
+	// CredentialShare is the exact share to mount for the candidate's account
+	// (Hive v0.104.0). It is empty for secrets, unknown sources and older Hives.
+	CredentialShare string
+	Allot           CandidateAllot
+	Profile         CandidateProfile
 	// ProfileJSON is the candidate's profile object as Hive sent it.
 	ProfileJSON json.RawMessage
 	// Raw is the whole candidate object as Hive sent it.
@@ -81,13 +97,14 @@ func (c *RoutingCandidate) UnmarshalJSON(b []byte) error {
 		ID               string          `json:"id"`
 		Tier             string          `json:"tier"`
 		CredentialSource string          `json:"credential_source"`
+		CredentialShare  string          `json:"credential_share"`
 		Allot            CandidateAllot  `json:"allot"`
 		Profile          json.RawMessage `json:"profile"`
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	*c = RoutingCandidate{ID: v.ID, Tier: v.Tier, CredentialSource: v.CredentialSource, Allot: v.Allot,
+	*c = RoutingCandidate{ID: v.ID, Tier: v.Tier, CredentialSource: v.CredentialSource, CredentialShare: v.CredentialShare, Allot: v.Allot,
 		Raw: bytes.Clone(b)}
 	if p := bytes.TrimSpace(v.Profile); len(p) > 0 && !bytes.Equal(p, []byte("null")) {
 		if err := json.Unmarshal(p, &c.Profile); err != nil {
@@ -115,9 +132,10 @@ func (c RoutingCandidate) MarshalJSON() ([]byte, error) {
 		ID               string          `json:"id"`
 		Tier             string          `json:"tier,omitempty"`
 		CredentialSource string          `json:"credential_source"`
+		CredentialShare  string          `json:"credential_share,omitempty"`
 		Allot            CandidateAllot  `json:"allot"`
 		Profile          json.RawMessage `json:"profile"`
-	}{c.ID, c.Tier, c.CredentialSource, c.Allot, profile})
+	}{c.ID, c.Tier, c.CredentialSource, c.CredentialShare, c.Allot, profile})
 }
 
 // CandidateRequest asks for the routing candidates of an agent.

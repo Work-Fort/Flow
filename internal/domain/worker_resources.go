@@ -20,6 +20,9 @@ const (
 	// AuditEventWorkerResourceScopeChanged records that an instance's
 	// keep_resources_in_scope was turned off or on again.
 	AuditEventWorkerResourceScopeChanged AuditEventType = "worker_resource_scope_changed"
+	// AuditEventWorkerShareImplicitlyUsed records the first worker of an instance
+	// that got a credential share only because its Hive profile names it.
+	AuditEventWorkerShareImplicitlyUsed AuditEventType = "worker_share_implicitly_used"
 )
 
 // WorkerResourceKind is a kind of Nexus resource that workers use.
@@ -113,6 +116,7 @@ type WorkerResources struct {
 	owned         map[WorkerResourceRef]bool // recorded resources; true: owned by the instance or its project
 	assigned      map[WorkerResourceRef]bool // recorded resources that have any owner
 	defaultShares []string
+	profileShare  string // "" for none
 }
 
 // UnlimitedWorkerResources allows everything, for an instance that turned
@@ -147,11 +151,83 @@ func (r *WorkerResources) AllowUnowned() *WorkerResources {
 	return &c
 }
 
+// WithProfileShare returns a copy of r for a worker that runs on a routing
+// candidate for which Hive named the credential share. An owner record of the
+// account decides, also one that names it with or without the parent share.
+// Without any, the share is allowed implicitly. share may be "".
+func (r *WorkerResources) WithProfileShare(share string) *WorkerResources {
+	if r == nil || !ValidCredentialShare(share) {
+		return r
+	}
+	c := *r
+	c.profileShare = share
+	return &c
+}
+
+// ImplicitShare reports whether the share is allowed only because Hive named it
+// for the worker's routing candidate.
+func (r *WorkerResources) ImplicitShare(name string) bool {
+	if r == nil || r.unlimited || name == "" || name != r.profileShare || r.checkRecordedShare(name) == nil {
+		return false
+	}
+	_, recorded := r.ownsAccount(name)
+	return !recorded
+}
+
+// ownsAccount looks for owner records of the account whose credential share is
+// share. Records of the share itself decide; without any, those that name the
+// account in the other form do.
+func (r *WorkerResources) ownsAccount(share string) (owned, recorded bool) {
+	direct := []WorkerResourceRef{{WorkerResourceShare, share}}
+	if parent, _, ok := strings.Cut(share, "/"); ok {
+		direct = append(direct, WorkerResourceRef{WorkerResourceShare, parent + "/*"})
+	}
+	for _, ref := range direct {
+		own, ok := r.owned[ref]
+		owned, recorded = owned || own, recorded || ok
+	}
+	if recorded {
+		return owned, true
+	}
+	for ref, own := range r.owned {
+		if ref.Kind == WorkerResourceShare && sameAccountShare(ref.Name, share) {
+			owned, recorded = owned || own, true
+		}
+	}
+	return owned, recorded
+}
+
+// sameAccountShare reports whether a record's name covers the account of a
+// credential share. Hive and an owner record may name the same account as
+// <parent>/<account> and as <account>, so a missing parent matches every one.
+func sameAccountShare(record, share string) bool {
+	split := func(s string) (parent, account string) {
+		if parent, account, ok := strings.Cut(s, "/"); ok {
+			return parent, account
+		}
+		return "", s
+	}
+	recParent, recAccount := split(record)
+	parent, account := split(share)
+	return (recAccount == account || recAccount == "*") && (recParent == parent || recParent == "" || parent == "")
+}
+
 // Unlimited reports whether everything is allowed.
 func (r *WorkerResources) Unlimited() bool { return r != nil && r.unlimited }
 
 // CheckShare returns ErrPermissionDenied if the instance may not use the share.
 func (r *WorkerResources) CheckShare(name string) error {
+	err := r.checkRecordedShare(name)
+	if err != nil && r != nil && name != "" && name == r.profileShare {
+		if owned, recorded := r.ownsAccount(name); owned || !recorded {
+			return nil
+		}
+	}
+	return err
+}
+
+// checkRecordedShare is CheckShare without the profile share.
+func (r *WorkerResources) checkRecordedShare(name string) error {
 	if r.Unlimited() {
 		return nil
 	}

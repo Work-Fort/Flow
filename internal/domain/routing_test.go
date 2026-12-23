@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestQuotaSelection_ResetsAt(t *testing.T) {
@@ -75,6 +78,25 @@ func TestQuotaSelection_Selected(t *testing.T) {
 	for _, raw := range []string{`1`, `["a"]`, `true`, `{"id":1}`} {
 		if err := json.Unmarshal([]byte(`{"selected":`+raw+`}`), &q); err == nil {
 			t.Errorf("selected %s accepted", raw)
+		}
+	}
+}
+
+// Flow reads the candidate as Proto defines it.
+func TestRoutingCandidate_CredentialShare(t *testing.T) {
+	for _, share := range []string{"claude-work", "workfort-auth/claude-work", ""} {
+		b, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&hivev1.RoutingCandidate{Id: "a", CredentialSource: CredentialSourceAuthShare, CredentialShare: share})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c RoutingCandidate
+		if err := json.Unmarshal(b, &c); err != nil || c.CredentialShare != share {
+			t.Errorf("%s: %+v, %v", b, c, err)
+		}
+		c.Raw = nil
+		var again RoutingCandidate
+		if b, err := json.Marshal(c); err != nil || json.Unmarshal(b, &again) != nil || again.CredentialShare != share {
+			t.Errorf("written as %s, %v", b, err)
 		}
 	}
 }

@@ -437,6 +437,89 @@ func TestWorkerResources_UpgradeRouted(t *testing.T) {
 	}
 }
 
+// Routed workers may use the credential share that Hive names, without an owner.
+// An owner record of the account decides, in whichever form it names it.
+func TestWorkerResources_ProfileShares(t *testing.T) {
+	e := newResourceEnvWithoutNexus(t)
+	var share atomic.Value
+	share.Store("workfort-auth/claude-work")
+	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerRuntimeImage(w, r) {
+			return
+		}
+		if r.URL.Path != "/v1/profiles/resolve-candidates" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"strategy":"s","candidates":[{"id":"claude-work:m","credential_source":"auth_share","credential_share":"`+share.Load().(string)+`",`+
+			`"allot":{"account":"claude-work"},"profile":{"runtime":"native","model":"m","credential_ref":"claude-work"}}]}`)
+	}))
+	t.Cleanup(hive.Close)
+	e.useNexus(t, "--hive-url", hive.URL)
+	e.limit(t)
+	routed := map[string]string{}
+	for _, name := range []string{"alpha", "beta"} {
+		routed[name] = e.post(t, "/v1/instances", instanceBody(e.prj[name], map[string]any{"repo": name}))
+	}
+	starts := func(name string) {
+		t.Helper()
+		e.starts(t, routed[name], name)
+		e.nexus.with(func() {
+			if got := e.nexus.shares[len(e.nexus.shares)-1]; !slices.Equal(got, []string{share.Load().(string)}) {
+				t.Errorf("%s: shares %v, want what Hive named", name, got)
+			}
+		})
+	}
+	audited := func(want int) {
+		t.Helper()
+		eventually(t, "audit of the first use", func() bool { return auditCount(t, e.c, "worker_share_implicitly_used", routed["alpha"]) >= want })
+		if n := auditCount(t, e.c, "worker_share_implicitly_used", routed["alpha"]); n != want {
+			t.Errorf("%d audit events, want %d", n, want)
+		}
+	}
+	type use struct {
+		InstanceID string `json:"instance_id"`
+		Name       string
+	}
+	check := func(what string, implicit, refused []use) {
+		t.Helper()
+		var got struct{ Implicit, Refused []use }
+		expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources/check", nil, &got)
+		for _, list := range [][]use{got.Implicit, got.Refused, implicit, refused} {
+			slices.SortFunc(list, func(a, b use) int { return strings.Compare(a.InstanceID, b.InstanceID) })
+		}
+		if !slices.Equal(got.Implicit, implicit) || !slices.Equal(got.Refused, refused) {
+			t.Errorf("%s: check = %+v", what, got)
+		}
+	}
+	alpha := func() use { return use{routed["alpha"], share.Load().(string)} }
+	beta := func() use { return use{routed["beta"], share.Load().(string)} }
+
+	check("no owner", []use{alpha(), beta()}, nil)
+	starts("alpha")
+	audited(1)
+	starts("alpha")
+	eventually(t, "the second start's audit", func() bool { return auditCount(t, e.c, "worker_spawned", routed["alpha"]) == 2 })
+	audited(1)
+
+	e.own(t, "share:claude-work", "instance:"+routed["beta"])
+	check("beta owns it", nil, []use{alpha()})
+	if got := e.waitFor(t, e.start(t, routed["alpha"], "alpha"), "spawn_failed"); !strings.Contains(got.Error, "no routing candidate") {
+		t.Errorf("alpha: error = %q", got.Error)
+	}
+	starts("beta")
+	if n := auditCount(t, e.c, "worker_share_implicitly_used", routed["beta"]); n != 0 {
+		t.Errorf("%d audit events for an owned share", n)
+	}
+
+	e.own(t, "share:claude-work")
+	share.Store("claude-work")
+	check("the bare name", []use{alpha(), beta()}, nil)
+	starts("alpha")
+	audited(2)
+}
+
 func spawnFailures(t *testing.T, c *harness.Client, inst string) int {
 	t.Helper()
 	return auditCount(t, c, "worker_spawn_failed", inst)

@@ -125,7 +125,7 @@ func TestWorkerResourceRoutes(t *testing.T) {
 	if err != nil || len(evs) != 2 || fmt.Sprint(evs[0].AgentID, evs[1].AgentID) != "adminlead" {
 		t.Errorf("audit = %+v, %v", evs, err)
 	}
-	if out := do("lead", 200, "GET", path+"/check", nil); !strings.Contains(out, `"refused":[]`) || !strings.Contains(out, `"unchecked":[]`) {
+	if out := do("lead", 200, "GET", path+"/check", nil); !strings.Contains(out, `"refused":[]`) || !strings.Contains(out, `"implicit":[]`) || !strings.Contains(out, `"unchecked":[]`) {
 		t.Errorf("check = %s", out)
 	}
 }
