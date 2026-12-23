@@ -117,7 +117,8 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 // subscribe streams the caller's notifications over a WebSocket: first the
 // replay (with since=0, the notifications not yet dismissed; else every
 // row after since), then a badge frame, then new rows as they come, each
-// followed by a badge frame when the caller's action count changed.
+// followed by a badge frame when the caller's action count changed. The count
+// also changes with the caller's due window and as items enter it.
 func (a *notificationAPI) subscribe(w http.ResponseWriter, r *http.Request) {
 	id, ok := flowauth.IdentityFromContext(r.Context())
 	if !ok || strings.TrimSpace(id.CanonicalName()) == "" {
@@ -181,6 +182,10 @@ type notifyStream struct {
 	caller workflow.ActionCaller
 	// badge is the last badge count sent (-1: none yet).
 	badge int
+	// windowed is set while the subscriber has a due window; dueSoon then
+	// fires when the next item enters it.
+	windowed bool
+	dueSoon  *time.Timer
 	// activity is the UnixNano time of the last message from the client.
 	activity atomic.Int64
 }
@@ -210,6 +215,8 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 	if err != nil {
 		return err
 	}
+	s.dueSoon = time.NewTimer(0)
+	defer s.dueSoon.Stop()
 	if err := s.sendBadge(ctx); err != nil {
 		return err
 	}
@@ -245,6 +252,10 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 			sent := false
 			f := s.newFilter()
 			for _, n := range batch {
+				if n.Kind == notifications.KindRefresh {
+					sent = sent || s.refreshes(n)
+					continue
+				}
 				if n.ID <= last {
 					continue
 				}
@@ -258,6 +269,10 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 				if err := s.sendBadge(ctx); err != nil {
 					return err
 				}
+			}
+		case <-s.dueSoon.C:
+			if err := s.sendBadge(ctx); err != nil {
+				return err
 			}
 		case <-ping.C:
 			if time.Since(time.Unix(0, s.activity.Load())) > s.params.pong {
@@ -321,19 +336,37 @@ func (s *notifyStream) write(ctx context.Context, frame []byte) error {
 	return s.conn.Write(wctx, websocket.MessageText, frame)
 }
 
+// refreshes reports whether n, a KindRefresh row, can change the badge.
+func (s *notifyStream) refreshes(n *domain.Notification) bool {
+	if n.RecipientPrincipal != "" {
+		return s.caller.Is(n.RecipientPrincipal)
+	}
+	return s.windowed
+}
+
 // sendBadge sends the caller's action count (as GET /v1/me/action-summary
-// counts it) when it changed. Proto has no message for the badge and ping
-// frames, so they are written as plain JSON.
+// counts it: due_soon_count when set, else total_count) when it changed, and
+// sets the timer for the next item to become due soon. Proto has no message for
+// the badge and ping frames, so they are written as plain JSON.
 func (s *notifyStream) sendBadge(ctx context.Context) error {
-	sum, err := newItemSearcher(s.api.store, s.api.svc, s.api.authz).actionSummary(ctx)
+	sum, next, err := newItemSearcher(s.api.store, s.api.svc, s.api.authz).actionSummary(ctx)
 	if err != nil {
 		return err
 	}
-	if sum.TotalCount == s.badge {
+	s.windowed = sum.DueSoonCount != nil
+	s.dueSoon.Stop()
+	if !next.IsZero() {
+		s.dueSoon.Reset(time.Until(next))
+	}
+	count := int(sum.GetTotalCount())
+	if s.windowed {
+		count = int(sum.GetDueSoonCount())
+	}
+	if count == s.badge {
 		return nil
 	}
-	s.badge = sum.TotalCount
-	return s.write(ctx, fmt.Appendf(nil, `{"type":"badge","count":%d}`, sum.TotalCount))
+	s.badge = count
+	return s.write(ctx, fmt.Appendf(nil, `{"type":"badge","count":%d}`, count))
 }
 
 // notificationFrame encodes n as a workfort.common.v1 frame.

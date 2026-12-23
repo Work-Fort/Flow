@@ -1178,6 +1178,7 @@ daemon start.
 | `list_my_work_items` | The caller's assigned items; with `agent_id`, another agent's, limited to projects where the caller has `work_item:read` |
 | `get_my_project` | The project the caller is claimed for, and its vocabulary; with `agent_id`, another agent's, if the caller has `project:read` on that project |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
+| `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
 | `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
@@ -1671,9 +1672,33 @@ its `combine` integration when the field is empty). Before publish only the
 Combine fields are set. `?needs_my_action=true&has_pr=true` lists the caller's
 inbox to join with a PR list on (`repo`, `number`).
 `GET /v1/me/action-summary` counts the caller's inbox with the same predicate:
-`{"assigned_count", "approval_count", "total_count"}`. The CLI is `flow items
-search` (`flow items inbox` for `--needs-my-action`), the MCP tool
-`search_work_items`.
+`{"assigned_count", "approval_count", "total_count"}` (a
+`workfort.flow.v1.ActionSummary`), and `due_soon_count` while the caller has a
+due window (see below). The CLI is `flow items search` (`flow items inbox` for
+`--needs-my-action`), the MCP tool `search_work_items`.
+
+### Preferences
+
+`GET` and `PATCH /v1/me/preferences` hold the caller's own preferences, the same
+for every client they sign in with. They need a sign-in and no capability. The
+bodies are the `workfort.flow.v1` types `GetMyPreferencesResponse`,
+`UpdateMyPreferencesRequest` and `UpdateMyPreferencesResponse`; the CLI is
+`flow me preferences`, and the MCP tool `get_my_preferences` reads them.
+
+```sh
+flow me preferences                            # show them
+flow me preferences --badge-due-within 24h     # PATCH {"preferences":{"badge_due_within":"86400s"}}
+flow me preferences --clear-badge-due-within   # PATCH {"clear_badge_due_within":true}
+```
+
+`badge_due_within` limits the action badge to items due within that time from
+now. Overdue items always count, and so do items whose `fields.due_at` is missing
+or not an RFC 3339 time or a date (a date means its start in UTC). `0s` counts
+only those. `GET /v1/me/action-summary` then adds `due_soon_count`, also when it
+is 0, and the badge is `due_soon_count` instead of `total_count`. Lists such as
+`?needs_my_action=true` still return every item. The window is off by default. A
+preference left out of a `PATCH` is not changed; setting and clearing the window
+in one request returns 422.
 
 `GET /v1/boards` lists the active workflow instances whose work items the
 caller may read (`work_item:read`), sorted by project and name, with their
@@ -1745,7 +1770,7 @@ ping frames, which are plain JSON (`count` is a number):
 |-------|------|
 | `{"id":"42","channel":"wi_…","title","body","urgency":"active","route":"/flow/work-items/wi_…?project_id=…","sent_at","metadata":{"work_item_id","project_id","instance_id","action","step_id"}}` | A `Notification`: an item was created, moved or (re)assigned at a step that is not terminal, and is assigned to the caller (`action` `assigned`), or waits at a gate for the approver role the caller holds and they may still decide (`approval`: `work_item:write`, not decided yet, not refused by `no_self_approval`). A gate with neither (like the dual-forge publish gate) notifies nobody. |
 | `{"type":"dismiss","channel":"wi_…","up_to_id":"42"}` | A `NotificationDismissed` (only with `dismiss=true`): the item's notifications up to `up_to_id` are done, because it moved to another step (terminal or not), was reassigned away from the caller, or the caller approved or rejected it. |
-| `{"type":"badge","count":N}` | After the replay, and whenever a frame changed it: the caller's `total_count` of `GET /v1/me/action-summary`. |
+| `{"type":"badge","count":N}` | After the replay, and whenever it changed: the caller's `due_soon_count` of `GET /v1/me/action-summary` when it is set, else `total_count`. With a due window (`badge_due_within`) it also changes when the window or an item's `due_at` does, and as time passes and an item enters the window. |
 | `{"type":"ping"}` | Every `ping_interval`; answer `{"type":"pong"}` (any message counts). Silence for `pong_timeout` closes the stream. |
 
 `channel` is the work item ID, `id` a monotonic number. On connect Flow

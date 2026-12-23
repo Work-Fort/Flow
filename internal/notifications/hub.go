@@ -16,6 +16,11 @@ import (
 // is dropped (it reconnects with since and replays them).
 const subscriptionBuffer = 256
 
+// KindRefresh marks a row that only tells streams to count the badge again. It
+// is never stored. RecipientPrincipal is the user whose preferences changed, or
+// empty when an item's due time did, which matters to users with a due window.
+const KindRefresh = "refresh"
+
 // Hub fans new notification rows out to subscribers. It is safe for
 // concurrent use; the zero value is not: use NewHub.
 type Hub struct {

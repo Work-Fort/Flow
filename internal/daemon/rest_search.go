@@ -100,15 +100,18 @@ type searchWorkItemsOutput struct {
 	Body        []byte
 }
 
-// ActionSummaryOutput is the response of GET /v1/me/action-summary.
-type ActionSummaryOutput struct {
-	Body actionSummary
+// actionSummaryOutput is a flowv1.ActionSummary as ProtoJSON.
+type actionSummaryOutput struct {
+	ContentType string `header:"Content-Type"`
+	Body        []byte
 }
 
-type actionSummary struct {
-	AssignedCount int `json:"assigned_count" doc:"Open items assigned to the caller"`
-	ApprovalCount int `json:"approval_count" doc:"Open items waiting for the caller's approval"`
-	TotalCount    int `json:"total_count" doc:"Open items needing the caller's action (each counted once)"`
+// actionSummaryBody documents flowv1.ActionSummary in the OpenAPI schema.
+type actionSummaryBody struct {
+	AssignedCount int  `json:"assigned_count" doc:"Open items assigned to the caller"`
+	ApprovalCount int  `json:"approval_count" doc:"Open items waiting for the caller's approval"`
+	TotalCount    int  `json:"total_count" doc:"Open items needing the caller's action (each counted once)"`
+	DueSoonCount  *int `json:"due_soon_count,omitempty" doc:"The items of total_count that have no due_at or are due within the caller's badge_due_within; only while they set one"`
 }
 
 func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
@@ -147,17 +150,27 @@ func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflo
 		Method:      http.MethodGet,
 		Path:        "/v1/me/action-summary",
 		Summary:     "Count the open work items needing the caller's action",
-		Description: "Uses the same predicate as GET /v1/items?needs_my_action=true.",
+		Description: "Uses the same predicate as GET /v1/items?needs_my_action=true. The action badge is due_soon_count when it is set, else total_count.",
 		Tags:        []string{"WorkItems"},
-	}, func(ctx context.Context, _ *struct{}) (*ActionSummaryOutput, error) {
+		Responses: map[string]*huma.Response{"200": {
+			Description: "workfort.flow.v1.ActionSummary as ProtoJSON",
+			Content: map[string]*huma.MediaType{"application/json": {
+				Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[actionSummaryBody](), false, "ActionSummary"),
+			}},
+		}},
+	}, func(ctx context.Context, _ *struct{}) (*actionSummaryOutput, error) {
 		if err := requireIdentity(ctx, authz); err != nil {
 			return nil, err
 		}
-		sum, err := newItemSearcher(store, svc, authz).actionSummary(ctx)
+		sum, _, err := newItemSearcher(store, svc, authz).actionSummary(ctx)
 		if err != nil {
 			return nil, mapSearchErr(err)
 		}
-		return &ActionSummaryOutput{Body: sum}, nil
+		body, err := wire.Marshal(sum)
+		if err != nil {
+			return nil, err
+		}
+		return &actionSummaryOutput{ContentType: "application/json", Body: body}, nil
 	})
 }
 
@@ -660,38 +673,68 @@ func (x *itemSearcher) actionKind(ctx context.Context, sc *searchScope, wi *doma
 	return m.kind(), nil
 }
 
-// actionSummary counts the caller's open items needing action.
-func (x *itemSearcher) actionSummary(ctx context.Context) (actionSummary, error) {
-	var sum actionSummary
+// actionSummary counts the caller's open items needing action. While the caller
+// has a due window, next is when the first item not yet due soon enters it (zero
+// when there is none).
+func (x *itemSearcher) actionSummary(ctx context.Context) (sum *flowv1.ActionSummary, next time.Time, err error) {
+	prefs, err := callerPreferences(ctx, x.store)
+	if err != nil {
+		return nil, next, err
+	}
+	matches, err := x.actionMatches(ctx)
+	if err != nil {
+		return nil, next, err
+	}
+	var assigned, approval, dueSoon int32
+	now := time.Now()
+	for _, m := range matches {
+		if m.assigned {
+			assigned++
+		}
+		if m.approval {
+			approval++
+		}
+		if prefs.BadgeDueWithin == nil {
+			continue
+		}
+		due, ok := domain.ItemDueAt(m.item.Fields)
+		enters := due.Add(-*prefs.BadgeDueWithin)
+		switch {
+		case !ok || !enters.After(now):
+			dueSoon++
+		case next.IsZero() || enters.Before(next):
+			next = enters
+		}
+	}
+	sum = &flowv1.ActionSummary{
+		AssignedCount: proto.Int32(assigned),
+		ApprovalCount: proto.Int32(approval),
+		TotalCount:    proto.Int32(int32(len(matches))),
+	}
+	if prefs.BadgeDueWithin != nil {
+		sum.DueSoonCount = proto.Int32(dueSoon)
+	}
+	return sum, next, nil
+}
+
+// actionMatches returns the caller's open items needing action.
+func (x *itemSearcher) actionMatches(ctx context.Context) ([]actionMatch, error) {
 	p := itemSearchParams{NeedsMyAction: true}
 	if err := validateSearch(&p); err != nil {
-		return sum, err
+		return nil, err
 	}
 	x.setCaller(ctx)
 	sc, err := x.resolveScope(ctx, p, true)
 	if err != nil || len(sc.ids) == 0 {
-		return sum, err
+		return nil, err
 	}
 	tpls, err := x.templates(ctx, sc)
 	if err != nil {
-		return sum, err
+		return nil, err
 	}
 	f := domain.WorkItemSearchFilter{InstanceIDs: sc.ids}
 	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
-	matches, err := x.actionItems(ctx, sc, tpls, f)
-	if err != nil {
-		return sum, err
-	}
-	for _, m := range matches {
-		if m.assigned {
-			sum.AssignedCount++
-		}
-		if m.approval {
-			sum.ApprovalCount++
-		}
-		sum.TotalCount++
-	}
-	return sum, nil
+	return x.actionItems(ctx, sc, tpls, f)
 }
 
 func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (*flowv1.WorkItemRow, error) {

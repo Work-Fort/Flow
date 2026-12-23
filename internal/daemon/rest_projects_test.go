@@ -23,7 +23,8 @@ import (
 // Only the methods exercised by registerProjectRoutes are implemented;
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
-	domain.PendingWakeStore   // unused
+	domain.PendingWakeStore // unused
+	domain.UserPreferenceStore
 	domain.PolicyStore        // unused
 	domain.HoldStore          // unused
 	domain.LocalSeedStore     // unused

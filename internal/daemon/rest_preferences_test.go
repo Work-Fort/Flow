@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"testing"
+	"time"
+
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+func sameJSON(got []byte, want string) bool {
+	var g, w any
+	return json.Unmarshal(got, &g) == nil && json.Unmarshal([]byte(want), &w) == nil && reflect.DeepEqual(g, w)
+}
+
+func TestMyPreferences(t *testing.T) {
+	e := newActionEnv(t, nil)
+	const path = "/v1/me/preferences"
+	const unset, day = `{"preferences":{}}`, `{"preferences":{"badge_due_within":"86400s"}}`
+	upper := flowauth.Identity{Subject: "sub-ann", Username: "Ann", AuthMethod: "key"}
+	for _, c := range []struct {
+		who          *flowauth.Identity
+		method, body string
+		status       int
+		want         string
+	}{
+		{nil, "GET", "", 403, ""},
+		{nil, "PATCH", day, 403, ""},
+		{&annIdentity, "GET", "", 200, unset},
+		{&annIdentity, "PATCH", day, 200, day},
+		{&annIdentity, "PATCH", `{}`, 200, day},
+		{&annIdentity, "PATCH", `{"preferences":{}}`, 200, day},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"1s"},"clear_badge_due_within":true}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"-1s"}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"315576000000s"}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"24h"}}`, 400, ""},
+		{&annIdentity, "PATCH", `nope`, 400, ""},
+		{&upper, "GET", "", 200, day},
+		{&leadIdentity, "GET", "", 200, unset},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"0s"}}`, 200, `{"preferences":{"badge_due_within":"0s"}}`},
+		{&annIdentity, "PATCH", `{"clear_badge_due_within":true}`, 200, unset},
+		{&annIdentity, "GET", "", 200, unset},
+	} {
+		status, body := e.do(c.who, c.method, path, c.body)
+		if status != c.status || c.want != "" && !sameJSON(body, c.want) {
+			t.Errorf("%s %s = %d %s, want %d %s", c.method, c.body, status, body, c.status, c.want)
+		}
+	}
+}
+
+// Ann's inbox is wi_ha_mine, wi_rev and wi_rev_both; the last two have no
+// due_at.
+func TestActionSummary_DueSoon(t *testing.T) {
+	e := newActionEnv(t, nil)
+	ctx := context.Background()
+	at := func(d time.Duration) string {
+		return fmt.Sprintf(`{"due_at":%q}`, time.Now().Add(d).Format(time.RFC3339Nano))
+	}
+	window := func(d time.Duration) *time.Duration { return &d }
+	for _, c := range []struct {
+		name   string
+		window *time.Duration
+		fields string
+		want   string
+	}{
+		{"no window", nil, at(time.Hour), ""},
+		{"outside", window(24 * time.Hour), at(25 * time.Hour), `,"due_soon_count":2`},
+		{"inside", window(24 * time.Hour), at(23 * time.Hour), `,"due_soon_count":3`},
+		{"overdue", window(24 * time.Hour), at(-72 * time.Hour), `,"due_soon_count":3`},
+		{"zero window, not due", window(0), at(time.Hour), `,"due_soon_count":2`},
+		{"zero window, overdue", window(0), at(-time.Second), `,"due_soon_count":3`},
+		{"unreadable due_at", window(time.Hour), `{"due_at":"someday"}`, `,"due_soon_count":3`},
+		{"longest window", window(1<<63 - 2), at(24 * time.Hour), `,"due_soon_count":3`},
+	} {
+		if err := e.store.SetBadgeDueWithin(ctx, "ann", c.window); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.store.PatchWorkItem(ctx, "wi_ha_mine", &domain.WorkItemPatch{Fields: json.RawMessage(c.fields)}); err != nil {
+			t.Fatal(err)
+		}
+		status, body := e.do(&annIdentity, http.MethodGet, "/v1/me/action-summary", "")
+		if want := `{"assigned_count":2,"approval_count":2,"total_count":3` + c.want + `}`; status != http.StatusOK || !sameJSON(body, want) {
+			t.Errorf("%s: %d %s, want %s", c.name, status, body, want)
+		}
+		if _, total := e.search(annIdentity, "needs_my_action=true"); total != 3 {
+			t.Errorf("%s: the list has %d items, want all 3", c.name, total)
+		}
+	}
+	// A caller with a window and no items still gets the count.
+	nobody := flowauth.Identity{Subject: "nobody", Username: "nobody", AuthMethod: "oidc"}
+	if err := e.store.SetBadgeDueWithin(ctx, "nobody", window(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.do(&nobody, http.MethodGet, "/v1/me/action-summary", ""); status != http.StatusOK ||
+		!sameJSON(body, `{"assigned_count":0,"approval_count":0,"total_count":0,"due_soon_count":0}`) {
+		t.Errorf("empty summary = %d %s", status, body)
+	}
+}
+
+// The badge follows the due window, the items' due times and the clock.
+func TestNotificationStreamDueWindow(t *testing.T) {
+	e := newNotifyEnv(t)
+	ctx := context.Background()
+	due := func(value string) {
+		t.Helper()
+		if _, err := e.ns.PatchWorkItem(ctx, "wi_ha_mine", &domain.WorkItemPatch{
+			FieldsPatch: map[string]json.RawMessage{"due_at": json.RawMessage(value)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := func(d time.Duration) string { return time.Now().Add(d).Format(`"` + time.RFC3339Nano + `"`) }
+	within := func(who string, d *time.Duration) {
+		t.Helper()
+		if err := e.ns.SetBadgeDueWithin(ctx, who, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hour := time.Hour
+	due(in(10 * hour))
+	ann := e.dial("ann", "since=0")
+	for f := ann.next(); f["type"] != "badge"; f = ann.next() {
+	}
+	n := e.badgeOf(annIdentity)
+
+	within("flow-lead", &hour) // someone else's window
+	due(in(11 * hour))         // no window yet
+	ann.quiet(100 * time.Millisecond)
+	within("ann", &hour)
+	expectBadge(t, ann.next(), n-1)
+	due(in(12 * hour))
+	ann.quiet(100 * time.Millisecond)
+	due(`null`)
+	expectBadge(t, ann.next(), n)
+
+	// The item enters the window without any change.
+	due(in(hour + 1500*time.Millisecond))
+	expectBadge(t, ann.next(), n-1)
+	ann.quiet(200 * time.Millisecond)
+	expectBadge(t, ann.next(), n)
+
+	due(in(12 * hour))
+	expectBadge(t, ann.next(), n-1)
+	fresh := e.dial("ann", "since=1000000")
+	expectBadge(t, fresh.next(), n-1)
+	within("ann", nil)
+	expectBadge(t, ann.next(), n)
+	expectBadge(t, fresh.next(), n)
+}
