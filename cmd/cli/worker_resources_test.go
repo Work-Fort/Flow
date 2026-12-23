@@ -54,7 +54,8 @@ func TestCLI_WorkerResources(t *testing.T) {
 		}
 	}
 	last = ""
-	for _, args := range []string{"set drive:a", "set drive:a --owner ins_a", "set drive:a --owner team:x", "set drive:a --owner instance:", "set a --no-owner", "set disk:a --no-owner", "set drive:a --no-owner --owner instance:x"} {
+	for _, args := range []string{"set drive:a", "set drive:a --owner ins_a", "set drive:a --owner team:x", "set drive:a --owner instance:", "set a --no-owner", "set disk:a --no-owner", "set drive:a --no-owner --owner instance:x",
+		"check -- --hive-url x", "check --dry-run x", "check --dry-run x -- --hive-url y"} {
 		if _, _, err := runCLI(t, srv.URL, tok, append([]string{"worker-resources"}, strings.Fields(args)...)...); err == nil || last != "" {
 			t.Errorf("%s: err = %v, request = %q", args, err, last)
 		}

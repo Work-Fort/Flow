@@ -163,11 +163,15 @@ func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowI
 // Candidates whose runtime has no image are skipped. Without routing spec is
 // returned as it is. A *budgetWaitError means the start has to wait for quota;
 // a *noImageError that it has to wait for an image; an error wrapping
-// ErrRuntimeUnavailable that Hive could not be asked.
+// ErrRuntimeUnavailable that Hive could not be asked, or that the import of
+// worker resources, which every start needs, is not done.
 func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, error) {
 	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, spec.WorkItemID)
 	if err != nil {
 		return spec, err
+	}
+	if s.workers.importPending.Load() && keepsResourcesInScope(inst) {
+		return spec, fmt.Errorf("the owners of worker shares and drives are not imported yet, because Nexus or Hive did not answer: %w", domain.ErrRuntimeUnavailable)
 	}
 	agent := s.routingAgent(cfg, inst, item)
 	if agent == "" {

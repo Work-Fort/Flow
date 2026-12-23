@@ -153,6 +153,7 @@ Workers may only use the Nexus shares and drives that their instance or its proj
 ```bash
 flow worker-resources list [--kind share|drive]
 flow worker-resources check                      # what workers would be refused, and what is shared or unowned
+flow worker-resources check --dry-run -- <daemon flags>   # before an upgrade: what this version of flow would refuse
 flow worker-resources set drive:<name> --owner instance:<id-or-key>
 flow worker-resources set share:<name>/<account> --owner project:<id-or-key>   # all instances of the project
 flow worker-resources set drive:<name> --no-owner

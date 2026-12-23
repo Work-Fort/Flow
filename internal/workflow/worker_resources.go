@@ -20,9 +20,16 @@ import (
 // driveLookupTimeout bounds the drive lookups for one instance config.
 const driveLookupTimeout = 5 * time.Second
 
-// importLookupTimeout bounds all drive lookups of the import, which delays
-// Flow's start.
-const importLookupTimeout = 15 * time.Second
+// importLookupTimeout bounds all questions of the import to Nexus and Hive while
+// it delays Flow's start, importRetryTimeout those of a later try.
+const (
+	importLookupTimeout = 15 * time.Second
+	importRetryTimeout  = 2 * time.Minute
+)
+
+// importRetryInterval is how often Flow tries an import again that Nexus or Hive
+// held up.
+const importRetryInterval = 30 * time.Second
 
 // importActor is recorded as who set the imported owners.
 const importActor = "flow"
@@ -227,35 +234,117 @@ func (s *Service) lookupDriveName(ctx context.Context, ref, nodeURL string) (str
 	return name, err
 }
 
-// ImportWorkerResources gives existing instances what they use, once per
-// database, so that keep_resources_in_scope can apply to them:
+// ImportWorkerResources gives existing instances what their workers use, once
+// per database, so that keep_resources_in_scope can apply to them without
+// refusing what worked before:
 //
 //   - The drives that an instance's config names now belong to that instance; if
 //     several name the same one, to each of them.
-//   - A share that the deprecated --worker-resource-projects lists belongs to the
-//     instances that name it.
-//   - What else that setting lists is recorded without an owner.
+//   - So do the shares that its config names, and the credential shares of the
+//     routing candidates of its workers. The daemon's default shares need no
+//     owner; one would take them from all other instances.
+//   - What else the deprecated --worker-resource-projects lists is recorded
+//     without an owner.
 //
-// Nobody gets what the deprecated setting refused so far.
+// Nobody gets what the deprecated setting refused so far. Drives that only work
+// items name are not imported.
 //
-// If the runtime cannot say what a drive is called, nothing is imported and the
-// next start tries again: an owner recorded under a wrong name would stay wrong.
-// That is logged and not an error, so that Flow starts without its runtime.
+// If Nexus cannot say what a drive is called, or Hive which candidates an agent
+// has, nothing is imported: a wrong or missing owner would stay. That is logged
+// and not an error, so that Flow starts without them. RetryWorkerResourceImport
+// tries again, and until then worker starts wait instead of being refused.
 func (s *Service) ImportWorkerResources(ctx context.Context) error {
 	if s.workers == nil || !s.workers.limitsResources {
 		return nil
 	}
-	flag := s.workers.defaults.ResourceProjects
-	if flag != nil {
+	if s.workers.defaults.ResourceProjects != nil {
 		log.Warn("--worker-resource-projects is deprecated; it is imported once and has no effect afterwards. Use 'flow worker-resources' and remove it")
 	}
-	if done, err := s.store.WorkerResourcesImported(ctx); err != nil || done {
+	return s.importWorkerResources(ctx, importLookupTimeout)
+}
+
+// RetryWorkerResourceImport repeats an import that Nexus or Hive held up until it
+// is done or ctx ends, and then tries the worker starts that waited for it.
+func (s *Service) RetryWorkerResourceImport(ctx context.Context) {
+	s.retryWorkerResourceImport(ctx, importRetryInterval)
+}
+
+func (s *Service) retryWorkerResourceImport(ctx context.Context, interval time.Duration) {
+	if s.workers == nil || !s.workers.importPending.Load() {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for s.workers.importPending.Load() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if err := s.importWorkerResources(ctx, importRetryTimeout); err != nil {
+			log.Error("worker shares and drives were not imported; Flow tries again", "err", err)
+		}
+	}
+	s.retryQueuedSpawns(spawnWake{all: true})
+	s.WarnRefusedWorkerResources(ctx)
+}
+
+// importHeldUpError means that Nexus or Hive could not say what an instance uses.
+type importHeldUpError struct{ err error }
+
+func (e *importHeldUpError) Error() string { return e.err.Error() }
+func (e *importHeldUpError) Unwrap() error { return e.err }
+
+func (s *Service) importWorkerResources(ctx context.Context, timeout time.Duration) error {
+	done, err := s.store.WorkerResourcesImported(ctx)
+	if err != nil {
 		return err
 	}
-	instances, err := s.loadInstances(ctx, "")
+	if done {
+		s.workers.importPending.Store(false)
+		return nil
+	}
+	list, err := s.resourcesToImport(ctx, timeout)
+	var heldUp *importHeldUpError
+	if errors.As(err, &heldUp) {
+		s.workers.importPending.Store(true)
+		log.Error("worker shares and drives were not imported, so worker starts wait; Flow tries again until Nexus and Hive answer", "err", err)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("import worker resources: %w", err)
 	}
+	imported, err := s.store.ImportWorkerResources(ctx, list)
+	if err != nil {
+		return err
+	}
+	s.workers.importPending.Store(false)
+	if !imported { // another Flow was faster
+		return nil
+	}
+	owners := map[string][]string{}
+	for _, r := range list {
+		names := []string{}
+		for _, o := range r.Owners {
+			names = append(names, o.String())
+		}
+		owners[r.String()] = names
+	}
+	log.Info("imported the owners of worker shares and drives", "resources", len(list))
+	s.recordAudit(ctx, nil, domain.AuditEvent{Type: domain.AuditEventWorkerResourcesImported, AgentID: importActor,
+		Payload: mustMarshalJSON(map[string]any{"resources": owners, "from_flag": s.workers.defaults.ResourceProjects != nil})})
+	return nil
+}
+
+// resourcesToImport returns the records that ImportWorkerResources stores. An
+// *importHeldUpError means that Nexus or Hive could not be asked.
+func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) ([]*domain.WorkerResource, error) {
+	instances, err := s.loadInstances(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	d := s.workers.defaults
+	flag := d.ResourceProjects
 	now := time.Now().UTC()
 	found := map[domain.WorkerResourceRef]*domain.WorkerResource{}
 	record := func(ref domain.WorkerResourceRef) *domain.WorkerResource {
@@ -264,9 +353,24 @@ func (s *Service) ImportWorkerResources(ctx context.Context) error {
 		}
 		return found[ref]
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, importLookupTimeout)
+	// own gives ref to inst, unless the deprecated setting refused it or every
+	// instance may use it without an owner.
+	own := func(inst *domain.WorkflowInstance, ref domain.WorkerResourceRef) {
+		listed := flag.Lists(ref, inst.ProjectID)
+		isDefault := ref.Kind == domain.WorkerResourceShare && (slices.Contains(d.Shares, ref.Name) || slices.Contains(d.RoutingShares, ref.Name))
+		if ref.Validate() != nil || strings.Contains(ref.Name, "*") || (!listed && (isDefault || flag.Limits(ref.Kind))) {
+			return
+		}
+		r := record(ref)
+		r.Owners = append(r.Owners, domain.WorkerResourceOwner{Kind: domain.WorkerResourceOwnerInstance, ID: inst.ID})
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for _, inst := range instances {
+		cfg, ok := runtimeConfig(inst)
+		if !ok {
+			continue
+		}
 		for _, ref := range s.namedResources(inst) {
 			if ref.Kind == domain.WorkerResourceDrive {
 				name, err := s.lookupDriveName(lookupCtx, ref.Name, nodeURLOf(inst))
@@ -277,40 +381,37 @@ func (s *Service) ImportWorkerResources(ctx context.Context) error {
 					continue
 				}
 				if err != nil {
-					log.Error("worker shares and drives were not imported, so workers may be refused; restart Flow when Nexus answers",
-						"instance", inst.ID, "drive", ref.Name, "err", err)
-					return nil
+					return nil, &importHeldUpError{fmt.Errorf("look up drive %q of instance %s: %w", ref.Name, inst.ID, err)}
 				}
 				ref.Name = name
 			}
-			limited := ref.Kind == domain.WorkerResourceShare || flag.Limits(ref.Kind)
-			if ref.Validate() != nil || (limited && !flag.Lists(ref, inst.ProjectID)) {
-				continue
+			own(inst, ref)
+		}
+		// Finished items count, too: the next one may name the same agent.
+		items, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
+		if err != nil {
+			return nil, err
+		}
+		err = s.candidateShares(lookupCtx, cfg, inst, items, func(share, _ string) {
+			own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
+		}, func(agent string, err error) error {
+			if errors.Is(err, domain.ErrValidation) { // its workers cannot start either
+				log.Warn("worker resources: credential shares not imported", "instance", inst.ID, "agent", agent, "err", err)
+				return nil
 			}
-			r := record(ref)
-			r.Owners = append(r.Owners, domain.WorkerResourceOwner{Kind: domain.WorkerResourceOwnerInstance, ID: inst.ID})
+			return &importHeldUpError{fmt.Errorf("resolve the routing candidates of agent %q for instance %s: %w", agent, inst.ID, err)}
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	for ref := range flag {
 		record(ref)
 	}
-	list := slices.SortedFunc(maps.Values(found), func(a, b *domain.WorkerResource) int { return cmp.Compare(a.String(), b.String()) })
-	imported, err := s.store.ImportWorkerResources(ctx, list)
-	if err != nil || !imported { // not imported: another Flow was faster
-		return err
+	for _, r := range found {
+		r.Owners = domain.SortWorkerResourceOwners(r.Owners)
 	}
-	owners := map[string][]string{}
-	for _, r := range list {
-		names := []string{}
-		for _, o := range domain.SortWorkerResourceOwners(r.Owners) {
-			names = append(names, o.String())
-		}
-		owners[r.String()] = names
-	}
-	log.Info("imported the owners of worker shares and drives", "resources", len(list))
-	s.recordAudit(ctx, nil, domain.AuditEvent{Type: domain.AuditEventWorkerResourcesImported, AgentID: importActor,
-		Payload: mustMarshalJSON(map[string]any{"resources": owners, "from_flag": flag != nil})})
-	return nil
+	return slices.SortedFunc(maps.Values(found), func(a, b *domain.WorkerResource) int { return cmp.Compare(a.String(), b.String()) }), nil
 }
 
 // ListWorkerResources returns who owns which share or drive.

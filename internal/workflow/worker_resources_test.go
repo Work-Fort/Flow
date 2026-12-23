@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/log"
 
@@ -213,6 +214,7 @@ func TestImportWorkerResources(t *testing.T) {
 		{name: "without the flag", want: []string{
 			"drive:a-secrets [instance:ins_a instance:ins_a2]", "drive:a-state [instance:ins_a instance:ins_a2]",
 			"drive:b-secrets [instance:ins_b instance:ins_thief]", "drive:b-state [instance:ins_b]", "drive:thief-state [instance:ins_thief]",
+			"share:folder/x [instance:ins_a]", "share:media [instance:ins_a]", "share:unlisted [instance:ins_a]",
 		}},
 		// The thief gets nothing that the flag refused, and neither does anyone
 		// get a drive that it did not list.
@@ -226,7 +228,7 @@ func TestImportWorkerResources(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResourceFixture(t, tc.flag)
-			f.add(t, "ins_a", "prj_a", `{"repo":"a","master_drive":"id-a","shares":["media","folder/x","unlisted"]}`)
+			f.add(t, "ins_a", "prj_a", `{"repo":"a","master_drive":"id-a","shares":["media","folder/x","unlisted","auth","all/*"]}`)
 			f.add(t, "ins_a2", "prj_a", `{"repo":"org/a"}`)
 			f.add(t, "ins_b", "prj_b", `{"repo":"b"}`)
 			f.add(t, "ins_thief", "prj_a", `{"repo":"thief","secrets_drive":"id-b"}`)
@@ -277,6 +279,183 @@ func TestImportWorkerResources_LookupFails(t *testing.T) {
 	}
 	if n := len(f.audits(t, domain.AuditEventWorkerResourcesImported)); n != 1 {
 		t.Errorf("%d audit events", n)
+	}
+}
+
+// modelResolver answers with one candidate for each agent and model, and none for
+// agents that it does not know.
+type modelResolver map[domain.CandidateRequest]string
+
+func (r modelResolver) ResolveCandidates(_ context.Context, req domain.CandidateRequest) (*domain.CandidateSet, error) {
+	switch ref := r[req]; ref {
+	case "":
+		return nil, domain.ErrNotFound
+	case "invalid":
+		return nil, domain.ErrValidation
+	default:
+		c := domain.RoutingCandidate{ID: ref + ":m", CredentialSource: domain.CredentialSourceAuthShare}
+		c.Profile.CredentialRef = ref
+		return &domain.CandidateSet{Candidates: []domain.RoutingCandidate{c}}, nil
+	}
+}
+
+// An upgrade refuses no credential share that routed workers used before it, and
+// gives nobody one that the deprecated setting refused.
+func TestImportWorkerResources_Candidates(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, flag    string
+		want, refused []string
+	}{
+		{name: "without the flag", want: []string{
+			"share:claude [instance:ins_a instance:ins_b]", "share:claude-work [instance:ins_a instance:ins_b]", "share:mapped [instance:ins_a]"}},
+		{name: "with the flag", flag: "share:claude-work=prj_a,share:claude-work=prj_b,share:claude=prj_a,share:mapped=prj_b,share:auth-b=prj_a",
+			want: []string{"share:auth-b [instance:ins_a instance:ins_items]", "share:claude [instance:ins_a]",
+				"share:claude-work [instance:ins_a instance:ins_b]", "share:mapped []"},
+			refused: []string{"ins_a mapped", "ins_b auth-b", "ins_b claude"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResourceFixture(t, tc.flag)
+			f.svc.workers.defaults.Routing = &RoutingDefaults{Resolver: &fakeResolver{set: accountCandidates("claude-work", "claude", "auth", "auth-b", "key")}}
+			const cfg = `{"worker_identity":["dev"],"master_drive":" ","shares":[]`
+			f.add(t, "ins_a", "prj_a", cfg+`,"credential_source_shares":{"key":"mapped"}}`)
+			f.add(t, "ins_b", "prj_b", cfg+`,"credential_source_shares":{"key":""}}`)
+			f.add(t, "ins_off", "prj_b", cfg+`,"routing":false}`)
+			if tc.flag != "" {
+				f.add(t, "ins_items", "prj_a", cfg+`,"credential_source_shares":{"key":"","claude":"","claude-work":""}}`)
+			}
+			if err := f.svc.ImportWorkerResources(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.owners(t); !slices.Equal(got, tc.want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			instances, _ := f.store.ListInstances(ctx, "")
+			report, err := f.svc.CheckWorkerResources(ctx, instances)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var refused []string
+			for _, r := range report.Refused {
+				refused = append(refused, r.InstanceID+" "+r.Name)
+			}
+			if slices.Sort(refused); !slices.Equal(refused, tc.refused) {
+				t.Errorf("refused %q, want %q", refused, tc.refused)
+			}
+		})
+	}
+}
+
+// Items can name another agent or model than their instance, also finished ones.
+func TestImportWorkerResources_ItemCandidates(t *testing.T) {
+	ctx := context.Background()
+	f := newResourceFixture(t, "")
+	f.svc.workers.defaults.Routing = &RoutingDefaults{Resolver: modelResolver{
+		{Agent: "a-dev", Model: "m"}: "one", {Agent: "b-dev", Model: "m"}: "two", {Agent: "b-dev", Model: "n"}: "three", {Agent: "bad-dev", Model: "m"}: "invalid",
+	}}
+	f.add(t, "ins_a", "prj_a", `{"agent_model":"m"}`)
+	for i, fields := range []string{`{"combine_repo":"a"}`, `{"combine_repo":"b"}`, `{"combine_repo":"b","agent_model":"n"}`, `{"combine_repo":"bad"}`, `{"combine_repo":"unknown"}`} {
+		if err := f.store.CreateWorkItem(ctx, &domain.WorkItem{ID: fmt.Sprint("wi_", i), InstanceID: "ins_a", Title: "w", CurrentStepID: "stp_df_done", Fields: json.RawMessage(fields)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.svc.ImportWorkerResources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"share:one [instance:ins_a]", "share:three [instance:ins_a]", "share:two [instance:ins_a]"}
+	if got := f.owners(t); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// While Hive cannot name the candidates, starts wait; the import is tried again
+// without a restart.
+func TestImportWorkerResources_HiveFails(t *testing.T) {
+	ctx := context.Background()
+	f := newResourceFixture(t, "")
+	resolver := &fakeResolver{set: accountCandidates("claude"), err: domain.ErrPermissionDenied}
+	f.svc.workers.defaults.Routing = &RoutingDefaults{Resolver: resolver}
+	f.add(t, "ins_a", "prj_a", `{"worker_identity":["dev"]}`)
+	f.add(t, "ins_off", "prj_a", `{"routing":false,"keep_resources_in_scope":false}`)
+	for _, inst := range []string{"ins_a", "ins_off"} {
+		if err := f.store.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_" + inst, InstanceID: inst, Title: "w", CurrentStepID: "stp_df_triage"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	route := func(inst string) error {
+		_, err := f.svc.routeSpec(ctx, domain.WorkerSpec{WorkItemID: "wi_" + inst, InstanceID: inst})
+		return err
+	}
+	if err := f.svc.ImportWorkerResources(ctx); err != nil {
+		t.Fatalf("Flow would not start: %v", err)
+	}
+	if done, _ := f.store.WorkerResourcesImported(ctx); done || len(f.owners(t)) != 0 {
+		t.Fatalf("imported %v", f.owners(t))
+	}
+	resolver.err = nil
+	if err := route("ins_a"); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("a start before the import: %v, want it to wait", err)
+	}
+	if err := route("ins_off"); err != nil {
+		t.Errorf("an instance that needs no owners waits: %v", err)
+	}
+	f.svc.retryWorkerResourceImport(ctx, time.Millisecond)
+	if got := f.owners(t); !slices.Equal(got, []string{"share:claude [instance:ins_a]"}) {
+		t.Errorf("imported %q", got)
+	}
+	if err := route("ins_a"); err != nil {
+		t.Errorf("a start after the import: %v", err)
+	}
+}
+
+// The dry run says what the check says after the real import, and stores nothing.
+func TestDryRunWorkerResources(t *testing.T) {
+	ctx := context.Background()
+	f := newResourceFixture(t, "share:claude=prj_a,share:old=prj_a")
+	resolver := &fakeResolver{set: accountCandidates("claude")}
+	f.svc.workers.defaults.Routing = &RoutingDefaults{Resolver: resolver}
+	f.add(t, "ins_a", "prj_a", `{"repo":"a"}`)
+	f.add(t, "ins_b", "prj_b", `{"repo":"b"}`)
+	if err := f.store.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_1", InstanceID: "ins_b", Title: "w", CurrentStepID: "stp_df_triage"}); err != nil {
+		t.Fatal(err)
+	}
+	snap := WorkerResourceSnapshot{Items: map[string][]*domain.WorkItem{}, Templates: map[string]*domain.WorkflowTemplate{}}
+	snap.Instances, _ = f.svc.loadInstances(ctx, "")
+	for _, inst := range snap.Instances {
+		snap.Items[inst.ID], _ = f.store.ListWorkItems(ctx, inst.ID, "", "", "")
+		snap.Templates[inst.TemplateID], _ = f.store.GetTemplate(ctx, inst.TemplateID)
+	}
+	dry := func() (*WorkerResourceReport, []string, error) {
+		report, list, err := DryRunWorkerResources(ctx, snap, f.l, f.svc.workers.defaults)
+		var owners []string
+		for _, r := range list {
+			owners = append(owners, fmt.Sprint(r.String(), " ", r.Owners))
+		}
+		return report, owners, err
+	}
+	report, owners, err := dry()
+	if err != nil || len(f.owners(t)) != 0 {
+		t.Fatalf("err = %v, stored %v", err, f.owners(t))
+	}
+	if err := f.svc.ImportWorkerResources(ctx); err != nil {
+		t.Fatal(err)
+	}
+	real, err := f.svc.CheckWorkerResources(ctx, snap.Instances)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(owners, f.owners(t)) || !slices.Equal(report.Refused, real.Refused) || len(real.Refused) != 1 || real.Refused[0].Name != "claude" {
+		t.Errorf("dry run: %v, %v; upgrade: %v, %v", owners, report.Refused, f.owners(t), real.Refused)
+	}
+
+	// With owners recorded already, nothing is imported.
+	snap.Imported = true
+	if report, _, err := dry(); err != nil || len(report.Refused) != 6 {
+		t.Errorf("imported before: %v, %v", report, err)
+	}
+	snap.Imported, resolver.err = false, domain.ErrRuntimeUnavailable
+	if _, _, err := dry(); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("Hive does not answer: %v", err)
 	}
 }
 
