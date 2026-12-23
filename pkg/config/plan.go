@@ -79,7 +79,14 @@ type PlanResult struct {
 	Actions []Action `json:"actions"`
 	// Unchanged lists the declared objects that already match.
 	Unchanged []ObjectRef `json:"unchanged,omitempty"`
-	Summary   Summary     `json:"summary"`
+	// NotCompared lists the declared objects whose live state could not be
+	// exported. What to do with them is unknown, so Apply refuses the plan.
+	NotCompared []SkippedObject `json:"not_compared,omitempty"`
+	// Kept lists live objects that are not declared but are not deleted
+	// either, because the export the files come from left them out (see
+	// [Config].Skipped) or because such an object uses them.
+	Kept    []ObjectRef `json:"kept,omitempty"`
+	Summary Summary     `json:"summary"`
 }
 
 // Empty reports whether the plan changes nothing.
@@ -94,8 +101,10 @@ func (p *PlanResult) HasDestructive() bool { return p.Summary.Destructive > 0 }
 //
 // Every declared kind is managed in full: a live object of a kind that
 // desired does not declare is deleted. The policy is the exception: when
-// desired.Policy is nil it is left alone. Built-in templates are never part
-// of a plan; declaring one is an error.
+// desired.Policy is nil it is left alone. So are the objects that an export
+// left out (see [Config].Skipped): those that desired lists as skipped are
+// kept, and those that live lists are reported, not created. Built-in templates
+// are never part of a plan; declaring one is an error.
 func Plan(desired, live *Config) (*PlanResult, error) {
 	if desired == nil {
 		desired = &Config{}
@@ -124,6 +133,7 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 	}
 
 	res := &PlanResult{Actions: []Action{}}
+	keep, notCompared := keptObjects(d, l), notComparedObjects(d, l)
 	var deletes [][]Action
 	for _, kind := range Kinds {
 		dObjs, lObjs, err := objectsOf(kind, d, l)
@@ -134,7 +144,13 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 		for _, key := range sortedKeys(mergeKeys(dObjs, lObjs)) {
 			dv, inD := dObjs[key]
 			lv, inL := lObjs[key]
+			ref := ObjectRef{Kind: kind, Key: key}
+			reason, unknown := notCompared[ref]
 			switch {
+			case inD && !inL && unknown:
+				res.NotCompared = append(res.NotCompared, SkippedObject{Kind: kind, Key: key, Reason: reason})
+			case !inD && inL && keep[ref]:
+				res.Kept = append(res.Kept, ref)
 			case inD && !inL:
 				res.Actions = append(res.Actions, Action{Kind: kind, Key: key, Op: OpCreate, Desired: dv.obj})
 			case !inD && inL:
@@ -142,7 +158,7 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 			default:
 				changes := diffValues("", lv.canon, dv.canon)
 				if len(changes) == 0 {
-					res.Unchanged = append(res.Unchanged, ObjectRef{Kind: kind, Key: key})
+					res.Unchanged = append(res.Unchanged, ref)
 					continue
 				}
 				a := Action{Kind: kind, Key: key, Op: OpUpdate, Changes: changes, Desired: dv.obj, Live: lv.obj}
@@ -174,6 +190,48 @@ func Plan(desired, live *Config) (*PlanResult, error) {
 	}
 	res.Summary.Unchanged = len(res.Unchanged)
 	return res, nil
+}
+
+// keptObjects are the live objects that must not be deleted although desired
+// may not declare them: those it lists as skipped, and what they refer to.
+func keptObjects(desired, live *Config) map[ObjectRef]bool {
+	keep := map[ObjectRef]bool{}
+	for _, s := range desired.Skipped {
+		keep[ObjectRef{s.Kind, s.Key}] = true
+	}
+	for _, in := range live.Instances {
+		if keep[ObjectRef{KindInstance, in.Key}] {
+			keep[ObjectRef{KindTemplate, in.Template}] = true
+			keep[ObjectRef{KindProject, in.Project}] = true
+		}
+	}
+	for _, p := range live.Projects {
+		if keep[ObjectRef{KindProject, p.Key}] {
+			keep[ObjectRef{KindTemplate, p.Template}] = true
+			keep[ObjectRef{KindVocabulary, p.Vocabulary}] = true
+		}
+	}
+	return keep
+}
+
+// notComparedObjects are the objects that exist, or may exist, although live
+// does not have them, and why: those live lists as skipped, and the declared
+// projects of such instances, which the caller may not be able to read.
+func notComparedObjects(desired, live *Config) map[ObjectRef]string {
+	out := map[ObjectRef]string{}
+	for _, s := range live.Skipped {
+		out[ObjectRef{s.Kind, s.Key}] = s.Reason
+	}
+	for _, in := range desired.Instances {
+		ref := ObjectRef{KindProject, in.Project}
+		if _, skipped := out[ObjectRef{KindInstance, in.Key}]; !skipped || in.Project == "" {
+			continue
+		}
+		if _, known := out[ref]; !known {
+			out[ref] = fmt.Sprintf("not in the live configuration, but instance %q could not be exported, so the project may exist and not be readable", in.Key)
+		}
+	}
+	return out
 }
 
 // orderRuleTargets moves the creates and updates of instances that rules

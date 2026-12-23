@@ -24,7 +24,9 @@ type fakeReader struct {
 	instances []client.Instance
 	policy    *client.Policy
 	policyErr error
-	gets      []string
+	// hidden projects exist but the caller may not read them.
+	hidden map[string]bool
+	gets   []string
 }
 
 func (f *fakeReader) ListProjects(context.Context) ([]client.Project, error) { return f.projects, nil }
@@ -47,6 +49,19 @@ func (f *fakeReader) GetTemplate(_ context.Context, id string) (*client.Template
 	}
 	return nil, &client.APIError{StatusCode: http.StatusNotFound}
 }
+
+func (f *fakeReader) GetProject(_ context.Context, id string) (*client.Project, error) {
+	if f.hidden[id] {
+		return nil, &client.APIError{StatusCode: http.StatusForbidden}
+	}
+	for i := range f.projects {
+		if f.projects[i].ID == id || f.projects[i].Key == id {
+			return &f.projects[i], nil
+		}
+	}
+	return nil, &client.APIError{StatusCode: http.StatusNotFound}
+}
+
 func (f *fakeReader) GetInstance(_ context.Context, id string) (*client.Instance, error) {
 	for i := range f.instances {
 		if f.instances[i].ID == id {

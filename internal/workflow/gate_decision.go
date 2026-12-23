@@ -4,6 +4,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -35,6 +36,11 @@ func (s *Service) checkRejection(ctx context.Context, tmpl *domain.WorkflowTempl
 	rejecter := firstNonEmpty(req.CallerID, req.AgentID)
 	if err := s.checkGateRole(ctx, step, req.AuthMethod, req.Groups, rejecter); err != nil {
 		return nil, err
+	}
+
+	if step.Approval != nil && step.Approval.RejectionStepID != "" && !tmpl.HasStep(step.Approval.RejectionStepID) {
+		return nil, fmt.Errorf("%w: gate %q of template %q rejects to %s; set the gate's rejection step to a step of that template, then reject again",
+			domain.ErrForeignStep, step.Key, tmpl.Name, step.Approval.RejectionStepID)
 	}
 
 	var rejTr *domain.Transition
@@ -110,13 +116,14 @@ func (s *Service) GateDecisions(ctx context.Context, itemID string, approve Appr
 
 // decisionAllowed turns the refusals of checkApproval and checkRejection into
 // false: a denied role or guard, a guard that cannot be evaluated for the item,
-// and an agent Hive does not know. Other errors stay errors.
+// a rejection step of another template, and an agent Hive does not know. Other errors stay errors.
 func decisionAllowed(err error) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, domain.ErrPermissionDenied), errors.Is(err, domain.ErrGuardDenied),
-		errors.Is(err, domain.ErrInvalidGuard), errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrGateSubjectRefused):
+		errors.Is(err, domain.ErrInvalidGuard), errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrGateSubjectRefused),
+		errors.Is(err, domain.ErrForeignStep):
 		return false, nil
 	}
 	return false, err

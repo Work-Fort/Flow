@@ -439,6 +439,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 				}
 			}
 		}
+		if err := domain.ValidateTemplateRefs(existing); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		if err := domain.ValidateReleaseHooks(existing); err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}

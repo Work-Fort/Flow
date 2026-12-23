@@ -144,3 +144,63 @@ func TestConfigAsCode_ExportPlanRoundTrip(t *testing.T) {
 		t.Errorf("template changed by read-only commands: before=%v after=%v", before["updated_at"], after["updated_at"])
 	}
 }
+
+// TestConfigAsCode_ExportSkipsUnreadableProject exports as a caller who may
+// read an instance but not its project: the instance is left out with a
+// warning and exit status 1, and no plan of that export deletes it.
+func TestConfigAsCode_ExportSkipsUnreadableProject(t *testing.T) {
+	env := harness.NewEnv(t, harness.WithEnvPolicyFile(writePolicy(t, `{
+		"flow": [
+			{"project": "*", "principals": ["lead", "limited"], "capabilities": ["project:write", "template:read", "template:write",
+				"instance:read", "instance:write", "vocabulary:read"]},
+			{"project": "*", "principals": ["lead"], "capabilities": ["project:read"]}
+		]
+	}`)))
+	defer env.Cleanup(t)
+	token := func(name string) string { return env.Daemon.SignJWT("id-"+name, name, name, "service") }
+	lead := harness.NewClient(env.Daemon.BaseURL(), token("lead"))
+	expect(t, lead, http.StatusCreated, "POST", "/v1/projects", map[string]any{"name": "Secret", "key": "secret", "channel_name": "#secret"}, nil)
+	expect(t, lead, http.StatusCreated, "POST", "/v1/instances", map[string]any{"name": "Secret queue", "key": "secret-queue", "template_id": "access-request", "project_id": "secret", "team_id": "t"}, nil)
+	expect(t, lead, http.StatusCreated, "POST", "/v1/instances", map[string]any{"name": "Open queue", "key": "open-queue", "template_id": "access-request", "team_id": "t"}, nil)
+
+	dir := t.TempDir()
+	run := func(user string, wantCode int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(env.Daemon.Binary(), args...)
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "FLOW_") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, "FLOW_URL="+env.Daemon.BaseURL(), "FLOW_TOKEN="+token(user), "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir)
+		cmd.Dir = dir
+		out, _ := cmd.CombinedOutput()
+		if code := cmd.ProcessState.ExitCode(); code != wantCode {
+			t.Fatalf("%s: flow %v: exit %d, want %d; output:\n%s", user, args, code, wantCode, out)
+		}
+		return string(out)
+	}
+
+	partial, full := filepath.Join(dir, "partial.yaml"), filepath.Join(dir, "full.yaml")
+	out := run("limited", 1, "config", "export", "--skip-policy", "--out", partial)
+	if !strings.Contains(out, `instance "secret-queue": project not readable (needs project:read)`) || !strings.Contains(out, "incomplete") {
+		t.Errorf("export output:\n%s", out)
+	}
+	data, err := os.ReadFile(partial)
+	if err != nil || !strings.Contains(string(data), "key: open-queue") {
+		t.Fatalf("the rest was not exported (%v):\n%s", err, data)
+	}
+	run("limited", 0, "config", "plan", "-f", partial, "--detailed-exitcode")
+	if out := run("lead", 0, "config", "plan", "-f", partial, "--detailed-exitcode"); !strings.Contains(out, `= keep instance "secret-queue"`) {
+		t.Errorf("plan by a caller who may read everything:\n%s", out)
+	}
+
+	// Files that declare the instance can't be compared, and nothing is applied.
+	run("lead", 0, "config", "export", "--skip-policy", "--out", full)
+	if out := run("limited", 1, "config", "plan", "-f", full); !strings.Contains(out, `! not compared: instance "secret-queue"`) || strings.Contains(out, "+ create") {
+		t.Errorf("plan of the full export:\n%s", out)
+	}
+	if out := run("limited", 1, "config", "apply", "-f", full, "--yes"); !strings.Contains(out, "nothing was changed") {
+		t.Errorf("apply of the full export:\n%s", out)
+	}
+}

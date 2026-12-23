@@ -313,6 +313,17 @@ func (b *builder) addDoc(file string, doc *Config, node *yaml.Node) {
 			b.cfg.Instances = append(b.cfg.Instances, in)
 		}
 	}
+	for i, sk := range doc.Skipped {
+		s := src("skipped", i)
+		switch {
+		case !slices.Contains(Kinds, sk.Kind):
+			b.fail(s, "", "", "skipped[%d]: unknown kind %q", i, sk.Kind)
+		case sk.Key == "":
+			b.fail(s, "", "", "skipped[%d]: key is required", i)
+		default:
+			b.cfg.Skipped = append(b.cfg.Skipped, sk)
+		}
+	}
 	if doc.Policy != nil {
 		s := Source{File: file, Line: fieldLine(node, "policy")}
 		if b.policy != nil {
@@ -361,6 +372,17 @@ func (b *builder) finish() (*Loaded, error) {
 	projects := map[string]bool{}
 	for _, p := range c.Projects {
 		projects[p.Key] = true
+	}
+	// Skipped objects exist in Flow, so others may refer to them.
+	for _, sk := range c.Skipped {
+		switch sk.Kind {
+		case KindVocabulary:
+			vocabs[sk.Key] = true
+		case KindTemplate:
+			templates[sk.Key] = true
+		case KindProject:
+			projects[sk.Key] = true
+		}
 	}
 
 	for _, v := range c.Vocabularies {
