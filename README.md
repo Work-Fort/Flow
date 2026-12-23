@@ -1158,7 +1158,7 @@ flow items gate-card <item-id> --for kaz --item-attachment latest_video
 ```
 
 Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
-(`webhook:receive`). Flow applies it as the responder's approval or rejection:
+(needs [`webhook:receive:sharkfin`](#webhook-permissions)). Flow applies it as the responder's approval or rejection:
 the gate's guards, approver role and self-approval checks apply to the
 responder, so a card does not let an agent past a gate whose transitions keep it
 out. While a policy is active, a card without `for` counts only answers from people and
@@ -2051,6 +2051,20 @@ assumed.
 With no policy file, no revision and no bootstrap admin, policy is inactive:
 authenticated callers have full access, as before, unless `--require-policy` is set.
 
+### Webhook permissions
+
+While a policy is active, each source needs its own capability to deliver webhooks, in a rule for all projects
+(`"project": "*"`). A source with only its own capability cannot send events to another source's route.
+
+| Route | Capability |
+| --- | --- |
+| `POST /v1/webhooks/sharkfin` | `webhook:receive:sharkfin` |
+| `POST /v1/webhooks/combine` | `webhook:receive:combine` |
+
+Plain `webhook:receive` is deprecated. For now the Sharkfin route still accepts it, and logs a warning once per
+caller; the Combine route does not. A policy created from an older seed file lists the capabilities of `admin`
+identities one by one, so add the new ones there if such an identity delivers webhooks.
+
 ### Shared policy API
 
 Flow serves discovery and reading of `workfort.policy.v1`, the policy API that all WorkFort services share, under
@@ -2062,8 +2076,9 @@ Flow serves discovery and reading of `workfort.policy.v1`, the policy API that a
 | `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may replace it |
 | `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it |
 
-Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`, and
-`flow:runtime_agents:write` for `runtime:agents:write`. Rules still use today's names, which are listed as `aliases`.
+Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
+`flow:runtime_agents:write` for `runtime:agents:write` and `flow:webhook_receive:combine` for
+`webhook:receive:combine`. Rules still use today's names, which are listed as `aliases`.
 
 - `*` stays `*` in a rule for all projects. In any other rule it becomes one grant per ordinary permission with the
   rule's `project` as scope, never a privileged one. Permissions that no project can narrow, such as `template:read`,

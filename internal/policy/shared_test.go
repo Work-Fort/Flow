@@ -25,8 +25,13 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 		}
 		alias := c.GetAliases()[0]
 		want := "flow:" + alias
-		if alias == CapRuntimeAgentsWrite {
+		switch alias {
+		case CapRuntimeAgentsWrite:
 			want = "flow:runtime_agents:write"
+		case CapWebhookReceiveSharkfin:
+			want = "flow:webhook_receive:sharkfin"
+		case CapWebhookReceiveCombine:
+			want = "flow:webhook_receive:combine"
 		}
 		if c.GetName() != want || strings.Count(want, ":") != 2 || names[want] {
 			t.Errorf("name of %s = %q, want %q once", alias, c.GetName(), want)
@@ -59,7 +64,8 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	slices.Sort(global)
 	if want := []string{
 		CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage, CapProviderRead, CapRuntimeAgentsWrite,
-		"template:read", "template:write", "vocabulary:read", CapVocabularyWrite, "webhook:receive",
+		"template:read", "template:write", "vocabulary:read", CapVocabularyWrite,
+		CapWebhookReceive, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin,
 	}; !slices.Equal(global, want) {
 		t.Errorf("without a scope key = %q, want %q", global, want)
 	}

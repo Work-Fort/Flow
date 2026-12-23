@@ -37,7 +37,7 @@ func TestTesterGuards_GateCardGrant(t *testing.T) {
 	}, &inst)
 	instID := inst.ID
 	expect(t, boss, http.StatusOK, "POST", "/v1/policy/import", map[string]any{"flow": []any{
-		map[string]any{"project": "*", "principals": []string{"sharkfin"}, "capabilities": []string{"webhook:receive"}},
+		map[string]any{"project": "*", "principals": []string{"sharkfin"}, "capabilities": []string{"webhook:receive:sharkfin"}},
 		map[string]any{"project": "show", "principals": []string{"kaz"}, "capabilities": []string{"work_item:write"}},
 		map[string]any{"project": "show", "principals": []string{"viewer"}, "capabilities": []string{"work_item:read"}},
 	}}, nil)

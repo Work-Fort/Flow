@@ -60,7 +60,9 @@ var sharedCapabilities = []sharedCapability{
 	{CapAgentControlRelease, "Holds", "Release holds", "Let held workers and agents go on. Only people can use it.", false, true},
 	{CapAgentControlDelegate, "Holds", "Hold and release for a person", "Lets a service hold and release on behalf of a person that it names, who must be allowed to do it.", true, true},
 
-	{"webhook:receive", "Integrations", "Send events to Flow", "Deliver webhooks to Flow. For the services that Flow listens to.", false, false},
+	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", false, false},
+	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", false, false},
+	{CapWebhookReceive, "Integrations", "Send Sharkfin events (deprecated)", "The old permission for Sharkfin's webhooks. Give the one for Sharkfin events instead.", false, false},
 	{CapProviderRead, "Integrations", "Read agent providers", "See the agent providers and network settings of a local install, without their secrets.", false, false},
 	{CapProviderManage, "Integrations", "Manage agent providers", "Change the agent providers and network settings of a local install, and their secrets.", true, false},
 
@@ -76,7 +78,9 @@ var sharedCapabilities = []sharedCapability{
 // with the service in front.
 var sharedNames = map[string]string{
 	// Shared names have exactly three parts.
-	CapRuntimeAgentsWrite: "flow:runtime_agents:write",
+	CapRuntimeAgentsWrite:     "flow:runtime_agents:write",
+	CapWebhookReceiveSharkfin: "flow:webhook_receive:sharkfin",
+	CapWebhookReceiveCombine:  "flow:webhook_receive:combine",
 }
 
 var sharedByCapability = func() map[string]sharedCapability {

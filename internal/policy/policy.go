@@ -40,7 +40,11 @@ var KnownCapabilities = map[string]struct{}{
 	// CapVocabularyWrite allows creating, changing and deleting vocabularies.
 	CapVocabularyWrite: {},
 	"audit:read":       {},
-	"webhook:receive":  {},
+	// Webhooks: each source has its own capability, so that one source cannot
+	// send events in the name of another.
+	CapWebhookReceive:         {},
+	CapWebhookReceiveSharkfin: {},
+	CapWebhookReceiveCombine:  {},
 	// forge:merge gates transitions carrying a merge_pr hook (server-side
 	// merge of Flow-opened PRs with Flow's GitHub credentials).
 	"forge:merge": {},
@@ -68,6 +72,15 @@ var KnownCapabilities = map[string]struct{}{
 
 // CapVocabularyWrite allows creating, changing and deleting vocabularies.
 const CapVocabularyWrite = "vocabulary:write"
+
+// Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
+const (
+	// CapWebhookReceive is deprecated: only the Sharkfin route still accepts it,
+	// in place of CapWebhookReceiveSharkfin.
+	CapWebhookReceive         = "webhook:receive"
+	CapWebhookReceiveSharkfin = "webhook:receive:sharkfin"
+	CapWebhookReceiveCombine  = "webhook:receive:combine"
+)
 
 // Capabilities for schedules and agent wakes.
 const (
