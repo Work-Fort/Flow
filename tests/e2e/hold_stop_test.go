@@ -49,13 +49,7 @@ func TestHolds_PausedUnconfirmedReleaseWaitsForVMStop(t *testing.T) {
 		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
 	}
 	moveItem(t, c, item.ID, "trn_df_start")
-	eventually(t, "the worker VM", func() bool { a, _, _ := nexus.snapshot(); return len(a) == 1 })
-	var vmID string
-	nexus.with(func() {
-		for name := range nexus.vms {
-			vmID = name
-		}
-	})
+	vmID := nexus.workerVM(t)
 
 	h := decodeHold(t, expectStatus(t, env, "hold", person, "POST", "/v1/holds",
 		map[string]any{"target_kind": "worker", "target_id": "wkr_" + item.ID, "reason": "look"}, http.StatusCreated))
@@ -159,13 +153,7 @@ func TestHolds_PausedUnconfirmedReleaseVMReadFallback(t *testing.T) {
 		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
 	}
 	moveItem(t, c, item.ID, "trn_df_start")
-	eventually(t, "the worker VM", func() bool { a, _, _ := nexus.snapshot(); return len(a) == 1 })
-	var vmID string
-	nexus.with(func() {
-		for name := range nexus.vms {
-			vmID = name
-		}
-	})
+	vmID := nexus.workerVM(t)
 
 	h := decodeHold(t, expectStatus(t, env, "hold", person, "POST", "/v1/holds",
 		map[string]any{"target_kind": "worker", "target_id": "wkr_" + item.ID, "reason": "look"}, http.StatusCreated))

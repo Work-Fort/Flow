@@ -29,6 +29,7 @@ type holdNexus struct {
 	holds    []map[string]any
 	releases []map[string]any
 	block    chan struct{} // when set, hold calls wait on it
+	creating chan struct{} // when set, VM creates wait on it before they answer
 }
 
 func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +51,9 @@ func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if bytes.Contains(body, []byte("NEXUS_VM_ID")) {
 			http.Error(w, "NEXUS_VM_ID is reserved", http.StatusUnprocessableEntity)
 			return
+		}
+		if n.creating != nil {
+			<-n.creating
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		n.vmNexus.ServeHTTP(w, r)
@@ -80,6 +84,21 @@ func (n *holdNexus) snapshot() (attempts []string, holds, releases []map[string]
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return append([]string(nil), n.attempts...), append([]map[string]any(nil), n.holds...), append([]map[string]any(nil), n.releases...)
+}
+
+// workerVM waits for the first worker VM and returns its ID. An attempt alone
+// is not enough: it is recorded before the VM exists.
+func (n *holdNexus) workerVM(t *testing.T) (id string) {
+	t.Helper()
+	eventually(t, "the worker VM", func() bool {
+		n.with(func() {
+			for name := range n.vms {
+				id = name
+			}
+		})
+		return id != ""
+	})
+	return id
 }
 
 type holdView struct {
@@ -126,7 +145,7 @@ func TestHolds_DeliverToWorker(t *testing.T) {
 		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
 	}
 	moveItem(t, c, item.ID, "trn_df_start")
-	eventually(t, "the worker VM", func() bool { a, _, _ := nexus.snapshot(); return len(a) == 1 })
+	vmID := nexus.workerVM(t)
 	attempts, _, _ := nexus.snapshot()
 	nexus.mu.Lock()
 	labels := nexus.labels[0]
@@ -134,12 +153,6 @@ func TestHolds_DeliverToWorker(t *testing.T) {
 	if want := map[string]string{"flow.item": item.ID, "flow.instance": inst.ID}; !maps.Equal(labels, want) {
 		t.Errorf("worker VM labels = %v, want %v", labels, want)
 	}
-	vmID := "flow-worker-" + item.ID
-	nexus.with(func() {
-		for name := range nexus.vms {
-			vmID = name
-		}
-	})
 	target := "worker:wkr_" + item.ID
 	attempt := map[string]any{"worker": map[string]any{"spawn_attempt_id": attempts[0], "vm_id": vmID}}
 
@@ -229,6 +242,56 @@ func TestHolds_DeliverToWorker(t *testing.T) {
 	if _, _, rel := nexus.snapshot(); rel[0]["resume"] == true || rel[0]["generation"] != float64(1) {
 		t.Errorf("nexus release = %v", rel[0])
 	}
+}
+
+// TestHolds_PlacedBeforeVMExists: a hold placed while Nexus still creates the
+// worker's VM is delivered once the VM exists, and its release releases it.
+func TestHolds_PlacedBeforeVMExists(t *testing.T) {
+	nexus := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}, creating: make(chan struct{})}
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	create := sync.OnceFunc(func() { close(nexus.creating) })
+	t.Cleanup(create) // or srv.Close would wait forever
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--worker-spawn-grace", "0s", "--github-events-interval", "0", "--hold-confirm-window", "1h"))
+	t.Cleanup(func() { env.Cleanup(t) })
+	person := env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")
+	c := harness.NewClient(env.Daemon.BaseURL(), person)
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "key": "app", "name": "App",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"flow-dev"}}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "Hold me early"}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start")
+	eventually(t, "the VM create", func() bool { a, _, _ := nexus.snapshot(); return len(a) == 1 })
+	h := decodeHold(t, expectStatus(t, env, "hold", person, "POST", "/v1/holds",
+		map[string]any{"target_kind": "worker", "target_id": "wkr_" + item.ID, "reason": "early"}, http.StatusCreated))
+	if _, holds, _ := nexus.snapshot(); len(holds) != 0 {
+		t.Fatalf("nexus holds before the VM exists = %v", holds)
+	}
+
+	create()
+	eventually(t, "the VM delivery", func() bool {
+		var v holdView
+		_ = json.Unmarshal(expectStatus(t, env, "read", person, "GET", "/v1/holds/"+h.HoldID, nil, http.StatusOK), &v)
+		return v.VM.Status == "held" && v.VM.VMHoldGeneration == 1
+	})
+	if _, holds, _ := nexus.snapshot(); len(holds) != 1 || holds[0]["hold_id"] != h.HoldID {
+		t.Fatalf("nexus holds = %v, want %s once", holds, h.HoldID)
+	}
+	expectStatus(t, env, "release", person, "POST", "/v1/holds/"+h.HoldID+"/release", map[string]any{"generation": h.Generation}, http.StatusOK)
+	eventually(t, "the Nexus release", func() bool { _, _, rel := nexus.snapshot(); return len(rel) == 1 })
 }
 
 // TestHolds_PersistentRunner covers a persistent agent's runner: its

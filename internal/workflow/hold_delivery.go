@@ -187,7 +187,8 @@ func withSpawnAttempt(spec domain.WorkerSpec) domain.WorkerSpec {
 }
 
 // recordWorkerAttempt makes a started worker's attempt the current one of its
-// hold target. An adopted worker keeps the attempt it was started with.
+// hold target, and delivers a hold placed while the VM was being created. An
+// adopted worker keeps the attempt it was started with.
 func (s *Service) recordWorkerAttempt(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, adopted bool) {
 	if adopted || spec.SpawnAttemptID == "" {
 		return
@@ -198,7 +199,65 @@ func (s *Service) recordWorkerAttempt(ctx context.Context, spec domain.WorkerSpe
 	}
 	if err := s.store.PutHoldAttempt(ctx, a); err != nil {
 		log.Warn("hold: record worker attempt", "work_item", spec.WorkItemID, "err", err)
+		return
 	}
+	open, err := s.ActiveHold(ctx, a.TargetKind, a.TargetID)
+	if err != nil {
+		log.Warn("hold: open hold not read; the new VM is not held in Nexus", "work_item", spec.WorkItemID, "vm", h.VMID, "err", err)
+		return
+	}
+	if open == nil {
+		return
+	}
+	if moved, ok := s.moveHoldToAttempt(ctx, open, &a); ok {
+		go s.deliverHold(moved)
+	}
+}
+
+// moveHoldToAttempt makes an open worker hold name the target's current
+// attempt cur, and reports whether it changed the hold; the caller then
+// delivers it. A hold can miss its VM because Flow knows a VM only once Nexus
+// created it. The spawn stores the attempt and then looks for a hold; a new
+// hold is stored and then looks for the attempt. So one of them always sees
+// the other, and if both do, only one changes the hold.
+//
+// What the previous attempt's runner or VM reported says nothing about the
+// new VM, so it is dropped. A hold of origin "nexus" stays with its own VM.
+func (s *Service) moveHoldToAttempt(ctx context.Context, h *domain.Hold, cur *domain.HoldAttempt) (*domain.Hold, bool) {
+	key := cur.Key()
+	if h.TargetKind != domain.HoldTargetWorker || h.Origin == domain.HoldOriginNexus || key == "" || h.AttemptID == key {
+		return h, false
+	}
+	var previous string
+	moved := false
+	updated, err := s.store.UpdateHold(ctx, h.ID, h.Generation, func(h *domain.Hold) (bool, error) {
+		previous, moved = h.State, h.AttemptID != key
+		if !moved {
+			return false, nil
+		}
+		h.AttemptID, h.UpdatedAt = key, time.Now()
+		h.Runner, h.VM = domain.HoldDelivery{}, domain.HoldDelivery{}
+		switch h.State {
+		case domain.HoldHolding, domain.HoldQuiesced, domain.HoldPausedUnconfirmed:
+			h.State = domain.HoldAccepted
+		}
+		return true, nil
+	})
+	var conflict *domain.HoldConflictError
+	if errors.As(err, &conflict) {
+		return h, false // released meanwhile: nothing to deliver
+	}
+	if err != nil {
+		log.Warn("hold: not moved to the worker's new VM; Nexus does not hold it", "hold", h.ID, "vm", cur.VMID, "err", err)
+		return h, false
+	}
+	if !moved {
+		return updated, false
+	}
+	if updated.State != previous {
+		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldUpdated, updated, domain.HoldActor{}, domain.HoldActor{}, previous), updated)
+	}
+	return updated, true
 }
 
 // RecordRunnerIncarnation records the runner incarnation a persistent agent
@@ -294,6 +353,11 @@ func (s *Service) ApplyRunnerAck(ctx context.Context, ack RunnerAck) (*domain.Ho
 	if cur.Key() == "" || ack.Attempt != cur.Key() {
 		return nil, &domain.HoldConflictError{Code: domain.HoldConflictAttemptMismatch, Hold: h}
 	}
+	// Before the ack counts, or moving the hold later would drop it.
+	if moved, ok := s.moveHoldToAttempt(ctx, h, cur); ok {
+		h = moved
+		go s.deliverHold(moved)
+	}
 	previous := h.State
 	updated, err := s.store.UpdateHold(ctx, h.ID, ack.Generation, func(h *domain.Hold) (bool, error) {
 		return domain.ApplyRunnerStatus(h, ack.Status, ack.Reason, ack.Detail, time.Now())
@@ -310,7 +374,7 @@ func (s *Service) ApplyRunnerAck(ctx context.Context, ack RunnerAck) (*domain.Ho
 	return updated, nil
 }
 
-// deliverHold delivers a new hold to Nexus and starts the runner's confirm
+// deliverHold delivers a hold that is new, or new to its attempt, to Nexus and starts the runner's confirm
 // window. The runner pulls holds itself; nothing here waits for it, and the
 // Nexus hold never waits for the runner.
 func (s *Service) deliverHold(h *domain.Hold) {
