@@ -206,30 +206,57 @@ Every worker VM is created with the Nexus labels `flow.item=<work item>` and `fl
 the VM's webhook events, so a subscription filtered on `flow.item` (see Nexus jobs) also gets the holds of workers. Nexus
 must support VM labels: an older one refuses the create (`422`), and no worker starts.
 
-Nexus sees the same identity for every worker, so it cannot keep projects apart. `--worker-resource-projects`
-(`FLOW_WORKER_RESOURCE_PROJECTS`) does. **Until it is set, nothing is protected:** any project can use any share and
-drive, including another project's secrets.
+Nexus sees the same identity for every worker, so it cannot keep teams apart. Flow does: **a worker may only use the
+shares and drives that its instance or its project owns**, and the shares in `--nexus-worker-shares` and
+`--nexus-routing-shares` that have no record. Who owns what is stored in Flow's database:
 
 ```sh
---worker-resource-projects "share:media-work=prj_a,drive:pylon-state=prj_b,drive:pylon-secrets=prj_b"
+flow worker-resources list
+flow worker-resources set drive:pylon-secrets --owner instance:pylon-sdlc         # an instance, by ID or key
+flow worker-resources set share:media-work --owner instance:ins_1 --owner instance:ins_2
+flow worker-resources set 'share:workfort-auth/*' --owner project:prj_a           # all instances of a project
+flow worker-resources set share:media-work --no-owner
+flow worker-resources check                                                       # what workers would be refused
 ```
 
-- Entries are `share:<name>=<project ID>` or `drive:<name>=<project ID>`. Repeat an entry to allow several projects.
-  Use the drive's name, not its ID, and the project's ID (`flow projects list`), not its name. Flow does not start with
-  a malformed entry.
-- It is an allowlist. Once any drive is listed, every project may only use the drives listed for it, so list the
-  `-state` and `-secrets` drives of **every** project with workers. The same goes for shares, separately. Instances
-  without a project may then use none.
-- The shares in `--nexus-worker-shares` stay allowed for every project unless they are listed.
+- The same is available as `GET` and `PUT /v1/worker-resources` and `GET /v1/worker-resources/check`, and as the MCP tools
+  `list_worker_resources`, `set_worker_resource` and `check_worker_resources`. Reading needs `instance:read` and shows only
+  the owners in projects that you may read. Changing needs `policy:operate`, replaces all owners, and is recorded as
+  `worker_resource_owners_changed`.
+- Give an owner a single instance unless all instances of its project really need the resource. Use the drive's name, not
+  its ID.
+- `share:<name>/*` stands for every account folder of a parent share (see below), and `share:<name>/<account>` for a
+  single one. The two add up. `<name>` alone allows none of its folders.
 - Flow checks each start, including queued ones and restarts. A refused start creates nothing, is recorded as
-  `worker_spawn_failed` and is not retried. Saving an instance config that names something new that is not allowed
-  fails with 403. At startup, Flow logs a warning for each stored config it would refuse.
-- With drives listed, Flow looks up each drive in Nexus before it clones it, so its Nexus identity must be allowed to
-  read drives. A drive whose lookup fails is never cloned.
-- `share:<name>/*=<project ID>` allows every account folder of a parent share (see below), and
-  `share:<name>/<account>=<project ID>` a single one. The two add up. An entry for `<name>` alone allows none of its
-  folders.
-- Images, networks and the choice of node are not limited. The setting has no effect on local workers.
+  `worker_spawn_failed` with the resource's name, and is not retried. A routing candidate whose credential share is refused
+  is skipped. Saving an instance config that names something new that is not allowed fails with 403.
+- **A new instance** may be created with a config that names drives nobody owns yet. Assign them afterwards; until then its
+  workers do not start.
+- Flow looks up each drive in Nexus before it clones it, so its Nexus identity must be allowed to read drives. A drive
+  whose lookup fails is never cloned.
+- `check` lists what the configs, the open items' `combine_repo` and the routing candidates' credentials would be refused
+  (`refused`), resources with several owners (`shared`), imported ones without an owner (`unowned`), and what could not be
+  checked. Flow also logs the refused ones as warnings when it starts.
+- Images, networks and the choice of node are not limited. None of this applies to local workers.
+
+To let an instance's workers use any share and drive, set this in its `runtime` config:
+
+```json
+{"keep_resources_in_scope": false}
+```
+
+An instance can have only one `runtime` config; saving more is refused (422). The default is `true`. Turning it off needs `policy:operate` besides `instance:write`, and both turning it off and on again
+are recorded as `worker_resource_scope_changed`.
+
+**Upgrading.** At its first start with a Nexus runtime, Flow imports owners once (`worker_resources_imported`): the drives
+that an instance's config names (`master_drive`, `secrets_drive`, or the `<repo>-state` and `<repo>-secrets` defaults) belong
+to that instance, and to each of them if several name the same drive. Shares, and drives that only items name through
+`combine_repo`, are not imported. So right after the upgrade, run `flow worker-resources check` and assign what it lists as
+refused, including the credential shares of routed workers. `--worker-resource-projects` (`FLOW_WORKER_RESOURCE_PROJECTS`) is
+deprecated. The import still reads it: nobody gets what it refused, the shares it lists go to the project's instances that
+name them, and entries that no instance names are recorded without an owner. Afterwards it has no effect, and Flow logs a
+warning until you remove it. If Nexus cannot answer a drive lookup during the import, Flow starts, logs an error, imports
+nothing and tries again at its next start. Until then, workers are refused what has no owner yet.
 
 #### Worker images that start as root
 
@@ -276,8 +303,7 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
    `credential_ref`, else none; an entry of `""` in the `runtime` config means none. The credential shares
    of the other candidates are dropped from the base shares: `routing_shares` from the `runtime` config, else the
    daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `--nexus-worker-shares`.
-   Candidates whose share `--worker-resource-projects` refuses are skipped; `--nexus-routing-shares` stay allowed
-   like `--nexus-worker-shares`, credential shares do not.
+   Candidates whose credential share the instance may not use (`flow worker-resources`) are skipped.
 
 **The image** comes from Hive, which owns the map of runtimes and tool sets to images (`hive runtime-images`; Hive
 `v0.91.0` or later). For each routed start Flow asks `GET /v1/runtime-images/resolve` for the chosen profile's runtime
@@ -343,8 +369,10 @@ and for Flow:
 ```sh
 --nexus-auth-parent-share workfort-auth
 --nexus-credential-source-shares "claude=workfort-auth-claude"                        # accounts that keep their own share
---worker-resource-projects "share:workfort-auth/*=prj_a,share:workfort-auth/acct=prj_b"  # only if you limit shares
 ```
+
+Then let the instances use the accounts: `flow worker-resources set 'share:workfort-auth/*' --owner project:prj_a`, or
+`share:workfort-auth/<account>` for a single one.
 
 - **Before you switch it on, map every account that needs a writable or differently named share.** It applies to every
   `auth_share` candidate without an entry in `credential_source_shares` or `--nexus-credential-source-shares`, also to

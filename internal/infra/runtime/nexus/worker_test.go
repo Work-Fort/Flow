@@ -305,6 +305,8 @@ func workerSpec(node string) domain.WorkerSpec {
 		NodeURL: node, Image: "localhost/adjutant-acp-dev:v0.9.0",
 		Env:    map[string]string{"ADJUTANT_SHARKFIN_HANDLE": "", "ADJUTANT_ACP_MODE": "claude-agent-acp"},
 		Shares: []string{"workfort-auth-claude"},
+
+		Resources: domain.UnlimitedWorkerResources(),
 	}
 }
 

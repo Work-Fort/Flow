@@ -146,6 +146,20 @@ Logs contain whatever the worker printed, unfiltered.
 
 Reading needs `work_item:read` on the item's project; `restart` and `stop` need `instance:write`.
 
+## Worker Shares and Drives
+
+Workers may only use the Nexus shares and drives that their instance or its project owns (details in the `flow-sdlc` skill). Changing owners needs `policy:operate`.
+
+```bash
+flow worker-resources list [--kind share|drive]
+flow worker-resources check                      # what workers would be refused, and what is shared or unowned
+flow worker-resources set drive:<name> --owner instance:<id-or-key>
+flow worker-resources set share:<name>/<account> --owner project:<id-or-key>   # all instances of the project
+flow worker-resources set drive:<name> --no-owner
+```
+
+`set` replaces all owners: repeat `--owner` for those that stay.
+
 ## Agent Providers (local mode)
 
 Model services and API keys for workers when Flow runs with `--worker-runtime=local`. Reading needs `provider:read`, changing needs `provider:manage`; workers have neither. Give the API key as a file or on stdin (`-`), never as an argument.

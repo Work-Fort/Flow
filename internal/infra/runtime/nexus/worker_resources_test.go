@@ -12,13 +12,27 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-func limitedDriver(t *testing.T, raw string, nodes ...*statefulNexus) *Driver {
+// owned returns what instance ins_1 may use when it owns the comma-separated
+// resources and another instance owns those that start with "!".
+func owned(t *testing.T, resources string) *domain.WorkerResources {
 	t.Helper()
-	r, err := domain.ParseWorkerResources(raw, []string{"workfort-auth-claude"})
-	if err != nil {
-		t.Fatal(err)
+	var list []*domain.WorkerResource
+	for _, name := range strings.Split(resources, ",") {
+		owner := "ins_1"
+		if other, ok := strings.CutPrefix(name, "!"); ok {
+			name, owner = other, "ins_other"
+		}
+		ref, err := domain.ParseWorkerResourceRef(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list = append(list, &domain.WorkerResource{WorkerResourceRef: ref, Owners: []domain.WorkerResourceOwner{{Kind: domain.WorkerResourceOwnerInstance, ID: owner}}})
 	}
-	cfg := Config{Resources: r}
+	return domain.NewWorkerResources("ins_1", "", list, []string{"workfort-auth-claude"})
+}
+
+func nodeDriver(nodes ...*statefulNexus) *Driver {
+	var cfg Config
 	for _, n := range nodes {
 		cfg.BaseURLs = append(cfg.BaseURLs, n.srv.URL)
 	}
@@ -26,7 +40,7 @@ func limitedDriver(t *testing.T, raw string, nodes ...*statefulNexus) *Driver {
 }
 
 func TestWorker_ResourceLimits(t *testing.T) {
-	const flowDrives = "drive:flow-state=prj_flow,drive:flow-secrets=prj_flow,drive:pylon-secrets=prj_pylon"
+	const flowDrives = "drive:flow-state,drive:flow-secrets,!drive:pylon-secrets"
 	for _, tc := range []struct {
 		name, limits string
 		change       func(*domain.WorkerSpec)
@@ -35,8 +49,6 @@ func TestWorker_ResourceLimits(t *testing.T) {
 	}{
 		{name: "no limits", change: func(s *domain.WorkerSpec) { s.SecretsDrive = "pylon-secrets"; s.Shares = []string{"media"} },
 			cloned: []string{"flow-state", "pylon-secrets"}},
-		{name: "only shares limited", limits: "share:media=prj_flow", change: func(s *domain.WorkerSpec) { s.SecretsDrive = "pylon-secrets" },
-			cloned: []string{"flow-state", "pylon-secrets"}},
 		{name: "allowed by name", limits: flowDrives, cloned: []string{"d_flow-state", "d_flow-secrets"}},
 		{name: "allowed by id", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.MasterDrive, s.SecretsDrive = "d_flow-state", "d_flow-secrets" },
 			cloned: []string{"d_flow-state", "d_flow-secrets"}},
@@ -44,23 +56,25 @@ func TestWorker_ResourceLimits(t *testing.T) {
 		{name: "secrets of another project by id", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.SecretsDrive = "d_pylon-secrets" }, refused: "d_pylon-secrets"},
 		{name: "master of another project by id", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.MasterDrive = "d_pylon-secrets" }, refused: "d_pylon-secrets"},
 		{name: "another worker's secrets", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.SecretsDrive = "sec-wi-other" }, refused: "sec-wi-other"},
-		{name: "another project", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.ProjectID = "prj_x" }, refused: "flow-state"},
-		{name: "no project", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.ProjectID = "" }, refused: "flow-state"},
+		{name: "resources not given", change: func(s *domain.WorkerSpec) { s.Resources, s.Shares = nil, nil }, refused: "flow-state"},
+		{name: "resources not given, share", change: func(s *domain.WorkerSpec) { s.Resources = nil }, refused: "workfort-auth-claude"},
 		{name: "unknown drive", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.SecretsDrive = "nope" }, refused: "nope"},
 		{name: "path in a drive name", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.SecretsDrive = "../drives/flow-secrets?x" }, refused: "flow-secrets?x"},
-		{name: "allowed share", limits: "share:media=prj_flow", change: func(s *domain.WorkerSpec) { s.Shares = []string{"media", "workfort-auth-claude"} },
-			cloned: []string{"flow-state", "flow-secrets"}},
-		{name: "share of another project", limits: "share:media=prj_x", change: func(s *domain.WorkerSpec) { s.Shares = []string{"workfort-auth-claude", "media"} }, refused: "media"},
-		{name: "unlisted share", limits: "share:media=prj_flow", change: func(s *domain.WorkerSpec) { s.Shares = []string{"other"} }, refused: "other"},
+		{name: "allowed share", limits: flowDrives + ",share:media", change: func(s *domain.WorkerSpec) { s.Shares = []string{"media", "workfort-auth-claude"} },
+			cloned: []string{"d_flow-state", "d_flow-secrets"}},
+		{name: "share of another project", limits: flowDrives + ",!share:media", change: func(s *domain.WorkerSpec) { s.Shares = []string{"workfort-auth-claude", "media"} }, refused: "media"},
+		{name: "unlisted share", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.Shares = []string{"other"} }, refused: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newStatefulNexus(t, "flow-state", "flow-secrets", "pylon-secrets", "sec-wi-other")
 			spec := workerSpec("")
-			spec.ProjectID = "prj_flow"
+			if tc.limits != "" {
+				spec.Resources = owned(t, tc.limits)
+			}
 			if tc.change != nil {
 				tc.change(&spec)
 			}
-			_, err := limitedDriver(t, tc.limits, n).SpawnWorker(context.Background(), spec)
+			_, err := nodeDriver(n).SpawnWorker(context.Background(), spec)
 			if !slices.Equal(n.cloned, tc.cloned) {
 				t.Errorf("cloned %v, want %v", n.cloned, tc.cloned)
 			}
@@ -68,12 +82,12 @@ func TestWorker_ResourceLimits(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(tc.limits, "drive:") && len(n.lookups) != 0 {
+				if tc.limits == "" && len(n.lookups) != 0 {
 					t.Errorf("drives looked up without limits: %v", n.lookups)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.refused) || strings.Contains(err.Error(), "prj_") {
+			if err == nil || !strings.Contains(err.Error(), tc.refused) || strings.Contains(err.Error(), "ins_") {
 				t.Errorf("err = %v, want it to name %s", err, tc.refused)
 			}
 			if errors.Is(err, domain.ErrWorkerCapacity) || errors.Is(err, domain.ErrRuntimeUnavailable) {
@@ -90,8 +104,8 @@ func TestWorker_FailedDriveLookupRefuses(t *testing.T) {
 	n := newStatefulNexus(t, "flow-state", "flow-secrets")
 	n.failures = map[string]bool{"GET /v1/drives/flow-secrets": true}
 	spec := workerSpec("")
-	spec.ProjectID = "prj_flow"
-	_, err := limitedDriver(t, "drive:flow-state=prj_flow,drive:flow-secrets=prj_flow", n).SpawnWorker(context.Background(), spec)
+	spec.Resources = owned(t, "drive:flow-state,drive:flow-secrets")
+	_, err := nodeDriver(n).SpawnWorker(context.Background(), spec)
 	if err == nil || !strings.Contains(err.Error(), "flow-secrets") || len(n.cloned) != 0 {
 		t.Fatalf("err = %v, cloned %v", err, n.cloned)
 	}
@@ -99,34 +113,41 @@ func TestWorker_FailedDriveLookupRefuses(t *testing.T) {
 
 // The same ID or name can be another drive on another node.
 func TestWorker_DrivesAreCheckedOnEveryNode(t *testing.T) {
-	const limits = "drive:flow-state=prj_flow,drive:flow-secrets=prj_flow"
 	spec := workerSpec("")
-	spec.ProjectID, spec.SecretsDrive = "prj_flow", "d_flow-secrets"
+	spec.Resources, spec.SecretsDrive = owned(t, "drive:flow-state,drive:flow-secrets"), "d_flow-secrets"
 
 	full := newStatefulNexus(t, "flow-state", "flow-secrets")
 	full.refuseVM = "vm count quota exceeded"
 	other := newStatefulNexus(t, "flow-state", "pylon-secrets")
 	other.drives["pylon-secrets"].ID = "d_flow-secrets"
-	_, err := limitedDriver(t, limits, full, other).SpawnWorker(context.Background(), spec)
+	_, err := nodeDriver(full, other).SpawnWorker(context.Background(), spec)
 	if !errors.Is(err, domain.ErrPermissionDenied) || len(other.cloned) != 0 {
 		t.Fatalf("err = %v, cloned %v", err, other.cloned)
 	}
 
 	// A node without the drives is passed over.
 	empty, good := newStatefulNexus(t), newStatefulNexus(t, "flow-state", "flow-secrets")
-	if h, err := limitedDriver(t, limits, empty, good).SpawnWorker(context.Background(), spec); err != nil || h.Node != good.srv.URL {
+	if h, err := nodeDriver(empty, good).SpawnWorker(context.Background(), spec); err != nil || h.Node != good.srv.URL {
 		t.Fatalf("handle = %+v, %v", h, err)
 	}
 }
 
 func TestWorkerDriveName(t *testing.T) {
 	a, b := newStatefulNexus(t), newStatefulNexus(t, "flow-state")
-	d := limitedDriver(t, "", a, b)
+	d := nodeDriver(a, b)
 	if name, err := d.WorkerDriveName(context.Background(), "d_flow-state", ""); name != "flow-state" || err != nil {
 		t.Errorf("= %q, %v", name, err)
 	}
 	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", a.srv.URL); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("pinned elsewhere: %v", err)
+	}
+	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", "http://unknown"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("unknown node: %v", err)
+	}
+	// One node's "not found" does not hide that another one failed.
+	b.failures = map[string]bool{"GET /v1/drives/d_flow-state": true}
+	if _, err := d.WorkerDriveName(context.Background(), "d_flow-state", ""); err == nil || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("a failed node: %v", err)
 	}
 }
 
@@ -157,7 +178,7 @@ func TestWorker_CredentialFolderRefused(t *testing.T) {
 				n.noFolder, n.noFolderAtStart = tc.answer, atStart
 				spec := workerSpec("")
 				spec.CredentialShare = tc.share
-				_, err := limitedDriver(t, "", n).SpawnWorker(context.Background(), spec)
+				_, err := nodeDriver(n).SpawnWorker(context.Background(), spec)
 				if err == nil || errors.Is(err, domain.ErrCredentialShareRefused) != tc.want {
 					t.Fatalf("err = %v, want refused %v", err, tc.want)
 				}
@@ -176,11 +197,11 @@ func TestWorker_CredentialFolderRefused(t *testing.T) {
 	a.noFolder = missingFolder
 	spec := workerSpec("")
 	spec.CredentialShare = "workfort-auth/acct"
-	if h, err := limitedDriver(t, "", a, b).SpawnWorker(context.Background(), spec); err != nil || h.Node != b.srv.URL {
+	if h, err := nodeDriver(a, b).SpawnWorker(context.Background(), spec); err != nil || h.Node != b.srv.URL {
 		t.Errorf("second node: %+v, %v", h, err)
 	}
 	c := newStatefulNexus(t)
-	if _, err := limitedDriver(t, "", a, c).SpawnWorker(context.Background(), spec); !errors.Is(err, domain.ErrCredentialShareRefused) {
+	if _, err := nodeDriver(a, c).SpawnWorker(context.Background(), spec); !errors.Is(err, domain.ErrCredentialShareRefused) {
 		t.Errorf("no node: %v", err)
 	}
 }

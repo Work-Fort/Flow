@@ -310,13 +310,30 @@ func TestRouting_OverflowSecretCandidate(t *testing.T) {
 	}
 }
 
+// ownResources makes f's launcher check shares and drives. Its instance ins_wk
+// owns the comma-separated resources, and another project owns those that start
+// with "!".
+func (f *routingFixture) ownResources(t *testing.T, resources string) {
+	t.Helper()
+	f.svc.workers.limitsResources = true
+	for _, name := range strings.Split(resources, ",") {
+		owner := domain.WorkerResourceOwner{Kind: domain.WorkerResourceOwnerInstance, ID: "ins_wk"}
+		if other, ok := strings.CutPrefix(name, "!"); ok {
+			name, owner = other, domain.WorkerResourceOwner{Kind: domain.WorkerResourceOwnerProject, ID: "prj_other"}
+		}
+		ref, err := domain.ParseWorkerResourceRef(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.PutWorkerResource(context.Background(), &domain.WorkerResource{WorkerResourceRef: ref, Owners: []domain.WorkerResourceOwner{owner}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRouting_RefusedCredentialShareIsSkipped(t *testing.T) {
 	f := newRoutingFixture(t, `{}`)
-	res, err := domain.ParseWorkerResources("share:workfort-auth-claude=prj_other,share:workfort-auth-claude-b=prj_1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.svc.workers.defaults.Resources = res
+	f.ownResources(t, "!share:workfort-auth-claude,share:workfort-auth-claude-b")
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	wantIDs(t, "offered", f.allot.offered(t), "claude-b:opus", "or:opus")
 	if s := f.spec(t, "wi_a"); s.Env[envAllotAccount] != "claude-b" {
@@ -663,19 +680,15 @@ func TestRouting_DaemonCredentialSourceShares(t *testing.T) {
 
 func TestRouting_DaemonCredentialSourceSharesFilterCandidates(t *testing.T) {
 	f := newRoutingFixture(t, `{}`)
-	res, err := domain.ParseWorkerResources("share:daemon-or-share=prj_other",
-		[]string{"workfort-auth-claude", "workfort-auth-claude-b", "inst-or-share"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.svc.workers.defaults.Resources = res
+	const own = "share:workfort-auth-claude-b,share:inst-or-share,!share:daemon-or-share"
+	f.ownResources(t, own)
 	f.svc.workers.defaults.CredentialSourceShares = map[string]string{"openrouter-key": "daemon-or-share"}
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	wantIDs(t, "offered", f.allot.offered(t), "claude-a:opus", "claude-b:opus")
 
 	// The instance's entry wins over the daemon's for the check too.
 	g := newRoutingFixture(t, `{"credential_source_shares":{"openrouter-key":"inst-or-share"}}`)
-	g.svc.workers.defaults.Resources = res
+	g.ownResources(t, own)
 	g.svc.workers.defaults.CredentialSourceShares = map[string]string{"openrouter-key": "daemon-or-share"}
 	g.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	wantIDs(t, "offered", g.allot.offered(t), "claude-a:opus", "claude-b:opus", "or:opus")

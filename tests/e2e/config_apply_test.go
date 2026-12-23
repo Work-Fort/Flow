@@ -202,6 +202,13 @@ func TestConfigAsCode_Apply(t *testing.T) {
 		}
 	}
 
+	// Two runtime configs are refused before anything is written.
+	writeApp(strings.Replace(configApplyFile, "      - {adapter_type: combine, config: {repo: cfg}}\n",
+		"      - {adapter_type: runtime, config: {}}\n      - {adapter_type: runtime, config: {keep_resources_in_scope: false}}\n", 1))
+	if out := apply(opsToken, 1, "--yes"); !strings.Contains(out, "only one runtime config") || strings.Contains(out, "applied:") {
+		t.Errorf("two runtime configs: %s", out)
+	}
+
 	// A delete is refused by default and done with --allow-deletes.
 	writeApp(strings.Replace(configApplyFile, `  - key: cfg-apply-spare
     name: Config Apply Spare

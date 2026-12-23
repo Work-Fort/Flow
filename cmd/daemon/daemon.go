@@ -73,7 +73,7 @@ func NewCmd() *cobra.Command {
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
 	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
 	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached to ephemeral worker VMs, unless the instance's runtime config lists its own (read-only or writable is set on the share in Nexus)")
-	flags.String(workerResourcesKey, "", "Limit which projects may use a Nexus share or drive for their workers: comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries. Once a drive is listed, every project may only use the drives listed for it; the same goes for shares. share:<name>/*=<project ID> allows every account folder of a parent share (empty: no limits)")
+	flags.String(workerResourcesKey, "", "Deprecated: use 'flow worker-resources'. Comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries, imported once, at the first start with a Nexus runtime: an entry goes to the project's instances whose config names it, and stays without an owner otherwise")
 	flags.Duration("nexus-teardown-reconcile-interval", workflow.DefaultTeardownReconcileInterval, "How often to retry outstanding ephemeral worker teardowns")
 	flags.String("nexus-network", "", "Nexus virtual network (ID or name) for ephemeral worker VMs (empty uses the default bridge)")
 	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
@@ -288,17 +288,15 @@ func splitList(raw string) []string {
 
 const workerResourcesKey = "worker-resource-projects"
 
-// workerResources reads --worker-resource-projects; nil means no limits.
-func workerResources() (*domain.WorkerResources, error) {
-	// GetString would turn a YAML list into "", which means no limits.
+// workerResources reads the deprecated --worker-resource-projects; nil means
+// that it is not set.
+func workerResources() (domain.WorkerResourceProjects, error) {
+	// GetString would turn a YAML list into "", which means not set.
 	raw, ok := viper.Get(workerResourcesKey).(string)
 	if !ok {
 		return nil, fmt.Errorf("%s must be one comma-separated string", workerResourcesKey)
 	}
-	// Daemon default shares stay allowed for every project; credential shares
-	// (--nexus-credential-source-shares) do not, so they can be limited.
-	defaults := append(splitList(viper.GetString("nexus-worker-shares")), splitList(viper.GetString(routingSharesKey))...)
-	r, err := domain.ParseWorkerResources(raw, defaults)
+	r, err := domain.ParseWorkerResourceProjects(raw)
 	if err != nil {
 		return nil, fmt.Errorf("--%s: %w", workerResourcesKey, err)
 	}

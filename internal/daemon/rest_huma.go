@@ -548,6 +548,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceRules(ctx, &check); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := svc.CheckInstanceRuntimeConfig(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -563,12 +566,16 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceWorkerRoot(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := checkResourceScope(ctx, svc, authz, inst, nil); err != nil {
+			return nil, err
+		}
 		if err := svc.CheckInstanceWorkerResources(ctx, inst, nil); err != nil {
 			return nil, mapDomainErr(err)
 		}
 		if err := store.CreateInstance(ctx, inst); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		svc.RecordResourceScope(ctx, inst, nil, resolveActorFromContext(ctx, ""))
 		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindInstance, inst.ID); err != nil {
 			return nil, err
 		}
@@ -660,6 +667,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if input.Body.AcceptsItemsFrom == nil {
 			existing.AcceptsItemsFrom = nil // unchanged
 		}
+		if err := svc.CheckInstanceRuntimeConfig(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -675,11 +685,19 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceWorkerRoot(existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if existing.IntegrationConfigs != nil {
+			if err := checkResourceScope(ctx, svc, authz, existing, &stored); err != nil {
+				return nil, err
+			}
+		}
 		if err := svc.CheckInstanceWorkerResources(ctx, existing, &stored); err != nil {
 			return nil, mapDomainErr(err)
 		}
 		if err := store.UpdateInstance(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
+		}
+		if existing.IntegrationConfigs != nil {
+			svc.RecordResourceScope(ctx, existing, &stored, resolveActorFromContext(ctx, ""))
 		}
 		if err := guard.written(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID); err != nil {
 			return nil, err

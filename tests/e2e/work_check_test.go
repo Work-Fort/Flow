@@ -37,7 +37,7 @@ func TestWorkCheck_HandIn(t *testing.T) {
 		"integration_configs": []map[string]any{
 			{"adapter_type": "combine", "config": map[string]any{"repo": "app"}},
 			{"adapter_type": "github", "config": map[string]any{"repo": "acme/app", "default_base": "master"}},
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "m", "secrets_drive": "s", "worker_identity": "app-dev"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": "app-dev"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)

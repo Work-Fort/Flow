@@ -107,6 +107,9 @@ func (s *Store) DeleteInstance(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM config_deployments WHERE kind = ? AND object_id = ?`, string(domain.ConfigKindInstance), id); err != nil {
 		return fmt.Errorf("delete config deployment: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_resource_owners WHERE owner_kind = 'instance' AND owner_id = ?`, id); err != nil {
+		return fmt.Errorf("delete worker resource owner: %w", err)
+	}
 	return tx.Commit()
 }
 

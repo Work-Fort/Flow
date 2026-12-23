@@ -28,6 +28,10 @@ type folderNexus struct {
 }
 
 func (n *folderNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if name, ok := strings.CutPrefix(r.URL.Path, "/v1/drives/alpha-"); ok && r.Method == http.MethodGet { // the repository's drives
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "id-alpha-" + name, "name": "alpha-" + name})
+		return
+	}
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/v1/vms") {
 		n.vmNexus.ServeHTTP(w, r)
 		return
@@ -112,7 +116,9 @@ func TestAuthParentShare(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	e := &resourceEnv{Env: env, c: harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))}
 	project := e.post(t, "/v1/projects", map[string]any{"name": "alpha", "channel_name": "#alpha"})
-	env.Daemon.Restart(t, "--worker-resource-projects", "share:workfort-auth/*="+project)
+	for _, resource := range []string{"share:workfort-auth/*", "drive:alpha-state", "drive:alpha-secrets"} {
+		e.own(t, resource, "project:"+project)
+	}
 
 	inst := e.post(t, "/v1/instances", instanceBody(project, map[string]any{"notify_channel": "alpha"}))
 	item := e.start(t, inst, "alpha")

@@ -214,6 +214,21 @@ type AgentNetworkStore interface {
 	PutAgentNetwork(ctx context.Context, n AgentNetwork) (previous AgentNetwork, err error)
 }
 
+// WorkerResourceStore persists who owns which Nexus shares and drives.
+type WorkerResourceStore interface {
+	// ListWorkerResources returns all records, ordered by kind and name.
+	ListWorkerResources(ctx context.Context) ([]*WorkerResource, error)
+	// PutWorkerResource replaces the owners of a resource and returns the
+	// previous ones. Without owners the record is removed.
+	PutWorkerResource(ctx context.Context, r *WorkerResource) (previous []WorkerResourceOwner, err error)
+	// WorkerResourcesImported reports whether ImportWorkerResources has run.
+	WorkerResourcesImported(ctx context.Context) (bool, error)
+	// ImportWorkerResources stores the first records, also those without owners.
+	// It works once per database; later calls store nothing and return false.
+	// Existing records stay as they are.
+	ImportWorkerResources(ctx context.Context, list []*WorkerResource) (bool, error)
+}
+
 // ExternalEditStore remembers which work items outside callers, or rules using
 // their text, created or edited. A mark is never removed.
 type ExternalEditStore interface {
@@ -251,6 +266,7 @@ type Store interface {
 	LocalSeedStore
 	AgentProviderStore
 	AgentNetworkStore
+	WorkerResourceStore
 	ScheduleStore
 	MilestoneStore
 	ConfigObjectStore
@@ -484,9 +500,12 @@ type WorkerSpec struct {
 	// Flow sets it; it is never part of the env a config supplies.
 	TraceAttemptID string
 	InstanceID     string
-	// ProjectID is the project the worker is for. The Nexus launcher checks it
-	// against its WorkerResources.
+	// ProjectID is the project the worker is for.
 	ProjectID string
+	// Resources says which shares and drives the worker may use. The Nexus
+	// launcher checks Shares, MasterDrive and SecretsDrive against it before it
+	// creates anything, and refuses all of them if it is nil.
+	Resources *WorkerResources
 	// MasterDrive and SecretsDrive each are a drive's name or ID.
 	MasterDrive  string
 	SecretsDrive string
@@ -684,7 +703,9 @@ type WorkerLauncher interface {
 
 // WorkerDriveResolver is an optional WorkerLauncher extension for runtimes whose
 // drives can be given by name or ID. WorkerDriveName returns the name of the
-// drive on nodeURL or, if that is empty, on the first node that has it.
+// drive on nodeURL or, if that is empty, on the first node that has it. The
+// error is ErrNotFound only if every node said that it has no such drive, and
+// ErrValidation if nodeURL is not a node of the runtime.
 type WorkerDriveResolver interface {
 	WorkerDriveName(ctx context.Context, ref, nodeURL string) (string, error)
 }

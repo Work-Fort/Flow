@@ -133,7 +133,7 @@ func newTraceEnv(t *testing.T, image string, policy bool) *traceEnv {
 	var inst, item struct {
 		ID string `json:"id"`
 	}
-	runtime := map[string]any{"master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"dev"}}
+	runtime := map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"dev"}}
 	if image != "" {
 		runtime["image"] = image
 	}

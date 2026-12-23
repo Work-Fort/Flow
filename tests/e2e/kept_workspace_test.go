@@ -146,7 +146,7 @@ func TestKeptWorkspace(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	e := &resourceEnv{Env: env, c: harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))}
 	project := e.post(t, "/v1/projects", map[string]any{"name": "alpha", "channel_name": "#alpha"})
-	inst := e.post(t, "/v1/instances", instanceBody(project, map[string]any{"notify_channel": "alpha", "master_drive": "m", "secrets_drive": "s"}))
+	inst := e.post(t, "/v1/instances", instanceBody(project, map[string]any{"keep_resources_in_scope": false, "notify_channel": "alpha", "master_drive": "m", "secrets_drive": "s"}))
 	start := func() string {
 		item := e.post(t, "/v1/instances/"+inst+"/items", map[string]any{
 			"title": "w", "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master"}})

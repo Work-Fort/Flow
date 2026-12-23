@@ -159,29 +159,6 @@ func TestInjectRouting_ShareDefaults(t *testing.T) {
 	})
 }
 
-func TestWorkerResources_RoutingShares(t *testing.T) {
-	routingEnv(t, map[string]string{
-		"FLOW_WORKER_RESOURCE_PROJECTS":       "share:media=prj_a,share:or-share=prj_a",
-		"FLOW_NEXUS_ROUTING_SHARES":           "workfort-tools",
-		"FLOW_NEXUS_CREDENTIAL_SOURCE_SHARES": "openrouter-key=or-share",
-	})
-	r, err := workerResources()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, share := range []string{"workfort-tools", "workfort-auth-claude"} {
-		if err := r.CheckShare("prj_b", share); err != nil {
-			t.Errorf("default share %s refused: %v", share, err)
-		}
-	}
-	if r.CheckShare("prj_b", "media") == nil || r.CheckShare("prj_b", "or-share") == nil {
-		t.Error("listed shares not limited (credential source shares must stay limitable)")
-	}
-	if r.CheckShare("prj_a", "or-share") != nil {
-		t.Error("or-share refused for its project")
-	}
-}
-
 func TestInjectHive(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Reset()

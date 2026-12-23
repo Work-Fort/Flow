@@ -161,7 +161,7 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "visibility",
 		"integration_configs": []map[string]any{
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
@@ -268,7 +268,7 @@ func TestWorkerReaped_HeartbeatReasonAndSavedLog(t *testing.T) {
 	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "reaped",
 		"integration_configs": []map[string]any{
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "repo-state", "secrets_drive": "repo-secrets"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
@@ -337,7 +337,7 @@ func TestWorkerQueue_WaitsForSlotAcrossRestart(t *testing.T) {
 	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "queue",
 		"integration_configs": []map[string]any{
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "m", "secrets_drive": "s"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
@@ -403,7 +403,7 @@ func TestWorkerQueue_SlotPriorityAndShare(t *testing.T) {
 	}
 	instance := func(name string, slots map[string]any, want int) string {
 		t.Helper()
-		cfg := map[string]any{"master_drive": "m", "secrets_drive": "s"}
+		cfg := map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s"}
 		for k, v := range slots {
 			cfg[k] = v
 		}

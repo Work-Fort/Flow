@@ -174,7 +174,7 @@ func startHeldWorker(t *testing.T, hold string) *workerStartEnv {
 	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "workers",
 		"integration_configs": []map[string]any{
-			{"adapter_type": "runtime", "config": map[string]any{"master_drive": "m", "secrets_drive": "s"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s"}},
 		},
 	}, &inst); err != nil || status != http.StatusCreated {
 		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)

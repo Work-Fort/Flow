@@ -170,23 +170,23 @@ func TestLocalRuntimeNativeImage(t *testing.T) {
 	}
 }
 
-func TestWorkerResourceLimits(t *testing.T) {
+func TestWorkerResourceProjects(t *testing.T) {
 	cfg, err := inject(t, map[string]string{"FLOW_NEXUS_URL": "http://127.0.0.1:1", "FLOW_WORKER_RESOURCE_PROJECTS": "share:media=prj_a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := cfg.WorkerDefaults.Resources
-	if r.CheckShare("prj_b", "media") == nil || r.CheckShare("prj_b", "workfort-auth-claude") != nil {
-		t.Error("want media refused and the default share allowed")
+	media := domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: "media"}
+	if p := cfg.WorkerDefaults.ResourceProjects; !p.Lists(media, "prj_a") || p.Lists(media, "prj_b") {
+		t.Errorf("projects = %v", p)
 	}
 	spec := domain.WorkerSpec{WorkItemID: "wi_1", MasterDrive: "m", SecretsDrive: "s", Shares: []string{"media"}}
 	if _, err := cfg.Workers.SpawnWorker(t.Context(), spec); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("launcher without the limits: %v", err)
+		t.Errorf("a start without resources: %v", err)
 	}
-	if cfg, err := inject(t, map[string]string{"FLOW_NEXUS_URL": "http://127.0.0.1:1", "FLOW_WORKER_RESOURCE_PROJECTS": ""}); err != nil || cfg.WorkerDefaults.Resources != nil {
-		t.Errorf("unset: %+v, %v", cfg.WorkerDefaults.Resources, err)
+	if cfg, err := inject(t, map[string]string{"FLOW_NEXUS_URL": "http://127.0.0.1:1", "FLOW_WORKER_RESOURCE_PROJECTS": ""}); err != nil || cfg.WorkerDefaults.ResourceProjects != nil {
+		t.Errorf("unset: %+v, %v", cfg.WorkerDefaults.ResourceProjects, err)
 	}
-	// A YAML list must not be read as "no limits".
+	// A YAML list must not be read as "not set".
 	viper.Set(workerResourcesKey, []any{"share:media=prj_a"})
 	if _, err := workerResources(); err == nil {
 		t.Error("a list was accepted")

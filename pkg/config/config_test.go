@@ -359,6 +359,8 @@ policy: {rules: [{project_key: zz, principals: [p], capabilities: ["*"]}, {princ
 `, []string{`template "nope" is not declared`, `vocabulary "none" is not declared`, `template "gone" is not declared`,
 			`project "missing" is not declared`, `status "weird"`, `project_key "zz" is not declared`,
 			"one of project_key or project is required", "principals must not be empty", "capabilities must not be empty"}},
+		{"two runtime configs", `instances: [{key: i, name: i, template: access-request, team_id: t, integration_configs: [{adapter_type: runtime}, {adapter_type: Runtime}]}]`,
+			[]string{"only one runtime config is allowed, got 2"}},
 		{"template internals", `
 templates:
   - key: t
