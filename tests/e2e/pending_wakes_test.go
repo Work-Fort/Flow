@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -164,5 +165,68 @@ func TestPendingWakes_HoldAndWakeExpire(t *testing.T) {
 	eventually(t, "Flow to give up", e.noticed("could not wake `sleepy` for #general#5 within 6s (no room)"))
 	if n := e.pendingWakes(t); n != 0 {
 		t.Errorf("pending wakes = %v after giving up", n)
+	}
+}
+
+// The limit of the hold counts from the first agent that found no room: a later
+// one neither makes it longer nor starts another.
+func TestPendingWakes_HoldLimitIsShared(t *testing.T) {
+	e := newWakeQueueEnv(t, 5, "--wake-max-hold=8s")
+	for i, id := range []string{"sleepy", "drowsy", "dozy"} {
+		if i > 0 {
+			e.Hive.AddSleepingAgent(id)
+		}
+		e.Hive.SetWakeRoom(id, func() bool { return false })
+	}
+	ended := func(id string) func() bool { return e.noticed("`" + id + "` (#general#") }
+
+	e.Sharkfin.Mention("sleepy", "general", 5)
+	eventually(t, "sleepy to wait", e.noticed("Waking `sleepy`"))
+	since := time.Now()
+	time.Sleep(5 * time.Second)
+	e.Sharkfin.Mention("drowsy", "general", 6)
+	eventually(t, "drowsy to wait", e.noticed("Waking `drowsy`"))
+	item := e.startItem(t, "patient")
+	if _, r := e.worker(t, item); r != "waiting for agent wake of sleepy, drowsy" {
+		t.Errorf("the worker waits for %q", r)
+	}
+	eventually(t, "the hold to end for sleepy", ended("sleepy"))
+	eventually(t, "the hold to end for drowsy", ended("drowsy"))
+	if d := time.Since(since); d >= 13*time.Second {
+		t.Errorf("workers waited %s: the second agent started its own 8s", d)
+	}
+	eventually(t, "the worker", e.running(t, item))
+
+	e.Sharkfin.Mention("dozy", "general", 7)
+	eventually(t, "dozy to wait", e.noticed("Waking `dozy`"))
+	next := e.startItem(t, "next")
+	eventually(t, "the next worker", e.running(t, next))
+	if ended("dozy")() {
+		t.Error("the third agent held back workers")
+	}
+	if n := e.pendingWakes(t); n != 3 {
+		t.Errorf("pending wakes = %v, want 3: all are still tried", n)
+	}
+}
+
+// A queued wake that is acknowledged needs no start any more, so it stops
+// holding back workers long before its next try.
+func TestPendingWakes_AcknowledgedWakeIsDropped(t *testing.T) {
+	e := newWakeQueueEnv(t, 5)
+	e.Hive.SetWakeRoom("sleepy", func() bool { return false })
+	agent := harness.NewClient(e.Daemon.BaseURL(), e.Daemon.SignJWT("sleepy", "sleepy", "Sleepy", "agent"))
+	var wake struct {
+		WakeID string `json:"wake_id"`
+	}
+	expect(t, agent, http.StatusCreated, "POST", "/v1/wakes", map[string]any{"prompt": "hi"}, &wake)
+	eventually(t, "the refused wake", func() bool { return e.pendingWakes(t) == 1 })
+	item := e.startItem(t, "patient")
+	if s, r := e.worker(t, item); s != "waiting_for_slot" || r != "waiting for agent wake of sleepy" {
+		t.Fatalf("worker = %s, %q", s, r)
+	}
+	expect(t, agent, http.StatusNoContent, "POST", "/v1/wakes/"+wake.WakeID+"/ack", nil, nil)
+	eventually(t, "the worker", e.running(t, item))
+	if n := e.pendingWakes(t); n != 0 {
+		t.Errorf("pending wakes = %v after the acknowledgement", n)
 	}
 }

@@ -96,8 +96,9 @@ type PendingWake struct {
 	FirstSeen time.Time
 	// RequestedAt is when the wake was last asked for; its age counts from it.
 	RequestedAt time.Time
-	// HoldSince is when the wake was first refused for lack of room, zero if
-	// it never was. New workers wait from then on, for a limited time.
+	// HoldSince is when new workers began to wait for sleeping agents, this one
+	// or others that were refused before it; zero if this wake never waited for
+	// room. They wait for a limited time from then on.
 	HoldSince   time.Time
 	NextRetryAt time.Time
 	// Announced: the waiting notice was posted. HoldEnded: workers start

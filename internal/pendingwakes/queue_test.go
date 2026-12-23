@@ -26,12 +26,16 @@ type fixture struct {
 	notices  []domain.ChatNotice
 	chatErr  error
 	released int
+	onCall   func() // runs during a wake call
 }
 
 func (f *fixture) WakeAgent(_ context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
+	if f.onCall != nil {
+		f.onCall()
+	}
 	return f.res, f.err
 }
 
@@ -160,7 +164,7 @@ func TestHoldEndsButWakeIsRetriedUntilTooOld(t *testing.T) {
 	f.mention(t, "a", true)
 	f.tick(DefaultMaxHold)
 	f.want(t, "hold ended", 1, 2, 2, 1)
-	f.wantNotice(t, "flow", "after 15m, so new workers start again")
+	f.wantNotice(t, "flow", "for 15m, so new workers start again")
 	f.tick(time.Minute)
 	f.want(t, "still retried, said once", 1, 3, 2, 1)
 	f.q.RetryForRoom(context.Background())
@@ -169,7 +173,7 @@ func TestHoldEndsButWakeIsRetriedUntilTooOld(t *testing.T) {
 	f.want(t, "the hold does not come back", 1, 4, 2, 1)
 
 	f.tick(DefaultMaxAge)
-	f.want(t, "expired", 0, 4, 3, 2)
+	f.want(t, "expired", 0, 4, 3, 1)
 	f.wantNotice(t, "flow", "could not wake `a` for #flow#7 within 2h (no room)")
 }
 
@@ -263,4 +267,184 @@ func TestConcurrentWakesAreSerialized(t *testing.T) {
 	}
 	wg.Wait()
 	f.want(t, "burst", 1, 8, 1, 0, "a")
+}
+
+// The limit counts from the first refusal, however many follow, and there is no
+// new hold until the wakes of the old one are gone.
+func TestHoldLimitIsForAllAgents(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	f.now = f.now.Add(14 * time.Minute)
+	f.mention(t, "b", true)
+	f.want(t, "both hold", 2, 2, 2, 0, "a", "b")
+
+	f.now = f.now.Add(time.Minute)
+	f.want(t, "at the limit, before the tick", 2, 2, 2, 0)
+	f.tick(0)
+	f.want(t, "ended for both, said once each", 2, 4, 4, 1)
+	told := []string{f.notices[2].IdempotencyKey, f.notices[3].IdempotencyKey}
+	if told[0] == told[1] || !strings.HasSuffix(told[0], "-hold-ended") || !strings.HasSuffix(told[1], "-hold-ended") {
+		t.Fatalf("notices = %v", told)
+	}
+
+	f.mention(t, "c", true)
+	f.restart(t)
+	f.tick(time.Second)
+	f.want(t, "no new hold for a later one", 3, 5, 5, 1)
+
+	f.answer(domain.WakeStatusWaking, nil)
+	f.mention(t, "a", false)
+	f.mention(t, "b", false)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "d", true)
+	f.want(t, "c is left of the old hold", 2, 8, 8, 1)
+
+	f.answer(domain.WakeStatusWaking, nil)
+	f.mention(t, "c", false)
+	f.mention(t, "d", false)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "e", true)
+	f.want(t, "all gone: a new hold", 1, 11, 11, 1, "e")
+}
+
+// A hold does not start over when the agent that began it is woken.
+func TestHoldLimitOutlivesItsFirstAgent(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	f.now = f.now.Add(14 * time.Minute)
+	f.mention(t, "b", true)
+	f.answer(domain.WakeStatusWaking, nil)
+	f.mention(t, "a", false)
+	f.want(t, "b holds on", 1, 3, 3, 1, "b")
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.tick(time.Minute)
+	f.want(t, "15m after a was refused", 1, 4, 4, 2)
+}
+
+// Queued starts are told even if the limit passed before the queue looked.
+func TestReleaseAfterTheLimit(t *testing.T) {
+	for _, s := range []domain.WakeStatus{domain.WakeStatusWaking, domain.WakeStatusNexusUnavailable} {
+		f := newFixture(t)
+		f.answer(domain.WakeStatusCapacityExceeded, nil)
+		f.mention(t, "a", true)
+		f.now = f.now.Add(DefaultMaxHold)
+		f.answer(s, nil)
+		f.q.RetryForRoom(context.Background())
+		if f.released != 1 {
+			t.Fatalf("%s: released %d times, want once", s, f.released)
+		}
+	}
+}
+
+func (f *fixture) pending(t *testing.T, agent string) domain.PendingWake {
+	t.Helper()
+	w, err := f.store.GetPendingWake(context.Background(), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *w
+}
+
+// A try that a shutdown cuts off changes nothing: the wake still waits for room.
+func TestShutdownDuringRetryKeepsTheOutcome(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	before := f.pending(t, "a")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	f.answer("", context.Canceled)
+	f.onCall = cancel
+	f.now = f.now.Add(time.Minute)
+	f.q.Tick(ctx)
+	f.q.Wait()
+	f.want(t, "cut off", 1, 2, 1, 0, "a")
+	if after := f.pending(t, "a"); after != before {
+		t.Fatalf("changed:\n%+v\n%+v", before, after)
+	}
+
+	// A new mention that is cut off is noted, and keeps the outcome too.
+	res, _ := f.q.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: "a", Channel: "flow", Seq: 9})
+	after := f.pending(t, "a")
+	if !res.Pending || !after.RequestedAt.Equal(f.now) || !after.WaitsForRoom() || after.Failures != 0 {
+		t.Fatalf("pending = %v, wake = %+v", res.Pending, after)
+	}
+}
+
+// An unanswered try is a failure, unlike one that a shutdown cut off.
+func TestTimeoutIsAFailure(t *testing.T) {
+	f := newFixture(t)
+	f.answer("", context.DeadlineExceeded)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	_, _ = f.q.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: "a", Channel: "flow", Seq: 1})
+	if w := f.pending(t, "a"); w.Failures != 1 {
+		t.Fatalf("wake = %+v", w)
+	}
+}
+
+func TestWakeNoLongerNeededIsDropped(t *testing.T) {
+	f := newFixture(t)
+	needed, now, err := true, true, error(nil)
+	f.q.SetNeeded(func(context.Context, string) (bool, bool, error) { return needed, now, err })
+	work := func() {
+		t.Helper()
+		if res, _ := f.q.WakeAgent(context.Background(), domain.WakeAgentRequest{AgentID: "a", Reason: domain.WakeReasonWork}); !res.Pending {
+			t.Fatal("not stored")
+		}
+	}
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	work()
+	f.tick(time.Minute)
+	f.want(t, "needed", 1, 2, 0, 0, "a")
+
+	now = false // Hive is switching the agent
+	f.tick(time.Minute)
+	f.q.RetryForRoom(context.Background())
+	f.want(t, "deferred", 1, 2, 0, 0, "a")
+	now, err = true, errors.New("database is locked")
+	f.tick(time.Minute)
+	f.want(t, "not known", 1, 2, 0, 0, "a")
+	err = nil
+	f.tick(0)
+	f.want(t, "tried again", 1, 3, 0, 0, "a")
+
+	needed = false
+	f.tick(time.Second) // long before the next try
+	f.want(t, "dropped", 0, 3, 0, 1)
+
+	needed = true
+	work()
+	needed = false
+	f.q.RetryForRoom(context.Background())
+	f.want(t, "dropped by a queue pass", 0, 4, 0, 2)
+
+	// A mention needs the agent whatever the schedules say.
+	needed = true
+	work()
+	f.mention(t, "a", true)
+	needed = false
+	f.tick(time.Minute)
+	f.want(t, "mentioned", 1, 7, 1, 2, "a")
+}
+
+type brokenReads struct{ domain.Store }
+
+func (brokenReads) GetPendingWake(context.Context, string) (*domain.PendingWake, error) {
+	return nil, errors.New("database is locked")
+}
+
+func TestUnreadableWakeIsNotReplaced(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	before := f.pending(t, "a")
+	f.q.cfg.Store = brokenReads{f.store}
+	f.now = f.now.Add(time.Minute)
+	f.mention(t, "a", true)
+	if after := f.pending(t, "a"); after.ID != before.ID || !after.HoldSince.Equal(before.HoldSince) {
+		t.Fatalf("replaced:\n%+v\n%+v", before, after)
+	}
 }

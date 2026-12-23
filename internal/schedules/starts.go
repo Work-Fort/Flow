@@ -225,6 +225,22 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 	}
 }
 
+// StartNeeded reports whether agentID still has to be started for a wake that
+// waits here, and whether that may happen now: not while Hive is switching the
+// agent on or off. An agent that is switched off needs no start; Hive starts it
+// when it is switched on again. It is a pendingwakes.Needed.
+func (s *Service) StartNeeded(ctx context.Context, agentID string) (needed, now bool, err error) {
+	wakes, err := s.cfg.Store.ListPendingAgentWakes(ctx, agentID, 0, s.now())
+	if err != nil {
+		return true, false, err
+	}
+	if len(wakes) == 0 {
+		return false, false, nil
+	}
+	decision, _ := s.switchState(ctx, agentID)
+	return decision != switchSuppress, decision == "", nil
+}
+
 // finishStart applies update to an agent's state.
 func (s *Service) finishStart(update func(now time.Time)) {
 	now := s.now()

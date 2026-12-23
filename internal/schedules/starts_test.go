@@ -225,3 +225,32 @@ func TestStart_RestartPicksUpWaitingWakes(t *testing.T) {
 	e.later(2 * time.Minute)
 	e.want(t, "after the restart", 1)
 }
+
+func TestStartNeeded(t *testing.T) {
+	sw := &fakeSwitches{sw: map[string]*domain.AgentSwitch{
+		"off": {Step: "off"}, "moving": {Enabled: true, Step: "stopping"}, "on": {Enabled: true, Step: "on"},
+	}}
+	e := newStartEnv(t, answers(domain.WakeStatusCapacityExceeded), sw)
+	want := func(agent string, needed, now bool) {
+		t.Helper()
+		if n, w, err := e.svc.StartNeeded(context.Background(), agent); n != needed || w != now || err != nil {
+			t.Errorf("%s: needed %v, now %v, %v; want %v, %v", agent, n, w, err, needed, now)
+		}
+	}
+	want("on", false, false)
+	e.enqueue(t, "off")
+	e.enqueue(t, "moving")
+	w := e.enqueue(t, "on")
+	want("off", false, false)
+	want("moving", true, false)
+	want("on", true, true)
+	if _, err := e.store.AckAgentWake(context.Background(), w.WakeID, e.clock()); err != nil {
+		t.Fatal(err)
+	}
+	want("on", false, false)
+	e.enqueue(t, "on")
+	want("on", true, true)
+	e.svc.WaitStarts()
+	e.advance(domain.DefaultWakeTTL)
+	want("on", false, false)
+}

@@ -7,13 +7,16 @@
 // While a wake waits for room, new workers wait too: otherwise they would take
 // every slot that frees up before the agent does. That hold covers every node,
 // because Hive does not say which node an agent runs on, and so it is limited
-// (Config.MaxHold).
+// (Config.MaxHold). The limit is for all agents together: a wake refused during a
+// hold joins it, and once a hold has reached the limit there is no new one until
+// every wake it ended for is gone.
 package pendingwakes
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,8 +59,8 @@ type Config struct {
 	DefaultChannel string
 	// MaxAge is how long a wake is tried (default 2h).
 	MaxAge time.Duration
-	// MaxHold is how long a wake without room holds back new workers
-	// (default 15m).
+	// MaxHold is how long wakes without room hold back new workers, however
+	// many there are (default 15m).
 	MaxHold time.Duration
 	Loops   *liveness.Loops
 	// OnRelease is called when a wake stops holding back new workers. It must
@@ -71,13 +74,32 @@ type Config struct {
 type Queue struct {
 	cfg Config
 
-	mu    sync.Mutex
-	locks map[string]chan struct{} // by agent ID; one wake call at a time
+	mu     sync.Mutex
+	locks  map[string]chan struct{} // by agent ID; one wake call at a time
+	needed Needed
+
+	// storeMu covers every change of the stored wakes, because the hold of one
+	// depends on the others. It is taken after an agent's lock and never held
+	// during a call to the waker or the chat.
+	storeMu sync.Mutex
 
 	wg sync.WaitGroup
 }
 
 var _ domain.AgentWaker = (*Queue)(nil)
+
+// Needed reports whether an agent still has to be started for a wake that no
+// message asked for, and whether that may happen now. After an error the wake
+// is kept and looked at again later.
+type Needed func(ctx context.Context, agentID string) (needed, now bool, err error)
+
+// SetNeeded makes the queue ask needed about the wakes that no message asked
+// for, and drop those that nothing waits for any more.
+func (q *Queue) SetNeeded(needed Needed) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.needed = needed
+}
 
 // New builds a Queue.
 func New(cfg Config) (*Queue, error) {
@@ -147,6 +169,8 @@ func (q *Queue) get(ctx context.Context, agentID string) (*domain.PendingWake, e
 // pending wake, if any; the caller holds the agent's lock.
 func (q *Queue) attempt(ctx context.Context, prev *domain.PendingWake, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	res, err := q.cfg.Waker.WakeAgent(ctx, req)
+	// A call that Flow's shutdown cut off says nothing about the agent.
+	interrupted := err != nil && errors.Is(ctx.Err(), context.Canceled)
 	// The outcome counts even if the call used up ctx, or Flow is stopping.
 	ctx = context.WithoutCancel(ctx)
 	if err == nil {
@@ -162,7 +186,7 @@ func (q *Queue) attempt(ctx context.Context, prev *domain.PendingWake, req domai
 			return res, nil
 		}
 	}
-	res.Pending = q.keep(ctx, prev, req, res, err)
+	res.Pending = q.keep(ctx, req, res, err, interrupted)
 	return res, err
 }
 
@@ -171,45 +195,103 @@ func (q *Queue) settle(ctx context.Context, prev *domain.PendingWake, outcome, n
 	if prev == nil {
 		return
 	}
-	if err := q.cfg.Store.DeletePendingWake(ctx, prev.AgentID); err != nil {
+	if err := q.remove(ctx, prev.AgentID); err != nil {
 		log.Warn("pending wake not removed; it is tried again", "agent", prev.AgentID, "err", err)
 		return
+	}
+	if heldWorkers(prev) {
+		q.cfg.OnRelease()
 	}
 	log.Info("pending wake settled", "agent", prev.AgentID, "outcome", outcome, "waited", q.now().Sub(prev.FirstSeen).Round(time.Second))
 	if prev.Channel != "" {
 		q.notice(ctx, prev, prev.Channel, "settled", notice+message(prev, " (", ")")+".")
 	}
-	if q.holds(prev) {
-		q.cfg.OnRelease()
-	}
 }
 
-// keep stores a refused wake for another try, and reports whether it did.
-func (q *Queue) keep(ctx context.Context, prev *domain.PendingWake, req domain.WakeAgentRequest, res domain.WakeAgentResult, cause error) bool {
+func (q *Queue) remove(ctx context.Context, agentID string) error {
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+	return q.cfg.Store.DeletePendingWake(ctx, agentID)
+}
+
+// keep stores a refused wake for another try, and reports whether it did. An
+// interrupted call leaves the last outcome of a wake that was already stored.
+func (q *Queue) keep(ctx context.Context, req domain.WakeAgentRequest, res domain.WakeAgentResult, cause error, interrupted bool) bool {
+	w, prev, err := q.put(ctx, req, res, cause, interrupted)
+	if err != nil {
+		log.Warn("refused wake not stored", "agent", req.AgentID, "err", err)
+		return false
+	}
+	if w == nil {
+		return false // whoever asked keeps trying by itself (schedules)
+	}
+	if prev != nil && heldWorkers(prev) && !heldWorkers(w) {
+		q.cfg.OnRelease()
+	}
+	if !interrupted {
+		log.Warn("agent not woken yet", "agent", w.AgentID, "status", w.Status, "err", w.LastError, "retry_at", w.NextRetryAt)
+	}
+	if w.Announced && (prev == nil || !prev.Announced) {
+		why := "waiting for room"
+		if !w.WaitsForRoom() {
+			why = "the last try failed (" + waitCause(w) + ")"
+		}
+		q.notice(ctx, w, w.Channel, "waiting", fmt.Sprintf("⏳ Waking `%s`%s: %s. Flow keeps trying; no need to mention it again.",
+			w.AgentID, message(w, " for ", ""), why))
+	}
+	return true
+}
+
+// put stores the outcome of a refused wake and returns it with the wake it
+// replaces, if any. It returns no wake when req is too old to start a wait.
+func (q *Queue) put(ctx context.Context, req domain.WakeAgentRequest, res domain.WakeAgentResult, cause error, interrupted bool) (w, prev *domain.PendingWake, err error) {
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+	// Read again: a hold may have ended during the call. Without the list, an
+	// existing wake is left as it is.
+	list, err := q.cfg.Store.ListPendingWakes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	now := q.now()
-	w := domain.PendingWake{AgentID: req.AgentID, ID: uuid.NewString(), Reason: req.Reason, FirstSeen: now}
-	if prev != nil {
-		w = *prev
+	w = &domain.PendingWake{AgentID: req.AgentID, ID: uuid.NewString(), Reason: req.Reason, FirstSeen: now}
+	if i := slices.IndexFunc(list, func(o *domain.PendingWake) bool { return o.AgentID == req.AgentID }); i >= 0 {
+		prev = list[i]
+		*w = *prev
+		list = slices.Delete(list, i, i+1)
 	}
 	if req.RequestedAt.After(w.RequestedAt) {
 		w.RequestedAt = req.RequestedAt
 	}
-	if prev == nil && q.expired(&w) {
-		return false // whoever asked keeps trying by itself (schedules)
+	if prev == nil && q.expired(w) {
+		return nil, nil, nil
 	}
 	if w.Channel == "" && req.Channel != "" {
 		w.Reason, w.Channel, w.Seq, w.MessageID, w.RequestedBy = req.Reason, req.Channel, req.Seq, req.MessageID, req.RequestedBy
 	}
+	if prev == nil || !interrupted {
+		q.record(w, list, res, cause)
+	}
+	// Stored before the notice is posted, so a crash loses the notice rather
+	// than repeating it.
+	w.Announced = w.Announced || w.Channel != ""
+	return w, prev, q.cfg.Store.PutPendingWake(ctx, w)
+}
+
+// record notes the outcome of a try in w. others are the other pending wakes.
+func (q *Queue) record(w *domain.PendingWake, others []*domain.PendingWake, res domain.WakeAgentResult, cause error) {
+	waited := w.WaitsForRoom()
 	if cause != nil {
 		w.Status, w.LastError = "", cause.Error()
 	} else {
 		w.Status, w.LastError = res.Status, res.Error
 	}
+	now := q.now()
 	var delay time.Duration
 	if w.WaitsForRoom() {
 		w.Failures = 0
-		if w.HoldSince.IsZero() {
-			w.HoldSince = now
+		if !waited {
+			joinHold(w, others, now)
 		}
 		delay = min(max(res.RetryAfter, retryMin), retryMax)
 	} else {
@@ -221,35 +303,69 @@ func (q *Queue) keep(ctx context.Context, prev *domain.PendingWake, req domain.W
 		w.Failures++
 	}
 	w.NextRetryAt = now.Add(delay)
-	// Stored first, so a crash loses the notice rather than repeating it.
-	announce := !w.Announced && w.Channel != ""
-	w.Announced = w.Announced || announce
-	if err := q.cfg.Store.PutPendingWake(ctx, &w); err != nil {
-		log.Warn("refused wake not stored; it is not tried again", "agent", w.AgentID, "err", err)
-		return false
-	}
-	log.Warn("agent not woken yet", "agent", w.AgentID, "status", w.Status, "err", w.LastError, "retry_in", delay)
-	if announce {
-		why := "waiting for room"
-		if !w.WaitsForRoom() {
-			why = "the last try failed (" + waitCause(&w) + ")"
+}
+
+// joinHold makes w, which now waits for room, part of the hold that others
+// began, so that wakes refused one after the other cannot make it longer. A
+// hold that reached its limit is over for w too.
+func joinHold(w *domain.PendingWake, others []*domain.PendingWake, now time.Time) {
+	var since time.Time
+	for _, o := range others {
+		if o.HoldEnded {
+			w.HoldEnded = true
 		}
-		q.notice(ctx, &w, w.Channel, "waiting", fmt.Sprintf("⏳ Waking `%s`%s: %s. Flow keeps trying; no need to mention it again.",
-			w.AgentID, message(&w, " for ", ""), why))
+		if heldWorkers(o) && (since.IsZero() || o.HoldSince.Before(since)) {
+			since = o.HoldSince
+		}
 	}
-	if prev != nil && q.holds(prev) && !q.holds(&w) {
-		q.cfg.OnRelease()
+	switch {
+	case !since.IsZero():
+		w.HoldSince = since
+	case w.HoldSince.IsZero():
+		w.HoldSince = now
 	}
-	return true
 }
 
 func (q *Queue) expired(w *domain.PendingWake) bool {
 	return q.now().Sub(w.RequestedAt) >= q.cfg.MaxAge
 }
 
+// heldWorkers reports whether w holds back new workers, or did until its hold
+// reached the limit a moment ago: queued starts then still have to be told.
+func heldWorkers(w *domain.PendingWake) bool { return w.WaitsForRoom() && !w.HoldEnded }
+
 // holds reports whether w holds back new workers now.
 func (q *Queue) holds(w *domain.PendingWake) bool {
-	return w.WaitsForRoom() && !w.HoldEnded && q.now().Sub(w.HoldSince) < q.cfg.MaxHold
+	return heldWorkers(w) && q.now().Sub(w.HoldSince) < q.cfg.MaxHold
+}
+
+// endHold ends the hold once it has lasted MaxHold, for every agent at once,
+// and returns the agents it ended for.
+func (q *Queue) endHold(ctx context.Context) map[string]bool {
+	q.storeMu.Lock()
+	defer q.storeMu.Unlock()
+	list, err := q.cfg.Store.ListPendingWakes(ctx)
+	if err != nil {
+		log.Warn("pending wakes not read", "err", err)
+		return nil
+	}
+	if !slices.ContainsFunc(list, func(w *domain.PendingWake) bool { return heldWorkers(w) && !q.holds(w) }) {
+		return nil
+	}
+	ended := map[string]bool{}
+	for _, w := range list {
+		if !heldWorkers(w) {
+			continue
+		}
+		w.HoldEnded = true
+		if err := q.cfg.Store.PutPendingWake(ctx, w); err != nil {
+			log.Warn("pending wake not updated", "agent", w.AgentID, "err", err)
+			continue
+		}
+		log.Warn("agent still waits for room; workers start again", "agent", w.AgentID, "held_for", q.cfg.MaxHold)
+		ended[w.AgentID] = true
+	}
+	return ended
 }
 
 // Holding returns the agents whose wakes hold back new workers, oldest first.
@@ -290,8 +406,32 @@ func (q *Queue) RetryForRoom(ctx context.Context) {
 	}
 }
 
-// retry tries the agent's pending wake again if it still exists and due
-// agrees. The caller holds the agent's lock.
+// stillNeeded reports whether w may be tried now. It drops a wake that no
+// message asked for once nothing waits for the agent any more. The caller holds
+// the agent's lock.
+func (q *Queue) stillNeeded(ctx context.Context, w *domain.PendingWake) bool {
+	q.mu.Lock()
+	ask := q.needed
+	q.mu.Unlock()
+	if ask == nil || w.Channel != "" {
+		return true
+	}
+	needed, now, err := ask(ctx, w.AgentID)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			log.Warn("not known whether a pending wake is still needed; looked at again later", "agent", w.AgentID, "err", err)
+		}
+		return false
+	case !needed:
+		q.settle(context.WithoutCancel(ctx), w, "no longer needed", "")
+		return false
+	}
+	return now
+}
+
+// retry tries the agent's pending wake again if it still exists, is still
+// needed and due agrees. The caller holds the agent's lock.
 func (q *Queue) retry(ctx context.Context, agentID string, due func(*domain.PendingWake) bool) error {
 	w, err := q.get(ctx, agentID)
 	if err != nil || w == nil || q.expired(w) || !due(w) {
@@ -299,6 +439,9 @@ func (q *Queue) retry(ctx context.Context, agentID string, due func(*domain.Pend
 	}
 	ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 	defer cancel()
+	if !q.stillNeeded(ctx, w) {
+		return nil
+	}
 	_, err = q.attempt(ctx, w, domain.WakeAgentRequest{AgentID: w.AgentID, Reason: w.Reason, Channel: w.Channel,
 		Seq: w.Seq, MessageID: w.MessageID, RequestedBy: w.RequestedBy, RequestedAt: w.RequestedAt})
 	return err
@@ -324,9 +467,13 @@ func (q *Queue) Run(ctx context.Context) {
 // Wait waits for the tries that Tick started.
 func (q *Queue) Wait() { q.wg.Wait() }
 
-// Tick looks at every pending wake once. Agents that a try is running for are
-// left alone.
+// Tick ends a hold that lasted too long and looks at every pending wake once.
+// Agents that a try is running for are left alone.
 func (q *Queue) Tick(ctx context.Context) {
+	ended := q.endHold(context.WithoutCancel(ctx))
+	if len(ended) > 0 {
+		q.cfg.OnRelease()
+	}
 	list, err := q.cfg.Store.ListPendingWakes(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -335,23 +482,32 @@ func (q *Queue) Tick(ctx context.Context) {
 		return
 	}
 	for _, w := range list {
-		l := q.lockOf(w.AgentID)
+		l, told := q.lockOf(w.AgentID), !ended[w.AgentID]
 		select {
 		case l <- struct{}{}:
 		default:
-			continue
+			if told {
+				continue
+			}
+			l = nil // the notice is due: wait for the try
 		}
 		q.wg.Add(1)
 		go func() {
 			defer q.wg.Done()
+			if l == nil {
+				l = q.lockOf(w.AgentID)
+				l <- struct{}{}
+			}
 			defer func() { <-l }()
-			q.check(ctx, w.AgentID)
+			q.check(ctx, w.AgentID, !told)
 		}()
 	}
 }
 
-// check gives up on an old wake, ends a long hold and retries what is due.
-func (q *Queue) check(ctx context.Context, agentID string) {
+// check gives up on an old wake, drops one that is no longer needed and retries
+// what is due. holdEnded says that the agent's hold just ended, which is
+// reported if the agent still waits.
+func (q *Queue) check(ctx context.Context, agentID string, holdEnded bool) {
 	w, err := q.get(ctx, agentID)
 	if err != nil {
 		log.Warn("pending wake not read", "agent", agentID, "err", err)
@@ -365,30 +521,29 @@ func (q *Queue) check(ctx context.Context, agentID string) {
 		q.expire(sctx, w)
 		return
 	}
-	if w.WaitsForRoom() && !w.HoldEnded && !q.holds(w) {
-		w.HoldEnded = true
-		if err := q.cfg.Store.PutPendingWake(sctx, w); err != nil {
-			log.Warn("pending wake not updated", "agent", agentID, "err", err)
-			return
-		}
-		log.Warn("agent still waits for room; workers start again", "agent", agentID, "held_for", q.cfg.MaxHold)
-		q.notice(sctx, w, q.channel(w), "hold-ended", fmt.Sprintf("⏳ `%s`%s still waits for room after %s, so new workers start again. Flow keeps trying to wake it.",
+	if holdEnded && w.WaitsForRoom() {
+		q.notice(sctx, w, q.channel(w), "hold-ended", fmt.Sprintf("⏳ `%s`%s still waits for room. New workers have waited for sleeping agents for %s, so new workers start again. Flow keeps trying to wake it.",
 			w.AgentID, message(w, " (", ")"), short(q.cfg.MaxHold)))
-		q.cfg.OnRelease()
 	}
-	_ = q.retry(ctx, agentID, func(w *domain.PendingWake) bool { return !w.NextRetryAt.After(q.now()) })
+	if w.NextRetryAt.After(q.now()) {
+		q.stillNeeded(ctx, w) // drops it, so that it holds back no workers
+		return
+	}
+	_ = q.retry(ctx, agentID, func(*domain.PendingWake) bool { return true })
 }
 
 // expire gives up on w.
 func (q *Queue) expire(ctx context.Context, w *domain.PendingWake) {
-	if err := q.cfg.Store.DeletePendingWake(ctx, w.AgentID); err != nil {
+	if err := q.remove(ctx, w.AgentID); err != nil {
 		log.Warn("pending wake not removed", "agent", w.AgentID, "err", err)
 		return
+	}
+	if heldWorkers(w) {
+		q.cfg.OnRelease()
 	}
 	log.Warn("gave up waking agent", "agent", w.AgentID, "status", w.Status, "err", w.LastError, "after", q.cfg.MaxAge)
 	q.notice(ctx, w, q.channel(w), "expired", fmt.Sprintf("⚠️ Flow could not wake `%s`%s within %s (%s) and stopped trying. Mention it again to start over.",
 		w.AgentID, message(w, " for ", ""), short(q.cfg.MaxAge), waitCause(w)))
-	q.cfg.OnRelease()
 }
 
 // channel is where to report a problem with w.

@@ -1080,9 +1080,12 @@ it again by itself, also after a restart, until the agent starts, is held or can
 
 - **No capacity:** agents go before workers. While such a wake waits, no queued or new worker starts on any node (Hive
   does not say where an agent runs), and Flow tries the wake whenever a worker ends and before each pass of the worker
-  queue. This lasts at most `--wake-max-hold` (default `15m`); then workers start again and Flow keeps trying the wake.
+  queue. This lasts at most `--wake-max-hold` (default `15m`) in all, however many agents wait; then workers start
+  again and Flow keeps trying the wakes. Agents refused after that hold no workers back until those wakes are settled.
   `flow items worker inspect` says `waiting for agent wake of <agent>`.
 - **Other failures** are tried again with backoff and hold nobody back.
+- **No longer needed:** a wake that no mention asked for is dropped once the agent has no unacknowledged wake left or is
+  switched off in Hive.
 - **In chat:** the mention gets ⏳, and its channel one notice when the wake is first refused and one when the wait
   ends; also one when workers start again. Notices about a wake that no mention asked for go to the default notify
   channel, if there is one, and only when workers start again or Flow gives up. A notice that cannot be posted is

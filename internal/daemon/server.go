@@ -416,9 +416,6 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RetryWorkerResourceImport(cfg.BackgroundCtx)
 		go svc.RunHoldStopPoller(cfg.BackgroundCtx)
 	}
-	if pending != nil {
-		go pending.Run(cfg.BackgroundCtx)
-	}
 
 	if issues := modelIssueSource(cfg, pylonHiveURL); issues != nil {
 		svc = svc.WithModelIssues(issues)
@@ -551,6 +548,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		scheduleCfg.Items = scheduleWorkItems{Store: cfg.Store, svc: svc}
 	}
 	scheduleSvc := schedules.New(scheduleCfg)
+	if pending != nil {
+		pending.SetNeeded(scheduleSvc.StartNeeded)
+		go pending.Run(cfg.BackgroundCtx)
+	}
 	if cfg.Store != nil {
 		svc.WithWorkWakes(workWakes{scheduleSvc}.wake)
 	}

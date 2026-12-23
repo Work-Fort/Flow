@@ -1,6 +1,7 @@
 -- +goose Up
 -- 051_pending_agent_wakes.sql: wakes of sleeping agents that were refused and
--- are tried again. hold_since is when the agent's wake first found no room.
+-- are tried again. hold_since is when new workers began to wait for sleeping
+-- agents, this one or others refused before it.
 CREATE TABLE pending_agent_wakes (
     agent_id      TEXT PRIMARY KEY,
     id            TEXT NOT NULL,
