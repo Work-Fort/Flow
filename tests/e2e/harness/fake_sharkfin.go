@@ -51,13 +51,16 @@ type SharkfinQuestion struct {
 	AttachmentIDs []string
 	// Media is the attachment that plays inside the card.
 	Media string
+	// Body is the request as sent.
+	Body map[string]any
 }
 
 // SharkfinQuestionOption is one option of a SharkfinQuestion.
 type SharkfinQuestionOption struct {
-	ID           string `json:"id"`
-	Label        string `json:"label"`
-	AttachmentID string `json:"attachment_id,omitempty"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Image string `json:"image,omitempty"`
+	Media string `json:"media,omitempty"`
 }
 
 // NoticeFault is how the fake mishandles a message.
@@ -146,7 +149,7 @@ type FakeSharkfin struct {
 	refuseMedia    bool
 }
 
-// SetRefuseMedia makes /ask answer 400 to a card with media.
+// SetRefuseMedia makes /ask answer 400 to a card with files inside it.
 func (s *FakeSharkfin) SetRefuseMedia(refuse bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -290,12 +293,20 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				Question      string                   `json:"question"`
 				Options       []SharkfinQuestionOption `json:"options"`
 				Multi         bool                     `json:"multi"`
-				AllowOther    bool                     `json:"allow_other"`
+				Other         bool                     `json:"other"`
 				For           []string                 `json:"for"`
 				AttachmentIDs []string                 `json:"attachment_ids"`
 				Media         string                   `json:"media"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			raw, err := io.ReadAll(r.Body)
+			if err == nil {
+				err = json.Unmarshal(raw, &req)
+			}
+			var sent map[string]any
+			if err == nil {
+				err = json.Unmarshal(raw, &sent)
+			}
+			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -303,15 +314,35 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				http.Error(w, "question and 1 to 10 options are required", http.StatusBadRequest)
 				return
 			}
+			if len(req.AttachmentIDs) > 10 {
+				http.Error(w, "too many attachments (max 10)", http.StatusBadRequest)
+				return
+			}
+			// Files inside the card must be attachments of the question.
+			inCard := []string{req.Media}
+			for _, o := range req.Options {
+				if o.Image != "" && o.Media != "" {
+					http.Error(w, "option "+o.ID+" has both image and media", http.StatusBadRequest)
+					return
+				}
+				inCard = append(inCard, o.Image, o.Media)
+			}
+			inCard = slices.DeleteFunc(inCard, func(id string) bool { return id == "" })
+			for _, id := range inCard {
+				if !slices.Contains(req.AttachmentIDs, id) {
+					http.Error(w, id+" is not an attachment of the question", http.StatusBadRequest)
+					return
+				}
+			}
 			s.mu.Lock()
-			if req.Media != "" && s.refuseMedia {
+			if len(inCard) > 0 && s.refuseMedia {
 				s.mu.Unlock()
 				http.Error(w, "media refused", http.StatusBadRequest)
 				return
 			}
 			// Sharkfin takes only uploads of the identity that asks.
-			for _, id := range append([]string{req.Media}, req.AttachmentIDs...) {
-				if id != "" && !slices.ContainsFunc(s.uploads, func(u SharkfinUpload) bool { return u.ID == id && u.Channel == channel }) {
+			for _, id := range req.AttachmentIDs {
+				if !slices.ContainsFunc(s.uploads, func(u SharkfinUpload) bool { return u.ID == id && u.Channel == channel }) {
 					s.mu.Unlock()
 					http.Error(w, "attachment unavailable", http.StatusBadRequest)
 					return
@@ -319,7 +350,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			}
 			s.nextMessageID++
 			q := SharkfinQuestion{ID: s.nextMessageID, Seq: int64(len(s.questions) + 1), Channel: channel, Question: req.Question,
-				Options: req.Options, Multi: req.Multi, AllowOther: req.AllowOther, For: req.For, AttachmentIDs: req.AttachmentIDs, Media: req.Media}
+				Options: req.Options, Multi: req.Multi, AllowOther: req.Other, For: req.For, AttachmentIDs: req.AttachmentIDs, Media: req.Media, Body: sent}
 			s.questions = append(s.questions, q)
 			s.mu.Unlock()
 			writeJSON(w, http.StatusCreated, map[string]any{"id": q.ID, "seq": q.Seq, "channel": channel,

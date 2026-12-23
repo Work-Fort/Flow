@@ -1201,7 +1201,7 @@ Without options the card has a single Approve option and a free-text answer
 that rejects, the text becoming the comment. A new card supersedes the item's
 open cards at that step.
 
-A card shows up to 10 attachments, from two places:
+A card shows up to 10 attachments, those of its options included, from:
 
 - `attachment_ids` (`--attachment`): Sharkfin attachments Flow may read. Flow
   uploads a copy, so it posts only attachments it owns.
@@ -1211,10 +1211,12 @@ A card shows up to 10 attachments, from two places:
   attachment of another item, a missing file or an item without a video is
   refused (`400`), one above Sharkfin's upload limit too (`413`); no card is
   posted then.
+- an option's `attachment_id`: a Sharkfin picture or video shown with that option,
+  copied like `attachment_ids`.
 
 The first video, `attachment_ids` before `item_attachment_ids`, plays inside the
 card, above the options; the other attachments are shown below it. If Sharkfin
-refuses to play it there, Flow posts the card with the video below it.
+refuses a file inside the card, Flow posts the card with all its files below it.
 
 ```sh
 flow items attach <item-id> ./cut.mp4

@@ -27,17 +27,18 @@ func TestAskQuestion(t *testing.T) {
 	a := NewWithConfig(Config{BaseURL: srv.URL, APIKey: "sfk_x"})
 	id, seq, err := a.AskQuestion(context.Background(), domain.ChatQuestion{
 		Channel: "review", Question: "Ship?", AllowOther: true, For: []string{"kaz"},
-		Options:       []domain.ChatQuestionOption{{ID: "A", Label: "Approve", AttachmentID: "att_1"}, {ID: "B", Label: "Reject"}},
+		Options:       []domain.ChatQuestionOption{{ID: "A", Label: "Approve", AttachmentID: "att_1"}, {ID: "B", Label: "Reject", AttachmentID: "att_3", Video: true}, {ID: "C", Label: "Later"}},
 		AttachmentIDs: []string{"att_2"},
 	})
 	if err != nil || id != 123 || seq != 45 {
 		t.Fatalf("ask = %d, %d, %v", id, seq, err)
 	}
 	want := map[string]any{
-		"question": "Ship?", "multi": false, "allow_other": true, "for": []any{"kaz"}, "attachment_ids": []any{"att_2"},
+		"question": "Ship?", "other": true, "for": []any{"kaz"}, "attachment_ids": []any{"att_2", "att_1", "att_3"},
 		"options": []any{
-			map[string]any{"id": "A", "label": "Approve", "attachment_id": "att_1"},
-			map[string]any{"id": "B", "label": "Reject"},
+			map[string]any{"id": "A", "label": "Approve", "image": "att_1"},
+			map[string]any{"id": "B", "label": "Reject", "media": "att_3"},
+			map[string]any{"id": "C", "label": "Later"},
 		},
 	}
 	if path != "POST /api/v1/channels/review/ask" || !reflect.DeepEqual(got, want) {
@@ -281,6 +282,34 @@ func TestAskQuestionMedia(t *testing.T) {
 				t.Fatalf("media = %v, want %v", media, tc.media)
 			}
 		})
+	}
+}
+
+// Option pictures refused inside the card: posted below it.
+func TestAskQuestionOptionPictureRefused(t *testing.T) {
+	var sent []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent = append(sent, body)
+		if len(sent) == 1 {
+			http.Error(w, "refused", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":123,"seq":45}`))
+	}))
+	defer srv.Close()
+	_, _, err := NewWithConfig(Config{BaseURL: srv.URL}).AskQuestion(context.Background(), domain.ChatQuestion{
+		Channel: "review", Question: "Which?", AllowOther: true,
+		Options: []domain.ChatQuestionOption{{ID: "A", Label: "One", AttachmentID: "att_1"}, {ID: "B", Label: "Two", AttachmentID: "att_2", Video: true}},
+	})
+	if err != nil || len(sent) != 2 {
+		t.Fatalf("err = %v, sent %v", err, sent)
+	}
+	want := map[string]any{"question": "Which?", "other": true, "attachment_ids": []any{"att_1", "att_2"},
+		"options": []any{map[string]any{"id": "A", "label": "One"}, map[string]any{"id": "B", "label": "Two"}}}
+	if !reflect.DeepEqual(sent[1], want) {
+		t.Fatalf("retry = %v, want %v", sent[1], want)
 	}
 }
 

@@ -148,8 +148,14 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 
 	// Flow posts only attachments it owns: copy the caller's. The item's are
 	// checked first, so that a bad one leaves no uploads behind.
-	if len(req.AttachmentIDs)+len(req.ItemAttachmentIDs) > maxGateCardAttachments {
-		return nil, fmt.Errorf("%w: at most %d attachments", domain.ErrValidation, maxGateCardAttachments)
+	files := len(req.AttachmentIDs) + len(req.ItemAttachmentIDs)
+	for _, o := range card.Options {
+		if o.AttachmentID != "" {
+			files++
+		}
+	}
+	if files > maxGateCardAttachments {
+		return nil, fmt.Errorf("%w: at most %d attachments, those of options included", domain.ErrValidation, maxGateCardAttachments)
 	}
 	fromItem, err := s.gateCardItemAttachments(ctx, w.ID, req.ItemAttachmentIDs)
 	if err != nil {
@@ -164,6 +170,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		return nil, err
 	}
 	attachments = append(attachments, uploaded...)
+	optionVideo := make([]bool, len(card.Options))
 	for i := range card.Options {
 		o := &card.Options[i]
 		if o.AttachmentID == "" {
@@ -173,7 +180,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		if err != nil {
 			return nil, err
 		}
-		o.AttachmentID = copies[0].id
+		o.AttachmentID, optionVideo[i] = copies[0].id, copies[0].video
 	}
 
 	q := domain.ChatQuestion{
@@ -186,8 +193,8 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 			q.MediaID = a.id
 		}
 	}
-	for _, o := range card.Options {
-		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID})
+	for i, o := range card.Options {
+		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID, Video: optionVideo[i]})
 	}
 	if card.QuestionMessageID, card.QuestionSeq, err = asker.AskQuestion(ctx, q); err != nil {
 		return nil, err
