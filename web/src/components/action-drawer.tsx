@@ -4,14 +4,17 @@
 // gate) with a note, without leaving the queue.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { AssigneePicker } from './assignee-picker';
+import { GateSubject, hasGateSubject } from './gate-subject';
 import { Markdown } from './markdown';
 import { SharkfinButton, WorkItemActivity } from './work-item-activity';
+import { FlowAPIError } from '../client';
 import { actionLinks } from '../lib/action-urls';
 import { useBusy } from '../lib/busy';
 import { formatDateTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { formatFieldValue } from '../lib/fields';
+import { createGateSubject } from '../lib/gate-subject';
 import { priorityColor } from '../lib/item-columns';
 import { actionBadge } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
@@ -44,7 +47,7 @@ export function isNegativeTransition(tr: Pick<Transition, 'key' | 'name'>): bool
 }
 
 export function ActionDrawer(props: Props) {
-  const [item, { mutate: setItem }] = createResource(() => props.itemId ?? undefined, (id) => workItemsAPI.get(id));
+  const [item, { mutate: setItem, refetch: refetchItem }] = createResource(() => props.itemId ?? undefined, (id) => workItemsAPI.get(id));
   const [instance] = createResource(() => item()?.instance_id, fetchInstance);
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
 
@@ -71,6 +74,11 @@ export function ActionDrawer(props: Props) {
   const entry = () => (props.entry && props.entry.id === props.itemId ? props.entry : null);
   const step = () => template()?.steps?.find((s) => s.id === current()?.current_step_id);
   const isGate = () => (step()?.type ?? entry()?.stepType) === 'gate';
+  const gate = createGateSubject(() => {
+    const w = current();
+    if (!w || !isGate()) return undefined;
+    return { itemId: w.id, stepId: w.current_step_id, version: w.updated_at, needsSubject: !!step()?.approval?.subject };
+  });
   const transitions = createMemo(() => outgoingTransitions(template(), current()?.current_step_id ?? ''));
   const fields = () => (current()?.fields ?? {}) as Record<string, unknown>;
   const str = (k: string) => {
@@ -101,7 +109,8 @@ export function ActionDrawer(props: Props) {
     props.onClose();
   }
 
-  async function run(fn: (w: WorkItem) => Promise<WorkItem>) {
+  /** Runs a change. `explained` tells whether a refusal already shows elsewhere. */
+  async function run(fn: (w: WorkItem) => Promise<WorkItem>, explained?: (err: unknown) => Promise<boolean>) {
     const w = current();
     if (!w || busy()) return;
     setBusy(true);
@@ -112,7 +121,7 @@ export function ActionDrawer(props: Props) {
       reset();
       props.onChanged(next);
     } catch (err) {
-      setError(errorText(err));
+      if (!(await explained?.(err))) setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -131,11 +140,23 @@ export function ActionDrawer(props: Props) {
       return workItemsAPI.transition(latest.id, tr.id, reason().trim());
     });
 
-  const approve = () =>
-    run((w) => {
-      const text = response().trim();
-      return workItemsAPI.approve(w.id, reason().trim(), text ? { response: text } : undefined);
-    });
+  const approve = () => {
+    const digest = gate.subject()?.digest;
+    gate.acknowledge();
+    return run(
+      (w) => {
+        const text = response().trim();
+        return workItemsAPI.approve(w.id, reason().trim(), text ? { response: text } : undefined, digest);
+      },
+      async (err) => {
+        if (!(err instanceof FlowAPIError) || err.status !== 409) return false;
+        const changed = await gate.reload(digest);
+        // It may have been refused because the item has moved on.
+        void refetchItem();
+        return changed;
+      }
+    );
+  };
 
   const reject = () =>
     run(async (w) => {
@@ -296,6 +317,15 @@ export function ActionDrawer(props: Props) {
                 compact
               />
 
+              <Show when={hasGateSubject(gate)}>
+                <section data-drawer-section="gate-subject" aria-label="Approval subject">
+                  <void-stack gap="tight">
+                    <h3>What this gate approves</h3>
+                    <GateSubject state={gate} />
+                  </void-stack>
+                </section>
+              </Show>
+
               <section data-drawer-section="respond" aria-label="Respond">
                 <void-stack gap="inside">
                   <void-field label="Response" helper="Saved on the item as fields.response.">
@@ -348,7 +378,7 @@ export function ActionDrawer(props: Props) {
           <void-button variant="outline" color="error" data-action="reject" disabled={!ready()} onClick={() => void reject()}>
             Reject
           </void-button>
-          <void-button variant="filled" color="success" data-action="approve" disabled={!ready()} onClick={() => void approve()}>
+          <void-button variant="filled" color="success" data-action="approve" disabled={!ready() || !gate.ready()} onClick={() => void approve()}>
             Approve
           </void-button>
         </Show>

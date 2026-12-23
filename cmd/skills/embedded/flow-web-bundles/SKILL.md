@@ -167,6 +167,8 @@ It shows the commit, the project and app, the channel, the bundle digest, the li
 flow approve <item-id> --subject-digest <subject-digest> --comment "Checked the build"
 ```
 
+Or open the item in the web UI: it shows the same fields, and its Approve button sends the digest.
+
 The build is live and the item goes to `live`. To turn it down instead, which sends the item to `failed`:
 
 ```sh
