@@ -427,7 +427,11 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 	}
 	next := pr.policy
 	if pr.ready && !super {
-		if err := m.checkDelegated(snap.Source, before, next); err != nil {
+		check := ValidateDelegatedChange(before, next, m.bootstrap)
+		if kind == writeShared {
+			check = m.checkDelegated(snap.Source, before, next)
+		}
+		if err := check; err != nil {
 			return nil, nil, err
 		}
 	}
@@ -455,12 +459,19 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 }
 
 // checkDelegated returns why a caller with only policy:operate may not replace
-// before, which came from source, with next.
+// before, which came from source, with next through the shared policy API. It is
+// stricter than ValidateDelegatedChange, which /v1/policy uses alone.
 func (m *Manager) checkDelegated(source string, before, next *Policy) error {
 	if source == SourceFile {
 		return fmt.Errorf("%w: only %s may replace a policy that is served from --policy-file", domain.ErrPermissionDenied, CapPolicySuperAdmin)
 	}
-	return ValidateDelegatedChange(before, next, m.bootstrap)
+	if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
+		return err
+	}
+	if err := samePrivileged(before, next); err != nil {
+		return err
+	}
+	return sameOtherKeys(before, next)
 }
 
 func (m *Manager) can(p *Policy, c Caller, capability string) bool {

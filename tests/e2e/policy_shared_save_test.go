@@ -254,6 +254,13 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		"protected group": func(p *policyv1.Policy) { p.Groups[0].Members = append(p.Groups[0].Members, "dev") },
 		"super admin":     give("flow:policy:super_admin"),
 		"star":            give("*"),
+		"privileged":      give("flow:audit:read"),
+		"to themselves": func(p *policyv1.Policy) {
+			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"ops"}, Grants: []*policyv1.Grant{{Permission: "flow:audit:read"}}})
+		},
+		"new holder":     func(p *policyv1.Policy) { p.Rules[2].Principals = append(p.Rules[2].Principals, "dev") },
+		"removed holder": func(p *policyv1.Policy) { p.Rules = slices.Delete(p.Rules, 2, 3) },
+		"tests":          func(p *policyv1.Policy) { p.Tests = nil },
 	} {
 		r := report("ops", change)
 		if r.GetValid() || !slices.ContainsFunc(r.GetIssues(), func(i *policyv1.ValidationIssue) bool { return i.GetCode() == "policy_admin_required" }) {
@@ -269,6 +276,17 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 	c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(`{"groups": {}, "flow": []}`)}, nil)
 	if rev := c.current().GetRevision().GetRevision(); rev != 1 {
 		t.Errorf("a refused change was saved as revision %d", rev)
+	}
+
+	// Nor other services' keys, which only a HuJSON draft can change.
+	for _, doc := range []string{strings.Replace(savedPolicyDoc, `"limit": 1`, `"limit": 2`, 1), strings.Replace(savedPolicyDoc, `"sibling"`, `"service_settings"`, 1)} {
+		var checked policyv1.ValidatePolicyResponse
+		c.send(http.StatusOK, "ops", "POST", "/validate", &policyv1.ValidatePolicyRequest{Draft: hujsonDraft(doc)}, &checked)
+		issues := checked.GetReport().GetIssues()
+		if checked.GetReport().GetValid() || len(issues) == 0 || !strings.Contains(issues[len(issues)-1].GetMessage(), `"s`) {
+			t.Errorf("another key = %v", &checked)
+		}
+		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(doc)}, nil)
 	}
 
 	// An ordinary change is saved, with the status codes that everyone gets.
@@ -304,6 +322,19 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 4}, nil)
+	// A rollback may not bring back another key either, nor who holds what through
+	// a group.
+	grouped := strings.NewReplacer(`"limit": 1`, `"limit": 3`, `["reader"]`, `["reader", "group:team"]`).Replace(savedPolicyDoc)
+	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(grouped)}, nil)
+	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	member := c.current().GetPolicy()
+	for _, g := range member.Groups {
+		if g.GetName() == "team" {
+			g.Members = []string{"dev"}
+		}
+	}
+	c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(member)}, nil)
+	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 
 	ops := c.as("ops")
 	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/rules/r-admin", nil, nil)

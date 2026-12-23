@@ -2234,8 +2234,9 @@ identities one by one, so add the new ones there if such an identity delivers we
 Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share (all but `eval`), under
 `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
 `/v1/policy` are unchanged. Reading and `validate` need `policy:read`; saving and rolling back need `policy:operate`.
-As in `/v1/policy`, a delegated admin (`policy:operate` without `policy:super_admin`) may not touch protected groups and
-rules or give an administrative permission: such a save is refused with `403`. Nor may they replace a policy that is
+A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, not the tests or other
+keys. As in `/v1/policy`, protected groups and rules are off limits; here so is any change of who holds a permission that
+the capabilities list marks privileged. Such a save is refused with `403`. Nor may they replace a policy that is
 still served from `--policy-file`.
 
 | Route | Returns |
