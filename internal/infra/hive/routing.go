@@ -79,7 +79,7 @@ func decodeCandidates(data []byte) (*domain.CandidateSet, error) {
 		}
 		q, p := c.GetAllot(), c.GetProfile()
 		out.Candidates = append(out.Candidates, domain.RoutingCandidate{
-			ID: c.GetId(), Tier: c.GetTier(), CredentialSource: c.GetCredentialSource(),
+			ID: c.GetId(), Tier: c.GetTier(), CredentialSource: c.GetCredentialSource(), CredentialShare: c.GetCredentialShare(),
 			Allot: domain.CandidateAllot{Provider: q.GetProvider(), Account: q.GetAccount(), Group: q.GetGroup()},
 			Profile: domain.CandidateProfile{
 				Account: p.GetAccount(), AccountKind: p.GetAccountKind(), Runtime: p.GetRuntime(), Harness: p.GetHarness(),
