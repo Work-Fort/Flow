@@ -74,34 +74,30 @@ func TestSender_GivesUpAndAudits(t *testing.T) {
 	if err := s.Enqueue(ctx, webhookout.Event{Type: "work_item.created", OrderKey: "x", Body: []byte(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor := func(n int) {
+	waitFor := func(what string, ok func() bool) {
 		t.Helper()
-		for range 200 {
-			mu.Lock()
-			got := len(ids)
-			mu.Unlock()
-			if got >= n {
-				return
+		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatalf("got %d attempts, want %d", len(ids), n)
 	}
-	waitFor(1)
+	// The subscriber sees the first attempt before the sender has read the
+	// clock and stored the retry. Moving the clock in between would make the
+	// first attempt the last one.
+	waitFor("the retry of the first attempt", func() bool {
+		due, err := store.DueWebhooks(ctx, now().Add(time.Hour), 10)
+		return err == nil && len(due) == 1 && due[0].Attempts == 1
+	})
 	cmu.Lock()
 	clock = clock.Add(2 * time.Hour) // past MaxAge
 	cmu.Unlock()
 	s.Wake()
-	waitFor(2)
-	for range 200 {
+	waitFor("the audit of the given-up message", func() bool {
 		a.mu.Lock()
-		n := len(a.ev)
-		a.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer a.mu.Unlock()
+		return len(a.ev) > 0
+	})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.ev) != 1 || a.ev[0].Type != domain.AuditEventWebhookFailed {

@@ -23,13 +23,23 @@ func TestConcurrentApprove_AdvancesOnce(t *testing.T) {
 			onBothStores(t, func(t *testing.T, store domain.Store) {
 				ctx := context.Background()
 				f := newDualForgeFixtureOn(t, store, "stp_df_publish_gate")
-				f.prDelay.Store(int64(20 * time.Millisecond))
+				const approvers = 2
+				// The item leaves the gate only after open_pr, so the pull request
+				// waits until both approvals are stored. Otherwise a slow second
+				// approval finds the item gone and is refused, as it should be.
+				f.onCreatePR = func() {
+					for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+						if got, err := store.ListApprovals(ctx, "wi_hf", "stp_df_publish_gate"); err == nil && len(got) == approvers {
+							return
+						}
+					}
+					t.Error("the approvals did not overlap: one was not stored while the other opened the pull request")
+				}
 				svcs := []*Service{f.svc, f.svc}
 				if daemons == 2 {
 					svcs[1] = New(store, nil).WithForges(f.reg)
 				}
 
-				const approvers = 2
 				var wg sync.WaitGroup
 				start := make(chan struct{})
 				errs := make([]error, approvers)

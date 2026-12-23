@@ -57,7 +57,12 @@ func (s *Service) CreateHold(ctx context.Context, in CreateHoldInput) (*domain.H
 		if a, err := s.CurrentHoldAttempt(ctx, in.TargetKind, in.TargetID); err != nil {
 			log.Warn("hold: current attempt not read", "hold", stored.ID, "err", err)
 		} else {
-			stored, _ = s.moveHoldToAttempt(ctx, stored, a)
+			before := stored.AttemptID
+			var moved bool
+			stored, moved = s.moveHoldToAttempt(ctx, stored, a)
+			if !moved && stored.AttemptID != before {
+				return stored, created, nil // whoever moved it delivers it
+			}
 		}
 		go s.deliverHold(stored)
 	}
