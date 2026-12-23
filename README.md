@@ -911,6 +911,7 @@ A transition can run a Nexus job (a build, say) and move the item on when it end
 to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never polls.
 
 `flow skills show flow-nexus-jobs` is a guide with a complete example: template, instance, rule, retries.
+`flow skills show flow-web-bundles` is one for building a web app bundle and releasing it after an approval.
 
 ```json
 {"adapter_type": "nexus", "action": "submit_job", "transition_id": "trn_build",
@@ -1193,7 +1194,8 @@ it. Approvals keep the digest and who approved (`approver_kind`,
 `approver_principal`). Gate cards are refused at such a gate, because a card
 cannot carry the digest. Rejecting needs no digest.
 
-A web app bundle release, checked with Combine (`--combine-url`):
+A web app bundle release, checked with Combine (`--combine-url`). `flow skills show flow-web-bundles` has the whole
+workflow to copy: template, instance, rules, approving and rollback.
 
 ```json
 "subject": {"kind": "web-bundle-release",
