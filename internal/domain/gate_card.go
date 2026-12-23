@@ -114,9 +114,13 @@ type ChatQuestion struct {
 
 // ChatQuestionOption is one option of a ChatQuestion.
 type ChatQuestionOption struct {
-	ID           string
-	Label        string
+	ID    string
+	Label string
+	// AttachmentID is a pending upload shown with the option: a picture, or
+	// a video if Video is set. It counts as an attachment of the question.
+	// A provider that can't show it there shows it with the question.
 	AttachmentID string
+	Video        bool
 }
 
 // ChatQuestions is implemented by a ChatProvider that can post question
