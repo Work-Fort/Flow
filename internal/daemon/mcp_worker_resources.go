@@ -55,7 +55,7 @@ func registerWorkerResourceTools(s *server.MCPServer, deps MCPDeps) {
 
 	s.AddTool(
 		mcp.NewTool("check_worker_resources",
-			mcp.WithDescription("List the shares and drives that workers would be refused now, and resources with several owners or none."),
+			mcp.WithDescription("List the shares and drives that workers would be refused now, the credential shares allowed only by the Hive profile and the project's team (implicit), and resources with several owners or none."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			out, err := checkWorkerResources(ctx, deps.Store, deps.Svc, deps.Authz)

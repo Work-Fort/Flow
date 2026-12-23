@@ -34,10 +34,11 @@ func (r workerResourceVM) owners() string {
 }
 
 type workerResourceCheckVM struct {
-	Refused   []workflow.RefusedWorkerResource `json:"refused"`
-	Shared    []workerResourceVM               `json:"shared"`
-	Unowned   []workerResourceVM               `json:"unowned"`
-	Unchecked []workerResourceUncheckedVM      `json:"unchecked"`
+	Refused   []workflow.WorkerResourceUse `json:"refused"`
+	Implicit  []workflow.WorkerResourceUse `json:"implicit"`
+	Shared    []workerResourceVM           `json:"shared"`
+	Unowned   []workerResourceVM           `json:"unowned"`
+	Unchecked []workerResourceUncheckedVM  `json:"unchecked"`
 }
 
 type workerResourceUncheckedVM struct {
@@ -51,8 +52,9 @@ func newWorkerResourcesCmd() *cobra.Command {
 		Use:   "worker-resources",
 		Short: "Manage which instances and projects own the Nexus shares and drives of workers",
 		Long: "Manage which instances and projects own the Nexus shares and drives of workers.\n\n" +
-			"Workers may only use what their instance or its project owns, and the daemon's\n" +
-			"default shares, unless the instance's runtime config has\n" +
+			"Workers may only use what their instance or its project owns, the daemon's default\n" +
+			"shares, and the credential shares without an owner that Hive names for their routing\n" +
+			"candidates, if the routing agent is in the Hive team that owns the project, unless the instance's runtime config has\n" +
 			"\"keep_resources_in_scope\": false.",
 	}
 	opts.bindPersistentFlags(cmd)
@@ -153,7 +155,10 @@ func newWorkerResourcesCheckCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check [--dry-run [-- <daemon flags>]]",
 		Short: "List the shares and drives that workers would be refused, and those with several owners or none",
-		Long: "List the shares and drives that workers would be refused, and those with several owners or none.\n\n" +
+		Long: "List the shares and drives that workers would be refused, and those with several owners or none.\n" +
+			"\"implicit (profile)\" are credential shares without an owner that workers may use because\n" +
+			"Hive names them for a routing candidate and the routing agent is in the Hive team that\n" +
+			"owns the instance's project.\n\n" +
 			"With --dry-run, this version of Flow answers instead of the running daemon: it reads the\n" +
 			"instances, items and owners from that daemon, which may be older, and says what it would\n" +
 			"refuse after an upgrade, including the import of owners at its first start. Nothing is\n" +
@@ -206,7 +211,14 @@ func printWorkerResourceCheck(w io.Writer, res workerResourceCheckVM) error {
 	tw := newTabWriter(w)
 	_, _ = fmt.Fprintln(tw, "STATUS\tRESOURCE\tDETAIL")
 	for _, r := range res.Refused {
-		_, _ = fmt.Fprintf(tw, "refused\t%s:%s\t%s (%s), from %s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source)
+		reason := ""
+		if r.Reason != "" {
+			reason = ": " + r.Reason
+		}
+		_, _ = fmt.Fprintf(tw, "refused\t%s:%s\t%s (%s), from %s%s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source, reason)
+	}
+	for _, r := range res.Implicit {
+		_, _ = fmt.Fprintf(tw, "implicit (profile)\t%s:%s\t%s (%s), from %s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source)
 	}
 	for _, r := range res.Shared {
 		_, _ = fmt.Fprintf(tw, "shared\t%s:%s\t%s\n", r.Kind, r.Name, r.owners())
@@ -220,6 +232,6 @@ func printWorkerResourceCheck(w io.Writer, res workerResourceCheckVM) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "%d refused, %d shared, %d unowned, %d unchecked\n", len(res.Refused), len(res.Shared), len(res.Unowned), len(res.Unchecked))
+	_, err := fmt.Fprintf(w, "%d refused, %d shared, %d unowned, %d unchecked, %d implicit\n", len(res.Refused), len(res.Shared), len(res.Unowned), len(res.Unchecked), len(res.Implicit))
 	return err
 }

@@ -36,10 +36,11 @@ type workerResourceUnchecked struct {
 }
 
 type workerResourceCheckResponse struct {
-	Refused   []workflow.RefusedWorkerResource `json:"refused" doc:"What workers would use and may not"`
-	Shared    []workerResourceResponse         `json:"shared" doc:"Resources with several owners"`
-	Unowned   []workerResourceResponse         `json:"unowned" doc:"Imported resources that nobody owns yet"`
-	Unchecked []workerResourceUnchecked        `json:"unchecked" doc:"What could not be checked, for example because Hive did not answer"`
+	Refused   []workflow.WorkerResourceUse `json:"refused" doc:"What workers would use and may not"`
+	Implicit  []workflow.WorkerResourceUse `json:"implicit" doc:"Credential shares without an owner that workers may use because Hive names them for a routing candidate and the routing agent is in the Hive team that owns the instance's project"`
+	Shared    []workerResourceResponse     `json:"shared" doc:"Resources with several owners"`
+	Unowned   []workerResourceResponse     `json:"unowned" doc:"Imported resources that nobody owns yet"`
+	Unchecked []workerResourceUnchecked    `json:"unchecked" doc:"What could not be checked, for example because Hive did not answer"`
 }
 
 type (
@@ -144,7 +145,7 @@ func checkWorkerResources(ctx context.Context, store domain.Store, svc *workflow
 	if err != nil {
 		return nil, err
 	}
-	out := &workerResourceCheckResponse{Refused: report.Refused, Shared: []workerResourceResponse{}, Unowned: []workerResourceResponse{}, Unchecked: []workerResourceUnchecked{}}
+	out := &workerResourceCheckResponse{Refused: report.Refused, Implicit: report.Implicit, Shared: []workerResourceResponse{}, Unowned: []workerResourceResponse{}, Unchecked: []workerResourceUnchecked{}}
 	for _, r := range resources {
 		switch {
 		case len(r.Owners) == 0:
@@ -203,7 +204,7 @@ func registerWorkerResourceRoutes(api huma.API, store domain.Store, svc *workflo
 		})
 
 	huma.Register(api, op("check-worker-resources", http.MethodGet, path+"/check", "List what workers would be refused",
-		"Checks the configs and open items of the instances that the caller may read, and the credential shares of their routing candidates. Also lists resources with several owners or none."),
+		"Checks the configs and open items of the instances that the caller may read, and the credential shares of their routing candidates. Also lists the credential shares that are allowed only because Hive names them for a candidate and the routing agent is in the project's Hive team, and resources with several owners or none."),
 		func(ctx context.Context, _ *struct{}) (*workerResourceCheckOutput, error) {
 			out, err := checkWorkerResources(ctx, store, svc, authz)
 			if err != nil {
