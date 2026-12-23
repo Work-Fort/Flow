@@ -1213,6 +1213,10 @@ it. Approvals keep the digest and who approved (`approver_kind`,
 `approver_principal`). Gate cards are refused at such a gate, because a card
 cannot carry the digest. Rejecting needs no digest.
 
+The web UI shows the subject on the item page and in the action drawer, and sends
+its digest with the approval. If the subject changed since it was shown, the UI
+loads the new one and asks again; it never approves the new one by itself.
+
 A web app bundle release, checked with Combine (`--combine-url`). `flow skills show flow-web-bundles` has the whole
 workflow to copy: template, instance, rules, approving and rollback.
 

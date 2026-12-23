@@ -484,6 +484,43 @@ describe('action drawer', () => {
     expect(summaryRefreshes).toBe(1);
   });
 
+  it('shows what a gate approves, sends its digest, and asks again when it changed', async () => {
+    const gateItem = fullItem({ instance_id: 'ins_dev', current_step_id: 'stp_review', fields: {} });
+    const calls = routes({ item: gateItem });
+    let digest = 'a'.repeat(64);
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      const answer = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
+      if (url.endsWith('/v1/items/wi_1/gate')) {
+        return answer(200, { can_approve: true, subject: { kind: 'release', ref: 'c'.repeat(40), digest, details: [{ key: 'app', label: 'App', value: 'docs' }] } });
+      }
+      if (url.endsWith('/approve') && JSON.parse(String(init?.body)).subject_digest !== digest) {
+        calls.push({ method: 'POST', url, body: JSON.parse(String(init?.body)) });
+        return answer(409, { detail: 'another subject' });
+      }
+      return inner(url, init);
+    });
+    const approvals = () => calls.filter((c) => c.url === '/v1/items/wi_1/approve').map((c) => c.body);
+    mount({ drawer: 'wi_1' });
+    await tick(60);
+    expect(inDrawer('[data-subject-detail="app"]')!.textContent).toBe('docs');
+    expect(inDrawer('[data-subject="digest"]')!.textContent).toBe(digest);
+
+    const old = digest;
+    digest = 'b'.repeat(64);
+    input(inDrawer('void-input[name="reason"]'), 'ship it');
+    click(inDrawer('void-button[data-action="approve"]'));
+    await tick(60);
+    expect(approvals()).toEqual([{ comment: 'ship it', subject_digest: old }]);
+    expect(inDrawer('[data-testid="gate-subject-changed"]')).not.toBeNull();
+    expect(inDrawer('[data-subject="digest"]')!.textContent).toBe(digest);
+
+    click(inDrawer('void-button[data-action="approve"]'));
+    await tick(60);
+    expect(approvals()[1]).toEqual({ comment: 'ship it', subject_digest: digest });
+    expect(inDrawer('[data-testid="gate-subject"]')).toBeNull();
+  });
+
   it('reassigns through the principal picker', async () => {
     const calls = routes();
     mount({ drawer: 'wi_1' });

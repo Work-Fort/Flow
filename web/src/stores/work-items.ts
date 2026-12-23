@@ -119,12 +119,14 @@ export const workItemsAPI = {
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/transition`, { transition_id: transitionId, reason: reason || undefined }),
   /**
    * Approves a gate. A non-empty `fieldsPatch` is merged onto the item's fields
-   * (null deletes a key) atomically before it advances.
+   * (null deletes a key) atomically before it advances. `subjectDigest` is the
+   * digest of the gate's approval subject, as the approver saw it.
    */
-  approve: (id: string, comment?: string, fieldsPatch?: Record<string, unknown>) =>
+  approve: (id: string, comment?: string, fieldsPatch?: Record<string, unknown>, subjectDigest?: string) =>
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/approve`, {
       comment: comment || undefined,
       fields_patch: fieldsPatch && Object.keys(fieldsPatch).length > 0 ? fieldsPatch : undefined,
+      subject_digest: subjectDigest || undefined,
     }),
   reject: (id: string, comment?: string) =>
     flowAPI.post<WorkItem>(`/v1/items/${enc(id)}/reject`, { comment: comment || undefined }),

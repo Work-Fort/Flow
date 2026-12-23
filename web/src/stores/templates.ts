@@ -7,6 +7,8 @@ export interface StepApproval {
   approver_role_id: string;
   rejection_step_id?: string;
   no_self_approval?: boolean;
+  /** Set when approvals are for one exact action (see stores/item-gate.ts). */
+  subject?: { kind: string };
 }
 
 /** A step's timed wake: Flow arms a one-shot wake at `fields[at_field]` on entry. */

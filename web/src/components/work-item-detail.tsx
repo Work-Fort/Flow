@@ -7,6 +7,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 import { FieldEditor } from './primitives/field-editor';
 import { isPlainClick } from './primitives/item-link';
 import { AssigneePicker, usePrincipals } from './assignee-picker';
+import { GateSubject, hasGateSubject } from './gate-subject';
 import { ItemFields } from './item-fields';
 import { Markdown } from './markdown';
 import { FlowAPIError } from '../client';
@@ -16,6 +17,7 @@ import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
 import { useBusy } from '../lib/busy';
 import { buildCombineLinks, openCombineRoute } from '../lib/combine-links';
 import { diffFields } from '../lib/fields';
+import { createGateSubject } from '../lib/gate-subject';
 import {
   approvalDraftEdited,
   buildApprovalPatch,
@@ -196,6 +198,17 @@ export function WorkItemDetail(props: Props) {
       setNoteOpen(untrack(comment).trim() !== '');
     }
   );
+  const gate = createGateSubject(() => {
+    const w = item();
+    if (!w || !isGate()) return undefined;
+    return { itemId: w.id, stepId: w.current_step_id, version: w.updated_at, needsSubject: !!currentStep()?.approval?.subject };
+  });
+  // An approval prepared for another subject starts over; its text is kept.
+  createEffect(gate.changed, (changed) => {
+    if (!changed || untrack(move)?.kind !== 'approve') return;
+    setMove(null);
+    setNoteOpen(untrack(comment).trim() !== '');
+  });
   createEffect(
     () => props.itemId,
     () => {
@@ -243,7 +256,11 @@ export function WorkItemDetail(props: Props) {
     const w = item()!;
     const d = approval();
     const patch = d ? buildApprovalPatch(w.fields, d) : {};
-    return act(() => workItemsAPI.approve(w.id, comment(), patch));
+    const digest = gate.subject()?.digest;
+    return act(
+      () => workItemsAPI.approve(w.id, comment(), patch, digest),
+      async (err) => err instanceof FlowAPIError && err.status === 409 && (await gate.reload(digest))
+    );
   }
 
   useBusy(() => unsaved() || busy() || comment().trim() !== '' || approvalEdited());
@@ -351,7 +368,8 @@ export function WorkItemDetail(props: Props) {
     if (fresh) setDraft(toDraft(fresh));
   }
 
-  async function act(fn: () => Promise<WorkItem>) {
+  /** Runs a change. `explained` tells whether a refusal already shows elsewhere. */
+  async function act(fn: () => Promise<WorkItem>, explained?: (err: unknown) => Promise<boolean>) {
     let failed = false;
     setBusy(true);
     setError('');
@@ -359,7 +377,7 @@ export function WorkItemDetail(props: Props) {
       accept(await fn());
       closeMove();
     } catch (err) {
-      setError(errorText(err));
+      if (!(await explained?.(err))) setError(errorText(err));
       failed = true;
     } finally {
       setBusy(false);
@@ -377,6 +395,10 @@ export function WorkItemDetail(props: Props) {
 
   const reasonNeeded = (tr: Transition) => requiresReason(template(), tr.id);
   const transition = (tr: Transition) => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()));
+  function startApprove() {
+    gate.acknowledge();
+    setMove({ kind: 'approve' });
+  }
   /** Moves the item now, or first asks for the reason the move needs. */
   function choose(tr: Transition) {
     if (reasonNeeded(tr)) setMove({ kind: 'transition', tr });
@@ -392,7 +414,7 @@ export function WorkItemDetail(props: Props) {
   const moveReady = () => {
     const m = move();
     if (!m || busy() || unsaved()) return false;
-    if (m.kind === 'approve') return approvalValid();
+    if (m.kind === 'approve') return approvalValid() && gate.ready();
     return !needsReason() || comment().trim() !== '';
   };
   const needsReason = () => {
@@ -690,6 +712,15 @@ export function WorkItemDetail(props: Props) {
           </void-dialog-actions>
         </void-dialog>
 
+        <Show when={hasGateSubject(gate)}>
+          <void-section divided aria-label="Approval subject">
+            <void-section-head>
+              <h2>What this gate approves</h2>
+            </void-section-head>
+            <GateSubject state={gate} />
+          </void-section>
+        </Show>
+
         <Show when={canWrite()}>
           <void-section divided aria-label="Workflow actions">
             <void-section-head>
@@ -712,7 +743,7 @@ export function WorkItemDetail(props: Props) {
             <Show when={!move()}>
               <void-actions>
                 <Show when={isGate()}>
-                  <void-button variant="filled" color="success" data-action="approve" disabled={planLocked()} onClick={() => setMove({ kind: 'approve' })}>
+                  <void-button variant="filled" color="success" data-action="approve" disabled={planLocked() || !gate.ready()} onClick={startApprove}>
                     Approve
                   </void-button>
                   <void-button variant="outline" color="error" data-action="reject" disabled={planLocked()} onClick={() => setMove({ kind: 'reject' })}>
