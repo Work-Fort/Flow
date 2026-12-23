@@ -217,9 +217,11 @@ func TestAutoStart_UnblockedSweep(t *testing.T) {
 	}
 	for range 2 { // the second restart finds nothing to start
 		env.Daemon.Restart(t)
-		eventually(t, "workers and posts of the swept items", func() bool {
-			return running(triage) && running(parked) && posted(triage) == 1 && posted(parked) == 1
-		})
+		// The sweep takes one item after the other: triage, then parked.
+		eventually(t, "worker of the swept triage item", func() bool { return running(triage) })
+		eventually(t, "post about the swept triage item", func() bool { return posted(triage) == 1 })
+		eventually(t, "worker of the swept parked item", func() bool { return running(parked) })
+		eventually(t, "post about the swept parked item", func() bool { return posted(parked) == 1 })
 	}
 	if s := step(triage); s != "stp_df_in_progress" {
 		t.Errorf("triage item at %s", s)

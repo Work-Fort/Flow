@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
@@ -29,9 +28,10 @@ type dualForgeFixture struct {
 	failPR       atomic.Bool
 	failMerge    atomic.Bool
 	lastMergeSHA atomic.Value
-	// prDelay, when set, slows down POST /pulls to widen race windows.
-	prDelay atomic.Int64
-	reg     *domain.ForgeRegistry
+	// onCreatePR, when set before the first request, runs before POST /pulls
+	// is answered.
+	onCreatePR func()
+	reg        *domain.ForgeRegistry
 }
 
 func newDualForgeFixture(t *testing.T, workItemStep string) *dualForgeFixture {
@@ -103,7 +103,9 @@ func newDualForgeFixtureOn(t *testing.T, store domain.Store, workItemStep string
 				return
 			}
 			f.createPR.Add(1)
-			time.Sleep(time.Duration(f.prDelay.Load()))
+			if f.onCreatePR != nil {
+				f.onCreatePR()
+			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 5, "title": "X", "state": "open", "merged": false,

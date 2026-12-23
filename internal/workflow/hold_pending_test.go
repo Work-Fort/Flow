@@ -148,15 +148,22 @@ func TestHold_ReleasedDuringSpawnNeverReachesNexus(t *testing.T) {
 	})
 }
 
-// createHoldStore runs before right before a hold is stored.
+// createHoldStore runs before right before a hold is stored and after right
+// after it, when they are set.
 type createHoldStore struct {
 	domain.Store
-	before func()
+	before, after func()
 }
 
 func (s *createHoldStore) CreateHold(ctx context.Context, h *domain.Hold) (*domain.Hold, bool, error) {
-	s.before()
-	return s.Store.CreateHold(ctx, h)
+	if s.before != nil {
+		s.before()
+	}
+	stored, created, err := s.Store.CreateHold(ctx, h)
+	if s.after != nil {
+		s.after()
+	}
+	return stored, created, err
 }
 
 // The VM is recorded after the hold read the target's attempt, but before the
@@ -166,5 +173,36 @@ func TestHold_VMRecordedWhileHoldIsCreated(t *testing.T) {
 		f, vm := newHoldFixture(t, store, func(*Service) {})
 		f.svc.store = &createHoldStore{Store: store, before: func() { f.transition(t, "trn_df_start") }}
 		wantHeldOnce(t, store, vm, holdWorker(t, f.svc, "wi_wk"))
+	})
+}
+
+// The hold is stored while Nexus creates the VM, and the spawn then gives it the
+// VM before the hold's creation looks for one: only the spawn delivers it.
+func TestHold_SpawnMovesHoldWhileItIsCreated(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		stored, done := make(chan struct{}), make(chan *domain.Hold, 1)
+		f, vm := newHoldFixture(t, store, func(svc *Service) {
+			go func() {
+				h, _, err := svc.CreateHold(context.Background(), CreateHoldInput{TargetKind: domain.HoldTargetWorker, TargetID: "wkr_wi_wk", Reason: "test"})
+				if err != nil {
+					t.Error(err)
+				}
+				done <- h
+			}()
+			<-stored
+		})
+		f.svc.store = &createHoldStore{Store: store, after: func() {
+			close(stored)
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if h, err := store.ActiveHold(context.Background(), domain.HoldTargetWorker, "wkr_wi_wk"); err == nil && h.AttemptID != "" {
+					return
+				}
+			}
+			t.Error("the spawn never gave the hold its VM")
+		}}
+		f.transition(t, "trn_df_start")
+		if h := <-done; h != nil {
+			wantHeldOnce(t, store, vm, h)
+		}
 	})
 }

@@ -169,6 +169,16 @@ func (e *traceEnv) transition(t *testing.T, id string) {
 	moveItem(t, e.lead, e.item, id)
 }
 
+// waitTornDown waits until Flow has torn the worker down. The fake Nexus sees the
+// deletes before Flow closes the worker's trace; the audit event comes after.
+func (e *traceEnv) waitTornDown(t *testing.T) {
+	t.Helper()
+	eventually(t, "teardown", func() bool {
+		st, raw, err := e.lead.Do("GET", "/v1/audit/_diag/by-workflow/"+e.instance, nil, nil)
+		return err == nil && st == http.StatusOK && strings.Contains(string(raw), `"worker_torn_down"`)
+	})
+}
+
 // start moves the item into progress and waits for the nth VM.
 func (e *traceEnv) start(t *testing.T, vms int) {
 	t.Helper()
@@ -292,7 +302,7 @@ func TestWorkerTrace_RedactsAndReadsAfterTeardown(t *testing.T) {
 
 	// The item goes to review: the worker is torn down and the attempt closes.
 	e.transition(t, "trn_df_review")
-	eventually(t, "teardown", func() bool { return e.nexus.get(func() int { return e.nexus.workDeleted }) > 0 })
+	e.waitTornDown(t)
 	if st, body = e.post(e.worker, capability, map[string]any{"attempt_id": attempt, "events": evs[:1]}); st != http.StatusForbidden {
 		t.Fatalf("append after teardown: status=%d body=%s", st, body)
 	}
@@ -377,7 +387,7 @@ func TestWorkerTrace_CrashIsIncompleteAndRetryGetsANewAttempt(t *testing.T) {
 		t.Fatalf("append: status=%d body=%s", st, body)
 	}
 	e.transition(t, "trn_df_review")
-	eventually(t, "teardown", func() bool { return e.nexus.get(func() int { return e.nexus.workDeleted }) > 0 })
+	e.waitTornDown(t)
 	page := e.list(t, "?attempt_id="+first)
 	if len(page.Events) != 4 || page.Complete {
 		t.Fatalf("crashed attempt: %d events, complete=%v", len(page.Events), page.Complete)
@@ -444,7 +454,7 @@ func TestWorkerTrace_AnotherWorkerOfTheSameIdentityChangesNothing(t *testing.T) 
 		t.Fatalf("append after the hostile ones: status=%d body=%s", st, body)
 	}
 	e.transition(t, "trn_df_review")
-	eventually(t, "teardown", func() bool { return e.nexus.get(func() int { return e.nexus.workDeleted }) > 0 })
+	e.waitTornDown(t)
 	if page := e.list(t, "?page_size=500"); len(page.Events) != 10 || !page.Complete {
 		t.Fatalf("trace: %d events, complete=%v", len(page.Events), page.Complete)
 	}

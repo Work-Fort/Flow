@@ -66,9 +66,16 @@ func (n *workerNexus) get(f func() int) int {
 	return f()
 }
 
+// eventuallyTimeout only tells a hang from a slow daemon: eventually returns as
+// soon as its condition holds. One step can be dozens of commits in a row, and
+// each takes a good part of a second on a busy Postgres.
+const eventuallyTimeout = time.Minute
+
+// eventually waits until ok reports true. Wait for one step at a time, and for
+// what Flow has finished rather than for what a fake was asked.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(eventuallyTimeout)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
