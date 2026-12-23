@@ -148,9 +148,10 @@ func TestSharedPolicySave(t *testing.T) {
 			t.Errorf("an older edit lost %q:\n%s", text, src)
 		}
 	}
-	// The tests run there too.
-	expect(t, c.as("ops"), http.StatusBadRequest, "POST", "/v1/policy/rules",
+	// The tests in the document only run here, not there.
+	expect(t, c.as("ops"), http.StatusCreated, "POST", "/v1/policy/rules",
 		map[string]any{"project": "*", "principals": []string{"eve"}, "capabilities": []string{"project:read"}}, nil)
+	c.send(http.StatusUnprocessableEntity, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(c.current().GetHujson())}, nil)
 }
 
 func TestSharedPolicySave_Refusals(t *testing.T) {
@@ -158,8 +159,8 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	doc := c.current().GetPolicy()
 	valid := structuredDraft(doc)
 
-	// Only policy:super_admin replaces and rolls back.
-	for _, user := range []string{"reader", "ops", "scoped", "nobody"} {
+	// Only policy:operate and policy:super_admin replace and roll back.
+	for _, user := range []string{"reader", "scoped", "nobody"} {
 		c.send(http.StatusForbidden, user, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: valid}, nil)
 		c.send(http.StatusForbidden, user, "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	}
@@ -231,8 +232,8 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	}
 }
 
-// policy:operate changes single groups and rules in the older routes, never
-// protected ones, and validate says which.
+// policy:operate saves and rolls back what touches nothing protected and gives
+// no administrative permission. validate says what it may not change.
 func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 	c := newSharedPolicyClient(t)
 	report := func(user string, change func(p *policyv1.Policy)) *policyv1.ValidationReport {
@@ -261,10 +262,48 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		if r := report("alice", change); !r.GetValid() {
 			t.Errorf("%s: a super admin gets %v", name, r)
 		}
+		next := c.current().GetPolicy()
+		change(next)
+		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next)}, nil)
 	}
-	if r := report("ops", give("flow:template:read")); !r.GetValid() {
+	c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(`{"groups": {}, "flow": []}`)}, nil)
+	if rev := c.current().GetRevision().GetRevision(); rev != 1 {
+		t.Errorf("a refused change was saved as revision %d", rev)
+	}
+
+	// An ordinary change is saved, with the status codes that everyone gets.
+	ordinary := give("flow:template:read")
+	if r := report("ops", ordinary); !r.GetValid() {
 		t.Errorf("an ordinary rule = %v", r)
 	}
+	var view policyv1.GetPolicyResponse
+	c.send(http.StatusOK, "ops", "GET", "", nil, &view)
+	if !view.GetCanReplace() {
+		t.Error("can_replace is not set for a delegated admin")
+	}
+	next := proto.CloneOf(view.GetSnapshot().GetPolicy())
+	ordinary(next)
+	var saved policyv1.ReplacePolicyResponse
+	c.send(http.StatusOK, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(1)}, &saved)
+	if r := saved.GetRevision(); !saved.GetSaved() || r.GetRevision() != 2 || r.GetCreatedBy() != "ops" {
+		t.Errorf("a delegated save = %v", &saved)
+	}
+	c.send(http.StatusConflict, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(1)}, nil)
+	next.Rules = append(next.Rules, &policyv1.Rule{Principals: []string{"eve"}, Grants: []*policyv1.Grant{{Permission: "flow:project:read"}}})
+	c.send(http.StatusUnprocessableEntity, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next)}, nil)
+
+	// So is a rollback, unless it would change something protected.
+	var back policyv1.RollbackPolicyResponse
+	c.send(http.StatusOK, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, &back)
+	if r := back.GetRevision(); !back.GetSaved() || r.GetRolledBackFrom() != 1 || r.GetCreatedBy() != "ops" {
+		t.Errorf("a delegated rollback = %v", &back)
+	}
+	promoted := c.current().GetPolicy()
+	give("flow:policy:super_admin")(promoted)
+	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(promoted)}, nil)
+	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 4}, nil)
 
 	ops := c.as("ops")
 	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/rules/r-admin", nil, nil)
@@ -325,8 +364,9 @@ func TestSharedPolicyRevisionsAndRollback(t *testing.T) {
 	if ts := back.GetReport().GetTests(); back.GetSaved() || back.GetRevision() != nil || len(ts) != 2 || ts[0].GetPassed() || ts[0].GetPermission() != "flow:project:read" || !ts[1].GetPassed() {
 		t.Errorf("refused rollback = %v", &back)
 	}
-	expect(t, c.as("alice"), http.StatusBadRequest, "POST", "/v1/policy/rollback", map[string]any{"revision": 4}, nil)
 	if rev := c.current().GetRevision().GetRevision(); rev != 5 {
 		t.Errorf("a refused rollback was saved as revision %d", rev)
 	}
+	// The older route does not run them.
+	expect(t, c.as("alice"), http.StatusOK, "POST", "/v1/policy/rollback", map[string]any{"revision": 4}, nil)
 }

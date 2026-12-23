@@ -264,18 +264,10 @@ func (m *Manager) unknownTargets(ctx context.Context, p *Policy) ([]string, erro
 }
 
 // Warnings describes the rules of p that a person should look at: those for
-// projects or instances that do not exist, and those that grant to everyone. It
-// also describes the tests that do not run.
+// projects or instances that do not exist, and those that grant to everyone.
 func (m *Manager) Warnings(ctx context.Context, p *Policy) ([]string, error) {
-	out, err := m.unknownTargets(ctx, p)
-	if p != nil {
-		for _, i := range p.testIssues {
-			if i.GetSeverity() == severityError {
-				out = append(out, i.GetMessage()+" (test not run)")
-			}
-		}
-	}
-	return append(out, p.WildcardWarnings()...), err
+	unknown, err := m.unknownTargets(ctx, p)
+	return append(unknown, p.WildcardWarnings()...), err
 }
 
 func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source string) {
@@ -330,17 +322,31 @@ func (m *Manager) Snapshot() Snapshot {
 	return Snapshot{Policy: m.Current(), Source: SourceEmpty}
 }
 
+// writeKind says who may make a write and what is checked.
+type writeKind int
+
+const (
+	// writeWhole replaces the whole policy and requires policy:super_admin.
+	writeWhole writeKind = iota
+	// writeEdit changes the database policy and requires policy:operate.
+	writeEdit
+	// writeShared is a write of the shared policy API: it requires
+	// policy:operate and runs the tests in the document.
+	writeShared
+)
+
 // Replace swaps in a whole document (PUT and import). Requires
-// policy:super_admin. It is the only write allowed while the file is active.
+// policy:super_admin. While the file is active, only a super admin may write,
+// with this or SaveDraft.
 func (m *Manager) Replace(ctx context.Context, c Change, next *Policy) (*domain.PolicyRevision, error) {
-	return saved(m.apply(ctx, c, true, func(*Policy) (*proposal, error) { return propose(next), nil }))
+	return saved(m.apply(ctx, c, writeWhole, func(*Policy) (*proposal, error) { return propose(next), nil }))
 }
 
 // Rollback re-commits an earlier revision as the newest one. Requires
 // policy:super_admin.
 func (m *Manager) Rollback(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, error) {
 	c.Source = RevisionRollback
-	return saved(m.apply(ctx, c, true, func(*Policy) (*proposal, error) {
+	return saved(m.apply(ctx, c, writeWhole, func(*Policy) (*proposal, error) {
 		rev, err := m.store.GetPolicyRevision(ctx, revision)
 		if err != nil {
 			return nil, err
@@ -358,7 +364,7 @@ func (m *Manager) Rollback(ctx context.Context, c Change, revision int64) (*doma
 // Mutate edits a copy of the database policy. Requires policy:operate, and
 // callers without policy:super_admin are limited by ValidateDelegatedChange.
 func (m *Manager) Mutate(ctx context.Context, c Change, edit func(*Policy) error) (*domain.PolicyRevision, error) {
-	return saved(m.apply(ctx, c, false, func(before *Policy) (*proposal, error) {
+	return saved(m.apply(ctx, c, writeEdit, func(before *Policy) (*proposal, error) {
 		next := before.Clone()
 		if err := edit(next); err != nil {
 			return nil, err
@@ -370,7 +376,7 @@ func (m *Manager) Mutate(ctx context.Context, c Change, edit func(*Policy) error
 
 // apply saves what build proposes. If the report is not valid, nothing is saved
 // and the revision is nil.
-func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build func(before *Policy) (*proposal, error)) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
+func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build func(before *Policy) (*proposal, error)) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -388,14 +394,14 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 		}
 		super = m.can(before, c.Caller, CapPolicySuperAdmin)
 		need := CapPolicyOperate
-		if fullDocument {
+		if kind == writeWhole {
 			need = CapPolicySuperAdmin
 		}
-		if !super && (fullDocument || !m.can(before, c.Caller, CapPolicyOperate)) {
+		if !super && (kind == writeWhole || !m.can(before, c.Caller, CapPolicyOperate)) {
 			return nil, nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
 		}
 	}
-	if !fullDocument && snap.Source == SourceFile {
+	if kind == writeEdit && snap.Source == SourceFile {
 		return nil, nil, fmt.Errorf("%w: policy is served from --policy-file; run `flow policy import` first", domain.ErrInvalidState)
 	}
 	if c.Expected != nil && *c.Expected != snap.Revision {
@@ -415,13 +421,13 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := m.review(ctx, before, pr)
+	report, err := m.review(ctx, before, pr, kind == writeShared)
 	if err != nil {
 		return nil, nil, err
 	}
 	next := pr.policy
 	if pr.ready && !super {
-		if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
+		if err := m.checkDelegated(snap.Source, before, next); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -446,6 +452,15 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	next.logWildcards(fmt.Sprintf("policy revision %d", rev.Revision))
 	m.logUnknownProjects(ctx, next, fmt.Sprintf("policy revision %d", rev.Revision))
 	return rev, report, nil
+}
+
+// checkDelegated returns why a caller with only policy:operate may not replace
+// before, which came from source, with next.
+func (m *Manager) checkDelegated(source string, before, next *Policy) error {
+	if source == SourceFile {
+		return fmt.Errorf("%w: only %s may replace a policy that is served from --policy-file", domain.ErrPermissionDenied, CapPolicySuperAdmin)
+	}
+	return ValidateDelegatedChange(before, next, m.bootstrap)
 }
 
 func (m *Manager) can(p *Policy, c Caller, capability string) bool {

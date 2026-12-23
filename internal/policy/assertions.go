@@ -17,7 +17,7 @@ import (
 
 // AssertionTest is a check in the policy document itself ("tests"): Principal
 // must have every permission in Allow and none in Deny. It runs before every
-// save. TestCase is the older form, in a file of its own.
+// save through the shared policy API. TestCase is the older form, in a file of its own.
 type AssertionTest struct {
 	Name      string `json:"name,omitempty"`
 	Principal string `json:"principal"`

@@ -277,14 +277,14 @@ func TestPinSource(t *testing.T) {
 	}
 }
 
-// The older routes skip tests that Flow cannot read, but say so.
-func TestUnreadableTestsAreWarnings(t *testing.T) {
+// The older routes accept tests that Flow cannot read, and nothing runs them.
+func TestUnreadableTestsAreSkipped(t *testing.T) {
 	p, err := Parse([]byte(`{"tests": [{"principal": "a", "allow": ["combine:repo:read"]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := &Manager{}
-	if w, err := m.Warnings(t.Context(), p); err != nil || len(w) != 1 || !strings.Contains(w[0], "combine:repo:read") {
+	if w, err := m.Warnings(t.Context(), p); err != nil || len(w) != 0 {
 		t.Errorf("warnings = %q, %v", w, err)
 	}
 	if res, err := m.runTests(t.Context(), p); err != nil || len(res) != 0 {

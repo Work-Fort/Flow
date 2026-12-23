@@ -2213,17 +2213,19 @@ identities one by one, so add the new ones there if such an identity delivers we
 
 Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share (all but `eval`), under
 `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` keep their bodies. Reading and `validate` need `policy:read`; saving and rolling back need
-`policy:super_admin`.
+`/v1/policy` are unchanged. Reading and `validate` need `policy:read`; saving and rolling back need `policy:operate`.
+As in `/v1/policy`, a delegated admin (`policy:operate` without `policy:super_admin`) may not touch protected groups and
+rules or give an administrative permission: such a save is refused with `403`. Nor may they replace a policy that is
+still served from `--policy-file`.
 
 | Route | Returns |
 | --- | --- |
-| `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may replace it |
+| `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may save (`can_replace`) |
 | `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it |
 | `GET /v1/policy/shared/revisions?before=&limit=` | Saved revisions, newest first (50, at most 200). Pass `next_before` as `before` for the next page |
 | `GET /v1/policy/shared/revisions/{revision}` | One revision. If it is not valid any more, only its source |
-| `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current |
-| `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin (`policy:operate`) also sees what they may not change, as `policy_admin_required` |
+| `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
+| `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
 | `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
@@ -2249,8 +2251,8 @@ How a policy is saved:
   apply those yet. In a HuJSON document, `bundle_assignments` is kept like any key that Flow does not use.
 - A rollback restores the whole document of that revision. If it was saved without one, only its groups and rules.
 
-The document can have tests. They run before every save and rollback, also through `/v1/policy` and `flow admin policy
-import`, and nothing is saved if one fails:
+The document can have tests. They run before every save and rollback here, and nothing is saved if one fails.
+`/v1/policy` and `flow admin policy import` keep them in the document but do not run them:
 
 ```jsonc
 "tests": [
@@ -2259,8 +2261,7 @@ import`, and nothing is saved if one fails:
 ```
 
 `principal` is one name, taken as both subject and username. Rules for `self`, and groups that only a sign-in gives, do
-not apply to it. Through the older routes, tests that Flow cannot read (another service's, in a shared file) are skipped;
-here they are errors. The separate files of `flow policy check` work as before.
+not apply to it. A test that Flow cannot read, such as another service's in a shared file, is an error here. The separate files of `flow policy check` work as before.
 
 ### Sign-in issuers and names
 

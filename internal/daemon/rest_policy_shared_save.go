@@ -123,17 +123,16 @@ func registerSharedPolicyRevisions(mux *http.ServeMux, store domain.PolicyStore,
 }
 
 func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *AuthzService, reader func(http.HandlerFunc) http.HandlerFunc) {
-	// As for a whole document in /v1/policy. Delegated admins change single
-	// groups and rules there.
-	admin := func(next http.HandlerFunc) http.HandlerFunc {
+	// The manager refuses what a delegated admin may not change.
+	operator := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if authz.AuthorizeHTTP(w, r, policy.CapPolicySuperAdmin, policy.ProjectRef{}) {
+			if authz.AuthorizeHTTP(w, r, policy.CapPolicyOperate, policy.ProjectRef{}) {
 				next(w, r)
 			}
 		}
 	}
 
-	mux.HandleFunc("PUT "+sharedPolicyBasePath, admin(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT "+sharedPolicyBasePath, operator(func(w http.ResponseWriter, r *http.Request) {
 		var body policyv1.ReplacePolicyRequest
 		if !readProto(w, r, &body) {
 			return
@@ -166,7 +165,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 		writeProto(w, http.StatusOK, &policyv1.ValidatePolicyResponse{Report: report})
 	}))
 
-	mux.HandleFunc("POST "+sharedPolicyBasePath+"/rollback", admin(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+sharedPolicyBasePath+"/rollback", operator(func(w http.ResponseWriter, r *http.Request) {
 		var body policyv1.RollbackPolicyRequest
 		if !readProto(w, r, &body) {
 			return

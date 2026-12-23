@@ -29,8 +29,9 @@ func (a *AuthzService) servesPolicy() bool {
 	return ok && mgr != nil
 }
 
-// registerSharedPolicyRoutes registers workfort.policy.v1, the policy API that every WorkFort service serves. Its bodies are Proto
-// messages, so these are plain handlers rather than Huma operations.
+// registerSharedPolicyRoutes registers workfort.policy.v1, the policy API that
+// every WorkFort service serves. Its bodies are Proto messages, so these are
+// plain handlers rather than Huma operations.
 func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mgr *policy.Manager, authz *AuthzService) {
 	reader := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -73,10 +74,15 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 				return
 			}
 		}
+		// Delegated admins may save too, but not in place of the policy file.
+		canSave := policy.CapPolicyOperate
+		if snap.Source == policy.SourceFile {
+			canSave = policy.CapPolicySuperAdmin
+		}
 		writeProto(w, http.StatusOK, &policyv1.GetPolicyResponse{
 			Snapshot: &policyv1.PolicySnapshot{Revision: rev, Policy: resolved.Shared(), Hujson: source},
 			// Without an active policy every check passes, but writes are refused.
-			CanReplace: snap.Policy != nil && authz.Authorize(r.Context(), policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil,
+			CanReplace: snap.Policy != nil && authz.Authorize(r.Context(), canSave, policy.ProjectRef{}) == nil,
 		})
 	}))
 

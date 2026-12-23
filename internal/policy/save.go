@@ -35,8 +35,9 @@ func proposeDraft(before *Policy, draft *policyv1.PolicyDraft) (*proposal, error
 	return nil, ErrNoDraft
 }
 
-// review checks pr and brings its policy into the form to store.
-func (m *Manager) review(ctx context.Context, before *Policy, pr *proposal) (*policyv1.ValidationReport, error) {
+// review checks pr and brings its policy into the form to store. The tests in
+// the document only run if runTests is set.
+func (m *Manager) review(ctx context.Context, before *Policy, pr *proposal, runTests bool) (*policyv1.ValidationReport, error) {
 	report := &policyv1.ValidationReport{}
 	if pr.policy == nil || hasErrors(pr.issues) {
 		report.Issues = pr.issues
@@ -78,8 +79,10 @@ func (m *Manager) review(ctx context.Context, before *Policy, pr *proposal) (*po
 		return nil, err
 	}
 	report.Issues = pr.issues
-	if report.Tests, err = m.runTests(ctx, next); err != nil {
-		return nil, err
+	if runTests {
+		if report.Tests, err = m.runTests(ctx, next); err != nil {
+			return nil, err
+		}
 	}
 	report.Valid = !slices.ContainsFunc(report.Tests, func(t *policyv1.AssertionResult) bool { return !t.GetPassed() })
 	return report, nil
@@ -126,28 +129,21 @@ func saved(rev *domain.PolicyRevision, report *policyv1.ValidationReport, err er
 			return nil, fmt.Errorf("%w: %s", domain.ErrValidation, i.GetMessage())
 		}
 	}
-	for _, t := range report.GetTests() {
-		if !t.GetPassed() {
-			want := "must not have"
-			if t.GetWantAllowed() {
-				want = "must have"
-			}
-			return nil, fmt.Errorf("%w: policy test %d (%q) failed: %s %s %s", domain.ErrValidation, t.GetTestIndex(), t.GetTestName(), t.GetPrincipal(), want, t.GetPermission())
-		}
-	}
 	return nil, fmt.Errorf("%w: the policy is not valid", domain.ErrValidation)
 }
 
-// SaveDraft saves draft as a new revision. Requires policy:super_admin. The
-// revision is nil if the report is not valid.
+// SaveDraft saves draft as a new revision. Requires policy:operate, and callers
+// without policy:super_admin are limited by checkDelegated. The revision is nil
+// if the report is not valid.
 func (m *Manager) SaveDraft(ctx context.Context, c Change, draft *policyv1.PolicyDraft) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
-	return m.apply(ctx, c, true, func(before *Policy) (*proposal, error) { return proposeDraft(before, draft) })
+	return m.apply(ctx, c, writeShared, func(before *Policy) (*proposal, error) { return proposeDraft(before, draft) })
 }
 
 // CheckDraft returns the report that SaveDraft would, and saves nothing. For a
 // delegated admin it includes what they may not change.
 func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1.PolicyDraft) (*policyv1.ValidationReport, error) {
-	current := m.Snapshot().Policy
+	snap := m.Snapshot()
+	current := snap.Policy
 	before := current
 	if before == nil {
 		before = &Policy{}
@@ -160,12 +156,12 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 	if err != nil {
 		return nil, err
 	}
-	report, err := m.review(ctx, before, pr)
+	report, err := m.review(ctx, before, pr, true)
 	if err != nil {
 		return nil, err
 	}
 	if pr.ready && current != nil && !m.can(current, caller, CapPolicySuperAdmin) && m.can(current, caller, CapPolicyOperate) {
-		if err := ValidateDelegatedChange(before, pr.policy, m.bootstrap); err != nil {
+		if err := m.checkDelegated(snap.Source, before, pr.policy); err != nil {
 			report.Valid = false
 			report.Issues = append(report.Issues, &policyv1.ValidationIssue{Severity: severityError, Code: "policy_admin_required", Message: err.Error()})
 		}
@@ -173,11 +169,11 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 	return report, nil
 }
 
-// RestoreRevision is Rollback with a report. The revision is nil if the old
-// content is not valid any more.
+// RestoreRevision is Rollback for the same callers as SaveDraft, and with a
+// report. The revision is nil if the old content is not valid any more.
 func (m *Manager) RestoreRevision(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	c.Source = RevisionRollback
-	return m.apply(ctx, c, true, func(*Policy) (*proposal, error) {
+	return m.apply(ctx, c, writeShared, func(*Policy) (*proposal, error) {
 		rev, err := m.store.GetPolicyRevision(ctx, revision)
 		if err != nil {
 			return nil, err
