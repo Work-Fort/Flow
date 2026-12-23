@@ -51,6 +51,14 @@ func (s *Service) CreateHold(ctx context.Context, in CreateHoldInput) (*domain.H
 	}
 	if created {
 		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldCreated, stored, in.Actor, in.Delegate, ""), stored)
+		// The worker's VM may have been recorded since the attempt was read.
+		// The hold is stored, so this runs even if the caller is gone.
+		ctx := context.WithoutCancel(ctx)
+		if a, err := s.CurrentHoldAttempt(ctx, in.TargetKind, in.TargetID); err != nil {
+			log.Warn("hold: current attempt not read", "hold", stored.ID, "err", err)
+		} else {
+			stored, _ = s.moveHoldToAttempt(ctx, stored, a)
+		}
 		go s.deliverHold(stored)
 	}
 	return stored, created, nil
