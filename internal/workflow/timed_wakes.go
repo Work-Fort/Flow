@@ -193,22 +193,29 @@ func firstStep(tmpl *domain.WorkflowTemplate) *domain.Step {
 // and fires the item.created rules of its instance.
 // It must be called after the item is stored.
 func (s *Service) ItemCreated(ctx context.Context, item *domain.WorkItem) {
-	tmpl, err := s.itemTemplate(ctx, item)
+	inst, tmpl, err := s.itemInstance(ctx, item)
 	if err != nil {
 		log.Warn("timed wakes of new work item not armed", "work_item", item.ID, "err", err)
 		return
 	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
+	s.wakeForNewItem(ctx, tmpl, inst, item, "")
 	s.ruleItemCreated(ctx, item)
 	s.checkAutoStart(ctx, item.InstanceID)
 }
 
-func (s *Service) itemTemplate(ctx context.Context, item *domain.WorkItem) (*domain.WorkflowTemplate, error) {
+func (s *Service) itemInstance(ctx context.Context, item *domain.WorkItem) (*domain.WorkflowInstance, *domain.WorkflowTemplate, error) {
 	inst, err := s.store.GetInstance(ctx, item.InstanceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.store.GetTemplate(ctx, inst.TemplateID)
+	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+	return inst, tmpl, err
+}
+
+func (s *Service) itemTemplate(ctx context.Context, item *domain.WorkItem) (*domain.WorkflowTemplate, error) {
+	_, tmpl, err := s.itemInstance(ctx, item)
+	return tmpl, err
 }
 
 // CheckNewItem checks a work item about to be created at stepID of its
@@ -223,9 +230,10 @@ func (s *Service) CheckNewItem(ctx context.Context, item *domain.WorkItem) error
 
 // CreateScheduledWorkItem creates w, which a schedule's run made, at the
 // first step of its instance's template, and arms the step's timed wake. It
-// returns ErrAlreadyExists when w.ID is taken (the run made it already).
-func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem) error {
-	tmpl, err := s.itemTemplate(ctx, w)
+// returns ErrAlreadyExists when w.ID is taken (the run made it already). The
+// run wakes the schedule's agent, wakes, itself.
+func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkItem, wakes string) error {
+	inst, tmpl, err := s.itemInstance(ctx, w)
 	if err != nil {
 		return err
 	}
@@ -241,6 +249,7 @@ func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkIte
 		return err
 	}
 	s.syncItemSchedules(ctx, tmpl, w, true)
+	s.wakeForNewItem(ctx, tmpl, inst, w, wakes)
 	s.ruleItemCreated(ctx, w)
 	s.checkAutoStart(ctx, w.InstanceID)
 	return nil
@@ -251,13 +260,18 @@ func (s *Service) CreateScheduledWorkItem(ctx context.Context, w *domain.WorkIte
 // changed.
 func (s *Service) PatchWorkItem(ctx context.Context, id string, patch *domain.WorkItemPatch) (*domain.WorkItem, error) {
 	timed := patch.Fields != nil || patch.FieldsPatch != nil || patch.AssignedAgentID != nil
-	var tmpl *domain.WorkflowTemplate
+	var (
+		inst   *domain.WorkflowInstance
+		tmpl   *domain.WorkflowTemplate
+		before *domain.WorkItem
+	)
 	if timed {
-		before, err := s.store.GetWorkItem(ctx, id)
+		var err error
+		before, err = s.store.GetWorkItem(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if tmpl, err = s.itemTemplate(ctx, before); err != nil {
+		if inst, tmpl, err = s.itemInstance(ctx, before); err != nil {
 			return nil, err
 		}
 		next := *before
@@ -282,6 +296,9 @@ func (s *Service) PatchWorkItem(ctx context.Context, id string, patch *domain.Wo
 	}
 	if timed {
 		s.syncItemSchedules(ctx, tmpl, updated, false)
+		if patch.AssignedAgentID != nil && updated.AssignedAgentID != before.AssignedAgentID && !isTerminalStep(tmpl, updated.CurrentStepID) {
+			s.wakeAssignee(ctx, inst, updated)
+		}
 	}
 	if patch.Placement != nil {
 		// A new bucket, milestone or rank may make the item ready.

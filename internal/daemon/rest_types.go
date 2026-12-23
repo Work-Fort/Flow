@@ -184,6 +184,7 @@ type instanceResponse struct {
 	TemplateID         string                `json:"template_id"`
 	TemplateVersion    int                   `json:"template_version"`
 	TeamID             string                `json:"team_id"`
+	Lead               string                `json:"lead,omitempty" doc:"Hive agent ID of the agent that answers for the instance's gates and reviews; Flow wakes it when an item enters one"`
 	ProjectID          string                `json:"project_id,omitempty"`
 	Name               string                `json:"name"`
 	Status             string                `json:"status"`
@@ -193,6 +194,7 @@ type instanceResponse struct {
 	AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	Warnings           []string              `json:"warnings,omitempty" doc:"Problems with the instance's setup, such as gate steps without a lead (not in lists)"`
 }
 
 type InstanceOutput struct {
@@ -212,6 +214,7 @@ type CreateInstanceInput struct {
 	Body struct {
 		TemplateID         string                `json:"template_id" doc:"Template ID or key" minLength:"1"`
 		TeamID             string                `json:"team_id" doc:"Team ID" minLength:"1"`
+		Lead               string                `json:"lead,omitempty" doc:"Hive agent ID of the agent to wake when an item enters a gate or review step"`
 		ProjectID          string                `json:"project_id,omitempty" doc:"Project ID or key (optional — links instance to a project)"`
 		Name               string                `json:"name" doc:"Instance name" minLength:"1"`
 		Key                string                `json:"key,omitempty" doc:"Stable key, unique among instances: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
@@ -231,6 +234,7 @@ type PatchInstanceInput struct {
 		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
 		UIConfig           json.RawMessage       `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
+		Lead               *string               `json:"lead,omitempty" doc:"Hive agent ID of the agent to wake when an item enters a gate or review step; omit to leave unchanged, empty removes it"`
 		// Rules and AcceptsItemsFrom: omitted leaves them unchanged, a
 		// list (even empty) replaces them.
 		Rules            *[]domain.InstanceRule `json:"rules,omitempty" doc:"Replacement instance rules; omit to leave unchanged, [] removes them"`

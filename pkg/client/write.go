@@ -245,6 +245,7 @@ type IntegrationConfigInput struct {
 type InstanceCreate struct {
 	TemplateID         string                   `json:"template_id"`
 	TeamID             string                   `json:"team_id"`
+	Lead               string                   `json:"lead,omitempty"`
 	ProjectID          string                   `json:"project_id,omitempty"`
 	Name               string                   `json:"name"`
 	Key                string                   `json:"key,omitempty"`
@@ -264,6 +265,8 @@ type InstancePatch struct {
 	Status             string                    `json:"status,omitempty"`
 	IntegrationConfigs *[]IntegrationConfigInput `json:"integration_configs,omitempty"`
 	UIConfig           json.RawMessage           `json:"ui_config,omitempty"`
+	// Lead: nil leaves it, an empty string removes it.
+	Lead *string `json:"lead,omitempty"`
 	// Rules and AcceptsItemsFrom: nil leaves them, a list (even an empty
 	// one) replaces them.
 	Rules            *[]Rule   `json:"rules,omitempty"`

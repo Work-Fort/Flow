@@ -189,6 +189,13 @@ func RunSchedules(t *testing.T, open func(t *testing.T) domain.Store) {
 		t.Fatalf("pending after wak_1 = %v", wakeIDs(after))
 	}
 
+	if agents, err := s.ListAgentsWithPendingWakes(ctx, now); err != nil || !reflect.DeepEqual(agents, []string{"agent-a", "agent-b"}) {
+		t.Fatalf("agents with pending wakes = %v, %v", agents, err)
+	}
+	if agents, err := s.ListAgentsWithPendingWakes(ctx, now.Add(1000*time.Hour)); err != nil || len(agents) != 0 {
+		t.Fatalf("agents with expired wakes = %v, %v", agents, err)
+	}
+
 	// A new wake of the same schedule replaces the pending one.
 	w4 := wake("wak_4", "agent-a", "sch_cron")
 	must(s.EnqueueAgentWake(ctx, w4, true))

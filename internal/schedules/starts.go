@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+package schedules
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+// An agent whose runner is stopped has no open wake stream, so a queued wake
+// would wait until something else starts it. Flow then asks the AgentWaker to
+// start the agent; its runner replays the unacknowledged wakes. One accepted
+// call serves every wake waiting at that time. Only answers that can change by
+// themselves (a hold, no capacity, an error) are tried again, while a wake
+// still waits.
+//
+// The state is in memory: after a restart recoverStarts picks up the agents
+// that still have wakes waiting.
+const (
+	// startTimeout bounds one start.
+	startTimeout = 30 * time.Second
+	// startCooldown is the least time between two starts of one agent that
+	// Flow does not retry: a burst of wakes makes one call.
+	startCooldown = 30 * time.Second
+	// startRecheck is when an agent with an open stream is looked at again: its
+	// machine may have stopped without closing the stream. It is longer than
+	// a dead stream takes to notice (the keepalive interval).
+	startRecheck = time.Minute
+	// startRetryMin and startRetryMax bound the backoff after a failed start.
+	startRetryMin = 5 * time.Second
+	startRetryMax = 5 * time.Minute
+	// maxRunningChecks is how often an agent that runs without opening its
+	// stream is looked at again. It may be about to stop, or have no runner.
+	maxRunningChecks = 5
+)
+
+// agentStart is what Flow knows of starting one agent.
+type agentStart struct {
+	inFlight bool
+	// pending is set while a wake may wait for an agent that has to be started.
+	pending bool
+	// next is the earliest time of the next start or look.
+	next time.Time
+	// look is set while next only looks again at an agent believed to be
+	// connected: a wake that finds it gone need not wait for next.
+	look     bool
+	failures int
+	running  int
+}
+
+type agentStarts struct {
+	mu     sync.Mutex
+	agents map[string]*agentStart
+	wg     sync.WaitGroup
+}
+
+// WaitStarts waits for the starts under way.
+func (s *Service) WaitStarts() { s.starts.wg.Wait() }
+
+// requestStart starts agentID, which has a new wake, unless its wake stream is
+// open, it was just started, or an earlier start is being retried.
+func (s *Service) requestStart(ctx context.Context, agentID string) {
+	if s.cfg.Waker == nil {
+		return
+	}
+	now := s.now()
+	connected := s.cfg.Hub.Subscribers(agentID) > 0
+	s.starts.mu.Lock()
+	defer s.starts.mu.Unlock()
+	st := s.startOf(agentID)
+	st.pending = true
+	switch {
+	case st.inFlight:
+	case connected:
+		if st.next.Before(now) {
+			st.next, st.look = now.Add(startRecheck), true
+		}
+	case st.look || !now.Before(st.next):
+		s.launchStart(ctx, agentID, st)
+	}
+}
+
+// startOf returns the state of agentID; starts.mu must be held.
+func (s *Service) startOf(agentID string) *agentStart {
+	if s.starts.agents == nil {
+		s.starts.agents = map[string]*agentStart{}
+	}
+	st := s.starts.agents[agentID]
+	if st == nil {
+		st = &agentStart{}
+		s.starts.agents[agentID] = st
+	}
+	return st
+}
+
+// launchStart runs a start in the background; starts.mu must be held.
+func (s *Service) launchStart(ctx context.Context, agentID string, st *agentStart) {
+	st.inFlight, st.look = true, false
+	s.starts.wg.Add(1)
+	go func() {
+		defer s.starts.wg.Done()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startTimeout)
+		defer cancel()
+		s.start(ctx, agentID, st)
+	}()
+}
+
+// recoverStarts notes the agents with waiting wakes after a restart. Their
+// runners get startRecheck to open their streams again.
+func (s *Service) recoverStarts(ctx context.Context) {
+	if s.cfg.Waker == nil {
+		return
+	}
+	now := s.now()
+	agents, err := s.cfg.Store.ListAgentsWithPendingWakes(ctx, now)
+	if err != nil {
+		log.Warn("schedules: agents with waiting wakes not read; they are started on their next wake", "err", err)
+		return
+	}
+	s.starts.mu.Lock()
+	defer s.starts.mu.Unlock()
+	for _, id := range agents {
+		if st := s.startOf(id); !st.pending {
+			st.pending, st.next, st.look = true, now.Add(startRecheck), true
+		}
+	}
+}
+
+// CheckStarts starts the agents whose start is due again and forgets the ones
+// that are settled. Run calls it on every tick.
+func (s *Service) CheckStarts(ctx context.Context) {
+	now := s.now()
+	s.starts.mu.Lock()
+	defer s.starts.mu.Unlock()
+	for id, st := range s.starts.agents {
+		switch {
+		case st.inFlight || now.Before(st.next):
+		case st.pending:
+			s.launchStart(ctx, id, st)
+		default:
+			delete(s.starts.agents, id)
+		}
+	}
+}
+
+// start asks the waker to start agentID if a wake still waits for it.
+func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
+	settled := func(cooldown time.Duration) {
+		s.finishStart(func(now time.Time) {
+			*st = agentStart{next: now.Add(cooldown)}
+		})
+	}
+	retry := func(least time.Duration) (delay time.Duration) {
+		s.finishStart(func(now time.Time) {
+			delay = startRetryMin
+			for i := 0; i < st.failures && delay < startRetryMax; i++ {
+				delay *= 2
+			}
+			delay = min(max(delay, least), startRetryMax)
+			st.failures++
+			st.inFlight, st.next = false, now.Add(delay)
+		})
+		return delay
+	}
+
+	if s.cfg.Hub.Subscribers(agentID) > 0 {
+		settled(0)
+		return
+	}
+	wakes, err := s.cfg.Store.ListPendingAgentWakes(ctx, agentID, 0, s.now())
+	if err != nil {
+		log.Warn("schedules: waiting wakes not read", "agent", agentID, "err", err, "retry_in", retry(0))
+		return
+	}
+	if len(wakes) == 0 {
+		settled(0)
+		return
+	}
+	switch decision, why := s.switchState(ctx, agentID); decision {
+	case switchSuppress:
+		// Hive starts the agent when it is switched on again.
+		log.Info("schedules: agent not started", "agent", agentID, "reason", why)
+		settled(0)
+		return
+	case switchDefer:
+		log.Debug("schedules: agent start deferred", "agent", agentID, "reason", why, "retry_in", retry(0))
+		return
+	}
+
+	res, err := s.cfg.Waker.WakeAgent(ctx, domain.WakeAgentRequest{
+		AgentID: agentID, Reason: wakes[len(wakes)-1].Reason, RequestedBy: Source,
+	})
+	if err != nil {
+		log.Warn("schedules: agent start failed", "agent", agentID, "err", err, "retry_in", retry(0))
+		return
+	}
+	logger := log.With("agent", agentID, "status", res.Status, "wakes", len(wakes))
+	switch res.Status {
+	case domain.WakeStatusWaking:
+		logger.Info("schedules: starting agent for its waiting wakes")
+		settled(startCooldown)
+	case domain.WakeStatusNotWakeable, domain.WakeStatusDisabled:
+		logger.Info("schedules: agent can't be started; its wakes wait until it connects", "reason", res.Error)
+		settled(startCooldown)
+	case domain.WakeStatusAlreadyRunning:
+		// Its runner may be connecting, or stopping: then nothing else would
+		// start it for this wake.
+		again := false
+		s.finishStart(func(now time.Time) {
+			st.running++
+			again = st.running < maxRunningChecks
+			st.inFlight, st.pending, st.next = false, again, now.Add(startCooldown)
+			if !again {
+				st.running = 0
+			}
+		})
+		logger.Debug("schedules: agent runs but has no open wake stream", "look_again", again)
+	default: // held, locked, no capacity, Nexus unavailable and unknown statuses
+		logger.Info("schedules: agent not started yet", "reason", res.Error, "retry_in", retry(res.RetryAfter))
+	}
+}
+
+// finishStart applies update to an agent's state.
+func (s *Service) finishStart(update func(now time.Time)) {
+	now := s.now()
+	s.starts.mu.Lock()
+	defer s.starts.mu.Unlock()
+	update(now)
+}

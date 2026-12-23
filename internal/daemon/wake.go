@@ -13,25 +13,27 @@ import (
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 )
 
+// resolveAgentWaker returns cfg.AgentWaker or, without one and with
+// cfg.WakeHiveFallback, a client of the Hive that Pylon discovered. It is nil
+// when there is neither.
+func resolveAgentWaker(cfg ServerConfig, pylonHiveURL string) (domain.AgentWaker, error) {
+	if cfg.AgentWaker != nil || !cfg.WakeHiveFallback || pylonHiveURL == "" {
+		return cfg.AgentWaker, nil
+	}
+	wc, err := hiveinfra.NewWakeClient(svcclient.Config{Name: "hive", BaseURL: pylonHiveURL, Token: cfg.ServiceToken})
+	if err != nil {
+		return nil, fmt.Errorf("hive wake client: %w", err)
+	}
+	return wc, nil
+}
+
 // newWakeController builds the Wake Controller, or returns nil when it is
-// disabled or Sharkfin or a waker is missing. Without cfg.AgentWaker, and with
-// cfg.WakeHiveFallback, it wakes through the Hive that Pylon discovered.
-func newWakeController(cfg ServerConfig, chat *sharkfininfra.Adapter, pylonHiveURL string) (*wakecontroller.Controller, error) {
-	if !cfg.WakeController || chat == nil {
+// disabled or Sharkfin or cfg.AgentWaker is missing.
+func newWakeController(cfg ServerConfig, chat *sharkfininfra.Adapter) (*wakecontroller.Controller, error) {
+	if !cfg.WakeController || chat == nil || cfg.AgentWaker == nil {
 		return nil, nil
 	}
 	waker := cfg.AgentWaker
-	backend := "configured"
-	if waker == nil && cfg.WakeHiveFallback && pylonHiveURL != "" {
-		wc, err := hiveinfra.NewWakeClient(svcclient.Config{Name: "hive", BaseURL: pylonHiveURL, Token: cfg.ServiceToken})
-		if err != nil {
-			return nil, fmt.Errorf("hive wake client: %w", err)
-		}
-		waker, backend = wc, "hive (pylon)"
-	}
-	if waker == nil {
-		return nil, nil
-	}
 	ctrl, err := wakecontroller.New(wakecontroller.Config{
 		Stream:   chat,
 		Waker:    waker,
@@ -41,7 +43,7 @@ func newWakeController(cfg ServerConfig, chat *sharkfininfra.Adapter, pylonHiveU
 	if err != nil {
 		return nil, err
 	}
-	log.Info("wake controller enabled", "backend", backend, "waker", fmt.Sprintf("%T", waker), "cooldown", cfg.WakeCooldown)
+	log.Info("wake controller enabled", "waker", fmt.Sprintf("%T", waker), "cooldown", cfg.WakeCooldown)
 	return ctrl, nil
 }
 

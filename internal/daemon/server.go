@@ -439,11 +439,16 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 		cfg.AgentWaker = svc.LocalAgentWaker(specs)
 	}
+	if waker, err := resolveAgentWaker(cfg, pylonHiveURL); err != nil {
+		log.Warn("agents are not woken", "err", err)
+	} else {
+		cfg.AgentWaker = waker
+	}
 	if cfg.AgentWaker != nil {
 		cfg.AgentWaker = heldWaker{next: cfg.AgentWaker, svc: svc}
 	}
 	if cfg.BackgroundCtx != nil {
-		if ctrl, err := newWakeController(cfg, chatAdapter, pylonHiveURL); err != nil {
+		if ctrl, err := newWakeController(cfg, chatAdapter); err != nil {
 			log.Warn("wake controller disabled", "err", err)
 		} else if ctrl != nil {
 			go ctrl.Run(cfg.BackgroundCtx)
@@ -532,6 +537,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	scheduleCfg := schedules.Config{
 		Store:         cfg.Store,
 		Switches:      agentSwitches,
+		Waker:         cfg.AgentWaker,
 		WakeTTL:       cfg.WakeTTL,
 		TickInterval:  cfg.ScheduleTickInterval,
 		WebhookSigner: cfg.ScheduleWebhookSigner,
@@ -542,6 +548,14 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		scheduleCfg.Items = scheduleWorkItems{Store: cfg.Store, svc: svc}
 	}
 	scheduleSvc := schedules.New(scheduleCfg)
+	if cfg.Store != nil {
+		svc.WithWorkWakes(workWakes{scheduleSvc}.wake)
+	}
+	if cfg.Drains != nil {
+		// In this order: work wakes start agents.
+		cfg.Drains.Add(svc.WaitWorkWakes)
+		cfg.Drains.Add(scheduleSvc.WaitStarts)
+	}
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
 	switch {
 	case cfg.BackgroundCtx == nil || cfg.Store == nil:

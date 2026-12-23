@@ -87,6 +87,25 @@ type FakeHive struct {
 	// status; 0 answers 404 like an older Hive.
 	modelIssues     any
 	modelIssuesCode int
+	// asleep holds the agents POST /v1/agents/{id}/wake can start; wakeCalls
+	// counts the calls per agent.
+	asleep    map[string]bool
+	wakeCalls map[string]int
+}
+
+// AddSleepingAgent registers an agent that wake calls start.
+func (h *FakeHive) AddSleepingAgent(id string) {
+	h.AddAgent(HiveAgentWithRoles{HiveAgent: HiveAgent{ID: id, Name: id}})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.asleep[id] = true
+}
+
+// WakeCalls returns how often agent id was asked to wake.
+func (h *FakeHive) WakeCalls(id string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.wakeCalls[id]
 }
 
 // SetModelIssues sets what GET /v1/model-issues answers: the status and, for
@@ -139,6 +158,9 @@ func NewFakeHive() *FakeHive {
 	return &FakeHive{
 		agents: make(map[string]HiveAgentWithRoles),
 		roles:  make(map[string]HiveRole),
+
+		asleep:    make(map[string]bool),
+		wakeCalls: make(map[string]int),
 	}
 }
 
@@ -186,6 +208,19 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"principals": list})
+	})
+
+	mux.HandleFunc("POST /v1/agents/{id}/wake", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		h.mu.Lock()
+		h.wakeCalls[id]++
+		asleep := h.asleep[id]
+		h.mu.Unlock()
+		if !asleep {
+			writeJSON(w, http.StatusNotFound, map[string]any{"status": "not_wakeable", "agent_id": id, "error": "no persistent VM"})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "waking", "agent_id": id})
 	})
 
 	mux.HandleFunc("GET /v1/directory/teams", func(w http.ResponseWriter, r *http.Request) {

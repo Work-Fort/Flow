@@ -1058,7 +1058,21 @@ must be valid on each node. If neither the replay nor Nexus's retries bring an e
 Flow runs the heartbeats of all agents centrally. A schedule wakes one agent (canonical Hive agent ID) on a 5-field
 UTC cron expression, an interval (at least `1s`) or once at `run_at`: exactly one of them. Each firing queues an
 `AgentWake` (`workfort.flow.v1`, reason `schedule`, the schedule's prompt as the turn text). The same queue takes
-wakes of other sources, such as mentions (reason `mention`, without a prompt) or `POST /v1/wakes` (reason `manual`).
+wakes of other sources, such as waiting work (reason `work`), mentions (reason `mention`, without a prompt) or
+`POST /v1/wakes` (reason `manual`).
+
+**Waiting work.** Flow wakes an agent when an item is assigned to it, and an instance's lead when an item enters a gate
+or the step a hand-in leads to (Local Review). The wake's `context` has `event` (`assigned` or `review`),
+`work_item_id`, `instance_id` and `step_id`. Set the lead, a Hive agent ID, with
+`flow instances update <instance> --lead <agent>`, `lead` in REST and MCP `create_instance`, or `lead:` in a config
+file; changing it takes `instance:write`. An instance with such steps and no lead has a warning in
+`flow instances get`, and Flow logs it once. Nobody is woken for their own actions, by outside accounts, or while
+switched off in Hive; people and an instance's `worker_identity` are not woken for assignments.
+
+**Sleeping agents.** When a wake is queued and the agent has no open wake stream, Flow asks Hive (the container engine
+in local mode) to start it, once for the wakes waiting; the agent's runner then replays them. A held agent, missing
+capacity and errors are tried again with backoff while a wake waits; `not_wakeable` and `disabled` are not.
+`--wake-controller=false` turns this off, and a negative `--schedule-tick-interval` turns off the retries.
 
 | Endpoint | |
 | --- | --- |

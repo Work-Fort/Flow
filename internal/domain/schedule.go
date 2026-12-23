@@ -16,6 +16,9 @@ const (
 	WakeReasonMention = "mention"
 	// WakeReasonManual: someone woke the agent by hand.
 	WakeReasonManual = "manual"
+	// WakeReasonWork: work waits for the agent: an item was assigned to it, or
+	// one entered a gate or review step of an instance it leads.
+	WakeReasonWork = "work"
 )
 
 // DefaultWakeTTL is how long an unacknowledged wake waits for its agent.
@@ -164,6 +167,9 @@ type ScheduleStore interface {
 	// ListPendingAgentWakes returns the agent's unacknowledged wakes that
 	// have not expired at now and come after afterSeq, in order.
 	ListPendingAgentWakes(ctx context.Context, agentID string, afterSeq int64, now time.Time) ([]*AgentWake, error)
+	// ListAgentsWithPendingWakes returns the agents that have unacknowledged
+	// wakes which have not expired at now.
+	ListAgentsWithPendingWakes(ctx context.Context, now time.Time) ([]string, error)
 	// AckAgentWake sets AckedAt to now unless it is set already and returns
 	// the wake. It returns ErrNotFound when there is no such wake.
 	AckAgentWake(ctx context.Context, wakeID string, now time.Time) (*AgentWake, error)

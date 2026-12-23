@@ -19,7 +19,7 @@ import (
 var wakeKeys = []string{"wake-controller", "wake-cooldown"}
 
 func addWakeFlags(flags *pflag.FlagSet) {
-	flags.Bool("wake-controller", true, "Wake persistent agents when they are mentioned while offline (Sharkfin wake events; Hive in cluster mode, the container engine with --worker-runtime=local)")
+	flags.Bool("wake-controller", true, "Start sleeping persistent agents when they are mentioned (Sharkfin wake events) or have a queued wake (schedules, waiting work, POST /v1/wakes; Hive in cluster mode, the container engine with --worker-runtime=local)")
 	flags.Duration("wake-cooldown", wakecontroller.DefaultCooldown, "How long after waking an agent further mentions of it start no new wake")
 }
 

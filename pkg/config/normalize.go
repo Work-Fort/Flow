@@ -87,6 +87,7 @@ func Normalize(c *Config) error {
 			return cmp.Or(cmp.Compare(a.AdapterType, b.AdapterType), cmp.Compare(jsonString(a.Config), jsonString(b.Config)))
 		})
 		in.IntegrationConfigs = emptyNil(in.IntegrationConfigs)
+		in.Lead = strings.TrimSpace(in.Lead)
 		in.AcceptsItemsFrom = sortedStrings(in.AcceptsItemsFrom)
 		for j := range in.Rules {
 			normalizeRule(&in.Rules[j])

@@ -94,6 +94,7 @@ A rule runs actions when something happens in an instance. Give rules as a JSON 
 flow instances create ... --rules-file rules.json
 flow instances update <instance> --rules-file rules.json   # replaces all rules; --rules '[]' removes them
 flow instances get <instance> --json                       # shows the current rules
+flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
 ```
 
 ```json

@@ -112,10 +112,13 @@ type WorkflowInstance struct {
 	ID string `json:"id"`
 	// Key is the instance's stable identity in config files: unique
 	// among instances. Flow derives one from Name when none is given.
-	Key                string              `json:"key"`
-	TemplateID         string              `json:"template_id"`
-	TemplateVersion    int                 `json:"template_version"`
-	TeamID             string              `json:"team_id"`
+	Key             string `json:"key"`
+	TemplateID      string `json:"template_id"`
+	TemplateVersion int    `json:"template_version"`
+	TeamID          string `json:"team_id"`
+	// Lead is the Hive agent ID of the agent that answers for the instance's
+	// gates and reviews; Flow wakes it when an item enters one. Empty: nobody.
+	Lead               string              `json:"lead,omitempty"`
 	ProjectID          string              `json:"project_id,omitempty"`
 	Name               string              `json:"name"`
 	Status             InstanceStatus      `json:"status"`

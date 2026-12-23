@@ -166,11 +166,14 @@ type IntegrationConfig struct {
 
 // Instance is a workflow instance as the REST API returns it.
 type Instance struct {
-	ID                 string              `json:"id"`
-	Key                string              `json:"key"`
-	TemplateID         string              `json:"template_id"`
-	TemplateVersion    int                 `json:"template_version"`
-	TeamID             string              `json:"team_id"`
+	ID              string `json:"id"`
+	Key             string `json:"key"`
+	TemplateID      string `json:"template_id"`
+	TemplateVersion int    `json:"template_version"`
+	TeamID          string `json:"team_id"`
+	// Lead is the Hive agent ID of the agent Flow wakes when an item enters a
+	// gate or review step.
+	Lead               string              `json:"lead,omitempty"`
 	ProjectID          string              `json:"project_id,omitempty"`
 	Name               string              `json:"name"`
 	Status             string              `json:"status"`

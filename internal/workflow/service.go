@@ -58,6 +58,8 @@ type Service struct {
 	autoStart autoStartState
 	// advanceLocks: see lockItemAdvance.
 	advanceLocks [64]sync.Mutex
+	// workWakes: see work_wakes.go.
+	workWakes workWakeState
 	// holds: see hold_delivery.go.
 	holds holdState
 }

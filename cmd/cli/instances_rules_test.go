@@ -85,6 +85,16 @@ func TestCLI_InstancesRulesFlags(t *testing.T) {
 			t.Errorf("%s without --rules sent rules = %v", verb, got)
 		}
 
+		if _, ok := body["lead"]; ok {
+			t.Errorf("%s without --lead sent %v", verb, body["lead"])
+		}
+		if err := run(nil, with("--lead", "app-lead")...); err != nil {
+			t.Fatal(err)
+		}
+		if body["lead"] != "app-lead" {
+			t.Errorf("%s --lead: lead = %v", verb, body["lead"])
+		}
+
 		before := requests
 		for name, args := range map[string][]string{
 			"not JSON":         with("--rules", "["),

@@ -124,6 +124,20 @@ func TestApply_RulesTargetsFirstAndRoundTrip(t *testing.T) {
 	if _, err := Apply(context.Background(), f, p, ApplyOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	led := changed.Clone()
+	for _, lead := range []string{"app-lead", ""} {
+		led.Instances[0].Lead = lead
+		p := planAgainst(t, f, led)
+		if len(p.Actions) != 1 || p.Actions[0].Changes[0].Path != "lead" {
+			t.Fatalf("lead %q plan = %+v", lead, p.Actions)
+		}
+		if _, err := Apply(context.Background(), f, p, ApplyOptions{AllowDestructive: true}); err != nil {
+			t.Fatal(err)
+		}
+		if again := planAgainst(t, f, led); !again.Empty() {
+			t.Fatalf("lead %q is not kept: %+v", lead, again.Actions)
+		}
+	}
 	dropped := changed.Clone()
 	for i := range dropped.Instances {
 		if dropped.Instances[i].Key == "app" {

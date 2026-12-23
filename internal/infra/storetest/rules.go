@@ -157,6 +157,23 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 	upd.Rules, upd.AcceptsItemsFrom = []domain.InstanceRule{}, []string{}
 	must(t, s.UpdateInstance(ctx, upd))
 	check("empty removes them", nil, nil)
+
+	// The lead round-trips, in lists too, and can be removed.
+	for _, lead := range []string{"agent-lead", ""} {
+		upd.Lead = lead
+		must(t, s.UpdateInstance(ctx, upd))
+		got, err := s.GetInstance(ctx, "ins_r")
+		must(t, err)
+		list, err := s.ListInstances(ctx, "t")
+		must(t, err)
+		if got.Lead != lead || len(list) != 1 || list[0].Lead != lead {
+			t.Errorf("lead = %q, listed %+v, want %q", got.Lead, list, lead)
+		}
+	}
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_led", TemplateID: "tpl_r", TemplateVersion: 1, TeamID: "t", Name: "led", Lead: "agent-lead"}))
+	if got, err := s.GetInstance(ctx, "ins_led"); err != nil || got.Lead != "agent-lead" {
+		t.Errorf("created lead = %+v, %v", got, err)
+	}
 }
 
 // RunRuleRunMigration checks migration 031: release hook deliveries become
@@ -164,7 +181,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 // postgres selects $n placeholders; reopen opens it again, migrating.
 func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t *testing.T) domain.Store) {
 	ctx := context.Background()
-	for _, q := range append(slices.Clone(ForgetMilestones[:39]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
+	for _, q := range append(slices.Clone(ForgetMilestones[:40]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
