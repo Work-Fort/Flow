@@ -258,6 +258,7 @@ type Store interface {
 	WorkerTraceStore
 	WorkerSpawnQueueStore
 	PendingWakeStore
+	UserPreferenceStore
 	GitHubEventCursorStore
 	RuleRunStore
 	GateCardStore
@@ -335,6 +336,15 @@ type PendingWakeStore interface {
 	ListPendingWakes(ctx context.Context) ([]*PendingWake, error)
 	// DeletePendingWake removes an agent's wake, if any.
 	DeletePendingWake(ctx context.Context, agentID string) error
+}
+
+// UserPreferenceStore persists the preferences of each user, under their
+// PreferencePrincipal.
+type UserPreferenceStore interface {
+	// GetUserPreferences returns empty preferences when the user set none.
+	GetUserPreferences(ctx context.Context, principal string) (*UserPreferences, error)
+	// SetBadgeDueWithin stores the user's badge window; nil removes it.
+	SetBadgeDueWithin(ctx context.Context, principal string, d *time.Duration) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

@@ -46,7 +46,7 @@ func (n *deviceNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		answer := map[string]any{"id": "vm"}
 		if _, asked := b["remote_devices"]; asked {
-			answer["remote_devices"] = []map[string]any{{"device_id": "rdev_1", "kind": "adb", "serial": "R5CT", "label": "Pixel 5",
+			answer["remote_devices"] = []map[string]any{{"id": "rdev_1", "kind": "adb", "serial": "R5CT", "label": "Pixel 5",
 				"lease": map[string]any{"lease_id": "lse_e2e"}}}
 		}
 		reply(answer)

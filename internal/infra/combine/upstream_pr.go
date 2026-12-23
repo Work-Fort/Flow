@@ -3,63 +3,39 @@ package combine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 // actorHeader names the actor a call is made for. Combine only audits it.
 const actorHeader = "X-WorkFort-Actor"
 
-// upstreamPRPayload is a pull request as Combine's upstream PR API reports it.
-type upstreamPRPayload struct {
-	Number            int64  `json:"number"`
-	Title             string `json:"title"`
-	Body              string `json:"body"`
-	State             string `json:"state"`
-	Merged            bool   `json:"merged"`
-	Draft             bool   `json:"draft"`
-	Author            string `json:"author"`
-	AuthorAssociation string `json:"author_association"`
-	SourceBranch      string `json:"source_branch"`
-	TargetBranch      string `json:"target_branch"`
-	HeadSHA           string `json:"head_sha"`
-	BaseSHA           string `json:"base_sha"`
-	MergeSHA          string `json:"merge_sha"`
-	URL               string `json:"url"`
-	HeadRepo          string `json:"head_repo"`
-}
-
-func (p upstreamPRPayload) toDomain() *domain.ForgePullRequest {
+func upstreamPRToDomain(p *combinev1.UpstreamPullRequest) *domain.ForgePullRequest {
 	return &domain.ForgePullRequest{
-		Number:            p.Number,
-		Title:             p.Title,
-		Body:              p.Body,
-		SourceBranch:      p.SourceBranch,
-		TargetBranch:      p.TargetBranch,
-		State:             p.State,
-		Merged:            p.Merged,
-		HeadSHA:           p.HeadSHA,
-		BaseSHA:           p.BaseSHA,
-		MergeSHA:          p.MergeSHA,
-		URL:               p.URL,
-		Draft:             p.Draft,
-		Author:            p.Author,
-		AuthorAssociation: p.AuthorAssociation,
-		HeadRepo:          p.HeadRepo,
+		Number:            p.GetNumber(),
+		Title:             p.GetTitle(),
+		Body:              p.GetBody(),
+		SourceBranch:      p.GetSourceBranch(),
+		TargetBranch:      p.GetTargetBranch(),
+		State:             p.GetState(),
+		Merged:            p.GetMerged(),
+		HeadSHA:           p.GetHeadSha(),
+		BaseSHA:           p.GetBaseSha(),
+		MergeSHA:          p.GetMergeSha(),
+		URL:               p.GetUrl(),
+		Draft:             p.GetDraft(),
+		Author:            p.GetAuthor(),
+		AuthorAssociation: p.GetAuthorAssociation(),
+		HeadRepo:          p.GetHeadRepo(),
 	}
-}
-
-// upstreamError is Combine's JSON error body.
-type upstreamError struct {
-	Code     string `json:"code"`
-	Error    string `json:"error"`
-	HeadSHA  string `json:"head_sha"`
-	MergeSHA string `json:"merge_sha"`
 }
 
 func upstreamPRPath(repo string, number int64, suffix string) string {
@@ -76,11 +52,11 @@ func (a *Adapter) GetUpstreamPullRequest(ctx context.Context, repo string, numbe
 	if number <= 0 {
 		return nil, fmt.Errorf("%w: pull request number is required", domain.ErrValidation)
 	}
-	var resp upstreamPRPayload
+	var resp combinev1.UpstreamPullRequest
 	if err := a.doUpstream(ctx, http.MethodGet, upstreamPRPath(repo, number, ""), nil, "", &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return upstreamPRToDomain(&resp), nil
 }
 
 // ListUpstreamPullRequests lists the upstream pull requests in state ("open",
@@ -91,15 +67,13 @@ func (a *Adapter) ListUpstreamPullRequests(ctx context.Context, repo, state stri
 	if s := strings.TrimSpace(state); s != "" {
 		path += "?" + url.Values{"state": {s}}.Encode()
 	}
-	var resp struct {
-		PullRequests []upstreamPRPayload `json:"pull_requests"`
-	}
+	var resp combinev1.ListUpstreamPullRequestsResponse
 	if err := a.doUpstream(ctx, http.MethodGet, path, nil, "", &resp); err != nil {
 		return nil, err
 	}
-	out := make([]domain.ForgePullRequest, 0, len(resp.PullRequests))
-	for _, p := range resp.PullRequests {
-		out = append(out, *p.toDomain())
+	out := make([]domain.ForgePullRequest, 0, len(resp.GetPullRequests()))
+	for _, p := range resp.GetPullRequests() {
+		out = append(out, *upstreamPRToDomain(p))
 	}
 	return out, nil
 }
@@ -114,11 +88,17 @@ func (a *Adapter) ReviewUpstreamPullRequest(ctx context.Context, in domain.Revie
 	if in.OnBehalfOf != "" {
 		req["on_behalf_of"] = in.OnBehalfOf
 	}
-	var resp domain.ReviewUpstreamPullRequestResult
+	var resp combinev1.ReviewUpstreamPullRequestResponse
 	if err := a.doUpstream(ctx, http.MethodPost, upstreamPRPath(in.Repo, in.Number, "/review"), req, in.OnBehalfOf, &resp); err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	res := &domain.ReviewUpstreamPullRequestResult{
+		ID: resp.GetId(), State: resp.GetState(), Body: resp.GetBody(), HeadSHA: resp.GetHeadSha(), URL: resp.GetUrl(),
+	}
+	if at := svcclient.Time(resp.GetSubmittedAt()); !at.IsZero() {
+		res.SubmittedAt = at.Format(time.RFC3339Nano)
+	}
+	return res, nil
 }
 
 // MergeUpstreamPullRequest merges a pull request pinned to its head through
@@ -141,11 +121,14 @@ func (a *Adapter) MergeUpstreamPullRequest(ctx context.Context, in domain.MergeU
 	if in.OnBehalfOf != "" {
 		req["on_behalf_of"] = in.OnBehalfOf
 	}
-	var resp domain.MergePullRequestResult
+	var resp combinev1.MergeUpstreamPullRequestResponse
 	if err := a.doUpstream(ctx, http.MethodPost, upstreamPRPath(in.Repo, in.Number, "/merge"), req, in.OnBehalfOf, &resp); err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	return &domain.MergePullRequestResult{
+		SHA: resp.GetSha(), Merged: resp.GetMerged(), Message: resp.GetMessage(), AlreadyMerged: resp.GetAlreadyMerged(),
+		BaseSynced: resp.GetBaseSynced(), BranchDeleted: resp.GetBranchDeleted(), BranchDeleteWarning: resp.GetBranchDeleteWarning(),
+	}, nil
 }
 
 // CloseUpstreamPullRequest comments on and closes a pull request without
@@ -158,11 +141,11 @@ func (a *Adapter) CloseUpstreamPullRequest(ctx context.Context, in domain.CloseU
 	if in.OnBehalfOf != "" {
 		req["on_behalf_of"] = in.OnBehalfOf
 	}
-	var resp upstreamPRPayload
+	var resp combinev1.UpstreamPullRequest
 	if err := a.doUpstream(ctx, http.MethodPost, upstreamPRPath(in.Repo, in.Number, "/close"), req, in.OnBehalfOf, &resp); err != nil {
 		return nil, err
 	}
-	return resp.toDomain(), nil
+	return upstreamPRToDomain(&resp), nil
 }
 
 // doUpstream calls the upstream PR API, naming actor in X-WorkFort-Actor, and
@@ -183,22 +166,22 @@ func (a *Adapter) doUpstream(ctx context.Context, method, path string, body any,
 }
 
 func upstreamStatusError(method, path string, status int, respBody []byte) error {
-	var e upstreamError
-	_ = json.Unmarshal(respBody, &e)
-	msg := strings.TrimSpace(e.Error)
+	var e combinev1.ApiError
+	_ = svcclient.Decode(respBody, &e) // not every refusal has this body
+	msg := strings.TrimSpace(e.GetError())
 	if msg == "" {
 		msg = strings.TrimSpace(string(respBody))
 	}
 	where := fmt.Sprintf("combine %s %s", method, path)
-	switch e.Code {
+	switch e.GetCode() {
 	case "head_sha_mismatch":
-		if e.HeadSHA != "" {
-			msg += fmt.Sprintf(" (head is %s)", e.HeadSHA)
+		if e.GetHeadSha() != "" {
+			msg += fmt.Sprintf(" (head is %s)", e.GetHeadSha())
 		}
 		return fmt.Errorf("%w: %w: %s: %s", domain.ErrPullRequestChanged, domain.ErrInvalidState, where, msg)
 	case "already_merged":
-		if e.MergeSHA != "" {
-			msg += fmt.Sprintf(" (merge commit %s)", e.MergeSHA)
+		if e.GetMergeSha() != "" {
+			msg += fmt.Sprintf(" (merge commit %s)", e.GetMergeSha())
 		}
 		return fmt.Errorf("%w: %s: already merged: %s", domain.ErrInvalidState, where, msg)
 	case "not_mergeable":

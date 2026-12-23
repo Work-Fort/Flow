@@ -4,6 +4,7 @@ package combine
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,9 +35,9 @@ func TestAdapter_PublishBranchAndIssuesPRs(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/org/app/issues":
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(issuePayload{Number: 7, Title: "Test", Status: "open"})
+			_, _ = io.WriteString(w, `{"number":7,"title":"Test","status":"open"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/org/app/pulls/12":
-			_ = json.NewEncoder(w).Encode(prPayload{Number: 12, Title: "PR", SourceBranch: "feat/x", TargetBranch: "master", Status: "merged"})
+			_, _ = io.WriteString(w, `{"number":12,"title":"PR","source_branch":"feat/x","target_branch":"master","status":"merged"}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

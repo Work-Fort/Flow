@@ -107,7 +107,7 @@ func (c *Client) PostJSON(ctx context.Context, path string, body, out any) error
 	if out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
+	if err := Decode(data, out); err != nil {
 		return fmt.Errorf("decode %s response: %w", c.name, err)
 	}
 	return nil

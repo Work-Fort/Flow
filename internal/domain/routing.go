@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -179,95 +178,8 @@ type QuotaSelection struct {
 	Verdict  string
 	Reason   string
 	ResetsAt time.Time
-	// Fresh, Stale and Ranked are kept as Allot sent them, for the audit.
-	Fresh  json.RawMessage
-	Stale  json.RawMessage
-	Ranked json.RawMessage
-}
-
-// UnmarshalJSON accepts selected as a candidate summary object (allot-hub
-// v0.26.0+, its id is kept), a bare ID string or null, and resetsAt as an
-// RFC 3339 string or Unix time (seconds, or milliseconds for large values).
-func (q *QuotaSelection) UnmarshalJSON(b []byte) error {
-	var v struct {
-		Allow    bool            `json:"allow"`
-		Selected json.RawMessage `json:"selected"`
-		Verdict  string          `json:"verdict"`
-		Reason   string          `json:"reason"`
-		ResetsAt json.RawMessage `json:"resetsAt"`
-		Fresh    json.RawMessage `json:"fresh"`
-		Stale    json.RawMessage `json:"stale"`
-		Ranked   json.RawMessage `json:"ranked"`
-	}
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	selected, err := parseSelectedID(v.Selected)
-	if err != nil {
-		return fmt.Errorf("selected: %w", err)
-	}
-	at, err := parseFlexibleTime(v.ResetsAt)
-	if err != nil {
-		return fmt.Errorf("resetsAt: %w", err)
-	}
-	*q = QuotaSelection{Allow: v.Allow, Selected: selected, Verdict: v.Verdict, Reason: v.Reason, ResetsAt: at,
-		Fresh: v.Fresh, Stale: v.Stale, Ranked: v.Ranked}
-	return nil
-}
-
-// parseSelectedID returns the candidate ID of Allot's selected field: the id of
-// a candidate summary object, a bare string, or "" for null or absent.
-func parseSelectedID(raw json.RawMessage) (string, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return "", nil
-	}
-	switch raw[0] {
-	case '"':
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return "", err
-		}
-		return s, nil
-	case '{':
-		var o struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(raw, &o); err != nil {
-			return "", err
-		}
-		return o.ID, nil
-	default:
-		return "", fmt.Errorf("want object, string or null, got %s", raw)
-	}
-}
-
-func parseFlexibleTime(raw json.RawMessage) (time.Time, error) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return time.Time{}, nil
-	}
-	if raw[0] == '"' {
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return time.Time{}, err
-		}
-		if s = strings.TrimSpace(s); s == "" {
-			return time.Time{}, nil
-		}
-		return time.Parse(time.RFC3339Nano, s)
-	}
-	n, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if n <= 0 {
-		return time.Time{}, nil
-	}
-	if n >= 1e12 {
-		return time.UnixMilli(int64(n)).UTC(), nil
-	}
-	return time.Unix(int64(n), 0).UTC(), nil
+	// Fresh and Stale describe the quota data Allot decided on, for the audit.
+	Fresh, Stale bool
 }
 
 // QuotaSelector picks the candidate with quota to spare (Allot).
@@ -292,8 +204,8 @@ type WorkerRouting struct {
 	Strategy    string
 	Verdict     string
 	Reason      string
-	Fresh       json.RawMessage
-	Stale       json.RawMessage
+	Fresh       *bool // nil when Allot was not asked
+	Stale       *bool
 	// ImageFallback says why the worker runs on its usual image instead of the
 	// one Hive names for the runtime; empty when it does not.
 	ImageFallback string

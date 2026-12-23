@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+package e2e_test
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/tests/e2e/harness"
+)
+
+// TestPreferences_BadgeDueWindow sets a due window through REST and the CLI
+// and follows the action badge: over the window rule, a changed due_at, and an
+// item that enters the window only because time passes.
+func TestPreferences_BadgeDueWindow(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	base := env.Daemon.BaseURL()
+	tok := env.Daemon.SignJWT("usr-kaz", "kaz", "Kaz", "user")
+	kaz := harness.NewClient(base, tok)
+	agent := harness.NewClient(base, env.Daemon.SignJWT("svc-req", "requester-agent", "Requester", "service"))
+
+	type prefs struct {
+		Preferences *struct {
+			BadgeDueWithin *string `json:"badge_due_within"`
+		} `json:"preferences"`
+	}
+	wantPrefs := func(c *harness.Client, want string) {
+		t.Helper()
+		var p prefs
+		expect(t, c, http.StatusOK, "GET", "/v1/me/preferences", nil, &p)
+		if p.Preferences == nil || (p.Preferences.BadgeDueWithin == nil) != (want == "") ||
+			want != "" && *p.Preferences.BadgeDueWithin != want {
+			t.Fatalf("preferences = %+v, want badge_due_within %q", p.Preferences, want)
+		}
+	}
+	wantSummary := func(total, dueSoon int) { // dueSoon -1: not set
+		t.Helper()
+		var sum struct {
+			Total   int  `json:"total_count"`
+			DueSoon *int `json:"due_soon_count"`
+		}
+		expect(t, kaz, http.StatusOK, "GET", "/v1/me/action-summary", nil, &sum)
+		if sum.Total != total || (sum.DueSoon == nil) != (dueSoon < 0) || sum.DueSoon != nil && *sum.DueSoon != dueSoon {
+			t.Fatalf("summary = %+v (due soon %v), want %d, %d", sum, sum.DueSoon, total, dueSoon)
+		}
+	}
+
+	var inst struct {
+		ID string `json:"id"`
+	}
+	expect(t, agent, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_human_action", "team_id": "t", "name": "asks",
+	}, &inst)
+	create := func(title string, fields map[string]any) string {
+		t.Helper()
+		var item struct {
+			ID string `json:"id"`
+		}
+		expect(t, agent, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{
+			"title": title, "assigned_agent_id": "kaz", "fields": fields,
+		}, &item)
+		return item.ID
+	}
+	in := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339Nano) }
+	create("no due time", nil)
+	create("unreadable due time", map[string]any{"due_at": "soon"})
+	create("overdue", map[string]any{"due_at": in(-time.Hour)})
+	later := create("later", map[string]any{"due_at": in(6 * 24 * time.Hour)})
+
+	wantPrefs(kaz, "")
+	wantSummary(4, -1)
+	ws, _, err := harness.DialWS(base, "/v1/notifications/subscribe?since=1000000", tok, nil)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer ws.Close()
+	wantBadge(t, readFrame(t, ws), 4)
+
+	// Refused requests change nothing.
+	for _, body := range []map[string]any{
+		{"preferences": map[string]any{"badge_due_within": "-1s"}},
+		{"preferences": map[string]any{"badge_due_within": "1s"}, "clear_badge_due_within": true},
+	} {
+		expect(t, kaz, http.StatusUnprocessableEntity, "PATCH", "/v1/me/preferences", body, nil)
+	}
+	wantPrefs(kaz, "")
+
+	expect(t, kaz, http.StatusOK, "PATCH", "/v1/me/preferences", map[string]any{"preferences": map[string]any{"badge_due_within": "86400s"}}, nil)
+	wantBadge(t, readFrame(t, ws), 3)
+	wantSummary(4, 3)
+	wantPrefs(kaz, "86400s")
+	wantPrefs(agent, "")
+	if res := searchItems(t, kaz, "needs_my_action=true"); res.GetTotal() != 4 {
+		t.Fatalf("the inbox lists %d items, want all 4", res.GetTotal())
+	}
+
+	mcp := harness.NewMCPClient(base+"/mcp", tok)
+	if err := mcp.Initialize(); err != nil {
+		t.Fatalf("mcp initialize: %v", err)
+	}
+	if text, err := mcp.Call("get_my_preferences", map[string]any{}); err != nil || !strings.Contains(text, `"badge_due_within":"86400s"`) {
+		t.Fatalf("get_my_preferences = %s, %v", text, err)
+	}
+
+	setDue := func(due string) {
+		t.Helper()
+		expect(t, agent, http.StatusOK, "PATCH", "/v1/items/"+later, map[string]any{"fields_patch": map[string]any{"due_at": due}}, nil)
+	}
+	setDue(in(time.Hour))
+	wantBadge(t, readFrame(t, ws), 4)
+
+	// Nothing but time moves the item into the window.
+	enters := time.Now().Add(3 * time.Second)
+	setDue(enters.Add(24 * time.Hour).UTC().Format(time.RFC3339Nano))
+	wantBadge(t, readFrame(t, ws), 3)
+	wantBadge(t, readFrame(t, ws), 4)
+	if now := time.Now(); now.Before(enters) {
+		t.Fatalf("badge counted the item %s early", enters.Sub(now))
+	}
+	wantSummary(4, 4)
+
+	setDue(in(6 * 24 * time.Hour))
+	wantBadge(t, readFrame(t, ws), 3)
+
+	dir := t.TempDir()
+	tokFile := filepath.Join(dir, "tok")
+	if err := os.WriteFile(tokFile, []byte(tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := func(want string, args ...string) {
+		t.Helper()
+		code, out, errOut := runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"), nil,
+			append([]string{"me", "preferences", "--url", base, "--token-file", tokFile}, args...)...)
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("flow me preferences %v: %d %q %q, want %q", args, code, out, errOut, want)
+		}
+	}
+	cli("24h0m0s")
+	cli("off", "--clear-badge-due-within")
+	wantBadge(t, readFrame(t, ws), 4)
+	wantSummary(4, -1)
+	cli("0s", "--badge-due-within", "0s")
+	wantBadge(t, readFrame(t, ws), 3)
+	wantPrefs(kaz, "0s")
+}

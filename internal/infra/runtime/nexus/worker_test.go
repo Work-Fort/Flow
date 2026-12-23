@@ -226,7 +226,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		if len(devices) > 0 {
 			sel, _ := devices[0].(map[string]any)
 			answer["remote_devices"] = []map[string]any{{
-				"device_id": "rdev_1", "kind": sel["kind"], "owner": sel["owner"], "serial": "R5CT",
+				"id": "rdev_1", "kind": sel["kind"], "owner": sel["owner"], "serial": "R5CT",
 				"label": "Pixel 5", "lease": map[string]any{"lease_id": "lse_1", "leased_at": "2026-12-19T20:00:00Z"},
 			}}
 		}

@@ -13,6 +13,8 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -269,9 +271,7 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 		lastErr      error
 	)
 	for _, node := range candidates {
-		var vm struct {
-			ID string `json:"id"`
-		}
+		var vm nexusv1.Vm
 		if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
 			if isPlacementSkip(err) {
 				lastErr = err
@@ -281,7 +281,7 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 			return domain.RuntimeHandle{}, fmt.Errorf("create vm: %w", err)
 		}
 		selectedNode = node
-		vmID = vm.ID
+		vmID = vm.GetId()
 		break
 	}
 	if selectedNode == "" {
@@ -416,13 +416,11 @@ func (d *Driver) IsRuntimeAlive(ctx context.Context, h domain.RuntimeHandle) (bo
 
 	var lastErr error
 	for _, n := range candidates {
-		var vm struct {
-			State string `json:"state"`
-		}
+		var vm nexusv1.Vm
 		err := d.getJSONOn(subCtx, n, "/v1/vms/"+h.ID, &vm)
 		if err == nil {
 			d.recordVMNode(h.ID, n)
-			return vm.State == "running", nil
+			return vm.GetState() == "running", nil
 		}
 		if errors.Is(err, domain.ErrNotFound) {
 			lastErr = err
@@ -465,14 +463,12 @@ func (d *Driver) CloneWorkItemVolume(ctx context.Context, master domain.VolumeRe
 
 	var lastErr error
 	for _, n := range candidates {
-		var resp struct {
-			ID string `json:"id"`
-		}
+		var resp nexusv1.Drive
 		err := d.postJSONOn(ctx, n, "/v1/drives/clone", body, &resp)
 		if err == nil {
 			d.recordDriveNode(master.ID, n)
-			d.recordDriveNode(resp.ID, n)
-			return domain.VolumeRef{Kind: VolumeKind, ID: resp.ID, Node: n}, nil
+			d.recordDriveNode(resp.GetId(), n)
+			return domain.VolumeRef{Kind: VolumeKind, ID: resp.GetId(), Node: n}, nil
 		}
 		if len(candidates) > 1 && isPlacementSkip(err) {
 			lastErr = err
@@ -555,9 +551,7 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 		lastErr      error
 	)
 	for _, node := range d.nodes {
-		var resp struct {
-			ID string `json:"id"`
-		}
+		var resp nexusv1.Drive
 		if err := d.postJSONOn(ctx, node, "/v1/drives", body, &resp); err != nil {
 			if isPlacementSkip(err) {
 				lastErr = err
@@ -567,7 +561,7 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 			return fmt.Errorf("create master drive for %s: %w", projectID, err)
 		}
 		selectedNode = node
-		driveID = resp.ID
+		driveID = resp.GetId()
 		break
 	}
 	if selectedNode == "" {

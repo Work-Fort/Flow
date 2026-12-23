@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/coder/websocket"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
@@ -80,11 +82,11 @@ func (e *notifyEnv) badgeOf(id flowauth.Identity) int {
 	if status != http.StatusOK {
 		e.t.Fatalf("action summary: %d %s", status, body)
 	}
-	var sum actionSummary
-	if err := json.Unmarshal(body, &sum); err != nil {
+	var sum flowv1.ActionSummary
+	if err := wire.Unmarshal(body, &sum); err != nil {
 		e.t.Fatal(err)
 	}
-	return sum.TotalCount
+	return int(sum.GetTotalCount())
 }
 
 // wsClient reads a stream's frames in the background.

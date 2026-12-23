@@ -3,7 +3,6 @@ package hive
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -112,74 +112,27 @@ func (d *Directory) warnStale(err error) {
 	log.Warn("hive principal directory unavailable, using the last copy", "age", d.now().Sub(d.fetchedAt).Round(time.Second), "err", err)
 }
 
-// directoryEntry is a principal as Hive sends it. Teams may be a list of
-// slugs or of team objects.
-type directoryEntry struct {
-	Kind        string          `json:"kind"`
-	Principal   string          `json:"principal"`
-	Username    string          `json:"username"`
-	DisplayName string          `json:"display_name"`
-	Teams       json.RawMessage `json:"teams"`
-	TeamID      string          `json:"team_id"`
-	IsLead      bool            `json:"is_lead"`
-	Enabled     *bool           `json:"enabled"`
-}
-
-// decodeDirectory decodes {"principals": [...], "etag": "..."} or a bare
-// list of principals.
+// decodeDirectory reads workfort.hive.v1.PrincipalDirectory, or a bare list of
+// its principals.
 func decodeDirectory(body []byte) ([]domain.Principal, string, error) {
-	var wrapped struct {
-		Principals []directoryEntry `json:"principals"`
-		ETag       string           `json:"etag"`
-	}
-	var entries []directoryEntry
-	if err := json.Unmarshal(body, &wrapped); err == nil {
-		entries = wrapped.Principals
-	} else if err := json.Unmarshal(body, &entries); err != nil {
+	etag := ""
+	entries, err := svcclient.DecodeList(body, func(d *hivev1.PrincipalDirectory) []*hivev1.DirectoryPrincipal {
+		etag = d.GetEtag()
+		return d.GetPrincipals()
+	})
+	if err != nil {
 		return nil, "", fmt.Errorf("decode hive principal directory: %w", err)
 	}
 	out := make([]domain.Principal, 0, len(entries))
 	for _, e := range entries {
-		if strings.TrimSpace(e.Principal) == "" {
+		if strings.TrimSpace(e.GetPrincipal()) == "" {
 			continue
 		}
-		p := domain.Principal{
-			Kind: e.Kind, Principal: e.Principal, Username: e.Username, DisplayName: e.DisplayName,
-			Teams: decodeTeams(e.Teams), TeamID: e.TeamID, IsLead: e.IsLead, Enabled: e.Enabled == nil || *e.Enabled,
-		}
-		out = append(out, p)
+		out = append(out, domain.Principal{
+			Kind: e.GetKind(), Principal: e.GetPrincipal(), Username: e.GetUsername(), DisplayName: e.GetDisplayName(),
+			Teams: append([]string{}, e.GetTeams()...), TeamID: e.GetTeamId(), IsLead: e.GetIsLead(),
+			Enabled: true, // the directory has no such field
+		})
 	}
-	return out, wrapped.ETag, nil
-}
-
-func decodeTeams(raw json.RawMessage) []string {
-	teams := []string{}
-	if len(raw) == 0 {
-		return teams
-	}
-	var names []string
-	if json.Unmarshal(raw, &names) == nil {
-		return append(teams, names...)
-	}
-	var objs []struct {
-		Slug string `json:"slug"`
-		ID   string `json:"id"`
-	}
-	if json.Unmarshal(raw, &objs) == nil {
-		for _, o := range objs {
-			if s := firstNonBlank(o.Slug, o.ID); s != "" {
-				teams = append(teams, s)
-			}
-		}
-	}
-	return teams
-}
-
-func firstNonBlank(ss ...string) string {
-	for _, s := range ss {
-		if s = strings.TrimSpace(s); s != "" {
-			return s
-		}
-	}
-	return ""
+	return out, etag, nil
 }

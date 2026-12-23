@@ -5,6 +5,9 @@ package allot
 
 import (
 	"context"
+	"time"
+
+	allotv1 "github.com/Work-Fort/Proto/gen/go/workfort/allot/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -36,9 +39,29 @@ func (a *Client) Select(ctx context.Context, req domain.QuotaSelectRequest) (*do
 	if req.Candidates == nil {
 		req.Candidates = []domain.RoutingCandidate{}
 	}
-	var out domain.QuotaSelection
+	var out allotv1.SelectAccountResponse
 	if err := a.c.PostJSON(ctx, SelectPath, req, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return selection(&out), nil
+}
+
+// DecodeSelection reads the body of an answer to POST /v1/select.
+func DecodeSelection(data []byte) (*domain.QuotaSelection, error) {
+	var out allotv1.SelectAccountResponse
+	if err := svcclient.Decode(data, &out); err != nil {
+		return nil, err
+	}
+	return selection(&out), nil
+}
+
+func selection(r *allotv1.SelectAccountResponse) *domain.QuotaSelection {
+	s := &domain.QuotaSelection{
+		Allow: r.GetAllow(), Selected: r.GetSelected().GetId(), Verdict: r.GetVerdict(), Reason: r.GetReason(),
+		Fresh: r.GetFresh(), Stale: r.GetStale(),
+	}
+	if ms := r.GetResetsAt(); ms > 0 {
+		s.ResetsAt = time.UnixMilli(ms).UTC()
+	}
+	return s
 }

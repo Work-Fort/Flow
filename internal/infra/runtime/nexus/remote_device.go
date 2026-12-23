@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -104,6 +106,27 @@ func remoteDeviceLeases(answer []nexusRemoteDevice, asked []domain.RemoteDeviceS
 			if l.ExpiresAt == nil {
 				l.ExpiresAt = r.Lease.ExpiresAt
 			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// vmDeviceLeases is remoteDeviceLeases for the answer of a VM call.
+func vmDeviceLeases(devices []*nexusv1.RemoteDevice, asked []domain.RemoteDeviceSelector) []domain.RemoteDeviceLease {
+	if len(devices) == 0 {
+		return remoteDeviceLeases(nil, asked)
+	}
+	out := make([]domain.RemoteDeviceLease, 0, len(devices))
+	for _, r := range devices {
+		lease := r.GetLease()
+		l := domain.RemoteDeviceLease{
+			DeviceID: r.GetId(), Kind: r.GetKind(), Serial: r.GetSerial(), Owner: r.GetOwner(), Label: r.GetLabel(),
+			LeaseID: lease.GetLeaseId(), Endpoint: lease.GetEndpoint(),
+			LeasedAt: vmTime(lease.GetLeasedAt()), ExpiresAt: vmTime(lease.GetExpiresAt()),
+		}
+		if l.DeviceID == "" {
+			l.DeviceID = lease.GetDeviceId()
 		}
 		out = append(out, l)
 	}

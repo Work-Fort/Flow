@@ -3,10 +3,11 @@ package hive
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -94,21 +95,14 @@ func (h *AutoSwitchClient) StartSwitch(ctx context.Context, account, model strin
 	case code < 200 || code > 299:
 		return "", h.c.StatusError(AutoSwitchPath, code, data)
 	}
-	var r struct {
-		ID        string `json:"id"`
-		RolloutID string `json:"rollout_id"`
-	}
-	if err := json.Unmarshal(data, &r); err != nil {
+	var r hivev1.StartAutoSwitchResponse
+	if err := svcclient.Decode(data, &r); err != nil {
 		return "", fmt.Errorf("hive %s: %w", AutoSwitchPath, err)
 	}
-	id := r.RolloutID
-	if id == "" {
-		id = r.ID
-	}
-	if id == "" {
+	if r.GetId() == "" {
 		return "", fmt.Errorf("hive %s: answer without a rollout ID", AutoSwitchPath)
 	}
-	return id, nil
+	return r.GetId(), nil
 }
 
 // SwitchFinished reads the rollout's state (#hive#867): running, paused and
@@ -116,18 +110,11 @@ func (h *AutoSwitchClient) StartSwitch(ctx context.Context, account, model strin
 // rollout never pauses: it skips a failed agent and ends done, so Flow then
 // reads each agent's account to see who moved.
 func (h *AutoSwitchClient) SwitchFinished(ctx context.Context, id string) (bool, error) {
-	var r struct {
-		State  string `json:"state"`
-		Status string `json:"status"`
-	}
+	var r hivev1.AccountRollout
 	if err := h.get(ctx, RolloutPath(id), &r); err != nil {
 		return false, err
 	}
-	st := r.State
-	if st == "" {
-		st = r.Status
-	}
-	switch st {
+	switch r.GetState() {
 	case "":
 		return false, fmt.Errorf("hive %s: answer without a state", RolloutPath(id))
 	case "running", "paused", "cancelling":
@@ -145,7 +132,7 @@ func (h *AutoSwitchClient) get(ctx context.Context, path string, out any) error 
 	if code != http.StatusOK {
 		return h.c.StatusError(path, code, data)
 	}
-	if err := json.Unmarshal(data, out); err != nil {
+	if err := svcclient.Decode(data, out); err != nil {
 		return fmt.Errorf("hive %s: %w", path, err)
 	}
 	return nil

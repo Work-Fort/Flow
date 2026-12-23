@@ -135,7 +135,7 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 
 	// Created from the spec; Nexus-only and unknown fields are ignored.
 	out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/new/start", `{"agent_id":"new","wake_spec":{
-		"node_url":"http://n1","node_id":"n1","vm_name":"vm","network_id":"net","tags":{"a":"b"},"root_size":"10G","stopped_ttl_sec":5,
+		"node_url":"http://n1","node_id":"n1","vm_name":"vm","network_id":"net","tags":["agent"],"root_size":"10G","stopped_ttl_sec":5,
 		"cores":3,"memory_gib":6,"env":{"ROLE":"x"},"restart_policy":"always","runs_as":"new","shares":["s1"],
 		"state_drive":"st","secrets_drive":"se","secrets_drive_read_only":true,"max_idle_minutes":1,"max_duration_minutes":2,
 		"something_new":[1,2]}}`)
@@ -148,6 +148,12 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 		cs.StateVolume != "st" || cs.SecretsVolume != "se" || !cs.SecretsReadOnly || len(cs.Shares) != 1 || cs.NetworkID != "" ||
 		cs.IdleTimeoutSec != 60 || cs.MaxDurationSec != 120 || cs.RootSize != "" {
 		t.Errorf("spec = %+v", cs)
+	}
+
+	// The wire form leaves default values out and may write numbers as strings.
+	e.post(hiveIdentity, 200, "/v1/runtime/agents/wire/start", `{"agent_id":"wire","wake_spec":{"state_drive":"st","cores":"3","drives":[{"id":"d"}]}}`)
+	if cs := l.created[len(l.created)-1]; cs.AgentID != "wire" || cs.Cores != 3 || cs.SecretsReadOnly {
+		t.Errorf("wire form spec = %+v", cs)
 	}
 
 	// Capacity answers carry the retry time twice.

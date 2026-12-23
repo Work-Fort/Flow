@@ -14,6 +14,7 @@ import (
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/allot"
 )
 
 // hiveCandidates is a Hive answer with fields Flow does not know, which must
@@ -62,8 +63,7 @@ func (s *fakeSelector) Select(_ context.Context, req domain.QuotaSelectRequest) 
 	if err != nil {
 		return nil, err
 	}
-	var out domain.QuotaSelection
-	return &out, json.Unmarshal([]byte(raw), &out)
+	return allot.DecodeSelection([]byte(raw))
 }
 
 // offered returns the candidate IDs of the latest request.
@@ -91,12 +91,12 @@ func (s *fakeSelector) offered(t *testing.T) []string {
 
 // selectFirstOffered allows the first candidate offered.
 func selectFirstOffered(req domain.QuotaSelectRequest) (string, error) {
-	return fmt.Sprintf(`{"allow":true,"selected":%q,"verdict":"ok","fresh":true,"stale":false,"reason":"headroom","ranked":[]}`, req.Candidates[0].ID), nil
+	return fmt.Sprintf(`{"allow":true,"selected":{"id":%q},"verdict":"ok","fresh":true,"stale":false,"reason":"headroom","ranked":[]}`, req.Candidates[0].ID), nil
 }
 
 func selectID(id string) func(domain.QuotaSelectRequest) (string, error) {
 	return func(domain.QuotaSelectRequest) (string, error) {
-		return fmt.Sprintf(`{"allow":true,"selected":%q,"verdict":"ok","fresh":true,"stale":false,"reason":"most headroom"}`, id), nil
+		return fmt.Sprintf(`{"allow":true,"selected":{"id":%q},"verdict":"ok","fresh":true,"stale":false,"reason":"most headroom"}`, id), nil
 	}
 }
 
@@ -369,7 +369,7 @@ func TestRouting_BudgetWaitParksUntilReset(t *testing.T) {
 	f := newRoutingFixture(t, `{}`)
 	resets := f.clock.Add(time.Hour).UTC().Truncate(time.Second)
 	f.allot.answer = func(domain.QuotaSelectRequest) (string, error) {
-		return fmt.Sprintf(`{"allow":false,"selected":"","verdict":"exhausted","reason":"weekly limit reached","resetsAt":%q}`, resets.Format(time.RFC3339)), nil
+		return fmt.Sprintf(`{"allow":false,"selected":null,"verdict":"exhausted","reason":"weekly limit reached","resetsAt":%d}`, resets.UnixMilli()), nil
 	}
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	wantIDs(t, "attempts", f.ll.attempts)
@@ -407,7 +407,7 @@ func TestRouting_BudgetWaitParksUntilReset(t *testing.T) {
 func TestRouting_BudgetWaitWithoutResetUsesFallback(t *testing.T) {
 	f := newRoutingFixture(t, `{}`)
 	f.allot.answer = func(domain.QuotaSelectRequest) (string, error) {
-		return `{"allow":true,"selected":"","reason":"all stale","resetsAt":"2001-01-01T00:00:00Z"}`, nil
+		return `{"allow":true,"selected":null,"reason":"all stale","resetsAt":978307200000}`, nil
 	}
 	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
 	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")

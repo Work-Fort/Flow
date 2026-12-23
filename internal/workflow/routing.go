@@ -358,7 +358,7 @@ func (s *Service) selectCandidate(ctx context.Context, set *domain.CandidateSet,
 			break
 		}
 		winner = usable[i]
-		route.Verdict, route.Reason, route.Fresh, route.Stale = sel.Verdict, sel.Reason, sel.Fresh, sel.Stale
+		route.Verdict, route.Reason, route.Fresh, route.Stale = sel.Verdict, sel.Reason, &sel.Fresh, &sel.Stale
 	}
 	return winner, candidateRoute(winner, route), nil
 }
@@ -535,11 +535,11 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 	if r.ImageFallback != "" {
 		out["image_fallback"] = r.ImageFallback
 	}
-	if len(r.Fresh) > 0 {
-		out["fresh"] = r.Fresh
+	if r.Fresh != nil {
+		out["fresh"] = *r.Fresh
 	}
-	if len(r.Stale) > 0 {
-		out["stale"] = r.Stale
+	if r.Stale != nil {
+		out["stale"] = *r.Stale
 	}
 	if len(spec.ExcludedCandidates) > 0 {
 		out["excluded_candidates"] = spec.ExcludedCandidates
