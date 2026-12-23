@@ -55,8 +55,8 @@ func TestPolicyProjectID(t *testing.T) {
 		rule("id-pattern", "prj_*"),
 		rule("star", "*"),
 		rule("own", "self"),
-		rule("hook-id", alpha, "webhook:receive"),
-		rule("hook-star", "*", "webhook:receive"),
+		rule("hook-id", alpha, "webhook:receive:combine"),
+		rule("hook-star", "*", "webhook:receive:combine"),
 		rule("minter", alpha, "bot:manage"),
 	}}, &imported)
 	if len(imported.Warnings) != 1 || !strings.Contains(imported.Warnings[0], `"prj_*"`) {
@@ -134,7 +134,7 @@ func TestPolicyProjectID(t *testing.T) {
 		if err != nil || (st != http.StatusForbidden) != want {
 			t.Errorf("%s webhook = %d (%v), want allowed=%v", user, st, err, want)
 		}
-		if got := eval(user, "webhook:receive", "", ""); got != want {
+		if got := eval(user, "webhook:receive:combine", "", ""); got != want {
 			t.Errorf("%s webhook: eval = %v, want %v", user, got, want)
 		}
 	}
