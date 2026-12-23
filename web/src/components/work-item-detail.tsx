@@ -137,6 +137,7 @@ export function WorkItemDetail(props: Props) {
   // Unknown (a list's copy of the item) until the item itself has loaded;
   // servers before can_write do not say, and then refuse what is not allowed.
   const canWrite = () => item()?.can_write ?? (!!item() && !item.loading);
+  const canComment = () => item()?.can_comment ?? canWrite();
 
   const [editing, setEditing] = createSignal(false);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
@@ -255,7 +256,7 @@ export function WorkItemDetail(props: Props) {
   /** Takes the server's answer to a change; only GET says these two. */
   function accept(answer: WorkItem) {
     const prev = item();
-    const next = { ...answer, can_write: answer.can_write ?? prev?.can_write, sharkfin: answer.sharkfin ?? prev?.sharkfin };
+    const next = { ...answer, can_write: answer.can_write ?? prev?.can_write, can_comment: answer.can_comment ?? prev?.can_comment, sharkfin: answer.sharkfin ?? prev?.sharkfin };
     setItem(next);
     setDraft(toDraft(next));
     props.onChanged?.(next);
@@ -1022,7 +1023,8 @@ export function WorkItemDetail(props: Props) {
             version={`${item()!.updated_at}|${item()!.current_step_id}`}
             directory={principals()}
             stepName={sName}
-            readOnly={!canWrite()}
+            readOnly={!canComment()}
+            keepFiles={!canWrite()}
           />
         </void-section>
       </Show>

@@ -105,7 +105,7 @@ func newShowCmd(do call) *cobra.Command {
 }
 
 func newEvalCmd(do call) *cobra.Command {
-	var subject, username, project, callerProject string
+	var subject, username, project, instance, callerProject string
 	var groups []string
 	cmd := &cobra.Command{
 		Use:   "eval <capability>",
@@ -114,7 +114,7 @@ func newEvalCmd(do call) *cobra.Command {
 		RunE: func(c *cobra.Command, args []string) error {
 			return do(c, http.MethodPost, "/v1/policy/check", nil, map[string]any{
 				"capability": args[0], "subject": subject, "username": username,
-				"groups": groups, "target_project": project, "caller_project": callerProject,
+				"groups": groups, "target_project": project, "target_instance": instance, "caller_project": callerProject,
 			})
 		},
 	}
@@ -122,6 +122,7 @@ func newEvalCmd(do call) *cobra.Command {
 	cmd.Flags().StringVar(&username, "username", "", "Caller username")
 	cmd.Flags().StringSliceVar(&groups, "group", nil, "Caller token group (repeatable)")
 	cmd.Flags().StringVar(&project, "project", "", "Target project (ID or name)")
+	cmd.Flags().StringVar(&instance, "instance", "", "Target workflow instance (ID or key); its project is the target")
 	cmd.Flags().StringVar(&callerProject, "caller-project", "", "Caller's own project (ID or name)")
 	return cmd
 }
@@ -221,12 +222,13 @@ func newGroupsCmd(do call) *cobra.Command {
 
 // ruleFlags holds the editable fields of a rule.
 type ruleFlags struct {
-	id, project, description string
-	principals, capabilities []string
+	id, project, description            string
+	instances, principals, capabilities []string
 }
 
 func (r *ruleFlags) register(c *cobra.Command) {
 	c.Flags().StringVar(&r.project, "project", "", "Project name or name pattern, project ID (exact), \"self\" or \"*\"")
+	c.Flags().StringSliceVar(&r.instances, "instance", nil, "Limit the rule to this workflow instance of the project, by ID or key (repeatable; \"\" removes the limit)")
 	c.Flags().StringSliceVar(&r.principals, "principal", nil, "Principal or group:<name> (repeatable)")
 	c.Flags().StringSliceVar(&r.capabilities, "capability", nil, "Capability (repeatable)")
 	c.Flags().StringVar(&r.description, "description", "", "Rule description")
@@ -235,6 +237,10 @@ func (r *ruleFlags) register(c *cobra.Command) {
 // changed returns only the fields set on the command line.
 func (r *ruleFlags) changed(c *cobra.Command) map[string]any {
 	body := map[string]any{}
+	if c.Flags().Changed("instance") {
+		// Not null: that would leave the instances as they are.
+		body["instances"] = append([]string{}, r.instances...)
+	}
 	for flag, field := range map[string]struct {
 		key   string
 		value any

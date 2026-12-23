@@ -385,7 +385,7 @@ func (s *notifyStream) newFilter() *notifyFilter {
 
 // allows reports whether n is for the subscriber: it names them, or a role
 // they hold (or, for a dismiss, nobody in particular), and they may read
-// the work item. A gate's role notification also needs work_item:write and
+// the work item. A gate's role notification also needs work_item:transition and
 // the item still waiting for the caller's approval at that gate (not
 // decided by them yet, no_self_approval).
 func (f *notifyFilter) allows(ctx context.Context, n *domain.Notification) (bool, error) {
@@ -405,13 +405,20 @@ func (f *notifyFilter) allows(ctx context.Context, n *domain.Notification) (bool
 	if err != nil {
 		return false, err
 	}
+	if n.InstanceID != "" {
+		inst, err := f.r.instance(ctx, n.InstanceID)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return false, err
+		}
+		project = project.In(inst)
+	}
 	if ok, err := f.permitted(ctx, "work_item:read", project); !ok || err != nil {
 		return false, err
 	}
 	if n.Kind != domain.NotificationKindNotification || n.TargetRole == "" {
 		return true, nil
 	}
-	if ok, err := f.permitted(ctx, "work_item:write", project); !ok || err != nil {
+	if ok, err := f.permitted(ctx, policy.CapWorkItemTransition, project); !ok || err != nil {
 		return false, err
 	}
 	w, err := f.s.api.store.GetWorkItem(ctx, n.WorkItemID)

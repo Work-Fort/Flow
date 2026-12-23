@@ -245,7 +245,7 @@ func (r *refResolver) blocker(ctx context.Context, p domain.BlockingPair) (open,
 	if err != nil {
 		return false, false, err
 	}
-	return true, r.authorize(ctx, "work_item:read", project) == nil, nil
+	return true, r.authorize(ctx, "work_item:read", project.In(inst)) == nil, nil
 }
 
 func summarizeBoard(inst *domain.WorkflowInstance, tpl *refTemplate, counts []domain.WorkItemStepCount) boardSummary {

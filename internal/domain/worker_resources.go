@@ -30,6 +30,14 @@ func LooksLikeProjectID(s string) bool {
 	return strings.HasPrefix(strings.TrimSpace(s), ProjectIDPrefix)
 }
 
+// InstanceIDPrefix starts every workflow instance ID, and no instance key.
+const InstanceIDPrefix = "ins_"
+
+// LooksLikeInstanceID reports whether s has the form of an instance ID.
+func LooksLikeInstanceID(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(s), InstanceIDPrefix)
+}
+
 var projectIDPattern = regexp.MustCompile(`^prj_[A-Za-z0-9_-]+$`)
 
 // ParseWorkerResources reads a comma-separated list of share:<name>=<project ID>

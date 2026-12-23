@@ -19,6 +19,7 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -303,7 +304,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"Attachments"},
 	}, func(ctx context.Context, input *AttachmentPathInput) (*struct{}, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if err := svc.DeleteAttachment(ctx, input.ID, input.AttachmentID); err != nil {

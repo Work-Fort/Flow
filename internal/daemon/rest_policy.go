@@ -34,7 +34,7 @@ type policyRevisionResponse struct {
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
 	// Warnings is set on writes only.
-	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project has the ID they name, and rules that grant to everyone (*)"`
+	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project or instance they name exists, and rules that grant to everyone (*)"`
 }
 
 type policyRevisionDetail struct {
@@ -206,12 +206,13 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 	huma.Register(api, op("check-policy", http.MethodPost, "/v1/policy/check", "Dry-run an authorization check"),
 		func(ctx context.Context, in *struct {
 			Body struct {
-				Subject       string   `json:"subject,omitempty"`
-				Username      string   `json:"username,omitempty"`
-				Groups        []string `json:"groups,omitempty"`
-				Capability    string   `json:"capability" minLength:"1"`
-				TargetProject string   `json:"target_project,omitempty" doc:"Project ID or name; an unknown project is an error"`
-				CallerProject string   `json:"caller_project,omitempty" doc:"ID or name of the caller's own project"`
+				Subject        string   `json:"subject,omitempty"`
+				Username       string   `json:"username,omitempty"`
+				Groups         []string `json:"groups,omitempty"`
+				Capability     string   `json:"capability" minLength:"1"`
+				TargetProject  string   `json:"target_project,omitempty" doc:"Project ID or name; an unknown project is an error"`
+				TargetInstance string   `json:"target_instance,omitempty" doc:"Instance ID or key; its project is the target. An unknown instance is an error"`
+				CallerProject  string   `json:"caller_project,omitempty" doc:"ID or name of the caller's own project"`
 			}
 		}) (*checkOutput, error) {
 			if err := read(ctx); err != nil {
@@ -224,6 +225,11 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			target, err := authz.FindProject(ctx, b.TargetProject)
 			if err != nil {
 				return nil, mapDomainErr(err)
+			}
+			if b.TargetInstance != "" {
+				if target, err = authz.findInstance(ctx, b.TargetInstance, target); err != nil {
+					return nil, mapDomainErr(err)
+				}
 			}
 			caller, err := authz.FindProject(ctx, b.CallerProject)
 			if err != nil {
@@ -387,6 +393,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				ID               string   `json:"id,omitempty"`
 				Description      string   `json:"description,omitempty"`
 				Project          string   `json:"project" minLength:"1"`
+				Instances        []string `json:"instances,omitempty" doc:"Limit the rule to these instances (IDs or keys) of the project; empty for all"`
 				Principals       []string `json:"principals" minItems:"1"`
 				Capabilities     []string `json:"capabilities" minItems:"1"`
 				ExpectedRevision *int64   `json:"expected_revision,omitempty"`
@@ -407,7 +414,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 					return fmt.Errorf("%w: policy rule %q", domain.ErrAlreadyExists, id)
 				}
 				p.Flow = append(p.Flow, policy.Rule{
-					ID: id, Description: b.Description, Project: b.Project,
+					ID: id, Description: b.Description, Project: b.Project, Instances: b.Instances,
 					Principals: b.Principals, Capabilities: b.Capabilities,
 				})
 				return nil
@@ -419,12 +426,13 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 		func(ctx context.Context, in *struct {
 			ID   string `path:"id"`
 			Body struct {
-				Description      *string  `json:"description,omitempty"`
-				Project          *string  `json:"project,omitempty"`
-				Principals       []string `json:"principals,omitempty"`
-				Capabilities     []string `json:"capabilities,omitempty"`
-				ExpectedRevision *int64   `json:"expected_revision,omitempty"`
-				Comment          string   `json:"comment,omitempty"`
+				Description      *string   `json:"description,omitempty"`
+				Project          *string   `json:"project,omitempty"`
+				Instances        *[]string `json:"instances,omitempty" doc:"Replaces the rule's instances; [] removes the limit"`
+				Principals       []string  `json:"principals,omitempty"`
+				Capabilities     []string  `json:"capabilities,omitempty"`
+				ExpectedRevision *int64    `json:"expected_revision,omitempty"`
+				Comment          string    `json:"comment,omitempty"`
 			}
 		}) (*policyRuleWriteOutput, error) {
 			b := in.Body
@@ -440,6 +448,9 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				}
 				if b.Project != nil {
 					r.Project = *b.Project
+				}
+				if b.Instances != nil {
+					r.Instances = *b.Instances
 				}
 				if b.Principals != nil {
 					if err := ruleNames(b.Principals); err != nil {

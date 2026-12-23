@@ -219,14 +219,11 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectInstanceListOutput, error) {
 		input.ID = projectIDOf(ctx, store, input.ID)
-		if err := requireAuthz(ctx, authz, "instance:read", authz.ResolveProject(ctx, input.ID)); err != nil {
-			return nil, err
+		instances, err := authz.projectInstances(ctx, store, policy.CapInstanceRead, input.ID)
+		if err != nil {
+			return nil, projectListErr(err)
 		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
-			return nil, mapDomainErr(err)
-		}
-		instances, err := store.ListInstancesByProject(ctx, input.ID)
-		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		resp := make([]instanceResponse, len(instances))
@@ -245,8 +242,9 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		Tags:        []string{"Projects"},
 	}, func(ctx context.Context, input *IDPathInput) (*ProjectWorkItemListOutput, error) {
 		input.ID = projectIDOf(ctx, store, input.ID)
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveProject(ctx, input.ID)); err != nil {
-			return nil, err
+		instances, err := authz.projectInstances(ctx, store, policy.CapWorkItemRead, input.ID)
+		if err != nil {
+			return nil, projectListErr(err)
 		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
@@ -255,9 +253,15 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		resp := make([]workItemResponse, len(items))
-		for i, w := range items {
-			resp[i] = workItemToResponse(w)
+		readable := make(map[string]bool, len(instances))
+		for _, inst := range instances {
+			readable[inst.ID] = true
+		}
+		resp := make([]workItemResponse, 0, len(items))
+		for _, w := range items {
+			if readable[w.InstanceID] {
+				resp = append(resp, workItemToResponse(w))
+			}
 		}
 		return &ProjectWorkItemListOutput{Body: resp}, nil
 	})
@@ -338,4 +342,12 @@ func botToResponse(b *domain.Bot) botResponse {
 		CreatedAt:           b.CreatedAt,
 		UpdatedAt:           b.UpdatedAt,
 	}
+}
+
+// projectListErr is a refused or failed projectInstances as a Huma error.
+func projectListErr(err error) error {
+	if errors.Is(err, domain.ErrPermissionDenied) {
+		return huma.NewError(http.StatusForbidden, err.Error())
+	}
+	return mapDomainErr(err)
 }

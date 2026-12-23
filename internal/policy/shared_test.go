@@ -13,11 +13,18 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	if resp.GetService() != "flow" {
 		t.Errorf("service = %q", resp.GetService())
 	}
-	if k := resp.GetScopeKeys(); len(k) != 1 || k[0].GetKey() != "project" || k[0].GetLabel() == "" || k[0].GetDescription() == "" || k[0].GetValueSyntax() == "" {
-		t.Errorf("scope keys = %v", k)
+	var scopes []string
+	for _, k := range resp.GetScopeKeys() {
+		scopes = append(scopes, k.GetKey())
+		if k.GetLabel() == "" || k.GetDescription() == "" || k.GetValueSyntax() == "" {
+			t.Errorf("incomplete scope key %v", k)
+		}
+	}
+	if !slices.Equal(scopes, []string{"project", "instance"}) {
+		t.Errorf("scope keys = %q", scopes)
 	}
 
-	var aliases, privileged, global []string
+	var aliases, privileged, global, byInstance []string
 	names := map[string]bool{}
 	for _, c := range resp.GetCapabilities() {
 		if len(c.GetAliases()) != 1 {
@@ -47,6 +54,8 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 		switch keys := c.GetScopeKeys(); {
 		case len(keys) == 0:
 			global = append(global, alias)
+		case slices.Equal(keys, []string{"project", "instance"}):
+			byInstance = append(byInstance, alias)
 		case !slices.Equal(keys, []string{"project"}):
 			t.Errorf("%s has the scope keys %q", alias, keys)
 		}
@@ -60,6 +69,9 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 		CapAgentControlDelegate, "audit:read", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
+	}
+	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition}; !slices.Equal(byInstance, want) {
+		t.Errorf("by instance = %q, want %q", byInstance, want)
 	}
 	slices.Sort(global)
 	if want := []string{
@@ -111,7 +123,7 @@ func (callerNames) OwnsGroup(string) bool       { return false }
 func TestSharedPolicy(t *testing.T) {
 	ordinary := []string{
 		"flow:project:read", "flow:project:write", "flow:instance:read", "flow:instance:write",
-		"flow:work_item:read", "flow:work_item:write", "flow:forge:merge",
+		"flow:work_item:read", "flow:work_item:write", "flow:work_item:transition", "flow:forge:merge",
 		"flow:agent:read", "flow:agent:schedule", "flow:bot:manage", "flow:schedule:read", "flow:schedule:write",
 		"flow:agent_control:read", "flow:agent_control:hold", "flow:agent_control:release",
 	}

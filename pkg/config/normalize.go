@@ -110,6 +110,7 @@ func Normalize(c *Config) error {
 			p.Groups = nil
 		}
 		for i := range p.Rules {
+			p.Rules[i].Instances = emptyNil(sortedStrings(p.Rules[i].Instances))
 			p.Rules[i].Principals = sortedStrings(p.Rules[i].Principals)
 			p.Rules[i].Capabilities = sortedStrings(p.Rules[i].Capabilities)
 		}
@@ -162,6 +163,7 @@ func hookIdentity(h IntegrationHook) string {
 // ruleSignature is a policy rule's content without its ID.
 func ruleSignature(r PolicyRule) string {
 	r.ID = ""
+	r.Instances = emptyNil(sortedStrings(r.Instances))
 	r.Principals = sortedStrings(r.Principals)
 	r.Capabilities = sortedStrings(r.Capabilities)
 	return jsonString(r)

@@ -9,6 +9,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 )
 
 // registerMilestoneTools adds the milestone planning tools. Authorization
@@ -19,6 +20,9 @@ func registerMilestoneTools(s *server.MCPServer, deps MCPDeps) {
 		m, err := deps.Store.GetMilestone(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+		if capability == policy.CapWorkItemRead {
+			return m, newMilestoneReader(deps.Store, deps.Authz).check(ctx, m)
 		}
 		if err := deps.Authz.Authorize(ctx, capability, milestoneTarget(ctx, deps.Authz, m.ScopeType, m.ScopeID)); err != nil {
 			return nil, err
@@ -50,11 +54,9 @@ func registerMilestoneTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("list milestones failed: %v", err)), nil
 			}
-			out := make([]*domain.Milestone, 0, len(list))
-			for _, m := range list {
-				if deps.Authz.Authorize(ctx, "work_item:read", milestoneTarget(ctx, deps.Authz, m.ScopeType, m.ScopeID)) == nil {
-					out = append(out, m)
-				}
+			out, err := newMilestoneReader(deps.Store, deps.Authz).readable(ctx, list)
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("list milestones failed: %v", err)), nil
 			}
 			return jsonResult(out)
 		},
@@ -174,21 +176,19 @@ func registerMilestoneTools(s *server.MCPServer, deps MCPDeps) {
 		},
 	)
 
-	readable := func(ctx context.Context, list []*domain.Milestone) []*domain.Milestone {
-		out := make([]*domain.Milestone, 0, len(list))
-		for _, m := range list {
-			if deps.Authz.Authorize(ctx, "work_item:read", milestoneTarget(ctx, deps.Authz, m.ScopeType, m.ScopeID)) == nil {
-				out = append(out, m)
-			}
-		}
-		return out
-	}
 	links := func(ctx context.Context, id string) (*mcp.CallToolResult, error) {
 		children, parents, err := deps.Store.ListLinkedMilestones(ctx, id)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("list milestone links failed: %v", err)), nil
 		}
-		return jsonResult(&domain.MilestoneLinks{Children: readable(ctx, children), Parents: readable(ctx, parents)})
+		r := newMilestoneReader(deps.Store, deps.Authz)
+		if children, err = r.readable(ctx, children); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("list milestone links failed: %v", err)), nil
+		}
+		if parents, err = r.readable(ctx, parents); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("list milestone links failed: %v", err)), nil
+		}
+		return jsonResult(&domain.MilestoneLinks{Children: children, Parents: parents})
 	}
 
 	s.AddTool(

@@ -282,6 +282,8 @@ type workItemResponse struct {
 	Sharkfin *sharkfinLinkResponse `json:"sharkfin,omitempty" doc:"Linked Sharkfin message (GET /v1/items/{id} only), for an Open in Sharkfin link"`
 	// CanWrite is set by GET /v1/items/{id} only.
 	CanWrite *bool `json:"can_write,omitempty" doc:"Whether the caller may change the item (GET /v1/items/{id} only); a gate may still refuse its approval"`
+	// CanComment is set by GET /v1/items/{id} only.
+	CanComment *bool `json:"can_comment,omitempty" doc:"Whether the caller may comment on the item and attach files (GET /v1/items/{id} only)"`
 	// BlockedBy is set by GET /v1/items/{id} only.
 	BlockedBy *[]string `json:"blocked_by,omitempty" doc:"IDs of the open items blocking this one (GET /v1/items/{id} only)"`
 	// Warnings is set when an item is created or updated.

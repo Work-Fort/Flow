@@ -173,7 +173,7 @@ func (a *AuthzService) AuthorizeGateResponder(ctx context.Context, dir domain.Pr
 			id.Subject = directorySubject(list, handle)
 		}
 	}
-	return a.Authorize(flowauth.ContextWithIdentity(ctx, id), "work_item:write", a.ResolveInstanceProject(ctx, instanceID))
+	return a.Authorize(flowauth.ContextWithIdentity(ctx, id), policy.CapWorkItemTransition, a.ResolveInstanceProject(ctx, instanceID))
 }
 
 // directorySubject is the subject of the one enabled person whose username is
@@ -338,8 +338,9 @@ func (a *AuthzService) ProjectFromRequest(ctx context.Context, idOrName string) 
 	return ref, err
 }
 
-// ResolveInstanceProject resolves an instance ID to its bound project, returning
-// an empty reference if unbound or missing.
+// ResolveInstanceProject resolves an instance ID to its bound project, with the
+// instance itself for rules limited to some instances. The project part is
+// empty if unbound or missing.
 func (a *AuthzService) ResolveInstanceProject(ctx context.Context, instanceID string) policy.ProjectRef {
 	if a == nil || a.store == nil || instanceID == "" {
 		return policy.ProjectRef{}
@@ -348,7 +349,87 @@ func (a *AuthzService) ResolveInstanceProject(ctx context.Context, instanceID st
 	if err != nil || inst == nil {
 		return policy.ProjectRef{}
 	}
-	return a.ResolveProject(ctx, inst.ProjectID)
+	return a.ResolveProject(ctx, inst.ProjectID).In(inst)
+}
+
+// findInstance returns the target for an instance that a person named by ID or
+// key. A project named as well has to be the instance's own.
+func (a *AuthzService) findInstance(ctx context.Context, idOrKey string, project policy.ProjectRef) (policy.ProjectRef, error) {
+	inst, err := a.store.GetInstance(ctx, instanceIDOf(ctx, a.store, idOrKey))
+	if err != nil {
+		return policy.ProjectRef{}, fmt.Errorf("instance %q: %w", idOrKey, err)
+	}
+	target := a.ResolveProject(ctx, inst.ProjectID)
+	if project != (policy.ProjectRef{}) && !project.Same(target) {
+		return policy.ProjectRef{}, fmt.Errorf("%w: instance %q is not in the target project", domain.ErrValidation, idOrKey)
+	}
+	return target.In(inst), nil
+}
+
+// instanceRules returns the active policy's rules for some instances, or nil
+// when it has none.
+func (a *AuthzService) instanceRules() *policy.Policy {
+	if pol := a.current().InstanceRules(); pol != nil && len(pol.Flow) > 0 {
+		return pol
+	}
+	return nil
+}
+
+// instanceMatcher returns a check of whether a rule for some instances gives
+// the caller capability on an instance. It looks the caller and each project
+// up once.
+func (a *AuthzService) instanceMatcher(ctx context.Context, capability string) func(*domain.WorkflowInstance) bool {
+	pol := a.instanceRules()
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if pol == nil || !ok {
+		return func(*domain.WorkflowInstance) bool { return false }
+	}
+	caller := a.resolveCallerProject(ctx, id)
+	projects := map[string]policy.ProjectRef{}
+	return func(inst *domain.WorkflowInstance) bool {
+		project, seen := projects[inst.ProjectID]
+		if !seen {
+			project = a.ResolveProject(ctx, inst.ProjectID)
+			projects[inst.ProjectID] = project
+		}
+		return pol.Can(id.Subject, id.Username, id.Groups, capability, project.In(inst), caller)
+	}
+}
+
+// byInstance returns the instances on which a rule for some instances gives the
+// caller capability.
+func (a *AuthzService) byInstance(ctx context.Context, capability string) ([]*domain.WorkflowInstance, error) {
+	if a == nil || a.store == nil || a.instanceRules() == nil {
+		return nil, nil
+	}
+	all, err := a.store.ListInstances(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	matches := a.instanceMatcher(ctx, capability)
+	return slices.DeleteFunc(all, func(i *domain.WorkflowInstance) bool { return !matches(i) }), nil
+}
+
+// projectInstances returns the instances of a project that the caller may read
+// with capability: all of them, or those that rules for some instances give.
+// It fails as Authorize on the project does when there are none of these.
+func (a *AuthzService) projectInstances(ctx context.Context, store domain.Store, capability, projectID string) ([]*domain.WorkflowInstance, error) {
+	denied := a.Authorize(ctx, capability, a.ResolveProject(ctx, projectID))
+	if denied == nil {
+		return store.ListInstancesByProject(ctx, projectID)
+	}
+	if !errors.Is(denied, domain.ErrPermissionDenied) {
+		return nil, denied
+	}
+	some, err := a.byInstance(ctx, capability)
+	if err != nil {
+		return nil, err
+	}
+	some = slices.DeleteFunc(some, func(i *domain.WorkflowInstance) bool { return projectID == "" || i.ProjectID != projectID })
+	if len(some) == 0 {
+		return nil, denied
+	}
+	return some, nil
 }
 
 // ResolveWorkItemProject resolves a work item ID to its instance's bound
@@ -390,20 +471,28 @@ func (a *AuthzService) RequireIdentity(ctx context.Context) error {
 	return nil
 }
 
-// ReadableInstances returns the instances whose bound project the caller may
-// read with capability. Unbound instances are checked against the empty
-// reference, which only "*" rules match. Each project is resolved once.
+// ReadableInstances returns the instances the caller may read with capability.
+// Unbound instances are checked with an empty project, which only "*" rules
+// match. Each project is resolved once.
 func (a *AuthzService) ReadableInstances(ctx context.Context, capability string, instances []*domain.WorkflowInstance) []*domain.WorkflowInstance {
 	if a == nil || !a.PolicyActive() {
 		return instances
 	}
 	allowed := map[string]bool{}
+	var matches func(*domain.WorkflowInstance) bool
 	out := make([]*domain.WorkflowInstance, 0, len(instances))
 	for _, inst := range instances {
 		ok, seen := allowed[inst.ProjectID]
 		if !seen {
 			ok = a.Authorize(ctx, capability, a.ResolveProject(ctx, inst.ProjectID)) == nil
 			allowed[inst.ProjectID] = ok
+		}
+		if !ok {
+			// Not the whole project; maybe this instance of it.
+			if matches == nil {
+				matches = a.instanceMatcher(ctx, capability)
+			}
+			ok = matches(inst)
 		}
 		if ok {
 			out = append(out, inst)
@@ -412,9 +501,9 @@ func (a *AuthzService) ReadableInstances(ctx context.Context, capability string,
 	return out
 }
 
-// ReadableWorkItems returns the items whose instance's project the caller may
-// read. An item whose instance or project cannot be loaded is checked against
-// the empty reference, which only "*" rules match.
+// ReadableWorkItems returns the items whose instance the caller may read. An
+// item whose instance or project cannot be loaded is checked against the empty
+// reference, which only "*" rules match.
 func (a *AuthzService) ReadableWorkItems(ctx context.Context, items []*domain.WorkItem) []*domain.WorkItem {
 	if a == nil || !a.PolicyActive() {
 		return items

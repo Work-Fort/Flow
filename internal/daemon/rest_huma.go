@@ -798,6 +798,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, err
 		}
+		if err := checkNewItemMilestone(ctx, store, authz, input.ID, input.Body.MilestoneID); err != nil {
+			return nil, err
+		}
 		w := &domain.WorkItem{
 			ID:              NewID("wi"),
 			InstanceID:      input.ID,
@@ -833,7 +836,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		return &WorkItemOutput{Body: resp}, nil
 	})
 
-	// Same capability as creating a work item in the instance.
+	// It puts an item at a later step, so it takes more than creating one.
 	huma.Register(api, huma.Operation{
 		OperationID:   "adopt-pull-request",
 		Method:        http.MethodPost,
@@ -843,7 +846,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Tags:          []string{"WorkItems"},
 	}, func(ctx context.Context, input *AdoptPullRequestInput) (*AdoptPullRequestOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.AdoptPullRequest(ctx, workflow.AdoptPullRequestRequest{
@@ -909,8 +912,9 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		resp := workItemToResponse(w)
 		resp.Sharkfin = sharkfinLinkToResponse(svc.SharkfinLink(ctx, w))
-		canWrite := requireAuthz(ctx, authz, "work_item:write", project) == nil
-		resp.CanWrite = &canWrite
+		canWrite := requireAuthz(ctx, authz, policy.CapWorkItemTransition, project) == nil
+		canComment := requireAuthz(ctx, authz, policy.CapWorkItemWrite, project) == nil
+		resp.CanWrite, resp.CanComment = &canWrite, &canComment
 		open, err := svc.OpenBlockers(ctx, w.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -927,7 +931,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Update a work item",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *PatchWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		placement := &domain.WorkItemPlacement{
@@ -1079,7 +1083,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			switch {
 			case errors.Is(err, domain.ErrNotFound):
 				// The other item is gone: only this one is left to protect.
-				ownCap, otherCap = "work_item:write", ""
+				ownCap, otherCap = policy.CapWorkItemTransition, ""
 			case err != nil:
 				return nil, mapDomainErr(err)
 			}
@@ -1104,7 +1108,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 // it names none). A blocking link changes the blocked item, so that needs
 // write and the blocker only read, whichever of them the link is on.
 func itemLinkCapabilities(link *domain.ExternalLink) (own, other string) {
-	const read, write = "work_item:read", "work_item:write"
+	const read, write = policy.CapWorkItemRead, policy.CapWorkItemTransition
 	switch {
 	case link.Adapter != domain.RuleLinkAdapter:
 		return write, ""
@@ -1200,7 +1204,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Tags:        []string{"Transitions"},
 	}, func(ctx context.Context, input *TransitionWorkItemInput) (*WorkItemOutput, error) {
 		actor, named := resolveActorFromContext(ctx, input.Body.ActorAgentID), namedActor(ctx, input.Body.ActorAgentID)
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			logTransitionFailed(ctx, input, actor, named, "", err)
 			return nil, err
 		}
@@ -1247,7 +1251,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Tags:        []string{"WorkItems"},
 		Middlewares: huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *IDPathInput) (*SyncWorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if hasJobs, err := svc.HasNexusJobs(ctx, input.ID); err != nil {
@@ -1287,7 +1291,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Push the work item's public title and body to its linked open GitHub PR",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *UpdateWorkItemPRInput) (*UpdateWorkItemPROutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.UpdatePullRequest(ctx, workflow.UpdatePullRequestRequest{
@@ -1308,7 +1312,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 		Summary:     "Comment on the linked GitHub PR and close it without merging",
 		Tags:        []string{"WorkItems"},
 	}, func(ctx context.Context, input *CloseWorkItemPRInput) (*CloseWorkItemPROutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		res, err := svc.ClosePullRequest(ctx, workflow.ClosePullRequestRequest{
@@ -1335,7 +1339,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Approve a work item at a gate step, or a new commit on its open GitHub PR",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *ApproveWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if input.Body.Commit != nil && input.Body.FieldsPatch != nil {
@@ -1374,7 +1378,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Summary:     "Reject a work item at a gate step",
 		Tags:        []string{"Approvals"},
 	}, func(ctx context.Context, input *RejectWorkItemInput) (*WorkItemOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		req := rejectRequest(ctx, svc, input.ID, input.Body.AgentID)
@@ -1396,7 +1400,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		DefaultStatus: http.StatusCreated,
 		Middlewares:   huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *CreateGateCardInput) (*GateCardOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		if externalCaller(ctx) && (len(input.Body.AttachmentIDs) > 0 ||

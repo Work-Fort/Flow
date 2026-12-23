@@ -21,17 +21,20 @@ import (
 
 // KnownCapabilities lists all valid Flow capability strings (excluding "*").
 var KnownCapabilities = map[string]struct{}{
-	"project:read":    {},
-	"project:write":   {},
-	"template:read":   {},
-	"template:write":  {},
-	"instance:read":   {},
-	"instance:write":  {},
-	"work_item:read":  {},
-	"work_item:write": {},
-	"bot:manage":      {},
-	"agent:read":      {},
-	"agent:schedule":  {},
+	"project:read":   {},
+	"project:write":  {},
+	"template:read":  {},
+	"template:write": {},
+	CapInstanceRead:  {},
+	"instance:write": {},
+	CapWorkItemRead:  {},
+	CapWorkItemWrite: {},
+	// Moving and changing existing work items. See Rule.gives: work_item:write
+	// includes it, except in a rule for some instances.
+	CapWorkItemTransition: {},
+	"bot:manage":          {},
+	"agent:read":          {},
+	"agent:schedule":      {},
 	// Schedules and agent wakes of other agents. Callers manage their own
 	// schedules and wakes without them.
 	CapScheduleRead:   {},
@@ -69,6 +72,18 @@ var KnownCapabilities = map[string]struct{}{
 	CapPolicyOperate:    {},
 	CapPolicySuperAdmin: {},
 }
+
+// Capabilities for work items.
+const (
+	CapInstanceRead = "instance:read"
+	CapWorkItemRead = "work_item:read"
+	// CapWorkItemWrite allows creating work items and commenting on them, with
+	// attachments.
+	CapWorkItemWrite = "work_item:write"
+	// CapWorkItemTransition allows moving, approving, rejecting, assigning and
+	// editing work items.
+	CapWorkItemTransition = "work_item:transition"
+)
 
 // CapVocabularyWrite allows creating, changing and deleting vocabularies.
 const CapVocabularyWrite = "vocabulary:write"
@@ -139,6 +154,26 @@ type Policy struct {
 type ProjectRef struct {
 	ID   string
 	Name string
+	// Instance is the instance of the project that is acted on, or the zero
+	// value for the project as a whole, which rules for some instances never
+	// match.
+	Instance InstanceRef
+}
+
+// InstanceRef is a workflow instance as policy rules see it: they may name it
+// by ID or by key.
+type InstanceRef struct {
+	ID  string
+	Key string
+}
+
+// In returns r with inst as the instance that is acted on.
+func (r ProjectRef) In(inst *domain.WorkflowInstance) ProjectRef {
+	r.Instance = InstanceRef{}
+	if inst != nil {
+		r.Instance = InstanceRef{ID: inst.ID, Key: inst.Key}
+	}
+	return r
 }
 
 // RefOf returns the reference to p (the zero value for nil).
@@ -164,10 +199,16 @@ func (r ProjectRef) Same(other ProjectRef) bool {
 // for privileged ones only if Project is "*". A
 // principal is a subject or username, "group:<name>", "*" for every caller, or
 // "<prefix>*" for every subject (never username) starting with prefix.
+//
+// Instances limits the rule to these workflow instances of its projects, each
+// an ID (ins_...) or a key, both exact. Only capabilities on one instance can be
+// limited like this: "*" is refused, and work_item:write does not include
+// work_item:transition.
 type Rule struct {
 	ID           string   `json:"id,omitempty"`
 	Description  string   `json:"description,omitempty"`
 	Project      string   `json:"project"`
+	Instances    []string `json:"instances,omitempty"`
 	Principals   []string `json:"principals"`
 	Capabilities []string `json:"capabilities"`
 }
@@ -253,7 +294,18 @@ func (p *Policy) Validate() error {
 		if len(rule.Capabilities) == 0 {
 			return fmt.Errorf("flow[%d]: capabilities must not be empty", i)
 		}
+		for j, inst := range rule.Instances {
+			if domain.LooksLikeInstanceID(inst) && inst == strings.TrimSpace(inst) {
+				continue
+			}
+			if err := domain.ValidateKey(inst); err != nil {
+				return fmt.Errorf("flow[%d].instances[%d]: %q is neither an instance ID (%s...) nor an instance key", i, j, inst, domain.InstanceIDPrefix)
+			}
+		}
 		for j, capName := range rule.Capabilities {
+			if rule.limited() && !sharedByCapability[capName].byInstance {
+				return fmt.Errorf("flow[%d].capabilities[%d]: a rule with instances cannot grant %q, only %s", i, j, capName, strings.Join(instanceCapabilities(), ", "))
+			}
 			if capName == "*" {
 				continue
 			}
@@ -332,6 +384,8 @@ func (p *Policy) EffectiveGroups(subject, username string, tokenGroups []string)
 //   - Anything starting with "prj_" matches the target's ID exactly, and never a
 //     name: a project named like another project's ID gains nothing from it.
 //   - Any other pattern matches the target's name via path.Match, never its ID.
+//
+// A rule with instances also needs target.Instance to be one of them.
 func (p *Policy) Can(subject, username string, tokenGroups []string, capability string, target, caller ProjectRef) bool {
 	if p == nil {
 		return false
@@ -347,7 +401,7 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 	}
 
 	for _, rule := range p.Flow {
-		if !matchProject(rule.Project, target, caller) {
+		if !matchProject(rule.Project, target, caller) || !rule.matchInstance(target.Instance) {
 			continue
 		}
 		if !rule.gives(capability) {
@@ -376,7 +430,7 @@ func (p *Policy) MayGrant(set CallerSet, capability string, target ProjectRef) b
 		return false
 	}
 	for _, rule := range p.Flow {
-		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !rule.gives(capability) {
+		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !rule.matchInstance(target.Instance) || !rule.gives(capability) {
 			continue
 		}
 		for _, entry := range rule.Principals {
@@ -409,6 +463,7 @@ func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, cap
 			// One rule at a time, with its project out of the way.
 			r.Project = "*"
 		}
+		r.Instances = nil
 		one := Policy{Groups: p.Groups, Flow: []Rule{r}}
 		if one.Can(subject, username, tokenGroups, capability, target, caller) {
 			return true
@@ -433,19 +488,59 @@ func matchProject(pattern string, target, caller ProjectRef) bool {
 	}
 }
 
+// InstanceRules returns p with only its rules for some instances.
+func (p *Policy) InstanceRules() *Policy {
+	if p == nil {
+		return nil
+	}
+	out := &Policy{Groups: p.Groups}
+	for _, r := range p.Flow {
+		if r.limited() {
+			out.Flow = append(out.Flow, r)
+		}
+	}
+	return out
+}
+
 // everyProject reports whether r is for all projects, and for operations that
 // belong to none.
-func (r Rule) everyProject() bool { return r.Project == "*" }
+func (r Rule) everyProject() bool { return r.Project == "*" && !r.limited() }
+
+// limited reports whether r is only for some instances of its projects.
+func (r Rule) limited() bool { return len(r.Instances) > 0 }
+
+// matchInstance reports whether r covers target. An entry is an ID or a key,
+// never both: no key may look like an ID.
+func (r Rule) matchInstance(target InstanceRef) bool {
+	if !r.limited() {
+		return true
+	}
+	return slices.ContainsFunc(r.Instances, func(entry string) bool {
+		if domain.LooksLikeInstanceID(entry) {
+			return entry == target.ID
+		}
+		return entry != "" && entry == target.Key
+	})
+}
 
 // gives reports whether r lists want, or a capability that includes it. "*"
 // includes every capability in a rule for all projects. In any other rule
 // ("self" too) it never includes a privileged one: that has to be named.
+// work_item:write includes work_item:transition only in a rule without
+// instances.
 func (r Rule) gives(want string) bool {
+	if r.limited() {
+		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
+	}
 	for _, c := range r.Capabilities {
 		if c == want || c == "*" && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {
+		case CapWorkItemTransition:
+			if c == CapWorkItemWrite {
+				return true
+			}
 		case CapPolicyRead:
 			if c == CapPolicyOperate || c == CapPolicySuperAdmin {
 				return true
