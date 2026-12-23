@@ -187,9 +187,10 @@ func TestPendingWakes_HoldLimitIsShared(t *testing.T) {
 	e.Sharkfin.Mention("drowsy", "general", 6)
 	eventually(t, "drowsy to wait", e.noticed("Waking `drowsy`"))
 	item := e.startItem(t, "patient")
-	if _, r := e.worker(t, item); r != "waiting for agent wake of sleepy, drowsy" {
-		t.Errorf("the worker waits for %q", r)
-	}
+	eventually(t, "the worker to wait for both", func() bool {
+		_, r := e.worker(t, item)
+		return r == "waiting for agent wake of sleepy, drowsy"
+	})
 	eventually(t, "the hold to end for sleepy", ended("sleepy"))
 	eventually(t, "the hold to end for drowsy", ended("drowsy"))
 	if d := time.Since(since); d >= 13*time.Second {
@@ -221,9 +222,10 @@ func TestPendingWakes_AcknowledgedWakeIsDropped(t *testing.T) {
 	expect(t, agent, http.StatusCreated, "POST", "/v1/wakes", map[string]any{"prompt": "hi"}, &wake)
 	eventually(t, "the refused wake", func() bool { return e.pendingWakes(t) == 1 })
 	item := e.startItem(t, "patient")
-	if s, r := e.worker(t, item); s != "waiting_for_slot" || r != "waiting for agent wake of sleepy" {
-		t.Fatalf("worker = %s, %q", s, r)
-	}
+	eventually(t, "the worker to wait for the agent", func() bool {
+		s, r := e.worker(t, item)
+		return s == "waiting_for_slot" && r == "waiting for agent wake of sleepy"
+	})
 	expect(t, agent, http.StatusNoContent, "POST", "/v1/wakes/"+wake.WakeID+"/ack", nil, nil)
 	eventually(t, "the worker", e.running(t, item))
 	if n := e.pendingWakes(t); n != 0 {
