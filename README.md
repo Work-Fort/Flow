@@ -1235,7 +1235,12 @@ the policy count. So name the people in `for`, or in the policy. Answers from ha
 resolved cards, and answers after the item left the step change nothing; refused
 answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
 Flow registers its Sharkfin webhook once: it reuses an active one with the same
-URL after a restart.
+URL after a restart. It registers it with `format: "proto"` (Sharkfin v0.134.0 and
+later), so `a2ui.responded` and `message.posted` arrive as Standard Webhooks with
+`workfort.sharkfin.v1` data; events without a Proto type keep Sharkfin's own JSON.
+A kept webhook in the `legacy` format is switched to `proto` when Flow starts, with
+the same ID and secret. If Sharkfin refuses, or is older, the webhook stays `legacy`:
+Flow reads both formats.
 
 A gate decided in Flow itself (approved, rejected or transitioned out, by REST,
 MCP, the CLI or a rule) closes the item's open cards at that step: Flow calls

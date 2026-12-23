@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/charmbracelet/log"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
@@ -131,12 +133,28 @@ func (a *Adapter) Register(ctx context.Context) error {
 	return nil
 }
 
-// RegisterWebhook registers a webhook callback URL. Returns the webhook ID.
+// Webhook formats of Sharkfin. With proto, the events that have a Proto type
+// arrive as Standard Webhooks and the others stay in Sharkfin's own JSON.
+const (
+	webhookFormatLegacy = "legacy"
+	webhookFormatProto  = "proto"
+)
+
+// RegisterWebhook registers a webhook callback URL in the proto format.
+// Returns the webhook ID. A Sharkfin that refuses the request is asked again
+// without the format, which releases before v0.134.0 don't know.
 func (a *Adapter) RegisterWebhook(ctx context.Context, callbackURL string) (string, error) {
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", map[string]string{"url": callbackURL}, &out); err != nil {
+	body := map[string]string{"url": callbackURL, "format": webhookFormatProto}
+	err := a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", body, &out)
+	if errors.Is(err, domain.ErrValidation) {
+		log.Warn("sharkfin refused the webhook with a format; registering it without", "format", webhookFormatProto, "err", err)
+		delete(body, "format")
+		err = a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", body, &out)
+	}
+	if err != nil {
 		return "", fmt.Errorf("sharkfin register webhook: %w", err)
 	}
 	return out.ID, nil
@@ -147,6 +165,17 @@ type Webhook struct {
 	ID     string `json:"id"`
 	URL    string `json:"url"`
 	Active bool   `json:"active"`
+	// Format is "legacy" or "proto"; empty from a Sharkfin before v0.134.0.
+	Format string `json:"format"`
+}
+
+// SetWebhookFormat changes the format of a webhook, which keeps its ID and
+// secret.
+func (a *Adapter) SetWebhookFormat(ctx context.Context, id, format string) error {
+	if err := a.client.do(ctx, http.MethodPatch, "/api/v1/webhooks/"+url.PathEscape(id), map[string]string{"format": format}, nil); err != nil {
+		return fmt.Errorf("sharkfin set format of webhook %s: %w", id, err)
+	}
+	return nil
 }
 
 // ListWebhooks returns all registered webhooks for this identity.
