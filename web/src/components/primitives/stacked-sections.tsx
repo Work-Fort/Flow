@@ -40,6 +40,8 @@ export interface StackedSection {
 export interface StackedSectionsProps {
   sections: StackedSection[];
   label?: string;
+  /** Heading level of the sections; default 3. Use 4 for a stack inside a section. */
+  level?: 3 | 4;
 }
 
 const textOf = (el: JSX.Element) => (typeof el === 'string' || typeof el === 'number' ? String(el) : undefined);
@@ -64,20 +66,9 @@ export function StackedSections(props: StackedSectionsProps) {
           >
             <void-section data-section={s.id}>
               <void-section-head>
-                <h3>
-                  {s.title}
-                  <Show when={s.badge}>
-                    {' '}
-                    <void-badge
-                      size="sm"
-                      data-section-badge
-                      variant={s.tone === 'accent' ? 'filled' : 'outline'}
-                      color={s.tone === 'accent' ? 'info' : 'default'}
-                    >
-                      {s.badge}
-                    </void-badge>
-                  </Show>
-                </h3>
+                <Show when={props.level === 4} fallback={<h3>{heading(s)}</h3>}>
+                  <h4>{heading(s)}</h4>
+                </Show>
                 <Show when={s.meta}>
                   <p data-void-type="caption">{s.meta}</p>
                 </Show>
@@ -111,4 +102,23 @@ export function StackedSections(props: StackedSectionsProps) {
       </For>
     </void-stack>
   );
+
+  function heading(s: StackedSection) {
+    return (
+      <>
+        {s.title}
+        <Show when={s.badge}>
+          {' '}
+          <void-badge
+            size="sm"
+            data-section-badge
+            variant={s.tone === 'accent' ? 'filled' : 'outline'}
+            color={s.tone === 'accent' ? 'info' : 'default'}
+          >
+            {s.badge}
+          </void-badge>
+        </Show>
+      </>
+    );
+  }
 }
