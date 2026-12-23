@@ -133,10 +133,94 @@ func loadMilestoneAuthorized(ctx context.Context, store domain.Store, authz *Aut
 	if err != nil {
 		return nil, mapDomainErr(err)
 	}
-	if err := requireAuthz(ctx, authz, capability, milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)); err != nil {
-		return nil, err
+	if capability == policy.CapWorkItemRead {
+		err = newMilestoneReader(store, authz).check(ctx, m)
+	} else {
+		err = authz.Authorize(ctx, capability, milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID))
+	}
+	if err != nil {
+		return nil, projectListErr(err)
 	}
 	return m, nil
+}
+
+// milestoneReader decides for one request which milestones the caller may
+// read: those of a scope they may read work items of, and, with a rule for some
+// instances, those that have an item in one of these.
+type milestoneReader struct {
+	store domain.Store
+	authz *AuthzService
+	// byItem are the milestones of the items read through rules for some
+	// instances; nil until needed.
+	byItem map[string]bool
+}
+
+func newMilestoneReader(store domain.Store, authz *AuthzService) *milestoneReader {
+	return &milestoneReader{store: store, authz: authz}
+}
+
+// check returns nil if the caller may read m.
+func (r *milestoneReader) check(ctx context.Context, m *domain.Milestone) error {
+	denied := r.authz.Authorize(ctx, policy.CapWorkItemRead, milestoneTarget(ctx, r.authz, m.ScopeType, m.ScopeID))
+	if !errors.Is(denied, domain.ErrPermissionDenied) {
+		return denied
+	}
+	if err := r.loadByItem(ctx); err != nil {
+		return err
+	}
+	if r.byItem[m.ID] {
+		return nil
+	}
+	return denied
+}
+
+func (r *milestoneReader) loadByItem(ctx context.Context) error {
+	if r.byItem != nil {
+		return nil
+	}
+	instances, err := r.authz.byInstance(ctx, policy.CapWorkItemRead)
+	if err != nil {
+		return err
+	}
+	byItem := map[string]bool{}
+	for _, inst := range instances {
+		items, err := r.store.ListWorkItems(ctx, inst.ID, "", "", "")
+		if err != nil {
+			return err
+		}
+		for _, w := range items {
+			if w.MilestoneID != "" {
+				byItem[w.MilestoneID] = true
+			}
+		}
+	}
+	r.byItem = byItem
+	return nil
+}
+
+// readable returns the milestones of list that the caller may read.
+func (r *milestoneReader) readable(ctx context.Context, list []*domain.Milestone) ([]*domain.Milestone, error) {
+	out := make([]*domain.Milestone, 0, len(list))
+	for _, m := range list {
+		switch err := r.check(ctx, m); {
+		case err == nil:
+			out = append(out, m)
+		case !errors.Is(err, domain.ErrPermissionDenied):
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// checkNewItemMilestone refuses a new item in a milestone that the caller may
+// not read, if they may only create items in the instance: the item would let
+// them read it. Who may change items there plans freely, as before.
+func checkNewItemMilestone(ctx context.Context, store domain.Store, authz *AuthzService, instanceID, milestoneID string) error {
+	if milestoneID == "" || authz.Authorize(ctx, policy.CapWorkItemTransition, authz.ResolveInstanceProject(ctx, instanceID)) == nil {
+		return nil
+	}
+	_, err := loadMilestoneAuthorized(ctx, store, authz, milestoneID, policy.CapWorkItemRead)
+	return err
 }
 
 func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
@@ -192,21 +276,22 @@ func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Ser
 		if f.ScopeType == domain.MilestoneScopeOrg && f.ScopeID == "" {
 			f.ScopeID = domain.DefaultOrgScopeID
 		}
+		var denied error
 		if f.ScopeType != "" && f.ScopeID != "" {
-			if err := requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, f.ScopeType, f.ScopeID)); err != nil {
-				return nil, err
-			}
+			denied = requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, f.ScopeType, f.ScopeID))
 		}
 		list, err := store.ListMilestones(ctx, f)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		// Without a single scope, show only what the caller may read.
-		out := make([]*domain.Milestone, 0, len(list))
-		for _, m := range list {
-			if requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)) == nil {
-				out = append(out, m)
-			}
+		out, err := newMilestoneReader(store, authz).readable(ctx, list)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		// Rules for some instances can show milestones of a scope that the
+		// caller may not read as a whole.
+		if denied != nil && len(out) == 0 {
+			return nil, denied
 		}
 		return &MilestoneListOutput{Body: out}, nil
 	})
@@ -366,16 +451,14 @@ func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Ser
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		readable := func(list []*domain.Milestone) []*domain.Milestone {
-			out := make([]*domain.Milestone, 0, len(list))
-			for _, m := range list {
-				if requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, m.ScopeType, m.ScopeID)) == nil {
-					out = append(out, m)
-				}
-			}
-			return out
+		r := newMilestoneReader(store, authz)
+		if children, err = r.readable(ctx, children); err != nil {
+			return nil, mapDomainErr(err)
 		}
-		return &MilestoneLinksOutput{Body: &domain.MilestoneLinks{Children: readable(children), Parents: readable(parents)}}, nil
+		if parents, err = r.readable(ctx, parents); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &MilestoneLinksOutput{Body: &domain.MilestoneLinks{Children: children, Parents: parents}}, nil
 	}
 
 	huma.Register(api, huma.Operation{

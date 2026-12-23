@@ -50,6 +50,8 @@ const (
 type Store interface {
 	domain.PolicyStore
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
+	GetInstance(ctx context.Context, id string) (*domain.WorkflowInstance, error)
+	GetInstanceByKey(ctx context.Context, key string) (*domain.WorkflowInstance, error)
 	RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 }
 
@@ -184,17 +186,49 @@ func (m *Manager) UnknownProjects(ctx context.Context, p *Policy) ([]string, err
 	return out, nil
 }
 
+// UnknownInstances describes every entry of a rule's instances that names no
+// existing instance. Such an entry grants nothing.
+func (m *Manager) UnknownInstances(ctx context.Context, p *Policy) ([]string, error) {
+	if p == nil {
+		return nil, nil
+	}
+	var out []string
+	for i, r := range p.Flow {
+		for _, entry := range r.Instances {
+			get := m.store.GetInstanceByKey
+			if domain.LooksLikeInstanceID(entry) {
+				get = m.store.GetInstance
+			}
+			_, err := get(ctx, entry)
+			if errors.Is(err, domain.ErrNotFound) {
+				out = append(out, fmt.Sprintf("flow[%d] (id %q): no instance has the ID or key %q", i, r.ID, entry))
+			} else if err != nil {
+				return out, fmt.Errorf("look up instance %s: %w", entry, err)
+			}
+		}
+	}
+	return out, nil
+}
+
+// unknownTargets describes the projects and instances that p names and that
+// do not exist.
+func (m *Manager) unknownTargets(ctx context.Context, p *Policy) ([]string, error) {
+	projects, err := m.UnknownProjects(ctx, p)
+	instances, instErr := m.UnknownInstances(ctx, p)
+	return append(projects, instances...), errors.Join(err, instErr)
+}
+
 // Warnings describes the rules of p that a person should look at: those for
-// projects that do not exist, and those that grant to everyone.
+// projects or instances that do not exist, and those that grant to everyone.
 func (m *Manager) Warnings(ctx context.Context, p *Policy) ([]string, error) {
-	unknown, err := m.UnknownProjects(ctx, p)
+	unknown, err := m.unknownTargets(ctx, p)
 	return append(unknown, p.WildcardWarnings()...), err
 }
 
 func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source string) {
-	warnings, err := m.UnknownProjects(ctx, p)
+	warnings, err := m.unknownTargets(ctx, p)
 	if err != nil {
-		log.Warn("could not check the project IDs in the policy", "source", source, "err", err)
+		log.Warn("could not check the projects and instances in the policy", "source", source, "err", err)
 	}
 	for _, w := range warnings {
 		log.Warn("policy rule grants nothing", "source", source, "rule", w)
@@ -411,6 +445,7 @@ func (p *Policy) Clone() *Policy {
 	}
 	for _, r := range p.Flow {
 		r.Principals = slices.Clone(r.Principals)
+		r.Instances = slices.Clone(r.Instances)
 		r.Capabilities = slices.Clone(r.Capabilities)
 		out.Flow = append(out.Flow, r)
 	}

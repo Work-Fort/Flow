@@ -139,7 +139,9 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 	if err != nil {
 		return nil, fmt.Errorf("config: list instances: %w", err)
 	}
+	instanceKeys := map[string]string{}
 	for _, sum := range instances {
+		instanceKeys[sum.ID] = sum.Key
 		if sum.Key == "" {
 			return nil, fmt.Errorf("config: instance %s has no key", sum.ID)
 		}
@@ -174,7 +176,7 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		case err != nil:
 			return nil, fmt.Errorf("config: get policy: %w", err)
 		default:
-			c.Policy = exportPolicy(pol, projectKeys)
+			c.Policy = exportPolicy(pol, projectKeys, instanceKeys)
 		}
 	}
 
@@ -256,8 +258,9 @@ func exportTemplate(t *client.Template) (Template, error) {
 }
 
 // exportPolicy converts the live policy. A rule whose project is exactly a
-// project's ID names it by key instead; every other pattern is kept.
-func exportPolicy(p *client.Policy, projectKeys map[string]string) *Policy {
+// project's ID names it by key instead; every other pattern is kept. So are
+// instances that do not exist; the others are named by key.
+func exportPolicy(p *client.Policy, projectKeys, instanceKeys map[string]string) *Policy {
 	out := &Policy{Groups: p.Groups}
 	for _, r := range p.Flow {
 		rule := PolicyRule{ID: r.ID, Description: r.Description, Principals: r.Principals, Capabilities: r.Capabilities}
@@ -265,6 +268,12 @@ func exportPolicy(p *client.Policy, projectKeys map[string]string) *Policy {
 			rule.ProjectKey = k
 		} else {
 			rule.Project = r.Project
+		}
+		for _, inst := range r.Instances {
+			if k, ok := instanceKeys[inst]; ok {
+				inst = k
+			}
+			rule.Instances = append(rule.Instances, inst)
 		}
 		out.Rules = append(out.Rules, rule)
 	}

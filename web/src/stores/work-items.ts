@@ -41,6 +41,8 @@ export interface WorkItem {
   sharkfin?: SharkfinLink;
   /** Whether the caller may change the item (GET /v1/items/{id} only). */
   can_write?: boolean;
+  /** Whether the caller may comment and attach files (GET /v1/items/{id} only). */
+  can_comment?: boolean;
   created_at: string;
   updated_at: string;
 }

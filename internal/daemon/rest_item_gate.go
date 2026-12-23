@@ -9,6 +9,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/policy"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 
@@ -90,8 +91,8 @@ func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzServ
 			return nil, mapDomainErr(err)
 		}
 		gate := &flowv1.ItemGate{Subject: gateSubjectToProto(may.Subject)}
-		// Approving and rejecting need work_item:write first.
-		if requireAuthz(ctx, authz, "work_item:write", project) == nil {
+		// Approving and rejecting need work_item:transition first.
+		if requireAuthz(ctx, authz, policy.CapWorkItemTransition, project) == nil {
 			gate.CanApprove, gate.CanReject = may.CanApprove, may.CanReject
 		}
 		body, err := wire.Marshal(gate)

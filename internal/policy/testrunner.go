@@ -3,6 +3,7 @@ package policy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -24,8 +25,10 @@ type TestCase struct {
 	Username      string   `json:"username,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
 	CallerProject string   `json:"caller_project,omitempty"`
-	Project       string   `json:"project"`              // name
-	ProjectID     string   `json:"project_id,omitempty"` // prj_...
+	Project       string   `json:"project"`               // name
+	ProjectID     string   `json:"project_id,omitempty"`  // prj_...
+	Instance      string   `json:"instance,omitempty"`    // key
+	InstanceID    string   `json:"instance_id,omitempty"` // ins_...
 	Capability    string   `json:"capability"`
 	Expect        string   `json:"expect"` // "allow" or "deny"
 }
@@ -68,8 +71,11 @@ func RunTests(pol *Policy, testData []byte) ([]TestResult, error) {
 		if tc.ProjectID != "" && !domain.LooksLikeProjectID(tc.ProjectID) {
 			return nil, fmt.Errorf("test %d (%q): project_id %q is not a project ID (%s...)", i, tc.Name, tc.ProjectID, domain.ProjectIDPrefix)
 		}
+		if tc.InstanceID != "" && !domain.LooksLikeInstanceID(tc.InstanceID) {
+			return nil, fmt.Errorf("test %d (%q): instance_id %q is not an instance ID (%s...)", i, tc.Name, tc.InstanceID, domain.InstanceIDPrefix)
+		}
 		allowed := pol.Can(tc.Subject, tc.Username, tc.Groups, tc.Capability,
-			ProjectRef{ID: tc.ProjectID, Name: tc.Project}, ProjectRef{Name: tc.CallerProject})
+			ProjectRef{ID: tc.ProjectID, Name: tc.Project, Instance: InstanceRef{ID: tc.InstanceID, Key: tc.Instance}}, ProjectRef{Name: tc.CallerProject})
 		got := "deny"
 		if allowed {
 			got = "allow"
@@ -79,7 +85,7 @@ func RunTests(pol *Policy, testData []byte) ([]TestResult, error) {
 			Passed:  got == tc.Expect,
 			Got:     got,
 			Want:    tc.Expect,
-			Warning: pol.incompleteProject(tc),
+			Warning: cmp.Or(pol.incompleteProject(tc), pol.incompleteInstance(tc)),
 		})
 	}
 	return results, nil
@@ -106,6 +112,24 @@ func (p *Policy) incompleteProject(tc TestCase) string {
 			}
 		case tc.Project == "":
 			return fmt.Sprintf("has project_id but no project (name), and the policy has rules by project name (%s)", r.Project)
+		}
+	}
+	return ""
+}
+
+// incompleteInstance is incompleteProject for the instance.
+func (p *Policy) incompleteInstance(tc TestCase) string {
+	if (tc.Instance == "") == (tc.InstanceID == "") {
+		return ""
+	}
+	for _, r := range p.Flow {
+		for _, entry := range r.Instances {
+			switch byID := domain.LooksLikeInstanceID(entry); {
+			case byID && tc.InstanceID == "":
+				return fmt.Sprintf("has instance (key) but no instance_id, and the policy has rules by instance ID (%s)", entry)
+			case !byID && tc.Instance == "":
+				return fmt.Sprintf("has instance_id but no instance (key), and the policy has rules by instance key (%s)", entry)
+			}
 		}
 	}
 	return ""

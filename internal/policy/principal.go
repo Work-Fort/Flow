@@ -90,8 +90,12 @@ func (p *Policy) WildcardWarnings() []string {
 		if r.ID != "" {
 			name += fmt.Sprintf(" (%s)", r.ID)
 		}
-		out = append(out, fmt.Sprintf("%s grants %s on project %q to \"*\": everyone who can sign in, including outside testers",
-			name, strings.Join(r.Capabilities, ", "), r.Project))
+		where := fmt.Sprintf("project %q", r.Project)
+		if r.limited() {
+			where += fmt.Sprintf(" (instances %s)", strings.Join(r.Instances, ", "))
+		}
+		out = append(out, fmt.Sprintf("%s grants %s on %s to \"*\": everyone who can sign in, including outside testers",
+			name, strings.Join(r.Capabilities, ", "), where))
 	}
 	return out
 }

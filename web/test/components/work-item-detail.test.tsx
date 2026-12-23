@@ -309,6 +309,14 @@ describe('WorkItemDetail read view', () => {
     }
   });
 
+  it('lets a caller comment who may not change the item', async () => {
+    routes(template, undefined, { can_write: false, can_comment: true });
+    const el = await mount();
+    expect(el.querySelector('[data-action="edit"]')).toBeNull();
+    expect(el.querySelector('[data-transition]')).toBeNull();
+    expect(el.querySelector('[data-drawer-section="discussion"]')).not.toBeNull();
+  });
+
   it('keeps write access after a change, whose answer does not repeat it', async () => {
     routes(template, undefined, { can_write: true });
     const el = await mount();
