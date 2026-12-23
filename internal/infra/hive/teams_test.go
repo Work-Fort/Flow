@@ -51,3 +51,15 @@ func TestTeamClient(t *testing.T) {
 		t.Errorf("403: %v", err)
 	}
 }
+
+// Hive's credential_share reaches the candidate; the implicit share rule
+// depends on it.
+func TestDecodeCandidates_CredentialShare(t *testing.T) {
+	set, err := decodeCandidates([]byte(`{"agent_id":"agt_1","candidates":[{"id":"a","credential_source":"auth_share","credential_share":"workfort-auth/claude-work"},{"id":"b","credential_source":"secret"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Candidates) != 2 || set.Candidates[0].CredentialShare != "workfort-auth/claude-work" || set.Candidates[1].CredentialShare != "" {
+		t.Errorf("candidates = %+v", set.Candidates)
+	}
+}

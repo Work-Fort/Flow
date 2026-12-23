@@ -29,7 +29,7 @@ func dryRunWorkerResources(ctx context.Context, client *flowclient.APIClient, da
 	if err != nil {
 		return res, 0, err
 	}
-	res = workerResourceCheckVM{Refused: report.Refused, Shared: []workerResourceVM{}, Unowned: []workerResourceVM{}, Unchecked: []workerResourceUncheckedVM{}}
+	res = workerResourceCheckVM{Refused: report.Refused, Implicit: report.Implicit, Shared: []workerResourceVM{}, Unowned: []workerResourceVM{}, Unchecked: []workerResourceUncheckedVM{}}
 	for _, r := range resources {
 		vm := workerResourceVM{Kind: string(r.Kind), Name: r.Name, Owners: append([]domain.WorkerResourceOwner{}, r.Owners...), UpdatedBy: r.UpdatedBy}
 		switch {
@@ -48,7 +48,7 @@ func dryRunWorkerResources(ctx context.Context, client *flowclient.APIClient, da
 // workerResourceSnapshot reads what the check needs from a running daemon, which
 // may be older than worker resources.
 func workerResourceSnapshot(ctx context.Context, client *flowclient.APIClient) (workflow.WorkerResourceSnapshot, error) {
-	snap := workflow.WorkerResourceSnapshot{Items: map[string][]*domain.WorkItem{}, Templates: map[string]*domain.WorkflowTemplate{}, Imported: true}
+	snap := workflow.WorkerResourceSnapshot{Items: map[string][]*domain.WorkItem{}, Templates: map[string]*domain.WorkflowTemplate{}, Projects: map[string]*domain.Project{}, Imported: true}
 	get := func(path string, out any) error {
 		_, err := client.DoJSON(ctx, http.MethodGet, path, nil, out)
 		return err
@@ -105,6 +105,20 @@ func workerResourceSnapshot(ctx context.Context, client *flowclient.APIClient) (
 		}
 		for _, i := range items {
 			snap.Items[inst.ID] = append(snap.Items[inst.ID], &domain.WorkItem{ID: i.ID, InstanceID: inst.ID, CurrentStepID: i.StepID, Fields: i.Fields})
+		}
+
+		if inst.ProjectID != "" && snap.Projects[inst.ProjectID] == nil {
+			var project domain.Project
+			err := get("/v1/projects/"+url.PathEscape(inst.ProjectID), &project)
+			var apiErr *flowclient.APIError
+			switch {
+			case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusNotFound):
+				// The check says that the project could not be read.
+			case err != nil:
+				return snap, fmt.Errorf("get project %s: %w", inst.ProjectID, err)
+			default:
+				snap.Projects[inst.ProjectID] = &project
+			}
 		}
 
 		if snap.Templates[inst.TemplateID] != nil {

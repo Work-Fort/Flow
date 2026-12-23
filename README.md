@@ -208,7 +208,9 @@ must support VM labels: an older one refuses the create (`422`), and no worker s
 
 Nexus sees the same identity for every worker, so it cannot keep teams apart. Flow does: **a worker may only use the
 shares and drives that its instance or its project owns**, and the shares in `--nexus-worker-shares` and
-`--nexus-routing-shares` that have no record. Who owns what is stored in Flow's database:
+`--nexus-routing-shares` that have no record. A routed worker may also use the credential share that Hive names for its
+account, if that has no record and its agent is in the project's Hive team (see below). Who owns what is stored in Flow's
+database:
 
 ```sh
 flow worker-resources list
@@ -224,6 +226,22 @@ flow worker-resources check --dry-run -- <daemon flags>                         
   `list_worker_resources`, `set_worker_resource` and `check_worker_resources`. Reading needs `instance:read` and shows only
   the owners in projects that you may read. Changing needs `policy:operate`, replaces all owners, and is recorded as
   `worker_resource_owners_changed`.
+- **Credential shares follow the Hive profile.** A share that Hive names (`credential_share`, Hive `v0.104.0` or later) for a
+  routing candidate needs no owner if the routing agent is a member of the Hive team that owns the instance's project. This
+  holds for the chosen candidate's share only, never for drives or shares that a config names.
+  - The owning team is the one with a Hive project that has the same ID as the Flow project (`GET /v1/directory/teams`).
+    Names and the instance's `team_id` do not count. Flow asks at each start. If no team or several own the project, or Hive
+    does not answer within 5 seconds, the share needs an owner.
+  - A record of the account always wins, and Flow's own settings then name the share, as without this rule. If the record
+    does not include the instance, or has no owner, the candidate is skipped. Hive may name an account's share with a parent
+    (`workfort-auth/claude-work`) or without (`claude-work`); a record in either form, or `share:workfort-auth/*`, counts for
+    both. To let a share follow the profile, remove its record with `flow worker-resources set share:<name> --no-owner`, but
+    only once `check` shows no team problem for the instances that use it.
+  - `check` lists these shares as `implicit (profile)` (`implicit` in JSON), and says for a refused one why the team rule does
+    not allow it (`reason`). The first worker of an instance that gets such a share is recorded as
+    `worker_share_implicitly_used`.
+- `worker_spawned` records in `share_rules` which rule allowed each share: `explicit_owner`, `implicit_team`,
+  `default_share` (the daemon's lists) or `unlimited` (`keep_resources_in_scope` is off).
 - Give an owner a single instance unless all instances of its project really need the resource. Use the drive's name, not
   its ID.
 - `share:<name>/*` stands for every account folder of a parent share (see below), and `share:<name>/<account>` for a
@@ -277,8 +295,8 @@ changes nothing. Run it from the new image with the daemon's `FLOW_*` environmen
 flow worker-resources check --dry-run --url https://flow.example --token-file key -- --nexus-url https://nexus.example --hive-url https://hive.example
 ```
 
-It needs `instance:read`, `work_item:read` and `template:read` on every project, since instances that the identity may not
-read are left out; the last line says how many were checked. It fails if Nexus or Hive cannot answer.
+It needs `instance:read`, `work_item:read`, `template:read` and `project:read` on every project, since instances that the
+identity may not read are left out; the last line says how many were checked. It fails if Nexus or Hive cannot answer.
 
 #### Worker images that start as root
 
@@ -318,7 +336,8 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
 3. The worker gets the chosen candidate's `profile` verbatim in `ADJUTANT_DISPATCH_PROFILE_JSON`, its Allot account
    in `ALLOT_ACCOUNT`, and no `ADJUTANT_ACP_MODE`. Its image is the one Hive names for the
    profile's runtime (see below).
-4. Of the credential shares only the chosen one is mounted. A candidate's share is
+4. Of the credential shares only the chosen one is mounted. If the share is allowed only by the Hive profile (see above), it
+   is exactly the `credential_share` that Hive names. Otherwise a candidate's share is
    `credential_source_shares[<credential_ref>]` from the `runtime` config, else the daemon's
    `--nexus-credential-source-shares` entry (`<credential_ref>=<share>,...`), else for `credential_source: auth_share`
    the account's folder of `--nexus-auth-parent-share` if that is set (see below) or the share named like the
@@ -394,7 +413,8 @@ and for Flow:
 ```
 
 Then let the instances use the accounts: `flow worker-resources set 'share:workfort-auth/*' --owner project:prj_a`, or
-`share:workfort-auth/<account>` for a single one.
+`share:workfort-auth/<account>` for a single one. Accounts without a record can follow the Hive profile instead (see above).
+Flow then mounts the share that Hive names, so Hive's `--nexus-auth-share` must be the same share.
 
 - **Before you switch it on, map every account that needs a writable or differently named share.** It applies to every
   `auth_share` candidate without an entry in `credential_source_shares` or `--nexus-credential-source-shares`, also to

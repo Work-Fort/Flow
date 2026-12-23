@@ -246,7 +246,11 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *do
 	if err != nil {
 		return fmt.Errorf("init hive runtime image client: %w", err)
 	}
-	routing := &workflow.RoutingDefaults{Resolver: resolver, Images: images}
+	teams, err := hiveinfra.NewTeamClient(hiveCfg)
+	if err != nil {
+		return fmt.Errorf("init hive team client: %w", err)
+	}
+	routing := &workflow.RoutingDefaults{Resolver: resolver, Images: images, Teams: teams}
 
 	if allotCfg.BaseURL != "" {
 		if routing.Selector, err = allotinfra.New(allotCfg); err != nil {

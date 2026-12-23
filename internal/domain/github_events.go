@@ -26,11 +26,14 @@ type UpstreamEvent struct {
 	CommitSHA         string
 	Branch            string
 	// HeadRepo is the repository Branch lives in: a fork for outside PRs.
-	HeadRepo   string
-	Number     int64
-	RunID      int64
-	RunAttempt int64
-	Tag        string
+	HeadRepo string
+	// TargetBranch is the branch a pull request merges into. Empty for other
+	// events, and when Combine is too old to report it.
+	TargetBranch string
+	Number       int64
+	RunID        int64
+	RunAttempt   int64
+	Tag          string
 }
 
 // UpstreamEventPage is one page of the feed, oldest event first.

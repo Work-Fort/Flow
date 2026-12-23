@@ -121,3 +121,71 @@ func TestWorkerResources(t *testing.T) {
 		t.Error("an empty project ID matched")
 	}
 }
+
+func TestWorkerResources_ProfileShare(t *testing.T) {
+	insA, insB := WorkerResourceOwner{WorkerResourceOwnerInstance, "ins_a"}, WorkerResourceOwner{WorkerResourceOwnerInstance, "ins_b"}
+	type records = map[string][]WorkerResourceOwner
+	for _, tc := range []struct {
+		name              string
+		recorded          records
+		profile           string // the share that Hive names
+		share             string // the share that is checked
+		allowed, implicit bool
+	}{
+		{"nothing recorded", nil, "acct", "acct", true, true},
+		{"nothing recorded, folder", nil, "p/acct", "p/acct", true, true},
+		{"records of others", records{"share:p/other": {insB}, "share:q/*": {insB}, "share:p": {insB}, "drive:acct": {insB}}, "p/acct", "p/acct", true, true},
+		{"Hive names none", nil, "", "acct", false, false},
+		{"another share", nil, "acct", "media", false, false},
+		{"another form of the name", nil, "p/acct", "acct", false, false},
+		{"another folder", nil, "p/acct", "p/b", false, false},
+		{"the parent", nil, "p/acct", "p", false, false},
+		{"a pattern", nil, "p/*", "p/*", false, false},
+		{"outside the parent", nil, "p/..", "p/..", false, false},
+		{"default share", nil, "auth", "auth", true, false},
+		{"own", records{"share:acct": {insA}}, "acct", "acct", true, false},
+		{"of another instance", records{"share:acct": {insB}}, "acct", "acct", false, false},
+		{"without an owner", records{"share:acct": {}}, "acct", "acct", false, false},
+		{"recorded default share", records{"share:auth": {insB}}, "auth", "auth", false, false},
+		{"own, recorded without the parent", records{"share:acct": {insA}}, "p/acct", "p/acct", false, false},
+		{"of another instance, recorded without the parent", records{"share:acct": {insB}}, "p/acct", "p/acct", false, false},
+		{"own, recorded with a parent", records{"share:p/acct": {insA}}, "acct", "acct", false, false},
+		{"of another instance, recorded with a parent", records{"share:p/acct": {insB}}, "acct", "acct", false, false},
+		{"* of another instance", records{"share:p/*": {insB}}, "p/acct", "p/acct", false, false},
+		{"* of another instance, bare", records{"share:p/*": {insB}}, "acct", "acct", false, false},
+		{"of another instance, own without the parent", records{"share:p/acct": {insB}, "share:acct": {insA}}, "p/acct", "p/acct", false, false},
+		{"* of another instance, own without the parent", records{"share:p/*": {insB}, "share:acct": {insA}}, "p/acct", "p/acct", false, false},
+		{"own, of another instance without the parent", records{"share:p/acct": {insA}, "share:acct": {insB}}, "p/acct", "p/acct", true, false},
+		{"another parent", records{"share:q/acct": {insB}}, "p/acct", "p/acct", true, true},
+	} {
+		var list []*WorkerResource
+		for name, o := range tc.recorded {
+			ref, err := ParseWorkerResourceRef(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			list = append(list, &WorkerResource{WorkerResourceRef: ref, Owners: o})
+		}
+		base := NewWorkerResources("ins_a", "prj_a", list, []string{"auth"})
+		r := base.WithProfileShare(tc.profile)
+		if err := r.CheckShare(tc.share); (err == nil) != tc.allowed || err != nil && !errors.Is(err, ErrPermissionDenied) {
+			t.Errorf("%s: err = %v, want allowed %v", tc.name, err, tc.allowed)
+		}
+		if got := r.ImplicitShare(tc.share); got != tc.implicit {
+			t.Errorf("%s: implicit = %v", tc.name, got)
+		}
+		if tc.implicit && base.CheckShare(tc.share) == nil {
+			t.Errorf("%s: WithProfileShare changed its receiver", tc.name)
+		}
+		if r.CheckDrive(tc.share, tc.share) == nil {
+			t.Errorf("%s: allowed a drive", tc.name)
+		}
+	}
+	var none *WorkerResources
+	if none.WithProfileShare("acct").CheckShare("acct") == nil || none.ImplicitShare("acct") {
+		t.Error("nil allows a profile share")
+	}
+	if u := UnlimitedWorkerResources().WithProfileShare("acct"); u.CheckShare("x") != nil || u.ImplicitShare("acct") {
+		t.Error("unlimited changed")
+	}
+}

@@ -207,6 +207,7 @@ type githubEventRecord struct {
 	Title             string    `json:"title,omitempty"`
 	CommitSHA         string    `json:"commit_sha,omitempty"`
 	Branch            string    `json:"branch,omitempty"`
+	TargetBranch      string    `json:"target_branch,omitempty"`
 	HeadRepo          string    `json:"head_repo,omitempty"`
 	Number            int64     `json:"number,omitempty"`
 	RunID             int64     `json:"run_id,omitempty"`
@@ -234,7 +235,7 @@ func newGitHubEventRecord(repo string, ev *domain.UpstreamEvent, silent bool) gi
 		Repo: repo, Seq: ev.Seq, EventID: ev.ID, UpstreamRepo: ev.UpstreamRepo,
 		Type: ev.Type, Action: ev.Action, Result: ev.Result, OccurredAt: ev.OccurredAt,
 		Actor: cleanText(ev.Actor, 100), AuthorAssociation: ev.AuthorAssociation, URL: ev.URL, Title: cleanText(ev.Title, 200),
-		CommitSHA: ev.CommitSHA, Branch: ev.Branch, HeadRepo: ev.HeadRepo, Number: ev.Number,
+		CommitSHA: ev.CommitSHA, Branch: ev.Branch, TargetBranch: ev.TargetBranch, HeadRepo: ev.HeadRepo, Number: ev.Number,
 		RunID: ev.RunID, RunAttempt: ev.RunAttempt, Tag: ev.Tag, Silent: silent,
 	}
 }

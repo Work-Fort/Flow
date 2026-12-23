@@ -19,7 +19,8 @@ func TestCLI_WorkerResources(t *testing.T) {
 		const shared = `{"kind":"drive","name":"a-state","owners":[{"kind":"instance","id":"ins_a"},{"kind":"project","id":"prj_b"}],"updated_by":"kaz"}`
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/check"):
-			_, _ = io.WriteString(w, `{"refused":[{"instance_id":"ins_c","instance_name":"c","kind":"share","name":"media","source":"config"}],"shared":[`+shared+
+			_, _ = io.WriteString(w, `{"refused":[{"instance_id":"ins_c","instance_name":"c","kind":"share","name":"media","source":"config"},{"instance_id":"ins_f","instance_name":"f","kind":"share","name":"y","source":"candidate y:m","reason":"no team"}],`+
+				`"implicit":[{"instance_id":"ins_e","instance_name":"e","kind":"share","name":"auth/x","source":"candidate x:m"}],"shared":[`+shared+
 				`],"unowned":[{"kind":"drive","name":"old","owners":[]}],"unchecked":[{"instance_id":"ins_d","reason":"no answer"}]}`)
 		case r.Method == http.MethodPut:
 			_, _ = io.WriteString(w, shared)
@@ -40,7 +41,7 @@ func TestCLI_WorkerResources(t *testing.T) {
 		{"list --kind drive", "GET /v1/worker-resources?kind=drive", nil},
 		{"set share:auth/* --owner instance:sdlc --owner project:prj_b", `PUT /v1/worker-resources {"kind":"share","name":"auth/*","owners":[{"kind":"instance","id":"sdlc"},{"kind":"project","id":"prj_b"}]}`, []string{"drive:a-state"}},
 		{"set drive:a --no-owner", `PUT /v1/worker-resources {"kind":"drive","name":"a","owners":[]}`, nil},
-		{"check", "GET /v1/worker-resources/check", []string{"refused", "share:media", "ins_c (c), from config", "shared", "unowned", "drive:old", "ins_d: no answer", "1 refused, 1 shared, 1 unowned, 1 unchecked"}},
+		{"check", "GET /v1/worker-resources/check", []string{"refused", "share:media", "ins_c (c), from config", "shared", "unowned", "drive:old", "ins_d: no answer", "ins_f (f), from candidate y:m: no team", "2 refused, 1 shared, 1 unowned, 1 unchecked, 1 implicit", "implicit (profile)", "share:auth/x", "ins_e (e), from candidate x:m"}},
 		{"check --json", "GET /v1/worker-resources/check", []string{`"unowned"`}},
 	} {
 		out, _, err := runCLI(t, srv.URL, tok, append([]string{"worker-resources"}, strings.Fields(tc.args)...)...)

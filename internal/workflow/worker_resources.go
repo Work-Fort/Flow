@@ -125,7 +125,48 @@ func (s *Service) withResources(ctx context.Context, spec domain.WorkerSpec) (do
 	if spec.Resources, err = s.workerResources(ctx, inst); err != nil {
 		return spec, fmt.Errorf("look up the instance's shares and drives: %w", err)
 	}
+	spec.Resources = spec.Resources.WithProfileShare(spec.ProfileShare)
 	return spec, nil
+}
+
+// shareRules says for each share of a started worker which rule allowed it.
+func shareRules(spec domain.WorkerSpec) map[string]domain.ShareRule {
+	rules := map[string]domain.ShareRule{}
+	for _, share := range spec.Shares {
+		if rule := spec.Resources.ShareRule(share); rule != "" {
+			rules[share] = rule
+		}
+	}
+	return rules
+}
+
+// recordImplicitShare records in the audit log that a started worker got its
+// credential share by the implicit team rule, once per instance and share.
+func (s *Service) recordImplicitShare(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec) {
+	share := spec.ProfileShare
+	if !spec.Resources.ImplicitShare(share) {
+		return
+	}
+	s.workers.implicitShareMu.Lock()
+	defer s.workers.implicitShareMu.Unlock()
+	ctx = context.WithoutCancel(ctx)
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: spec.InstanceID, EventType: string(domain.AuditEventWorkerShareImplicitlyUsed)})
+	if err != nil { // rather twice than never
+		log.Warn("worker resources: audit history", "instance", spec.InstanceID, "err", err)
+	}
+	for _, e := range events {
+		var p struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.Name == share {
+			return
+		}
+	}
+	payload := map[string]any{"kind": domain.WorkerResourceShare, "name": share, "work_item_id": spec.WorkItemID}
+	if spec.Routing != nil {
+		payload["candidate_id"], payload["account"] = spec.Routing.CandidateID, spec.Routing.Account
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerShareImplicitlyUsed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 }
 
 // CheckInstanceWorkerResources returns ErrPermissionDenied if inst names a share
@@ -392,8 +433,10 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 		if err != nil {
 			return nil, err
 		}
-		err = s.candidateShares(lookupCtx, cfg, inst, items, func(share, _ string) {
-			own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
+		err = s.candidates(lookupCtx, cfg, inst, items, func(_ string, c domain.RoutingCandidate) {
+			if share, err := s.configuredShare(cfg, c); err == nil && share != "" {
+				own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
+			}
 		}, func(agent string, err error) error {
 			if errors.Is(err, domain.ErrValidation) { // its workers cannot start either
 				log.Warn("worker resources: credential shares not imported", "instance", inst.ID, "agent", agent, "err", err)

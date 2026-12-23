@@ -82,7 +82,8 @@ type WorkerDefaults struct {
 	// (--nexus-routing-shares); empty means no base shares.
 	RoutingShares []string
 	// CredentialSourceShares maps a candidate's credential_ref to the host
-	// share holding it (--nexus-credential-source-shares); an instance's
+	// share holding it (--nexus-credential-source-shares), unless the implicit
+	// team rule grants Hive's share; an instance's
 	// runtime.credential_source_shares entry for the same ref wins.
 	CredentialSourceShares map[string]string
 	// AuthParentShare holds one folder per account (--nexus-auth-parent-share).
@@ -154,7 +155,8 @@ type runtimeInstanceConfig struct {
 	// image that routed workers run on (default: that of the usual image).
 	ToolSet string `json:"tool_set,omitempty"`
 	// CredentialSourceShares maps a candidate's credential_ref to the host
-	// share holding it. Without an entry an auth_share candidate's share is its
+	// share holding it, unless the implicit team rule grants Hive's share; ""
+	// means no share in any case. Without an entry an auth_share candidate's share is its
 	// folder of the daemon's AuthParentShare, else its credential_ref, and a secret
 	// candidate gets no share.
 	CredentialSourceShares map[string]string `json:"credential_source_shares,omitempty"`
@@ -205,6 +207,8 @@ type workerState struct {
 	wakePending bool
 	wake        spawnWake
 
+	// implicitShareMu makes concurrent starts record an implicit share once.
+	implicitShareMu sync.Mutex
 	// limitsResources: the launcher uses shares and drives, which are checked
 	// (worker_resources.go).
 	limitsResources bool
@@ -840,8 +844,12 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	if len(h.RemoteDevices) > 0 {
 		payload["remote_devices"], payload["principal"] = h.RemoteDevices, spec.Principal
 	}
+	if rules := shareRules(spec); len(rules) > 0 {
+		payload["share_rules"] = rules
+	}
 	maps.Copy(payload, routingAudit(spec))
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	s.recordImplicitShare(ctx, inst, spec)
 	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }
 
