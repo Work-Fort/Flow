@@ -437,22 +437,41 @@ func TestWorkerResources_UpgradeRouted(t *testing.T) {
 	}
 }
 
-// Routed workers may use the credential share that Hive names, without an owner.
-// An owner record of the account decides, in whichever form it names it.
+// Routed workers may use the credential share that Hive names, without an owner,
+// if their agent is in the Hive team that owns the project. An owner record of
+// the account decides, in whichever form it names it.
 func TestWorkerResources_ProfileShares(t *testing.T) {
 	e := newResourceEnvWithoutNexus(t)
 	var share atomic.Value
 	share.Store("workfort-auth/claude-work")
+	var teams atomic.Value // the answer of the team directory, "" for an error
+	team := func(slug, agent string, projects ...string) string {
+		var owned []string
+		for _, p := range projects {
+			owned = append(owned, `{"id":"`+p+`","name":"x"}`)
+		}
+		return `{"id":"tm_` + slug + `","slug":"` + slug + `","members":[{"kind":"agent","principal":"` + agent + `","username":"` + agent + `"}],"projects":[` + strings.Join(owned, ",") + `]}`
+	}
+	setTeams := func(list ...string) { teams.Store(`{"teams":[` + strings.Join(list, ",") + `]}`) }
+	setTeams(team("own", "agt_1", e.prj["alpha"], e.prj["beta"]))
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if answerRuntimeImage(w, r) {
 			return
 		}
-		if r.URL.Path != "/v1/profiles/resolve-candidates" {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/directory/teams":
+			if teams.Load() == "" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			_, _ = io.WriteString(w, teams.Load().(string))
+			return
+		case "/v1/profiles/resolve-candidates":
+		default:
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"strategy":"s","candidates":[{"id":"claude-work:m","credential_source":"auth_share","credential_share":"`+share.Load().(string)+`",`+
+		_, _ = io.WriteString(w, `{"agent_id":"agt_1","strategy":"s","candidates":[{"id":"claude-work:m","credential_source":"auth_share","credential_share":"`+share.Load().(string)+`",`+
 			`"allot":{"account":"claude-work"},"profile":{"runtime":"native","model":"m","credential_ref":"claude-work"}}]}`)
 	}))
 	t.Cleanup(hive.Close)
@@ -462,14 +481,20 @@ func TestWorkerResources_ProfileShares(t *testing.T) {
 	for _, name := range []string{"alpha", "beta"} {
 		routed[name] = e.post(t, "/v1/instances", instanceBody(e.prj[name], map[string]any{"repo": name}))
 	}
-	starts := func(name string) {
+	starts := func(name, want string) {
 		t.Helper()
 		e.starts(t, routed[name], name)
 		e.nexus.with(func() {
-			if got := e.nexus.shares[len(e.nexus.shares)-1]; !slices.Equal(got, []string{share.Load().(string)}) {
-				t.Errorf("%s: shares %v, want what Hive named", name, got)
+			if got := e.nexus.shares[len(e.nexus.shares)-1]; !slices.Equal(got, []string{want}) {
+				t.Errorf("%s: shares %v, want %s", name, got, want)
 			}
 		})
+	}
+	refusedStart := func(what string) {
+		t.Helper()
+		if got := e.waitFor(t, e.start(t, routed["alpha"], "alpha"), "spawn_failed"); !strings.Contains(got.Error, "no routing candidate") {
+			t.Errorf("%s: error = %q", what, got.Error)
+		}
 	}
 	audited := func(want int) {
 		t.Helper()
@@ -482,10 +507,17 @@ func TestWorkerResources_ProfileShares(t *testing.T) {
 		InstanceID string `json:"instance_id"`
 		Name       string
 	}
-	check := func(what string, implicit, refused []use) {
+	check := func(what string, implicit, refused []use, reason string) {
 		t.Helper()
 		var got struct{ Implicit, Refused []use }
 		expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources/check", nil, &got)
+		var reasons struct{ Refused []struct{ Reason string } }
+		expect(t, e.c, http.StatusOK, "GET", "/v1/worker-resources/check", nil, &reasons)
+		for _, r := range reasons.Refused {
+			if !strings.Contains(r.Reason, reason) || (reason == "") != (r.Reason == "") {
+				t.Errorf("%s: reason = %q, want %q", what, r.Reason, reason)
+			}
+		}
 		for _, list := range [][]use{got.Implicit, got.Refused, implicit, refused} {
 			slices.SortFunc(list, func(a, b use) int { return strings.Compare(a.InstanceID, b.InstanceID) })
 		}
@@ -496,27 +528,44 @@ func TestWorkerResources_ProfileShares(t *testing.T) {
 	alpha := func() use { return use{routed["alpha"], share.Load().(string)} }
 	beta := func() use { return use{routed["beta"], share.Load().(string)} }
 
-	check("no owner", []use{alpha(), beta()}, nil)
-	starts("alpha")
+	check("no owner", []use{alpha(), beta()}, nil, "")
+	starts("alpha", "workfort-auth/claude-work")
 	audited(1)
-	starts("alpha")
+	starts("alpha", "workfort-auth/claude-work")
 	eventually(t, "the second start's audit", func() bool { return auditCount(t, e.c, "worker_spawned", routed["alpha"]) == 2 })
 	audited(1)
 
 	e.own(t, "share:claude-work", "instance:"+routed["beta"])
-	check("beta owns it", nil, []use{alpha()})
-	if got := e.waitFor(t, e.start(t, routed["alpha"], "alpha"), "spawn_failed"); !strings.Contains(got.Error, "no routing candidate") {
-		t.Errorf("alpha: error = %q", got.Error)
-	}
-	starts("beta")
+	check("beta owns it", nil, []use{{routed["alpha"], "claude-work"}}, "")
+	refusedStart("beta owns it")
+	starts("beta", "claude-work") // by Flow's settings, as before
 	if n := auditCount(t, e.c, "worker_share_implicitly_used", routed["beta"]); n != 0 {
 		t.Errorf("%d audit events for an owned share", n)
 	}
 
 	e.own(t, "share:claude-work")
 	share.Store("claude-work")
-	check("the bare name", []use{alpha(), beta()}, nil)
-	starts("alpha")
+	check("the bare name", []use{alpha(), beta()}, nil, "")
+	starts("alpha", "claude-work")
+	audited(2)
+
+	for _, tc := range []struct {
+		what, reason string
+		teams        []string // nil for an error
+	}{
+		{"another team's agent", "is not a member of team", []string{team("own", "agt_2", e.prj["alpha"], e.prj["beta"]), team("other", "agt_1", "prj_other")}},
+		{"a project without a team", "has no owning Hive team", []string{team("own", "agt_1", "prj_other")}},
+		{"no answer", "teams could not be read", nil},
+	} {
+		if setTeams(tc.teams...); tc.teams == nil {
+			teams.Store("")
+		}
+		check(tc.what, nil, []use{alpha(), beta()}, tc.reason)
+		refusedStart(tc.what)
+	}
+	audited(2)
+	e.own(t, "share:claude-work", "instance:"+routed["alpha"])
+	starts("alpha", "claude-work") // an owner needs no team
 	audited(2)
 }
 

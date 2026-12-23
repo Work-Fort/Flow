@@ -67,6 +67,9 @@ type RoutingDefaults struct {
 	// Images picks the image of the chosen candidate's runtime (Hive). Without
 	// it workers use their usual image.
 	Images RuntimeImageResolver
+	// Teams lists Hive's teams for the implicit team rule (grantShare). Without
+	// it every credential share needs an owner.
+	Teams domain.TeamDirectory
 }
 
 // RuntimeImageResolver asks Hive, which owns the map of runtimes and tool sets
@@ -199,8 +202,11 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 	var usable []domain.RoutingCandidate
 	var signIn []string // folders of accounts skipped for want of a sign-in
 	exhausted := false
+	grants := map[string]shareGrant{}
+	team := s.newTeamRule(inst, set.AgentID)
 	for _, c := range set.Candidates {
-		share, err := s.candidateShare(cfg, c)
+		grant, err := s.grantShare(ctx, cfg, resources, team, c)
+		share := grant.share
 		if err != nil {
 			log.Warn("routing: candidate skipped", "work_item", item.ID, "candidate", c.ID, "err", err)
 			continue
@@ -213,12 +219,11 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 			exhausted = true
 			continue
 		}
-		if share != "" && resources != nil {
-			if err := resources.WithProfileShare(profileShare(c)).CheckShare(share); err != nil {
-				log.Warn("routing: candidate skipped; its credential share may not be used by the instance", "work_item", item.ID, "candidate", c.ID, "err", err)
-				continue
-			}
+		if grant.refused != nil {
+			log.Warn("routing: candidate skipped; its credential share may not be used by the instance", "work_item", item.ID, "candidate", c.ID, "err", grant.refused)
+			continue
 		}
+		grants[c.ID] = grant
 		usable = append(usable, c)
 	}
 	if len(usable) == 0 {
@@ -281,7 +286,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		}
 		spec.Image, route.ImageFallback, route.NoImage = image, fallback, skipped
 		spec.ExcludedCandidates = slices.Concat(spec.ExcludedCandidates, skipped)
-		return s.applyCandidate(spec, cfg, set.Candidates, winner, route), nil
+		return s.applyCandidate(spec, cfg, set.Candidates, winner, grants[winner.ID], route), nil
 	}
 }
 
@@ -375,32 +380,13 @@ func profileShare(c domain.RoutingCandidate) string {
 	return c.CredentialShare
 }
 
-// candidateShare is the host share that holds a candidate's credential: exactly
-// what Hive names, else what Flow's settings say (configuredShare). A setting of
-// "" for the candidate's credential_ref means no share in either case; so does
-// the result "". A candidate with an error must not be used.
-func (s *Service) candidateShare(cfg runtimeInstanceConfig, c domain.RoutingCandidate) (string, error) {
-	share := profileShare(c)
-	if share == "" {
-		return s.configuredShare(cfg, c)
-	}
-	if own, mapped := s.mappedShare(cfg, c); mapped && own == "" {
-		return "", nil
-	}
-	if !domain.ValidCredentialShare(share) {
-		return "", fmt.Errorf("Hive's credential_share %q does not name an account's share: %w", truncate(share, 140), domain.ErrValidation)
-	}
-	if s.workers != nil && share == s.workers.defaults.AuthParentShare {
-		return "", fmt.Errorf("its credential share is the whole parent share %q: %w", share, domain.ErrValidation)
-	}
-	return share, nil
-}
-
-// configuredShare is the credential share by Flow's settings: the
+// configuredShare is the host share that holds a candidate's credential by Flow's
+// settings, which count for every share but an implicit one (grantShare): the
 // instance's credential_source_shares entry for its credential_ref, else the
 // daemon's --nexus-credential-source-shares entry, or else for an auth_share
 // candidate its folder of --nexus-auth-parent-share, or without that setting
-// the credential_ref itself. An entry of "" means no share.
+// the credential_ref itself. An entry of "" means no share; so does the result
+// "". A candidate with an error must not be used.
 func (s *Service) configuredShare(cfg runtimeInstanceConfig, c domain.RoutingCandidate) (string, error) {
 	parent := ""
 	if s.workers != nil {
@@ -459,23 +445,28 @@ func profileEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 }
 
 // applyCandidate makes spec start on winner: its dispatch profile and Allot
-// account in the env, and only its credential share. all
-// are every candidate Hive returned; their credential shares are not mounted
-// for another winner, and neither is anything else of the parent auth share.
-func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConfig, all []domain.RoutingCandidate, winner domain.RoutingCandidate, route domain.WorkerRouting) domain.WorkerSpec {
+// account in the env, and only its credential share, as granted. all are every
+// candidate Hive returned; their credential shares are not mounted for another
+// winner, and neither is anything else of the parent auth share.
+func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConfig, all []domain.RoutingCandidate, winner domain.RoutingCandidate, grant shareGrant, route domain.WorkerRouting) domain.WorkerSpec {
 	spec.Env = profileEnv(spec.Env, winner)
 
-	// What Flow's settings name is left out, too, when Hive names another share:
-	// both hold the account's credential. So is the parent of Hive's shares.
+	// For an implicit share, what Hive names is left out besides what Flow's
+	// settings name, as both hold the accounts' credentials, and so is the parent
+	// of Hive's shares.
 	credential := map[string]bool{}
-	parents := map[string]bool{s.workers.defaults.AuthParentShare: true}
+	parents := map[string]bool{}
+	if p := s.workers.defaults.AuthParentShare; p != "" {
+		parents[p] = true
+	}
 	for _, c := range all {
 		if share, err := s.configuredShare(cfg, c); err == nil {
 			credential[share] = true
 		}
-		if share, err := s.candidateShare(cfg, c); err == nil {
-			credential[share] = true
+		if !grant.implicit {
+			continue
 		}
+		credential[profileShare(c)] = true
 		if parent, _, ok := strings.Cut(profileShare(c), "/"); ok {
 			parents[parent] = true
 		}
@@ -499,7 +490,7 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 			shares = append(shares, sh)
 		}
 	}
-	share, _ := s.candidateShare(cfg, winner) // a candidate with an error never wins
+	share := grant.share
 	if share != "" && !slices.Contains(shares, share) {
 		shares = append(shares, share)
 	}
@@ -507,11 +498,12 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 	if accountFolder(share) {
 		spec.CredentialShare = share
 	}
-	if share != "" && share == profileShare(winner) {
+	hive := profileShare(winner)
+	if grant.implicit {
 		spec.ProfileShare = share
-		if own, mapped := s.mappedShare(cfg, winner); mapped && own != share {
-			log.Warn("routing: Hive names another credential share than Flow's credential source shares; using Hive's", "work_item", spec.WorkItemID, "candidate", winner.ID, "hive", share, "flow", own)
-		}
+	}
+	if own, mapped := s.mappedShare(cfg, winner); share != "" && hive != "" && (hive != share || mapped && own != share) {
+		log.Warn("routing: Hive and Flow's settings name different credential shares", "work_item", spec.WorkItemID, "candidate", winner.ID, "hive", hive, "flow", own, "using", share)
 	}
 	spec.Shares = shares
 	spec.Routing = &route

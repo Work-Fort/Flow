@@ -129,9 +129,19 @@ func (s *Service) withResources(ctx context.Context, spec domain.WorkerSpec) (do
 	return spec, nil
 }
 
+// shareRules says for each share of a started worker which rule allowed it.
+func shareRules(spec domain.WorkerSpec) map[string]domain.ShareRule {
+	rules := map[string]domain.ShareRule{}
+	for _, share := range spec.Shares {
+		if rule := spec.Resources.ShareRule(share); rule != "" {
+			rules[share] = rule
+		}
+	}
+	return rules
+}
+
 // recordImplicitShare records in the audit log that a started worker got its
-// credential share only because the Hive profile names it, once per instance and
-// share.
+// credential share by the implicit team rule, once per instance and share.
 func (s *Service) recordImplicitShare(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec) {
 	share := spec.ProfileShare
 	if !spec.Resources.ImplicitShare(share) {
@@ -423,8 +433,10 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 		if err != nil {
 			return nil, err
 		}
-		err = s.candidateShares(lookupCtx, cfg, inst, items, func(share string, _ domain.RoutingCandidate) {
-			own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
+		err = s.candidates(lookupCtx, cfg, inst, items, func(_ string, c domain.RoutingCandidate) {
+			if share, err := s.configuredShare(cfg, c); err == nil && share != "" {
+				own(inst, domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: share})
+			}
 		}, func(agent string, err error) error {
 			if errors.Is(err, domain.ErrValidation) { // its workers cannot start either
 				log.Warn("worker resources: credential shares not imported", "instance", inst.ID, "agent", agent, "err", err)

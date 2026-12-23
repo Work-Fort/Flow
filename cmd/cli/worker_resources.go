@@ -54,7 +54,7 @@ func newWorkerResourcesCmd() *cobra.Command {
 		Long: "Manage which instances and projects own the Nexus shares and drives of workers.\n\n" +
 			"Workers may only use what their instance or its project owns, the daemon's default\n" +
 			"shares, and the credential shares without an owner that Hive names for their routing\n" +
-			"candidates, unless the instance's runtime config has\n" +
+			"candidates, if the routing agent is in the Hive team that owns the project, unless the instance's runtime config has\n" +
 			"\"keep_resources_in_scope\": false.",
 	}
 	opts.bindPersistentFlags(cmd)
@@ -157,7 +157,8 @@ func newWorkerResourcesCheckCmd(opts *cliOptions) *cobra.Command {
 		Short: "List the shares and drives that workers would be refused, and those with several owners or none",
 		Long: "List the shares and drives that workers would be refused, and those with several owners or none.\n" +
 			"\"implicit (profile)\" are credential shares without an owner that workers may use because\n" +
-			"Hive names them for a routing candidate.\n\n" +
+			"Hive names them for a routing candidate and the routing agent is in the Hive team that\n" +
+			"owns the instance's project.\n\n" +
 			"With --dry-run, this version of Flow answers instead of the running daemon: it reads the\n" +
 			"instances, items and owners from that daemon, which may be older, and says what it would\n" +
 			"refuse after an upgrade, including the import of owners at its first start. Nothing is\n" +
@@ -210,7 +211,11 @@ func printWorkerResourceCheck(w io.Writer, res workerResourceCheckVM) error {
 	tw := newTabWriter(w)
 	_, _ = fmt.Fprintln(tw, "STATUS\tRESOURCE\tDETAIL")
 	for _, r := range res.Refused {
-		_, _ = fmt.Fprintf(tw, "refused\t%s:%s\t%s (%s), from %s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source)
+		reason := ""
+		if r.Reason != "" {
+			reason = ": " + r.Reason
+		}
+		_, _ = fmt.Fprintf(tw, "refused\t%s:%s\t%s (%s), from %s%s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source, reason)
 	}
 	for _, r := range res.Implicit {
 		_, _ = fmt.Fprintf(tw, "implicit (profile)\t%s:%s\t%s (%s), from %s\n", r.Kind, r.Name, r.InstanceID, r.InstanceName, r.Source)

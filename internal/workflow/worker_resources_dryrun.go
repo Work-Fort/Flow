@@ -15,6 +15,7 @@ type WorkerResourceSnapshot struct {
 	Instances []*domain.WorkflowInstance // with their integration configs
 	Items     map[string][]*domain.WorkItem
 	Templates map[string]*domain.WorkflowTemplate
+	Projects  map[string]*domain.Project // without those that may not be read
 	// Imported: the daemon has records of owners, so its next start imports none.
 	Imported  bool
 	Resources []*domain.WorkerResource
@@ -58,6 +59,13 @@ func (s *snapshotStore) GetInstance(_ context.Context, id string) (*domain.Workf
 		}
 	}
 	return nil, fmt.Errorf("%w: instance %s", domain.ErrNotFound, id)
+}
+
+func (s *snapshotStore) GetProject(_ context.Context, id string) (*domain.Project, error) {
+	if p := s.snap.Projects[id]; p != nil {
+		return p, nil
+	}
+	return nil, fmt.Errorf("%w: project %s", domain.ErrNotFound, id)
 }
 
 func (s *snapshotStore) GetTemplate(_ context.Context, id string) (*domain.WorkflowTemplate, error) {
