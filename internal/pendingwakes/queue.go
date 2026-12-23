@@ -143,10 +143,14 @@ func (q *Queue) WakeAgent(ctx context.Context, req domain.WakeAgentRequest) (dom
 	}
 	l := q.lockOf(req.AgentID)
 	select {
-	case l <- struct{}{}:
-	case <-ctx.Done():
-		_, err := q.cfg.Store.GetPendingWake(context.WithoutCancel(ctx), req.AgentID)
-		return domain.WakeAgentResult{AgentID: req.AgentID, Pending: err == nil}, ctx.Err()
+	case l <- struct{}{}: // also when ctx has ended, so that the request is stored
+	default:
+		select {
+		case l <- struct{}{}:
+		case <-ctx.Done():
+			_, err := q.cfg.Store.GetPendingWake(context.WithoutCancel(ctx), req.AgentID)
+			return domain.WakeAgentResult{AgentID: req.AgentID, Pending: err == nil}, ctx.Err()
+		}
 	}
 	defer func() { <-l }()
 	prev, err := q.get(ctx, req.AgentID)
