@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -122,23 +121,30 @@ type SharkfinChannelCreate struct {
 	Public bool
 }
 
+// SharkfinWebhook is a webhook Flow registered.
+type SharkfinWebhook struct {
+	ID     string
+	URL    string
+	Format string // "legacy" or "proto"
+}
+
 // FakeSharkfin is a hand-rolled HTTP fake of the Sharkfin REST surface
 // Flow uses. It intentionally does NOT import sharkfinclient or reuse
 // Sharkfin's real handlers — drift between this fake and Sharkfin's
 // wire format must surface in tests.
 type FakeSharkfin struct {
-	mu             sync.Mutex
-	registered     bool
-	channels       []SharkfinChannelCreate
-	messages       []SharkfinMessage
-	webhooks       []string
-	nextMessageID  int64
-	nextWebhookSeq atomic.Int64
-	fault          func(body string) NoticeFault
-	uploads        []SharkfinUpload
-	questions      []SharkfinQuestion
-	resolutions    []SharkfinResolution
-	resolvedCards  map[string]bool
+	mu            sync.Mutex
+	registered    bool
+	channels      []SharkfinChannelCreate
+	messages      []SharkfinMessage
+	webhooks      []SharkfinWebhook
+	oldWebhooks   bool
+	nextMessageID int64
+	fault         func(body string) NoticeFault
+	uploads       []SharkfinUpload
+	questions     []SharkfinQuestion
+	resolutions   []SharkfinResolution
+	resolvedCards map[string]bool
 	// seeded are attachments of other identities, by ID.
 	seeded map[string]SharkfinUpload
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
@@ -221,13 +227,26 @@ func (s *FakeSharkfin) SetFault(f func(body string) NoticeFault) {
 	s.fault = f
 }
 
-// Webhooks returns the URLs Flow registered.
-func (s *FakeSharkfin) Webhooks() []string {
+// Webhooks returns the webhooks Flow registered.
+func (s *FakeSharkfin) Webhooks() []SharkfinWebhook {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]string, len(s.webhooks))
-	copy(out, s.webhooks)
-	return out
+	return slices.Clone(s.webhooks)
+}
+
+// SetWebhooks replaces the registered webhooks.
+func (s *FakeSharkfin) SetWebhooks(whs ...SharkfinWebhook) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.webhooks = slices.Clone(whs)
+}
+
+// SetOldWebhooks makes the fake a Sharkfin before v0.134.0: it refuses a
+// webhook's format, lists none and can't change it.
+func (s *FakeSharkfin) SetOldWebhooks(old bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oldWebhooks = old
 }
 
 // Start begins serving on a random port. Returns the base URL and a stop fn.
@@ -453,29 +472,63 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 
 	mux.HandleFunc("POST /api/v1/webhooks", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			URL string `json:"url"`
+			URL    string `json:"url"`
+			Format string `json:"format"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		s.mu.Lock()
-		s.webhooks = append(s.webhooks, req.URL)
-		s.mu.Unlock()
-		seq := s.nextWebhookSeq.Add(1)
-		writeJSON(w, http.StatusOK, map[string]any{"id": "wh-" + itoaSeq(seq)})
+		defer s.mu.Unlock()
+		if req.Format != "" && (s.oldWebhooks || !validWebhookFormat(req.Format)) {
+			http.Error(w, "unexpected format", http.StatusUnprocessableEntity)
+			return
+		}
+		wh := SharkfinWebhook{ID: "wh-" + itoaSeq(int64(len(s.webhooks)+1)), URL: req.URL, Format: req.Format}
+		if wh.Format == "" {
+			wh.Format = "legacy"
+		}
+		s.webhooks = append(s.webhooks, wh)
+		writeJSON(w, http.StatusOK, map[string]any{"id": wh.ID})
 	})
 
 	mux.HandleFunc("GET /api/v1/webhooks", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		urls := make([]string, len(s.webhooks))
-		copy(urls, s.webhooks)
-		s.mu.Unlock()
-		out := make([]map[string]any, len(urls))
-		for i, u := range urls {
-			out[i] = map[string]any{"id": "wh-" + itoaSeq(int64(i+1)), "url": u, "active": true}
+		defer s.mu.Unlock()
+		out := make([]map[string]any, len(s.webhooks))
+		for i, wh := range s.webhooks {
+			out[i] = map[string]any{"id": wh.ID, "url": wh.URL, "active": true}
+			if !s.oldWebhooks {
+				out[i]["format"] = wh.Format
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("PATCH /api/v1/webhooks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Format string `json:"format"`
+		}
+		err := json.NewDecoder(r.Body).Decode(&req)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.oldWebhooks {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err != nil || !validWebhookFormat(req.Format) {
+			http.Error(w, "format must be legacy or proto", http.StatusBadRequest)
+			return
+		}
+		for i := range s.webhooks {
+			if wh := &s.webhooks[i]; wh.ID == r.PathValue("id") {
+				wh.Format = req.Format
+				writeJSON(w, http.StatusOK, map[string]any{"id": wh.ID, "url": wh.URL, "active": true, "format": wh.Format})
+				return
+			}
+		}
+		http.NotFound(w, r)
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -487,6 +540,8 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 
 	return "http://" + ln.Addr().String(), func() { srv.Close() }
 }
+
+func validWebhookFormat(f string) bool { return f == "legacy" || f == "proto" }
 
 func itoaSeq(n int64) string {
 	// avoid strconv import here just to keep dependencies minimal

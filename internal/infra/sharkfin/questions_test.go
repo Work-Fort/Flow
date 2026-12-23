@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -167,27 +169,86 @@ func TestDownloadAttachmentFilenameFallback(t *testing.T) {
 	}
 }
 
-func TestEnsureWebhook(t *testing.T) {
-	registered := 0
-	list := `[{"id":"wh_old","url":"http://flow/v1/webhooks/sharkfin","active":false}]`
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/webhooks", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(list)) })
-	mux.HandleFunc("POST /api/v1/webhooks", func(w http.ResponseWriter, r *http.Request) {
-		registered++
-		w.WriteHeader(http.StatusCreated)
+// webhookServer fakes Sharkfin's webhook endpoints: list is what GET
+// returns, and calls records the other requests as "METHOD path body".
+type webhookServer struct {
+	list        string
+	postStatus  func(body string) int
+	patchStatus int
+	calls       []string
+}
+
+func (s *webhookServer) adapter(t *testing.T) *Adapter {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(s.list))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		s.calls = append(s.calls, r.Method+" "+r.URL.Path+" "+string(body))
+		if r.Method == http.MethodPatch {
+			w.WriteHeader(s.patchStatus)
+			return
+		}
+		status := http.StatusCreated
+		if s.postStatus != nil {
+			status = s.postStatus(string(body))
+		}
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"id":"wh_new"}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	a := NewWithConfig(Config{BaseURL: srv.URL})
-	ctx := context.Background()
-	// An inactive webhook with the URL does not count.
-	if id, created, err := a.EnsureWebhook(ctx, "http://flow/v1/webhooks/sharkfin"); err != nil || id != "wh_new" || !created || registered != 1 {
-		t.Fatalf("first = %q %v %v (%d)", id, created, err, registered)
+	}))
+	t.Cleanup(srv.Close)
+	return NewWithConfig(Config{BaseURL: srv.URL})
+}
+
+func TestEnsureWebhook(t *testing.T) {
+	const (
+		callback   = "http://flow/v1/webhooks/sharkfin"
+		withFormat = `POST /api/v1/webhooks {"format":"proto","url":"` + callback + `"}`
+		without    = `POST /api/v1/webhooks {"url":"` + callback + `"}`
+		patch      = `PATCH /api/v1/webhooks/wh_1 {"format":"proto"}`
+	)
+	kept := func(format string) string {
+		return `[{"id":"wh_other","url":"http://other","active":true,"format":"legacy"},{"id":"wh_1","url":"` + callback + `","active":true` + format + `}]`
 	}
-	list = `[{"id":"wh_other","url":"http://other","active":true},{"id":"wh_new","url":"http://flow/v1/webhooks/sharkfin","active":true}]`
-	if id, created, err := a.EnsureWebhook(ctx, "http://flow/v1/webhooks/sharkfin"); err != nil || id != "wh_new" || created || registered != 1 {
-		t.Fatalf("again = %q %v %v (%d)", id, created, err, registered)
+	refuseFormat := func(body string) int {
+		if strings.Contains(body, "format") {
+			return http.StatusUnprocessableEntity
+		}
+		return http.StatusCreated
+	}
+	for name, c := range map[string]struct {
+		srv     webhookServer
+		id      string
+		created bool
+		wantErr bool
+		calls   []string
+	}{
+		"created with format": {srv: webhookServer{list: `[]`}, id: "wh_new", created: true, calls: []string{withFormat}},
+		"inactive does not count": {srv: webhookServer{list: `[{"id":"wh_old","url":"` + callback + `","active":false,"format":"legacy"}]`},
+			id: "wh_new", created: true, calls: []string{withFormat}},
+		"old sharkfin refuses format on create": {srv: webhookServer{list: `[]`, postStatus: refuseFormat},
+			id: "wh_new", created: true, calls: []string{withFormat, without}},
+		"refused without format too": {srv: webhookServer{list: `[]`, postStatus: func(string) int { return http.StatusBadRequest }},
+			wantErr: true, calls: []string{withFormat, without}},
+		"outage is not retried": {srv: webhookServer{list: `[]`, postStatus: func(string) int { return http.StatusServiceUnavailable }},
+			wantErr: true, calls: []string{withFormat}},
+		"proto kept":                 {srv: webhookServer{list: kept(`,"format":"proto"`)}, id: "wh_1"},
+		"legacy switched":            {srv: webhookServer{list: kept(`,"format":"legacy"`), patchStatus: http.StatusOK}, id: "wh_1", calls: []string{patch}},
+		"no format switched":         {srv: webhookServer{list: kept(""), patchStatus: http.StatusNoContent}, id: "wh_1", calls: []string{patch}},
+		"old sharkfin without patch": {srv: webhookServer{list: kept(""), patchStatus: http.StatusMethodNotAllowed}, id: "wh_1", calls: []string{patch}},
+		"switch fails":               {srv: webhookServer{list: kept(`,"format":"legacy"`), patchStatus: http.StatusInternalServerError}, id: "wh_1", calls: []string{patch}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, created, err := c.srv.adapter(t).EnsureWebhook(context.Background(), callback)
+			if id != c.id || created != c.created || (err != nil) != c.wantErr {
+				t.Fatalf("EnsureWebhook = %q %v %v", id, created, err)
+			}
+			if !slices.Equal(c.srv.calls, c.calls) {
+				t.Fatalf("calls = %q, want %q", c.srv.calls, c.calls)
+			}
+		})
 	}
 }
 

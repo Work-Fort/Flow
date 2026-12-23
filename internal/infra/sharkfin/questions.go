@@ -164,8 +164,10 @@ func (c *restClient) resolve(ref string) (string, error) {
 }
 
 // EnsureWebhook registers callbackURL unless an active webhook of this
-// identity already has it, so restarts don't register it again. It returns
-// the webhook's ID and whether it registered one.
+// identity already has it, so restarts don't register it again. A kept
+// webhook in the legacy format is switched to proto; if that fails it is kept
+// as it is, since Flow reads both formats. It returns the webhook's ID and
+// whether it registered one.
 func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string, bool, error) {
 	whs, err := a.ListWebhooks(ctx)
 	if err != nil {
@@ -173,6 +175,13 @@ func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string
 	}
 	for _, wh := range whs {
 		if wh.Active && wh.URL == callbackURL {
+			if wh.Format == "" || wh.Format == webhookFormatLegacy {
+				if err := a.SetWebhookFormat(ctx, wh.ID, webhookFormatProto); err != nil {
+					log.Warn("sharkfin webhook stays in the legacy format", "id", wh.ID, "err", err)
+				} else {
+					log.Info("sharkfin webhook switched to the proto format", "id", wh.ID)
+				}
+			}
 			return wh.ID, false, nil
 		}
 	}
