@@ -131,6 +131,7 @@ func newActionEnv(t *testing.T, dir domain.PrincipalDirectory) *actionEnv {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	registerWorkItemSearchRoutes(api, store, svc, authz)
+	registerPreferenceRoutes(api, store, authz)
 	registerPrincipalRoutes(api, svc, authz)
 	registerWorkItemRoutes(api, store, svc, authz)
 	registerApprovalRoutes(api, store, svc, authz)
@@ -224,8 +225,7 @@ func TestSearchWorkItems_NeedsMyAction(t *testing.T) {
 	}
 
 	status, body := e.do(&annIdentity, http.MethodGet, "/v1/me/action-summary", "")
-	var sum actionSummary
-	if status != http.StatusOK || json.Unmarshal(body, &sum) != nil || sum != (actionSummary{AssignedCount: 2, ApprovalCount: 2, TotalCount: 3}) {
+	if status != http.StatusOK || !sameJSON(body, `{"assigned_count":2,"approval_count":2,"total_count":3}`) {
 		t.Errorf("summary = %d %s", status, body)
 	}
 	if status, _ := e.do(nil, http.MethodGet, "/v1/me/action-summary", ""); status != http.StatusForbidden {
@@ -461,8 +461,7 @@ func TestSearchWorkItems_CallerPrincipalAliases(t *testing.T) {
 		}
 	}
 	status, resp = e.do(&agent, http.MethodGet, "/v1/me/action-summary", "")
-	var sum actionSummary
-	if status != http.StatusOK || json.Unmarshal(resp, &sum) != nil || sum != (actionSummary{AssignedCount: 1, TotalCount: 1}) {
+	if status != http.StatusOK || !sameJSON(resp, `{"assigned_count":1,"approval_count":0,"total_count":1}`) {
 		t.Errorf("summary = %d %s", status, resp)
 	}
 }

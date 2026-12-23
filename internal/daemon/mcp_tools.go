@@ -835,4 +835,5 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	registerCommentTools(s, deps)
 	registerHoldTools(s, deps)
 	registerWorkerResourceTools(s, deps)
+	registerPreferenceTools(s, deps)
 }

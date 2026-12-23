@@ -74,6 +74,7 @@ func (s *Store) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 	}
 	if before != nil {
 		s.itemChanged(ctx, before, w)
+		s.dueChanged(before, w)
 	}
 	return nil
 }
@@ -82,7 +83,8 @@ func (s *Store) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 // updates its notifications.
 func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItemPatch) (*domain.WorkItem, error) {
 	var before *domain.WorkItem
-	if p != nil && (p.AssignedAgentID != nil || p.CurrentStepID != nil) {
+	moves := p != nil && (p.AssignedAgentID != nil || p.CurrentStepID != nil)
+	if moves || p != nil && (p.Fields != nil || p.FieldsPatch != nil) {
 		before, _ = s.Store.GetWorkItem(ctx, id)
 	}
 	after, err := s.Store.PatchWorkItem(ctx, id, p)
@@ -90,9 +92,31 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, err
 	}
 	if before != nil {
-		s.itemChanged(ctx, before, after)
+		if moves {
+			s.itemChanged(ctx, before, after)
+		}
+		s.dueChanged(before, after)
 	}
 	return after, nil
+}
+
+// SetBadgeDueWithin stores the window and refreshes the user's badges.
+func (s *Store) SetBadgeDueWithin(ctx context.Context, principal string, d *time.Duration) error {
+	if err := s.Store.SetBadgeDueWithin(ctx, principal, d); err != nil {
+		return err
+	}
+	s.hub.Publish(&domain.Notification{Kind: KindRefresh, RecipientPrincipal: domain.PreferencePrincipal(principal)})
+	return nil
+}
+
+// dueChanged refreshes the badges that depend on due times when the item's
+// changed, which notifies nobody.
+func (s *Store) dueChanged(before, after *domain.WorkItem) {
+	was, _ := domain.ItemDueAt(before.Fields)
+	is, _ := domain.ItemDueAt(after.Fields)
+	if !was.Equal(is) {
+		s.hub.Publish(&domain.Notification{Kind: KindRefresh, WorkItemID: after.ID})
+	}
 }
 
 // RecordApproval records a and dismisses the item for the approver.
