@@ -2,11 +2,15 @@
 package autoswitch
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/log"
 )
 
 var t0 = time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
@@ -238,5 +242,95 @@ func TestOnPoolsSeesEveryRead(t *testing.T) {
 	s.Pass(context.Background())
 	if reads != 2 {
 		t.Fatalf("reads = %d, want 2: also while a rollout runs, not when Allot fails", reads)
+	}
+}
+
+// offList is the Tuesday case after the reset, with flow-lead moved by hand to
+// chatgpt-work, which isn't on its list.
+func offList(p Pool) (*Service, *fakeHive, *fakeWaker, *fakePoster) {
+	pools, s, hive, w, post := tuesday(t0.Add(2 * time.Minute))
+	p.Account = "chatgpt-work"
+	s.cfg.Pools = &fakePools{pools: append(pools, p)}
+	hive.agents = hive.agents[:1]
+	hive.agents[0].Account, hive.agents[0].OffList = "chatgpt-work", true
+	return s, hive, w, post
+}
+
+func TestOffListAgentStaysOnAUsableAccount(t *testing.T) {
+	soon, now := at(20*time.Minute), t0.Add(2*time.Minute)
+	for name, p := range map[string]Pool{
+		"quota left":             {Fresh: true, Known: true, Remaining: 40, ReadAt: now},
+		"little left":            {Fresh: true, Known: true, Remaining: 3, ReadAt: now},
+		"unknown quota":          {Fresh: true, ReadAt: now},
+		"exhausted, resets soon": {Fresh: true, Known: true, BackAt: soon, ReadAt: now},
+		"refused, back soon":     {Fresh: true, Known: true, Refused: true, BackAt: soon, ReadAt: now},
+		"old reading, no reset":  {Known: true, ReadAt: now.Add(-30 * time.Hour)},
+		"exhausted, has reset":   {Known: true, BackAt: at(0), ReadAt: now.Add(-30 * time.Hour)},
+	} {
+		for _, mode := range []string{ModeOn, ModeDryRun} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var logs bytes.Buffer
+				log.SetOutput(&logs)
+				defer log.SetOutput(os.Stderr)
+				s, hive, w, post := offList(p)
+				s.cfg.Mode = mode
+				s.Pass(context.Background())
+				s.Pass(context.Background())
+				if len(hive.calls) != 0 || len(w.woken) != 0 || len(post.lines) != 0 {
+					t.Fatalf("calls = %+v, woken = %v, lines = %v", hive.calls, w.woken, post.lines)
+				}
+				if n := strings.Count(logs.String(), "off list, left in place"); n != 2 || !strings.Contains(logs.String(), "flow-lead") {
+					t.Fatalf("logged %d times, want once per pass: %s", n, logs.String())
+				}
+			})
+		}
+	}
+}
+
+func TestOffListAgentLeavesADeadAccount(t *testing.T) {
+	now := t0.Add(2 * time.Minute)
+	for name, tc := range map[string]struct {
+		pool Pool
+		why  string
+	}{
+		"exhausted":              {Pool{Fresh: true, Known: true, ReadAt: now}, "it is exhausted"},
+		"exhausted, old reading": {Pool{Known: true, BackAt: at(9 * time.Hour), ReadAt: now.Add(-9 * time.Hour)}, "it is exhausted"},
+		"refused":                {Pool{Fresh: true, Known: true, Refused: true, BackAt: at(5 * time.Hour), ReadAt: now}, "its requests are refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			why := "moved off `chatgpt-work`, which a person chose, because " + tc.why
+			s, hive, w, post := offList(tc.pool)
+			ctx := context.Background()
+			s.Pass(ctx)
+			if len(hive.calls) != 1 || hive.calls[0] != (switchCall{"claude-work", "claude-opus-5-5", "a1"}) || len(post.lines) != 0 {
+				t.Fatalf("calls = %+v, lines = %v", hive.calls, post.lines)
+			}
+			hive.finished["rol_claude-work"] = true
+			hive.agents[0].Account, hive.agents[0].OffList = "claude-work", false
+			s.Pass(ctx)
+			if len(post.lines) != 1 || !strings.Contains(post.lines[0], "flow-lead") || !strings.Contains(post.lines[0], why) {
+				t.Fatalf("lines = %v", post.lines)
+			}
+			if len(w.woken) != 1 || !strings.Contains(w.woken[0], why) || strings.Contains(w.woken[0], "quota again") {
+				t.Fatalf("woken = %v", w.woken)
+			}
+
+			s, hive, _, post = offList(tc.pool)
+			s.cfg.Mode = ModeDryRun
+			s.Pass(ctx)
+			if len(hive.calls) != 0 || len(post.lines) != 1 || !strings.Contains(post.lines[0], why) {
+				t.Fatalf("dry run: calls = %+v, lines = %v", hive.calls, post.lines)
+			}
+		})
+	}
+}
+
+// Without off_list (an older Hive) an agent outside its list moves as before.
+func TestMissingOffListIsUnchanged(t *testing.T) {
+	s, hive, _, post := offList(Pool{Fresh: true, Known: true, Remaining: 40, ReadAt: t0})
+	hive.agents[0].OffList = false
+	s.Pass(context.Background())
+	if len(hive.calls) != 1 || hive.calls[0].account != "claude-work" || len(post.lines) != 0 {
+		t.Fatalf("calls = %+v, lines = %v", hive.calls, post.lines)
 	}
 }

@@ -9,6 +9,10 @@
 // every pass. An account counts as usable when its reading is fresh and has at
 // least MinPercent left, or when its window has reset since that reading: a
 // paused account is not read again until someone uses it (#hive#848).
+//
+// An agent that a person moved to an account outside its list (Hive's
+// off_list) stays there, unless that account is exhausted or refused and
+// doesn't come back soon (#workfort#2983).
 package autoswitch
 
 import (
@@ -41,6 +45,9 @@ func ParseMode(s string) (string, error) {
 	}
 }
 
+// EmptyBelow is the percent left under which a window counts as used up.
+const EmptyBelow = 1.0
+
 // Pool is what Allot says of one account.
 type Pool struct {
 	Provider string
@@ -48,6 +55,13 @@ type Pool struct {
 	Fresh    bool
 	// Remaining is the percent left in the account's tightest window.
 	Remaining float64
+	// Known is false when Allot can't tell how much is left. Remaining is 0
+	// then, which doesn't mean the account is exhausted.
+	Known bool
+	// Refused is true while the provider refuses the account's requests.
+	Refused bool
+	// BackAt is when a refused or exhausted account works again, if known.
+	BackAt *time.Time
 	// ReadAt is when the reading was taken.
 	ReadAt time.Time
 	// ResetsAt is the reset of the primary window, if it is running.
@@ -70,6 +84,9 @@ type Agent struct {
 	Accounts []Choice
 	// Switching is true while a rollout is switching the agent.
 	Switching bool
+	// OffList is true when Account isn't one of Accounts: a person moved the
+	// agent there.
+	OffList bool
 }
 
 // Choice is one listed account. Usable is false when Hive can't switch the
@@ -115,8 +132,11 @@ type Config struct {
 	MinPercent float64
 	// MaxTries is how often one switch is tried per reset.
 	MaxTries int
-	Interval time.Duration
-	Now      func() time.Time
+	// ResetSoon is how close the reset of a dead account must be for an agent
+	// outside its list to wait for it.
+	ResetSoon time.Duration
+	Interval  time.Duration
+	Now       func() time.Time
 	// Held reports whether an agent has an open hold. A held agent is
 	// neither switched nor woken. Optional.
 	Held func(ctx context.Context, agentID string) bool
@@ -147,6 +167,9 @@ type rollout struct {
 	account string
 	// agents are the switched agents with their try keys.
 	agents map[string]string
+	// off says, for the agents that were outside their list, what they were
+	// moved off and why.
+	off map[string]string
 }
 
 // New builds a Service; it fills in defaults.
@@ -156,6 +179,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.MaxTries <= 0 {
 		cfg.MaxTries = 3
+	}
+	if cfg.ResetSoon <= 0 {
+		cfg.ResetSoon = 30 * time.Minute
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 2 * time.Minute
@@ -212,6 +238,24 @@ func (s *Service) Target(a Agent, pools map[string]Pool, now time.Time) (Choice,
 	return Choice{}, "", false
 }
 
+// dead returns why nobody can work on p, or "" when they can, when Allot can't
+// tell, or when p is back within ResetSoon.
+func (s *Service) dead(p Pool, now time.Time) string {
+	if p.BackAt != nil && !p.BackAt.After(now.Add(s.cfg.ResetSoon)) {
+		return ""
+	}
+	switch {
+	case p.Refused:
+		return "its requests are refused"
+	// An old reading still counts while the reset is ahead: quota doesn't come
+	// back before it.
+	case p.Known && p.Remaining < EmptyBelow && (p.Fresh || p.BackAt != nil):
+		return "it is exhausted"
+	default:
+		return ""
+	}
+}
+
 type group struct{ account, model string }
 
 // Pass finishes the running rollout, then starts the next one if any agent
@@ -257,9 +301,19 @@ func (s *Service) Pass(ctx context.Context) {
 	now := s.cfg.Now()
 	groups := map[group][]string{}
 	keys := map[string]string{}
+	off := map[string]string{}
 	var order []group
 	for _, a := range agents {
 		c, key, ok := s.Target(a, pools, now)
+		var why string
+		if a.OffList {
+			why = s.dead(pools[a.Account], now)
+			if why == "" || !ok {
+				log.Info("auto switch: off list, left in place", "agent", agentName(a), "account", a.Account, "unusable", why)
+				continue
+			}
+			why = fmt.Sprintf("moved off `%s`, which a person chose, because %s", a.Account, why)
+		}
 		if !ok || c.Account == a.Account || a.Switching || s.held(ctx, a.ID) {
 			continue
 		}
@@ -271,7 +325,11 @@ func (s *Service) Pass(ctx context.Context) {
 			continue
 		}
 		if s.cfg.Mode == ModeDryRun {
-			s.tellOnce(ctx, "dry|"+tk, fmt.Sprintf("Auto switch (dry run): would switch %s from `%s` to `%s`.", agentName(a), a.Account, c.Account))
+			line := fmt.Sprintf("Auto switch (dry run): would switch %s from `%s` to `%s`", agentName(a), a.Account, c.Account)
+			if why != "" {
+				line += " (" + why + ")"
+			}
+			s.tellOnce(ctx, "dry|"+tk, line+".")
 			continue
 		}
 		g := group{c.Account, c.Model}
@@ -280,6 +338,9 @@ func (s *Service) Pass(ctx context.Context) {
 		}
 		groups[g] = append(groups[g], a.ID)
 		keys[a.ID] = tk
+		if why != "" {
+			off[a.ID] = why
+		}
 	}
 	if len(order) == 0 {
 		return
@@ -298,9 +359,12 @@ func (s *Service) Pass(ctx context.Context) {
 		return
 	}
 	log.Info("auto switch: rollout started", "rollout", id, "account", g.account, "model", g.model, "agents", ids)
-	r := &rollout{id: id, account: g.account, agents: map[string]string{}}
+	r := &rollout{id: id, account: g.account, agents: map[string]string{}, off: map[string]string{}}
 	for _, a := range ids {
 		r.agents[a] = keys[a]
+		if why := off[a]; why != "" {
+			r.off[a] = why
+		}
 	}
 	s.mu.Lock()
 	s.run = r
@@ -313,21 +377,26 @@ func (s *Service) settle(ctx context.Context, run *rollout, agents []Agent) {
 	s.mu.Lock()
 	s.run = nil
 	s.mu.Unlock()
-	now := map[string]string{}
+	now, names := map[string]string{}, map[string]string{}
 	for _, a := range agents {
-		now[a.ID] = a.Account
+		now[a.ID], names[a.ID] = a.Account, agentName(a)
 	}
 	for id, tk := range run.agents {
 		if now[id] != run.account {
 			s.failed(ctx, id, run.account, tk, "rollout "+run.id+" didn't move it")
 			continue
 		}
+		because := "it has quota again"
+		if why := run.off[id]; why != "" {
+			because = "you were " + why
+			s.post(ctx, fmt.Sprintf("Auto switch: switched %s to `%s`: %s.", names[id], run.account, why))
+		}
 		if s.held(ctx, id) {
 			log.Info("auto switch: switched, but the agent is held; not woken", "agent", id)
 			continue
 		}
-		prompt := fmt.Sprintf("Flow switched your account to %s because it has quota again (%s). Read your Hive handoff and continue with your work.",
-			run.account, s.cfg.Now().UTC().Format(time.RFC3339))
+		prompt := fmt.Sprintf("Flow switched your account to %s because %s (%s). Read your Hive handoff and continue with your work.",
+			run.account, because, s.cfg.Now().UTC().Format(time.RFC3339))
 		if err := s.cfg.Waker.Wake(ctx, id, "auto-switch", prompt); err != nil {
 			log.Warn("auto switch: switched, but the wake failed", "agent", id, "err", err)
 			continue
@@ -357,6 +426,10 @@ func (s *Service) tellOnce(ctx context.Context, key, content string) {
 	}
 	s.told[key] = true
 	s.mu.Unlock()
+	s.post(ctx, content)
+}
+
+func (s *Service) post(ctx context.Context, content string) {
 	log.Info(content)
 	if s.cfg.Poster == nil {
 		return

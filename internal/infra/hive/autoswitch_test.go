@@ -22,7 +22,8 @@ func TestAutoSwitchClient(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == hive.AutoSwitchAgentsPath:
 			_, _ = io.WriteString(w, `{"agents":[{"id":"agt_1","name":"flow-lead","account":"claude-personal","model":"claude-opus-5-5","switching":false,
-"accounts":[{"account":"claude-work","model":"claude-opus-5-5","usable":false},{"account":"claude-personal"}]}]}`)
+"accounts":[{"account":"claude-work","model":"claude-opus-5-5","usable":false},{"account":"claude-personal"}]},
+{"id":"agt_2","account":"chatgpt-work","off_list":true,"accounts":[{"account":"claude-work"}]}]}`)
 		case r.Method == http.MethodPost && r.URL.Path == hive.AutoSwitchPath:
 			b, _ := io.ReadAll(r.Body)
 			body = string(b)
@@ -46,8 +47,11 @@ func TestAutoSwitchClient(t *testing.T) {
 	}
 	ctx := context.Background()
 	agents, err := c.ListAutoSwitchAgents(ctx)
-	if err != nil || len(agents) != 1 {
+	if err != nil || len(agents) != 2 {
 		t.Fatalf("agents = %+v, %v", agents, err)
+	}
+	if agents[0].OffList || !agents[1].OffList {
+		t.Errorf("off list = %v, %v; want false when the field is missing, then true", agents[0].OffList, agents[1].OffList)
 	}
 	a := agents[0]
 	if a.ID != "agt_1" || a.Account != "claude-personal" || len(a.Accounts) != 2 || a.Accounts[0].Usable || !a.Accounts[1].Usable {

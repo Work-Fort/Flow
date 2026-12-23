@@ -18,6 +18,8 @@ const pools = `{"at":1797809994014,"freshForSeconds":21600,"pools":[
 {"account":"claude-work","ageSeconds":90000,"fresh":false,"headroom":0,"id":"claude-claude-work","provider":"claude","stale":true,"tightest":"weekly","updatedAt":1797809626000,
  "windows":[{"primary":false,"resetsAt":null},{"primary":true,"resetsAt":1797998400000,"remaining":0}]},
 {"account":"claude-personal","fresh":true,"headroom":30,"provider":"claude","updatedAt":1797809626000,"windows":[{"primary":true,"resetsAt":null}]},
+{"account":"chatgpt-work","fresh":true,"headroom":null,"limited":false,"provider":"openai-chatgpt","updatedAt":1797809626000,"windows":[{"primary":true,"remaining":null,"resetsAt":null}]},
+{"account":"chatgpt-dead","fresh":true,"headroom":0,"limited":true,"retryAt":1797998400000,"provider":"openai-chatgpt","updatedAt":1797809626000,"windows":[]},
 {"account":"","fresh":true}]}`
 
 func TestPools(t *testing.T) {
@@ -36,7 +38,7 @@ func TestPools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 {
+	if len(got) != 4 {
 		t.Fatalf("pools = %+v", got)
 	}
 	w := got[0]
@@ -46,6 +48,15 @@ func TestPools(t *testing.T) {
 	}
 	if p := got[1]; p.Account != "claude-personal" || !p.Fresh || p.Remaining != 30 || p.ResetsAt != nil {
 		t.Errorf("claude-personal = %+v", p)
+	}
+	if !w.Known || w.Refused || w.BackAt == nil || !w.BackAt.Equal(*w.ResetsAt) {
+		t.Errorf("claude-work = %+v, want exhausted until its reset", w)
+	}
+	if p := got[2]; p.Known || p.Refused || p.BackAt != nil {
+		t.Errorf("chatgpt-work = %+v, want unknown, not exhausted", p)
+	}
+	if p := got[3]; !p.Refused || p.BackAt == nil || !p.BackAt.Equal(time.UnixMilli(1797998400000)) {
+		t.Errorf("chatgpt-dead = %+v, want refused until retryAt", p)
 	}
 }
 
