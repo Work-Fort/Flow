@@ -416,6 +416,11 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err != nil {
 		return nil, err
 	}
+	if transitionHasAction(tmpl, tr.ID, actionRequireCommits) {
+		if err := checkSquashTitle(tmpl, inst, w); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor, principal: req.Caller}); err != nil {
 		return nil, err
 	}

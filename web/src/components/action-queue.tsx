@@ -11,6 +11,7 @@ import { formatDateTime, formatShortDateTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { priorityColor } from '../lib/item-columns';
+import { parseTags } from '../lib/tags';
 import {
   ACTION_KINDS,
   actionBadge,
@@ -241,6 +242,14 @@ export function ActionQueue(props: Props) {
         <FacetSelect facet="instance_id" label="Workflow filter" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
         <FacetSelect facet="template_id" label="Template filter" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
         <FacetSelect facet="priority" label="Priority filter" allLabel="Any priority" value={props.filters.priority} options={plain(PRIORITIES)} onChange={(v) => setFilter('priority', v)} />
+        <void-input
+          size="sm"
+          aria-label="Tag filter"
+          placeholder="Tags, all of"
+          data-filter="tag"
+          value={props.filters.tag ?? ''}
+          ref={listen('void-change', (e: Event) => setFilter('tag', parseTags(eventValue(e)).join(',')))}
+        ></void-input>
         <FacetSelect facet="state" label="State filter" allLabel={props.mode === 'needs' ? 'Open (default)' : 'Any state'} value={props.filters.state} options={plain(STATES)} onChange={(v) => setFilter('state', v)} />
         <Show when={props.mode === 'needs'}>
           <FacetSelect facet="action_kind" label="Action type filter" allLabel="Any action" value={props.filters.action_kind} options={ACTION_KINDS} onChange={(v) => setFilter('action_kind', v)} />

@@ -1,5 +1,5 @@
 -- +goose Up
--- 053_build_owner.sql: which authenticated principal caused a transition, who
+-- 055_build_owner.sql: which authenticated principal caused a transition, who
 -- had Flow merge an item's pull request, and the owner Flow named on a Nexus
 -- job with an output sink.
 ALTER TABLE transition_history ADD COLUMN principal_kind TEXT NOT NULL DEFAULT '';

@@ -16,13 +16,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 const milestoneColumns = `id, key, name, description, scope_type, scope_id, status, position, target_date, completed_at, created_at, updated_at`
 
 // workItemColumns is every work_items column a domain.WorkItem holds, in the
 // order scanWorkItem reads them. Prefix with "w." through workItemColumnsW.
-const workItemColumns = `id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, milestone_id, bucket, rank, created_at, updated_at`
+const workItemColumns = `id, instance_id, title, description, current_step_id, assigned_agent_id, priority, fields, approved_commit, tags, milestone_id, bucket, rank, created_at, updated_at`
 
 var workItemColumnsW = "w." + strings.ReplaceAll(workItemColumns, ", ", ", w.")
 
@@ -50,6 +51,19 @@ func (n nullStr) Scan(src any) error {
 	return nil
 }
 
+// tagsColumn scans the tags column, a JSON array of strings.
+type tagsColumn struct{ p *[]string }
+
+func (c tagsColumn) Scan(src any) error {
+	var text string
+	if err := (nullStr{&text}).Scan(src); err != nil {
+		return err
+	}
+	tags, err := sqlquery.DecodeTags(text)
+	*c.p = tags
+	return err
+}
+
 // orNull stores "" as SQL NULL.
 func orNull(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: s != ""}
@@ -61,7 +75,7 @@ func scanWorkItem(row rowScanner, extra ...any) (*domain.WorkItem, error) {
 	var w domain.WorkItem
 	var fieldsStr string
 	dest := []any{&w.ID, &w.InstanceID, &w.Title, &w.Description, &w.CurrentStepID, &w.AssignedAgentID, &w.Priority,
-		&fieldsStr, &w.ApprovedCommit, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt}
+		&fieldsStr, &w.ApprovedCommit, tagsColumn{&w.Tags}, nullStr{&w.MilestoneID}, &w.Bucket, &w.Rank, &w.CreatedAt, &w.UpdatedAt}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -644,6 +658,9 @@ func (s *Store) ListWorkItemsStacked(ctx context.Context, f domain.WorkItemFilte
 	}
 	if f.Bucket != "" {
 		add(`w.bucket = ?`, string(f.Bucket))
+	}
+	for _, tag := range f.Tags {
+		add(`w.`+sqlquery.HasTag, sqlquery.TagPattern(tag))
 	}
 	switch f.Horizon {
 	case domain.HorizonActive:

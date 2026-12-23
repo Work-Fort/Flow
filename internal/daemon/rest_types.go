@@ -194,6 +194,7 @@ type instanceResponse struct {
 	AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	TagCounts          *[]domain.TagCount    `json:"tag_counts,omitempty" doc:"Tags in use on the instance's items, closed ones included, with how many items have each, the most used first (GET /v1/instances/{id} only; needs work_item:read)"`
 	Warnings           []string              `json:"warnings,omitempty" doc:"Problems with the instance's setup, such as gate steps without a lead (not in lists)"`
 }
 
@@ -277,6 +278,7 @@ type workItemResponse struct {
 	Priority        string                 `json:"priority"`
 	Fields          json.RawMessage        `json:"fields,omitempty"`
 	ApprovedCommit  string                 `json:"approved_commit,omitempty" doc:"The only pull request head Flow may merge (read-only; set by approval)"`
+	Tags            []string               `json:"tags,omitempty" doc:"Tags, sorted; left out when there are none"`
 	ExternalLinks   []externalLinkResponse `json:"external_links,omitempty"`
 	MilestoneID     string                 `json:"milestone_id,omitempty" doc:"Milestone the item is planned in; empty when unassigned"`
 	Bucket          string                 `json:"bucket" doc:"backlog or icebox" enum:"backlog,icebox"`
@@ -338,6 +340,8 @@ type ListWorkItemsInput struct {
 	StepID   string `query:"step_id" doc:"Filter by step ID"`
 	AgentID  string `query:"agent_id" doc:"Filter by agent ID"`
 	Priority string `query:"priority" doc:"Filter by priority"`
+	// Tag is repeated or comma-separated.
+	Tag []string `query:"tag,explode" doc:"Only items with this tag; several (repeated or comma-separated) mean all of them"`
 	// Planning filters; items come in the default stack order: active
 	// milestones by position, the active cutline, planned milestones by
 	// position, unassigned backlog, icebox; then by rank.
@@ -360,6 +364,7 @@ type CreateWorkItemInput struct {
 		Rank            *int64          `json:"rank,omitempty" doc:"Explicit rank; default: last in its milestone and bucket"`
 		BeforeItemID    string          `json:"before_item_id,omitempty" doc:"Place right before this item of the same milestone and bucket"`
 		AfterItemID     string          `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
+		Tags            []string        `json:"tags,omitempty" doc:"Tags, at most 10: 1 to 32 letters, digits or hyphens each; stored in lowercase"`
 		DependsOn       []string        `json:"depends_on,omitempty" doc:"IDs of the work items this one waits for; each becomes a blocked_by link. Needs work_item:read on them. A depends_on key in fields is taken the same way and not stored."`
 	}
 }
@@ -383,6 +388,9 @@ type PatchWorkItemInput struct {
 		AfterItemID       string     `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
 		DependsOn         []string   `json:"depends_on,omitempty" doc:"IDs of work items to add as dependencies (blocked_by links); those the item has stay. Needs work_item:read on them. A depends_on key in fields or fields_patch is taken the same way and not stored."`
 		RemoveDependsOn   []string   `json:"remove_depends_on,omitempty" doc:"IDs of work items to remove as dependencies; 422 if the item does not depend on one"`
+		Tags              *[]string  `json:"tags,omitempty" doc:"Replaces all tags; [] removes them. Not with add_tags or remove_tags."`
+		AddTags           []string   `json:"add_tags,omitempty" doc:"Tags to add; an item has at most 10, each 1 to 32 letters, digits or hyphens, stored in lowercase"`
+		RemoveTags        []string   `json:"remove_tags,omitempty" doc:"Tags to remove; one the item doesn't have is ignored"`
 	}
 }
 

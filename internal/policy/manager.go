@@ -16,6 +16,8 @@ import (
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
 
+	policyv1 "github.com/Work-Fort/Proto/gen/go/workfort/policy/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -50,6 +52,7 @@ const (
 type Store interface {
 	domain.PolicyStore
 	GetProject(ctx context.Context, id string) (*domain.Project, error)
+	GetProjectByName(ctx context.Context, name string) (*domain.Project, error)
 	GetInstance(ctx context.Context, id string) (*domain.WorkflowInstance, error)
 	GetInstanceByKey(ctx context.Context, key string) (*domain.WorkflowInstance, error)
 	RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error
@@ -222,13 +225,9 @@ func (m *Manager) ResolveInstances(ctx context.Context, p *Policy) (*Policy, err
 		r := &out.Flow[i]
 		var refs []string
 		for _, ref := range r.Instances {
-			if !domain.LooksLikeInstanceID(ref) {
-				inst, err := m.store.GetInstanceByKey(ctx, ref)
-				if err == nil {
-					ref = inst.ID
-				} else if !errors.Is(err, domain.ErrNotFound) {
-					return nil, fmt.Errorf("look up instance %s: %w", ref, err)
-				}
+			ref, err := m.instanceID(ctx, ref)
+			if err != nil {
+				return nil, err
 			}
 			// A rule can name one instance by both its ID and its key.
 			if !slices.Contains(refs, ref) {
@@ -238,6 +237,22 @@ func (m *Manager) ResolveInstances(ctx context.Context, p *Policy) (*Policy, err
 		r.Instances = refs
 	}
 	return out, nil
+}
+
+// instanceID returns the ID of the instance that ref names, or ref if there is
+// none.
+func (m *Manager) instanceID(ctx context.Context, ref string) (string, error) {
+	if domain.LooksLikeInstanceID(ref) {
+		return ref, nil
+	}
+	inst, err := m.store.GetInstanceByKey(ctx, ref)
+	if errors.Is(err, domain.ErrNotFound) {
+		return ref, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("look up instance %s: %w", ref, err)
+	}
+	return inst.ID, nil
 }
 
 // unknownTargets describes the projects and instances that p names and that
@@ -307,67 +322,90 @@ func (m *Manager) Snapshot() Snapshot {
 	return Snapshot{Policy: m.Current(), Source: SourceEmpty}
 }
 
+// writeKind says who may make a write and what is checked.
+type writeKind int
+
+const (
+	// writeWhole replaces the whole policy and requires policy:super_admin.
+	writeWhole writeKind = iota
+	// writeEdit changes the database policy and requires policy:operate.
+	writeEdit
+	// writeShared is a write of the shared policy API: it requires
+	// policy:operate and runs the tests in the document.
+	writeShared
+)
+
 // Replace swaps in a whole document (PUT and import). Requires
-// policy:super_admin. It is the only write allowed while the file is active.
+// policy:super_admin. While the file is active, only a super admin may write,
+// with this or SaveDraft.
 func (m *Manager) Replace(ctx context.Context, c Change, next *Policy) (*domain.PolicyRevision, error) {
-	return m.apply(ctx, c, true, func(*Policy) (*Policy, error) { return next.Clone(), nil })
+	return saved(m.apply(ctx, c, writeWhole, func(*Policy) (*proposal, error) { return propose(next), nil }))
 }
 
 // Rollback re-commits an earlier revision as the newest one. Requires
 // policy:super_admin.
 func (m *Manager) Rollback(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, error) {
 	c.Source = RevisionRollback
-	return m.apply(ctx, c, true, func(*Policy) (*Policy, error) {
+	return saved(m.apply(ctx, c, writeWhole, func(*Policy) (*proposal, error) {
 		rev, err := m.store.GetPolicyRevision(ctx, revision)
 		if err != nil {
 			return nil, err
 		}
-		return FromRevision(rev)
-	})
+		p, err := FromRevision(rev)
+		if err != nil {
+			return nil, err
+		}
+		pr := propose(p)
+		pr.rolledBackFrom = &rev.Revision
+		return pr, nil
+	}))
 }
 
 // Mutate edits a copy of the database policy. Requires policy:operate, and
 // callers without policy:super_admin are limited by ValidateDelegatedChange.
 func (m *Manager) Mutate(ctx context.Context, c Change, edit func(*Policy) error) (*domain.PolicyRevision, error) {
-	return m.apply(ctx, c, false, func(before *Policy) (*Policy, error) {
+	return saved(m.apply(ctx, c, writeEdit, func(before *Policy) (*proposal, error) {
 		next := before.Clone()
 		if err := edit(next); err != nil {
 			return nil, err
 		}
-		return next, nil
-	})
+		next.source = nil // edit it instead
+		return propose(next), nil
+	}))
 }
 
-func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build func(*Policy) (*Policy, error)) (*domain.PolicyRevision, error) {
+// apply saves what build proposes. If the report is not valid, nothing is saved
+// and the revision is nil.
+func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build func(before *Policy) (*proposal, error)) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	// Authorize and diff against the stored revision, then append on top of
 	// exactly that revision.
 	if err := m.load(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	snap := m.Snapshot()
 	before := snap.Policy
 	super := c.Caller.Offline
 	if !c.Caller.Offline {
 		if before == nil {
-			return nil, fmt.Errorf("%w: no policy is active; set --bootstrap-admin or run `flow admin policy import`", domain.ErrInvalidState)
+			return nil, nil, fmt.Errorf("%w: no policy is active; set --bootstrap-admin or run `flow admin policy import`", domain.ErrInvalidState)
 		}
 		super = m.can(before, c.Caller, CapPolicySuperAdmin)
 		need := CapPolicyOperate
-		if fullDocument {
+		if kind == writeWhole {
 			need = CapPolicySuperAdmin
 		}
-		if !super && (fullDocument || !m.can(before, c.Caller, CapPolicyOperate)) {
-			return nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
+		if !super && (kind == writeWhole || !m.can(before, c.Caller, CapPolicyOperate)) {
+			return nil, nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
 		}
 	}
-	if !fullDocument && snap.Source == SourceFile {
-		return nil, fmt.Errorf("%w: policy is served from --policy-file; run `flow policy import` first", domain.ErrInvalidState)
+	if kind == writeEdit && snap.Source == SourceFile {
+		return nil, nil, fmt.Errorf("%w: policy is served from --policy-file; run `flow policy import` first", domain.ErrInvalidState)
 	}
 	if c.Expected != nil && *c.Expected != snap.Revision {
-		return nil, fmt.Errorf("%w: policy revision conflict (expected %d, latest %d)", domain.ErrInvalidState, *c.Expected, snap.Revision)
+		return nil, nil, fmt.Errorf("%w: policy revision conflict (expected %d, latest %d)", domain.ErrInvalidState, *c.Expected, snap.Revision)
 	}
 	if before == nil {
 		before = &Policy{}
@@ -376,42 +414,64 @@ func (m *Manager) apply(ctx context.Context, c Change, fullDocument bool, build 
 	// would count as a change that a delegated operator may not make.
 	before, err := m.ResolveInstances(ctx, before)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	next, err := build(before)
+	pr, err := build(before)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	next.normalize()
-	if err := next.ValidateForWrite(); err != nil {
-		return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	report, err := m.review(ctx, before, pr, kind == writeShared)
+	if err != nil {
+		return nil, nil, err
 	}
-	if next, err = m.ResolveInstances(ctx, next); err != nil {
-		return nil, err
-	}
-	if !super {
-		if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
-			return nil, err
+	next := pr.policy
+	if pr.ready && !super {
+		check := ValidateDelegatedChange(before, next, m.bootstrap)
+		if kind == writeShared {
+			check = m.checkDelegated(snap.Source, before, next)
 		}
+		if err := check; err != nil {
+			return nil, nil, err
+		}
+	}
+	if !report.GetValid() {
+		return nil, report, nil
 	}
 
 	groupsJSON, rulesJSON, sum, err := encode(next)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rev, err := m.store.AppendPolicyRevision(ctx, snap.Revision, &domain.PolicyRevision{
 		GroupsJSON: groupsJSON, RulesJSON: rulesJSON, Source: c.Source,
 		Actor: c.Caller.Name, Comment: c.Comment, SHA256: sum,
+		Document: string(next.source), RolledBackFrom: pr.rolledBackFrom,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m.db.Store(&dbState{policy: next, revision: rev.Revision, sha: rev.SHA256})
 	m.audit(ctx, rev, snap.Revision)
 	next.logWildcards(fmt.Sprintf("policy revision %d", rev.Revision))
 	m.logUnknownProjects(ctx, next, fmt.Sprintf("policy revision %d", rev.Revision))
-	return rev, nil
+	return rev, report, nil
+}
+
+// checkDelegated returns why a caller with only policy:operate may not replace
+// before, which came from source, with next through the shared policy API. It is
+// stricter than ValidateDelegatedChange, which /v1/policy uses alone.
+func (m *Manager) checkDelegated(source string, before, next *Policy) error {
+	if source == SourceFile {
+		return fmt.Errorf("%w: only %s may replace a policy that is served from --policy-file", domain.ErrPermissionDenied, CapPolicySuperAdmin)
+	}
+	if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
+		return err
+	}
+	if err := samePrivileged(before, next); err != nil {
+		return err
+	}
+	return sameOtherKeys(before, next)
 }
 
 func (m *Manager) can(p *Policy, c Caller, capability string) bool {
@@ -447,8 +507,12 @@ func FirstRevision(p *Policy, source, actor, comment string) (*domain.PolicyRevi
 	if err != nil {
 		return nil, nil, err
 	}
+	document, _, err := updateSource(next.source, next, modeledKeys)
+	if err != nil {
+		return nil, nil, err
+	}
 	rev := &domain.PolicyRevision{
-		Revision: 1, GroupsJSON: groupsJSON, RulesJSON: rulesJSON,
+		Revision: 1, Document: string(document), GroupsJSON: groupsJSON, RulesJSON: rulesJSON,
 		Source: source, Actor: actor, Comment: comment, SHA256: sum,
 	}
 	e, err := revisionEvent(rev, 0)
@@ -488,6 +552,8 @@ func (p *Policy) Clone() *Policy {
 		r.Capabilities = slices.Clone(r.Capabilities)
 		out.Flow = append(out.Flow, r)
 	}
+	// Never changed in place.
+	out.source, out.tests, out.testIssues = p.source, p.tests, p.testIssues
 	return out
 }
 
@@ -533,6 +599,10 @@ func FromRevision(rev *domain.PolicyRevision) (*Policy, error) {
 	p, err := Parse(doc)
 	if err != nil {
 		return nil, fmt.Errorf("decode policy revision %d: %w", rev.Revision, err)
+	}
+	p.source, p.tests, p.testIssues = nil, nil, nil
+	if rev.Document != "" {
+		p.setSource([]byte(rev.Document))
 	}
 	return p, nil
 }

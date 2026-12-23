@@ -27,6 +27,8 @@ export interface WorkItem {
   assigned_agent_id?: string;
   priority: string;
   fields?: Record<string, unknown> | null;
+  /** Sorted; absent when there are none. */
+  tags?: string[];
   external_links?: ExternalLink[];
   /** The only PR head Flow may merge (read-only; set by approval). */
   approved_commit?: string;
@@ -77,6 +79,7 @@ export interface CreateWorkItemBody extends PlacementBody {
   description?: string;
   priority?: Priority;
   assigned_agent_id?: string;
+  tags?: string[];
   fields?: Record<string, unknown>;
 }
 
@@ -92,6 +95,8 @@ export interface PatchWorkItemBody extends PlacementBody {
   description?: string;
   priority?: Priority;
   assigned_agent_id?: string;
+  /** Replaces all tags. */
+  tags?: string[];
   /** Per-key merge; a `null` value deletes the key. */
   fields_patch?: Record<string, unknown>;
   expected_updated_at?: string;

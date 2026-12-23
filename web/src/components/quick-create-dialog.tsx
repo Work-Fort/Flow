@@ -3,6 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
 import { AssigneePicker, usePrincipals } from './assignee-picker';
 import { useBusy } from '../lib/busy';
+import { parseTags } from '../lib/tags';
 import type { FieldHint } from '../lib/ui-config';
 import { milestoneLabel, type Milestone } from '../stores/milestones';
 import { PRIORITIES, type Bucket, type CreateWorkItemBody, type Priority } from '../stores/work-items';
@@ -25,6 +26,7 @@ export function QuickCreateDialog(props: Props) {
   const [title, setTitle] = createSignal('');
   const [description, setDescription] = createSignal('');
   const [priority, setPriority] = createSignal<Priority>('normal');
+  const [tags, setTags] = createSignal('');
   const [assignee, setAssignee] = createSignal('');
   const principals = usePrincipals();
   const [fields, setFields] = createSignal<Record<string, unknown>>({});
@@ -42,6 +44,7 @@ export function QuickCreateDialog(props: Props) {
     setTitle('');
     setDescription('');
     setPriority('normal');
+    setTags('');
     setAssignee('');
     setFields({});
     setMilestoneId('');
@@ -58,6 +61,7 @@ export function QuickCreateDialog(props: Props) {
     setError('');
     try {
       const f = fields();
+      const tagList = parseTags(tags());
       const bucket: Bucket = icebox() ? 'icebox' : 'backlog';
       const mid = icebox() ? '' : milestoneId();
       const before = placeTop() ? props.firstItemOf?.(mid, bucket) : undefined;
@@ -65,6 +69,7 @@ export function QuickCreateDialog(props: Props) {
         title: title().trim(),
         description: description().trim() || undefined,
         priority: priority(),
+        tags: tagList.length > 0 ? tagList : undefined,
         assigned_agent_id: assignee() || undefined,
         fields: Object.keys(f).length > 0 ? f : undefined,
         milestone_id: mid || undefined,
@@ -120,6 +125,13 @@ export function QuickCreateDialog(props: Props) {
                     <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
                   </select>
                 </void-select>
+              </void-field>
+              <void-field label="Tags" helper="Up to 10, separated by commas: letters, digits and hyphens">
+                <void-input
+                  name="tags"
+                  value={tags()}
+                  ref={listen('void-input', (e: Event) => setTags(eventValue(e)))}
+                ></void-input>
               </void-field>
               <void-field label="Assignee">
                 <AssigneePicker value={assignee()} directory={principals()} onChange={setAssignee} />

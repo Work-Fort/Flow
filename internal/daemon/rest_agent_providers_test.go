@@ -288,12 +288,15 @@ func TestAgentProviderRoutes(t *testing.T) {
 	var types []string
 	for _, ev := range events {
 		types = append(types, string(ev.Type))
+		if ev.Type == domain.AuditEventWorkItemUpdated { // the worker dropped the item's provider
+			continue
+		}
 		var p map[string]string
 		if json.Unmarshal(ev.Payload, &p) != nil || len(p) != 3 || p["name"] == "" || p["kind"] == "" || p["actor"] != "manager" {
 			t.Errorf("audit payload = %s", ev.Payload)
 		}
 	}
-	if got := strings.Join(types, " "); got != "agent_provider_added agent_provider_added agent_provider_updated agent_provider_default_changed agent_provider_removed" {
+	if got := strings.Join(types, " "); got != "agent_provider_added agent_provider_added agent_provider_updated agent_provider_default_changed work_item_updated agent_provider_removed" {
 		t.Errorf("audit events = %s", got)
 	}
 	audit, _ := json.Marshal(events)

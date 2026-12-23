@@ -173,8 +173,10 @@ type WorkItem struct {
 	Fields          json.RawMessage `json:"fields,omitempty"`
 	// ApprovedCommit is the only pull request head Flow may merge. Only
 	// WorkItemPatch.ApprovedCommit writes it.
-	ApprovedCommit string         `json:"approved_commit,omitempty"`
-	ExternalLinks  []ExternalLink `json:"external_links,omitempty"`
+	ApprovedCommit string `json:"approved_commit,omitempty"`
+	// Tags are sorted, lowercase and unique (see NormalizeTags).
+	Tags          []string       `json:"tags,omitempty"`
+	ExternalLinks []ExternalLink `json:"external_links,omitempty"`
 	// MilestoneID is the milestone the item is planned in; empty when
 	// unassigned. An icebox item never has one.
 	MilestoneID string `json:"milestone_id,omitempty"`
@@ -427,6 +429,10 @@ const (
 	// actor, never the values.
 	AuditEventAgentNetworkUpdated AuditEventType = "agent_network_updated"
 	// Milestone events name the milestone, its scope and the actor.
+	// AuditEventWorkItemUpdated records an edit of a work item: the names of what
+	// changed, and the tags added and removed.
+	AuditEventWorkItemUpdated AuditEventType = "work_item_updated"
+
 	AuditEventMilestoneCreated   AuditEventType = "milestone_created"
 	AuditEventMilestoneActivated AuditEventType = "milestone_activated"
 	AuditEventMilestoneCompleted AuditEventType = "milestone_completed"
@@ -602,6 +608,11 @@ type PolicyRevision struct {
 	Source     string // "import", "api", "rollback", "admin_cli", or "seed"
 	Actor      string
 	Comment    string
-	SHA256     string
+	SHA256     string // of groups and rules, not of Document
 	CreatedAt  time.Time
+	// Document is the HuJSON source, with its comments and the keys that Flow
+	// does not use. Empty in revisions saved by older versions.
+	Document string
+	// RolledBackFrom is the revision whose content a rollback restored.
+	RolledBackFrom *int64
 }

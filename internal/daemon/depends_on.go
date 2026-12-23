@@ -107,7 +107,7 @@ func patchWorkItem(ctx context.Context, store domain.Store, svc *workflow.Servic
 			return nil, nil, mapDomainErr(err)
 		}
 	}
-	updated, err := svc.PatchWorkItem(ctx, id, patch)
+	updated, err := svc.EditWorkItem(ctx, id, patch, resolveActorFromContext(ctx, ""))
 	if errors.Is(err, domain.ErrValidation) {
 		return nil, nil, huma.Error422UnprocessableEntity(err.Error())
 	}

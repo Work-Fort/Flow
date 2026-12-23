@@ -13,6 +13,8 @@ export interface QueueFilters {
   instance_id?: string;
   template_id?: string;
   priority?: string;
+  /** Comma-separated; an item must have all of them. */
+  tag?: string;
   state?: string;
   action_kind?: string;
   sort?: string;
@@ -27,6 +29,7 @@ export const QUEUE_FILTER_KEYS = [
   'instance_id',
   'template_id',
   'priority',
+  'tag',
   'state',
   'action_kind',
   'sort',

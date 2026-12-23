@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 type instanceItem struct {
@@ -26,6 +28,7 @@ type instanceItem struct {
 	IntegrationConfigs []integrationConfigVM `json:"integration_configs,omitempty"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
+	TagCounts          []domain.TagCount     `json:"tag_counts,omitempty"`
 	Warnings           []string              `json:"warnings,omitempty"`
 }
 
@@ -112,6 +115,13 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nTEAM\t%s\nLEAD\t%s\nPROJECT\t%s\nSTATUS\t%s\nCONFIGS\t%d\n",
 				inst.ID, inst.Key, inst.Name, inst.TemplateID, inst.TeamID, inst.Lead, inst.ProjectID, inst.Status, len(inst.IntegrationConfigs))
+			if len(inst.TagCounts) > 0 {
+				tags := make([]string, len(inst.TagCounts))
+				for i, t := range inst.TagCounts {
+					tags[i] = fmt.Sprintf("%s (%d)", t.Tag, t.Count)
+				}
+				_, _ = fmt.Fprintf(tw, "TAGS\t%s\n", strings.Join(tags, ", "))
+			}
 			return tw.Flush()
 		},
 	}

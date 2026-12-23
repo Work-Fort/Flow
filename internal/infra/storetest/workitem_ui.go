@@ -26,6 +26,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("SentBackCommit", func(t *testing.T) { testSentBackCommit(t, open(t)) })
 	t.Run("PRRework", func(t *testing.T) { testPRRework(t, open(t)) })
 	t.Run("PRMerger", func(t *testing.T) { testPRMerger(t, open(t)) })
+	t.Run("Tags", func(t *testing.T) { testTags(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {
@@ -364,8 +365,17 @@ func testPRMerger(t *testing.T, s domain.Store) {
 	if _, err := s.GetPRMerger(ctx, item.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("after delete: err = %v", err)
 	}
+	tmpl, err := s.GetTemplate(ctx, "tpl_w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl.Transitions = append(tmpl.Transitions, domain.Transition{ID: "trn_w", TemplateID: tmpl.ID, Key: "w", Name: "W",
+		FromStepID: item.CurrentStepID, ToStepID: item.CurrentStepID})
+	if err := s.UpdateTemplate(ctx, tmpl); err != nil {
+		t.Fatal(err)
+	}
 	h := domain.TransitionHistory{ID: "th_principal", WorkItemID: item.ID, FromStepID: item.CurrentStepID, ToStepID: item.CurrentStepID,
-		TransitionID: "trn", TriggeredBy: "ann", PrincipalKind: "user", Principal: "sub-ann"}
+		TransitionID: "trn_w", TriggeredBy: "ann", PrincipalKind: "user", Principal: "sub-ann"}
 	if err := s.RecordTransition(ctx, &h); err != nil {
 		t.Fatal(err)
 	}

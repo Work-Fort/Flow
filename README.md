@@ -1158,6 +1158,36 @@ Transition conditions are expressed in [CEL (Common Expression Language)](https:
 assignee.role_id == "reviewer" && item.fields.tests_passing == true
 ```
 
+### Titles and tags
+
+Item and PR titles are plain sentences: no commit prefixes (`fix(acp):`), no notes in brackets, no dates. The
+commit form goes in commit messages, labels go in tags, and dates in the `due_at` field.
+
+```sh
+flow items create <instance> --title "Explain sign-in errors" --tag docs --tag security
+flow items update <item> --tag ga --untag security   # --set-tags a,b replaces all tags
+flow items list <instance> --tag docs --tag ga       # items that have all of these tags
+flow instances get <instance>                        # the tags in use, with counts
+```
+
+A tag is 1 to 32 letters, digits or hyphens and doesn't start with a hyphen. Flow trims and lowercases tags, drops
+duplicates, and refuses anything else, or more than 10 per item, with 422.
+
+- **REST:** items have `tags` (left out when empty). `POST /v1/instances/{id}/items` takes `tags`; `PATCH /v1/items/{id}`
+  takes `add_tags` and `remove_tags`, or `tags` to replace them all. `GET /v1/instances/{id}/items` and `GET /v1/items`
+  filter with `tag`; several (`tag=docs&tag=ga` or `tag=docs,ga`) mean all of them. The rows of `GET /v1/items` don't
+  show the tags. `GET /v1/instances/{id}` has `tag_counts`, over all of the instance's items, also closed ones.
+- **MCP:** `tags`, `add_tags` and `remove_tags` on `create_work_item` and `update_work_item`, a `tags` filter on
+  `list_work_items` and `search_work_items`, and `tag_counts` in `get_instance_status`.
+- **Audit log:** each edit of an item through REST, the CLI or MCP adds one `work_item_updated` event with the actor and
+  `changed`, the names of what changed. `fields` names the changed field keys. When tags changed, `tags` has the new
+  ones, and `tags_added` and `tags_removed` the difference. Other values are not logged. As for every event, `GET
+  /v1/audit` shows the actor and time but not these details; they are only stored.
+- **Squash merges:** with `merge_method` `squash`, the merge commit title is `<type>: <PR title> (#<number>)`. The type is
+  the item's one tag among `feat`, `fix`, `test`, `docs`, `chore`, `refactor`, `perf`, `ci` and `build`. Without exactly
+  one, a PR title already in commit form (not a breaking one, `feat!:`) is kept; otherwise the hand-in and the merge are
+  refused with 422. The PR title itself never changes.
+
 ### Dependencies
 
 An item that waits for other items has a `blocked_by` link to each of them:
@@ -1673,6 +1703,7 @@ by ID or key; an unknown or unreadable one returns no items):
 | `needs_my_action` | Open items assigned to the caller, or at a gate that explicitly targets them (an `approver_role_id` in their groups or Hive roles, or assigned to them) that they may still decide: they hold `work_item:write`, have not approved or rejected it yet, are not refused as the requester (`no_self_approval`) and the gate's guards allow them. Gates with no approver role and no assignee (the `dual-forge-sdlc` publish gate) never match; find them with `step_type=gate`. |
 | `action_kind` | `assigned` or `approval` (implies `needs_my_action`) |
 | `priority` | `critical`, `high`, `normal`, `low` |
+| `tag` | Only items with all of these [tags](#titles-and-tags) (comma-separated or repeated) |
 | `state` | `open` (the step has outgoing transitions), `closed` or `all`; default `open` with `needs_my_action`, else `all` |
 | `step_type`, `step_id` | Only items at steps of this type (`task`, `gate`) or these steps |
 | `sort` | `updated_desc` (default), `priority_desc`, `created_desc`, `due_asc` (`fields.due_at`, items without one last) |
@@ -2240,14 +2271,23 @@ identities one by one, so add the new ones there if such an identity delivers we
 
 ### Shared policy API
 
-Flow serves discovery and reading of `workfort.policy.v1`, the policy API that all WorkFort services share, under
+Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share (all but `eval`), under
 `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` are unchanged. Both routes need `policy:read`.
+`/v1/policy` are unchanged. Reading and `validate` need `policy:read`; saving and rolling back need `policy:operate`.
+A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, not the tests or other
+keys. As in `/v1/policy`, protected groups and rules are off limits; here so is any change of who holds a permission that
+the capabilities list marks privileged. Such a save is refused with `403`. Nor may they replace a policy that is
+still served from `--policy-file`.
 
 | Route | Returns |
 | --- | --- |
-| `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may replace it |
+| `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may save (`can_replace`) |
 | `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it |
+| `GET /v1/policy/shared/revisions?before=&limit=` | Saved revisions, newest first (50, at most 200). Pass `next_before` as `before` for the next page |
+| `GET /v1/policy/shared/revisions/{revision}` | One revision. If it is not valid any more, only its source |
+| `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
+| `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
+| `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
 `flow:runtime_agents:write` for `runtime:agents:write` and `flow:webhook_receive:combine` for
@@ -2256,8 +2296,33 @@ Permissions have three-part names there, such as `flow:work_item:write` for `wor
 - `*` stays `*` in a rule for all projects. In any other rule it becomes one grant per ordinary permission with the
   rule's `project` as scope, never a privileged one. Permissions that no project can narrow, such as `template:read`,
   are left out, because a rule for some projects never gives them.
-- `hujson` is written from the stored policy. Flow does not store comments, so it has none. `sha256` is the same as in
-  `GET /v1/policy`, not the hash of this text.
+- `hujson` is the stored document, with its comments and the keys Flow does not use, and `sha256` is its hash (not the
+  one in `GET /v1/policy`). Revisions saved before this was stored get a document written from their groups and rules.
+
+How a policy is saved:
+
+- A HuJSON draft is stored as it is. Flow only adds missing rule IDs and replaces workflow keys by IDs.
+- A structured draft changes groups, rules and tests. Other top-level keys stay, and so do the comments of groups and of
+  rules with an `id`. The report counts the others, which are lost, in `comments_dropped`. Changes through `/v1/policy`
+  edit the document in the same way, but leave its tests alone.
+- `*` stays `*`, also in a rule for one project whose grants did not change. A new `*` must have no scope.
+- A Flow rule has one scope. A structured rule with grants for several is saved as several rules (`<id>-2`, ...), with
+  the warning `rule_split`.
+- A structured draft with bundle assignments, or with a permission pattern other than `*`, is refused: Flow does not
+  apply those yet. In a HuJSON document, `bundle_assignments` is kept like any key that Flow does not use.
+- A rollback restores the whole document of that revision. If it was saved without one, only its groups and rules.
+
+The document can have tests. They run before every save and rollback here, and nothing is saved if one fails.
+`/v1/policy` and `flow admin policy import` keep them in the document but do not run them:
+
+```jsonc
+"tests": [
+  {"name": "outsiders", "principal": "eve", "resource": {"project": "flow"}, "deny": ["flow:project:read"]}
+]
+```
+
+`principal` is one name, taken as both subject and username. Rules for `self`, and groups that only a sign-in gives, do
+not apply to it. A test that Flow cannot read, such as another service's in a shared file, is an error here. The separate files of `flow policy check` work as before.
 
 ### Sign-in issuers and names
 

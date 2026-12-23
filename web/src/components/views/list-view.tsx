@@ -7,6 +7,7 @@ import { DataTable, type DataTableColumn } from '../primitives/data-table';
 import { ItemLink } from '../primitives/item-link';
 import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
 import { errorText } from '../../lib/errors';
+import { TagList } from '../tag-list';
 import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
 import { buildStack, isBelowCutlineStarted, moveToMilestone, rankMove, type StackSection } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
@@ -58,6 +59,9 @@ export function ListView(props: WorkspaceViewProps) {
               <ItemLink href={props.itemHref?.(item) ?? workItemPath(item.id)} onOpen={() => props.openItem(item)}>
                 {item.title || item.id}
               </ItemLink>
+              <Show when={!withTitle.includes('tags')}>
+                <TagList tags={item.tags} />
+              </Show>
               <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
                 <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
                   below cutline
@@ -72,6 +76,9 @@ export function ListView(props: WorkspaceViewProps) {
               {stepName(item.current_step_id)}
             </void-badge>
           );
+        }
+        if (key === 'tags') {
+          return <void-actions><TagList tags={item.tags} /></void-actions>;
         }
         if (key === 'priority') {
           return <void-badge size="sm" variant="outline" color={priorityColor(item.priority)}>{item.priority}</void-badge>;

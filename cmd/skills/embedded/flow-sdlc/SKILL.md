@@ -59,8 +59,12 @@ The GitHub PR is public; the work item description is internal and is never publ
 flow items update <item-id> --fields-patch '{"pr_title":"Add retry to uploads","pr_body":"Retries failed uploads up to three times."}'
 ```
 
-- `pr_title`: the PR title, also used for the merge commit. **Unset: the work item title is published**, so keep the title free of internal text or set this field.
+- `pr_title`: the PR title, also used for the merge commit (see below for `squash`). **Unset: the work item title is published**, so keep the title free of internal text or set this field.
 - `pr_body`: the PR body. Unset: the body is only the published title and the work item ID.
+
+Item and PR titles are plain sentences: no commit prefixes (`fix(acp):`), no notes in brackets, no dates. The commit form goes in commit messages, labels go in tags, and dates in the `due_at` field. Tags never change the PR title.
+
+**Squash merges need one type tag.** With `merge_method` `merge` or `rebase` the branch's own commits stay. With `squash` the merge commit title is the only commit left, so Flow writes it as `<type>: <PR title> (#<number>)`, with the type from the item's one tag among `feat`, `fix`, `test`, `docs`, `chore`, `refactor`, `perf`, `ci` and `build`. A PR title already in commit form is kept when there is no single type tag. Otherwise Flow refuses the hand-in and the merge (422): run `flow items update <item-id> --tag fix`, then try again. Flow never adds `!` or `BREAKING CHANGE`.
 
 Correct or close the PR linked to an item without a GitHub login:
 

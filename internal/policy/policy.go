@@ -145,6 +145,18 @@ const (
 type Policy struct {
 	Groups map[string][]string `json:"groups"`
 	Flow   []Rule              `json:"flow"`
+
+	// source is the document that the policy was read from, if there is one,
+	// and tests are the ones in it.
+	source     []byte
+	tests      []AssertionTest
+	testIssues issueList
+}
+
+// setSource makes source, a document that Parse accepts, the one of p.
+func (p *Policy) setSource(source []byte) {
+	p.source = bytes.Clone(source)
+	p.tests, p.testIssues = readTests(source)
 }
 
 // ProjectRef is a project as policy rules see it: rules may name it by ID or by
@@ -218,7 +230,7 @@ type Rule struct {
 // can hold sections for multiple WorkFort services. Fields inside "groups"
 // and "flow" rules are strictly validated.
 func Parse(data []byte) (*Policy, error) {
-	std, err := hujson.Standardize(data)
+	std, err := hujson.Standardize(bytes.Clone(data))
 	if err != nil {
 		return nil, fmt.Errorf("standardize hujson: %w", err)
 	}
@@ -247,6 +259,7 @@ func Parse(data []byte) (*Policy, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
+	p.setSource(data)
 	return p, nil
 }
 
@@ -254,11 +267,11 @@ func Parse(data []byte) (*Policy, error) {
 func (p *Policy) Validate() error {
 	for gName, members := range p.Groups {
 		if strings.TrimSpace(gName) == "" {
-			return fmt.Errorf("groups: empty group name")
+			return problemf("invalid_group", "groups", "groups: empty group name")
 		}
 		for i, m := range members {
 			if strings.TrimSpace(m) == "" {
-				return fmt.Errorf("groups[%q][%d]: empty member", gName, i)
+				return problemf(codeEmptyPrincipals, "groups", "groups[%q][%d]: empty member", gName, i)
 			}
 		}
 	}
@@ -267,50 +280,50 @@ func (p *Policy) Validate() error {
 	for i, rule := range p.Flow {
 		if rule.ID != "" {
 			if _, dup := ids[rule.ID]; dup {
-				return fmt.Errorf("flow[%d]: duplicate rule id %q", i, rule.ID)
+				return problemf("duplicate_rule_id", fmt.Sprintf("rules[%d]", i), "flow[%d]: duplicate rule id %q", i, rule.ID)
 			}
 			ids[rule.ID] = struct{}{}
 		}
 		if strings.TrimSpace(rule.Project) == "" {
-			return fmt.Errorf("flow[%d]: project pattern is required", i)
+			return problemf(codeInvalidPattern, fmt.Sprintf("rules[%d]", i), "flow[%d]: project pattern is required", i)
 		}
 		if rule.Project != "*" && rule.Project != "self" {
 			if _, err := path.Match(rule.Project, "probe"); err != nil {
-				return fmt.Errorf("flow[%d]: invalid project glob %q: %w", i, rule.Project, err)
+				return problemf(codeInvalidPattern, fmt.Sprintf("rules[%d]", i), "flow[%d]: invalid project glob %q: %w", i, rule.Project, err)
 			}
 		}
 		if len(rule.Principals) == 0 {
-			return fmt.Errorf("flow[%d]: principals must not be empty", i)
+			return problemf(codeEmptyPrincipals, fmt.Sprintf("rules[%d]", i), "flow[%d]: principals must not be empty", i)
 		}
 		for j, pr := range rule.Principals {
 			pr = strings.TrimSpace(pr)
 			if pr == "" {
-				return fmt.Errorf("flow[%d].principals[%d]: principal must not be empty", i, j)
+				return problemf(codeEmptyPrincipals, fmt.Sprintf("rules[%d]", i), "flow[%d].principals[%d]: principal must not be empty", i, j)
 			}
 			if strings.HasPrefix(pr, "group:") && strings.TrimSpace(strings.TrimPrefix(pr, "group:")) == "" {
-				return fmt.Errorf("flow[%d].principals[%d]: group name must not be empty", i, j)
+				return problemf(codeEmptyPrincipals, fmt.Sprintf("rules[%d]", i), "flow[%d].principals[%d]: group name must not be empty", i, j)
 			}
 		}
 		if len(rule.Capabilities) == 0 {
-			return fmt.Errorf("flow[%d]: capabilities must not be empty", i)
+			return problemf("empty_grants", fmt.Sprintf("rules[%d]", i), "flow[%d]: capabilities must not be empty", i)
 		}
 		for j, inst := range rule.Instances {
 			if domain.LooksLikeInstanceID(inst) && inst == strings.TrimSpace(inst) {
 				continue
 			}
 			if err := domain.ValidateKey(inst); err != nil {
-				return fmt.Errorf("flow[%d].instances[%d]: %q is neither an instance ID (%s...) nor an instance key", i, j, inst, domain.InstanceIDPrefix)
+				return problemf(codeInvalidPattern, fmt.Sprintf("rules[%d]", i), "flow[%d].instances[%d]: %q is neither an instance ID (%s...) nor an instance key", i, j, inst, domain.InstanceIDPrefix)
 			}
 		}
 		for j, capName := range rule.Capabilities {
 			if rule.limited() && !sharedByCapability[capName].byInstance {
-				return fmt.Errorf("flow[%d].capabilities[%d]: a rule with instances cannot grant %q, only %s", i, j, capName, strings.Join(instanceCapabilities(), ", "))
+				return problemf(codeUnknownScopeKey, fmt.Sprintf("rules[%d]", i), "flow[%d].capabilities[%d]: a rule with instances cannot grant %q, only %s", i, j, capName, strings.Join(instanceCapabilities(), ", "))
 			}
 			if capName == "*" {
 				continue
 			}
 			if _, ok := KnownCapabilities[capName]; !ok {
-				return fmt.Errorf("flow[%d].capabilities[%d]: unknown capability %q", i, j, capName)
+				return problemf(codeUnknownPermission, fmt.Sprintf("rules[%d]", i), "flow[%d].capabilities[%d]: unknown capability %q", i, j, capName)
 			}
 		}
 	}

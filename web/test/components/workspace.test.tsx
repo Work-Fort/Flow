@@ -43,6 +43,31 @@ afterEach(() => {
 });
 
 describe('Workspace', () => {
+  it('shows tags on cards and in the list, and keeps the items that have all picked tags', async () => {
+    routes({ items: [workItem({ tags: ['docs', 'ga'] }), workItem({ id: 'wi_2', title: 'Write tests', tags: ['docs'] }), workItem({ id: 'wi_3', title: 'No tags' })] });
+    const el = document.createElement('div');
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    await tick();
+    const cards = () => Array.from(el.querySelectorAll('[data-item]')).map((c) => c.getAttribute('data-item'));
+    const tagsOf = (id: string) => Array.from(el.querySelectorAll(`[data-item="${id}"] void-tag`)).map((t) => t.textContent);
+    expect(tagsOf('wi_1')).toEqual(['docs', 'ga']);
+    expect(tagsOf('wi_3')).toEqual([]);
+
+    const pick = () => el.querySelector('select[data-filter="tag"]') as HTMLSelectElement | null;
+    expect(Array.from(pick()!.options).map((o) => o.value)).toEqual(['', 'docs', 'ga']);
+    input(pick(), 'docs');
+    await tick();
+    expect(cards()).toEqual(['wi_1', 'wi_2']);
+    input(pick(), 'ga');
+    await tick();
+    expect(cards()).toEqual(['wi_1']);
+    expect(pick()).toBeNull();
+    el.querySelector('void-tag[data-chip="docs"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
+    el.querySelector('void-tag[data-chip="ga"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
+    await tick();
+    expect(cards()).toHaveLength(3);
+  });
+
   it('defaults to a kanban board with lanes ordered by step position', async () => {
     routes();
     const el = document.createElement('div');

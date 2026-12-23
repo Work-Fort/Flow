@@ -15,6 +15,7 @@ import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { formatFieldValue } from '../lib/fields';
 import { createGateSubject } from '../lib/gate-subject';
+import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
 import { actionBadge } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
@@ -210,6 +211,7 @@ export function ActionDrawer(props: Props) {
                 <void-badge size="sm" color={badge()!.color} data-testid="drawer-action-kind">{badge()!.label}</void-badge>
               </Show>
               <void-badge size="sm" variant="outline" color={priorityColor(priority())}>{priority()}</void-badge>
+              <TagList tags={current()?.tags} />
               <void-spacer></void-spacer>
               <SharkfinButton link={current()?.sharkfin} />
             </void-actions>
