@@ -12,12 +12,12 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const policyCols = "revision, groups_json, rules_json, source, actor, comment, sha256, created_at"
+const policyCols = "revision, groups_json, rules_json, source, actor, comment, sha256, created_at, document, rolled_back_from"
 
 func scanPolicyRevision(row interface{ Scan(...any) error }) (*domain.PolicyRevision, error) {
 	var r domain.PolicyRevision
 	var groups, rules string
-	if err := row.Scan(&r.Revision, &groups, &rules, &r.Source, &r.Actor, &r.Comment, &r.SHA256, &r.CreatedAt); err != nil {
+	if err := row.Scan(&r.Revision, &groups, &rules, &r.Source, &r.Actor, &r.Comment, &r.SHA256, &r.CreatedAt, &r.Document, &r.RolledBackFrom); err != nil {
 		return nil, err
 	}
 	r.GroupsJSON, r.RulesJSON = json.RawMessage(groups), json.RawMessage(rules)
@@ -58,6 +58,17 @@ func (s *Store) ListPolicyRevisions(ctx context.Context, limit, offset int) ([]*
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, limit, offset)
 	}
+	return s.queryPolicyRevisions(ctx, query, args...)
+}
+
+// ListPolicyRevisionsBefore returns at most limit revisions older than before,
+// newest first.
+func (s *Store) ListPolicyRevisionsBefore(ctx context.Context, before int64, limit int) ([]*domain.PolicyRevision, error) {
+	return s.queryPolicyRevisions(ctx,
+		`SELECT `+policyCols+` FROM policy_revisions WHERE revision < ? ORDER BY revision DESC LIMIT ?`, before, limit)
+}
+
+func (s *Store) queryPolicyRevisions(ctx context.Context, query string, args ...any) ([]*domain.PolicyRevision, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list policy revisions: %w", err)
@@ -109,8 +120,8 @@ func insertPolicyRevision(ctx context.Context, tx *sql.Tx, expectedRevision int6
 		out.CreatedAt = time.Now().UTC()
 	}
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO policy_revisions (`+policyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		out.Revision, string(out.GroupsJSON), string(out.RulesJSON), out.Source, out.Actor, out.Comment, out.SHA256, out.CreatedAt.UTC())
+		`INSERT INTO policy_revisions (`+policyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		out.Revision, string(out.GroupsJSON), string(out.RulesJSON), out.Source, out.Actor, out.Comment, out.SHA256, out.CreatedAt.UTC(), out.Document, out.RolledBackFrom)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, conflict

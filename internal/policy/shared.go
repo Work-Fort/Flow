@@ -145,8 +145,8 @@ func SharedCapabilities() *policyv1.ListCapabilitiesResponse {
 	return resp
 }
 
-// Shared returns p in the shared model: one rule per rule, in order, and the
-// groups by name.
+// Shared returns p in the shared model: one rule per rule, in order, the groups
+// by name, and the tests.
 func (p *Policy) Shared() *policyv1.Policy {
 	out := &policyv1.Policy{}
 	if p == nil {
@@ -158,6 +158,11 @@ func (p *Policy) Shared() *policyv1.Policy {
 	for _, r := range p.Flow {
 		out.Rules = append(out.Rules, &policyv1.Rule{
 			Id: r.ID, Description: r.Description, Principals: r.Principals, Grants: r.sharedGrants(),
+		})
+	}
+	for _, t := range p.tests {
+		out.Tests = append(out.Tests, &policyv1.AssertionTest{
+			Name: t.Name, Principal: t.Principal, Resource: t.Resource, Allow: t.Allow, Deny: t.Deny,
 		})
 	}
 	return out
@@ -214,8 +219,12 @@ func (r Rule) sharedGrants() []*policyv1.Grant {
 	return grants
 }
 
-// Source returns p as a policy document that Parse and an import accept.
+// Source returns p as a policy document that Parse and an import accept: the
+// one it was read from, or else a new one.
 func (p *Policy) Source() (string, error) {
+	if p != nil && len(p.source) > 0 {
+		return string(p.source), nil
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

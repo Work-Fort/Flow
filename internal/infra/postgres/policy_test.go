@@ -69,4 +69,17 @@ func TestPolicyRevisions(t *testing.T) {
 	if err != nil || len(page) != 1 || page[0].Revision != 1 {
 		t.Fatalf("page: %d %v", len(page), err)
 	}
+	older, err := s.ListPolicyRevisionsBefore(ctx, 2, 5)
+	if err != nil || len(older) != 1 || older[0].Revision != 1 || older[0].Document != "" || older[0].RolledBackFrom != nil {
+		t.Fatalf("before: %+v %v", older, err)
+	}
+	from := int64(1)
+	rev.Document, rev.RolledBackFrom = "{ // why\n}", &from
+	if _, err := s.AppendPolicyRevision(ctx, 2, rev); err != nil {
+		t.Fatal(err)
+	}
+	last, err := s.GetLatestPolicyRevision(ctx)
+	if err != nil || last.Revision != 3 || last.Document != rev.Document || last.RolledBackFrom == nil || *last.RolledBackFrom != 1 {
+		t.Fatalf("document: %+v %v", last, err)
+	}
 }
