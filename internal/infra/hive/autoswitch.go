@@ -40,6 +40,7 @@ func NewAutoSwitchClient(cfg svcclient.Config) (*AutoSwitchClient, error) {
 	return &AutoSwitchClient{c: c}, nil
 }
 
+// autoSwitchAgents is written by hand until Proto has the message (wi_fe20e18a).
 type autoSwitchAgents struct {
 	Agents []struct {
 		ID        string `json:"id"`
@@ -47,6 +48,7 @@ type autoSwitchAgents struct {
 		Account   string `json:"account"`
 		Model     string `json:"model"`
 		Switching bool   `json:"switching"`
+		OffList   bool   `json:"off_list"`
 		Accounts  []struct {
 			Account string `json:"account"`
 			Model   string `json:"model"`
@@ -56,7 +58,8 @@ type autoSwitchAgents struct {
 }
 
 // ListAutoSwitchAgents reads GET /v1/auto-switch/agents. An account without
-// a usable flag counts as usable.
+// a usable flag counts as usable; an agent without off_list (an older Hive) is
+// not off its list.
 func (h *AutoSwitchClient) ListAutoSwitchAgents(ctx context.Context) ([]autoswitch.Agent, error) {
 	var r autoSwitchAgents
 	if err := h.get(ctx, AutoSwitchAgentsPath, &r); err != nil {
@@ -64,7 +67,7 @@ func (h *AutoSwitchClient) ListAutoSwitchAgents(ctx context.Context) ([]autoswit
 	}
 	out := make([]autoswitch.Agent, 0, len(r.Agents))
 	for _, a := range r.Agents {
-		ag := autoswitch.Agent{ID: a.ID, Name: a.Name, Account: a.Account, Model: a.Model, Switching: a.Switching}
+		ag := autoswitch.Agent{ID: a.ID, Name: a.Name, Account: a.Account, Model: a.Model, Switching: a.Switching, OffList: a.OffList}
 		for _, c := range a.Accounts {
 			ag.Accounts = append(ag.Accounts, autoswitch.Choice{Account: c.Account, Model: c.Model, Usable: c.Usable == nil || *c.Usable})
 		}
