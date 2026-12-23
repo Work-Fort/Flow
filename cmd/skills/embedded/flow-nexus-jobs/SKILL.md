@@ -172,6 +172,7 @@ flow items get <item-id> --json
 | `nexus_job_state` | `submitting`, then Nexus's states (`pending`, `running`, `collecting`, ...), at the end `done`, `failed` or `cancelled`. `submit_failed`: see below. `waiting_for_device`: the job's remote device is in use, and Flow tries again by itself |
 | `nexus_job_error` | why it failed |
 | `nexus_job_url` | the job's page in Nexus, if known |
+| `nexus_job_owner` | who owns the upload of a job with an `output_sink`, `user:<subject>` or `agent:<id>` |
 | `nexus_artifacts` | the files: `name`, `bytes`, `sha256` |
 | `last_hook_error` | why a job was not submitted, or a transition not taken |
 
