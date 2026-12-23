@@ -431,6 +431,11 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                   setMilestoneView({ scope, id: null });
                   syncUrl('replace');
                 }}
+                milestoneHref={(m) => `${base()}/milestones/${encodeURIComponent(m.id)}`}
+                onMilestoneOpen={(m) => {
+                  setMilestoneView({ scope: { scope_type: m.scope_type, scope_id: m.scope_id }, id: m.id });
+                  syncUrl('push');
+                }}
                 onOpenItem={(wi: WorkItem) => {
                   setSelectedInstanceId(wi.instance_id);
                   setBoard(true);

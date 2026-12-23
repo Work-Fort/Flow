@@ -2,7 +2,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MilestonesView } from '../../src/components/milestones-view';
-import { click, input, instance, milestone, mockFetch, planningTemplate, tick, workItem } from '../helpers';
+import { choose, click, input, instance, milestone, mockFetch, planningTemplate, tick, workItem } from '../helpers';
 
 const projectMilestones = [
   milestone({ id: 'ms_a1', key: 'ga', name: 'GA', position: 1, target_date: '2027-01-15T00:00:00Z' }),
@@ -18,10 +18,11 @@ function routes() {
     if (c.url === '/v1/templates/tpl_1') return { body: planningTemplate };
     if (c.url === '/v1/milestones?scope_type=project&scope_id=prj_1') return { body: projectMilestones };
     if (c.url === '/v1/milestones?scope_type=org&scope_id=default') return { body: [] };
-    if (c.url === '/v1/milestones/ms_a1/items') {
+    if (c.url === '/v1/milestones/ms_a1/items?include_linked=true') {
       return { body: [workItem({ id: 'wi_b', title: 'Second', rank: 2, milestone_id: 'ms_a1', current_step_id: 'stp_done' }), workItem({ id: 'wi_a', title: 'First', rank: 1, milestone_id: 'ms_a1' })] };
     }
-    if (/^\/v1\/milestones\/ms_\w+\/items$/.test(c.url)) return { body: [] };
+    if (/^\/v1\/milestones\/ms_\w+\/items\?include_linked=true$/.test(c.url)) return { body: [] };
+    if (c.url.endsWith('/links')) return { body: { children: [], parents: [] } };
     if (c.url === '/v1/milestones/reorder') return { body: [] };
     if (c.url.endsWith('/activate')) return { body: projectMilestones[2] };
     if (c.url.endsWith('/complete')) return { body: { milestone: projectMilestones[0], carried_items: 1 } };
@@ -38,6 +39,8 @@ async function mount(opened: string[] = []) {
   return { el, calls };
 }
 
+const control = (el: Element, label: string) => el.querySelector(`void-segmented-control[aria-label="${label}"]`);
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe('MilestonesView', () => {
@@ -48,9 +51,10 @@ describe('MilestonesView', () => {
     expect(ids).toEqual(['ms_a1', 'ms_a2', 'cutline', 'ms_p1', 'completed']);
     expect(el.querySelector('[data-section="ms_a1"]')!.textContent).toContain('#1');
     expect(el.querySelector('[data-progress="ms_a1"]')!.textContent).toContain('1/2 done');
+    choose(control(el, 'View'), 'list');
     const rows = Array.from(el.querySelectorAll('[data-section="ms_a1"] tr[data-row]')).map((r) => r.getAttribute('data-row'));
     expect(rows).toEqual(['wi_a', 'wi_b']);
-    expect(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"]')!.textContent).toContain('Flow');
+    expect(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"] [data-origin]')!.textContent).toBe('flow-sdlc');
     click(el.querySelector('[data-section="ms_a1"] tr[data-row="wi_a"] [data-action="open-item"]'));
     expect(opened).toEqual(['wi_a']);
   });
@@ -111,5 +115,174 @@ describe('MilestonesView', () => {
     await tick();
     expect(calls.some((c) => c.url === '/v1/milestones?scope_type=org&scope_id=default')).toBe(true);
     expect(el.textContent).toContain('No milestones');
+  });
+});
+
+/** An org milestone with items of two projects and templates, one rolled up from a linked project milestone. */
+const launch = milestone({ id: 'ms_org', key: 'launch', name: 'Launch', scope_type: 'org', scope_id: 'default' });
+const child = milestone({ id: 'ms_child', key: 'infra-ga', name: 'Infra GA', scope_id: 'prj_2' });
+const other = milestone({ id: 'ms_other', key: 'docs', name: 'Docs', scope_type: 'team', scope_id: 'writers' });
+const parent = milestone({ id: 'ms_parent', key: 'year', name: 'Year', scope_type: 'org', scope_id: 'default' });
+const infraTemplate = {
+  ...planningTemplate,
+  id: 'tpl_2',
+  steps: [
+    { id: 'stp_req', template_id: 'tpl_2', key: 'requested', name: 'Requested', type: 'task', position: 0 },
+    { id: 'stp_ver', template_id: 'tpl_2', key: 'verifying', name: 'Verifying', type: 'task', position: 1 },
+    { id: 'stp_live', template_id: 'tpl_2', key: 'live', name: 'Live', type: 'task', position: 2 },
+  ],
+  transitions: [
+    { id: 't1', template_id: 'tpl_2', key: 'go', name: 'Go', from_step_id: 'stp_req', to_step_id: 'stp_ver' },
+    { id: 't2', template_id: 'tpl_2', key: 'ok', name: 'OK', from_step_id: 'stp_ver', to_step_id: 'stp_live' },
+  ],
+};
+
+async function mountOrg(over: { linkFails?: boolean; opened?: string[] } = {}) {
+  let children = [child];
+  const calls = mockFetch((c) => {
+    if (c.url === '/v1/projects') return { body: [{ id: 'prj_1', name: 'workfort' }, { id: 'prj_2', name: 'infrastructure' }] };
+    if (c.url === '/v1/instances') {
+      return { body: [instance, { ...instance, id: 'ins_2', name: 'infrastructure-ops', project_id: 'prj_2', template_id: 'tpl_2' }] };
+    }
+    if (c.url === '/v1/templates/tpl_1') return { body: planningTemplate };
+    if (c.url === '/v1/templates/tpl_2') return { body: infraTemplate };
+    if (c.url === '/v1/milestones?scope_type=org&scope_id=default') return { body: [launch] };
+    if (c.url === '/v1/milestones?scope_type=project&scope_id=prj_2') return { body: [child] };
+    if (c.url === '/v1/milestones') return { body: [launch, child, other, parent] };
+    if (c.url === '/v1/milestones/ms_org/items?include_linked=true') {
+      return {
+        body: [
+          workItem({ id: 'wi_low', title: 'Low', priority: 'low', rank: 1, milestone_id: 'ms_org' }),
+          workItem({ id: 'wi_norm', title: 'Normal', rank: 2, milestone_id: 'ms_org' }),
+          workItem({ id: 'wi_crit', title: 'Critical', priority: 'critical', rank: 3, milestone_id: 'ms_org' }),
+          workItem({ id: 'wi_infra', title: 'Cluster', instance_id: 'ins_2', priority: 'high', rank: 1, milestone_id: 'ms_child', current_step_id: 'stp_ver' }),
+          workItem({ id: 'wi_live', title: 'DNS', instance_id: 'ins_2', rank: 2, milestone_id: 'ms_child', current_step_id: 'stp_live' }),
+        ],
+      };
+    }
+    if (c.url === '/v1/milestones/ms_org/links' && c.method === 'POST') {
+      if (over.linkFails) return { status: 422, body: { detail: 'link would close a cycle' } };
+      children = [child, other];
+      return { status: 201, body: { children, parents: [parent] } };
+    }
+    if (c.url === '/v1/milestones/ms_org/links') return { body: { children, parents: [parent] } };
+    if (c.url === '/v1/milestones/ms_org/links/ms_child' && c.method === 'DELETE') {
+      children = [];
+      return { status: 204 };
+    }
+    if (c.url.endsWith('/links')) return { body: { children: [], parents: [] } };
+    if (c.url.includes('/items?')) return { body: [] };
+    return undefined;
+  });
+  const el = document.createElement('div');
+  render(() => <MilestonesView onOpenItem={() => {}} onMilestoneOpen={(m) => over.opened?.push(m.id)} />, el);
+  await tick(40);
+  return { el, calls };
+}
+
+const itemIds = (root: Element, sel = '[data-item]', attr = 'data-item') => Array.from(root.querySelectorAll(sel)).map((e) => e.getAttribute(attr));
+
+describe('MilestonesView board', () => {
+  it('defaults to a board of the template steps when all items share one', async () => {
+    const { el } = await mount();
+    const board = el.querySelector('[data-section="ms_a1"] void-board')!;
+    expect(board.getAttribute('role')).toBe('group');
+    expect(board.getAttribute('aria-label')).toBe('GA board');
+    expect(itemIds(board, '[data-lane]', 'data-lane')).toEqual(['stp_todo', 'stp_doing', 'stp_review', 'stp_done']);
+    expect(itemIds(board.querySelector('[data-lane="stp_done"]')!)).toEqual(['wi_b']);
+    expect(board.querySelector('[data-step]')).toBeNull();
+    expect(board.querySelector('[data-item="wi_a"] [data-origin]')!.textContent).toBe('flow-sdlc');
+    expect(board.querySelector('[data-linked-milestone]')).toBeNull();
+  });
+
+  it('shows lifecycle lanes, origins and rolled-up items across templates and projects', async () => {
+    const { el } = await mountOrg();
+    const board = el.querySelector('void-board')!;
+    expect(Array.from(board.querySelectorAll('h4')).map((h) => h.textContent)).toEqual(['Not Started', 'In Progress', 'Review & Gate', 'Done']);
+    expect(itemIds(board.querySelector('[data-lane="not_started"]')!)).toEqual(['wi_crit', 'wi_norm', 'wi_low']);
+    const card = board.querySelector('[data-lane="review"] [data-item="wi_infra"]')!;
+    expect(card.querySelector('[data-step]')!.textContent).toBe('Verifying');
+    expect(card.querySelector('[data-priority]')!.textContent).toBe('high');
+    expect(card.querySelector('[data-origin]')!.textContent).toBe('infrastructure · infrastructure-ops');
+    expect(card.querySelector('[data-linked-milestone]')!.textContent).toBe('Infra GA');
+    expect(el.querySelector('[data-progress="ms_org"]')!.textContent).toBe('1/5 done');
+  });
+
+  it('switches to a list in priority order', async () => {
+    const { el } = await mountOrg();
+    choose(control(el, 'View'), 'list');
+    expect(el.querySelector('void-board')).toBeNull();
+    expect(itemIds(el, 'tr[data-row]', 'data-row')).toEqual(['wi_crit', 'wi_infra', 'wi_norm', 'wi_live', 'wi_low']);
+    expect(el.querySelector('tr[data-row="wi_infra"]')!.textContent).toContain('infrastructure · infrastructure-ops');
+  });
+
+  it('groups by workflow and by project in collapsible sections with their own board or list', async () => {
+    const { el } = await mountOrg();
+    choose(control(el, 'Group by'), 'workflow');
+    const flow = () => el.querySelector('[data-section="ms_org-workflow-ins_1"]')!;
+    const ops = () => el.querySelector('[data-section="ms_org-workflow-ins_2"]')!;
+    expect(ops().querySelector('h4')!.textContent).toBe('infrastructure-ops');
+    expect(ops().querySelector('[data-section-count]')!.textContent).toBe('2');
+    expect(ops().querySelector('[data-progress]')!.textContent).toBe('1/2 done');
+    // One template per group: its exact steps.
+    expect(itemIds(ops(), '[data-lane]', 'data-lane')).toEqual(['stp_req', 'stp_ver', 'stp_live']);
+    expect(itemIds(flow())).toEqual(['wi_crit', 'wi_norm', 'wi_low']);
+    click(ops().querySelector('[data-section-toggle]'));
+    expect(ops().querySelector('void-board')).toBeNull();
+    expect(flow().querySelector('void-board')).not.toBeNull();
+
+    choose(control(el, 'Group by'), 'project');
+    expect(itemIds(el, '[data-section^="ms_org-project-"]', 'data-section')).toEqual(['ms_org-project-prj_2', 'ms_org-project-prj_1']);
+    choose(control(el, 'View'), 'list');
+    expect(itemIds(el.querySelector('[data-section="ms_org-project-prj_1"]')!, 'tr[data-row]', 'data-row')).toEqual(['wi_crit', 'wi_norm', 'wi_low']);
+  });
+
+  it('counts only its own open items as carried over', async () => {
+    const { el } = await mountOrg();
+    click(el.querySelector('[data-section="ms_org"] void-button[data-action="complete"]'));
+    expect(el.querySelector('[data-testid="open-items"]')!.textContent).toContain('3 open items');
+  });
+
+  it('opens a linked milestone in its own scope', async () => {
+    const opened: string[] = [];
+    const { el, calls } = await mountOrg({ opened });
+    const chip = el.querySelector('[data-links="ms_org"] a[data-milestone="ms_child"]')!;
+    expect(chip.getAttribute('href')).toBe('/flow/milestones/ms_child');
+    click(chip);
+    await tick(40);
+    expect(opened).toEqual(['ms_child']);
+    expect(calls.some((c) => c.url === '/v1/milestones?scope_type=project&scope_id=prj_2')).toBe(true);
+    expect(el.querySelector('[data-section="ms_child"]')).not.toBeNull();
+  });
+
+  it('links and unlinks milestones of any scope', async () => {
+    const { el, calls } = await mountOrg();
+    click(el.querySelector('[data-section="ms_org"] void-button[data-action="links"]'));
+    await tick();
+    const dialog = el.querySelector('void-dialog[aria-label="Link milestones"]')!;
+    const list = (name: string) => itemIds(dialog, `[data-list="${name}"] [data-milestone]`, 'data-milestone');
+    expect(list('linked')).toEqual(['ms_child']);
+    // Neither itself nor its parent, which would close a cycle.
+    expect(list('candidates')).toEqual(['ms_other']);
+    input(dialog.querySelector('void-input'), 'nothing');
+    expect(list('candidates')).toEqual([]);
+    input(dialog.querySelector('void-input'), 'team writers');
+    click(dialog.querySelector('[data-action="link-milestone"]'));
+    await tick(40);
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ url: '/v1/milestones/ms_org/links', body: { child_milestone_id: 'ms_other' } });
+    expect(list('linked')).toEqual(['ms_child', 'ms_other']);
+    click(dialog.querySelector('[data-list="linked"] [data-milestone="ms_child"] [data-action="unlink-milestone"]'));
+    await tick(40);
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/milestones/ms_org/links/ms_child')).toBe(true);
+    expect(el.querySelector('[data-links="ms_org"]')).toBeNull();
+  });
+
+  it('shows why a link was refused', async () => {
+    const { el } = await mountOrg({ linkFails: true });
+    click(el.querySelector('[data-section="ms_org"] void-button[data-action="links"]'));
+    await tick();
+    click(el.querySelector('[data-action="link-milestone"]'));
+    await tick();
+    expect(el.querySelector('[data-testid="link-error"]')!.textContent).toContain('link would close a cycle');
   });
 });

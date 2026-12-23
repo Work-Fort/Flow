@@ -2,6 +2,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { FilterPills } from '../primitives/filter-pills';
 import { TagList } from '../tag-list';
+import { LaneBoard, type BoardLane } from '../primitives/lane-board';
 import { DEFAULT_CARD_FIELDS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
 import { compareRank, isBelowCutlineStarted, itemHorizon } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
@@ -11,18 +12,16 @@ import type { WorkItem } from '../../stores/work-items';
 
 const ALL_ACTIVE = '__all_active';
 
-/** A long lane scrolls its own cards once the board is this tall. */
-const BOARD_HEIGHT = 'max(24rem, 75dvh)';
-
 /**
  * Step lanes: one per template step, ordered by position, side by side. With
  * active milestones and the workspace in "active" scope, only their items
  * are shown, ordered by milestone rank; filter pills pick one milestone.
  */
 export function KanbanView(props: WorkspaceViewProps) {
-  const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
   const collapsible = (s: Step) => (props.config.collapsed_steps ?? []).some((c) => c === s.id || c === s.key);
-  const isCollapsed = (s: Step) => collapsible(s) && !expanded()[s.id];
+  const lanes = createMemo((): BoardLane[] =>
+    props.steps.map((s) => ({ id: s.id, label: s.name || s.key, badge: s.type === 'gate' ? 'gate' : undefined, collapsible: collapsible(s) }))
+  );
 
   // Keys that tell a reader nothing stay off the card unless asked for.
   const cardFields = (item: WorkItem) =>
@@ -81,49 +80,9 @@ export function KanbanView(props: WorkspaceViewProps) {
           <FilterPills label="Active milestone" options={pills()} value={selectedPill()} onChange={setPill} />
         </void-toolbar>
       </Show>
-      <void-board
-        role="group"
-        aria-label={props.name}
-        tabindex={visible().length === 0 ? 0 : undefined}
-        style={{ '--void-board-height': BOARD_HEIGHT }}
-      >
-        <For each={props.steps}>{(step) => lane(step)}</For>
-      </void-board>
+      <LaneBoard label={props.name} lanes={lanes()} itemsOf={(id) => byStep().get(id) ?? []} card={card} />
     </void-stack>
   );
-
-  function lane(step: Step) {
-    const label = step.name || step.key;
-    const items = () => byStep().get(step.id) ?? [];
-    return (
-      <void-board-column data-lane={step.id} style={{ 'flex-basis': items().length === 0 || isCollapsed(step) ? 'auto' : undefined }}>
-        <void-board-column-head>
-          <h2>{label}</h2>
-          <span data-void-type="caption" data-lane-count="">{items().length}</span>
-          <Show when={step.type === 'gate'}>
-            <void-badge variant="outline" size="sm">gate</void-badge>
-          </Show>
-          <Show when={collapsible(step) && items().length > 0}>
-            <void-actions>
-              <void-button
-                variant="ghost"
-                size="sm"
-                data-lane-toggle=""
-                aria-expanded={isCollapsed(step) ? 'false' : 'true'}
-                aria-label={isCollapsed(step) ? `Show the items of ${label}` : `Hide the items of ${label}`}
-                onClick={() => setExpanded((e) => ({ ...e, [step.id]: isCollapsed(step) }))}
-              >
-                {isCollapsed(step) ? 'Show' : 'Hide'}
-              </void-button>
-            </void-actions>
-          </Show>
-        </void-board-column-head>
-        <Show when={!isCollapsed(step)}>
-          <For each={items()}>{(item) => card(item)}</For>
-        </Show>
-      </void-board-column>
-    );
-  }
 
   function card(item: WorkItem) {
     const m = () => (item.milestone_id ? milestoneById().get(item.milestone_id) : undefined);

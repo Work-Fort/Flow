@@ -34,6 +34,12 @@ export interface MilestoneCompletion {
   promoted_milestone_id?: string;
 }
 
+/** The readable milestones directly linked below and above a milestone. */
+export interface MilestoneLinks {
+  children: Milestone[] | null;
+  parents: Milestone[] | null;
+}
+
 export interface MilestoneFilter {
   scope_type?: MilestoneScopeType;
   scope_id?: string;
@@ -93,7 +99,13 @@ export const milestonesAPI = {
   complete: (id: string, body: CompleteMilestoneBody = {}) =>
     flowAPI.post<MilestoneCompletion>(`/v1/milestones/${enc(id)}/complete`, body),
   reorder: (body: ReorderMilestonesBody) => flowAPI.post<Milestone[]>('/v1/milestones/reorder', body),
-  items: (id: string) => flowAPI.get<WorkItem[]>(`/v1/milestones/${enc(id)}/items`),
+  /** Items by rank, with those of every milestone linked below unless `includeLinked` is false. */
+  items: (id: string, opts: { includeLinked?: boolean } = {}) =>
+    flowAPI.get<WorkItem[]>(`/v1/milestones/${enc(id)}/items${opts.includeLinked === undefined ? '' : `?include_linked=${opts.includeLinked}`}`),
+  links: (id: string) => flowAPI.get<MilestoneLinks>(`/v1/milestones/${enc(id)}/links`),
+  /** Links `childId` below `id`: its items roll up into `id`. */
+  link: (id: string, childId: string) => flowAPI.post<MilestoneLinks>(`/v1/milestones/${enc(id)}/links`, { child_milestone_id: childId }),
+  unlink: (id: string, childId: string) => flowAPI.delete<void>(`/v1/milestones/${enc(id)}/links/${enc(childId)}`),
 };
 
 const STATUS_ORDER: Record<string, number> = { active: 0, planned: 1, completed: 2 };

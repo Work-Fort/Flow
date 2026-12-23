@@ -96,10 +96,17 @@ vi.mock('../../src/components/milestones-view', () => ({
     milestoneId: string | null;
     onScopeChange?: (s: { scope_type: string; scope_id: string }) => void;
     onOpenItem: (wi: unknown) => void;
+    onMilestoneOpen?: (m: { id: string; scope_type: string; scope_id: string }) => void;
+    milestoneHref?: (m: { id: string }) => string;
   }) => (
     <div data-view="milestones" data-scope={p.scope ? `${p.scope.scope_type}:${p.scope.scope_id}` : ''} data-milestone={p.milestoneId ?? ''}>
       <button data-action="scope" onClick={() => p.onScopeChange?.({ scope_type: 'team', scope_id: 't1' })} />
       <button data-action="open" onClick={() => p.onOpenItem({ id: 'wi_9', instance_id: 'ins_3' })} />
+      <button
+        data-action="linked"
+        data-href={p.milestoneHref?.({ id: 'ms_2' })}
+        onClick={() => p.onMilestoneOpen?.({ id: 'ms_2', scope_type: 'project', scope_id: 'p2' })}
+      />
     </div>
   ),
 }));
@@ -221,6 +228,17 @@ describe('AppShell route sync', () => {
     expect(url()).toBe('/flow/work-items/wi_far');
     act(el, 'back');
     expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_1');
+  });
+
+  it('pushes the URL of a linked milestone without remounting the view', async () => {
+    const el = mount('/forts/main/flow/milestones/ms_1', { route: '/flow/milestones/ms_1', fort: 'main' });
+    await tick();
+    const before = view(el);
+    expect(before.querySelector('[data-action="linked"]')!.getAttribute('data-href')).toBe('/forts/main/flow/milestones/ms_2');
+    act(el, 'linked');
+    expect(url()).toBe('/forts/main/flow/milestones/ms_2');
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(view(el)).toBe(before);
   });
 
   it('replaces on milestone scope switch and pushes when opening an item', async () => {

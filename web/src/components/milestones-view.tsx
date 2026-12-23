@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Top-level Milestones tab: org/team/project milestones in rank order with
-// cross-instance progress, active-rank reordering, activate/complete and the
-// ranked cross-project item list of each milestone.
+// cross-instance progress, active-rank reordering, activate/complete, links to
+// milestones of other scopes and each milestone's items as a board or list.
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { DataTable, type DataTableColumn } from './primitives/data-table';
-import { ItemLink } from './primitives/item-link';
+import { FilterPills } from './primitives/filter-pills';
+import { isPlainClick } from './primitives/item-link';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
-import { MilestoneCompleteDialog, MilestoneEditDialog } from './milestone-dialogs';
+import { MilestoneCompleteDialog, MilestoneEditDialog, MilestoneLinkDialog } from './milestone-dialogs';
+import { DoneProgress, MilestoneItems } from './milestone-items';
 import { errorText } from '../lib/errors';
-import { TagList } from './tag-list';
-import { priorityColor } from '../lib/item-columns';
-import { compareRank, isTerminalStep } from '../lib/planning';
+import { itemOrigin, lifecycleStage, sortByPriority, type MilestoneGrouping, type MilestoneItemsView } from '../lib/milestone-board';
 import { createResource } from '../lib/resource';
 import { fetchInstance, fetchInstances, type Instance } from '../stores/instances';
 import {
@@ -22,7 +21,7 @@ import {
   type MilestoneScopeType,
 } from '../stores/milestones';
 import { createProjectsStore } from '../stores/projects';
-import { fetchTemplate, stepName, type Template } from '../stores/templates';
+import { fetchTemplate, type Template } from '../stores/templates';
 import { workItemPath, type WorkItem } from '../stores/work-items';
 
 export interface MilestoneScope {
@@ -40,7 +39,21 @@ interface Props {
   onScopeChange?: (scope: MilestoneScope) => void;
   /** Link target of an item (open in a new tab); defaults to its canonical path. */
   itemHref?: (item: WorkItem) => string;
+  /** Called when the user opens a linked milestone, which may be in another scope. */
+  onMilestoneOpen?: (m: Milestone) => void;
+  /** Link target of a milestone; defaults to its canonical path. */
+  milestoneHref?: (m: Milestone) => string;
 }
+
+const VIEWS: { id: MilestoneItemsView; label: string }[] = [
+  { id: 'kanban', label: 'Kanban' },
+  { id: 'list', label: 'List' },
+];
+const GROUPINGS: { id: MilestoneGrouping; label: string }[] = [
+  { id: 'priority', label: 'Priority' },
+  { id: 'workflow', label: 'By Workflow' },
+  { id: 'project', label: 'By Project' },
+];
 
 interface ItemContext {
   instances: Map<string, Instance>;
@@ -67,6 +80,8 @@ export function MilestonesView(props: Props) {
   const [scope, setScope] = createSignal<MilestoneScope>(
     () => props.scope ?? { scope_type: 'org', scope_id: ORG_SCOPE_ID }
   );
+  const [view, setView] = createSignal<MilestoneItemsView>('kanban');
+  const [grouping, setGrouping] = createSignal<MilestoneGrouping>('priority');
   const [focus, setFocus] = createSignal<string | null>(() => props.milestoneId ?? null);
 
   // A deep-linked milestone selects its own scope.
@@ -89,15 +104,38 @@ export function MilestonesView(props: Props) {
   const planned = createMemo(() => milestones().filter((m) => m.status === 'planned'));
   const completed = createMemo(() => milestones().filter((m) => m.status === 'completed'));
 
-  // Items of every milestone in scope, plus the instances/templates needed
-  // to name steps and tell finished items from open ones.
+  // Items (linked milestones' included) and links of every milestone in scope,
+  // plus the instances/templates needed to name steps and tell finished items
+  // from open ones.
   const [itemData, { refetch: refetchItems }] = createResource(
     () => list(),
     async (ms) => {
-      const entries = await Promise.all(
-        ms.map(async (m) => [m.id, ((await milestonesAPI.items(m.id).catch(() => [])) ?? []).sort(compareRank)] as const)
+      const loaded = await Promise.all(
+        ms.map(async (m) => {
+          const [items, links] = await Promise.all([
+            milestonesAPI.items(m.id, { includeLinked: true }).catch(() => null),
+            milestonesAPI.links(m.id).catch(() => null),
+          ]);
+          return { id: m.id, items: items ?? [], children: links?.children ?? [], parents: links?.parents ?? [] };
+        })
       );
-      const items = new Map<string, WorkItem[]>(entries);
+      const links = new Map<string, { children: Milestone[]; parents: Milestone[] }>(
+        loaded.map((l) => [l.id, { children: l.children, parents: l.parents }])
+      );
+      // Milestones the items are in: links go deeper than one level, so some
+      // are neither in this scope nor direct children.
+      const known = new Map([...ms, ...loaded.flatMap((l) => l.children)].map((m) => [m.id, m]));
+      const unknown = new Set(loaded.flatMap((l) => l.items).map((i) => i.milestone_id ?? '').filter((id) => id && !known.has(id)));
+      await Promise.all(
+        [...unknown].map(async (id) => {
+          const m = await milestonesAPI.get(id).catch(() => undefined);
+          if (m) known.set(id, m);
+        })
+      );
+      const deeper = sortMilestones([...known.values()]).map((m) => m.id);
+      const items = new Map<string, WorkItem[]>(
+        loaded.map((l) => [l.id, sortByPriority(l.items, [...new Set([l.id, ...l.children.map((m) => m.id), ...deeper])])])
+      );
       const instIds = [...new Set([...items.values()].flat().map((i) => i.instance_id))];
       const instances = new Map<string, Instance>();
       await Promise.all(
@@ -114,11 +152,13 @@ export function MilestonesView(props: Props) {
           if (t) templates.set(id, t);
         })
       );
-      return { items, ctx: { instances, templates } as ItemContext };
+      return { items, links, known, ctx: { instances, templates } as ItemContext };
     }
   );
 
   const itemsOf = (id: string) => itemData()?.items.get(id) ?? [];
+  const childrenOf = (id: string) => itemData()?.links.get(id)?.children ?? [];
+  const milestoneName = (id: string) => itemData()?.known.get(id)?.name ?? 'Linked milestone';
   const templateOf = (item: WorkItem) => {
     const ctx = itemData()?.ctx;
     const inst = ctx?.instances.get(item.instance_id);
@@ -126,7 +166,7 @@ export function MilestonesView(props: Props) {
   };
   const isDone = (item: WorkItem) => {
     const t = templateOf(item);
-    return !!t && isTerminalStep(t, item.current_step_id);
+    return lifecycleStage(t, item.current_step_id) === 'done';
   };
   const progress = (id: string) => {
     const items = itemsOf(id);
@@ -163,6 +203,14 @@ export function MilestonesView(props: Props) {
   const [editOpen, setEditOpen] = createSignal(false);
   const [editing, setEditing] = createSignal<Milestone | null>(null);
   const [completing, setCompleting] = createSignal<Milestone | null>(null);
+  const [linking, setLinking] = createSignal<Milestone | null>(null);
+
+  const milestoneHref = (m: Milestone) => props.milestoneHref?.(m) ?? `/flow/milestones/${encodeURIComponent(m.id)}`;
+  function openMilestone(m: Milestone) {
+    setScope({ scope_type: m.scope_type, scope_id: m.scope_id });
+    setFocus(m.id);
+    props.onMilestoneOpen?.(m);
+  }
 
   const scopeName = (s: MilestoneScope) => {
     if (s.scope_type === 'org') return 'Organization';
@@ -170,53 +218,47 @@ export function MilestonesView(props: Props) {
     return `Team ${s.scope_id}`;
   };
 
-  const instanceName = (id: string) => itemData()?.ctx.instances.get(id)?.name ?? id;
-  const projectName = (id: string) => {
-    const pid = itemData()?.ctx.instances.get(id)?.project_id;
-    return pid ? projects()?.find((p) => p.id === pid)?.name ?? pid : '—';
-  };
-
-  const itemColumns: DataTableColumn<WorkItem>[] = [
-    {
-      key: 'rank',
-      label: '#',
-      render: (i) => <span data-void-type="caption">{itemsOfFor(i).findIndex((x) => x.id === i.id) + 1}</span>,
-    },
-    {
-      key: 'title',
-      label: 'Title',
-      stack: 'title',
-      render: (i) => (
-        <ItemLink href={props.itemHref?.(i) ?? workItemPath(i.id)} label={`Open ${i.title || i.id}`} onOpen={() => props.onOpenItem(i)}>
-          {i.title || i.id}
-        </ItemLink>
-      ),
-    },
-    { key: 'project', label: 'Project', render: (i) => <span>{projectName(i.instance_id)}</span> },
-    { key: 'instance', label: 'Workflow', render: (i) => <span data-void-type="caption">{instanceName(i.instance_id)}</span> },
-    {
-      key: 'step',
-      label: 'Step',
-      render: (i) => (
-        <void-badge size="sm" variant="outline" color={isDone(i) ? 'success' : 'default'}>
-          {stepName(templateOf(i), i.current_step_id)}
-        </void-badge>
-      ),
-    },
-    { key: 'tags', label: 'Tags', render: (i) => <void-actions><TagList tags={i.tags} /></void-actions> },
-    { key: 'priority', label: 'Priority', render: (i) => <void-badge size="sm" variant="outline" color={priorityColor(i.priority)}>{i.priority}</void-badge> },
-  ];
-  const itemsOfFor = (i: WorkItem) => (i.milestone_id ? itemsOf(i.milestone_id) : []);
+  const projectName = (id: string) => projects()?.find((p) => p.id === id)?.name ?? id;
+  const originOf = (item: WorkItem) => itemOrigin(item, itemData()?.ctx.instances ?? new Map(), projectName);
 
   function progressBar(m: Milestone) {
-    const p = () => progress(m.id);
-    const pct = () => (p().total === 0 ? 0 : Math.round((p().done / p().total) * 100));
+    return <DoneProgress id={m.id} label={m.name} done={progress(m.id).done} total={progress(m.id).total} />;
+  }
+
+  /** Progress and the linked milestones, shown on collapsed milestones too. */
+  function detail(m: Milestone) {
     return (
-      <void-stack gap="tight" data-progress={m.id}>
-        <void-progress size="sm" color={pct() === 100 ? 'success' : 'default'} value={pct()} max={100} aria-label={`${m.name} progress`}></void-progress>
-        <span data-void-type="caption">{p().done}/{p().total} done</span>
-      </void-stack>
+      <>
+        {progressBar(m)}
+        <Show when={childrenOf(m.id).length > 0}>
+          <void-actions data-links={m.id}>
+            <span data-void-type="caption">Linked:</span>
+            <For each={childrenOf(m.id)}>
+              {(c) => (
+                <a
+                  href={milestoneHref(c)}
+                  data-action="open-milestone"
+                  data-milestone={c.id}
+                  aria-label={`Open linked milestone ${c.name}`}
+                  title={`${scopeName(c)} · ${c.key}`}
+                  onClick={(e: MouseEvent) => {
+                    if (!isPlainClick(e)) return;
+                    e.preventDefault();
+                    openMilestone(c);
+                  }}
+                >
+                  <void-badge size="sm" variant="outline" color="info">{c.name}</void-badge>
+                </a>
+              )}
+            </For>
+          </void-actions>
+        </Show>
+      </>
     );
+  }
+
+  function linkButton(m: Milestone) {
+    return <void-button size="sm" variant="ghost" data-action="links" aria-label={`Link milestones to ${m.name}`} disabled={busy()} onClick={() => setLinking(m)}>Link milestones</void-button>;
   }
 
   function meta(m: Milestone) {
@@ -236,7 +278,18 @@ export function MilestonesView(props: Props) {
         <Show when={m.description}>
           <p>{m.description}</p>
         </Show>
-        <DataTable label={`${m.name} items`} columns={itemColumns} rows={itemsOf(m.id)} rowKey={(i) => i.id} emptyText="No items planned in this milestone" />
+        <MilestoneItems
+          milestone={m}
+          items={itemsOf(m.id)}
+          view={view()}
+          grouping={grouping()}
+          templateOf={templateOf}
+          originOf={originOf}
+          isDone={isDone}
+          milestoneName={milestoneName}
+          itemHref={(i) => props.itemHref?.(i) ?? workItemPath(i.id)}
+          onOpenItem={props.onOpenItem}
+        />
       </>
     );
   }
@@ -247,6 +300,7 @@ export function MilestonesView(props: Props) {
       <>
         <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Rank ${m.name} higher`} title="Rank higher" disabled={busy() || idx() <= 0} onClick={() => reorder(active(), m, -1)}>↑</void-button>
         <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Rank ${m.name} lower`} title="Rank lower" disabled={busy() || idx() >= active().length - 1} onClick={() => reorder(active(), m, 1)}>↓</void-button>
+        {linkButton(m)}
         <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
         <void-button size="sm" variant="outline" color="success" data-action="complete" disabled={busy()} onClick={() => setCompleting(m)}>Complete</void-button>
       </>
@@ -260,6 +314,7 @@ export function MilestonesView(props: Props) {
       <>
         <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Move ${m.name} up`} title="Move up" disabled={busy() || idx() <= 0} onClick={() => reorder(planned(), m, -1)}>↑</void-button>
         <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Move ${m.name} down`} title="Move down" disabled={busy() || idx() >= planned().length - 1} onClick={() => reorder(planned(), m, 1)}>↓</void-button>
+        {linkButton(m)}
         <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
         <void-select size="sm" aria-label={`Activation rank for ${m.name}`}>
           <select
@@ -288,7 +343,7 @@ export function MilestonesView(props: Props) {
         badge: `#${m.position}`,
         tone: 'accent',
         meta: meta(m),
-        detail: progressBar(m),
+        detail: detail(m),
         actions: activeActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,
@@ -308,7 +363,7 @@ export function MilestonesView(props: Props) {
         title: m.name,
         badge: 'planned',
         meta: meta(m),
-        detail: progressBar(m),
+        detail: detail(m),
         actions: plannedActions(m),
         count: itemsOf(m.id).length,
         collapsible: true,
@@ -357,7 +412,7 @@ export function MilestonesView(props: Props) {
           </void-button>
         </void-actions>
       </void-page-head>
-      <void-toolbar label="Milestone scope">
+      <void-toolbar label="Milestone scope and view">
         <void-select size="sm" aria-label="Scope">
         <select
           value={scopeKey(scope())}
@@ -383,6 +438,8 @@ export function MilestonesView(props: Props) {
           </Show>
         </select>
         </void-select>
+        <FilterPills label="View" options={VIEWS} value={view()} onChange={(v) => setView(v as MilestoneItemsView)} />
+        <FilterPills label="Group by" options={GROUPINGS} value={grouping()} onChange={(g) => setGrouping(g as MilestoneGrouping)} />
       </void-toolbar>
 
       <Show when={error()}>
@@ -434,13 +491,29 @@ export function MilestonesView(props: Props) {
         open={!!completing()}
         milestone={completing()}
         others={scopeOthers()}
-        openItems={completing() ? itemsOf(completing()!.id).filter((i) => !isDone(i)).length : undefined}
+        openItems={completing() ? itemsOf(completing()!.id).filter((i) => i.milestone_id === completing()!.id && !isDone(i)).length : undefined}
         onComplete={async (id, b) => {
           await milestonesAPI.complete(id, b);
           await refetch();
           void refetchItems();
         }}
         onClose={() => setCompleting(null)}
+      />
+      <MilestoneLinkDialog
+        open={!!linking()}
+        milestone={linking()}
+        children={linking() ? childrenOf(linking()!.id) : []}
+        parents={linking() ? itemData()?.links.get(linking()!.id)?.parents ?? [] : []}
+        scopeName={scopeName}
+        onLink={async (id, child) => {
+          await milestonesAPI.link(id, child);
+          await refetchItems();
+        }}
+        onUnlink={async (id, child) => {
+          await milestonesAPI.unlink(id, child);
+          await refetchItems();
+        }}
+        onClose={() => setLinking(null)}
       />
     </>
   );
