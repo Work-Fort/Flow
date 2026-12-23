@@ -60,7 +60,7 @@ func TestTags(t *testing.T) {
 		t.Helper()
 		var got []taggedItem
 		expect(t, c, http.StatusOK, "GET", path, nil, &got)
-		return itemIDs(got)
+		return taggedIDs(got)
 	}
 	search := func(query string) []string {
 		t.Helper()
@@ -72,7 +72,7 @@ func TestTags(t *testing.T) {
 		if got.Total != len(got.Items) {
 			t.Errorf("%s: total %d of %d items", query, got.Total, len(got.Items))
 		}
-		return itemIDs(got.Items)
+		return taggedIDs(got.Items)
 	}
 	want := func(what string, got []string, ids ...string) {
 		t.Helper()
@@ -92,12 +92,12 @@ func TestTags(t *testing.T) {
 	expect(t, c, http.StatusUnprocessableEntity, "GET", "/v1/items?tag=a%20b", nil, nil)
 	var listed []taggedItem
 	f.callDecode(t, "list_work_items", map[string]any{"instance_id": inst.ID, "tags": []string{"docs", "ga"}}, &listed)
-	want("MCP list", itemIDs(listed), both.ID)
+	want("MCP list", taggedIDs(listed), both.ID)
 	var found struct {
 		Items []taggedItem `json:"items"`
 	}
 	f.callDecode(t, "search_work_items", map[string]any{"instance_id": inst.ID, "tags": []string{"docs", "ga"}}, &found)
-	want("MCP search", itemIDs(found.Items), both.ID)
+	want("MCP search", taggedIDs(found.Items), both.ID)
 
 	type counts struct {
 		TagCounts []map[string]any `json:"tag_counts"`
@@ -141,7 +141,7 @@ func TestTags(t *testing.T) {
 	}
 }
 
-func itemIDs(items []taggedItem) []string {
+func taggedIDs(items []taggedItem) []string {
 	ids := []string{}
 	for _, w := range items {
 		ids = append(ids, w.ID)
