@@ -25,6 +25,7 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 		exit := 137
 		worker := map[string]any{
 			"work_item_id": "wi_1", "instance_id": "ins_1", "title": "Fix the thing", "step_key": "in_progress",
+			"allow_root": true, "allow_root_reason": "drops to 999",
 			"in_worker_steps": true, "state": "exited", "last_event": "worker_torn_down",
 			"last_exit_code": exit, "exit_reason": "oom", "saved_log": map[string]any{"available": true, "worker_ended": "crashed", "saved_at": "2026-12-15T10:25:00Z"},
 		}
@@ -122,7 +123,7 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "saved 2026-12-15", "SAVED_LOG_WORKER  crashed", "flow items worker logs wi_1"} {
+	for _, want := range []string{"STATE", "exited", "EXIT_CODE", "137", "EXIT_REASON", "oom", "saved 2026-12-15", "SAVED_LOG_WORKER  crashed", "true: drops to 999", "flow items worker logs wi_1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("inspect output missing %q:\n%s", want, out)
 		}

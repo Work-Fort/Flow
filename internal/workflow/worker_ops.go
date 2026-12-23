@@ -183,6 +183,11 @@ type WorkerInfo struct {
 	LastEvent   string     `json:"last_event,omitempty"`
 	LastEventAt *time.Time `json:"last_event_at,omitempty"`
 	SpawnedAt   *time.Time `json:"spawned_at,omitempty"`
+	// AllowRoot and AllowRootReason are what the worker of SpawnedAt was started
+	// with. They are not embedded as WorkerRoot: huma cannot make a schema of an
+	// embedded type with methods.
+	AllowRoot       bool   `json:"allow_root,omitempty"`
+	AllowRootReason string `json:"allow_root_reason,omitempty"`
 
 	LastSpawnError   string     `json:"last_spawn_error,omitempty"`
 	LastSpawnErrorAt *time.Time `json:"last_spawn_error_at,omitempty"`
@@ -338,6 +343,9 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 	}
 	if h.spawned != nil {
 		info.SpawnedAt = timePtr(h.spawned.OccurredAt)
+		var root domain.WorkerRoot
+		_ = json.Unmarshal(h.spawned.Payload, &root)
+		info.AllowRoot, info.AllowRootReason = root.AllowRoot, root.AllowRootReason
 	}
 	if e := h.spawnFailed; e != nil {
 		var p struct {

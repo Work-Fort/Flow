@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -552,7 +553,28 @@ type WorkerSpec struct {
 	// Principal is the Hive agent the worker runs as. Nexus checks
 	// device:use for it; it is only set with RemoteDevices.
 	Principal string
+	WorkerRoot
 	WorkerSizing
+}
+
+// WorkerRoot lets a worker VM's image start as root. Nexus refuses such an image
+// without it. Only Nexus uses it.
+type WorkerRoot struct {
+	AllowRoot bool `json:"allow_root,omitempty"`
+	// AllowRootReason says why, for the audit logs of Flow and Nexus.
+	AllowRootReason string `json:"allow_root_reason,omitempty"`
+}
+
+// Validate requires AllowRoot and a reason to be set together, as Nexus does.
+func (r WorkerRoot) Validate() error {
+	hasReason := strings.TrimSpace(r.AllowRootReason) != ""
+	switch {
+	case r.AllowRoot && !hasReason:
+		return fmt.Errorf("allow_root needs an allow_root_reason: %w", ErrValidation)
+	case !r.AllowRoot && hasReason:
+		return fmt.Errorf("allow_root_reason is set but allow_root is not true: %w", ErrValidation)
+	}
+	return nil
 }
 
 // WorkerSignIn says how a worker of a sign-in provider mounts its sign-in. The
@@ -638,6 +660,8 @@ type WorkerHandle struct {
 	Node         string `json:"node"`
 	WorkDrive    string `json:"work_drive"`
 	SecretsDrive string `json:"secrets_drive"`
+	// WorkerRoot is what the VM was created with.
+	WorkerRoot
 	// RemoteDevices are the leases Nexus reported for the worker's remote
 	// devices.
 	RemoteDevices []RemoteDeviceLease `json:"remote_devices,omitempty"`

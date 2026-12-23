@@ -39,6 +39,8 @@ type workerVM struct {
 	LastEvent       string          `json:"last_event,omitempty"`
 	LastEventAt     *time.Time      `json:"last_event_at,omitempty"`
 	SpawnedAt       *time.Time      `json:"spawned_at,omitempty"`
+	AllowRoot       bool            `json:"allow_root,omitempty"`
+	AllowRootReason string          `json:"allow_root_reason,omitempty"`
 	LastSpawnError  string          `json:"last_spawn_error,omitempty"`
 	SpawnQueue      *workerQueueVM  `json:"spawn_queue,omitempty"`
 	LastExitCode    *int            `json:"last_exit_code,omitempty"`
@@ -299,6 +301,9 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			row("LAST_EVENT", strings.TrimSpace(w.LastEvent+" "+fmtTimeIf(w.LastEventAt)))
 			if w.SpawnedAt != nil {
 				row("SPAWNED", fmtTime(w.SpawnedAt))
+			}
+			if w.AllowRoot {
+				row("ALLOW_ROOT", "true: "+oneLine(w.AllowRootReason, 300))
 			}
 			if q := w.SpawnQueue; q != nil {
 				if q.Position > 0 {

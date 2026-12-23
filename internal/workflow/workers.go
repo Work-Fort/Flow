@@ -168,6 +168,8 @@ type runtimeInstanceConfig struct {
 	// MemoryReview sets up the memory_review rule action (memory_review.go). It
 	// is parsed there, so that a mistake in it doesn't turn workers off.
 	MemoryReview json.RawMessage `json:"memory_review,omitempty"`
+	// WorkerRoot lets an image that starts as root run (worker_root.go).
+	domain.WorkerRoot
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
 }
@@ -711,6 +713,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
 		NetworkID:       cmp.Or(strings.TrimSpace(cfg.NetworkID), d.NetworkID),
+		WorkerRoot:      domain.WorkerRoot{AllowRoot: cfg.AllowRoot, AllowRootReason: strings.TrimSpace(cfg.AllowRootReason)},
 		WorkerSizing:    d.WorkerSizing.Override(cfg.WorkerSizing),
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
 		Image:           image,
@@ -810,6 +813,9 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	}
 	if adopted {
 		payload["adopted"] = true
+	}
+	if h.AllowRoot {
+		payload["allow_root"], payload["allow_root_reason"] = true, h.AllowRootReason
 	}
 	if spec.AgentProvider != "" {
 		payload["agent_provider"] = spec.AgentProvider
