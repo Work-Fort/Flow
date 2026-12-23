@@ -49,14 +49,14 @@ func (p *Policy) globErrors() []error {
 	for _, g := range sortedKeys(p.Groups) {
 		for i, m := range p.Groups[g] {
 			if strings.Contains(m, "*") {
-				errs = append(errs, fmt.Errorf("groups[%q][%d]: %q: group members cannot contain \"*\"", g, i, m))
+				errs = append(errs, problemf(codeInvalidPattern, "groups", "groups[%q][%d]: %q: group members cannot contain \"*\"", g, i, m))
 			}
 		}
 	}
 	for i, r := range p.Flow {
 		for j, pr := range r.Principals {
 			if kind, _ := classify(pr); kind == entryInvalid {
-				errs = append(errs, fmt.Errorf("flow[%d].principals[%d]: %q: \"*\" must stand alone or be the last character after a name prefix", i, j, pr))
+				errs = append(errs, problemf(codeInvalidPattern, fmt.Sprintf("rules[%d]", i), "flow[%d].principals[%d]: %q: \"*\" must stand alone or be the last character after a name prefix", i, j, pr))
 			}
 		}
 	}

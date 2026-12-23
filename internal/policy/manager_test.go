@@ -12,6 +12,8 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	policyv1 "github.com/Work-Fort/Proto/gen/go/workfort/policy/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -65,6 +67,14 @@ func TestManagerCutoverAndTiers(t *testing.T) {
 	// Granular writes must not split the file and the database.
 	if _, err := m.Mutate(ctx, as("ops-bot"), addAgent); !errors.Is(err, domain.ErrInvalidState) {
 		t.Fatalf("mutate in file mode: %v, want ErrInvalidState", err)
+	}
+	// A delegated admin may not replace the file, even with the same policy.
+	draft := &policyv1.PolicyDraft{Source: &policyv1.PolicyDraft_Hujson{Hujson: managerDoc}}
+	if _, _, err := m.SaveDraft(ctx, as("ops-bot"), draft); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("delegated save over the file: %v", err)
+	}
+	if r, err := m.CheckDraft(ctx, as("ops-bot").Caller, draft); err != nil || r.GetValid() {
+		t.Fatalf("delegated check over the file = %v, %v", r, err)
 	}
 	if _, err := m.Replace(ctx, as("ops-bot"), m.Current()); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Fatalf("operator import: %v, want ErrPermissionDenied", err)
