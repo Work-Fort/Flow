@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// Create/edit and complete dialogs for milestones.
-import { createSignal, For, Show } from 'solid-js';
+// Create/edit, complete and link dialogs for milestones.
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { useBusy } from '../lib/busy';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
+import { createResource } from '../lib/resource';
 import {
   milestoneLabel,
+  milestonesAPI,
+  sortMilestones,
   suggestKey,
   type CompleteMilestoneBody,
   type CreateMilestoneBody,
@@ -262,6 +265,131 @@ export function MilestoneCompleteDialog(props: CompleteProps) {
         <void-button variant="filled" color="success" data-action="confirm-complete" disabled={busy()} onClick={() => void submit()}>
           Complete
         </void-button>
+      </void-dialog-actions>
+    </void-dialog>
+  );
+}
+
+/** Most milestones the link dialog lists at once; the search finds the rest. */
+const LINK_RESULTS = 20;
+
+interface LinkProps {
+  open: boolean;
+  /** The parent the picked milestones are linked below. */
+  milestone: Milestone | null;
+  /** Milestones linked directly below and above it. */
+  children: Milestone[];
+  parents: Milestone[];
+  /** Readable name of a milestone's scope ("Organization", "Project Flow"). */
+  scopeName: (m: Milestone) => string;
+  onLink: (id: string, childId: string) => Promise<void>;
+  onUnlink: (id: string, childId: string) => Promise<void>;
+  onClose: () => void;
+}
+
+/** Links and unlinks milestones of any readable scope below a milestone. */
+export function MilestoneLinkDialog(props: LinkProps) {
+  const [query, setQuery] = createSignal('');
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+
+  useBusy(() => props.open);
+
+  const [all] = createResource(
+    () => (props.open ? props.milestone?.id : undefined),
+    async () => sortMilestones((await milestonesAPI.list()) ?? [])
+  );
+
+  const matches = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    // A parent (or the milestone itself) below it would close a cycle.
+    const hidden = new Set([props.milestone?.id, ...props.children.map((m) => m.id), ...props.parents.map((m) => m.id)]);
+    return (all() ?? []).filter(
+      (m) => !hidden.has(m.id) && (!q || `${m.name}\n${m.key}\n${props.scopeName(m)}`.toLowerCase().includes(q))
+    );
+  });
+
+  function close() {
+    setQuery('');
+    setError('');
+    props.onClose();
+  }
+
+  async function change(fn: (id: string, childId: string) => Promise<void>, child: Milestone) {
+    const m = props.milestone;
+    if (!m || busy()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await fn(m.id, child.id);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function row(m: Milestone, linked: boolean) {
+    return (
+      <void-row data-milestone={m.id}>
+        <void-row-text>
+          <span>{m.name}</span>
+          <span data-void-type="caption">{props.scopeName(m)} · {m.key} · {m.status}</span>
+        </void-row-text>
+        <void-button
+          size="sm"
+          variant={linked ? 'ghost' : 'outline'}
+          data-action={linked ? 'unlink-milestone' : 'link-milestone'}
+          aria-label={`${linked ? 'Unlink' : 'Link'} ${m.name}`}
+          disabled={busy()}
+          onClick={() => void change(linked ? props.onUnlink : props.onLink, m)}
+        >
+          {linked ? 'Unlink' : 'Link'}
+        </void-button>
+      </void-row>
+    );
+  }
+
+  return (
+    <void-dialog open={props.open || undefined} size="md" aria-label="Link milestones" ref={listen('void-close', close)}>
+      <void-dialog-title>Link milestones to {props.milestone?.name ?? 'milestone'}</void-dialog-title>
+      <void-dialog-body>
+        <Show when={props.open && props.milestone}>
+          <void-stack gap="stack">
+            <p data-void-type="caption">Items of linked milestones roll up into this one, also from other projects and teams.</p>
+            <Show when={error() || all.error}>
+              <void-banner color="error" data-testid="link-error">
+                <void-banner-description>{error() || 'Failed to load milestones'}</void-banner-description>
+              </void-banner>
+            </Show>
+            <Show when={props.children.length > 0}>
+              <void-rows aria-label="Linked milestones" data-list="linked">
+                <For each={props.children}>{(m) => row(m, true)}</For>
+              </void-rows>
+            </Show>
+            <void-input
+              type="search"
+              size="sm"
+              aria-label="Search milestones"
+              placeholder="Search name, key, project or team"
+              value={query()}
+              ref={listen('void-input', (e: Event) => setQuery(eventValue(e)))}
+            ></void-input>
+            <Show when={all()} fallback={<Show when={!all.error}><void-skeleton shape="text" /></Show>}>
+              <Show when={matches().length > 0} fallback={<p data-void-type="caption">No other milestones found</p>}>
+                <void-rows aria-label="Milestones to link" data-list="candidates">
+                  <For each={matches().slice(0, LINK_RESULTS)}>{(m) => row(m, false)}</For>
+                </void-rows>
+              </Show>
+              <Show when={matches().length > LINK_RESULTS}>
+                <p data-void-type="caption">Showing {LINK_RESULTS} of {matches().length}. Search to narrow them down.</p>
+              </Show>
+            </Show>
+          </void-stack>
+        </Show>
+      </void-dialog-body>
+      <void-dialog-actions>
+        <void-button variant="filled" data-action="close-links" onClick={close}>Done</void-button>
       </void-dialog-actions>
     </void-dialog>
   );
