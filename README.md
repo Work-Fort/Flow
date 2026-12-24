@@ -518,6 +518,8 @@ gets 90 seconds, instead of the usual 10, to commit and push it to the branch `w
   Combine meanwhile. `--no-wait` returns at once. `restart` never waits.
 - `flow items worker inspect <item>` shows the outcome as `LAST_STOP` (JSON `work_save`), and the branch as `WIP_BRANCH`
   (JSON `wip_branch`) for as long as it exists. Flow records the outcome as a `worker_work_save` audit event.
+- While the worker stays stopped, `flow items worker inspect <item>` also shows who stopped it and when, as `STOPPED_BY`
+  and `STOPPED_AT` (JSON `stopped_by`, `stopped_at`). `flow workers list` has both in its `DETAIL` column.
 - The push itself needs a worker image whose Adjutant saves work when it is asked to stop. Flow has no other way to
   rescue unpushed work.
 

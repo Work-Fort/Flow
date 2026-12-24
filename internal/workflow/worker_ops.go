@@ -71,9 +71,10 @@ type workerHistory struct {
 	spawned     *domain.AuditEvent // latest worker_spawned
 	spawnFailed *domain.AuditEvent // latest worker_spawn_failed
 	death       *domain.AuditEvent // latest worker_exited / worker_reaped
-	// deadSinceSpawn and stoppedSinceSpawn describe the current generation.
-	deadSinceSpawn    bool
-	stoppedSinceSpawn bool
+	// deadSinceSpawn and stopped, the latest worker_stopped, describe the
+	// current generation.
+	deadSinceSpawn bool
+	stopped        *domain.AuditEvent
 	// crashed means that death is about the latest spawned worker, also when a
 	// restart was requested since.
 	crashed bool
@@ -94,17 +95,17 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 	}
 	switch e.Type {
 	case domain.AuditEventWorkerSpawned:
-		h.spawned, h.deadSinceSpawn, h.stoppedSinceSpawn, h.crashed = e, false, false, false
+		h.spawned, h.deadSinceSpawn, h.stopped, h.crashed = e, false, nil, false
 	case domain.AuditEventWorkerSpawnFailed:
-		h.spawnFailed, h.deadSinceSpawn, h.stoppedSinceSpawn = e, false, false
+		h.spawnFailed, h.deadSinceSpawn, h.stopped = e, false, nil
 	case domain.AuditEventWorkerSpawnQueued:
-		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
+		h.deadSinceSpawn, h.stopped = false, nil
 	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
 		h.death, h.deadSinceSpawn, h.crashed = e, true, true
 	case domain.AuditEventWorkerStopped:
-		h.stoppedSinceSpawn = true
+		h.stopped = e
 	case domain.AuditEventWorkerRestarted:
-		h.deadSinceSpawn, h.stoppedSinceSpawn = false, false
+		h.deadSinceSpawn, h.stopped = false, nil
 	}
 }
 
@@ -237,10 +238,14 @@ type WorkerInfo struct {
 	// InspectItemWorker sets it.
 	WipBranch *WorkerWipBranch `json:"wip_branch,omitempty"`
 
-	OperatorStopped bool   `json:"operator_stopped"`
-	PendingTeardown bool   `json:"pending_teardown"`
-	TeardownWedged  bool   `json:"teardown_wedged,omitempty"`
-	TeardownError   string `json:"teardown_error,omitempty"`
+	OperatorStopped bool `json:"operator_stopped"`
+	// StoppedBy and StoppedAt say who stopped the worker and when. They are
+	// only set if OperatorStopped is.
+	StoppedBy       string     `json:"stopped_by,omitempty"`
+	StoppedAt       *time.Time `json:"stopped_at,omitempty"`
+	PendingTeardown bool       `json:"pending_teardown"`
+	TeardownWedged  bool       `json:"teardown_wedged,omitempty"`
+	TeardownError   string     `json:"teardown_error,omitempty"`
 }
 
 // WorkerProviderInfo describes a worker's agent provider.
@@ -382,7 +387,10 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		info.CrashLogAvailable, info.CrashLogError = p.LogTail != "", p.LogError
 		info.CrashLogSavedAt = p.LogSavedAt
 	}
-	info.OperatorStopped, info.WorkSave = h.stoppedSinceSpawn, h.savedWork()
+	info.WorkSave = h.savedWork()
+	if e := h.stopped; e != nil {
+		info.OperatorStopped, info.StoppedBy, info.StoppedAt = true, e.AgentID, timePtr(e.OccurredAt)
+	}
 	if saved, err := s.latestSavedLog(ctx, item.ID, h); err != nil {
 		log.Warn("saved worker log not read", "work_item", item.ID, "err", err)
 	} else {
@@ -460,7 +468,7 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		info.State = WorkerStateWaitingPerson
 	case h.latest == nil, h.latest.Type == domain.AuditEventWorkerSpawnQueued:
 		info.State = "not_spawned"
-	case h.stoppedSinceSpawn:
+	case h.stopped != nil:
 		info.State = "stopped"
 	case h.deadSinceSpawn:
 		info.State = string(h.death.Type)[len("worker_"):]

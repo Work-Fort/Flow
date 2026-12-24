@@ -52,6 +52,8 @@ type workerVM struct {
 	WorkSave        *workerSaveVM   `json:"work_save,omitempty"`
 	WipBranch       *workerWipVM    `json:"wip_branch,omitempty"`
 	OperatorStopped bool            `json:"operator_stopped"`
+	StoppedBy       string          `json:"stopped_by,omitempty"`
+	StoppedAt       *time.Time      `json:"stopped_at,omitempty"`
 	WaitingBlockers []string        `json:"waiting_for_blockers,omitempty"`
 	WaitingPerson   string          `json:"waiting_for_person,omitempty"`
 	PendingTeardown bool            `json:"pending_teardown"`
@@ -213,7 +215,11 @@ func (w workerVM) waiting() bool {
 func (w workerVM) detail() string {
 	var parts []string
 	if w.OperatorStopped {
-		parts = append(parts, "stopped by operator")
+		stop := "stopped by " + cmp.Or(w.StoppedBy, "operator")
+		if w.StoppedAt != nil {
+			stop += " at " + fmtTime(w.StoppedAt)
+		}
+		parts = append(parts, stop)
 	}
 	if w.waiting() {
 		if w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" {
@@ -416,6 +422,8 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				row("LAST_STOP", strings.TrimSpace(fmtTimeIf(s.At)+" "+s.String()))
 			}
 			row("OPERATOR_STOPPED", map[bool]string{true: "true"}[w.OperatorStopped])
+			row("STOPPED_BY", w.StoppedBy)
+			row("STOPPED_AT", fmtTimeIf(w.StoppedAt))
 			if w.PendingTeardown {
 				row("TEARDOWN", map[bool]string{true: "wedged", false: "pending"}[w.TeardownWedged])
 				row("TEARDOWN_ERROR", w.TeardownError)
