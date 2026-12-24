@@ -216,6 +216,11 @@ func (s *Store) UpdateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 	if n == 0 {
 		return fmt.Errorf("%w: instance %q", domain.ErrNotFound, i.ID)
 	}
+	if i.Move != nil {
+		if err := moveInstance(ctx, tx, i.ID, i.Move); err != nil {
+			return err
+		}
+	}
 	if i.Rules != nil {
 		if _, err := tx.ExecContext(ctx, `UPDATE workflow_instances SET rules_json = $1 WHERE id = $2`, encodeRules(i.Rules), i.ID); err != nil {
 			return fmt.Errorf("update instance rules: %w", err)

@@ -648,6 +648,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Method:      http.MethodPatch,
 		Path:        "/v1/instances/{id}",
 		Summary:     "Update a workflow instance",
+		Description: "A new team_id or project_id moves the instance with its items; a new project needs instance:write there too. Refused with 409, listing the items, while open items are in milestones of the old team or project.",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *PatchInstanceInput) (*InstanceOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
@@ -666,6 +667,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, err
 		}
 		stored := *existing
+		if err := planInstanceMove(ctx, store, authz, existing, input.Body.TeamID, input.Body.ProjectID); err != nil {
+			return nil, err
+		}
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
 		}
@@ -736,8 +740,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapDomainErr(err)
 		}
 		if err := store.UpdateInstance(ctx, existing); err != nil {
-			return nil, mapDomainErr(err)
+			return nil, mapInstanceUpdateErr(ctx, authz, err)
 		}
+		svc.RecordInstanceMove(ctx, existing, resolveActorFromContext(ctx, ""))
 		if existing.IntegrationConfigs != nil {
 			svc.RecordResourceScope(ctx, existing, &stored, resolveActorFromContext(ctx, ""))
 		}

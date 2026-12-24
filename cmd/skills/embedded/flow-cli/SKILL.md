@@ -108,7 +108,10 @@ flow instances create ... --rules-file rules.json
 flow instances update <instance> --rules-file rules.json   # replaces all rules; --rules '[]' removes them
 flow instances get <instance> --json                       # shows the current rules
 flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
+flow instances update <instance> --team <team-id> --project <project>   # moves the board with its items; --project '' clears the project
 ```
+
+A move needs `instance:write` on the old and the new project. Flow refuses it, listing the items, while open items are in milestones of the old team or project: take them out first (`flow items update <item> --clear-milestone`).
 
 ```json
 [

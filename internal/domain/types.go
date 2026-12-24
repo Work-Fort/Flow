@@ -133,9 +133,13 @@ type WorkflowInstance struct {
 	Rules []InstanceRule `json:"rules,omitempty"`
 	// AcceptsItemsFrom lists the keys of the instances whose rules may
 	// create items in this one. On UpdateInstance, nil leaves it unchanged.
-	AcceptsItemsFrom []string  `json:"accepts_items_from,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty"`
+	// Move changes TeamID and ProjectID on UpdateInstance, which ignores
+	// those two fields themselves, so that a writer holding a stale instance
+	// cannot revert a move. It is never stored or returned.
+	Move      *InstanceMove `json:"-"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
 }
 
 // AcceptsItemsFromInstance reports whether rules of the instance src may create
@@ -470,6 +474,10 @@ const (
 	AuditEventHoldCreated  AuditEventType = "hold_created"
 	AuditEventHoldReleased AuditEventType = "hold_released"
 	AuditEventHoldUpdated  AuditEventType = "hold_updated"
+
+	// AuditEventInstanceMoved names the old and the new team and project of an
+	// instance and the actor.
+	AuditEventInstanceMoved AuditEventType = "instance_moved"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

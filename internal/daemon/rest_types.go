@@ -231,6 +231,8 @@ type PatchInstanceInput struct {
 	ConfigApplyParam
 	Body struct {
 		Name               string                `json:"name,omitempty" doc:"Instance name"`
+		TeamID             *string               `json:"team_id,omitempty" doc:"Team ID to move the instance to; omit to leave unchanged"`
+		ProjectID          *string               `json:"project_id,omitempty" doc:"Project ID or key to move the instance to; omit to leave unchanged, empty takes it out of its project"`
 		Key                string                `json:"key,omitempty" doc:"New stable key. Omit to keep the current one."`
 		Status             string                `json:"status,omitempty" doc:"Status" enum:"active,paused,completed,archived"`
 		IntegrationConfigs []integrationConfigIO `json:"integration_configs,omitempty" doc:"Replacement adapter integration configs"`
