@@ -2,6 +2,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 )
 
 // Attachment is a file attached to a work item, with signed playback URLs
@@ -26,6 +30,32 @@ type Attachment struct {
 	URL                  string    `json:"url,omitempty"`
 	DownloadURL          string    `json:"download_url,omitempty"`
 	URLExpiresAt         time.Time `json:"url_expires_at,omitzero"`
+}
+
+// UnmarshalJSON reads a workfort.flow.v1.WorkItemAttachment, whose size_bytes
+// is a string, and Flow's hand-written form, where it is a number.
+func (a *Attachment) UnmarshalJSON(b []byte) error {
+	var p flowv1.WorkItemAttachment
+	if err := wire.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*a = attachmentFromProto(&p)
+	return nil
+}
+
+func attachmentFromProto(p *flowv1.WorkItemAttachment) Attachment {
+	a := Attachment{
+		ID: p.GetId(), WorkItemID: p.GetWorkItemId(), Filename: p.GetFilename(), ContentType: p.GetContentType(),
+		SizeBytes: p.GetSizeBytes(), Source: p.GetSource(), SharkfinAttachmentID: p.GetSharkfinAttachmentId(),
+		CreatedBy: p.GetCreatedBy(), URL: p.GetUrl(), DownloadURL: p.GetDownloadUrl(),
+	}
+	if p.GetCreatedAt() != nil {
+		a.CreatedAt = p.GetCreatedAt().AsTime()
+	}
+	if p.GetUrlExpiresAt() != nil {
+		a.URLExpiresAt = p.GetUrlExpiresAt().AsTime()
+	}
+	return a
 }
 
 // Comment is a comment in a work item's discussion.
@@ -69,9 +99,24 @@ func itemPath(itemID, rest string) string {
 
 // ListAttachments returns a work item's attachments, oldest first.
 func (c *APIClient) ListAttachments(ctx context.Context, itemID string) ([]Attachment, error) {
-	var out []Attachment
-	if _, err := c.DoJSON(ctx, http.MethodGet, itemPath(itemID, "/attachments"), nil, &out); err != nil {
+	body, err := c.DoJSON(ctx, http.MethodGet, itemPath(itemID, "/attachments"), nil, nil)
+	if err != nil {
 		return nil, err
+	}
+	out := []Attachment{}
+	// Flow answers with a bare array until it switches to the Proto type.
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, fmt.Errorf("decode response: %w", err)
+		}
+		return out, nil
+	}
+	var res flowv1.ListWorkItemAttachmentsResponse
+	if err := wire.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("the answer is not a ListWorkItemAttachmentsResponse: %w", err)
+	}
+	for _, p := range res.GetAttachments() {
+		out = append(out, attachmentFromProto(p))
 	}
 	return out, nil
 }

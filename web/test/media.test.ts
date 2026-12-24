@@ -13,8 +13,24 @@ import {
   urlExpiringSoon,
 } from '../src/lib/media';
 import { buildTimeline, openSharkfin, sharkfinLabel } from '../src/lib/timeline';
-import type { Approval, Comment } from '../src/stores/media';
+import { decodeAttachments, type Approval, type Comment } from '../src/stores/media';
 import type { WorkItemHistoryEntry } from '../src/stores/work-items';
+
+describe('decodeAttachments', () => {
+  const meta = { id: 'att_1', work_item_id: 'wi_1', filename: 'a.mp4', source: 'upload', created_at: '2026-12-24T00:00:00Z' };
+  it('reads the Proto answer, whose sizes are strings', () => {
+    const body = { attachments: [{ ...meta, content_type: 'video/mp4', size_bytes: '5368709120' }, meta] };
+    expect(decodeAttachments(body)).toEqual([
+      { ...meta, content_type: 'video/mp4', size_bytes: 5368709120 },
+      { ...meta, content_type: '', size_bytes: 0 },
+    ]);
+    expect(decodeAttachments({})).toEqual([]);
+  });
+  it('reads the bare array', () => {
+    const old = { ...meta, content_type: 'video/mp4', size_bytes: 3 };
+    expect(decodeAttachments([old])).toEqual([old]);
+  });
+});
 
 describe('mediaKind', () => {
   it('maps content types to players, images and files', () => {

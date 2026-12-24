@@ -155,7 +155,7 @@ func TestWorkItemPRLink_Proto(t *testing.T) {
 	}
 }
 
-// The OpenAPI document describes the route with exactly the Proto fields.
+// The OpenAPI document describes the route with exactly the Proto fields Flow sends.
 func TestSearchWorkItems_OpenAPI(t *testing.T) {
 	api := humago.New(http.NewServeMux(), huma.DefaultConfig("test", "1"))
 	registerWorkItemSearchRoutes(api, seedRefsStore(t), nil, nil)
@@ -174,6 +174,8 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 		}
 		return s
 	}
+	// Proto fields Flow does not send yet, so it doesn't document them.
+	notSent := map[protoreflect.Name][]protoreflect.Name{"WorkItemRow": {"subject", "tags"}}
 	var check func(s *huma.Schema, md protoreflect.MessageDescriptor)
 	check = func(s *huma.Schema, md protoreflect.MessageDescriptor) {
 		t.Helper()
@@ -182,7 +184,11 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 			got = append(got, name)
 		}
 		for i := range md.Fields().Len() {
-			want = append(want, string(md.Fields().Get(i).Name()))
+			name := md.Fields().Get(i).Name()
+			if slices.Contains(notSent[md.Name()], name) {
+				continue
+			}
+			want = append(want, string(name))
 		}
 		slices.Sort(got)
 		slices.Sort(want)
