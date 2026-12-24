@@ -222,6 +222,10 @@ describe('MilestonesView board', () => {
     const flow = () => el.querySelector('[data-section="ms_org-workflow-ins_1"]')!;
     const ops = () => el.querySelector('[data-section="ms_org-workflow-ins_2"]')!;
     expect(ops().querySelector('h4')!.textContent).toBe('infrastructure-ops');
+    // Smaller than the milestone heading around it, its toggle on the same edge.
+    expect((ops().querySelector('h4') as HTMLElement).style.fontSize).toBe('var(--void-type-body-size)');
+    expect((el.querySelector('[data-section="ms_org"] h3') as HTMLElement).style.fontSize).toBe('');
+    expect(Array.from(el.querySelectorAll<HTMLElement>('[data-section-toggle]')).every((b) => /^0(px)?$/.test(b.style.marginInlineEnd))).toBe(true);
     expect(ops().querySelector('[data-section-count]')!.textContent).toBe('2');
     expect(ops().querySelector('[data-progress]')!.textContent).toBe('1/2 done');
     // One template per group: its exact steps.

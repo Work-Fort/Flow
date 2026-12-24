@@ -40,9 +40,13 @@ export interface StackedSection {
 export interface StackedSectionsProps {
   sections: StackedSection[];
   label?: string;
-  /** Heading level of the sections; default 3. Use 4 for a stack inside a section. */
+  /** Heading level of the sections; default 3. Use 4 for a stack inside a
+   *  section: its headings are smaller than those of the section around it. */
   level?: 3 | 4;
 }
+
+/** The theme gives h3 and h4 in a section head one size; a nested stack steps down. */
+const NESTED_HEADING = { 'font-size': 'var(--void-type-body-size)', 'line-height': 'var(--void-type-body-leading)' };
 
 const textOf = (el: JSX.Element) => (typeof el === 'string' || typeof el === 'number' ? String(el) : undefined);
 
@@ -67,7 +71,7 @@ export function StackedSections(props: StackedSectionsProps) {
             <void-section data-section={s.id}>
               <void-section-head>
                 <Show when={props.level === 4} fallback={<h3>{heading(s)}</h3>}>
-                  <h4>{heading(s)}</h4>
+                  <h4 style={NESTED_HEADING}>{heading(s)}</h4>
                 </Show>
                 <Show when={s.meta}>
                   <p data-void-type="caption">{s.meta}</p>
@@ -82,6 +86,8 @@ export function StackedSections(props: StackedSectionsProps) {
                       variant="ghost"
                       size="sm"
                       data-section-toggle
+                      // The theme hangs a trailing ghost button past the edge; keep it on the edge.
+                      style={{ 'margin-inline-end': '0' }}
                       aria-expanded={isCollapsed(s) ? 'false' : 'true'}
                       aria-controls={`section-${s.id}`}
                       aria-label={`${isCollapsed(s) ? 'Expand' : 'Collapse'} ${textOf(s.title) ?? 'section'}`}

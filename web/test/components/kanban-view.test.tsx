@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { render } from '@solidjs/web';
+import { flush } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KanbanView } from '../../src/components/views/kanban-view';
 import type { WorkspaceViewProps } from '../../src/lib/view-registry';
@@ -55,6 +56,23 @@ describe('KanbanView', () => {
 
   it('can be scrolled by keyboard when it has no cards', () => {
     expect(mount([]).el.querySelector('void-board')!.getAttribute('tabindex')).toBe('0');
+  });
+
+  it('marks the edges that have lanes scrolled out of view', () => {
+    const b = mount([{ id: 'wi_1' }]).el.querySelector('void-board') as HTMLElement;
+    const scrollTo = (scrollLeft: number, scrollWidth = 1864) => {
+      for (const [k, value] of Object.entries({ scrollLeft, scrollWidth, clientWidth: 1360 })) {
+        Object.defineProperty(b, k, { configurable: true, value });
+      }
+      b.dispatchEvent(new Event('scroll'));
+      flush();
+      return b.getAttribute('data-more');
+    };
+    expect(b.hasAttribute('data-more')).toBe(false);
+    expect(scrollTo(0)).toBe('end');
+    expect(scrollTo(200)).toBe('start end');
+    expect(scrollTo(504)).toBe('start');
+    expect(scrollTo(0, 1360)).toBeNull();
   });
 
   it('marks gates only', () => {
