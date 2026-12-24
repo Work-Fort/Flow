@@ -139,7 +139,7 @@ To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
-flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, start_pending = being started, also across a Flow restart), last exit, spawn errors; QUEUE is the place among the starts waiting for a slot
+flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, waiting_for_runtime = Nexus unreachable, retrying, start_pending = being started, also across a Flow restart), last exit, spawn errors; QUEUE is the place among the starts waiting for a slot
 flow items worker inspect <item-id> [--json]
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step

@@ -163,8 +163,13 @@ wait for a free slot (`waiting_for_slot`), an agent provider (`waiting_for_provi
 item's notify channel.
 
 A worker waits for a free slot when every node it may run on is at its VM limit or short of memory: Nexus refuses the VM
-with its VM count quota, or with 503 and `insufficient_capacity`. Flow starts it once there is room. Any other 503 means
-that Nexus is down.
+with its VM count quota, or with 503 and `insufficient_capacity`. Flow starts it once there is room.
+
+If Nexus cannot be reached (connection refused or reset, timeout, DNS, or any other 503), the start waits as
+`waiting_for_runtime` with one notice, "Nexus unreachable, retrying". Flow tries again after 30s, 1m, 2m and then every
+5m, and holds no other start back meanwhile. If Nexus is still unreachable after about 30 minutes, the start ends as
+`spawn_failed` with the last error. Starts that continue in a kept workspace, or that were already waiting for a free
+slot, keep waiting instead. Refusals such as 400 or 403 fail right away. The same goes for the local container engine.
 
 #### Sharing worker slots between teams
 

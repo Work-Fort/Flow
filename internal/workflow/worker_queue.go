@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -33,6 +34,29 @@ const WorkerStateWaitingSignIn = "waiting_for_sign_in"
 // WorkerStateStartPending is the WorkerInfo state of a work item whose worker
 // start is running, or was running when Flow stopped and is run again.
 const WorkerStateStartPending = "start_pending"
+
+// WorkerStateWaitingRuntime is the WorkerInfo state of a work item whose worker
+// waits until the runtime (Nexus) can be reached.
+const WorkerStateWaitingRuntime = "waiting_for_runtime"
+
+// runtimeDownLimit is how long a start is tried again while the runtime cannot
+// be reached. The first attempt after that ends it as failed.
+const runtimeDownLimit = 30 * time.Minute
+
+// runtimeDownError is the cause of a wait for the runtime. ErrRuntimeUnavailable
+// alone does not tell, since Hive's outages are reported with it too.
+type runtimeDownError struct{ err error }
+
+func (e *runtimeDownError) Error() string { return e.err.Error() }
+func (e *runtimeDownError) Unwrap() error { return e.err }
+
+// runtimeName is what notices call the worker runtime.
+func (s *Service) runtimeName() string {
+	if s.agentProviderConfig() != nil { // local mode
+		return "Container engine"
+	}
+	return "Nexus"
+}
 
 // DefaultWorkerStartNoticeAfter is how long a start that waits for nothing may
 // take before Flow posts a notice in the item's notify channel.
@@ -165,6 +189,7 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	var budget *budgetWaitError
 	var noImage *noImageError
 	var held heldError
+	var down *runtimeDownError
 	if errors.As(cause, &held) {
 		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
 	} else if errors.As(cause, &unusable) {
@@ -175,6 +200,9 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 		q.WaitingFor, q.LastError, q.NextRetryAt = domain.SpawnWaitImage, noImage.Error(), now.Add(imageRecheckInterval)
 	} else if errors.Is(cause, domain.ErrRemoteDeviceBusy) {
 		q.WaitingFor = domain.SpawnWaitDevice
+		s.noteSpawnAttempt(q, cause)
+	} else if errors.As(cause, &down) && !q.KeepWorkspace { // see attemptQueuedSpawn
+		q.WaitingFor = domain.SpawnWaitRuntime
 		s.noteSpawnAttempt(q, cause)
 	} else if cause != nil {
 		s.noteSpawnAttempt(q, cause)
@@ -189,15 +217,72 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 // spawnQueued records a queued start and, with a cause, announces the wait.
 func (s *Service) spawnQueued(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn, transitionID string, cause error) {
 	ctx = context.WithoutCancel(ctx)
+	s.recordSpawnQueued(ctx, inst, q, transitionID, cause)
+	if cause != nil {
+		s.postWaitingNotice(ctx, q)
+	}
+}
+
+func (s *Service) recordSpawnQueued(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn, transitionID string, cause error) {
 	payload := map[string]any{"work_item_id": q.WorkItemID, "transition_id": transitionID}
 	if cause != nil {
 		payload["error"] = q.LastError
 	}
+	if q.WaitingFor == domain.SpawnWaitRuntime {
+		payload["runtime_down_since"] = s.workers.now().UTC() // see runtimeDownSince
+	}
 	log.Info("worker start queued", "work_item", q.WorkItemID, "waiting_for", cmp.Or(q.WaitingFor, "slot"), "nodes", q.Nodes)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: q.InstanceID, Payload: mustMarshalJSON(payload)})
-	if cause != nil {
-		s.postWaitingNotice(ctx, q)
+}
+
+// runtimeDownSince returns when q began to wait for the runtime, which is stored
+// in the event that spawnQueued recorded then. QueuedAt can be much older.
+func (s *Service) runtimeDownSince(ctx context.Context, q *domain.QueuedSpawn) (time.Time, error) {
+	events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: q.InstanceID, EventType: string(domain.AuditEventWorkerSpawnQueued)})
+	if err != nil {
+		return time.Time{}, err
 	}
+	for _, e := range slices.Backward(events) {
+		var p struct {
+			WorkItemID string    `json:"work_item_id"`
+			Since      time.Time `json:"runtime_down_since"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.WorkItemID == q.WorkItemID && !p.Since.IsZero() {
+			return p.Since, nil
+		}
+	}
+	return q.QueuedAt, nil // the event was not stored
+}
+
+// noteRuntimeDown makes q wait for the runtime after an attempt that could not
+// reach it. It reports false once q has waited for runtimeDownLimit.
+func (s *Service) noteRuntimeDown(ctx context.Context, inst *domain.WorkflowInstance, q *domain.QueuedSpawn, cause error) bool {
+	ctx = context.WithoutCancel(ctx)
+	now := s.workers.now()
+	// After a long time without an attempt, e.g. because Flow was down itself,
+	// nobody knows whether the runtime was down all along.
+	began := q.WaitingFor != domain.SpawnWaitRuntime || now.Sub(q.NextRetryAt) > runtimeDownLimit
+	if !began {
+		since, err := s.runtimeDownSince(ctx, q)
+		if err != nil {
+			log.Warn("queued worker start: audit history", "work_item", q.WorkItemID, "err", err)
+		} else if now.Sub(since) >= runtimeDownLimit {
+			return false
+		}
+	}
+	if q.WaitingFor != domain.SpawnWaitRuntime {
+		q.WaitingFor, q.Attempts, q.Notified = domain.SpawnWaitRuntime, 0, false
+	}
+	s.noteSpawnAttempt(q, cause)
+	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
+		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+	}
+	if began {
+		s.recordSpawnQueued(ctx, inst, q, "", cause)
+	}
+	log.Debug("worker start waits for the runtime", "work_item", q.WorkItemID, "attempt", q.Attempts, "next_retry_at", q.NextRetryAt, "err", cause)
+	s.notifyWaiting(ctx, q)
+	return true
 }
 
 // noteSpawnAttempt updates q after an attempt that may succeed later.
@@ -293,6 +378,12 @@ func (s *Service) postWaitingNotice(ctx context.Context, q *domain.QueuedSpawn) 
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
 			"⏳ Flow worker for %s is waiting: %s.%s Add the image to Hive's runtime images, or correct `tool_set` in the instance's runtime config. Flow asks Hive again every %d minutes; this notice is not repeated.\nStatus: `flow items worker inspect %s` · Try now: `flow items worker restart %s`",
 			itemLabel(item), q.LastError, kept, int(imageRecheckInterval.Minutes()), item.ID, item.ID))
+		return
+	case domain.SpawnWaitRuntime:
+		// The error names runtime nodes, so it stays out of chat.
+		s.postWorkerMessage(ctx, inst, channel, item, nil, fmt.Sprintf(
+			"⏳ Flow worker for %s has not started: %s unreachable, retrying. No action is needed; if that lasts for about %d minutes, Flow gives up and says so.\nStatus: `flow items worker inspect %s`",
+			itemLabel(item), s.runtimeName(), int(runtimeDownLimit.Minutes()), item.ID))
 		return
 	case domain.SpawnWaitDevice:
 		s.postWorkerMessage(ctx, inst, channel, item, notifyMentions(inst, item), fmt.Sprintf(
@@ -467,6 +558,9 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		}
 		if q.WaitingFor == domain.SpawnWaitDevice && q.NextRetryAt.After(s.workers.now()) {
 			continue // its device is busy; it holds nobody back either
+		}
+		if q.WaitingFor == domain.SpawnWaitRuntime && !wake.covers(q) && q.NextRetryAt.After(s.workers.now()) {
+			continue // the runtime was down; it holds nobody back
 		}
 		if q.WaitingFor == domain.SpawnWaitImage && q.NextRetryAt.After(s.workers.now()) {
 			continue // Hive has no image for it; it holds nobody back
@@ -677,7 +771,8 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		st, ierr := s.workers.inspector.InspectWorker(ctx, q.WorkItemID, spec.NodeURL)
 		adopted = ierr == nil && st.State == domain.WorkerStateRunning
 	}
-	if err == nil {
+	launched := err == nil
+	if launched {
 		// Returns a running worker as it is, and replaces anything else.
 		h, spec, err = s.launchWorker(ctx, spec)
 	}
@@ -713,13 +808,25 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.noteRefusedAccount(ctx, inst, spec, "", err)
 		return s.attemptQueuedSpawn(ctx, q)
 	}
-	if leftover && errors.Is(err, domain.ErrWorkerCapacity) {
+	if (leftover || q.WaitingFor == domain.SpawnWaitRuntime) && errors.Is(err, domain.ErrWorkerCapacity) {
 		// From now on it waits for a slot like any other start.
 		q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		s.recordAudit(context.WithoutCancel(ctx), inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnQueued, WorkflowID: q.InstanceID,
 			Payload: mustMarshalJSON(map[string]any{"work_item_id": q.WorkItemID, "transition_id": "", "error": err.Error()})})
 	}
+	// The runtime cannot be reached. The starts that wait longer than
+	// runtimeDownLimit for it are left to the cases below: those with a kept
+	// workspace, leftover ones, and those that already wait for a slot.
+	runtimeDown := launched && errors.Is(err, domain.ErrRuntimeUnavailable) && !errors.Is(err, domain.ErrWorkerCapacity) &&
+		!q.KeepWorkspace && !leftover && (q.WaitingFor != domain.SpawnWaitSlot || q.Attempts == 0)
 	switch {
+	case runtimeDown:
+		q.ExcludedCandidates = base.ExcludedCandidates
+		if !s.noteRuntimeDown(ctx, inst, q, err) {
+			s.dropQueuedSpawn(ctx, q.WorkItemID)
+			s.spawnFailed(context.WithoutCancel(ctx), inst, spec, "", fmt.Errorf("%s unreachable for %d minutes: %w", s.runtimeName(), int(runtimeDownLimit.Minutes()), err))
+		}
+		return spawnDropped // holds nobody back
 	case errors.Is(err, domain.ErrRemoteDeviceBusy):
 		// Temporary: wait and try again, with one notice for the item.
 		if q.WaitingFor != domain.SpawnWaitDevice {
@@ -751,9 +858,9 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		leftover && errors.Is(err, domain.ErrRuntimeUnavailable),
 		// Hive could not be asked for the routing candidates.
 		routeErr != nil && errors.Is(err, domain.ErrRuntimeUnavailable):
-		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitImage || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount || q.WaitingFor.ForProvider() {
+		if q.WaitingFor == domain.SpawnWaitBudget || q.WaitingFor == domain.SpawnWaitImage || q.WaitingFor == domain.SpawnWaitDevice || q.WaitingFor == domain.SpawnWaitAccount || q.WaitingFor == domain.SpawnWaitRuntime || q.WaitingFor.ForProvider() {
 			// From now on it waits for a slot or for Hive, not for quota, an
-			// image, a device, a sign-in or a provider.
+			// image, a device, a sign-in, a provider or the runtime.
 			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		}
 		q.ExcludedCandidates = base.ExcludedCandidates

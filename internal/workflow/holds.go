@@ -275,6 +275,9 @@ func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
 	held, ok := s.workerHeld(ctx, q.WorkItemID)
 	switch {
 	case ok && q.WaitingFor != domain.SpawnWaitHold && q.WaitingFor != domain.SpawnWaitStart:
+		if q.WaitingFor == domain.SpawnWaitRuntime {
+			q.Attempts = 0 // the release starts a new wait, not one for a slot
+		}
 		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
 	case !ok && q.WaitingFor == domain.SpawnWaitHold:
 		q.WaitingFor, q.LastError, q.Notified = domain.SpawnWaitSlot, "", false

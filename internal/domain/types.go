@@ -571,6 +571,9 @@ const (
 	// SpawnWaitHold waits until the worker's open hold is released: while a
 	// target is held, Flow starts nothing for it.
 	SpawnWaitHold SpawnWait = "hold"
+	// SpawnWaitRuntime waits until the worker runtime (Nexus) can be reached
+	// again. Flow gives up after a while.
+	SpawnWaitRuntime SpawnWait = "runtime"
 )
 
 // ForProvider reports whether w is a wait for a usable agent provider.

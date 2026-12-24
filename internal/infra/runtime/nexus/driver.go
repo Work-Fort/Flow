@@ -69,6 +69,9 @@ type Driver struct {
 	// workerItems maps worker VM names and IDs to their work item IDs, so
 	// runtime events can be attributed (names are not reversible).
 	workerItems map[string]string
+	// maybeRunning maps work item IDs to the node where a worker may run although
+	// its start failed: the node stopped answering before the VM was removed.
+	maybeRunning map[string]string
 
 	// Event stream reconnect waits; zero values use the defaults.
 	eventRetryMin, eventRetryMax, eventUnsupportedRetry time.Duration
