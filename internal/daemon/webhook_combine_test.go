@@ -35,6 +35,10 @@ func (c *captureAudit) ListAuditEventsByProject(context.Context, string) ([]*dom
 func (c *captureAudit) ListAuditEventsFiltered(context.Context, domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	return nil, nil
 }
+func (c *captureAudit) ClaimedProjects(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
 func (c *captureAudit) CountRunningWorkers(context.Context) (map[string]int, error) {
 	return nil, nil
 }

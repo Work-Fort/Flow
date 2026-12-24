@@ -32,7 +32,7 @@ func (a *AuthzService) servesPolicy() bool {
 // registerSharedPolicyRoutes registers workfort.policy.v1, the policy API that
 // every WorkFort service serves. Its bodies are Proto messages, so these are
 // plain handlers rather than Huma operations.
-func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mgr *policy.Manager, authz *AuthzService) {
+func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mgr *policy.Manager, authz *AuthzService, eval *policyEval) {
 	reader := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if authz.AuthorizeHTTP(w, r, policy.CapPolicyRead, policy.ProjectRef{}) {
@@ -88,4 +88,5 @@ func registerSharedPolicyRoutes(mux *http.ServeMux, store domain.PolicyStore, mg
 
 	registerSharedPolicyRevisions(mux, store, mgr, reader)
 	registerSharedPolicyWrites(mux, mgr, authz, reader)
+	mux.HandleFunc("POST "+sharedPolicyBasePath+"/eval", reader(eval.serve))
 }

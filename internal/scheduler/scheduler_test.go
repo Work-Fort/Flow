@@ -87,6 +87,10 @@ func (noopAuditStore) ListAuditEventsFiltered(_ context.Context, _ domain.AuditF
 	return nil, nil
 }
 
+func (noopAuditStore) ClaimedProjects(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
 func (noopAuditStore) CountRunningWorkers(context.Context) (map[string]int, error) {
 	return nil, nil
 }

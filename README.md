@@ -2354,9 +2354,8 @@ identities one by one, so add the new ones there if such an identity delivers we
 
 ### Shared policy API
 
-Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share (all but `eval`), under
-`/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` are unchanged. Reading and `validate` need `policy:read`; saving and rolling back need `policy:operate`.
+Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share, under `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
+`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving and rolling back need `policy:operate`.
 A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, not the tests or other
 keys. As in `/v1/policy`, protected groups and rules are off limits; here so is any change of who holds a permission that
 the capabilities list marks privileged. Such a save is refused with `403`. Nor may they replace a policy that is
@@ -2371,6 +2370,7 @@ still served from `--policy-file`.
 | `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
 | `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
 | `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
+| `POST /v1/policy/shared/eval` | Who may do what, and why (see below) |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
 `flow:runtime_agents:write` for `runtime:agents:write` and `flow:webhook_receive:combine` for
@@ -2406,6 +2406,27 @@ The document can have tests. They run before every save and rollback here, and n
 
 `principal` is one name, taken as both subject and username. Rules for `self`, and groups that only a sign-in gives, do
 not apply to it. A test that Flow cannot read, such as another service's in a shared file, is an error here. The separate files of `flow policy check` work as before.
+
+`eval` uses the matching of the real checks. What is set in the body picks the question:
+
+| Body | Answer |
+| --- | --- |
+| `principal` and `permission` | One decision with all its `sources`, or a `denied_reason` |
+| `permission` | Everyone who may, by name, with `total`. Pages of `limit` (50, at most 200), narrowed by `principal_query` |
+| `principal` | One decision for each permission |
+
+- `resource` is what they act on: `{"project": "flow", "instance": "ins_d9bc4ccc"}`: a project by name or ID, a workflow by
+  key or ID. A rule for some projects or workflows does not match when that key is missing. With `"anywhere": true` instead, any will do.
+- A `page_token` is for one query and one policy: `409` means that the policy changed, so start again.
+- `draft` evaluates an unsaved policy, structured or HuJSON. One that is not valid is a `400`.
+- A source's `kind` is `rule`, `super_admin` (a member of the group `admin`, through a rule that gives it everything or
+  `policy:super_admin`), `bootstrap` (`FLOW_BOOTSTRAP_ADMIN`) or `no_policy` (no policy is active, so checks are off).
+- Flow knows the people and agents in Hive's directory, holders of API keys (with the groups and project of their keys),
+  configured services, and every name in the policy. It does not know groups that only a sign-in gives, so a rule for
+  such a group shows nobody.
+- A grant to everyone is listed as `*`, and one to a prefix also as written (`ci-*`). Flow cannot resolve `team:<slug>`
+  yet: the list shows it as it is, and it gives nobody anything (`team_membership_unknown`).
+- `eval` is about the policy only. Holds, for example, can also refuse agents that the policy allows.
 
 ### Sign-in issuers and names
 
