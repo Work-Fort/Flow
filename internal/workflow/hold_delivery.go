@@ -42,6 +42,15 @@ type holdState struct {
 	stopPoll time.Duration
 	polls    map[string]*stopPollState
 	events   HoldEventSink
+	// vmLocks serializes the Nexus hold calls of each VM; see lockHoldVM.
+	vmLocks map[string]*holdVMLock
+}
+
+// holdVMLock is held by whoever has put its token into ch. users counts the
+// holder and everyone waiting; the last one drops the lock from the map.
+type holdVMLock struct {
+	ch    chan struct{}
+	users int
 }
 
 // HoldEventSink gets every hold state change: previous is the state before
@@ -409,19 +418,66 @@ func (s *Service) holdVMID(h *domain.Hold) string {
 	return ""
 }
 
+// holdNexusTimeout limits each Nexus VM hold call, and the store calls that
+// record its answer.
+const holdNexusTimeout = 30 * time.Second
+
+// lockHoldVM waits until nobody else holds or releases vmID in Nexus. Holding
+// a held VM returns its current hold, so a new hold that overtook the release
+// of the last one would share its Nexus generation and be released with it.
+func (s *Service) lockHoldVM(ctx context.Context, vmID string) (unlock func(), err error) {
+	s.holds.mu.Lock()
+	if s.holds.vmLocks == nil {
+		s.holds.vmLocks = map[string]*holdVMLock{}
+	}
+	l := s.holds.vmLocks[vmID]
+	if l == nil {
+		l = &holdVMLock{ch: make(chan struct{}, 1)}
+		s.holds.vmLocks[vmID] = l
+	}
+	l.users++
+	s.holds.mu.Unlock()
+	leave := func() {
+		s.holds.mu.Lock()
+		defer s.holds.mu.Unlock()
+		if l.users--; l.users == 0 {
+			delete(s.holds.vmLocks, vmID)
+		}
+	}
+	select {
+	case l.ch <- struct{}{}:
+		return func() { <-l.ch; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
+// holdNexusVM holds a hold's VM in Nexus and records the answer. A release
+// that came before the answer could not release the VM, as it knew no Nexus
+// generation, so the VM is released here instead. The store decides which of
+// the two it is: a released hold takes no delivery update.
 func (s *Service) holdNexusVM(h *domain.Hold, vmID, attempt string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	vh, err := s.holds.vm.HoldVM(ctx, vmID, &nexusv1.HoldVmRequest{HoldId: h.ID, Reason: h.Reason})
+	unlock, err := s.lockHoldVM(context.Background(), vmID)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	callCtx, cancelCall := context.WithTimeout(context.Background(), holdNexusTimeout)
+	defer cancelCall()
+	vh, holdErr := s.holds.vm.HoldVM(callCtx, vmID, &nexusv1.HoldVmRequest{HoldId: h.ID, Reason: h.Reason})
 	now := time.Now().UTC()
 	d := domain.HoldDelivery{Status: "held", UpdatedAt: &now}
-	if err != nil {
+	if holdErr != nil {
 		d = domain.HoldDelivery{Status: "failed", Detail: "nexus hold failed", UpdatedAt: &now}
-		log.Warn("hold: nexus VM hold", "hold", h.ID, "vm", vmID, "err", err)
+		log.Warn("hold: nexus VM hold", "hold", h.ID, "vm", vmID, "err", holdErr)
 	} else if vh != nil {
 		g := vh.GetGeneration()
 		d.VMGeneration = &g
 	}
+	// Nexus may have used up callCtx.
+	ctx, cancel := context.WithTimeout(context.Background(), holdNexusTimeout)
+	defer cancel()
 	updated, err := s.store.UpdateHold(ctx, h.ID, h.Generation, func(h *domain.Hold) (bool, error) {
 		if h.AttemptID != attempt {
 			return false, nil
@@ -429,8 +485,18 @@ func (s *Service) holdNexusVM(h *domain.Hold, vmID, attempt string) {
 		h.VM, h.UpdatedAt = d, now
 		return true, nil
 	})
-	if err == nil {
+	var conflict *domain.HoldConflictError
+	switch {
+	case err == nil:
 		s.notifyHold(updated)
+	case errors.As(err, &conflict) && conflict.Code == domain.HoldConflictAlreadyReleased:
+		released := *conflict.Hold
+		released.AttemptID, released.VM = attempt, d
+		if err := s.releaseLockedNexusVM(ctx, &released, vmID); err != nil {
+			log.Warn("hold: release nexus VM hold", "hold", h.ID, "vm", vmID, "err", err)
+		}
+	default:
+		log.Warn("hold: nexus VM hold not recorded", "hold", h.ID, "vm", vmID, "err", err)
 	}
 }
 
@@ -463,9 +529,33 @@ func (s *Service) releaseNexusVM(ctx context.Context, h *domain.Hold) error {
 	if s.holds.vm == nil || vmID == "" {
 		return nil
 	}
+	if h.VM.VMGeneration == nil && h.Origin != domain.HoldOriginNexus {
+		return nil // Nexus confirmed no hold of this attempt yet; holdNexusVM releases it if it still does
+	}
+	unlock, err := s.lockHoldVM(ctx, vmID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), holdNexusTimeout)
+	defer cancel()
+	return s.releaseLockedNexusVM(ctx, h, vmID)
+}
+
+// releaseLockedNexusVM is releaseNexusVM for a caller that has vmID locked.
+// It leaves the VM held when the target's next hold already took over the
+// same Nexus hold.
+func (s *Service) releaseLockedNexusVM(ctx context.Context, h *domain.Hold, vmID string) error {
 	req := &nexusv1.ReleaseVmRequest{Resume: false}
 	if h.VM.VMGeneration != nil {
 		req.Generation = *h.VM.VMGeneration
+		next, err := s.ActiveHold(ctx, h.TargetKind, h.TargetID)
+		if err != nil {
+			log.Warn("hold: next hold not read; the VM is released", "hold", h.ID, "vm", vmID, "err", err)
+		} else if next != nil && next.ID != h.ID && next.Origin != domain.HoldOriginNexus && s.holdVMID(next) == vmID &&
+			next.VM.VMGeneration != nil && *next.VM.VMGeneration == req.Generation {
+			return nil
+		}
 	} else if h.Origin != domain.HoldOriginNexus {
 		return nil // Nexus never confirmed a hold of this attempt
 	}
