@@ -35,6 +35,8 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			_ = json.NewEncoder(w).Encode([]any{worker})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker":
 			_ = json.NewEncoder(w).Encode(worker)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_rework/worker":
+			_ = json.NewEncoder(w).Encode(map[string]any{"work_item_id": "wi_rework", "state": "exited", "runs": testRuns})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "snapshot")
 			w.Header().Set("X-Flow-Log-Saved-At", "2026-12-15T10:25:00Z")
@@ -252,5 +254,44 @@ func TestCLI_WorkerWaitsForSignIn(t *testing.T) {
 	out, _, err := runCLI(t, srv.URL, tok, "workers", "list", "--instance", "ins_signin")
 	if err != nil || !strings.Contains(out, "account `a` needs a sign-in") || strings.Contains(out, "exit 137") {
 		t.Fatalf("list = %q, %v", out, err)
+	}
+}
+
+var testRuns = []map[string]any{
+	{"id": "ae_1", "spawned_at": "2026-12-15T10:00:00Z", "ended_at": "2026-12-15T10:41:05Z", "model": "claude-opus-5-6", "outcome": "handed_in"},
+	{"id": "ae_2", "spawned_at": "2026-12-15T11:00:00Z", "ended_at": "2026-12-15T11:02:00Z", "outcome": "crashed", "exit_code": 137, "reason": "oom"},
+	{"id": "ae_3", "spawned_at": "2026-12-15T12:00:00Z", "ended_at": "2026-12-15T12:01:00Z", "outcome": "stopped", "ended_by": "alice", "reason": "restarted"},
+}
+
+func TestWorkerRunsCLI(t *testing.T) {
+	srv, tok, _ := newWorkersTestServer(t)
+	want := [][]string{
+		{"RUN", "SPAWNED", "ENDED", "DURATION", "MODEL", "OUTCOME", "DETAIL"},
+		{"1", "2026-12-15T10:00:00Z", "2026-12-15T10:41:05Z", "41m5s", "claude-opus-5-6", "handed_in", "-"},
+		{"2", "2026-12-15T11:00:00Z", "2026-12-15T11:02:00Z", "2m0s", "-", "crashed", "exit 137; oom"},
+		{"3", "2026-12-15T12:00:00Z", "2026-12-15T12:01:00Z", "1m0s", "-", "stopped", "by alice; restarted"},
+	}
+	for _, sub := range []string{"runs", "inspect"} {
+		out, _, err := runCLI(t, srv.URL, tok, "items", "worker", sub, "wi_rework")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) < len(want) {
+			t.Fatalf("%s:\n%s", sub, out)
+		}
+		for i, line := range lines[len(lines)-len(want):] {
+			if got := strings.Join(strings.Fields(line), " "); got != strings.Join(want[i], " ") {
+				t.Errorf("%s: line %q, want %q", sub, got, want[i])
+			}
+		}
+	}
+	out, _, err := runCLI(t, srv.URL, tok, "items", "worker", "runs", "wi_rework", "--json")
+	var runs []map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &runs) != nil || len(runs) != 3 {
+		t.Fatalf("runs --json = %q, %v", out, err)
+	}
+	if out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "runs", "wi_1", "--json"); err != nil || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("runs --json without runs = %q, %v", out, err)
 	}
 }

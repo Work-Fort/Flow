@@ -61,6 +61,47 @@ type workerVM struct {
 	TeardownError   string          `json:"teardown_error,omitempty"`
 
 	AgentProvider *workerProviderVM `json:"agent_provider,omitempty"`
+	Runs          []workerRunVM     `json:"runs,omitempty"`
+}
+
+// workerRunVM mirrors one element of runs in GET /v1/items/{id}/worker.
+type workerRunVM struct {
+	ID        string     `json:"id"`
+	SpawnedAt time.Time  `json:"spawned_at"`
+	Model     string     `json:"model,omitempty"`
+	Outcome   string     `json:"outcome"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	EndedBy   string     `json:"ended_by,omitempty"`
+	ExitCode  *int       `json:"exit_code,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+}
+
+func (r workerRunVM) detail() string {
+	var parts []string
+	if r.EndedBy != "" {
+		parts = append(parts, "by "+r.EndedBy)
+	}
+	if r.ExitCode != nil {
+		parts = append(parts, "exit "+strconv.Itoa(*r.ExitCode))
+	}
+	if r.Reason != "" {
+		parts = append(parts, oneLine(r.Reason, 80))
+	}
+	return cmp.Or(strings.Join(parts, "; "), "-")
+}
+
+func writeWorkerRuns(w io.Writer, runs []workerRunVM) error {
+	tw := newTabWriter(w)
+	_, _ = fmt.Fprintln(tw, "RUN\tSPAWNED\tENDED\tDURATION\tMODEL\tOUTCOME\tDETAIL")
+	for i, r := range runs {
+		end := time.Now()
+		if r.EndedAt != nil {
+			end = *r.EndedAt
+		}
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", i+1, fmtTime(&r.SpawnedAt), fmtTime(r.EndedAt),
+			end.Sub(r.SpawnedAt).Round(time.Second), cmp.Or(r.Model, "-"), r.Outcome, r.detail())
+	}
+	return tw.Flush()
 }
 
 // workerLogVM describes the saved log of the latest worker.
@@ -311,6 +352,7 @@ channel.`,
 	}
 	cmd.AddCommand(
 		newItemsWorkerInspectCmd(opts),
+		newItemsWorkerRunsCmd(opts),
 		newItemsWorkerLogsCmd(opts),
 		newItemsWorkerActionCmd(opts, "restart", "Replace the worker with a fresh one (removes the old VM and clones first)", `Replace the worker with a fresh one.
 
@@ -332,7 +374,7 @@ command is interrupted, the stop goes on and "inspect" shows the outcome.`),
 func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect <item-id>",
-		Short: "Show a work item's worker state, last exit, saved log and spawn error",
+		Short: "Show a work item's worker state, last exit, saved log, spawn error and runs",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
@@ -429,7 +471,58 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				row("TEARDOWN_ERROR", w.TeardownError)
 			}
 			row("INSPECT_ERROR", w.InspectError)
-			return tw.Flush()
+			if err := tw.Flush(); err != nil || len(w.Runs) == 0 {
+				return err
+			}
+			_, _ = fmt.Fprintln(c.OutOrStdout())
+			return writeWorkerRuns(c.OutOrStdout(), w.Runs)
+		},
+	}
+}
+
+func newItemsWorkerRunsCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "runs <item-id>",
+		Short: "List every worker run of a work item: start, end, model and outcome",
+		Long: `List every worker run of a work item, oldest first.
+
+Flow keeps one record per started worker for as long as the item exists.
+OUTCOME is one of:
+
+  running    the worker has not ended
+  handed_in  the item moved on out of its worker steps
+  withdrawn  the item left its worker steps without a hand-in, for example
+             back to triage
+  stopped    an operator stopped or restarted the worker
+  timeout    the worker reached a time limit
+  crashed    the worker ended or vanished while the item still needed it
+  unknown    Flow did not see how the worker ended
+
+ENDED is the time of the hand-in, of the stop request or of the crash. MODEL is
+"-" if Flow did not choose the model.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			var w struct {
+				Runs json.RawMessage `json:"runs"`
+			}
+			if _, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/worker", nil, &w); err != nil {
+				return err
+			}
+			if len(w.Runs) == 0 {
+				w.Runs = json.RawMessage("[]")
+			}
+			if opts.JSON {
+				return writeJSONBytes(c.OutOrStdout(), w.Runs)
+			}
+			var runs []workerRunVM
+			if err := json.Unmarshal(w.Runs, &runs); err != nil {
+				return err
+			}
+			return writeWorkerRuns(c.OutOrStdout(), runs)
 		},
 	}
 }

@@ -508,6 +508,21 @@ normally.
 - Saved logs are stored unfiltered in Flow's database, including any secret the worker printed. Reading them needs
   `work_item:read`, as for live logs.
 
+#### Worker runs
+
+Flow keeps one record per started worker of an item, for as long as the item exists, so an item that was sent back for
+rework shows each of its runs. `flow items worker runs <item>` lists them, oldest first, and `flow items
+worker inspect <item>` shows them at the end (JSON `runs`, also in `GET /v1/items/{id}/worker`).
+
+- `OUTCOME` is `running`, `handed_in`, `withdrawn` (the item left its worker steps without a hand-in, for example back to
+  triage), `stopped` (also by a restart), `timeout`, `crashed` or `unknown` (Flow did not see the end).
+- The end is the time of the hand-in, of the stop request or of the crash, not of the VM's removal.
+- `timeout` is a limit of Nexus, or Adjutant's own if the saved log ends with its timeout message. Adjutant has no exit
+  code for it.
+- `MODEL` is only known if Flow chose it, by routing or by an agent provider.
+- Runs from before the upgrade are read once from the audit events that still exist. Their hand-in time is that of the
+  worker's removal, a few seconds late.
+
 #### Unpushed work on stop and restart
 
 `flow items worker stop` and `flow items worker restart` can hit a worker that has not pushed its work yet. Such a worker

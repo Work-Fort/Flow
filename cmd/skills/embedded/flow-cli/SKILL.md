@@ -157,6 +157,7 @@ Instances with a `runtime` integration config run one worker VM per work item wh
 ```sh
 flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, waiting_for_runtime = Nexus unreachable, retrying, waiting_for_person = assigned to a person, so no worker starts, start_pending = being started, also across a Flow restart), last exit, spawn errors; QUEUE is the place among the starts waiting for a slot
 flow items worker inspect <item-id> [--json]
+flow items worker runs <item-id> [--json]                # every worker of the item: start, end, model, outcome (also at the end of inspect)
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
 flow items worker stop <item-id>                         # save unpushed work to wip/<item-id>, then remove the worker; no failure notice (--no-wait returns at once)

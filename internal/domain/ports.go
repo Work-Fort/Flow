@@ -277,6 +277,7 @@ type Store interface {
 	VocabularyStore
 	WorkerTeardownStore
 	WorkerLogStore
+	WorkerRunStore
 	WorkerTraceStore
 	WorkerSpawnQueueStore
 	PendingWakeStore

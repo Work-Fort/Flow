@@ -421,7 +421,12 @@ func (*minimalFakeStore) PutWorkerLog(context.Context, *domain.WorkerLog) error 
 func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, error) {
 	return nil, domain.ErrNotFound
 }
-func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
+func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
+func (*minimalFakeStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*minimalFakeStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
+func (*minimalFakeStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
+	return nil, nil
+}
 func (*minimalFakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
 func (*minimalFakeStore) GetWorkerTracePolicy(context.Context, string) (*domain.WorkerTracePolicy, error) {
