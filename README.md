@@ -1031,6 +1031,40 @@ branch's tip and refuses the next hand-in while the tip is still that commit:
 - If no new commit is needed, a Lead hands the item in with
   `--override-work-check --reason "..."`. Flow refuses this for the item's own worker.
 
+### Review flags
+
+After the hand-in check passes, Flow asks Combine what the branch changes since it
+left its base branch, and flags changes to tests and CI config for the reviewer. A
+flag never blocks the hand-in. It is a line in the hand-in notice:
+
+```
+⚠ changes tests/CI: 3 files, 1 test file deleted, 2 added lines skipping tests
+```
+
+The item keeps it in the field `review_flags`: the summary, the commit that was
+checked, and up to 100 files, each with its `status`, its `kind` (`test`, `ci`, or
+`other` for a file that only a pattern of your own matches), `deleted_test` and
+`skip_lines`. `flow items get` shows the summary, and all of it with `--json`. Each
+hand-in replaces the field, or removes it when there is nothing to flag.
+
+`review_flags` in the instance's `runtime` config is the list of path patterns:
+
+```json
+{"review_flags": ["*_test.*", "tests/**", ".github/workflows/**", "Jenkinsfile"]}
+```
+
+- Your list replaces the defaults: `*_test.*`, `*.test.*`, `*.spec.*`, `test/**`,
+  `tests/**`, `**/testdata/**`, `.github/workflows/**`, `.gitlab-ci.yml`, `mise.toml`,
+  `.mise/**`, `Makefile` and `.golangci.*`. `[]` turns the flags off.
+- A pattern without a slash matches the file name in any directory. Others match from
+  the repository's root; `**` stands for any number of directories.
+- Added lines that skip tests are flagged in every file: `t.Skip(`, `xit(`,
+  `@pytest.mark.skip` and `#[ignore]`. `.skip(` only counts in test files.
+- A test file renamed to something that is not a test counts as deleted.
+- In a large diff Combine can leave out lines or files. The flag then says how many
+  were only checked by path, or not at all.
+- If Combine does not answer within 10 seconds, the flag says `not checked`.
+
 ### Hand-in notices
 
 When an item is handed in for review (any transition with the `require_commits`

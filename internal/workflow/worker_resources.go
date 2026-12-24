@@ -42,7 +42,8 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
-// CheckInstanceRuntimeConfig refuses more than one runtime config. Only the first
+// CheckInstanceRuntimeConfig refuses bad review_flags and more than one runtime
+// config. Only the first
 // one counts, and which one is first can change when the instance is loaded
 // again: the checks of a save would look at another one than its workers use.
 func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig) error {
@@ -50,6 +51,9 @@ func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig)
 	for _, ic := range configs {
 		if strings.EqualFold(ic.AdapterType, RuntimeAdapterType) {
 			n++
+			if err := checkReviewFlags(ic.Config); err != nil {
+				return err
+			}
 		}
 	}
 	if n > 1 {

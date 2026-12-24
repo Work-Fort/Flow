@@ -472,6 +472,19 @@ func TestCheckInstanceRuntimeConfig(t *testing.T) {
 	}
 }
 
+func TestCheckInstanceRuntimeConfig_ReviewFlags(t *testing.T) {
+	for config, ok := range map[string]bool{
+		"": true, `{}`: true, `{"review_flags":null}`: true, `{"review_flags":[]}`: true, `{"review_flags":["ci/**","*.snap"]}`: true,
+		`{"review_flags":false}`: false, `{"review_flags":"ci/**"}`: false, `{"review_flags":["[a"]}`: false, `{"review_flags":[" "]}`: false,
+		`{"review_flags":["**/**/**/**/**/a"]}`: false,
+	} {
+		err := New(nil, nil).CheckInstanceRuntimeConfig([]domain.IntegrationConfig{{AdapterType: "runtime", Config: json.RawMessage(config)}})
+		if ok != (err == nil) || !ok && !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", config, err)
+		}
+	}
+}
+
 func TestSetWorkerResourceOwners(t *testing.T) {
 	f := newResourceFixture(t, "")
 	f.add(t, "ins_a", "prj_a", `{}`)

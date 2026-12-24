@@ -39,7 +39,7 @@ func (s *Service) requireCommits(ctx context.Context, inst *domain.WorkflowInsta
 	if repo == "" {
 		return refuse("no Combine repository is known for this item. Run `%s`, then try again", setField("combine_repo"))
 	}
-	base := trimBranch(firstNonEmpty(cfg.Base, stringField(item.Fields, "base_branch"), instanceConfig(inst, "github").DefaultBase, "main"))
+	base := handInBase(inst, cfg, item)
 
 	cmp, ok := s.forges.Comparer("combine")
 	if !ok {
@@ -80,6 +80,10 @@ func (s *Service) requireCommits(ctx context.Context, inst *domain.WorkflowInsta
 
 func handInRepo(inst *domain.WorkflowInstance, cfg hookConfig, item *domain.WorkItem) string {
 	return firstNonEmpty(cfg.Repo, stringField(item.Fields, "combine_repo"), instanceConfig(inst, "combine").Repo)
+}
+
+func handInBase(inst *domain.WorkflowInstance, cfg hookConfig, item *domain.WorkItem) string {
+	return trimBranch(firstNonEmpty(cfg.Base, stringField(item.Fields, "base_branch"), instanceConfig(inst, "github").DefaultBase, "main"))
 }
 
 // sentBackTipTimeout bounds reading the branch tip of an item that is sent

@@ -139,6 +139,33 @@ type BranchComparer interface {
 	BranchContains(ctx context.Context, repo, branch, commit string) (bool, error)
 }
 
+// ChangedFile is one file that a branch changes.
+type ChangedFile struct {
+	Path    string
+	OldPath string // set for a rename
+	Status  string // "added", "modified", "deleted" or "renamed"
+	// AddedLines holds the text of the added lines. It is incomplete when
+	// LinesMissing is set, because the forge left out lines of a large file.
+	AddedLines   []string
+	LinesMissing bool
+}
+
+// BranchChanges lists the files a branch changes since it left its base.
+type BranchChanges struct {
+	Commit string // the commit the head pointed at
+	Files  []ChangedFile
+	// TotalFiles counts all changed files, also those the forge left out of
+	// Files because there are too many.
+	TotalFiles int
+}
+
+// ChangeLister is an optional capability implemented by forges (Combine) that
+// can list what head, a branch or commit, changes since it left base. A missing
+// repository, base or head is ErrNotFound.
+type ChangeLister interface {
+	ListBranchChanges(ctx context.Context, repo, base, head string) (*BranchChanges, error)
+}
+
 // MergePullRequestInput supplies parameters to merge an open pull request.
 // SHA pins the merge to the approved head commit so commits pushed after review
 // cannot be merged unseen; the forge rejects a mismatch with
@@ -326,6 +353,16 @@ func (r *ForgeRegistry) Comparer(name string) (BranchComparer, bool) {
 		return nil, false
 	}
 	c, ok := f.(BranchComparer)
+	return c, ok
+}
+
+// Changes retrieves the named adapter if it implements ChangeLister.
+func (r *ForgeRegistry) Changes(name string) (ChangeLister, bool) {
+	f, ok := r.Get(name)
+	if !ok {
+		return nil, false
+	}
+	c, ok := f.(ChangeLister)
 	return c, ok
 }
 
