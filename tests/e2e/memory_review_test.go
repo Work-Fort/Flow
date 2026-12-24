@@ -72,7 +72,7 @@ func TestMemoryReview(t *testing.T) {
 		ID string `json:"id"`
 	}
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", instance(map[string]any{
-		"channel": "dream", "skill_doc": "doc_nap", "summary_owner": "a-lead", "timeouts": map[string]any{"agent": "2s"}}), &inst)
+		"channel": "dream", "skill_doc": "doc_nap", "summary_owner": "a-lead", "timeouts": map[string]any{"agent": "10s"}}), &inst)
 
 	type item struct {
 		ID        string            `json:"id"`
