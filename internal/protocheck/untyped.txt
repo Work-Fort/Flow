@@ -46,15 +46,6 @@ client internal/infra/runtime/nexus.Driver.spawnOn nexus.cloneBody
 client internal/infra/runtime/nexus.Driver.spawnOn struct
 client internal/infra/runtime/nexus.Driver.statusErr struct
 client internal/infra/runtime/nexus.isNodeFull struct
-client internal/infra/sharkfin.Adapter.DownloadAttachment struct
-client internal/infra/sharkfin.Adapter.ListWebhooks []sharkfin.Webhook
-client internal/infra/sharkfin.Adapter.MediaConfig struct
-client internal/infra/sharkfin.Adapter.PostMessage map[string]any
-client internal/infra/sharkfin.Adapter.PostMessage struct
-client internal/infra/sharkfin.Adapter.PostNotice struct
-client internal/infra/sharkfin.Adapter.RegisterWebhook struct
-client internal/infra/sharkfin.Adapter.RegisterWebhook struct
-client internal/infra/sharkfin.Adapter.UploadAttachment struct
 route /mcp
 route /ui/
 route GET /media/{att_id}

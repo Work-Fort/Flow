@@ -4,6 +4,7 @@
 package sharkfin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
+	"github.com/Work-Fort/Proto/wire"
 )
 
 // Adapter implements domain.ChatProvider using the Sharkfin REST API.
@@ -38,7 +40,7 @@ type Adapter struct {
 func (a *Adapter) OnPostFailed(fn func()) { a.onPostFailed = fn }
 
 // post sends a message, notice or question.
-func (a *Adapter) post(ctx context.Context, path string, body proto.Message, out any) error {
+func (a *Adapter) post(ctx context.Context, path string, body, out proto.Message) error {
 	err := a.client.do(ctx, http.MethodPost, path, body, out)
 	if err != nil {
 		a.postFailed()
@@ -90,26 +92,17 @@ func NewWithConfig(cfg Config) *Adapter { return &Adapter{client: newRESTClient(
 // is nil or empty, no metadata is attached.
 func (a *Adapter) PostMessage(ctx context.Context, channel, content string, metadata json.RawMessage) (int64, error) {
 	body := &sharkfinv1.SendMessageRequest{Body: validText(content)}
-	if len(metadata) > 0 {
-		var m map[string]any
-		if err := json.Unmarshal(metadata, &m); err != nil {
+	if metadata = bytes.TrimSpace(metadata); len(metadata) > 0 && string(metadata) != "null" {
+		body.Metadata = &structpb.Struct{}
+		if err := wire.Unmarshal(metadata, body.Metadata); err != nil {
 			return 0, errors.New("sharkfin post message: metadata is not a JSON object")
 		}
-		if m != nil {
-			s, err := structpb.NewStruct(m)
-			if err != nil {
-				return 0, fmt.Errorf("sharkfin post message: metadata: %w", err)
-			}
-			body.Metadata = s
-		}
 	}
-	var out struct {
-		ID int64 `json:"id"`
-	}
+	var out sharkfinv1.SendMessageResponse
 	if err := a.post(ctx, messagesPath(channel), body, &out); err != nil {
 		return 0, fmt.Errorf("sharkfin post message to %s: %w", channel, err)
 	}
-	return out.ID, nil
+	return out.GetId(), nil
 }
 
 func messagesPath(channel string) string {
@@ -160,9 +153,7 @@ const (
 // Returns the webhook ID. A Sharkfin that refuses the request is asked again
 // without the format, which releases before v0.134.0 don't know.
 func (a *Adapter) RegisterWebhook(ctx context.Context, callbackURL string) (string, error) {
-	var out struct {
-		ID string `json:"id"`
-	}
+	var out sharkfinv1.MessageWebhook
 	body := &sharkfinv1.RegisterWebhookRequest{Url: callbackURL, Format: proto.String(webhookFormatProto)}
 	err := a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", body, &out)
 	if errors.Is(err, domain.ErrValidation) {
@@ -173,16 +164,16 @@ func (a *Adapter) RegisterWebhook(ctx context.Context, callbackURL string) (stri
 	if err != nil {
 		return "", fmt.Errorf("sharkfin register webhook: %w", err)
 	}
-	return out.ID, nil
+	return out.GetId(), nil
 }
 
 // Webhook is a webhook registered with Sharkfin.
 type Webhook struct {
-	ID     string `json:"id"`
-	URL    string `json:"url"`
-	Active bool   `json:"active"`
+	ID     string
+	URL    string
+	Active bool
 	// Format is "legacy" or "proto"; empty from a Sharkfin before v0.134.0.
-	Format string `json:"format"`
+	Format string
 }
 
 // SetWebhookFormat changes the format of a webhook, which keeps its ID and
@@ -206,9 +197,17 @@ func (a *Adapter) DeleteWebhook(ctx context.Context, id string) error {
 
 // ListWebhooks returns all registered webhooks for this identity.
 func (a *Adapter) ListWebhooks(ctx context.Context) ([]Webhook, error) {
-	var whs []Webhook
-	if err := a.client.do(ctx, http.MethodGet, "/api/v1/webhooks", nil, &whs); err != nil {
+	data, err := a.client.send(ctx, http.MethodGet, "/api/v1/webhooks", nil)
+	if err != nil {
 		return nil, fmt.Errorf("sharkfin list webhooks: %w", err)
+	}
+	list, err := svcclient.DecodeList(data, (*sharkfinv1.ListWebhooksResponse).GetWebhooks)
+	if err != nil {
+		return nil, fmt.Errorf("sharkfin list webhooks: decode sharkfin response: %w", err)
+	}
+	whs := make([]Webhook, 0, len(list))
+	for _, wh := range list {
+		whs = append(whs, Webhook{ID: wh.GetId(), URL: wh.GetUrl(), Active: wh.GetActive(), Format: wh.GetFormat()})
 	}
 	return whs, nil
 }
