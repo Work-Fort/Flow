@@ -96,6 +96,7 @@ func (m *Manager) runTests(ctx context.Context, p *Policy) ([]*policyv1.Assertio
 		}
 		run := func(name string, want bool) {
 			c, _ := capabilityNamed(name)
+			target := target.seenBy(c)
 			res := &policyv1.AssertionResult{
 				TestIndex: uint32(i), //nolint:gosec // an index
 				TestName:  t.Name, Principal: t.Principal, Resource: t.Resource, Permission: sharedName(c), WantAllowed: want,
@@ -103,7 +104,7 @@ func (m *Manager) runTests(ctx context.Context, p *Policy) ([]*policyv1.Assertio
 			}
 			res.Passed = res.Allowed == want
 			if res.Allowed {
-				res.Sources = p.ruleSources(t.Principal, c, target)
+				res.Sources = NewEvaluator(p, EvalOptions{Target: target}).May(t.Principal, c).GetSources()
 			}
 			out = append(out, res)
 		}
@@ -150,47 +151,4 @@ func (m *Manager) testTarget(ctx context.Context, resource map[string]string) (P
 		}
 	}
 	return target, nil
-}
-
-// ruleSources lists the rules that give capability on target to principal.
-func (p *Policy) ruleSources(principal, capability string, target ProjectRef) []*policyv1.GrantSource {
-	var out []*policyv1.GrantSource
-	for i, r := range p.Flow {
-		for _, c := range r.Capabilities {
-			for _, entry := range r.Principals {
-				one := r
-				one.Principals, one.Capabilities = []string{entry}, []string{c}
-				if !(&Policy{Groups: p.Groups, Flow: []Rule{one}}).Can(principal, principal, nil, capability, target, ProjectRef{}) {
-					continue
-				}
-				id := r.ID
-				if id == "" {
-					id = fmt.Sprintf("rules[%d]", i)
-				}
-				out = append(out, &policyv1.GrantSource{Kind: "rule", Rule: id, MatchedPrincipal: entry, Grant: one.sourceGrant(capability, target)})
-			}
-		}
-	}
-	return out
-}
-
-// sourceGrant returns the grant of r, a rule with one capability, that gives
-// capability on target.
-func (r Rule) sourceGrant(capability string, target ProjectRef) *policyv1.Grant {
-	if r.limited() {
-		for _, inst := range r.Instances {
-			one := r
-			one.Instances = []string{inst}
-			if one.matchInstance(target.Instance) {
-				return one.sharedGrants()[0]
-			}
-		}
-	}
-	grants := r.sharedGrants()
-	for _, g := range grants {
-		if g.GetPermission() == sharedName(capability) {
-			return g
-		}
-	}
-	return grants[0]
 }

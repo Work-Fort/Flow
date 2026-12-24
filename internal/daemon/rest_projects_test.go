@@ -226,6 +226,10 @@ func (s *minimalFakeStore) ListAuditEventsByProject(context.Context, string) ([]
 func (s *minimalFakeStore) ListAuditEventsFiltered(context.Context, domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	return nil, nil
 }
+func (s *minimalFakeStore) ClaimedProjects(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
 func (s *minimalFakeStore) CountRunningWorkers(context.Context) (map[string]int, error) {
 	return nil, nil
 }

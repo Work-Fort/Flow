@@ -414,17 +414,16 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 	}
 
 	for _, rule := range p.Flow {
-		if !matchProject(rule.Project, target, caller) || !rule.matchInstance(target.Instance) {
-			continue
-		}
-		if !rule.gives(capability) {
-			continue
-		}
-		if matchesPrincipal(rule.Principals, subject, username, groupSet) {
+		if rule.covers(capability, target, caller) && matchesPrincipal(rule.Principals, subject, username, groupSet) {
 			return true
 		}
 	}
 	return false
+}
+
+// covers reports whether r gives capability on target to its principals.
+func (r Rule) covers(capability string, target, caller ProjectRef) bool {
+	return matchProject(r.Project, target, caller) && r.matchInstance(target.Instance) && r.gives(capability)
 }
 
 // CallerSet describes a set of possible callers by their names and groups.
@@ -568,24 +567,22 @@ func (r Rule) gives(want string) bool {
 }
 
 func matchesPrincipal(principals []string, subject, username string, groupSet map[string]struct{}) bool {
-	for _, entry := range principals {
-		switch kind, name := classify(entry); kind {
-		case entryAny:
-			return true
-		case entryGroup:
-			if _, ok := groupSet[name]; ok {
-				return true
-			}
-		case entryPrefix:
-			// Subject only: people may choose their own username.
-			if strings.HasPrefix(subject, name) {
-				return true
-			}
-		case entryExact:
-			if (subject != "" && name == subject) || (username != "" && name == username) {
-				return true
-			}
-		}
+	return slices.ContainsFunc(principals, func(entry string) bool { return matchesEntry(entry, subject, username, groupSet) })
+}
+
+// matchesEntry is matchesPrincipal for one entry.
+func matchesEntry(entry, subject, username string, groupSet map[string]struct{}) bool {
+	switch kind, name := classify(entry); kind {
+	case entryAny:
+		return true
+	case entryGroup:
+		_, ok := groupSet[name]
+		return ok
+	case entryPrefix:
+		// Subject only: people may choose their own username.
+		return strings.HasPrefix(subject, name)
+	case entryExact:
+		return (subject != "" && name == subject) || (username != "" && name == username)
 	}
 	return false
 }

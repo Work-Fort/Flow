@@ -453,6 +453,11 @@ type AuditEventStore interface {
 	// event of WorkerLifecycleEvents is worker_spawned. Instances without one
 	// are left out.
 	CountRunningWorkers(ctx context.Context) (map[string]int, error)
+
+	// ClaimedProjects returns, by agent ID, the name of the project of the
+	// agent's current claim: "" once it is released. Agents that were never
+	// claimed are left out.
+	ClaimedProjects(ctx context.Context) (map[string]string, error)
 }
 
 // RuntimeDriver abstracts the runtime that actually executes an agent's

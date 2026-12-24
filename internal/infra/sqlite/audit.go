@@ -170,6 +170,11 @@ func (s *Store) CountRunningWorkers(ctx context.Context) (map[string]int, error)
 	return sqlquery.ScanCounts(rows)
 }
 
+// ClaimedProjects implements domain.AuditEventStore.
+func (s *Store) ClaimedProjects(ctx context.Context) (map[string]string, error) {
+	return sqlquery.ClaimedProjects(ctx, s.db)
+}
+
 func scanAuditEvents(rows *sql.Rows) ([]*domain.AuditEvent, error) {
 	var out []*domain.AuditEvent
 	for rows.Next() {
