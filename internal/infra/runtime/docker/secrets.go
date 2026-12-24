@@ -109,11 +109,22 @@ func (d *Driver) revokeKeysOf(ctx context.Context, principal string) error {
 }
 
 // secretArchive builds a tar, rooted at /, of the files (0400) and their
-// parent directories from secretsRoot down (0700), all owned by uid:gid. It also
-// holds ownedDirs, which are mount points: the engine gives the volumes mounted
-// there to uid:gid (runnerStateMount to the runner's own user) without reading
-// or changing what is in them.
-func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte, error) {
+// parent directories from secretsRoot down (0700), all owned by user.
+//
+// If the image starts as root, what is below secretsRoot belongs to root
+// instead, with files 0444 and directories 0755: the runner and the tools are
+// different users without a common group. Both must read the secrets, and the
+// runner must not read files that tools can change. A secret for the runner
+// alone would need runnerUID, 0400 and a directory of its own (0700).
+//
+// The tar also holds ownedDirs, which are mount points: the engine gives the
+// volumes mounted there to user (runnerStateMount to the runner's own user)
+// without reading or changing what is in them.
+func secretArchive(files []secretFile, ownedDirs []string, user imageUser) ([]byte, error) {
+	secretUID, secretGID, secretDirMode, secretMode := user.uid, user.gid, int64(0o700), int64(0o400)
+	if user.startsAsRoot {
+		secretUID, secretGID, secretDirMode, secretMode = 0, 0, 0o755, 0o444
+	}
 	dirs := map[string]bool{}
 	for _, f := range files {
 		for dir := path.Dir(f.path); strings.HasPrefix(dir, secretsRoot); dir = path.Dir(dir) {
@@ -127,14 +138,14 @@ func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte
 	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeDir, Name: strings.TrimPrefix(dir, "/") + "/",
-			Mode: 0o700, Uid: uid, Gid: gid, ModTime: now,
+			Mode: secretDirMode, Uid: secretUID, Gid: secretGID, ModTime: now,
 		}); err != nil {
 			return nil, err
 		}
 	}
 	// Given in mount order, which puts each volume before those inside it.
 	for _, dir := range ownedDirs {
-		mode, uid, gid := int64(signInDirMode), uid, gid
+		mode, uid, gid := int64(signInDirMode), user.uid, user.gid
 		switch dir {
 		case runnerDataMount:
 			mode = runnerDataMode
@@ -151,9 +162,14 @@ func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte
 		}
 	}
 	for _, f := range files {
+		mode, uid, gid := secretMode, secretUID, secretGID
+		if !strings.HasPrefix(f.path, secretsRoot+"/") {
+			// Not a secret but a note in the agent's own data (markSignInCopy).
+			mode, uid, gid = 0o400, user.uid, user.gid
+		}
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeReg, Name: strings.TrimPrefix(f.path, "/"), Size: int64(len(f.data)),
-			Mode: 0o400, Uid: uid, Gid: gid, ModTime: now,
+			Mode: mode, Uid: uid, Gid: gid, ModTime: now,
 		}); err != nil {
 			return nil, err
 		}

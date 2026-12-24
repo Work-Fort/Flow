@@ -39,7 +39,7 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 			err = fmt.Errorf("%w: %w", domain.ErrProviderTestTimeout, err)
 		}
 	}()
-	uid, gid, err := d.imageUser(ctx, image) // also finds out whether the image is here
+	user, err := d.imageUser(ctx, image) // also finds out whether the image is here
 	if err != nil {
 		return 0, err
 	}
@@ -70,7 +70,7 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 	if err != nil {
 		return 0, fmt.Errorf("create provider test container from %s: %w", image, err)
 	}
-	if err := d.startContainer(ctx, id, specSecrets(spec), ownedDirs, uid, gid); err != nil {
+	if err := d.startContainer(ctx, id, specSecrets(spec), ownedDirs, user); err != nil {
 		return 0, err
 	}
 

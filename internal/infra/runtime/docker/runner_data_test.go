@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -68,8 +69,9 @@ func TestRunnerDataVolume(t *testing.T) {
 	}
 }
 
-// Nothing is given to root when the image starts as root: tools' files are
-// theirs, and the runner's state is the runner's.
+// When the image starts as root, the runner and the tools can both read the
+// secrets and neither can change them. Tools' data is theirs, and the runner's
+// state is the runner's.
 func TestRunnerDataVolume_RootImage(t *testing.T) {
 	for _, user := range []string{"", "0", "0:0", "root"} {
 		f, sock := newFakeEngine(t)
@@ -78,6 +80,7 @@ func TestRunnerDataVolume_RootImage(t *testing.T) {
 		spec := testAgentSpec()
 		spec.AgentProvider, spec.AgentProviderID = "claude", "ap_1"
 		spec.SignIn = &domain.WorkerSignIn{Volume: testSignInVolume, Mount: "/state/claude", IsolatedSubfolders: []string{"projects"}}
+		spec.Secrets = []domain.WorkerSecret{{Path: "/run/workfort/network/proxy.env", Data: "p"}, {Path: "/run/workfort/provider/ca.pem", Data: "c"}}
 		if _, err := d.CreateAgent(t.Context(), spec); err != nil {
 			t.Fatal(err)
 		}
@@ -85,31 +88,46 @@ func TestRunnerDataVolume_RootImage(t *testing.T) {
 		dirs := archiveDirs(archive)
 		for _, want := range []string{
 			"var/lib/adjutant/state/ 0700 999:999", "state/ 0711 1000:1000", "state/claude/ 0700 1000:1000", "state/gemini/ 0700 1000:1000",
-			"state/copilot/ 0700 1000:1000", "state/claude/projects/ 0700 1000:1000", "run/workfort/keys/ 0700 1000:1000",
+			"state/copilot/ 0700 1000:1000", "state/claude/projects/ 0700 1000:1000",
+			"run/workfort/ 0755 0:0", "run/workfort/keys/ 0755 0:0", "run/workfort/network/ 0755 0:0", "run/workfort/provider/ 0755 0:0",
 		} {
 			if !slices.Contains(dirs, want) {
 				t.Errorf("user %q: no %q in %v", user, want, dirs)
 			}
 		}
-		files := 0
+		var files []string
 		for tr := tar.NewReader(bytes.NewReader(archive)); ; {
 			hdr, err := tr.Next()
 			if err != nil {
 				break
 			}
-			if hdr.Uid == 0 || hdr.Gid == 0 {
+			if (hdr.Uid == 0 || hdr.Gid == 0) && !strings.HasPrefix(hdr.Name, "run/workfort/") {
 				t.Errorf("user %q: root owns %s", user, hdr.Name)
 			}
 			if hdr.Typeflag == tar.TypeReg {
-				files++
-				if hdr.Uid != 1000 || hdr.Gid != 1000 || hdr.Mode != 0o400 {
-					t.Errorf("user %q: %s is %d:%d %o", user, hdr.Name, hdr.Uid, hdr.Gid, hdr.Mode)
-				}
+				files = append(files, fmt.Sprintf("%s %04o %d:%d", hdr.Name, hdr.Mode, hdr.Uid, hdr.Gid))
 			}
 		}
-		if files == 0 {
-			t.Errorf("user %q: no key files", user)
+		if want := []string{"run/workfort/keys/hive 0444 0:0", "run/workfort/network/proxy.env 0444 0:0", "run/workfort/provider/ca.pem 0444 0:0"}; !slices.Equal(files, want) {
+			t.Errorf("user %q: files = %v", user, files)
 		}
+	}
+}
+
+// The note that a sign-in is a copy goes through the same archive as the
+// secrets, but lies in the agent's data and stays the agent's.
+func TestSecretArchive_FileOutsideSecretsRoot(t *testing.T) {
+	user, _ := parseImageUser("root")
+	archive, err := secretArchive([]secretFile{{path: "/state/" + claudeMarker}}, nil, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr, err := tar.NewReader(bytes.NewReader(archive)).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr.Name != "state/"+claudeMarker || hdr.Mode != 0o400 || hdr.Uid != 1000 || hdr.Gid != 1000 {
+		t.Errorf("%s is %d:%d %04o", hdr.Name, hdr.Uid, hdr.Gid, hdr.Mode)
 	}
 }
 
