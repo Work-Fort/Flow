@@ -10,6 +10,7 @@ import (
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
+	"github.com/Work-Fort/Flow/internal/feedlog"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
@@ -41,36 +42,34 @@ func NewAutoSwitchClient(cfg svcclient.Config) (*AutoSwitchClient, error) {
 	return &AutoSwitchClient{c: c}, nil
 }
 
-// autoSwitchAgents is written by hand until Proto has the message (wi_fe20e18a).
-type autoSwitchAgents struct {
-	Agents []struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		Account   string `json:"account"`
-		Model     string `json:"model"`
-		Switching bool   `json:"switching"`
-		OffList   bool   `json:"off_list"`
-		Accounts  []struct {
-			Account string `json:"account"`
-			Model   string `json:"model"`
-			Usable  *bool  `json:"usable"`
-		} `json:"accounts"`
-	} `json:"agents"`
-}
-
 // ListAutoSwitchAgents reads GET /v1/auto-switch/agents. An account without
-// a usable flag counts as usable; an agent without off_list (an older Hive) is
-// not off its list.
+// a usable flag (an older Hive) counts as usable; its reason decides nothing,
+// because Hive may send one for a usable account too. An agent without
+// off_list is not off its list. An answer that doesn't match the Proto type is
+// logged without its values and refused as a whole.
 func (h *AutoSwitchClient) ListAutoSwitchAgents(ctx context.Context) ([]autoswitch.Agent, error) {
-	var r autoSwitchAgents
-	if err := h.get(ctx, AutoSwitchAgentsPath, &r); err != nil {
+	code, _, data, err := h.c.GetWithStatus(ctx, AutoSwitchAgentsPath, nil)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]autoswitch.Agent, 0, len(r.Agents))
-	for _, a := range r.Agents {
-		ag := autoswitch.Agent{ID: a.ID, Name: a.Name, Account: a.Account, Model: a.Model, Switching: a.Switching, OffList: a.OffList}
-		for _, c := range a.Accounts {
-			ag.Accounts = append(ag.Accounts, autoswitch.Choice{Account: c.Account, Model: c.Model, Usable: c.Usable == nil || *c.Usable})
+	if code != http.StatusOK {
+		return nil, h.c.StatusError(AutoSwitchAgentsPath, code, data)
+	}
+	var r hivev1.ListAutoSwitchAgentsResponse
+	if err := svcclient.Decode(data, &r); err != nil {
+		feedlog.Unparsed(feedlog.HiveAutoSwitchAgents, "", err)
+		return nil, fmt.Errorf("hive %s: %s", AutoSwitchAgentsPath, feedlog.Redact(err))
+	}
+	out := make([]autoswitch.Agent, 0, len(r.GetAgents()))
+	for _, a := range r.GetAgents() {
+		ag := autoswitch.Agent{
+			ID: a.GetId(), Name: a.GetName(), Account: a.GetAccount(), Model: a.GetModel(),
+			Switching: a.GetSwitching(), OffList: a.GetOffList(),
+		}
+		for _, c := range a.GetAccounts() {
+			ag.Accounts = append(ag.Accounts, autoswitch.Choice{
+				Account: c.GetAccount(), Model: c.GetModel(), Usable: c.Usable == nil || c.GetUsable(),
+			})
 		}
 		out = append(out, ag)
 	}

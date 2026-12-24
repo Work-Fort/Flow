@@ -27,6 +27,8 @@ type AuthzService struct {
 	// external are the namespaces of the additional OIDC issuers.
 	external []flowauth.Namespace
 	required bool
+	// teams is Hive's team directory, or nil.
+	teams domain.TeamDirectory
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
@@ -39,6 +41,13 @@ func NewAuthzService(store domain.Store, pol policy.Provider, bootstrapAdmins ..
 // whose names GuardKeyIdentity protects. Returns a for chaining.
 func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzService {
 	a.external = ns
+	return a
+}
+
+// WithTeamDirectory sets where the members and projects of a team are read, for
+// reading team milestones. Returns a for chaining.
+func (a *AuthzService) WithTeamDirectory(d domain.TeamDirectory) *AuthzService {
+	a.teams = d
 	return a
 }
 
@@ -141,7 +150,16 @@ func (a *AuthzService) Authorize(ctx context.Context, capability string, target 
 // AuthorizeAnywhere is Authorize for data that belongs to no project: the
 // caller must hold capability on at least one project.
 func (a *AuthzService) AuthorizeAnywhere(ctx context.Context, capability string) error {
-	pol := a.current()
+	return a.authorizeAnywhere(ctx, capability, a.current())
+}
+
+// AuthorizeAnyProject is AuthorizeAnywhere without the rules for some
+// instances: the caller must hold capability on at least one whole project.
+func (a *AuthzService) AuthorizeAnyProject(ctx context.Context, capability string) error {
+	return a.authorizeAnywhere(ctx, capability, a.current().WithoutInstanceRules())
+}
+
+func (a *AuthzService) authorizeAnywhere(ctx context.Context, capability string, pol *policy.Policy) error {
 	if pol == nil {
 		return nil
 	}

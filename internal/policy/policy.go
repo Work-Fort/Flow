@@ -514,6 +514,14 @@ func (p *Policy) InstanceRules() *Policy {
 	return out
 }
 
+// WithoutInstanceRules returns p without its rules for some instances.
+func (p *Policy) WithoutInstanceRules() *Policy {
+	if p == nil {
+		return nil
+	}
+	return &Policy{Groups: p.Groups, Flow: slices.DeleteFunc(slices.Clone(p.Flow), Rule.limited)}
+}
+
 // everyProject reports whether r is for all projects, and for operations that
 // belong to none.
 func (r Rule) everyProject() bool { return r.Project == "*" && !r.limited() }
