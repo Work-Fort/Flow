@@ -101,6 +101,7 @@ type workItemSearchEntry struct {
 	CreatedAt       *time.Time      `json:"created_at,omitempty"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	PR              *workItemPRLink `json:"pr,omitempty" doc:"Pull request the item is linked to; absent when it has neither a pull request nor a Combine branch"`
+	Tags            []string        `json:"tags,omitempty" nullable:"false" doc:"The item's tags, sorted; left out when it has none"`
 	Subject         *searchSubject  `json:"subject,omitempty" doc:"What an approval at the item's current gate is for, as in GET /v1/items/{id}/gate; only with include=subject, and absent when there is none"`
 }
 
@@ -861,6 +862,7 @@ func (r *refResolver) searchEntry(ctx context.Context, wi *domain.WorkItem) (*fl
 		Url:             workItemURL(wi.ID, inst.ProjectID),
 		UpdatedAt:       timestamppb.New(wi.UpdatedAt),
 		IsTerminal:      proto.Bool(false),
+		Tags:            wi.Tags,
 	}
 	if !wi.CreatedAt.IsZero() {
 		entry.CreatedAt = timestamppb.New(wi.CreatedAt)

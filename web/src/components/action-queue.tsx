@@ -34,6 +34,7 @@ import type { Project } from '../stores/projects';
 import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
+import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
 export const HUMAN_ACTION = { template: 'tpl_builtin_human_action', open: 'stp_ha_open', complete: 'trn_ha_complete' } as const;
@@ -359,6 +360,9 @@ export function ActionQueue(props: Props) {
                             {entry.title || entry.id}
                           </a>{' '}
                           <void-badge size="sm" variant="outline" data-id-pill="">{entry.id}</void-badge>
+                          <Show when={entry.tags.length}>
+                            <void-actions><TagList tags={entry.tags} /></void-actions>
+                          </Show>
                         </td>
                         <td>
                           <void-row-text>

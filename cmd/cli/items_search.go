@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
@@ -87,14 +88,14 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "ID\tPRIORITY\tSTATUS\tACTION\tASSIGNED\tINSTANCE\tTITLE")
+			_, _ = fmt.Fprintln(tw, "ID\tPRIORITY\tSTATUS\tACTION\tASSIGNED\tINSTANCE\tTAGS\tTITLE")
 			for _, it := range res.GetItems() {
 				status := it.GetStatus()
 				if status == "" {
 					status = it.GetCurrentStepId()
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					it.GetId(), it.GetPriority(), status, it.GetActionKind(), it.GetAssignedAgentId(), it.GetInstanceName(), it.GetTitle())
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					it.GetId(), it.GetPriority(), status, it.GetActionKind(), it.GetAssignedAgentId(), it.GetInstanceName(), strings.Join(it.GetTags(), ","), it.GetTitle())
 			}
 			if err := tw.Flush(); err != nil {
 				return err

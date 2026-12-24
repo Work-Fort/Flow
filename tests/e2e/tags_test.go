@@ -72,6 +72,11 @@ func TestTags(t *testing.T) {
 		if got.Total != len(got.Items) {
 			t.Errorf("%s: total %d of %d items", query, got.Total, len(got.Items))
 		}
+		for _, it := range got.Items {
+			if it.ID == both.ID && !slices.Equal(it.Tags, []string{"docs", "ga"}) {
+				t.Errorf("%s: row has tags %v", query, it.Tags)
+			}
+		}
 		return taggedIDs(got.Items)
 	}
 	want := func(what string, got []string, ids ...string) {
@@ -98,6 +103,9 @@ func TestTags(t *testing.T) {
 	}
 	f.callDecode(t, "search_work_items", map[string]any{"instance_id": inst.ID, "tags": []string{"docs", "ga"}}, &found)
 	want("MCP search", taggedIDs(found.Items), both.ID)
+	if len(found.Items) == 1 && !slices.Equal(found.Items[0].Tags, []string{"docs", "ga"}) {
+		t.Errorf("MCP search row has tags %v", found.Items[0].Tags)
+	}
 
 	type counts struct {
 		TagCounts []map[string]any `json:"tag_counts"`

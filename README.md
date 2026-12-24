@@ -1965,7 +1965,8 @@ Each item has `id`, `title`, `instance_id`, `instance_name`, `project_id`,
 `tone` (as in `POST /v1/refs`), `step_type`, `is_terminal`,
 `assigned_agent_id`, `action_kind` (what it waits for from the caller:
 `assigned`, `approval`, `both` or empty), `priority`, `requester`, `due_at`,
-`action_urls_count`, `url` (the same deep link), `created_at` and `updated_at`,
+`action_urls_count`, `url` (the same deep link), `created_at`, `updated_at` and
+`tags` (sorted),
 and `pr` when it is linked to a pull request or a Combine branch:
 `{"forge": "github", "repo", "number", "url", "state", "combine_repo",
 "combine_branch"}`, from the item's `github_pr_number`, `github_pr_url`,
