@@ -27,8 +27,6 @@ client internal/infra/hive.agentAPI.call struct
 client internal/infra/hive.agentAPI.claimAgent map[string]any
 client internal/infra/hive.decodeCandidates struct
 client internal/infra/hive.decodeCandidates struct
-client internal/infra/nexusjobs.Client.GetJob nexusjobs.job
-client internal/infra/nexusjobs.Client.SubmitJob nexusjobs.job
 client internal/infra/runtime/docker.Driver.findAgentContainer docker.agentContainer
 client internal/infra/runtime/docker.Driver.findAgentContainer map[string][]string
 client internal/infra/runtime/docker.Driver.findAgentContainer struct
@@ -47,7 +45,6 @@ client internal/infra/runtime/nexus.Driver.spawnOn nexus.cloneBody
 client internal/infra/runtime/nexus.Driver.spawnOn nexus.cloneBody
 client internal/infra/runtime/nexus.Driver.spawnOn struct
 client internal/infra/runtime/nexus.Driver.statusErr struct
-client internal/infra/runtime/nexus.ParseRemoteDeviceLeases []nexus.nexusRemoteDevice
 client internal/infra/runtime/nexus.isNodeFull struct
 client internal/infra/sharkfin.Adapter.AddReaction map[string]string
 client internal/infra/sharkfin.Adapter.CreateChannel map[string]any

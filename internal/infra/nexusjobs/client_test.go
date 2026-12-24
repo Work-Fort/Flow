@@ -33,7 +33,7 @@ func TestClient(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"j1","state":"pending","links":{"web":"/ui/#/jobs/j1"},"spec":{"build":{"profile":"go"}},"run":{},"spans":[]}`))
+		_, _ = w.Write([]byte(`{"$schema":"https://nexus.example/schemas/JobDetail.json","id":"j1","state":"pending","spec":{"build":{"profile":"go"},"steps":null,"engine_state":{"name":"s"},"lease":null,"placed_by":null,"cluster_job":false,"cluster_machines":0},"run":{},"spans":[]}`))
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		auth(r)
@@ -41,7 +41,7 @@ func TestClient(t *testing.T) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"j1","state":"failed","error":"step_failed","links":{"web":"https://nexus.example/ui/j1"},"spec":{"build":{}},
+		_, _ = w.Write([]byte(`{"id":"j1","state":"failed","error":"step_failed","spec":{"build":{}},
 			"run":{"error_detail":"exit 2","build":{"commit":"abc","collected":true,
 			"artifacts":[{"name":"bin/a","bytes":3,"sha256":"ff"}]}}}`))
 	})
@@ -78,9 +78,6 @@ func TestClient(t *testing.T) {
 	if err != nil || st.ID != "j1" || st.State != "pending" || !st.Build {
 		t.Fatalf("submit = %+v, %v", st, err)
 	}
-	if st.Links["web"] != "/ui/#/jobs/j1" {
-		t.Fatalf("submit links = %v", st.Links)
-	}
 	if _, err := c.SubmitJob(ctx, json.RawMessage(`{"id":"taken"}`)); !errors.Is(err, domain.ErrAlreadyExists) {
 		t.Fatalf("submit taken: %v", err)
 	}
@@ -88,9 +85,6 @@ func TestClient(t *testing.T) {
 	if err != nil || st.State != "failed" || st.Error != "step_failed" || st.ErrorDetail != "exit 2" ||
 		!st.ArtifactsCollected || len(st.Artifacts) != 1 || st.Artifacts[0].Name != "bin/a" {
 		t.Fatalf("get = %+v, %v", st, err)
-	}
-	if st.Links["web"] != "https://nexus.example/ui/j1" {
-		t.Fatalf("get links = %v", st.Links)
 	}
 	if _, err := c.GetJob(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("get missing: %v", err)
@@ -265,5 +259,62 @@ func TestClient_StepLog(t *testing.T) {
 	}
 	if _, err := c.StepLog(ctx, "j2", "last", 5); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("no log yet: %v", err)
+	}
+}
+
+func TestClient_JobStatus(t *testing.T) {
+	art := []domain.NexusArtifact{{Name: "a", Bytes: 10737418240, SHA256: "ff"}}
+	for name, tc := range map[string]struct {
+		body string
+		want domain.NexusJobStatus
+	}{
+		"tool job": {`{"id":"j1","state":"running","spec":{"steps":[{"tool":"t","args":["a"]}],"quiet":false},"run":{"steps":[{}]}}`,
+			domain.NexusJobStatus{ID: "j1", State: "running"}},
+		"null build": {`{"id":"j1","state":"pending","spec":{"build":null},"run":{"build":null}}`,
+			domain.NexusJobStatus{ID: "j1", State: "pending"}},
+		"bytes as a number": {`{"id":"j1","state":"done","spec":{"build":{}},"run":{"build":{"artifacts":[{"name":"a","bytes":10737418240,"sha256":"ff"}],"artifacts_removed":true}}}`,
+			domain.NexusJobStatus{ID: "j1", State: "done", Build: true, Artifacts: art, ArtifactsCollected: true, ArtifactsRemoved: true}},
+		"bytes as a string": {`{"id":"j1","state":"done","spec":{"build":{}},"run":{"build":{"artifacts":[{"name":"a","bytes":"10737418240","sha256":"ff"}]}}}`,
+			domain.NexusJobStatus{ID: "j1", State: "done", Build: true, Artifacts: art, ArtifactsCollected: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+			defer srv.Close()
+			cl, err := New(Config{BaseURL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st, err := cl.GetJob(context.Background(), "j1"); err != nil || !reflect.DeepEqual(*st, tc.want) {
+				t.Fatalf("status = %+v, %v; want %+v", st, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestClient_JobRemoteDevices(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/remote-devices" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"devices":[
+			{"id":"rdev_1","kind":"adb","serial":"A","owner":"o","lease":null},
+			{"id":"rdev_2","kind":"adb","serial":"B","owner":"o","lease":{"lease_id":"l2","device_id":"rdev_2","job_id":"j2","leased_at":"2026-12-24T10:00:00Z"}},
+			{"id":"rdev_3","kind":"adb","serial":"C","owner":"o","lease":{"lease_id":"l3","device_id":"rdev_3","job_id":"j1","leased_at":"2026-12-24T10:00:00Z"}}]}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.JobRemoteDevices(context.Background(), "j1")
+	if err != nil || len(got) != 1 || got[0].DeviceID != "rdev_3" || got[0].LeaseID != "l3" || got[0].Serial != "C" || got[0].LeasedAt == nil {
+		t.Fatalf("leases = %+v, %v", got, err)
+	}
+	status = http.StatusForbidden
+	if _, err := c.JobRemoteDevices(context.Background(), "j1"); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("refused list: %v", err)
 	}
 }

@@ -378,3 +378,40 @@ func TestDeviceRetryBackoff(t *testing.T) {
 		}
 	}
 }
+
+// The attach of a job records the leases Nexus lists, or what was asked for
+// when the list cannot be read.
+func TestNexusJob_AttachRecordsLeases(t *testing.T) {
+	const job = "flow-wi_abc123-1"
+	for name, tc := range map[string]struct {
+		leases []domain.RemoteDeviceLease
+		err    error
+		want   domain.RemoteDeviceLease
+	}{
+		"listed":     {leases: []domain.RemoteDeviceLease{{DeviceID: "rdev_1", Kind: "adb", LeaseID: "lse_1"}}, want: domain.RemoteDeviceLease{DeviceID: "rdev_1", Kind: "adb", LeaseID: "lse_1"}},
+		"unreadable": {err: domain.ErrPermissionDenied, want: domain.RemoteDeviceLease{Kind: "adb", Owner: "sub-kaz"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDeviceJobFixture(t, 0)
+			f.nexus.leases, f.nexus.leasesErr = map[string][]domain.RemoteDeviceLease{job: tc.leases}, tc.err
+			f.move(t, "trn_start")
+			evs, err := f.store.ListAuditEventsFiltered(context.Background(), domain.AuditFilter{WorkflowID: f.item.InstanceID, EventType: string(domain.AuditEventRemoteDeviceAttached)})
+			if err != nil || len(evs) != 1 {
+				t.Fatalf("attach audits = %+v, %v", evs, err)
+			}
+			var p struct {
+				JobID         string                     `json:"job_id"`
+				RemoteDevices []domain.RemoteDeviceLease `json:"remote_devices"`
+			}
+			if err := json.Unmarshal(evs[0].Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.JobID != job || len(p.RemoteDevices) != 1 || p.RemoteDevices[0] != tc.want {
+				t.Fatalf("payload = %+v, want lease %+v", p, tc.want)
+			}
+			if j := f.job(t, job); j.State != "pending" {
+				t.Fatalf("job = %+v", j)
+			}
+		})
+	}
+}

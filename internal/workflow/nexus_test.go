@@ -35,6 +35,9 @@ type fakeNexus struct {
 	replayErr map[string]error
 	getCalls  int
 	opened    []string // artifact names OpenArtifact was called for
+	// leases are the remote device leases by job; leasesErr fails their read.
+	leases    map[string][]domain.RemoteDeviceLease
+	leasesErr error
 }
 
 func newFakeNexus() *fakeNexus {
@@ -78,6 +81,12 @@ func (f *fakeNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus
 	}
 	c := *st
 	return &c, nil
+}
+
+func (f *fakeNexus) JobRemoteDevices(_ context.Context, id string) ([]domain.RemoteDeviceLease, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.leases[id], f.leasesErr
 }
 
 func (f *fakeNexus) OpenArtifact(_ context.Context, id, name string) (io.ReadCloser, error) {
@@ -625,39 +634,6 @@ func TestNexus_SyncDoesNotResubmitOrPostAfterItemMovedOn(t *testing.T) {
 			t.Fatalf("job = %+v", j)
 		}
 	})
-}
-
-func TestNexus_RESTLinksSetJobWebURL(t *testing.T) {
-	f := newNexusFixture(t, buildHook)
-	const job = "flow-wi_abc123-1"
-	f.nexus.jobs[job] = &domain.NexusJobStatus{ID: job, State: "running", Build: true, Links: map[string]string{"web": "/ui/jobs/" + job}}
-	f.move(t, "trn_start") // 409: the job is read
-	want := "https://nexus.example:7070/ui/jobs/" + job
-	if got := f.job(t, job).WebURL; got != want {
-		t.Fatalf("web URL after submit = %q, want %q", got, want)
-	}
-	if got := stringField(f.itemNow(t).Fields, "nexus_job_url"); got != want {
-		t.Fatalf("nexus_job_url = %q", got)
-	}
-	f.nexus.mu.Lock()
-	f.nexus.jobs[job].Links = map[string]string{"web": "https://public.example/jobs/" + job}
-	f.nexus.mu.Unlock()
-	if _, _, _, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.job(t, job).WebURL; got != "https://public.example/jobs/"+job {
-		t.Fatalf("web URL after sync = %q", got)
-	}
-	// A status without links keeps the known URL.
-	f.nexus.mu.Lock()
-	f.nexus.jobs[job].Links = nil
-	f.nexus.mu.Unlock()
-	if _, _, _, err := f.svc.SyncNexusJobs(context.Background(), f.item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.job(t, job).WebURL; got != "https://public.example/jobs/"+job {
-		t.Fatalf("web URL after linkless sync = %q", got)
-	}
 }
 
 func TestNexus_SubmitConflictReadsTheJob(t *testing.T) {

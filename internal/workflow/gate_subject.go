@@ -198,7 +198,7 @@ func (s *Service) latestSinkBuild(ctx context.Context, item *domain.WorkItem) (*
 		if err != nil {
 			return nil, fmt.Errorf("read job %s from Nexus: %w", job.JobID, err)
 		}
-		if job, err = s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st, s.nexus.webBase) }); err != nil {
+		if job, err = s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st) }); err != nil {
 			return nil, err
 		}
 	}

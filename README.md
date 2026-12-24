@@ -471,7 +471,7 @@ config's list off for the item), lists selectors:
   whose job document has no `remote_devices` of its own), with `principal`: the Hive agent the worker runs as
   (`routing_agent`, else the single `worker_identity`, else `<repo>-dev`, resolved to its agent ID when Hive knows
   it). Nexus checks `device:use` with Hive, leases the device, and releases it when the VM stops or the job exits.
-  Flow makes no lease calls and keeps no device state. An item without selectors sends neither field.
+  Flow only reads the leases and keeps no device state. An item without selectors sends neither field.
 - If the device is already leased (409), the worker start waits (`waiting_for_device`) and is tried again on later
   worker start passes, with a single notice. If there is no matching device (404) or Hive refuses (403), the start
   fails with a notice right away.
@@ -480,7 +480,8 @@ config's list off for the item), lists selectors:
   default 15s, doubling up to 5m) for as long as the item stays in the job's step; a restart resumes the retries.
   A 404 or 403 fails the submit at once and records `last_hook_error`, like any failed submit.
 - `remote_device_attached` and `remote_device_released` audit events, and system comments in the item's timeline,
-  record each lease with the details Nexus returns.
+  record each lease with the details Nexus lists. Flow reads them from `GET /v1/remote-devices`, for which its own Nexus
+  identity needs `device:use` or `device:attach`. Without it, the attach still works, but only the selectors are recorded.
 - The `adbkey` is mounted like any other host share: add it to `shares`.
 
 #### Worker logs

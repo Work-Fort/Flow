@@ -44,6 +44,10 @@ func (n jobNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus, 
 	return n.status(id), nil
 }
 func (jobNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
+func (jobNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
+	return nil, nil
+}
+
 func (jobNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("<b/>")), nil
 }

@@ -315,12 +315,6 @@ type NexusJobStatus struct {
 	Commit string
 	// SinkReceipt is set once the job's output sink took its outputs.
 	SinkReceipt *NexusSinkReceipt
-	// Links are the job's links (links.web: its page in the Nexus UI,
-	// absolute or relative to the Nexus URL).
-	Links map[string]string
-	// RemoteDevices are the leases of the job's remote devices, as far as
-	// Nexus reports them.
-	RemoteDevices []RemoteDeviceLease
 }
 
 // NexusStepLog is a job step's log, or the end of it.
@@ -337,6 +331,8 @@ type NexusJobs interface {
 	SubmitJob(ctx context.Context, spec json.RawMessage) (*NexusJobStatus, error)
 	// GetJob returns ErrNotFound when Nexus has no such job.
 	GetJob(ctx context.Context, jobID string) (*NexusJobStatus, error)
+	// JobRemoteDevices returns the remote devices leased to a job.
+	JobRemoteDevices(ctx context.Context, jobID string) ([]RemoteDeviceLease, error)
 	// OpenArtifact streams one artifact of a build job.
 	OpenArtifact(ctx context.Context, jobID, name string) (io.ReadCloser, error)
 	// StepLog reads the last tail lines (0: the whole log up to Nexus's cap)
