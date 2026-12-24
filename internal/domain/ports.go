@@ -548,6 +548,10 @@ type WorkerSpec struct {
 	// SpawnAttemptID is the opaque attempt of this spawn, new on every VM
 	// create (FLOW_SPAWN_ATTEMPT_ID).
 	SpawnAttemptID string
+	// BeforeStart, if set, is called by the launcher right before it starts a
+	// worker it created, so before the worker can call Flow. It is not called
+	// for a worker that is running already.
+	BeforeStart func(context.Context)
 	// TraceAttemptID is the worker trace attempt of this spawn (empty: none).
 	// Flow sets it; it is never part of the env a config supplies.
 	TraceAttemptID string
@@ -634,6 +638,13 @@ type WorkerSpec struct {
 	Principal string
 	WorkerRoot
 	WorkerSizing
+}
+
+// WillStart calls BeforeStart if it is set.
+func (s WorkerSpec) WillStart(ctx context.Context) {
+	if s.BeforeStart != nil {
+		s.BeforeStart(ctx)
+	}
 }
 
 // WorkerRoot lets a worker VM's image start as root. Nexus refuses such an image
@@ -754,7 +765,8 @@ type WorkerHandle struct {
 // WorkerLauncher spawns and tears down ephemeral per-work-item workers. It is
 // deliberately separate from the seven-method RuntimeDriver port so the agent
 // pool contract stays stable. Both methods are idempotent: SpawnWorker returns
-// the existing worker when one is already running for the item, and
+// the existing worker when one is already running for the item (and otherwise
+// calls WorkerSpec.WillStart before it starts one), and
 // TeardownWorker succeeds when nothing is left to remove.
 type WorkerLauncher interface {
 	SpawnWorker(ctx context.Context, spec WorkerSpec) (WorkerHandle, error)

@@ -407,6 +407,7 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
+	spec.WillStart(ctx)
 	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), ownedDirs, user); err != nil {
 		return "", d.accountError(spec.Account, err)
 	}

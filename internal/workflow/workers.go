@@ -906,7 +906,7 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 // already running when Flow, after a restart, ran its start again.
 func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle, adopted bool) {
 	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node, "adopted", adopted)
-	s.recordWorkerAttempt(ctx, spec, h, adopted)
+	s.recordWorkerAttempt(ctx, spec, h)
 	payload := map[string]any{
 		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,

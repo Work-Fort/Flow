@@ -380,6 +380,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attachBody{VMID: vm.GetId(), ReadOnly: true}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
+	spec.WillStart(ctx)
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
 		var te transportError
 		if errors.As(err, &te) {

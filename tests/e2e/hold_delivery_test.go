@@ -31,6 +31,7 @@ type holdNexus struct {
 	block    chan struct{} // when set, hold calls wait on it
 	asked    chan struct{} // when set, gets a token when a hold call arrives
 	creating chan struct{} // when set, VM creates wait on it before they answer
+	starting chan struct{} // when set, VM starts wait on it before they answer; the VM runs already
 }
 
 func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +63,12 @@ func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.HasSuffix(r.URL.Path, "/hold") {
 		n.vmNexus.ServeHTTP(w, r)
+		if n.starting != nil && strings.HasSuffix(r.URL.Path, "/start") {
+			select {
+			case <-n.starting:
+			case <-r.Context().Done():
+			}
+		}
 		return
 	}
 	if n.asked != nil {
@@ -90,14 +97,16 @@ func (n *holdNexus) snapshot() (attempts []string, holds, releases []map[string]
 	return append([]string(nil), n.attempts...), append([]map[string]any(nil), n.holds...), append([]map[string]any(nil), n.releases...)
 }
 
-// workerVM waits for the first worker VM and returns its ID. An attempt alone
-// is not enough: it is recorded before the VM exists.
+// workerVM waits until the first worker VM runs and returns its ID. Neither an
+// attempt nor a created VM is enough: no worker can call Flow before that.
 func (n *holdNexus) workerVM(t *testing.T) (id string) {
 	t.Helper()
 	eventually(t, "the worker VM", func() bool {
 		n.with(func() {
-			for name := range n.vms {
-				id = name
+			for name, state := range n.vms {
+				if state == "running" {
+					id = name
+				}
 			}
 		})
 		return id != ""
