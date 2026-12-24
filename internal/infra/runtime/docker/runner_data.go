@@ -27,7 +27,7 @@ const (
 	// labelRunnerData marks both kinds of volume; labelAgent says whose they are.
 	labelRunnerData = "dev.workfort.runner-data"
 	// runnerDataMode lets other users of the container pass through and not
-	// list: newer runners have a user of their own, with a folder in there.
+	// list: newer runners have a user of their own.
 	runnerDataMode  = 0o711
 	runnerStateMode = 0o700
 	// removeFilesLimit bounds the removal of old sign-in copies.
