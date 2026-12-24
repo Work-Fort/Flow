@@ -497,16 +497,16 @@ func TestParseImageUser(t *testing.T) {
 	for _, tc := range []struct {
 		in       string
 		uid, gid int
-		ok       bool
+		root, ok bool
 	}{
-		{"1000", 1000, 0, true}, {"1000:1001", 1000, 1001, true}, {"999:999", 999, 999, true},
-		{"", 1000, 1000, true}, {"0", 1000, 1000, true}, {"0:0", 1000, 1000, true}, {"0:5", 1000, 1000, true},
-		{"root", 1000, 1000, true}, {"root:root", 1000, 1000, true},
-		{"agent", 0, 0, false}, {"agent:1000", 0, 0, false}, {"1000:staff", 1000, 0, false}, {"-1", 0, 0, false},
+		{"1000", 1000, 0, false, true}, {"1000:1001", 1000, 1001, false, true}, {"999:999", 999, 999, false, true}, {"1000:1000", 1000, 1000, false, true},
+		{"", 1000, 1000, true, true}, {"0", 1000, 1000, true, true}, {"0:0", 1000, 1000, true, true}, {"0:5", 1000, 1000, true, true},
+		{"root", 1000, 1000, true, true}, {"root:root", 1000, 1000, true, true},
+		{"agent", 0, 0, false, false}, {"agent:1000", 0, 0, false, false}, {"1000:staff", 1000, 0, false, false}, {"-1", 0, 0, false, false},
 	} {
-		uid, gid, ok := parseImageUser(tc.in)
-		if uid != tc.uid || gid != tc.gid || ok != tc.ok {
-			t.Errorf("parseImageUser(%q) = %d, %d, %v", tc.in, uid, gid, ok)
+		user, ok := parseImageUser(tc.in)
+		if want := (imageUser{uid: tc.uid, gid: tc.gid, startsAsRoot: tc.root}); user != want || ok != tc.ok {
+			t.Errorf("parseImageUser(%q) = %+v, %v", tc.in, user, ok)
 		}
 	}
 }

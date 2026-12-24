@@ -648,6 +648,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Method:      http.MethodPatch,
 		Path:        "/v1/instances/{id}",
 		Summary:     "Update a workflow instance",
+		Description: "A new team_id or project_id moves the instance with its items; a new project needs instance:write there too. Refused with 409, listing the items, while open items are in milestones of the old team or project.",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *PatchInstanceInput) (*InstanceOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
@@ -666,6 +667,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, err
 		}
 		stored := *existing
+		if err := planInstanceMove(ctx, store, authz, existing, input.Body.TeamID, input.Body.ProjectID); err != nil {
+			return nil, err
+		}
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
 		}
@@ -736,8 +740,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapDomainErr(err)
 		}
 		if err := store.UpdateInstance(ctx, existing); err != nil {
-			return nil, mapDomainErr(err)
+			return nil, mapInstanceUpdateErr(ctx, authz, err)
 		}
+		svc.RecordInstanceMove(ctx, existing, resolveActorFromContext(ctx, ""))
 		if existing.IntegrationConfigs != nil {
 			svc.RecordResourceScope(ctx, existing, &stored, resolveActorFromContext(ctx, ""))
 		}
@@ -776,14 +781,35 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		canItems := requireAuthz(ctx, authz, "work_item:read", authz.ResolveInstanceProject(ctx, input.ID)) == nil
 		out := make([]ruleRunResponse, 0, len(runs))
 		for _, r := range runs {
-			eventID, errText, itemIDs := r.EventID, r.Error, r.ItemIDs
+			eventID, errText, warnings, itemIDs := r.EventID, r.Error, r.Warnings, r.ItemIDs
 			if !canItems {
-				eventID, errText, itemIDs = "", "", []string{}
+				eventID, errText, warnings, itemIDs = "", "", nil, []string{}
 			}
-			out = append(out, ruleRunResponse{RuleKey: r.RuleKey, EventID: eventID, Trigger: r.Trigger, Status: r.Status,
-				Attempts: r.Attempts, Error: errText, Depth: r.Depth, ItemIDs: itemIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
+			out = append(out, ruleRunResponse{ID: r.ID, RuleKey: r.RuleKey, EventID: eventID, Trigger: r.Trigger, Status: r.Status,
+				Attempts: r.Attempts, Error: errText, Warnings: warnings, Retries: r.Retries, Depth: r.Depth, ItemIDs: itemIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
 		}
 		return &RuleRunListOutput{Body: out}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "retry-rule-run",
+		Method:      http.MethodPost,
+		Path:        "/v1/instances/{id}/rule-runs/{run_id}/retry",
+		Summary:     "Retry a run of an instance's rule",
+		Description: "Starts a run that failed, or succeeded with warnings, again in the background; list-rule-runs shows the outcome. " +
+			"Items it already created are found again, and actions it is finished with are left out. " +
+			"Needs instance:write. Refused with 409 for other runs, and when the rule is gone, disabled or changed in an action that already ran.",
+		DefaultStatus: http.StatusAccepted,
+		Tags:          []string{"Instances"},
+	}, func(ctx context.Context, input *RetryRuleRunInput) (*struct{}, error) {
+		input.ID = instanceIDOf(ctx, store, input.ID)
+		if err := requireAuthz(ctx, authz, "instance:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		if err := svc.RetryRuleRun(ctx, input.ID, input.RunID, resolveActorFromContext(ctx, "")); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return nil, nil
 	})
 
 	huma.Register(api, huma.Operation{

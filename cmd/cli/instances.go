@@ -51,6 +51,7 @@ func newInstancesCmd() *cobra.Command {
 		newInstancesGetCmd(opts),
 		newInstancesCreateCmd(opts),
 		newInstancesUpdateCmd(opts),
+		newInstancesRuleRunsCmd(opts),
 	)
 	return cmd
 }
@@ -281,7 +282,7 @@ the rule's actions.
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
+	var teamID, projectID, name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	cmd := &cobra.Command{
 		Use:   "update <instance-id-or-key>",
 		Short: "Update a workflow instance",
@@ -292,18 +293,31 @@ in the new list is removed. Start from the current lists, which
 "flow instances get <instance> --json" prints as integration_configs and rules.
 --rules '[]' removes all rules.
 
+--team and --project move the instance with its items; --project '' takes it out
+of its project. A new project needs instance:write there too. Flow refuses the
+move, and lists the items, while open items are in milestones of the old team or
+project.
+
 ` + instanceSkillsHint,
 		Example: `  flow instances update app-builds --rules '` + instanceRulesExample + `'
 
   flow instances update app-builds --configs '` + instanceConfigsExample + `'
 
-  flow instances update app-builds --rules-file - < rules.json`,
+  flow instances update app-builds --rules-file - < rules.json
+
+  flow instances update app-builds --team <team-id> --project <project>`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := oneStdin(c, "configs-file", "rules-file", "ui-config-file"); err != nil {
 				return err
 			}
 			payload := map[string]any{}
+			if c.Flags().Changed("team") {
+				payload["team_id"] = teamID
+			}
+			if c.Flags().Changed("project") {
+				payload["project_id"] = projectID
+			}
 			if c.Flags().Changed("lead") {
 				payload["lead"] = lead
 			}
@@ -357,6 +371,8 @@ in the new list is removed. Start from the current lists, which
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&teamID, "team", "", "Team ID to move the instance to")
+	cmd.Flags().StringVar(&projectID, "project", "", "Project ID or key to move the instance to (empty takes it out of its project)")
 	cmd.Flags().StringVar(&name, "name", "", "Instance name")
 	cmd.Flags().StringVar(&key, "key", "", "New stable instance key")
 	cmd.Flags().StringVar(&lead, "lead", "", "Hive agent ID of the agent to wake when an item enters a gate or review step (empty removes it)")

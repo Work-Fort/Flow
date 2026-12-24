@@ -120,8 +120,9 @@ func (e *ActionError) Unwrap() error { return e.Err }
 // Before writing anything Apply refuses (with a *RefusedError) deletes and
 // destructive updates the options don't allow, changes Flow can't make in
 // place (an instance's template, project or team), built-in templates,
-// removing a step that holds work items, and plans with declared objects that
-// could not be compared (see [PlanResult].NotCompared). It stops at the first failing
+// removing a step that holds work items, writing references that are still raw
+// IDs (see [Action].Unresolved), and plans with declared objects that could not
+// be compared (see [PlanResult].NotCompared). It stops at the first failing
 // action (with an *ActionError) and the result lists what was applied.
 //
 // Every write is a config-apply write (see client.WithConfigApply): Flow
@@ -163,8 +164,13 @@ func Apply(ctx context.Context, w Writer, plan *PlanResult, opts ApplyOptions) (
 	return res, nil
 }
 
-// immutableInstanceFields can't be changed by an update.
-var immutableInstanceFields = []string{"template", "project", "team_id"}
+// immutableInstanceFields are the fields that apply doesn't change, with what to
+// do instead.
+var immutableInstanceFields = map[string]string{
+	"template": "delete and recreate the instance",
+	"project":  "move it with 'flow instances update --project' first",
+	"team_id":  "move it with 'flow instances update --team' first",
+}
 
 func checkPlan(plan *PlanResult, opts ApplyOptions) error {
 	var reasons []string
@@ -195,15 +201,20 @@ func checkPlan(plan *PlanResult, opts ApplyOptions) error {
 			}
 			if a.Kind == KindInstance {
 				for _, ch := range a.Changes {
-					for _, f := range immutableInstanceFields {
-						if ch.Path == f {
-							reasons = append(reasons, fmt.Sprintf("update %s: %s can't be changed in place (delete and recreate the instance)", name, f))
-						}
+					if hint, ok := immutableInstanceFields[ch.Path]; ok {
+						reasons = append(reasons, fmt.Sprintf("update %s: %s can't be changed in place (%s)", name, ch.Path, hint))
 					}
 				}
 			}
 			fallthrough
 		case OpCreate:
+			// The policy takes raw IDs, and an update of an instance does not
+			// write its references.
+			if a.Kind != KindPolicy && (a.Kind != KindInstance || a.Op == OpCreate) {
+				for _, u := range a.Unresolved {
+					reasons = append(reasons, fmt.Sprintf("%s %s: %s is the unresolved ID %s; set it to a key in the files", a.Op, name, u.Field, u.ID))
+				}
+			}
 			if a.Desired == nil {
 				reasons = append(reasons, fmt.Sprintf("%s %s: the plan has no desired object", a.Op, name))
 			}

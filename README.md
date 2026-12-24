@@ -44,7 +44,8 @@ Flow can run one ephemeral worker per work item. `--worker-runtime` (`FLOW_WORKE
 
 With `local`, each worker gets a container `workfort-adjutant-<work item>`, a workspace volume
 `workfort-ws-<work item>`, and its own service keys. Flow mints the keys at spawn, copies them to
-`/run/workfort/keys/<service>` (mode `0400`) before the container starts, and revokes them at teardown.
+`/run/workfort/keys/<service>` before the container starts, and revokes them at teardown. The files have mode `0400`, or
+`0444` if the image starts as root (see [Runner data](#runner-data)).
 
 | Setting | Purpose |
 |---------|---------|
@@ -115,6 +116,21 @@ Each start is audited as `work_item_auto_started` with `"reason": "unblocked"` a
 instance channel. A start that is refused, for example because of a hold, is audited and posted once and not tried
 again: start the item by hand.
 
+**Items assigned to a person.** With any `auto_start`, an item whose assignee is a person (kind `user` in Hive's
+principal directory) waits for them:
+
+- Auto start passes it over, and it takes no `max_parallel` slot while it is in the first step.
+- When someone moves it into a worker step, the transition is made but no worker starts. A start that still waits in the
+  queue is dropped, except one that continues in a kept workspace. A worker that is already running is left alone.
+- Flow posts one notice in the item's notify channel and audits `worker_skipped_for_person`. It does so again only after
+  the assignee changed or a worker ran.
+- `flow items worker inspect` shows `waiting_for_person`, and `flow items worker restart` (and a `restart_worker` rule)
+  is refused.
+
+Assign an agent or clear the assignee to make the item eligible again. Auto start then checks it at once. An item that
+is already in a worker step gets its worker with `flow items worker restart`, or when it enters a worker step again. If
+Hive can't say what the assignee is, the worker starts and Flow logs a warning.
+
 **Sweep at daemon start** (`"unblocked"` only). So that no start is lost when Flow stops just as the last blocker is
 done, Flow searches each active instance once when it starts. It starts items in the first step and the backlog, and
 items in a worker step without a running or queued worker, that have at least one `blocked_by` link and whose blockers
@@ -138,7 +154,7 @@ to the other `runtime` keys:
 
 A ready item is in the first step and the backlog (never the icebox), not blocked by an open item, and not waiting on a
 human. Flow starts the top one (stack order) as `service-flow` with the reason `auto_start`, while a slot is free. It
-checks after an item is created, after its bucket, milestone or rank changes, after an item is unblocked, after an
+checks after an item is created, after its bucket, milestone, rank or assignee changes, after an item is unblocked, after an
 item leaves a worker step, and once per instance when the daemon starts. A start that is refused or fails is audited
 once and the next item is tried. Each start is audited as `work_item_auto_started` and posted in the instance channel.
 The `idle_backlog` post is off while `auto_start` is `true`. Every backlog item will start then, so ideas that are not
@@ -549,7 +565,7 @@ Responses, logs and audit events never contain the key.
 - **Deleting** is refused for the default while there are others, and while an instance or open work item names the
   provider. Renaming is refused while one uses the old name.
 - **Delivery.** The worker gets its own provider's key and certificates as files in `/run/workfort/provider` (mode
-  `0400`). Its environment only holds the paths.
+  `0400`, or `0444` if the image [starts as root](#runner-data)). Its environment only holds the paths.
 - **Models on this machine.** Enter `localhost` as usual. The worker reaches the host as `host.docker.internal`,
   which Flow adds to the container. Podman needs version 4.7 or later for this.
 - **Storage.** Keys are stored in plaintext, because workers need them. The file mode and backup advice in the next
@@ -843,9 +859,14 @@ was created by an older Flow gets the volumes, empty, when its container is crea
 - **Labels:** `dev.workfort.local=1`, `dev.workfort.agent=<agent ID>` and `dev.workfort.runner-data=1`. Flow does not
   remove the volumes. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
 - **The agent's user** is the image's user. If the image starts as root, as Adjutant's `v0.110.0` does, it is
-  `1000:1000`, the user that such an image runs its tools as. Flow then also gives the key files below `/run/workfort` and
-  the sign-in volumes to `1000:1000`, for workers and provider tests as well, and nothing to root. If the image's user is a
-  name and not a number, Flow leaves the owner of `/state` as the image has it.
+  `1000:1000`, the user that such an image runs its tools as. Flow then also gives the sign-in volumes to `1000:1000`, for
+  workers and provider tests as well. If the image's user is a name and not a number, Flow leaves the owner of `/state` as
+  the image has it.
+- **Secrets below `/run/workfort`** (service keys, provider, network and model files) belong to the image's user, with
+  mode `0400` in `0700` folders. If the image starts as root, they belong to `0:0` instead, with mode `0444` in `0755`
+  folders, for workers and provider tests as well: the runner (`999`) and the tools (`1000`) can both read them, and
+  neither can change them. Every process in such a container can read them. Containers that exist keep the owners and modes
+  they were created with.
 - **Sign-in providers** mount their volume and the agent's session volumes inside `/state`, as for workers.
 - **Changing accounts.** `adjutant-acp` cleans up its copies itself. `adjutant-native` does not, so when an agent moves to
   a ChatGPT account or an API key, Flow removes `/state/claude/.credentials.json` and
@@ -986,6 +1007,10 @@ moment. Flow needs `team:read` in Hive for it. Each level is `blocked_by` the on
   teams and projects), who may take the transition `skip`. It needs a `--reason` and unblocks the level above.
 - When the `org` item is done or skipped, Flow posts the summary: the added counts, and which reviews were skipped, are
   not finished or reported no counts.
+
+A ready post that fails doesn't stop the run: the others are still posted, the item keeps the reason in its field
+`memory_review_ready_error`, and the run succeeds with a warning per item, which Flow posts as one notice.
+`flow instances rule-runs retry <instance> <run-id>` posts the missing ones ([Retry a run](docs/rules.md#retry-a-run)).
 
 Timeouts, and ready items whose post failed, are checked by the stale sweep (`--stale-sweep-interval`). A name in `scope`
 or `summary_owner` that Hive doesn't know fails the run, which posts its failure notice.
@@ -1278,6 +1303,7 @@ daemon start.
 | `list_templates` | List available workflow templates |
 | `get_template` | Get template details |
 | `create_instance` | Start a workflow from a template |
+| `update_instance` | Move an instance to another team or project |
 | `list_instances` | List active workflow instances |
 | `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for |
 | `update_work_item` | Change a work item's title, description, priority or fields, and add or remove dependencies (`depends_on`, `remove_depends_on`) |
@@ -1296,6 +1322,7 @@ daemon start.
 | `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
+| `get_work_item_attachment` | An attachment's metadata with its signed `download_url` and `url`, relative to Flow's base URL |
 | `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
 
 ## Approved commits
@@ -1521,9 +1548,14 @@ new flag is needed, or an S3-compatible bucket.
 ```sh
 flow items attach <item-id> ./render.mp4          # or --sharkfin att_... to copy a Sharkfin attachment
 flow items attachments <item-id>
+flow items attachment get <item-id> <att-id> [-o <path>]   # download it
 flow items comment <item-id> "Audio pops at 0:42 @showrunner-lead" [--kind review] [--attachment att_...] [--no-notify]
 flow items comments <item-id>
 ```
+
+`attachment get` saves the file under its own name in the current directory and
+refuses to replace a file there. `-o` names the file (replacing it) or an
+existing directory; `-o -` writes to standard output.
 
 | Endpoint | Capability | |
 |---|---|---|
@@ -1641,6 +1673,17 @@ flow items create flow-queue --title "Fix race"
 flow items transition <item-id> --transition review
 ```
 
+### Moving an instance
+
+`flow instances update <instance> --team <team-id> --project <project>` (`team_id` and `project_id` in
+`PATCH /v1/instances/{id}` and MCP `update_instance`) moves an instance with its items to another team, project or
+both; an empty project takes it out of its project. IDs, integration configs, rules and links stay. It needs
+`instance:write` on the old and the new project. While open items are in milestones of the old team or project, Flow
+refuses the move with 409 and lists them; finished items stay in their milestones. The audit log records it as
+`instance_moved`. Shares and drives that the old project owns are no longer available to the instance's workers:
+`flow worker-resources check` lists what they would be refused. `flow config apply` doesn't move instances: move the
+instance first, then change the files.
+
 `github.com/Work-Fort/Flow/pkg/client` is the Go client for the REST API, for
 other programs to import; the `flow` CLI and MCP bridge use it:
 
@@ -1710,13 +1753,20 @@ policy:
 [--allow-destructive] [--skip-policy]` are the CLI on top (see
 `flow config --help`).
 
-**What can't be exported** does not stop the rest. A template that refers to
-another template's step, an instance of a project the caller may not read
-(`project:read`), or a policy with a rule for the ID of such a project is left
-out: `export` warns, lists it under `skipped` in the output and exits 1. `plan`
-never deletes an object the files list as `skipped`, nor what it refers to. A
-declared object whose live state can't be exported is reported as not compared:
-`plan` exits 1 and `apply` refuses before writing anything.
+**A bad reference** does not stop the export. A reference that can't be resolved
+to a key (an instance or policy rule of a project that is gone or that the
+caller may not read, a template that refers to another template's step) is
+written as its raw ID and listed under `unresolved` in the output. An object
+that can't be read at all is left out and listed under `skipped`. `export` warns
+on stderr about both and exits 0, or 1 with `--strict`.
+
+Keep both lists in the files. A raw ID loads only while it is listed; `plan`
+then takes the reference from the live configuration instead of changing it, and
+never deletes what it refers to, nor a `skipped` object. To correct a reference,
+replace the ID with a key. `apply` refuses creates and updates that would write
+an unresolved ID. A declared object whose live state can't be read in full is
+reported as not compared: `plan` exits 1 and `apply` refuses before writing
+anything.
 
 `PATCH /v1/templates/{id}` refuses (422) rejection steps, transition ends and
 hook transitions that are not the template's own. A template stored with such
@@ -2342,9 +2392,8 @@ identities one by one, so add the new ones there if such an identity delivers we
 
 ### Shared policy API
 
-Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share (all but `eval`), under
-`/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` are unchanged. Reading and `validate` need `policy:read`; saving and rolling back need `policy:operate`.
+Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share, under `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
+`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving and rolling back need `policy:operate`.
 A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, not the tests or other
 keys. As in `/v1/policy`, protected groups and rules are off limits; here so is any change of who holds a permission that
 the capabilities list marks privileged. Such a save is refused with `403`. Nor may they replace a policy that is
@@ -2359,6 +2408,7 @@ still served from `--policy-file`.
 | `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
 | `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
 | `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
+| `POST /v1/policy/shared/eval` | Who may do what, and why (see below) |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
 `flow:runtime_agents:write` for `runtime:agents:write` and `flow:webhook_receive:combine` for
@@ -2394,6 +2444,27 @@ The document can have tests. They run before every save and rollback here, and n
 
 `principal` is one name, taken as both subject and username. Rules for `self`, and groups that only a sign-in gives, do
 not apply to it. A test that Flow cannot read, such as another service's in a shared file, is an error here. The separate files of `flow policy check` work as before.
+
+`eval` uses the matching of the real checks. What is set in the body picks the question:
+
+| Body | Answer |
+| --- | --- |
+| `principal` and `permission` | One decision with all its `sources`, or a `denied_reason` |
+| `permission` | Everyone who may, by name, with `total`. Pages of `limit` (50, at most 200), narrowed by `principal_query` |
+| `principal` | One decision for each permission |
+
+- `resource` is what they act on: `{"project": "flow", "instance": "ins_d9bc4ccc"}`: a project by name or ID, a workflow by
+  key or ID. A rule for some projects or workflows does not match when that key is missing. With `"anywhere": true` instead, any will do.
+- A `page_token` is for one query and one policy: `409` means that the policy changed, so start again.
+- `draft` evaluates an unsaved policy, structured or HuJSON. One that is not valid is a `400`.
+- A source's `kind` is `rule`, `super_admin` (a member of the group `admin`, through a rule that gives it everything or
+  `policy:super_admin`), `bootstrap` (`FLOW_BOOTSTRAP_ADMIN`) or `no_policy` (no policy is active, so checks are off).
+- Flow knows the people and agents in Hive's directory, holders of API keys (with the groups and project of their keys),
+  configured services, and every name in the policy. It does not know groups that only a sign-in gives, so a rule for
+  such a group shows nobody.
+- A grant to everyone is listed as `*`, and one to a prefix also as written (`ci-*`). Flow cannot resolve `team:<slug>`
+  yet: the list shows it as it is, and it gives nobody anything (`team_membership_unknown`).
+- `eval` is about the policy only. Holds, for example, can also refuse agents that the policy allows.
 
 ### Sign-in issuers and names
 

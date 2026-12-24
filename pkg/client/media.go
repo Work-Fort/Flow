@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
@@ -119,6 +120,35 @@ func (c *APIClient) ListAttachments(ctx context.Context, itemID string) ([]Attac
 		out = append(out, attachmentFromProto(p))
 	}
 	return out, nil
+}
+
+// GetAttachment returns one attachment of a work item, with fresh signed URLs.
+func (c *APIClient) GetAttachment(ctx context.Context, itemID, attachmentID string) (*Attachment, error) {
+	var out Attachment
+	if _, err := c.DoJSON(ctx, http.MethodGet, itemPath(itemID, "/attachments/"+url.PathEscape(attachmentID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OpenAttachment opens the bytes of a, from GetAttachment or ListAttachments,
+// through its signed download URL. ctx bounds the download; the caller closes
+// the reader.
+func (c *APIClient) OpenAttachment(ctx context.Context, a *Attachment) (io.ReadCloser, error) {
+	// The URL is relative to Flow's base URL. Anything else could send the
+	// caller's credentials to another host.
+	if !strings.HasPrefix(a.DownloadURL, "/") {
+		return nil, fmt.Errorf("attachment %s has no download URL relative to Flow", a.ID)
+	}
+	resp, err := c.Stream(ctx, a.DownloadURL, "*/*")
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("download attachment %s: unexpected status %d", a.ID, resp.StatusCode)
+	}
+	return resp.Body, nil
 }
 
 // UploadAttachment streams a file to a work item as an attachment; size is

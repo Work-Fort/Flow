@@ -300,9 +300,14 @@ func (s *Service) PatchWorkItem(ctx context.Context, id string, patch *domain.Wo
 			s.wakeAssignee(ctx, inst, updated)
 		}
 	}
-	if patch.Placement != nil {
-		// A new bucket, milestone or rank may make the item ready.
+	reassigned := patch.AssignedAgentID != nil && updated.AssignedAgentID != before.AssignedAgentID
+	if patch.Placement != nil || reassigned {
+		// A new bucket, milestone or rank may make the item ready, and so may
+		// the end of its assignment to a person.
 		s.checkAutoStart(ctx, updated.InstanceID)
+	}
+	if reassigned {
+		s.sweepUnblocked(context.WithoutCancel(ctx), updated.InstanceID, updated.ID)
 	}
 	return updated, nil
 }

@@ -147,6 +147,10 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 		if err == nil && has {
 			return false
 		}
+		if person, ok := s.waitsForPerson(ctx, item); ok {
+			s.skipForPerson(ctx, u.inst, item, person)
+			return false
+		}
 		if err == nil {
 			err = s.resumeUnblocked(ctx, u, item)
 		}
@@ -170,6 +174,10 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 	}
 	if !slices.ContainsFunc(ready, func(w *domain.WorkItem) bool { return w.ID == item.ID }) {
 		return false // in the icebox, waiting for a gate card, or blocked again
+	}
+	if person, ok := s.waitsForPerson(ctx, item); ok {
+		s.skipForPerson(ctx, u.inst, item, person)
+		return false
 	}
 	payload["transition_id"] = tr.ID
 	if held, ok := s.workerHeld(ctx, item.ID); ok {

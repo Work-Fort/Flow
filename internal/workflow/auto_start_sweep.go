@@ -31,7 +31,10 @@ func (c runtimeInstanceConfig) unblockedSweepLimit() int {
 // sweepUnblocked sweeps the instance in the background. It does nothing for
 // instances without auto_start "unblocked". When Flow stops, the sweep ends
 // after the current item; the next daemon start finds the rest.
-func (s *Service) sweepUnblocked(ctx context.Context, instID string) {
+//
+// With an itemID only that item is looked at, and only in the first step: its
+// assignee changed, and it may have been passed over for a person.
+func (s *Service) sweepUnblocked(ctx context.Context, instID, itemID string) {
 	if s.workers == nil {
 		return
 	}
@@ -45,7 +48,7 @@ func (s *Service) sweepUnblocked(ctx context.Context, instID string) {
 		return
 	}
 	s.autoStart.wg.Go(func() {
-		items, err := s.lostStarts(ctx, inst, cfg)
+		items, err := s.lostStarts(ctx, inst, cfg, itemID)
 		if err != nil {
 			log.Warn("unblocked items not swept", "instance", inst.ID, "err", err)
 			return
@@ -68,8 +71,9 @@ func (s *Service) sweepUnblocked(ctx context.Context, instID string) {
 
 // lostStarts returns the items of the instance to start or resume, in the order
 // of the spawn queue: ready in the first step, or in a worker step without a
-// worker, with blockers that are all done and no start tried since.
-func (s *Service) lostStarts(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig) ([]unblockedItem, error) {
+// worker, with blockers that are all done and no start tried since. With an
+// itemID it returns at most that item, if it is in the first step.
+func (s *Service) lostStarts(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID string) ([]unblockedItem, error) {
 	ctx, cancel := context.WithTimeout(ctx, autoStartTimeout)
 	defer cancel()
 	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
@@ -80,14 +84,18 @@ func (s *Service) lostStarts(ctx context.Context, inst *domain.WorkflowInstance,
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
-	if err != nil {
-		return nil, err
-	}
 	workerSteps := workerStepKeys(tmpl, cfg)
-	for _, w := range all {
-		if _, parked := workerSteps[w.CurrentStepID]; parked && !waitingOnHuman(w) {
-			items = append(items, w)
+	if itemID != "" {
+		items = slices.DeleteFunc(items, func(w *domain.WorkItem) bool { return w.ID != itemID })
+	} else {
+		all, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range all {
+			if _, parked := workerSteps[w.CurrentStepID]; parked && !waitingOnHuman(w) {
+				items = append(items, w)
+			}
 		}
 	}
 	g, err := s.store.GetBlockGraph(ctx)
@@ -126,7 +134,7 @@ func (s *Service) lostStarts(ctx context.Context, inst *domain.WorkflowInstance,
 				continue
 			}
 		}
-		u.inst, u.cfg, u.sweep = inst, cfg, true
+		u.inst, u.cfg, u.sweep = inst, cfg, itemID == ""
 		out = append(out, *u)
 	}
 	sortUnblocked(out)

@@ -56,6 +56,9 @@ flow reject <item-id> --comment "Needs rebase"
 flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them
 flow items gate-card <item-id> --item-attachment latest_video  # show the item's newest video inside the card; or an att_... of the item. --attachment takes Sharkfin attachments
 flow items gate-cards <item-id>        # the item's gate cards and who resolved them
+flow items attach <item-id> ./shot.png  # attach a file to the item
+flow items attachments <item-id>       # the item's attachments and their IDs
+flow items attachment get <item-id> <att-id>  # download one under its own filename (never over an existing file); -o <path> picks the file or directory, -o - prints it
 flow policy show                       # policy:read
 flow policy groups add-member <group> <principal>   # policy:operate
 flow policy rules list
@@ -105,7 +108,10 @@ flow instances create ... --rules-file rules.json
 flow instances update <instance> --rules-file rules.json   # replaces all rules; --rules '[]' removes them
 flow instances get <instance> --json                       # shows the current rules
 flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
+flow instances update <instance> --team <team-id> --project <project>   # moves the board with its items; --project '' clears the project
 ```
+
+A move needs `instance:write` on the old and the new project. Flow refuses it, listing the items, while open items are in milestones of the old team or project: take them out first (`flow items update <item> --clear-milestone`).
 
 ```json
 [
@@ -130,6 +136,13 @@ Dual-forge SDLC instances have the preset rules `idle_backlog`, `unblocked`, `st
 
 A rule runs at most once per event, in the background, as `system:instance:<key>`. It does not run for items created before it was added, nor for events it caused itself. A failed run posts a notice to the instance's channel (`failure_notice` sets the text).
 
+```sh
+flow instances rule-runs list <instance>             # latest runs: status, error, warnings
+flow instances rule-runs retry <instance> <run-id>   # start a failed run, or one with warnings, again (instance:write)
+```
+
+A retry uses the rule as it is now, creates no item twice and leaves out the actions that already ran.
+
 `gate_card` shows files with `attachment_ids` (Sharkfin attachments) and `item_attachment_ids` (attachments of the item; `["latest_video"]` is its newest video). The first video plays inside the card. A missing or too large one fails the run, without a card.
 
 To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
@@ -139,7 +152,7 @@ To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
 Instances with a `runtime` integration config run one worker VM per work item while it is in a worker step. Flow checks workers every 30s (and on runtime exit/reap events), saves the end of a dead worker's log, removes its VM and private drive clones, and posts one notice per failure to the project's Sharkfin channel.
 
 ```sh
-flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, waiting_for_runtime = Nexus unreachable, retrying, start_pending = being started, also across a Flow restart), last exit, spawn errors; QUEUE is the place among the starts waiting for a slot
+flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slot = queued for a VM slot, waiting_for_provider = no usable agent provider, or it rejected its key, waiting_for_runtime = Nexus unreachable, retrying, waiting_for_person = assigned to a person, so no worker starts, start_pending = being started, also across a Flow restart), last exit, spawn errors; QUEUE is the place among the starts waiting for a slot
 flow items worker inspect <item-id> [--json]
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
@@ -232,14 +245,14 @@ flow network set --clear    # remove all settings
 Projects, vocabularies, templates (steps, transitions, approvals, hooks, `ui_config`), instances and the policy as YAML/JSON, by key. Built-in templates are never exported, planned or applied, but instances may name them. `export` and `plan` only read; `apply` writes.
 
 ```sh
-flow config export [--out flow.yaml] [--format yaml|json] [--include-policy | --skip-policy]
+flow config export [--out flow.yaml] [--format yaml|json] [--include-policy | --skip-policy] [--strict]
 flow config plan -f flow.yaml [-f dir/ ...] [--json] [--color auto|always|never] [--detailed-exitcode]
 flow config apply -f flow.yaml [-f dir/ ...] [--yes] [--allow-deletes] [--allow-destructive] [--include-policy | --skip-policy] [--json] [--color ...]
 ```
 
-- `export`: without `policy:read` the policy is left out with a warning; `--include-policy` makes that an error. An object that can't be exported (a template that refers to another template's step, an instance of a project you may not read, the policy if a rule is for such a project) is left out with a warning and listed under `skipped` in the file; the rest is written and the exit status is 1. Keep the `skipped` list: `plan` never deletes what it names.
+- `export`: without `policy:read` the policy is left out with a warning; `--include-policy` makes that an error. A reference that can't be resolved (a project that is gone or that you may not read, another template's step) is written as its raw ID, with a warning, and listed under `unresolved` in the file; an object that can't be read is left out, with a warning, and listed under `skipped`. The exit status is still 0; `--strict` makes it 1. Keep both lists: a raw ID loads only while it is listed, and `plan` neither changes such a reference nor deletes a skipped object. To correct a reference, replace the ID with a key.
 - `plan`: `+` create, `~` update (field paths such as `steps.review.name`), `-` delete; deletes and removed steps, transitions, hooks, events, groups or rules are marked `(destructive)`. Every kind is managed in full (an undeclared live object is a delete); the policy only when the files declare it.
-- A declared object whose live state can't be exported shows as `! not compared`; `plan` then exits 1 and `apply` refuses the files.
+- A declared object whose live state can't be read in full shows as `! not compared`; `plan` then exits 1 and `apply` refuses the files.
 - Exit status: 0, or 1 on errors. With `--detailed-exitcode`: 0 no changes, 2 changes.
 - A fresh export plans to no changes.
 - `apply`: prints the plan, asks for `yes` (or `--yes`/`--auto-approve`; `--json` needs `--yes`), then applies in dependency order and stops at the first error. Refused before any write: deletes without `--allow-deletes` (or `--allow-destructive`), removals of sub-objects without `--allow-destructive`, removing a step that holds work items or deleting an instance with items (never), changing an instance's template, project or team. Exit 0 on success, 1 on errors or refusal.

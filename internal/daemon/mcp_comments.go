@@ -10,7 +10,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// registerCommentTools adds the work item discussion tools, with the same
+// registerCommentTools adds the work item discussion and attachment tools, with the same
 // authorization as their REST routes.
 func registerCommentTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
@@ -67,6 +67,25 @@ func registerCommentTools(s *server.MCPServer, deps MCPDeps) {
 				out[i] = commentToResponse(deps.Svc, c, atts)
 			}
 			return jsonResult(out)
+		},
+	)
+
+	s.AddTool(
+		mcp.NewTool("get_work_item_attachment",
+			mcp.WithDescription("Get a work item attachment's metadata with short-lived signed URLs: download_url (saves the file) and url (inline). Both are relative to Flow's base URL and need no Authorization until url_expires_at. The CLI downloads it with: flow items attachment get <item-id> <att-id>."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("attachment_id", mcp.Required(), mcp.Description("Attachment ID (att_...)")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			a, err := deps.Svc.GetAttachment(ctx, id, req.GetString("attachment_id", ""))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(attachmentToResponse(deps.Svc, a, 0))
 		},
 	)
 }

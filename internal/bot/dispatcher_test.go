@@ -153,6 +153,10 @@ func (f *fakeStore) ListAuditEventsByProject(_ context.Context, _ string) ([]*do
 func (f *fakeStore) ListAuditEventsFiltered(_ context.Context, _ domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	panic("unimplemented")
 }
+func (f *fakeStore) ClaimedProjects(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
 func (f *fakeStore) CountRunningWorkers(context.Context) (map[string]int, error) {
 	return nil, nil
 }
@@ -400,6 +404,10 @@ func (*fakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return
 func (*fakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
 }
+func (*fakeStore) GetRuleRunByID(context.Context, string, string) (*domain.RuleRun, error) {
+	return nil, domain.ErrNotFound
+}
+func (*fakeStore) RestartRuleRun(context.Context, *domain.RuleRun) (bool, error) { return false, nil }
 func (*fakeStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
 	return nil, nil
 }

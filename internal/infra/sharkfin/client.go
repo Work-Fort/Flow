@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/tracescrub"
 	"github.com/Work-Fort/Proto/wire"
 )
 
@@ -82,7 +84,7 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 		return fmt.Errorf("read sharkfin response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		err := fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		var err error = &domain.ChatError{Status: resp.StatusCode, Text: errorText(respBody)}
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 			return fmt.Errorf("%w: %w", domain.ErrValidation, err)
@@ -100,6 +102,22 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out any)
 		return fmt.Errorf("decode sharkfin response: %w", err)
 	}
 	return nil
+}
+
+// errorText returns the text of an error response, without credentials. Of a
+// JSON object it is only the error's own text: the rest may name the host.
+func errorText(body []byte) string {
+	text := strings.TrimSpace(string(body))
+	if obj := (&structpb.Struct{}); wire.Unmarshal(body, obj) == nil {
+		text = "no error text"
+		for _, name := range []string{"detail", "error", "message", "title"} {
+			if v := strings.TrimSpace(obj.Fields[name].GetStringValue()); v != "" {
+				text = v
+				break
+			}
+		}
+	}
+	return tracescrub.Text(text, nil)
 }
 
 // marshalBody encodes a request: Proto messages as ProtoJSON.

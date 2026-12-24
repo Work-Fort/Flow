@@ -31,6 +31,9 @@ func RunMilestones(t *testing.T, open func(t *testing.T) domain.Store) {
 	t.Run("InstanceIsolatedRanks", func(t *testing.T) { testInstanceIsolatedRanks(t, newPlan(t, open(t))) })
 	t.Run("AtomicPlacement", func(t *testing.T) { testAtomicPlacement(t, newPlan(t, open(t))) })
 	t.Run("Links", func(t *testing.T) { testMilestoneLinks(t, newPlan(t, open(t))) })
+	t.Run("InstanceMove", func(t *testing.T) { testInstanceMove(t, newPlan(t, open(t))) })
+	t.Run("InstanceMoveBlocked", func(t *testing.T) { testInstanceMoveBlocked(t, newPlan(t, open(t))) })
+	t.Run("InstanceMoveConcurrent", func(t *testing.T) { testInstanceMoveConcurrent(t, newPlan(t, open(t))) })
 	t.Run("ConcurrentLinks", func(t *testing.T) { testMilestoneConcurrentLinks(t, newPlan(t, open(t))) })
 }
 

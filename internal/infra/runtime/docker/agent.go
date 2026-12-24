@@ -245,7 +245,7 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 			return "", fmt.Errorf("read model credentials: %w", err)
 		}
 	}
-	uid, gid, err := d.imageUser(ctx, spec.Image)
+	user, err := d.imageUser(ctx, spec.Image)
 	if err != nil {
 		return "", err
 	}
@@ -263,7 +263,7 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	for _, s := range spec.Shares {
 		mounts = append(mounts, mount{Type: "volume", Source: s, Target: path.Join(agentSharesRoot, s)})
 	}
-	ownedDirs := runnerDataDirs(uid)
+	ownedDirs := runnerDataDirs(user.uid)
 	if si := spec.SignIn; si != nil {
 		if err = d.createVolume(ctx, si.Volume, signInVolumeLabels(spec.AgentProviderID)); err != nil {
 			return "", fmt.Errorf("sign-in volume: %w", err)
@@ -314,10 +314,10 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	for _, f := range spec.Secrets {
 		secrets = append(secrets, secretFile{path: f.Path, data: []byte(f.Data.Reveal())})
 	}
-	if err = d.startContainer(ctx, id, secrets, ownedDirs, uid, gid); err != nil {
+	if err = d.startContainer(ctx, id, secrets, ownedDirs, user); err != nil {
 		return "", d.accountError(spec.Account, err)
 	}
-	d.markSignInCopy(ctx, id, spec.AgentID, marker, uid, gid)
+	d.markSignInCopy(ctx, id, spec.AgentID, marker, user)
 	return id, nil
 }
 

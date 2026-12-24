@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -66,11 +69,16 @@ func (s *Store) ClaimRuleRun(ctx context.Context, r *domain.RuleRun, cd *domain.
 	defer tx.Rollback()
 	now := domain.NormalizeTimestamp(time.Now())
 	depth := max(r.Depth, 1)
+	id := "run_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	state, err := encodeRuleRunState(r.State)
+	if err != nil {
+		return false, err
+	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO rule_runs (instance_id, rule_key, event_id, trigger_name, status, attempts, error, depth, item_ids_json, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO rule_runs (id, instance_id, rule_key, event_id, trigger_name, status, depth, state_json, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (instance_id, rule_key, event_id) DO NOTHING`,
-		r.InstanceID, r.RuleKey, r.EventID, r.Trigger, domain.RuleRunPending, 0, "", depth, "", now, now)
+		id, r.InstanceID, r.RuleKey, r.EventID, r.Trigger, domain.RuleRunPending, depth, state, now, now)
 	if err != nil {
 		return false, fmt.Errorf("claim rule run: %w", err)
 	}
@@ -101,16 +109,20 @@ func (s *Store) ClaimRuleRun(ctx context.Context, r *domain.RuleRun, cd *domain.
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit: %w", err)
 	}
-	r.Status, r.Attempts, r.Error, r.Depth, r.ItemIDs, r.CreatedAt, r.UpdatedAt = domain.RuleRunPending, 0, "", depth, nil, now, now
+	r.ID, r.Status, r.Attempts, r.Error, r.Warnings, r.Retries, r.Depth, r.ItemIDs, r.CreatedAt, r.UpdatedAt = id, domain.RuleRunPending, 0, "", nil, 0, depth, nil, now, now
 	return true, nil
 }
 
 // FinishRuleRun saves the outcome of a run.
 func (s *Store) FinishRuleRun(ctx context.Context, r *domain.RuleRun) error {
 	now := domain.NormalizeTimestamp(time.Now())
-	res, err := s.db.ExecContext(ctx, `UPDATE rule_runs SET status = $1, attempts = $2, error = $3, item_ids_json = $4, updated_at = $5
-		WHERE instance_id = $6 AND rule_key = $7 AND event_id = $8`,
-		r.Status, r.Attempts, r.Error, encodeStrings(r.ItemIDs), now, r.InstanceID, r.RuleKey, r.EventID)
+	state, err := encodeRuleRunState(r.State)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE rule_runs SET status = $1, attempts = $2, error = $3, warnings_json = $4, item_ids_json = $5, state_json = $6, updated_at = $7
+		WHERE instance_id = $8 AND rule_key = $9 AND event_id = $10`,
+		r.Status, r.Attempts, r.Error, encodeStrings(r.Warnings), encodeStrings(r.ItemIDs), state, now, r.InstanceID, r.RuleKey, r.EventID)
 	if err != nil {
 		return fmt.Errorf("finish rule run: %w", err)
 	}
@@ -121,17 +133,57 @@ func (s *Store) FinishRuleRun(ctx context.Context, r *domain.RuleRun) error {
 	return nil
 }
 
-const ruleRunColumns = `instance_id, rule_key, event_id, trigger_name, status, attempts, error, depth, item_ids_json, created_at, updated_at`
+// RestartRuleRun makes a finished run pending again, unless it changed.
+func (s *Store) RestartRuleRun(ctx context.Context, r *domain.RuleRun) (bool, error) {
+	now := domain.NormalizeTimestamp(time.Now())
+	res, err := s.db.ExecContext(ctx, `UPDATE rule_runs SET status = $1, attempts = 0, error = '', warnings_json = '', retries = retries + 1, updated_at = $2
+		WHERE instance_id = $3 AND id = $4 AND status = $5 AND retries = $6`,
+		domain.RuleRunPending, now, r.InstanceID, r.ID, r.Status, r.Retries)
+	if err != nil {
+		return false, fmt.Errorf("restart rule run: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("restart rule run: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	r.Status, r.Attempts, r.Error, r.Warnings, r.UpdatedAt = domain.RuleRunPending, 0, "", nil, now
+	r.Retries++
+	return true, nil
+}
+
+func encodeRuleRunState(st *domain.RuleRunState) (string, error) {
+	if st == nil {
+		return "", nil
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return "", fmt.Errorf("encode rule run state: %w", err)
+	}
+	return string(data), nil
+}
+
+const ruleRunColumns = `id, instance_id, rule_key, event_id, trigger_name, status, attempts, error, warnings_json, retries, depth, item_ids_json, state_json, created_at, updated_at`
 
 func scanRuleRun(row interface{ Scan(...any) error }) (*domain.RuleRun, error) {
 	var r domain.RuleRun
-	var items string
-	if err := row.Scan(&r.InstanceID, &r.RuleKey, &r.EventID, &r.Trigger, &r.Status, &r.Attempts, &r.Error, &r.Depth, &items, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	var warnings, items, state string
+	if err := row.Scan(&r.ID, &r.InstanceID, &r.RuleKey, &r.EventID, &r.Trigger, &r.Status, &r.Attempts, &r.Error, &warnings, &r.Retries, &r.Depth, &items, &state, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return nil, err
 	}
 	var err error
 	if r.ItemIDs, err = decodeStrings(items); err != nil {
 		return nil, fmt.Errorf("decode rule run items: %w", err)
+	}
+	if r.Warnings, err = decodeStrings(warnings); err != nil {
+		return nil, fmt.Errorf("decode rule run warnings: %w", err)
+	}
+	if state != "" {
+		if err := json.Unmarshal([]byte(state), &r.State); err != nil {
+			return nil, fmt.Errorf("decode rule run state: %w", err)
+		}
 	}
 	r.CreatedAt, r.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
 	return &r, nil
@@ -144,6 +196,19 @@ func (s *Store) GetRuleRun(ctx context.Context, instanceID, ruleKey, eventID str
 		instanceID, ruleKey, eventID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: rule run %s/%s/%s", domain.ErrNotFound, instanceID, ruleKey, eventID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get rule run: %w", err)
+	}
+	return r, nil
+}
+
+// GetRuleRunByID returns an instance's run by its ID.
+func (s *Store) GetRuleRunByID(ctx context.Context, instanceID, id string) (*domain.RuleRun, error) {
+	r, err := scanRuleRun(s.db.QueryRowContext(ctx,
+		`SELECT `+ruleRunColumns+` FROM rule_runs WHERE instance_id = $1 AND id = $2`, instanceID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: rule run %s", domain.ErrNotFound, id)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get rule run: %w", err)

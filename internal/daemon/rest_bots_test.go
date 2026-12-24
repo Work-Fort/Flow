@@ -269,6 +269,12 @@ func (*minimalBotStore) FinishRuleRun(context.Context, *domain.RuleRun) error { 
 func (*minimalBotStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
 }
+func (*minimalBotStore) GetRuleRunByID(context.Context, string, string) (*domain.RuleRun, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) RestartRuleRun(context.Context, *domain.RuleRun) (bool, error) {
+	return false, nil
+}
 func (*minimalBotStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
 	return nil, nil
 }

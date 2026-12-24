@@ -133,9 +133,13 @@ type WorkflowInstance struct {
 	Rules []InstanceRule `json:"rules,omitempty"`
 	// AcceptsItemsFrom lists the keys of the instances whose rules may
 	// create items in this one. On UpdateInstance, nil leaves it unchanged.
-	AcceptsItemsFrom []string  `json:"accepts_items_from,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty"`
+	// Move changes TeamID and ProjectID on UpdateInstance, which ignores
+	// those two fields themselves, so that a writer holding a stale instance
+	// cannot revert a move. It is never stored or returned.
+	Move      *InstanceMove `json:"-"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
 }
 
 // AcceptsItemsFromInstance reports whether rules of the instance src may create
@@ -348,6 +352,9 @@ const (
 	// item (runtime config auto_start), or a start that was refused or failed.
 	AuditEventWorkItemAutoStarted AuditEventType = "work_item_auto_started"
 	AuditEventWorkerSpawnFailed   AuditEventType = "worker_spawn_failed"
+	// AuditEventWorkerSkippedForPerson records that an item got no worker
+	// because a person is assigned to it. It is recorded once, not per check.
+	AuditEventWorkerSkippedForPerson AuditEventType = "worker_skipped_for_person"
 	// AuditEventWorkerSpawnQueued records a worker start that waits for a
 	// free VM slot. It is recorded once, not per attempt.
 	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"
@@ -392,6 +399,8 @@ const (
 	// outcome of one run of an instance rule (see domain.InstanceRule).
 	AuditEventRuleRunSucceeded AuditEventType = "rule_run_succeeded"
 	AuditEventRuleRunFailed    AuditEventType = "rule_run_failed"
+	// AuditEventRuleRunRetried records who started a run again by hand.
+	AuditEventRuleRunRetried AuditEventType = "rule_run_retried"
 	// AuditEventRuleSkipped records a rule that did not run for an event
 	// because the chain of rules got too deep.
 	AuditEventRuleSkipped AuditEventType = "rule_skipped"
@@ -465,6 +474,10 @@ const (
 	AuditEventHoldCreated  AuditEventType = "hold_created"
 	AuditEventHoldReleased AuditEventType = "hold_released"
 	AuditEventHoldUpdated  AuditEventType = "hold_updated"
+
+	// AuditEventInstanceMoved names the old and the new team and project of an
+	// instance and the actor.
+	AuditEventInstanceMoved AuditEventType = "instance_moved"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

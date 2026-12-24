@@ -64,6 +64,29 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 	if err := s.FinishRuleRun(ctx, &domain.RuleRun{InstanceID: "ins_9", RuleKey: "r", EventID: "x", Status: domain.RuleRunSucceeded}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("finish unknown run: %v", err)
 	}
+	// A finished run can be restarted, once per time it was read.
+	r.Status, r.Error, r.Warnings = domain.RuleRunSucceeded, "", []string{"not posted"}
+	r.State = &domain.RuleRunState{Fields: []byte(`{"number":12345678}`), ItemID: "wi_s", Chain: []string{"ins_0/x"},
+		Done: []domain.RuleRunAction{{Index: 1, Action: domain.RuleAction{Post: &domain.RulePost{Text: "hi"}}, CreatedID: "wi_a"}}}
+	must(t, s.FinishRuleRun(ctx, r))
+	if _, err := s.GetRuleRunByID(ctx, "ins_2", r.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("run of another instance: %v", err)
+	}
+	got, err = s.GetRuleRunByID(ctx, "ins_1", r.ID)
+	if err != nil || r.ID == "" || !got.Retryable() || !slices.Equal(got.Warnings, r.Warnings) || !reflect.DeepEqual(got.State, r.State) {
+		t.Fatalf("run by ID = %+v, %v", got, err)
+	}
+	stale := *got
+	if ok, err := s.RestartRuleRun(ctx, got); err != nil || !ok {
+		t.Fatalf("restart = %v, %v", ok, err)
+	}
+	if ok, err := s.RestartRuleRun(ctx, &stale); err != nil || ok {
+		t.Fatalf("second restart = %v, %v", ok, err)
+	}
+	got, err = s.GetRuleRunByID(ctx, "ins_1", r.ID)
+	if err != nil || got.Status != domain.RuleRunPending || got.Retries != 1 || len(got.Warnings) != 0 || len(got.ItemIDs) != 2 || got.Retryable() || got.State == nil {
+		t.Fatalf("restarted run = %+v, %v", got, err)
+	}
 	runs, err := s.ListRuleRuns(ctx, "ins_1", 10)
 	if err != nil || len(runs) != 3 {
 		t.Fatalf("list = %d, %v", len(runs), err)
@@ -181,7 +204,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 // postgres selects $n placeholders; reopen opens it again, migrating.
 func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t *testing.T) domain.Store) {
 	ctx := context.Background()
-	for _, q := range append(slices.Clone(ForgetMilestones[:51]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
+	for _, q := range append(slices.Clone(ForgetMilestones[:56]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -200,7 +223,7 @@ func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t 
 	again := reopen(t)
 	for _, want := range []struct{ inst, ev, status string }{{"ins_1", "ev1", domain.RuleRunSucceeded}, {"ins_1", "ev2", domain.RuleRunFailed}, {"ins_2", "ev1", domain.RuleRunPending}} {
 		r, err := again.GetRuleRun(ctx, want.inst, "release_hook", want.ev)
-		if err != nil || r.Status != want.status || r.Trigger != domain.TriggerReleaseReady || r.Attempts != 1 {
+		if err != nil || r.Status != want.status || r.Trigger != domain.TriggerReleaseReady || r.Attempts != 1 || len(r.ID) != 20 || r.State != nil {
 			t.Errorf("%s/%s after migration = %+v, %v", want.inst, want.ev, r, err)
 		}
 		if ok, err := again.ClaimRuleRun(ctx, &domain.RuleRun{InstanceID: want.inst, RuleKey: "release_hook", EventID: want.ev}, nil); err != nil || ok {

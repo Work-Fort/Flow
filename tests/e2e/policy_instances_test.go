@@ -77,6 +77,7 @@ func TestPolicyInstances(t *testing.T) {
 		{"GET", "/v1/instances/internal", nil},
 		{"GET", "/v1/instances/" + insB + "/items", nil},
 		{"GET", "/v1/instances/" + insB + "/rule-runs", nil},
+		{"POST", "/v1/instances/" + insB + "/rule-runs/run_x/retry", nil},
 		{"POST", "/v1/instances/" + insB + "/items", map[string]any{"title": "x"}},
 		{"GET", hidden, nil},
 		{"GET", hidden + "/history", nil},

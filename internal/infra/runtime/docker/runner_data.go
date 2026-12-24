@@ -128,12 +128,12 @@ func (d *Driver) settleSignInCopies(ctx context.Context, containerID string, spe
 // keeper's. Without the marker the copy is never removed, which is safe, so a
 // failure does not stop the agent. It is not written before the start, because
 // Podman only fills an empty volume with the image's content.
-func (d *Driver) markSignInCopy(ctx context.Context, containerID, agentID, marker string, uid, gid int) {
+func (d *Driver) markSignInCopy(ctx context.Context, containerID, agentID, marker string, user imageUser) {
 	if marker == "" {
 		return
 	}
 	text := []byte("The sign-in copy of this kind came from an account keeper's folder. Flow may remove it when the agent changes accounts.\n")
-	if err := d.copyArchive(ctx, containerID, []secretFile{{path: marker, data: text}}, nil, uid, gid); err != nil {
+	if err := d.copyArchive(ctx, containerID, []secretFile{{path: marker, data: text}}, nil, user); err != nil {
 		log.Warn("not recorded that the agent's sign-in is a keeper's copy; it stays when the agent changes accounts", "agent", agentID, "err", err)
 	}
 }
@@ -165,7 +165,7 @@ func (d *Driver) removeRunnerFiles(ctx context.Context, spec domain.AgentContain
 	if err != nil {
 		return fmt.Errorf("create container: %w", err)
 	}
-	if err := d.startContainer(ctx, id, nil, nil, 0, 0); err != nil {
+	if err := d.startContainer(ctx, id, nil, nil, imageUser{}); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, removeFilesLimit)

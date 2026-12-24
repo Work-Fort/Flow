@@ -16,7 +16,7 @@ import (
 // Auto start: an instance whose runtime config sets auto_start to true starts its
 // ready items by itself, as service-flow, while fewer than max_parallel of its
 // items are in worker steps. The check runs after an item is created, after
-// its bucket, milestone or rank changes, after item.unblocked, after a
+// its bucket, milestone, rank or assignee changes, after item.unblocked, after a
 // transition that leaves a worker step, and once per instance at daemon start.
 // See auto_start_unblocked.go for what happens when an item's last blocker is done.
 
@@ -32,6 +32,8 @@ const (
 type autoStartState struct {
 	wg    sync.WaitGroup
 	locks sync.Map // instance ID -> *sync.Mutex
+	// personMu makes concurrent skips of an item post one notice (person.go).
+	personMu sync.Mutex
 }
 
 // maxParallel is how many items may be in worker steps at once.
@@ -103,7 +105,7 @@ func (s *Service) RunAutoStart(ctx context.Context) {
 	for _, li := range list {
 		if li.Status == domain.InstanceStatusActive {
 			s.checkAutoStart(ctx, li.ID)
-			s.sweepUnblocked(ctx, li.ID)
+			s.sweepUnblocked(ctx, li.ID, "")
 		}
 	}
 }
@@ -204,6 +206,10 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		}
 		if _, held := s.workerHeld(ctx, w.ID); held {
 			continue // nothing starts while held; the item stays in its step
+		}
+		if person, ok := s.waitsForPerson(ctx, w); ok {
+			s.skipForPerson(ctx, inst, w, person)
+			continue
 		}
 		_, err := s.TransitionItem(ctx, TransitionRequest{
 			WorkItemID: w.ID, TransitionID: tr.ID, ActorAgentID: autoStartActor, Reason: autoStartReason,

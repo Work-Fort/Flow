@@ -226,6 +226,10 @@ func (s *minimalFakeStore) ListAuditEventsByProject(context.Context, string) ([]
 func (s *minimalFakeStore) ListAuditEventsFiltered(context.Context, domain.AuditFilter) ([]*domain.AuditEvent, error) {
 	return nil, nil
 }
+func (s *minimalFakeStore) ClaimedProjects(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
 func (s *minimalFakeStore) CountRunningWorkers(context.Context) (map[string]int, error) {
 	return nil, nil
 }
@@ -457,6 +461,12 @@ func (*minimalFakeStore) ClaimRuleRun(context.Context, *domain.RuleRun, *domain.
 func (*minimalFakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error { return nil }
 func (*minimalFakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) GetRuleRunByID(context.Context, string, string) (*domain.RuleRun, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) RestartRuleRun(context.Context, *domain.RuleRun) (bool, error) {
+	return false, nil
 }
 func (*minimalFakeStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
 	return nil, nil

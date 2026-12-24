@@ -777,9 +777,11 @@ func checkMilestoneTarget(ctx context.Context, tx queryer, milestoneID, instance
 	return domain.MilestoneAccepts(m, inst)
 }
 
+// instanceScope reads the team and project of an instance and keeps them from
+// changing until the transaction ends.
 func instanceScope(ctx context.Context, tx queryer, instanceID string) (*domain.WorkflowInstance, error) {
 	inst := &domain.WorkflowInstance{ID: instanceID}
-	err := tx.QueryRowContext(ctx, q(`SELECT team_id, COALESCE(project_id, '') FROM workflow_instances WHERE id = ?`), instanceID).
+	err := tx.QueryRowContext(ctx, q(`SELECT team_id, COALESCE(project_id, '') FROM workflow_instances WHERE id = ?`+forShare), instanceID).
 		Scan(&inst.TeamID, &inst.ProjectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: instance %q", domain.ErrNotFound, instanceID)

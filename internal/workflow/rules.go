@@ -30,7 +30,8 @@ import (
 // Guarantees:
 //   - At most once per (instance, rule, event): the claim in rule_runs.
 //     Created items get IDs derived from (rule, event), so a retry finds
-//     the item it already created.
+//     the item it already created. A person can retry a run that failed or
+//     has warnings (RetryRuleRun); it goes on with the actions not done.
 //   - Replayed history (backfill) and upstream events from before Flow
 //     started watching never fire rules; schedule slots before the engine
 //     started never fire either.
@@ -149,6 +150,8 @@ type ruleJob struct {
 	ev     ruleEvent
 	scope  map[string]any
 	origin *domain.RuleOrigin
+	// done are the actions an earlier attempt of the run finished.
+	done []domain.RuleRunAction
 }
 
 // emitRuleEvent fires the instance's rules for a Flow event and starts the
@@ -206,7 +209,8 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 		if !ok {
 			continue
 		}
-		run := &domain.RuleRun{InstanceID: inst.ID, RuleKey: r.Key, EventID: ev.ID, Trigger: ev.Trigger, Depth: depth}
+		run := &domain.RuleRun{InstanceID: inst.ID, RuleKey: r.Key, EventID: ev.ID, Trigger: ev.Trigger, Depth: depth,
+			State: newRuleRunState(ev, chain)}
 		var cooldown *domain.RuleCooldown
 		if period := r.CooldownDuration(); period > 0 {
 			cooldown = &domain.RuleCooldown{Subject: ev.subject(), Now: ev.at(), Period: period}
@@ -313,6 +317,8 @@ type ruleRunState struct {
 	scope   map[string]any
 	source  *domain.WorkItem
 	created *domain.WorkItem
+	// warnings are what went wrong without failing an action.
+	warnings []string
 }
 
 // runRule runs the actions of one claimed run in order, records the
@@ -325,11 +331,19 @@ func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j 
 	st := &ruleRunState{scope: j.scope, source: j.ev.Item}
 	s.addDeployChanges(ctx, j)
 	run := j.run
+	j.done = slices.Clone(run.State.Done)
 	trailing := len(j.rule.Do)
 	for trailing > 0 && j.rule.Do[trailing-1].Optional {
 		trailing--
 	}
 	reason, failed := s.runRuleActions(actx, inst, j, st, 0, trailing)
+	run.Warnings = st.warnings
+	if !failed {
+		// The actions after the outcome run once: a retry leaves them out.
+		for i := trailing; i < len(j.rule.Do); i++ {
+			markRuleActionDone(run.State, i, j.rule.Do[i], nil)
+		}
+	}
 
 	payload := map[string]any{"rule": j.rule.Key, "event_id": run.EventID, "trigger": run.Trigger,
 		"attempts": run.Attempts, "depth": run.Depth}
@@ -338,6 +352,12 @@ func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j 
 	}
 	if len(run.ItemIDs) > 0 {
 		payload["work_item_ids"] = run.ItemIDs
+	}
+	if len(run.Warnings) > 0 {
+		payload["warnings"] = run.Warnings
+	}
+	if run.Retries > 0 {
+		payload["retries"] = run.Retries
 	}
 	if failed {
 		run.Status, run.Error = domain.RuleRunFailed, reason
@@ -348,7 +368,7 @@ func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j 
 	} else {
 		run.Status, run.Error = domain.RuleRunSucceeded, ""
 		s.metrics.RuleRun(domain.RunSucceeded)
-		log.Info("rule run succeeded", "instance", inst.ID, "rule", j.rule.Key, "event", run.EventID, "work_items", run.ItemIDs)
+		log.Info("rule run succeeded", "instance", inst.ID, "rule", j.rule.Key, "event", run.EventID, "work_items", run.ItemIDs, "warnings", len(run.Warnings))
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventRuleRunSucceeded, AgentID: ruleActor(inst), WorkflowID: inst.ID, Payload: mustMarshalJSON(payload)})
 	}
 	if j.rule.Preset == ReleaseHookAdapterType {
@@ -361,6 +381,9 @@ func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j 
 		s.postRuleFailure(ctx, inst, j, st, reason)
 		return
 	}
+	if len(run.Warnings) > 0 {
+		s.postRuleWarnings(ctx, inst, j)
+	}
 	s.runRuleActions(actx, inst, j, st, trailing, len(j.rule.Do))
 }
 
@@ -371,6 +394,13 @@ func (s *Service) runRuleActions(ctx context.Context, inst *domain.WorkflowInsta
 	run := j.run
 	for i := from; i < to; i++ {
 		a := j.rule.Do[i]
+		if d := slices.IndexFunc(j.done, func(d domain.RuleRunAction) bool { return d.Index == i }); d >= 0 {
+			if msg, err := s.restoreCreated(ctx, st, j.done[d].CreatedID, run); err != nil {
+				return msg, true
+			}
+			continue
+		}
+		warnings := len(st.warnings)
 		var (
 			msg   string
 			retry bool
@@ -395,9 +425,13 @@ func (s *Service) runRuleActions(ctx context.Context, inst *domain.WorkflowInsta
 			}
 		}
 		if err == nil {
+			if len(st.warnings) == warnings {
+				markRuleActionDone(run.State, i, a, st.created)
+			}
 			continue
 		}
 		if a.Optional {
+			markRuleActionDone(run.State, i, a, st.created)
 			log.Warn("rules: optional action failed; the run goes on", "instance", inst.ID, "rule", j.rule.Key, "event", run.EventID, "action", a.Kind(), "err", err)
 			continue
 		}
@@ -434,12 +468,38 @@ func (s *Service) postRuleFailure(ctx context.Context, inst *domain.WorkflowInst
 		scope["error"] = reason
 		text = truncate(domain.RenderRuleTemplate(j.rule.FailureNotice, scope), ruleMaxText)
 	}
-	n := &githubNotice{key: "rule-failed:" + inst.ID + ":" + j.rule.Key + ":" + j.run.EventID, wake: true, text: text}
+	s.postRuleNotice(ctx, inst, j, "rule-failed", text)
+}
+
+// postRuleWarnings tells the instance's channel that a run succeeded with
+// warnings: how many, the first one, and how to retry.
+func (s *Service) postRuleWarnings(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob) {
+	if s.chat == nil {
+		return
+	}
+	count := "a warning"
+	if n := len(j.run.Warnings); n > 1 {
+		count = strconv.Itoa(n) + " warnings, the first"
+	}
+	text := fmt.Sprintf("⚠️ Rule %s ran on %s (event %s) with %s: %s. Try what is missing again with %s.",
+		mdCode(j.rule.Key, 60), mdCode(j.run.Trigger, 60), mdCode(j.run.EventID, 100), count, j.run.Warnings[0],
+		mdCode("flow instances rule-runs retry "+cmp.Or(inst.Key, inst.ID)+" "+j.run.ID, 200))
+	s.postRuleNotice(ctx, inst, j, "rule-warned", text)
+}
+
+// postRuleNotice posts a notice about a run to the instance's channel, once per
+// kind and retry.
+func (s *Service) postRuleNotice(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob, kind, text string) {
+	key := kind + ":" + inst.ID + ":" + j.rule.Key + ":" + j.run.EventID
+	if j.run.Retries > 0 {
+		key += ":retry-" + strconv.Itoa(j.run.Retries)
+	}
+	n := &githubNotice{key: key, wake: true, text: text}
 	for _, t := range s.noticeTargets(ctx, inst, n) {
 		if _, err := s.postNotice(ctx, inst, domain.ChatNotice{
 			Channel: t.Channel, Content: n.text, Mentions: t.Mentions, IdempotencyKey: noticeKey(n.key, t.Channel),
 		}, map[string]any{"rule": j.rule.Key, "event_id": j.run.EventID}); err != nil {
-			log.Error("rule failure notice not posted", "instance", inst.ID, "channel", t.Channel, "rule", j.rule.Key, "event", j.run.EventID, "err", err)
+			log.Error("rule notice not posted", "instance", inst.ID, "channel", t.Channel, "rule", j.rule.Key, "event", j.run.EventID, "err", err)
 		}
 	}
 }
@@ -749,7 +809,7 @@ func (s *Service) rulePost(ctx context.Context, inst *domain.WorkflowInstance, j
 		IdempotencyKey: noticeKey("rule:"+j.origin.RunID+":"+strconv.Itoa(i), channel),
 	}, map[string]any{"rule": j.rule.Key, "event_id": j.ev.ID})
 	if err != nil {
-		return "the message to " + mdCode(channel, 60) + " could not be posted", ruleRetry(err), err
+		return "the message to " + mdCode(channel, 60) + " could not be posted: " + postReason(err), ruleRetry(err), err
 	}
 	return "", false, nil
 }

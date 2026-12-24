@@ -53,6 +53,7 @@ type workerVM struct {
 	WipBranch       *workerWipVM    `json:"wip_branch,omitempty"`
 	OperatorStopped bool            `json:"operator_stopped"`
 	WaitingBlockers []string        `json:"waiting_for_blockers,omitempty"`
+	WaitingPerson   string          `json:"waiting_for_person,omitempty"`
 	PendingTeardown bool            `json:"pending_teardown"`
 	TeardownWedged  bool            `json:"teardown_wedged,omitempty"`
 	TeardownError   string          `json:"teardown_error,omitempty"`
@@ -246,6 +247,9 @@ func (w workerVM) detail() string {
 		}
 		return strings.Join(parts, "; ") // the rest is about earlier workers
 	}
+	if w.State == "waiting_for_person" {
+		return strings.Join(append(parts, "assigned to "+w.WaitingPerson), "; ") // the rest is about earlier workers
+	}
 	if w.State == "spawn_failed" && w.LastSpawnError != "" {
 		parts = append(parts, w.LastSpawnError)
 	}
@@ -349,6 +353,9 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			row("STEP", w.StepKey)
 			row("IN_WORKER_STEPS", strconv.FormatBool(w.InWorkerSteps))
 			row("STATE", w.State)
+			if w.WaitingPerson != "" {
+				row("ASSIGNED", w.WaitingPerson+" (a person, so no worker starts)")
+			}
 			if len(w.WaitingBlockers) > 0 {
 				row("BLOCKED", "waiting for blockers: "+strings.Join(w.WaitingBlockers, ", "))
 			}

@@ -57,11 +57,20 @@ type noticeChat struct {
 	domain.ChatProvider
 	notices []domain.ChatNotice
 	err     error
+	// refuse returns the error for a notice, if any.
+	refuse func(domain.ChatNotice) error
+	calls  int
 }
 
 func (c *noticeChat) PostNotice(_ context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error) {
+	c.calls++
 	if c.err != nil {
 		return nil, c.err
+	}
+	if c.refuse != nil {
+		if err := c.refuse(n); err != nil {
+			return nil, err
+		}
 	}
 	if !slices.ContainsFunc(c.notices, func(o domain.ChatNotice) bool { return o.IdempotencyKey == n.IdempotencyKey }) {
 		c.notices = append(c.notices, n)
