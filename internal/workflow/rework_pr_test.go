@@ -14,9 +14,9 @@ import (
 )
 
 // rePublisher is a Combine that publishes sha2Pushed, and is as strict as the
-// real one: the upstream branch is only replaced by a branch that contains its
-// head, unless the lease names that head. It also knows which commits its
-// branch holds.
+// real one: a lease must name the upstream head, and without a lease the
+// upstream branch is only replaced by a branch that contains its head. It also
+// knows which commits its branch holds.
 type rePublisher struct {
 	domain.GitForge
 	calls  int
@@ -26,6 +26,9 @@ type rePublisher struct {
 	// Combine branch contains.
 	upstream func() string
 	holds    []string
+	// err, when set, fails every publish; pushed counts those that succeeded.
+	err    error
+	pushed int
 }
 
 func (p *rePublisher) Name() string { return "combine" }
@@ -33,9 +36,17 @@ func (p *rePublisher) Name() string { return "combine" }
 func (p *rePublisher) PublishBranch(_ context.Context, in domain.PublishBranchInput) (*domain.PublishBranchResult, error) {
 	p.calls++
 	p.leases = append(p.leases, in.ForceWithLease)
-	if head := p.upstream(); head != "" && !slices.Contains(p.holds, head) && in.ForceWithLease != head {
-		return nil, fmt.Errorf("upstream branch is at %s, which the branch does not contain, and the lease is %q", head, in.ForceWithLease)
+	if p.err != nil {
+		return nil, p.err
 	}
+	head := p.upstream()
+	if in.ForceWithLease != "" && in.ForceWithLease != head {
+		return nil, fmt.Errorf("%w: stale lease: upstream branch is at %s, not the expected %s", domain.ErrInvalidState, head, in.ForceWithLease)
+	}
+	if in.ForceWithLease == "" && head != "" && head != p.commit && !slices.Contains(p.holds, head) {
+		return nil, fmt.Errorf("%w: non-fast-forward: upstream branch is at %s", domain.ErrInvalidState, head)
+	}
+	p.pushed++
 	return &domain.PublishBranchResult{Branch: in.Branch, UpstreamBranch: in.UpstreamBranch, Commit: p.commit}, nil
 }
 
@@ -252,6 +263,69 @@ func TestPRRework_RefusesToReplaceUnknownCommits(t *testing.T) {
 	f.forge.pr.HeadSHA, f.forge.pr.State = sha1Approved, "closed"
 	if _, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: "wi_pr", AgentID: "lead"}); !errors.Is(err, domain.ErrHookFailed) || f.pub2.calls != 0 {
 		t.Fatalf("err = %v, publishes = %d", err, f.pub2.calls)
+	}
+}
+
+// GitHub can still report the old pull request head after the upstream branch
+// moved. The refused lease is then followed by a normal push, which only
+// succeeds when the Combine branch has what is upstream.
+func TestPRRework_StalePRHead(t *testing.T) {
+	cases := []struct {
+		name     string
+		upstream string
+		holds    []string
+		setup    func(f *reworkFixture)
+		leases   []string
+		want     string // part of the error; empty when publishing succeeds
+	}{
+		{name: "already at the branch tip", upstream: sha2Pushed, leases: []string{sha1Approved, ""}},
+		{name: "at a commit the branch contains", upstream: sha3Pushed, holds: []string{sha3Pushed}, leases: []string{sha1Approved, ""}},
+		{name: "at an unknown commit", upstream: sha3Pushed, leases: []string{sha1Approved, ""}, want: "non-fast-forward"},
+		{
+			name: "PR closed meanwhile", upstream: sha2Pushed, leases: []string{sha1Approved}, want: "was closed during the rework",
+			setup: func(f *reworkFixture) {
+				f.pub2.upstream = func() string { f.forge.pr.State = "closed"; return sha2Pushed }
+			},
+		},
+		{
+			name: "other failure is not retried", upstream: sha2Pushed, leases: []string{sha1Approved}, want: "combine down",
+			setup: func(f *reworkFixture) { f.pub2.err = errors.New("combine down") },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReworkFixture(t)
+			if err := f.rework(t, leadRework()); err != nil {
+				t.Fatal(err)
+			}
+			f.toGate(t)
+			// The PR keeps reporting sha1Approved, the head Flow knew.
+			f.pub2.upstream = func() string { return tc.upstream }
+			f.pub2.holds = tc.holds
+			if tc.setup != nil {
+				tc.setup(f)
+			}
+			w, err := f.svc.ApproveItem(context.Background(), ApproveRequest{WorkItemID: "wi_pr", AgentID: "lead"})
+			if !slices.Equal(f.pub2.leases, tc.leases) {
+				t.Errorf("leases = %q, want %q", f.pub2.leases, tc.leases)
+			}
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+				}
+				if f.pub2.pushed != 0 {
+					t.Error("the branch was published")
+				}
+				f.assertAt(t, "stp_df_publish_gate")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w.CurrentStepID != "stp_df_github_pr_open" || w.ApprovedCommit != sha2Pushed || stringField(w.Fields, "github_pr_head_sha") != sha2Pushed {
+				t.Errorf("step=%s approved=%q fields=%s", w.CurrentStepID, w.ApprovedCommit, w.Fields)
+			}
+		})
 	}
 }
 

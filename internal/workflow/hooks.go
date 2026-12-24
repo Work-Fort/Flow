@@ -297,12 +297,16 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if err != nil {
 			return err
 		}
-		res, err := pub.PublishBranch(ctx, domain.PublishBranchInput{
+		in := domain.PublishBranchInput{
 			Repo:           repo,
 			Branch:         branch,
 			UpstreamBranch: upstreamBranch,
 			ForceWithLease: lease,
-		})
+		}
+		res, err := pub.PublishBranch(ctx, in)
+		if lease != "" && errors.Is(err, domain.ErrInvalidState) {
+			res, err = s.republishWithoutLease(ctx, pub, inst, item, in, err)
+		}
 		if err != nil {
 			if lease != "" {
 				return fmt.Errorf("publish branch %s/%s again, replacing only %s (Flow does not force over commits it does not know; if the upstream push was refused, fetch what is on the upstream branch into the Combine branch first): %w", repo, branch, lease, err)

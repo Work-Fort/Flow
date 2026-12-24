@@ -255,6 +255,26 @@ func (s *Service) checkReworkRepublish(ctx context.Context, inst *domain.Workflo
 	return "", nil
 }
 
+// republishWithoutLease runs when the forge refused a publish with a lease
+// (refused is its error). The upstream branch can have moved while GitHub still
+// reported the old pull request head, for example when the branch was already
+// published by hand. The pull request is checked again, and the branch is then
+// published once more without a lease. That is a normal push: it succeeds when
+// the upstream branch is already at the Combine branch's tip or at a commit
+// that branch contains, and is refused for any other commit, so it never
+// replaces commits Flow does not know.
+func (s *Service) republishWithoutLease(ctx context.Context, pub domain.BranchPublisher, inst *domain.WorkflowInstance, item *domain.WorkItem, in domain.PublishBranchInput, refused error) (*domain.PublishBranchResult, error) {
+	if _, err := s.checkReworkRepublish(ctx, inst, item, in.Repo, in.Branch); err != nil {
+		return nil, fmt.Errorf("%w (the first try was refused: %w)", err, refused)
+	}
+	in.ForceWithLease = ""
+	res, err := pub.PublishBranch(ctx, in)
+	if err != nil {
+		return nil, fmt.Errorf("%w (a normal push without replacing anything failed too: %w)", refused, err)
+	}
+	return res, nil
+}
+
 // finishRepublish runs when open_pr finds the item's pull request already
 // linked. After a rework it points the item at the new head of that same pull
 // request, which was just published, and ends the rework. Otherwise it does
