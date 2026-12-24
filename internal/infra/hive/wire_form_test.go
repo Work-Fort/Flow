@@ -24,7 +24,9 @@ var hiveForms = map[string]map[string]string{
 		"/v1/roles/r1":     `{"ID":"r1","Name":"developer","ParentID":"r0","builtin":false,"builtin_version":0,"CreatedAt":"2026-12-01T00:00:00Z"}`,
 		"/v1/agents/a1/wake-spec": `{"agent_id":"a1","state_drive":"st","secrets_drive_read_only":false,"drives":null,"shares":["s"],"cores":2,
 			"memory_gib":4,"tags":["agent"],"env":{"A":"b"},"max_idle_minutes":0,"created_at":"2026-12-19T00:00:00Z"}`,
-		"/v1/agents/a1/wake":              `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false,"retry_after_seconds":0,"error":""}`,
+		"/v1/agents/a1/wake": `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false,"retry_after_seconds":0,"error":""}`,
+		"/v1/auto-switch/agents": `{"agents":[{"id":"a1","name":"dev","account":"x","model":"m","switching":false,"off_list":false,
+			"accounts":[{"account":"x","model":"m","usable":true,"reason":"already on it"},{"account":"y","model":"","usable":false,"reason":"no key"}]}]}`,
 		"/v1/auto-switch":                 `{"id":"rol_1"}`,
 		"/v1/account-rollouts/rol_1":      `{"id":"rol_1","state":"running","switched":0,"total":2,"agents":[],"finished_at":null}`,
 		"/v1/directory/principals":        `{"etag":"e","principals":[{"kind":"user","principal":"s","username":"kaz","display_name":"","teams":[],"is_lead":false}]}`,
@@ -34,10 +36,12 @@ var hiveForms = map[string]map[string]string{
 		"/v1/agents/a1": `{"id":"a1","name":"dev","team_id":"t1","created_at":"2026-11-30T23:00:00Z","switch":{"step":"off"},"roles":[{"agent_id":"a1","role_id":"r1"}]}`,
 		"/v1/agents": `{"agents":[{"id":"a1","name":"dev","team_id":"t1","model":"m","runtime":"rt","assigned_role":"r1","current_project":"p",
 			"current_workflow_id":"w","lease_expires_at":"2026-12-23T10:00:00Z"},{"id":"a2","name":"free","team_id":"t1"}]}`,
-		"/v1/agents/claim":                `{"id":"a1","name":"dev","lease_expires_at":"2026-12-23T10:00:00Z"}`,
-		"/v1/roles/r1":                    `{"id":"r1","name":"developer","parent_id":"r0"}`,
-		"/v1/agents/a1/wake-spec":         `{"agent_id":"a1","state_drive":"st","shares":["s"],"cores":2,"memory_gib":4,"tags":["agent"],"env":{"A":"b"}}`,
-		"/v1/agents/a1/wake":              `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false}`,
+		"/v1/agents/claim":        `{"id":"a1","name":"dev","lease_expires_at":"2026-12-23T10:00:00Z"}`,
+		"/v1/roles/r1":            `{"id":"r1","name":"developer","parent_id":"r0"}`,
+		"/v1/agents/a1/wake-spec": `{"agent_id":"a1","state_drive":"st","shares":["s"],"cores":2,"memory_gib":4,"tags":["agent"],"env":{"A":"b"}}`,
+		"/v1/agents/a1/wake":      `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false}`,
+		"/v1/auto-switch/agents": `{"agents":[{"id":"a1","name":"dev","account":"x","model":"m",
+			"accounts":[{"account":"x","model":"m","usable":true,"reason":"already on it"},{"account":"y","usable":false,"reason":"no key"}]}]}`,
 		"/v1/auto-switch":                 `{"id":"rol_1"}`,
 		"/v1/account-rollouts/rol_1":      `{"id":"rol_1","state":"running","total":2}`,
 		"/v1/directory/principals":        `{"etag":"e","principals":[{"kind":"user","principal":"s","username":"kaz"}]}`,
@@ -86,6 +90,7 @@ func TestHive_BothForms(t *testing.T) {
 		sw, _ := NewAutoSwitchClient(cfg)
 		add(sw.StartSwitch(ctx, "acct", "m", []string{"a1"}))
 		add(sw.SwitchFinished(ctx, "rol_1"))
+		add(sw.ListAutoSwitchAgents(ctx))
 		dir, _ := NewDirectory(cfg)
 		add(dir.ListPrincipals(ctx))
 		cand, _ := NewCandidateClient(cfg)

@@ -16,6 +16,7 @@ const (
 	CombineUpstreamEvent = "combine_upstream_events"
 	NexusJobWebhook      = "nexus_job_webhook"
 	NexusVMEvents        = "nexus_vm_events"
+	HiveAutoSwitchAgents = "hive_auto_switch_agents"
 )
 
 // Unparsed logs an event of feed that could not be read: the feed, the event

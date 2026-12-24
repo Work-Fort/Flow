@@ -21,7 +21,6 @@ client internal/infra/combine.Adapter.readToken struct
 client internal/infra/combine.decodeLegacyUpstreamEvent combine.eventPayload
 client internal/infra/hive.Adapter.ReleaseAgent map[string]string
 client internal/infra/hive.Adapter.RenewAgentLease map[string]any
-client internal/infra/hive.AutoSwitchClient.ListAutoSwitchAgents hive.autoSwitchAgents
 client internal/infra/hive.AutoSwitchClient.StartSwitch hive.autoSwitchRequest
 client internal/infra/hive.CandidateClient.ResolveCandidates domain.CandidateRequest
 client internal/infra/hive.agentAPI.call struct

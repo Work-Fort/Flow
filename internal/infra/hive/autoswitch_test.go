@@ -2,12 +2,17 @@
 package hive_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
 	"github.com/Work-Fort/Flow/internal/infra/hive"
@@ -78,5 +83,56 @@ func TestAutoSwitchClient(t *testing.T) {
 	conflict = true
 	if _, err := c.StartSwitch(ctx, "claude-work", "", []string{"agt_1"}); !errors.Is(err, autoswitch.ErrBusy) {
 		t.Errorf("409: %v", err)
+	}
+}
+
+// usable alone decides: unset (an older Hive) means usable, and a reason may
+// come with a usable account.
+func TestAutoSwitchClient_Usable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"agents":[{"id":"agt_1","account":"a","new_field":1,"accounts":[
+{"account":"a","usable":true,"reason":"already on it"},{"account":"b","reason":"note"},{"account":"c","usable":false},{"account":"d","usable":null}]}]}`)
+	}))
+	defer srv.Close()
+	c, err := hive.NewAutoSwitchClient(svcclient.Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents, err := c.ListAutoSwitchAgents(context.Background())
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("agents = %+v, %v", agents, err)
+	}
+	want := []autoswitch.Choice{{Account: "a", Usable: true}, {Account: "b", Usable: true}, {Account: "c"}, {Account: "d", Usable: true}}
+	if !slices.Equal(agents[0].Accounts, want) {
+		t.Errorf("accounts = %+v, want %+v", agents[0].Accounts, want)
+	}
+}
+
+// A field Flow can't parse fails the list, and the log names the field but
+// not its value (protojson names it in lowerCamelCase).
+func TestAutoSwitchClient_Unparsed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"agents":[{"id":"agt_1","off_list":"SECRET"}]}`)
+	}))
+	defer srv.Close()
+	c, err := hive.NewAutoSwitchClient(svcclient.Config{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	old := log.Default()
+	log.SetDefault(log.New(&buf))
+	defer log.SetDefault(old)
+	agents, err := c.ListAutoSwitchAgents(context.Background())
+	if err == nil || agents != nil {
+		t.Fatalf("agents = %+v, %v; want an error", agents, err)
+	}
+	for name, got := range map[string]string{"error": err.Error(), "log": buf.String()} {
+		if !strings.Contains(got, "offList") || strings.Contains(got, "SECRET") {
+			t.Errorf("%s = %q; want the field without its value", name, got)
+		}
+	}
+	if !strings.Contains(buf.String(), "hive_auto_switch_agents") {
+		t.Errorf("log = %q; want the feed", buf.String())
 	}
 }
