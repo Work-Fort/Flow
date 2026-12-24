@@ -476,14 +476,27 @@ normally.
 
 - Only the log of an item's latest worker is available.
 - The log of a worker that ended normally includes what the worker printed while it was stopping. A worker gets
-  10 seconds to stop before the runtime kills it.
+  10 seconds to stop before the runtime kills it, or longer on an operator's stop or restart (see below).
 - Flow reads that log before the stop and again afterwards, until it no longer changes. This usually delays the removal
   by about 2 seconds, plus the time the worker takes to stop. Flow waits at most 10 seconds for each of the two readings
-  and 30 seconds for the stop.
+  and 30 seconds for the stop (20 seconds more than the grace on an operator's stop or restart).
 - If the stop or the second reading fails, Flow keeps the first one, without the last lines. Without any log, the command
   says why. The worker is removed in any case.
 - Saved logs are stored unfiltered in Flow's database, including any secret the worker printed. Reading them needs
   `work_item:read`, as for live logs.
+
+#### Unpushed work on stop and restart
+
+`flow items worker stop` and `flow items worker restart` can hit a worker that has not pushed its work yet. Such a worker
+gets 90 seconds, instead of the usual 10, to commit and push it to the branch `wip/<item>` before the runtime kills it.
+`--worker-stop-grace` on the daemon changes that, from `1m` to `5m`; Flow does not start with a value outside that.
+
+- `stop` waits for the worker to end and says that the work was saved only if Flow saw `wip/<item>` appear or move in
+  Combine meanwhile. `--no-wait` returns at once. `restart` never waits.
+- `flow items worker inspect <item>` shows the outcome as `LAST_STOP` (JSON `work_save`), and the branch as `WIP_BRANCH`
+  (JSON `wip_branch`) for as long as it exists. Flow records the outcome as a `worker_work_save` audit event.
+- The push itself needs a worker image whose Adjutant saves work when it is asked to stop. Flow has no other way to
+  rescue unpushed work.
 
 #### Agent providers
 

@@ -172,6 +172,10 @@ func (d *Driver) getJSONOn(ctx context.Context, nodeBase, path string, out any) 
 }
 
 func (d *Driver) postJSONOn(ctx context.Context, nodeBase, path string, body, out any) error {
+	return d.postJSONWith(ctx, d.http, nodeBase, path, body, out)
+}
+
+func (d *Driver) postJSONWith(ctx context.Context, client *http.Client, nodeBase, path string, body, out any) error {
 	var rdr io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
@@ -187,7 +191,7 @@ func (d *Driver) postJSONOn(ctx context.Context, nodeBase, path string, body, ou
 	if rdr != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := d.do(req)
+	resp, err := d.doWith(client, req)
 	if err != nil {
 		return fmt.Errorf("nexus post %s: %w", path, transportError{err: err})
 	}

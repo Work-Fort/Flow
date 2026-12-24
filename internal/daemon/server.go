@@ -104,6 +104,9 @@ type ServerConfig struct {
 	// disables it); WorkerSpawnGrace is how long a fresh worker is left alone.
 	WorkerLivenessInterval time.Duration
 	WorkerSpawnGrace       time.Duration
+	// WorkerSaveGrace is how long a worker gets to save its work and end on an
+	// operator's stop or restart (0 means domain.DefaultWorkerSaveGrace).
+	WorkerSaveGrace time.Duration
 	// HoldConfirmWindow is how long a runner has to confirm a hold (0 means
 	// workflow.DefaultHoldConfirmWindow).
 	HoldConfirmWindow time.Duration
@@ -366,7 +369,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {
-		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace)
+		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace).WithWorkerSaveGrace(cfg.WorkerSaveGrace)
 		if vm, ok := cfg.Workers.(workflow.HoldVM); ok { // holds reach the worker's Nexus VM
 			svc = svc.WithHoldVM(vm)
 		}

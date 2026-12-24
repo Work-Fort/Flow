@@ -624,12 +624,12 @@ func (d *Driver) removeResources(ctx context.Context, workItemID string) error {
 
 // StopWorker stops a work item's container and leaves it, with its log, for
 // TeardownWorker or ReleaseWorker.
-func (d *Driver) StopWorker(ctx context.Context, workItemID, _ string) error {
+func (d *Driver) StopWorker(ctx context.Context, workItemID, _ string, grace time.Duration) error {
 	if err := checkWorkItemID(workItemID); err != nil {
 		return err
 	}
 	container, _ := resourceNames(workItemID)
-	if err := d.stopContainer(ctx, container); err != nil {
+	if err := d.stopContainer(ctx, container, grace); err != nil {
 		return fmt.Errorf("stop %s: %w", container, err)
 	}
 	return nil
@@ -637,13 +637,19 @@ func (d *Driver) StopWorker(ctx context.Context, workItemID, _ string) error {
 
 // stopContainer returns once the container has stopped. The engine kills it
 // after the grace period.
-func (d *Driver) stopContainer(ctx context.Context, name string) error {
-	grace := strconv.Itoa(int(domain.WorkerStopGrace.Seconds()))
-	return d.engine.post(ctx, "/containers/"+name+"/stop", url.Values{"t": {grace}}, nil, nil)
+func (d *Driver) stopContainer(ctx context.Context, name string, grace time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, grace+engineRequestTimeout)
+	defer cancel()
+	// Not post, whose time limit can be shorter than the grace period.
+	resp, err := d.engine.stream(ctx, http.MethodPost, "/containers/"+name+"/stop", url.Values{"t": {strconv.Itoa(int(grace.Seconds()))}}, "", nil)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 func (d *Driver) removeContainer(ctx context.Context, name string) error {
-	err := d.stopContainer(ctx, name)
+	err := d.stopContainer(ctx, name, domain.WorkerStopGrace)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil
 	}

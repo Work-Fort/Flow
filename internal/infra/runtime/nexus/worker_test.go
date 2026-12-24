@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -740,10 +741,10 @@ func TestWorker_StopKeepsLogUntilTeardown(t *testing.T) {
 	n := newStatefulNexus(t, "flow-state", "flow-secrets")
 	d := New(Config{BaseURLs: []string{empty.srv.URL, n.srv.URL}})
 	ctx := context.Background()
-	if err := d.StopWorker(ctx, item, ""); !errors.Is(err, domain.ErrNotFound) {
+	if err := d.StopWorker(ctx, item, "", domain.WorkerStopGrace); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("no worker: err = %v", err)
 	}
-	if err := d.StopWorker(ctx, " ", ""); !errors.Is(err, domain.ErrValidation) {
+	if err := d.StopWorker(ctx, " ", "", domain.WorkerStopGrace); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("no item: err = %v", err)
 	}
 	if _, err := d.SpawnWorker(ctx, workerSpec(n.srv.URL)); err != nil {
@@ -753,12 +754,12 @@ func TestWorker_StopKeepsLogUntilTeardown(t *testing.T) {
 	vm.Logs, n.stopLog = "working\n", "summary\n"
 
 	n.failures = map[string]bool{stop: true}
-	if err := d.StopWorker(ctx, item, ""); err == nil || vm.State != "running" {
+	if err := d.StopWorker(ctx, item, "", domain.WorkerStopGrace); err == nil || vm.State != "running" {
 		t.Fatalf("failed stop: err = %v, state = %s", err, vm.State)
 	}
 	n.failures = nil
 	for range 2 { // the second time it has stopped already
-		if err := d.StopWorker(ctx, item, ""); err != nil || vm.State != "stopped" {
+		if err := d.StopWorker(ctx, item, "", domain.WorkerStopGrace); err != nil || vm.State != "stopped" {
 			t.Fatalf("err = %v, state = %s", err, vm.State)
 		}
 	}
@@ -784,6 +785,30 @@ func TestWorker_StopKeepsLogUntilTeardown(t *testing.T) {
 	}
 	if len(n.stopBodies) != 3 {
 		t.Errorf("stops = %d, want 3", len(n.stopBodies))
+	}
+}
+
+// The runtime answers a stop only when the worker has ended, so a long grace must
+// outlast the client's usual timeout.
+func TestWorker_StopWithLongGraceOutlastsClientTimeout(t *testing.T) {
+	n := newStatefulNexus(t, "flow-state", "flow-secrets")
+	if _, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(t.Context(), workerSpec("")); err != nil {
+		t.Fatal(err)
+	}
+	inner := n.srv.Config.Handler
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/stop") {
+			time.Sleep(600 * time.Millisecond)
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(slow.Close)
+	d := New(Config{BaseURLs: []string{slow.URL}, HTTPClient: &http.Client{Timeout: 300 * time.Millisecond}})
+	if err := d.StopWorker(t.Context(), "wi_6a4d6f5f", "", 90*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.stopBodies; len(got) != 1 || got[0] != `{"grace_sec":90}` {
+		t.Errorf("stop bodies = %q", got)
 	}
 }
 

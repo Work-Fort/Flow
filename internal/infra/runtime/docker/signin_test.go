@@ -258,7 +258,7 @@ func TestRemoveSignInVolume(t *testing.T) {
 	if err := d.RemoveSignInVolume(t.Context(), testSignInVolume); !errors.Is(err, domain.ErrHasDependencies) {
 		t.Errorf("remove while running: %v", err)
 	}
-	if err := d.StopWorker(t.Context(), testItem, ""); err != nil {
+	if err := d.StopWorker(t.Context(), testItem, "", domain.WorkerStopGrace); err != nil {
 		t.Fatal(err)
 	}
 	// A stopped worker still holds it.

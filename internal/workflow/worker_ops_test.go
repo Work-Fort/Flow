@@ -26,6 +26,7 @@ type inspectingLauncher struct {
 	logsErr error // returned by WorkerLogs for existing workers
 
 	stops   int
+	graces  []time.Duration
 	stopErr error                                              // returned by StopWorker
 	onStop  func(ctx context.Context)                          // runs at the first stop, after the state change
 	readLog func(itemID string) (body io.Reader, handled bool) // replaces the log, if set; runs with mu held
@@ -105,8 +106,9 @@ func (l *inspectingLauncher) WorkerLogs(_ context.Context, itemID, _ string, _ d
 	return io.NopCloser(strings.NewReader(logs)), nil
 }
 
-func (l *inspectingLauncher) StopWorker(ctx context.Context, itemID, _ string) error {
+func (l *inspectingLauncher) StopWorker(ctx context.Context, itemID, _ string, grace time.Duration) error {
 	l.mu.Lock()
+	l.graces = append(l.graces, grace)
 	l.stops++
 	st, ok := l.status[itemID]
 	if ok && l.stopErr == nil && st.State == domain.WorkerStateRunning {

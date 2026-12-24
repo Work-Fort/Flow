@@ -766,13 +766,34 @@ type WorkerReleaser interface {
 // stop, before the runtime kills it.
 const WorkerStopGrace = 10 * time.Second
 
+// An operator's stop or restart can hit a worker with unpushed work, which it
+// saves to its WipBranch when it is asked to stop. Adjutant takes up to 45
+// seconds for that, so the grace of such a stop has a lower bound.
+const (
+	DefaultWorkerSaveGrace = 90 * time.Second
+	MinWorkerSaveGrace     = 60 * time.Second
+	MaxWorkerSaveGrace     = 5 * time.Minute
+)
+
+// ValidateWorkerSaveGrace rejects a grace out of bounds with ErrValidation.
+func ValidateWorkerSaveGrace(d time.Duration) error {
+	if d < MinWorkerSaveGrace || d > MaxWorkerSaveGrace {
+		return fmt.Errorf("worker stop grace must be between %s and %s (got %s): %w", MinWorkerSaveGrace, MaxWorkerSaveGrace, d, ErrValidation)
+	}
+	return nil
+}
+
+// WipBranch is the branch a worker saves its unpushed work to when it is
+// stopped before it handed in.
+func WipBranch(workItemID string) string { return "wip/" + workItemID }
+
 // WorkerStopper is an optional WorkerLauncher extension for runtimes that keep
 // a stopped worker, and with it the log, until it is removed.
 type WorkerStopper interface {
 	// StopWorker asks the worker to stop and returns once it has stopped, or was
-	// killed after WorkerStopGrace. It removes nothing. It succeeds if the worker
+	// killed after grace. It removes nothing. It succeeds if the worker
 	// had stopped already, and returns ErrNotFound if there is none.
-	StopWorker(ctx context.Context, workItemID, nodeURL string) error
+	StopWorker(ctx context.Context, workItemID, nodeURL string, grace time.Duration) error
 }
 
 // ProviderTester is an optional WorkerLauncher extension for runtimes that can

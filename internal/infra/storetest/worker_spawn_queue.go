@@ -33,14 +33,14 @@ func RunKeepWorkspace(t *testing.T, open func(t *testing.T) domain.Store) {
 		if got, err := s.GetQueuedSpawn(ctx, "wi"); err != nil || got.KeepWorkspace == keep {
 			t.Errorf("updated queued spawn = %+v, %v; want keep %v", got, err, !keep)
 		}
-		rec := &domain.WorkerTeardown{WorkItemID: "wi", InstanceID: "ins", Token: "t", NextRetryAt: now, KeepWorkspace: keep}
+		rec := &domain.WorkerTeardown{WorkItemID: "wi", InstanceID: "ins", Token: "t", NextRetryAt: now, KeepWorkspace: keep, SaveWork: !keep}
 		if err := s.PutWorkerTeardown(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.UpdateWorkerTeardown(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
-		if list, err := s.ListPendingWorkerTeardowns(ctx); err != nil || len(list) != 1 || list[0].KeepWorkspace != keep {
+		if list, err := s.ListPendingWorkerTeardowns(ctx); err != nil || len(list) != 1 || list[0].KeepWorkspace != keep || list[0].SaveWork == keep {
 			t.Errorf("teardowns = %+v, %v; want keep %v", list, err, keep)
 		}
 	}

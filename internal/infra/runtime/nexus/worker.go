@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/log"
 
@@ -386,12 +387,12 @@ func credentialShareError(err error, share string) error {
 	return fmt.Errorf("%w: %w", domain.ErrCredentialShareRefused, err)
 }
 
-// workerStop is how every worker VM is stopped.
+// workerStop is how a worker VM is stopped for its removal.
 var workerStop = &stopOptions{GraceSec: int(domain.WorkerStopGrace.Seconds())}
 
 // StopWorker stops worker-<work item> and leaves the VM, with its log, for
 // TeardownWorker. The last lines of the log can appear shortly afterwards.
-func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string) error {
+func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string, grace time.Duration) error {
 	if strings.TrimSpace(workItemID) == "" {
 		return fmt.Errorf("stop missing work item id: %w", domain.ErrValidation)
 	}
@@ -404,7 +405,7 @@ func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string) err
 	if err != nil {
 		return err
 	}
-	if err := d.stopOn(ctx, node, vmName, workerStop); err != nil {
+	if err := d.stopOn(ctx, node, vmName, &stopOptions{GraceSec: int(grace.Seconds())}); err != nil {
 		return fmt.Errorf("%s: stop vm %s: %w", node, vmName, err)
 	}
 	return nil

@@ -304,7 +304,7 @@ func TestLastLog_AroundTheStop(t *testing.T) {
 			f.l.onStop = func(context.Context) { f.l.set(func() { f.l.logs["wi_wk"] = full }) }
 		}, full},
 		{"stop times out", func(f *livenessFixture) {
-			f.svc.workers.stopTimeout = 20 * time.Millisecond
+			f.svc.workers.stopTimeout = func(time.Duration) time.Duration { return 20 * time.Millisecond }
 			f.l.onStop = func(ctx context.Context) { <-ctx.Done() }
 		}, early},
 		{"log unreadable after the stop", func(f *livenessFixture) {
