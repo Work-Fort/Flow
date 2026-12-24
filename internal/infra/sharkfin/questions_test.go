@@ -2,6 +2,7 @@
 package sharkfin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,7 +177,9 @@ type webhookServer struct {
 	list        string
 	postStatus  func(body string) int
 	patchStatus int
-	calls       []string
+	// deleteStatus is the answer to DELETE; 0 means 204.
+	deleteStatus int
+	calls        []string
 }
 
 func (s *webhookServer) adapter(t *testing.T) *Adapter {
@@ -190,6 +193,10 @@ func (s *webhookServer) adapter(t *testing.T) *Adapter {
 		s.calls = append(s.calls, r.Method+" "+r.URL.Path+" "+string(body))
 		if r.Method == http.MethodPatch {
 			w.WriteHeader(s.patchStatus)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(cmp.Or(s.deleteStatus, http.StatusNoContent))
 			return
 		}
 		status := http.StatusCreated
@@ -209,6 +216,13 @@ func TestEnsureWebhook(t *testing.T) {
 		withFormat = `POST /api/v1/webhooks {"format":"proto","url":"` + callback + `"}`
 		without    = `POST /api/v1/webhooks {"url":"` + callback + `"}`
 		patch      = `PATCH /api/v1/webhooks/wh_1 {"format":"proto"}`
+		deleteOld  = `DELETE /api/v1/webhooks/wh_old `
+		old        = `{"id":"wh_old","url":"https://old.example/v1/webhooks/sharkfin","active":true,"format":"proto"}`
+		current    = `{"id":"wh_1","url":"` + callback + `","active":true,"format":"proto"}`
+		// Webhooks that only resemble Flow's: another service and other paths.
+		foreign = `{"id":"wh_a","url":"https://old.example/v1/webhooks/combine","active":true},` +
+			`{"id":"wh_b","url":"https://old.example/v1/webhooks/sharkfin/extra","active":true},` +
+			`{"id":"wh_c","url":"https://old.example/?next=/v1/webhooks/sharkfin","active":true}`
 	)
 	kept := func(format string) string {
 		return `[{"id":"wh_other","url":"http://other","active":true,"format":"legacy"},{"id":"wh_1","url":"` + callback + `","active":true` + format + `}]`
@@ -228,7 +242,17 @@ func TestEnsureWebhook(t *testing.T) {
 	}{
 		"created with format": {srv: webhookServer{list: `[]`}, id: "wh_new", created: true, calls: []string{withFormat}},
 		"inactive does not count": {srv: webhookServer{list: `[{"id":"wh_old","url":"` + callback + `","active":false,"format":"legacy"}]`},
-			id: "wh_new", created: true, calls: []string{withFormat}},
+			id: "wh_new", created: true, calls: []string{withFormat, deleteOld}},
+		"old address removed after registering": {srv: webhookServer{list: `[` + old + `,` + foreign + `]`},
+			id: "wh_new", created: true, calls: []string{withFormat, deleteOld}},
+		"old address removed, current kept": {srv: webhookServer{list: `[` + old + `,` + foreign + `,` + current + `]`},
+			id: "wh_1", calls: []string{deleteOld}},
+		"old address already gone": {srv: webhookServer{list: `[` + old + `,` + current + `]`, deleteStatus: http.StatusNotFound},
+			id: "wh_1", calls: []string{deleteOld}},
+		"failed removal is no error": {srv: webhookServer{list: `[` + old + `,` + current + `]`, deleteStatus: http.StatusInternalServerError},
+			id: "wh_1", calls: []string{deleteOld}},
+		"old address kept when registering fails": {srv: webhookServer{list: `[` + old + `]`, postStatus: func(string) int { return http.StatusServiceUnavailable }},
+			wantErr: true, calls: []string{withFormat}},
 		"old sharkfin refuses format on create": {srv: webhookServer{list: `[]`, postStatus: refuseFormat},
 			id: "wh_new", created: true, calls: []string{withFormat, without}},
 		"refused without format too": {srv: webhookServer{list: `[]`, postStatus: func(string) int { return http.StatusBadRequest }},

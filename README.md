@@ -1481,7 +1481,11 @@ the policy count. So name the people in `for`, or in the policy. Answers from ha
 resolved cards, and answers after the item left the step change nothing; refused
 answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
 Flow registers its Sharkfin webhook once: it reuses an active one with the same
-URL after a restart. It registers it with `format: "proto"` (Sharkfin v0.134.0 and
+URL after a restart. When Flow starts, it then deletes the other webhooks of its own Sharkfin
+identity whose path is `/v1/webhooks/sharkfin`, on any host, and logs each one, so an old address
+doesn't keep failing after `webhook-base-url` changes. Webhooks with other paths are left alone.
+Flow daemons that share a Sharkfin server therefore each need their own Sharkfin identity.
+It registers it with `format: "proto"` (Sharkfin v0.134.0 and
 later), so `a2ui.responded` and `message.posted` arrive as Standard Webhooks with
 `workfort.sharkfin.v1` data; events without a Proto type keep Sharkfin's own JSON.
 A kept webhook in the `legacy` format is switched to `proto` when Flow starts, with
