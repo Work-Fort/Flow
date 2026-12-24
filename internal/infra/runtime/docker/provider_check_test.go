@@ -209,14 +209,21 @@ func TestProviderTest_HangingEngine(t *testing.T) {
 			d := newTestDriver(t, sock, nil)
 			d.testCleanupWait = 50 * time.Millisecond
 			f.hang, f.wait = call, `{"StatusCode":0}`
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			cleanup := strings.HasPrefix(call, "DELETE")
+			deadline := 100 * time.Millisecond
+			if cleanup {
+				// The test itself must succeed, however slow the machine is;
+				// testCleanupWait bounds the hanging clean-up.
+				deadline = 10 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
 			start := time.Now()
 			_, err := d.TestProvider(ctx, providerTestSpec(), time.Minute)
 			if took := time.Since(start); took > 2*time.Second {
 				t.Errorf("took %s", took)
 			}
-			if cleanup := strings.HasPrefix(call, "DELETE"); cleanup != (err == nil) || (!cleanup && !errors.Is(err, domain.ErrProviderTestTimeout)) {
+			if cleanup != (err == nil) || (!cleanup && !errors.Is(err, domain.ErrProviderTestTimeout)) {
 				t.Errorf("err = %v", err)
 			}
 			// The engine recovers, so the sweep can finish the job.
