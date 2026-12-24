@@ -104,8 +104,9 @@ func (a *Adapter) AddReaction(ctx context.Context, channel string, seq int64, em
 
 // StreamWakeEvents follows Sharkfin's wake event stream and calls onEvent for
 // every offline_mention event, until ctx ends, the stream ends or onEvent
-// returns an error. An event that can't be parsed is logged and skipped. It always returns a non-nil error; a refused stream (401
-// or 403, e.g. a closed wake policy) wraps domain.ErrPermissionDenied.
+// returns an error. An event that can't be parsed is logged and skipped. It
+// always returns a non-nil error; a refused stream (401 or 403, e.g. a closed
+// wake policy) wraps domain.ErrPermissionDenied.
 func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error {
 	c := &a.client
 	if c.initErr != nil {
