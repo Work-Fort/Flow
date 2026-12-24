@@ -693,6 +693,18 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.dropQueuedSpawn(ctx, q.WorkItemID)
 		return spawnDropped
 	}
+	// A kept workspace holds the work of a worker that had already started, so
+	// that one goes on.
+	if !q.KeepWorkspace {
+		if person, ok := s.waitsForPerson(ctx, item); ok {
+			s.dropQueuedSpawn(ctx, q.WorkItemID)
+			if leftover {
+				s.removeAbandonedStart(ctx, inst, q)
+			}
+			s.skipForPerson(ctx, inst, item, person)
+			return spawnDropped
+		}
+	}
 
 	base := s.workerSpec(cfg, inst, item, nil)
 	if q.KeepWorkspace {

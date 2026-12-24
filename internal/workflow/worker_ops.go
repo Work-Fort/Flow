@@ -180,7 +180,8 @@ type WorkerInfo struct {
 	// one of not_spawned, waiting_for_slot, waiting_for_provider, waiting_for_sign_in,
 	// waiting_for_budget (no model quota until spawn_queue.next_retry_at),
 	// waiting_for_image (Hive has no image for the runtime),
-	// waiting_for_runtime (Nexus cannot be reached), spawn_failed,
+	// waiting_for_runtime (Nexus cannot be reached),
+	// waiting_for_person (a person is assigned), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
@@ -224,6 +225,10 @@ type WorkerInfo struct {
 	// WaitingForBlockers are the open blockers of an item that is in a worker
 	// step without a worker. Only InspectItemWorker sets it.
 	WaitingForBlockers []string `json:"waiting_for_blockers,omitempty"`
+
+	// WaitingForPerson names the person whose assignment keeps the item from
+	// getting a worker (state waiting_for_person).
+	WaitingForPerson string `json:"waiting_for_person,omitempty"`
 
 	// WorkSave says whether the worker of the latest operator stop or restart
 	// pushed its unpushed work.
@@ -445,9 +450,14 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		}
 	}
 
+	if info.InWorkerSteps && info.SpawnQueue == nil && !h.up && info.InspectError == "" {
+		info.WaitingForPerson, _ = s.assignedPerson(ctx, item) // unknown: not waiting
+	}
 	switch {
 	case info.SpawnQueue != nil:
 		info.State = waiting
+	case info.WaitingForPerson != "":
+		info.State = WorkerStateWaitingPerson
 	case h.latest == nil, h.latest.Type == domain.AuditEventWorkerSpawnQueued:
 		info.State = "not_spawned"
 	case h.stoppedSinceSpawn:
@@ -571,6 +581,11 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 	if info.InWorkerSteps && info.SpawnQueue == nil && (info.Live == nil || domain.WorkerStateDead(info.Live.State)) {
 		if info.WaitingForBlockers, err = s.OpenBlockers(ctx, item.ID); err != nil {
 			return nil, err
+		}
+	}
+	if first := firstStep(tmpl); first != nil && item.CurrentStepID == first.ID && cfg.AutoStart != autoStartOff && info.Live == nil {
+		if person, err := s.assignedPerson(ctx, item); err == nil && person != "" {
+			info.State, info.WaitingForPerson = WorkerStateWaitingPerson, person // auto start passes it over
 		}
 	}
 	info.WipBranch = s.wipBranch(ctx, inst, cfg, item)
@@ -715,6 +730,9 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	}
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
 		return nil, fmt.Errorf("worker of %s: %s; release the hold first: %w", item.ID, held.Error(), domain.ErrInvalidState)
+	}
+	if person, ok := s.waitsForPerson(ctx, item); ok {
+		return nil, fmt.Errorf("%s is assigned to %s; assign an agent or clear the assignee first: %w", item.ID, person, domain.ErrInvalidState)
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
