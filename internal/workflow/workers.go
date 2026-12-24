@@ -171,6 +171,10 @@ type runtimeInstanceConfig struct {
 	// MemoryReview sets up the memory_review rule action (memory_review.go). It
 	// is parsed there, so that a mistake in it doesn't turn workers off.
 	MemoryReview json.RawMessage `json:"memory_review,omitempty"`
+	// ReviewFlags lists the path patterns that a hand-in is flagged for
+	// (review_flags.go). It is parsed there, so that a mistake in it doesn't
+	// turn workers off.
+	ReviewFlags json.RawMessage `json:"review_flags,omitempty"`
 	// KeepResourcesInScope false lets the workers use any share and drive, not
 	// only those that the instance or its project owns (default true;
 	// worker_resources.go).

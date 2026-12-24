@@ -124,6 +124,11 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 		}
 		ran = true
 		if ov.skipWorkCheck && h.Action == actionRequireCommits {
+			var cfg hookConfig
+			if len(h.Config) > 0 {
+				_ = json.Unmarshal(h.Config, &cfg)
+			}
+			s.flagReviewChanges(ctx, inst, cfg, item)
 			continue
 		}
 		var err error
@@ -255,7 +260,11 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		_ = json.Unmarshal(h.Config, &cfg)
 	}
 	if h.Action == actionRequireCommits {
-		return s.requireCommits(ctx, inst, cfg, item)
+		if err := s.requireCommits(ctx, inst, cfg, item); err != nil {
+			return err
+		}
+		s.flagReviewChanges(ctx, inst, cfg, item)
+		return nil
 	}
 	if s.forges == nil {
 		return nil

@@ -51,6 +51,9 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 	if branch := cleanText(trimBranch(stringField(item.Fields, "combine_branch")), 200); branch != "" {
 		text += fmt.Sprintf(" Branch: %s.", branch)
 	}
+	if flag := reviewFlagSummary(item); flag != "" {
+		text += "\n⚠ " + flag
+	}
 	if h.Report != "" {
 		text += "\n\n" + reportExcerpt(h.Report, item.ID)
 	}

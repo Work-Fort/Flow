@@ -63,6 +63,19 @@ type fakeComparer struct {
 	tips  map[string]string // "<repo>:<branch>" -> commit
 	// contains lists the commits "<repo>:<branch>" holds besides its tip.
 	contains map[string][]string
+	// changes and changesErr answer ListBranchChanges; changeCalls are its
+	// calls, "<repo>:<base>...<head>".
+	changes     domain.BranchChanges
+	changesErr  error
+	changeCalls []string
+}
+
+func (f *fakeComparer) ListBranchChanges(_ context.Context, repo, base, head string) (*domain.BranchChanges, error) {
+	f.changeCalls = append(f.changeCalls, repo+":"+base+"..."+head)
+	if f.changesErr != nil {
+		return nil, f.changesErr
+	}
+	return &f.changes, nil
 }
 
 func (f *fakeComparer) Name() string { return "combine" }

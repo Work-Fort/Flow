@@ -240,6 +240,9 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 			if len(it.BlockedBy) > 0 {
 				_, _ = fmt.Fprintf(tw, "BLOCKED_BY\t%s\n", strings.Join(it.BlockedBy, ", "))
 			}
+			if flag := reviewFlagSummary(it.Fields); flag != "" {
+				_, _ = fmt.Fprintf(tw, "REVIEW_FLAGS\t%s\n", flag)
+			}
 			if err := tw.Flush(); err != nil {
 				return err
 			}
@@ -259,6 +262,20 @@ func newItemsGetCmd(opts *cliOptions) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// reviewFlagSummary is the summary of the review_flags field that Flow sets at
+// a hand-in, empty if there is none.
+func reviewFlagSummary(fields json.RawMessage) string {
+	var f struct {
+		ReviewFlags struct {
+			Summary string `json:"summary"`
+		} `json:"review_flags"`
+	}
+	if json.Unmarshal(fields, &f) != nil {
+		return ""
+	}
+	return oneLine(f.ReviewFlags.Summary, 200)
 }
 
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {

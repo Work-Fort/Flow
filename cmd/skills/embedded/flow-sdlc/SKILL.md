@@ -38,6 +38,10 @@ Flow refuses this for the item's assigned agent and its worker. If the instance 
 
 Other templates opt in with an integration hook on the transition: adapter `combine`, action `require_commits`.
 
+### Review flags
+
+A hand-in that changes, deletes or skips tests, or changes CI config, gets a line in its notice, such as `⚠ changes tests/CI: 3 files, 1 test file deleted`. It never blocks. As the reviewer, look at those files first: the item field `review_flags` lists them with the commit that was checked (`flow items get <item-id> --json`). `not checked` means Combine could not compare the branches, so look at the diff yourself. Set the path patterns with `review_flags` in the instance's `runtime` config; `[]` turns it off.
+
 ### Hand-in notice
 
 After a hand-in, including one that skipped the check, Flow posts `@<lead> 📥 <item-id> (<title>) is ready for review. Branch: <combine_branch>.` to the project channel. Workers do not need to announce it themselves. Each hand-in after rework is announced again; a refused one is not.
