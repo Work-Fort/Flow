@@ -3,7 +3,7 @@ module github.com/Work-Fort/Flow
 go 1.26.0
 
 require (
-	github.com/Work-Fort/Proto v0.57.0
+	github.com/Work-Fort/Proto v0.75.0
 	github.com/charmbracelet/log v1.0.0
 	github.com/coder/websocket v1.8.17
 	github.com/coreos/go-oidc/v3 v3.22.0
@@ -20,6 +20,7 @@ require (
 	github.com/spf13/pflag v1.0.10
 	github.com/spf13/viper v1.21.0
 	github.com/tailscale/hujson v0.0.0-20261208193648-91791f591629
+	golang.org/x/mod v0.33.0
 	golang.org/x/net v0.50.0
 	modernc.org/sqlite v1.48.1
 )

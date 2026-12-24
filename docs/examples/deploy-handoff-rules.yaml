@@ -12,8 +12,11 @@
 # `default(...)` filters and the optional link cover that case.
 #
 # Fields read from the source item, set while the work is in progress:
-#   deploy_changes: operational changes (flags, env vars, migrations, policy)
+#   deploy_changes: operational changes (flags, env vars, policy)
 #   deploy_rollout: "rolling" (default) or anything else, such as "downtime"
+#
+# {{deploy_changes}} is that field together with the new database migrations of
+# the release, which Flow finds by itself, or "none".
 #
 # Apply with: flow config apply docs/examples/deploy-handoff-rules.yaml
 instances:
@@ -52,7 +55,7 @@ instances:
                 commit: "{{commit_sha | truncate(8)}}"
                 release_url: "{{url}}"
                 image: "{{image_repo}}:{{tag}}"
-                deploy_changes: "{{source.fields.deploy_changes | default('none')}}"
+                deploy_changes: "{{deploy_changes}}"
                 deploy_rollout: "{{source.fields.deploy_rollout | default('rolling')}}"
                 source_item: "{{source.id | default('none')}}"
           - link:
@@ -66,7 +69,7 @@ instances:
               text: |-
                 🚀 Deploy handoff: {{service | code}} {{tag | code}} is released.
                 - Service & artifact: {{repo}} {{tag}}, commit {{commit_sha | truncate(8) | code}}, image {{image_repo | code}}:{{tag | code}}, {{url}}
-                - Operational changes: {{source.fields.deploy_changes | default('none')}}
+                - Operational changes: {{deploy_changes}}
                 - Rollout type: {{source.fields.deploy_rollout | default('rolling')}}
                 Queued {{created.id}} (from {{source.id | default('a manual tag')}}).
             optional: true
@@ -84,7 +87,7 @@ instances:
           - post:
               text: |-
                 ⏸️ {{service | code}} {{tag | code}} is released, but {{source.id}} asks for a {{source.fields.deploy_rollout | code}} rollout: no rolling deploy was queued. Coordinate it before deploying.
-                - Operational changes: {{source.fields.deploy_changes | default('none')}}
+                - Operational changes: {{deploy_changes}}
                 - Release: {{url}}
 
   - key: example-ops

@@ -31,6 +31,10 @@ var RuleEventFields = []string{
 	"account", "model", "since", "agent_count", "team_count", "affected",
 	// allot.pool_reset: when the account's quota reset (with account).
 	"reset_at",
+	// upstream.release.ready: the release's new database migrations and the
+	// source item's deploy_changes, or "none". Only templates see it: it is
+	// worked out after the filter passed, and empty in filters.
+	"deploy_changes",
 }
 
 // Rule scope variables that are not maps: wip (instance.idle: the number of
