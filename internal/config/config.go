@@ -107,6 +107,7 @@ func InitViper() {
 	}
 	viper.SetDefault("worker-liveness-interval", 30*time.Second)
 	viper.SetDefault("worker-spawn-grace", 2*time.Minute)
+	viper.SetDefault("worker-stop-grace", 90*time.Second)
 	viper.SetDefault("webhook-base-url", "")
 	viper.SetDefault("nexus-url", "")
 	viper.SetDefault("nexus-urls", "")

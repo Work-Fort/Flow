@@ -314,7 +314,7 @@ func (d *Driver) StopAgent(ctx context.Context, agentID string) error {
 	if err != nil || c == nil {
 		return err
 	}
-	if err := d.stopContainer(ctx, c.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if err := d.stopContainer(ctx, c.ID, domain.WorkerStopGrace); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return fmt.Errorf("stop agent container %s: %w", c.ID, err)
 	}
 	return nil

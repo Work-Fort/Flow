@@ -143,7 +143,7 @@ flow workers list [--instance <instance-id>] [--json]   # state (waiting_for_slo
 flow items worker inspect <item-id> [--json]
 flow items worker logs <item-id> [--tail 200] [--follow] # falls back to the saved log, or says why there is none
 flow items worker restart <item-id>                      # fresh VM + clones; item must be in a worker step
-flow items worker stop <item-id>                         # remove the worker; no failure notice
+flow items worker stop <item-id>                         # save unpushed work to wip/<item-id>, then remove the worker; no failure notice (--no-wait returns at once)
 ```
 
 A start survives a restart of Flow: Flow runs it again when it is back, adopts a worker that was already running, and replaces anything else the start left. Meanwhile the state is `start_pending`; wait for it rather than using `restart`. A start that has not ended after 5 minutes, and waits for no slot or provider, gets one chat notice.
@@ -151,7 +151,9 @@ A start survives a restart of Flow: Flow runs it again when it is back, adopts a
 Once a worker is gone, `logs` prints the end of its log as Flow saved it, with the time on stderr. `inspect` shows as `SAVED_LOG` whether there is one, and as `SAVED_LOG_WORKER` whether that worker crashed or ended normally. Only the latest worker's log is available:
 
 - **Crashed:** the last 200 lines, at most 16 KiB.
-- **Ended normally** (hand-in, item moved out of the worker step, `stop`, `restart`): the last 1000 lines, at most 64 KiB; pass `--tail 1000` to see all of them. It includes what the worker printed while it was being stopped (it gets 10 seconds), unless the runtime failed to stop it or to return the log afterwards. Flow deletes it 7 days after the item is closed.
+- **Ended normally** (hand-in, item moved out of the worker step, `stop`, `restart`): the last 1000 lines, at most 64 KiB; pass `--tail 1000` to see all of them. It includes what the worker printed while it was being stopped (it gets 10 seconds, or 90 on `stop` and `restart`), unless the runtime failed to stop it or to return the log afterwards. Flow deletes it 7 days after the item is closed.
+
+On `stop` and `restart` the worker gets 90 seconds (daemon flag `--worker-stop-grace`) to push unpushed work to `wip/<item-id>`. `stop` waits for that and says the work was saved only if Flow saw the push in Combine; treat any other answer as not saved. `inspect` shows the outcome as `LAST_STOP` and the branch, while it exists, as `WIP_BRANCH`. `restart` does not wait, and the new worker starts in a fresh clone: fetch the branch there to continue.
 
 Logs contain whatever the worker printed, unfiltered.
 

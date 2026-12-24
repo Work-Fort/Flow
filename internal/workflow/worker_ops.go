@@ -80,6 +80,8 @@ type workerHistory struct {
 	// up means that the latest spawned worker has not ended, as far as Flow
 	// knows, so it uses a VM slot.
 	up bool
+	// workSave is the latest worker_work_save, of whichever worker.
+	workSave *domain.AuditEvent
 }
 
 func (h *workerHistory) add(e *domain.AuditEvent) {
@@ -124,7 +126,7 @@ func (s *Service) workerHistories(ctx context.Context, instanceID string) (map[s
 	}
 	out := map[string]*workerHistory{}
 	for _, e := range events {
-		if !slices.Contains(domain.WorkerLifecycleEvents, e.Type) {
+		if e.Type != domain.AuditEventWorkerWorkSave && !slices.Contains(domain.WorkerLifecycleEvents, e.Type) {
 			continue
 		}
 		var p eventPayload
@@ -135,6 +137,10 @@ func (s *Service) workerHistories(ctx context.Context, instanceID string) (map[s
 		if h == nil {
 			h = &workerHistory{}
 			out[p.WorkItemID] = h
+		}
+		if e.Type == domain.AuditEventWorkerWorkSave {
+			h.workSave = e
+			continue
 		}
 		h.add(e)
 	}
@@ -217,6 +223,13 @@ type WorkerInfo struct {
 	// WaitingForBlockers are the open blockers of an item that is in a worker
 	// step without a worker. Only InspectItemWorker sets it.
 	WaitingForBlockers []string `json:"waiting_for_blockers,omitempty"`
+
+	// WorkSave says whether the worker of the latest operator stop or restart
+	// pushed its unpushed work.
+	WorkSave *WorkerWorkSave `json:"work_save,omitempty"`
+	// WipBranch is the item's wip branch, if it is in Combine now. Only
+	// InspectItemWorker sets it.
+	WipBranch *WorkerWipBranch `json:"wip_branch,omitempty"`
 
 	OperatorStopped bool   `json:"operator_stopped"`
 	PendingTeardown bool   `json:"pending_teardown"`
@@ -362,7 +375,7 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		info.CrashLogAvailable, info.CrashLogError = p.LogTail != "", p.LogError
 		info.CrashLogSavedAt = p.LogSavedAt
 	}
-	info.OperatorStopped = h.stoppedSinceSpawn
+	info.OperatorStopped, info.WorkSave = h.stoppedSinceSpawn, h.savedWork()
 	if saved, err := s.latestSavedLog(ctx, item.ID, h); err != nil {
 		log.Warn("saved worker log not read", "work_item", item.ID, "err", err)
 	} else {
@@ -553,6 +566,7 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 			return nil, err
 		}
 	}
+	info.WipBranch = s.wipBranch(ctx, inst, cfg, item)
 	return &info, nil
 }
 
@@ -656,6 +670,12 @@ type WorkerActionResult struct {
 	WorkItemID string `json:"work_item_id"`
 	Action     string `json:"action"`
 	Queued     bool   `json:"queued"`
+	// StopID identifies the stop: the worker's work_save has it as stop_id once
+	// Flow knows whether the worker pushed unpushed work to WipBranch, for which
+	// it gets StopGraceSec seconds. Unset if no worker is stopped.
+	StopID       string `json:"stop_id,omitempty"`
+	WipBranch    string `json:"wip_branch,omitempty"`
+	StopGraceSec int    `json:"stop_grace_sec,omitempty"`
 }
 
 // requireWorkerControl validates that a work item's worker can be managed.
@@ -692,13 +712,14 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker restart requested", "work_item", item.ID, "actor", actor)
+	res := &WorkerActionResult{WorkItemID: item.ID, Action: "restart", Queued: true}
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil && s.restartKeepsWorkspace(q) {
 		s.runWorkerOp(item.ID, func(ctx context.Context) { s.restartWaitingSpawn(ctx, inst, cfg, item) })
 	} else {
-		s.queueTeardown(inst, item, cfg.NodeURL, "")
+		s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL))
 		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
 	}
-	return &WorkerActionResult{WorkItemID: item.ID, Action: "restart", Queued: true}, nil
+	return res, nil
 }
 
 // restartKeepsWorkspace reports whether q waits with a kept workspace for
@@ -742,8 +763,9 @@ func (s *Service) StopItemWorker(ctx context.Context, workItemID, actor string) 
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerStopped, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker stop requested", "work_item", item.ID, "actor", actor)
-	s.queueTeardown(inst, item, cfg.NodeURL, "")
-	return &WorkerActionResult{WorkItemID: item.ID, Action: "stop", Queued: true}, nil
+	res := &WorkerActionResult{WorkItemID: item.ID, Action: "stop", Queued: true}
+	s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL))
+	return res, nil
 }
 
 // SweepWorkerLiveness checks every worker that should be running and handles

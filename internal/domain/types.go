@@ -366,6 +366,10 @@ const (
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
 	AuditEventWorkerStopped   AuditEventType = "worker_stopped"
+	// AuditEventWorkerWorkSave records, after an operator's stop or restart,
+	// whether the worker pushed to its WipBranch while it was stopping. It is
+	// not one of WorkerLifecycleEvents: it changes nothing about the worker.
+	AuditEventWorkerWorkSave AuditEventType = "worker_work_save"
 	// AuditEventRemoteDeviceAttached and AuditEventRemoteDeviceReleased record
 	// the remote devices Nexus leased to a worker VM or job, and their release
 	// when it stopped.
@@ -522,6 +526,9 @@ type WorkerTeardown struct {
 	Wedged bool
 	// KeepWorkspace leaves the item's workspace for its next worker.
 	KeepWorkspace bool
+	// SaveWork gives the worker the long grace of an operator's stop, to push
+	// its unpushed work.
+	SaveWork bool
 }
 
 // WorkerLog is the end of the log of a worker that ended normally.

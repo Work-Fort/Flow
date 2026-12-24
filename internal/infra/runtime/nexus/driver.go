@@ -369,11 +369,20 @@ type stopOptions struct {
 // stopOn returns once the VM has stopped, also if it was not running. Nexus
 // kills it after the grace period.
 func (d *Driver) stopOn(ctx context.Context, node, vmID string, opts *stopOptions) error {
+	client := d.http
 	var body any
 	if opts != nil {
 		body = opts
+		if grace := time.Duration(opts.GraceSec) * time.Second; grace > domain.WorkerStopGrace {
+			// Nexus answers when the VM has stopped, which can take longer than
+			// the usual client waits.
+			client = d.streamingClient()
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, grace+30*time.Second)
+			defer cancel()
+		}
 	}
-	err := d.postJSONOn(ctx, node, "/v1/vms/"+vmID+"/stop", body, nil)
+	err := d.postJSONWith(ctx, client, node, "/v1/vms/"+vmID+"/stop", body, nil)
 	if errors.Is(err, domain.ErrInvalidState) {
 		return nil // not running
 	}

@@ -26,15 +26,15 @@ const (
 	lastLogTimeout = 10 * time.Second
 	// lastLogSettle is the wait before each read after the stop.
 	lastLogSettle = time.Second
-	// workerStopTimeout bounds the stop. Nexus answers up to 5 seconds after it
-	// killed the worker; the rest is for slow answers and for unreachable nodes
-	// tried before the worker's own.
-	workerStopTimeout = domain.WorkerStopGrace + 20*time.Second
-
 	// lastLogRetention is how long that log is kept once its item is closed.
 	lastLogRetention     = 7 * 24 * time.Hour
 	lastLogPruneInterval = time.Hour
 )
+
+// workerStopTimeout bounds a stop. Nexus answers up to 5 seconds after it
+// killed the worker; the rest is for slow answers and for unreachable nodes
+// tried before the worker's own.
+func workerStopTimeout(grace time.Duration) time.Duration { return grace + 20*time.Second }
 
 const logReasonUnsupported = "the runtime does not provide worker logs"
 
@@ -89,12 +89,14 @@ func (s *Service) latestSavedLog(ctx context.Context, itemID string, h *workerHi
 // again afterwards, to include what the worker printed while it was stopping. It
 // is best effort and takes at most 2*lastLogTimeout + stopTimeout: a failure is
 // recorded with the log or logged, never returned. A crashed worker has stopped
-// already, and its log is in its death record.
+// already, and its log is in its death record. If the teardown is an operator's
+// stop, the worker gets longer to end, and it is recorded whether it saved its
+// unpushed work.
 //
 // The exit that the stop causes is not a crash: the liveness checks skip items
 // with a teardown on record, which exists from before the stop until the worker
 // is removed, also across a restart of Flow.
-func (s *Service) stopAndSaveLog(ctx context.Context, rec *domain.WorkerTeardown) {
+func (s *Service) stopAndSaveLog(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown) {
 	w := s.workers
 	hist, err := s.workerHistories(ctx, rec.InstanceID)
 	if err != nil {
@@ -124,8 +126,12 @@ func (s *Service) stopAndSaveLog(ctx context.Context, rec *domain.WorkerTeardown
 		return
 	}
 
-	stopCtx, cancel := context.WithTimeout(ctx, w.stopTimeout)
-	err = w.stopper.StopWorker(stopCtx, rec.WorkItemID, rec.NodeURL)
+	grace, saved := domain.WorkerStopGrace, func(error) {}
+	if rec.SaveWork {
+		grace, saved = w.saveGrace, s.watchWorkSave(ctx, inst, rec)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, w.stopTimeout(grace))
+	err = w.stopper.StopWorker(stopCtx, rec.WorkItemID, rec.NodeURL, grace)
 	cancel()
 	if errors.Is(err, domain.ErrNotFound) {
 		return
@@ -134,6 +140,7 @@ func (s *Service) stopAndSaveLog(ctx context.Context, rec *domain.WorkerTeardown
 		// It may have stopped all the same, so the log is still worth a look.
 		log.Warn("worker not stopped before its removal; its last output may be missing", "work_item", rec.WorkItemID, "err", err)
 	}
+	saved(err)
 	s.storeLastLog(ctx, rec.WorkItemID, h.spawned.ID, s.settledLog(ctx, rec))
 }
 

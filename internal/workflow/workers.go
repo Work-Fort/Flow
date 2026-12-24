@@ -241,8 +241,10 @@ type workerState struct {
 
 	lastLogTimeout time.Duration
 	lastLogSettle  time.Duration
-	stopTimeout    time.Duration
-	lastLogsPruned time.Time // only used by the reconciler
+	// stopTimeout bounds a stop with the given grace.
+	stopTimeout    func(grace time.Duration) time.Duration
+	saveGrace      time.Duration // grace of an operator's stop or restart
+	lastLogsPruned time.Time     // only used by the reconciler
 }
 
 // WithWorkers enables ephemeral worker VMs for instances that carry a
@@ -265,6 +267,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 		lastLogTimeout:   lastLogTimeout,
 		lastLogSettle:    lastLogSettle,
 		stopTimeout:      workerStopTimeout,
+		saveGrace:        domain.DefaultWorkerSaveGrace,
 	}
 	w.inspector, _ = launcher.(domain.WorkerInspector)
 	w.watcher, _ = launcher.(domain.WorkerEventWatcher)
@@ -360,23 +363,36 @@ func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domai
 // queueTeardown persists the teardown before running it, so that it survives
 // a restart.
 func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
-	rec := s.putTeardown(context.Background(), item, node, false)
+	s.runTeardown(inst, s.putTeardown(context.Background(), item, node, false), transitionID)
+}
+
+// queueOperatorStop is queueTeardown for an operator's stop or restart, which
+// gives the worker time to save its unpushed work. It returns the stop's ID.
+func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.WorkItem, node string) string {
+	rec := s.storeTeardown(context.Background(), &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node, SaveWork: true})
+	id := rec.Token
+	s.runTeardown(inst, rec, "")
+	return id
+}
+
+func (s *Service) runTeardown(inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) {
 	// attemptTeardown does this too, for a spawn that is still running now.
-	s.dropQueuedSpawn(context.Background(), item.ID)
-	s.runWorkerOp(item.ID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
+	s.dropQueuedSpawn(context.Background(), rec.WorkItemID)
+	s.runWorkerOp(rec.WorkItemID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
 }
 
 // putTeardown persists a teardown request whose first attempt the caller
 // makes itself.
 func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node string, keepWorkspace bool) *domain.WorkerTeardown {
-	rec := &domain.WorkerTeardown{
-		WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node,
-		Token: rand.Text(), KeepWorkspace: keepWorkspace,
-		// Not due yet, so the reconciler leaves the first attempt to us.
-		NextRetryAt: time.Now().UTC().Add(teardownRetryDelays[0]),
-	}
+	return s.storeTeardown(ctx, &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node, KeepWorkspace: keepWorkspace})
+}
+
+func (s *Service) storeTeardown(ctx context.Context, rec *domain.WorkerTeardown) *domain.WorkerTeardown {
+	rec.Token = rand.Text()
+	// Not due yet, so the reconciler leaves the first attempt to us.
+	rec.NextRetryAt = time.Now().UTC().Add(teardownRetryDelays[0])
 	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {
-		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", item.ID, "err", err)
+		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", rec.WorkItemID, "err", err)
 	}
 	return rec
 }
@@ -509,7 +525,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 		remove = s.workers.releaser.ReleaseWorker
 	}
 	if rec.Attempts == 0 {
-		s.stopAndSaveLog(ctx, rec)
+		s.stopAndSaveLog(ctx, inst, rec)
 	}
 	s.workers.dropWatch(rec.WorkItemID)
 	err := remove(ctx, rec.WorkItemID, rec.NodeURL)

@@ -898,10 +898,10 @@ func logFrame(stream byte, chunk string) []byte {
 func TestStopKeepsLogUntilTeardown(t *testing.T) {
 	f, sock := newFakeEngine(t)
 	d := newTestDriver(t, sock, nil)
-	if err := d.StopWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrNotFound) {
+	if err := d.StopWorker(t.Context(), testItem, "", domain.WorkerStopGrace); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("no worker: %v", err)
 	}
-	if err := d.StopWorker(t.Context(), "../x", ""); !errors.Is(err, domain.ErrValidation) {
+	if err := d.StopWorker(t.Context(), "../x", "", domain.WorkerStopGrace); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("invalid item: %v", err)
 	}
 	if _, err := d.SpawnWorker(t.Context(), testSpec()); err != nil {
@@ -910,17 +910,20 @@ func TestStopKeepsLogUntilTeardown(t *testing.T) {
 	f.logs, f.stopLog = logFrame(1, "working\n"), logFrame(1, "summary\n")
 
 	f.fail["POST /containers/"+testContainer+"/stop"] = 500
-	if err := d.StopWorker(t.Context(), testItem, ""); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+	if err := d.StopWorker(t.Context(), testItem, "", domain.WorkerStopGrace); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Errorf("failed stop: %v", err)
 	}
 	clear(f.fail)
 	for range 2 { // the second time it has stopped already
-		if err := d.StopWorker(t.Context(), testItem, ""); err != nil {
+		if err := d.StopWorker(t.Context(), testItem, "", domain.WorkerStopGrace); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if c := f.containers[testContainer]; c == nil || c.status != "exited" || len(f.volumes) != 1 || f.stopGrace != "10" {
 		t.Fatalf("container = %+v, volumes = %v, grace = %q", c, f.volumes, f.stopGrace)
+	}
+	if err := d.StopWorker(t.Context(), testItem, "", 90*time.Second); err != nil || f.stopGrace != "90" {
+		t.Errorf("long grace = %q, %v", f.stopGrace, err)
 	}
 	rc, err := d.WorkerLogs(t.Context(), testItem, "", domain.WorkerLogsOpts{})
 	if err != nil {

@@ -3,6 +3,8 @@ package cli
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,6 +49,8 @@ type workerVM struct {
 	ExitReason      string          `json:"exit_reason,omitempty"`
 	ExitedAt        *time.Time      `json:"exited_at,omitempty"`
 	SavedLog        *workerLogVM    `json:"saved_log,omitempty"`
+	WorkSave        *workerSaveVM   `json:"work_save,omitempty"`
+	WipBranch       *workerWipVM    `json:"wip_branch,omitempty"`
 	OperatorStopped bool            `json:"operator_stopped"`
 	WaitingBlockers []string        `json:"waiting_for_blockers,omitempty"`
 	PendingTeardown bool            `json:"pending_teardown"`
@@ -62,6 +66,43 @@ type workerLogVM struct {
 	WorkerEnded string     `json:"worker_ended"`
 	SavedAt     *time.Time `json:"saved_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
+}
+
+// workerSaveVM says whether an operator-stopped worker pushed its unpushed work.
+type workerSaveVM struct {
+	StopID string     `json:"stop_id"`
+	Branch string     `json:"branch"`
+	Pushed bool       `json:"pushed"`
+	Commit string     `json:"commit,omitempty"`
+	Error  string     `json:"error,omitempty"`
+	At     *time.Time `json:"at,omitempty"`
+}
+
+// String claims that work was saved only if Flow saw the push.
+func (s *workerSaveVM) String() string {
+	var out string
+	switch {
+	case s.Pushed:
+		out = fmt.Sprintf("work saved to %s at %s", s.Branch, s.Commit)
+	case s.Error != "":
+		out = fmt.Sprintf("Flow could not confirm a push to %s", s.Branch)
+	case s.Commit != "":
+		out = fmt.Sprintf("no new push to %s, which is still at %s from before the stop", s.Branch, s.Commit)
+	default:
+		out = fmt.Sprintf("no push to %s; anything the worker had not pushed is lost", s.Branch)
+	}
+	if s.Error != "" {
+		out += ": " + oneLine(s.Error, 300)
+	}
+	return out
+}
+
+// workerWipVM is an item's wip branch in Combine.
+type workerWipVM struct {
+	Repo   string `json:"repo"`
+	Name   string `json:"name"`
+	Commit string `json:"commit,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // workerProviderVM is the agent provider of a local worker.
@@ -96,6 +137,12 @@ type workerActionVM struct {
 	WorkItemID string `json:"work_item_id"`
 	Action     string `json:"action"`
 	Queued     bool   `json:"queued"`
+
+	StopID       string `json:"stop_id,omitempty"`
+	WipBranch    string `json:"wip_branch,omitempty"`
+	StopGraceSec int    `json:"stop_grace_sec,omitempty"`
+	// WorkSave is what the CLI read after the stop.
+	WorkSave *workerSaveVM `json:"work_save,omitempty"`
 }
 
 func newWorkersCmd() *cobra.Command {
@@ -252,8 +299,19 @@ channel.`,
 	cmd.AddCommand(
 		newItemsWorkerInspectCmd(opts),
 		newItemsWorkerLogsCmd(opts),
-		newItemsWorkerActionCmd(opts, "restart", "Replace the worker with a fresh one (removes the old VM and clones first)"),
-		newItemsWorkerActionCmd(opts, "stop", "Stop and remove the worker without moving the work item"),
+		newItemsWorkerActionCmd(opts, "restart", "Replace the worker with a fresh one (removes the old VM and clones first)", `Replace the worker with a fresh one.
+
+The old worker gets the same time as on "stop" to push its unpushed work to
+wip/<item-id>. The command does not wait for that; "inspect" shows the outcome
+as LAST_STOP and the branch as WIP_BRANCH. The new worker starts in a fresh
+clone.`),
+		newItemsWorkerActionCmd(opts, "stop", "Stop and remove the worker without moving the work item", `Stop and remove the worker without moving the work item.
+
+The worker is asked to stop and gets time (90 seconds, unless the daemon's
+--worker-stop-grace says otherwise) to push its unpushed work to wip/<item-id>
+before it is killed. The command waits for the stop and says that the work was
+saved only if Flow saw that branch change in Combine. With --no-wait, or if the
+command is interrupted, the stop goes on and "inspect" shows the outcome.`),
 	)
 	return cmd
 }
@@ -337,6 +395,13 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				row("SAVED_LOG", what)
 				row("SAVED_LOG_WORKER", map[string]string{"crashed": "crashed", "normal": "ended normally"}[l.WorkerEnded])
 			}
+			if b := w.WipBranch; b != nil {
+				row("WIP_BRANCH", strings.TrimSpace(b.Name+" "+b.Commit)+" ("+b.Repo+")")
+				row("WIP_BRANCH_ERROR", oneLine(b.Error, 300))
+			}
+			if s := w.WorkSave; s != nil {
+				row("LAST_STOP", strings.TrimSpace(fmtTimeIf(s.At)+" "+s.String()))
+			}
 			row("OPERATOR_STOPPED", map[bool]string{true: "true"}[w.OperatorStopped])
 			if w.PendingTeardown {
 				row("TEARDOWN", map[bool]string{true: "wedged", false: "pending"}[w.TeardownWedged])
@@ -413,10 +478,12 @@ If no log was saved, the error says why.`,
 	return cmd
 }
 
-func newItemsWorkerActionCmd(opts *cliOptions, action, short string) *cobra.Command {
-	return &cobra.Command{
+func newItemsWorkerActionCmd(opts *cliOptions, action, short, long string) *cobra.Command {
+	var noWait bool
+	cmd := &cobra.Command{
 		Use:   action + " <item-id>",
 		Short: short,
+		Long:  long,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)
@@ -428,11 +495,83 @@ func newItemsWorkerActionCmd(opts *cliOptions, action, short string) *cobra.Comm
 			if err != nil {
 				return err
 			}
-			if opts.JSON {
-				return writeJSONBytes(c.OutOrStdout(), raw)
+			// Older daemons send no stop ID.
+			wait := action == "stop" && !noWait && out.StopID != ""
+			if !opts.JSON {
+				_, _ = fmt.Fprintf(c.OutOrStdout(), "worker %s queued for %s\n", out.Action, out.WorkItemID)
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "worker %s queued for %s\n", out.Action, out.WorkItemID)
-			return err
+			var outcome string
+			if wait {
+				_, _ = fmt.Fprintf(c.ErrOrStderr(), "# waiting for the worker to stop; it has %ds to push unpushed work to %s\n", out.StopGraceSec, out.WipBranch)
+				outcome = awaitWorkerStop(c.Context(), &out, func(ctx context.Context) (w workerVM, err error) {
+					_, err = client.DoJSON(ctx, http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/worker", nil, &w)
+					return w, err
+				})
+				if raw, err = json.Marshal(out); err != nil {
+					return err
+				}
+			}
+			switch {
+			case opts.JSON:
+				if err := writeJSONBytes(c.OutOrStdout(), raw); err != nil {
+					return err
+				}
+				if wait && out.WorkSave == nil {
+					_, _ = fmt.Fprintln(c.ErrOrStderr(), "# "+outcome)
+				}
+			case wait:
+				_, _ = fmt.Fprintln(c.OutOrStdout(), outcome)
+			}
+			return nil
 		},
+	}
+	if action == "stop" {
+		cmd.Flags().BoolVar(&noWait, "no-wait", false, "Return at once instead of waiting until the worker has stopped")
+	}
+	return cmd
+}
+
+var (
+	workerStopPoll = time.Second
+	// workerStopSlack is how much longer than its grace period a stop may take
+	// before the CLI no longer waits: Flow also reads logs and branches.
+	workerStopSlack = time.Minute
+)
+
+// awaitWorkerStop waits for the outcome of a stop, sets out.WorkSave to it and
+// describes it.
+func awaitWorkerStop(ctx context.Context, out *workerActionVM, inspect func(context.Context) (workerVM, error)) string {
+	later := "check later with: flow items worker inspect " + out.WorkItemID
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(out.StopGraceSec)*time.Second+workerStopSlack)
+	defer cancel()
+	failures, gone := 0, 0
+	for {
+		w, err := inspect(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return "the worker has not stopped yet; " + later
+		case err != nil:
+			gone = 0
+			if failures++; failures == 3 {
+				return fmt.Sprintf("the stop goes on, but its outcome could not be read (%v); %s", err, later)
+			}
+		case w.WorkSave != nil && w.WorkSave.StopID == out.StopID:
+			out.WorkSave = w.WorkSave
+			return w.WorkSave.String()
+		case !w.PendingTeardown:
+			// The outcome is stored before the removal ends, but one answer can
+			// have been put together in between.
+			failures = 0
+			if gone++; gone == 2 {
+				return "Flow found no running worker to stop, so nothing was saved"
+			}
+		default:
+			failures, gone = 0, 0
+		}
+		select {
+		case <-ctx.Done():
+			return "the worker has not stopped yet; " + later
+		case <-time.After(workerStopPoll):
+		}
 	}
 }
