@@ -9,16 +9,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -66,47 +62,8 @@ type AttachmentOutput struct {
 	Body attachmentResponse
 }
 
-// attachmentToProto is attachmentToResponse as the Proto type.
-func attachmentToProto(svc *workflow.Service, a *domain.WorkItemAttachment, ttl time.Duration) *flowv1.WorkItemAttachment {
-	r := attachmentToResponse(svc, a, ttl)
-	p := &flowv1.WorkItemAttachment{
-		Id: r.ID, WorkItemId: r.WorkItemID, Filename: r.Filename, ContentType: r.ContentType, SizeBytes: r.SizeBytes,
-		Source: r.Source, SharkfinAttachmentId: r.SharkfinAttachmentID, CreatedBy: r.CreatedBy,
-		CreatedAt: timestamppb.New(r.CreatedAt), Url: r.URL, DownloadUrl: r.DownloadURL,
-	}
-	if !r.URLExpiresAt.IsZero() {
-		p.UrlExpiresAt = timestamppb.New(r.URLExpiresAt)
-	}
-	return p
-}
-
-// attachmentListEntry documents workfort.flow.v1.WorkItemAttachment in the
-// OpenAPI document (a test checks its fields against the Proto message).
-type attachmentListEntry struct {
-	ID                   string     `json:"id"`
-	WorkItemID           string     `json:"work_item_id"`
-	Filename             string     `json:"filename"`
-	ContentType          string     `json:"content_type,omitempty"`
-	SizeBytes            string     `json:"size_bytes,omitempty" doc:"Size in bytes, a 64-bit integer as a string; left out when 0"`
-	Source               string     `json:"source" doc:"upload, sharkfin or nexus"`
-	SharkfinAttachmentID string     `json:"sharkfin_attachment_id,omitempty"`
-	CreatedBy            string     `json:"created_by,omitempty"`
-	CreatedAt            time.Time  `json:"created_at"`
-	URL                  string     `json:"url,omitempty" doc:"Signed inline playback URL (relative to Flow's base URL); needs no Authorization"`
-	DownloadURL          string     `json:"download_url,omitempty" doc:"Signed download URL (Content-Disposition: attachment)"`
-	URLExpiresAt         *time.Time `json:"url_expires_at,omitempty"`
-}
-
-// attachmentListBody documents the answer, workfort.flow.v1.ListWorkItemAttachmentsResponse,
-// in the OpenAPI document.
-type attachmentListBody struct {
-	Attachments []attachmentListEntry `json:"attachments,omitempty" nullable:"false" doc:"Oldest first; left out when there are none"`
-}
-
-// attachmentListOutput is a flowv1.ListWorkItemAttachmentsResponse as ProtoJSON.
-type attachmentListOutput struct {
-	ContentType string `header:"Content-Type"`
-	Body        []byte
+type AttachmentListOutput struct {
+	Body []attachmentResponse
 }
 
 type AttachmentPathInput struct {
@@ -258,14 +215,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Summary:     "List a work item's attachments with short-lived signed playback URLs",
 		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment.",
 		Tags:        []string{"Attachments"},
-		Responses: map[string]*huma.Response{"200": {
-			Description: "workfort.flow.v1.ListWorkItemAttachmentsResponse as ProtoJSON; empty fields are left out",
-			Content: map[string]*huma.MediaType{"application/json": {
-				// Inline: Huma adds a $schema field, which is not sent, to a schema it refers to.
-				Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[attachmentListBody](), false, "ListWorkItemAttachmentsResponse"),
-			}},
-		}},
-	}, func(ctx context.Context, input *IDPathInput) (*attachmentListOutput, error) {
+	}, func(ctx context.Context, input *IDPathInput) (*AttachmentListOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -273,15 +223,11 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		res := &flowv1.ListWorkItemAttachmentsResponse{}
-		for _, a := range list {
-			res.Attachments = append(res.Attachments, attachmentToProto(svc, a, 0))
+		out := make([]attachmentResponse, len(list))
+		for i, a := range list {
+			out[i] = attachmentToResponse(svc, a, 0)
 		}
-		b, err := wire.Marshal(res)
-		if err != nil {
-			return nil, err
-		}
-		return &attachmentListOutput{ContentType: "application/json", Body: b}, nil
+		return &AttachmentListOutput{Body: out}, nil
 	})
 
 	huma.Register(api, huma.Operation{

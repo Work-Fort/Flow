@@ -26,7 +26,7 @@ describe('decodeAttachments', () => {
     ]);
     expect(decodeAttachments({})).toEqual([]);
   });
-  it('reads the bare array of an older Flow', () => {
+  it('reads the bare array', () => {
     const old = { ...meta, content_type: 'video/mp4', size_bytes: 3 };
     expect(decodeAttachments([old])).toEqual([old]);
   });

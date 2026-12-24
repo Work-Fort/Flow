@@ -168,6 +168,7 @@ route list-rule-runs response
 route list-schedules response
 route list-templates response
 route list-vocabularies response
+route list-work-item-attachments response
 route list-work-item-comments response
 route list-work-item-links response
 route list-work-items response
