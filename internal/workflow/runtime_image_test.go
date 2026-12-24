@@ -209,3 +209,97 @@ func TestRuntimeImage_PinAfterSkip(t *testing.T) {
 		t.Errorf("worker_spawned = %v", p)
 	}
 }
+
+// waitForImageWithoutQuota starts wi_a on or:opus, whose account then runs out,
+// while Hive has no image for the other candidates.
+func waitForImageWithoutQuota(t *testing.T) *routingFixture {
+	t.Helper()
+	f := newRoutingFixture(t, `{"tool_set":"dev"}`)
+	delete(f.images.images, "claude-acp/dev")
+	f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+	f.die("wi_a", domain.WorkerExitLimitReached)
+	f.wantImageWait(t, 0, "or:opus")
+	return f
+}
+
+func (f *routingFixture) wantImageWait(t *testing.T, readmitted int, excluded ...string) {
+	t.Helper()
+	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
+	if err != nil || q.WaitingFor != domain.SpawnWaitImage || !slices.Equal(q.ExcludedCandidates, excluded) || q.ReadmittedCandidates != readmitted {
+		t.Fatalf("queued = %+v, %v; want an image wait without %q, %d readmitted", q, err, excluded, readmitted)
+	}
+}
+
+func (f *routingFixture) recheckImage() {
+	f.clock = f.clock.Add(imageRecheckInterval + time.Second)
+	f.svc.retryQueuedSpawns(spawnWake{})
+}
+
+// noQuotaFor makes Allot deny a request that offers only candidate id.
+func noQuotaFor(id string) func(domain.QuotaSelectRequest) (string, error) {
+	return func(req domain.QuotaSelectRequest) (string, error) {
+		if len(req.Candidates) == 1 && req.Candidates[0].ID == id {
+			return `{"allow":false,"reason":"weekly limit reached"}`, nil
+		}
+		return selectFirstOffered(req)
+	}
+}
+
+// An account that ran out may be used again once its quota is back, although
+// the other candidates still have no image.
+func TestRuntimeImage_QuotaBackWhileWaiting(t *testing.T) {
+	f := waitForImageWithoutQuota(t)
+
+	f.allot.answer = noQuotaFor("or:opus")
+	f.recheckImage()
+	f.wantImageWait(t, 0, "or:opus")
+
+	// Allot being down says nothing about the quota.
+	f.allot.answer = func(domain.QuotaSelectRequest) (string, error) { return "", domain.ErrRuntimeUnavailable }
+	f.recheckImage()
+	f.wantImageWait(t, 0, "or:opus")
+	if n := len(f.ll.started); n != 1 {
+		t.Fatalf("started %d workers before the quota was back", n)
+	}
+
+	f.allot.answer = selectFirstOffered
+	f.recheckImage()
+	if s := f.spec(t, "wi_a"); len(f.ll.started) != 2 || s.Env[envAllotAccount] != "or" || s.Image != "adjutant-native" || !s.KeepWorkspace {
+		t.Fatalf("started = %v, spec = %+v", f.ll.started, s)
+	}
+	p := spawnedPayload(t, f.store, "wi_a")
+	if p["candidate_id"] != "or:opus" || p["readmitted_candidates"] != 1.0 || fmt.Sprint(p["excluded_candidates"]) != "[claude-a:opus claude-b:opus]" {
+		t.Errorf("worker_spawned = %v", p)
+	}
+}
+
+// Failovers in a row are counted on when an account is used again.
+func TestRuntimeImage_QuotaBackKeepsFailoverCount(t *testing.T) {
+	f := waitForImageWithoutQuota(t)
+	for i := 1; i < maxRoutingFailovers; i++ {
+		f.wantImageWait(t, i-1, "or:opus")
+		f.recheckImage()
+		f.die("wi_a", domain.WorkerExitLimitReached)
+	}
+	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
+	if err != nil || q.WaitingFor != domain.SpawnWaitBudget || !strings.Contains(q.LastError, "8 times in a row") {
+		t.Fatalf("queued = %+v, %v", q, err)
+	}
+
+	// The wait for quota ends the row.
+	f.recheckImage()
+	if p := spawnedPayload(t, f.store, "wi_a"); p["candidate_id"] != "or:opus" || p["readmitted_candidates"] != nil {
+		t.Errorf("worker_spawned = %v", p)
+	}
+}
+
+// A start that finds its account's quota back but no free slot keeps both.
+func TestRuntimeImage_QuotaBackWithoutSlot(t *testing.T) {
+	f := waitForImageWithoutQuota(t)
+	f.ll.limit = 0
+	f.recheckImage()
+	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
+	if err != nil || q.WaitingFor != domain.SpawnWaitSlot || len(q.ExcludedCandidates) != 0 || q.ReadmittedCandidates != 1 {
+		t.Fatalf("queued = %+v, %v", q, err)
+	}
+}

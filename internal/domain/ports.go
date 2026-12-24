@@ -593,6 +593,10 @@ type WorkerSpec struct {
 	// this item; routing skips them. Once routed it also has Routing.NoImage.
 	// Launchers ignore it.
 	ExcludedCandidates []string
+	// ReadmittedCandidates counts the times a candidate left ExcludedCandidates
+	// because it had quota again while the start waited for an image. They still
+	// count towards the limit of failovers in a row. Launchers ignore it.
+	ReadmittedCandidates int
 	// SignInShares are the accounts that turned out to need a sign-in; routing
 	// skips their candidates. Launchers ignore it.
 	SignInShares SignInShares

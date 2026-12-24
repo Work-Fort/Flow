@@ -779,7 +779,7 @@ func (s *Service) restartWaitingSpawn(ctx context.Context, inst *domain.Workflow
 	spec := s.workerSpec(cfg, inst, item, nil)
 	spec.KeepWorkspace = true
 	if q.WaitingFor == domain.SpawnWaitImage { // which says nothing about the accounts
-		spec.ExcludedCandidates, spec.SignInShares = q.ExcludedCandidates, q.SignInShares
+		spec.ExcludedCandidates, spec.ReadmittedCandidates, spec.SignInShares = q.ExcludedCandidates, q.ReadmittedCandidates, q.SignInShares
 	}
 	if q, err = s.putQueuedSpawn(ctx, spec, nil); err != nil {
 		log.Warn("worker start not queued; it still waits", "work_item", item.ID, "err", err)

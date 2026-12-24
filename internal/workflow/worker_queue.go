@@ -180,7 +180,7 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(),
 		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
-		ExcludedCandidates: quotaExcluded(spec), SignInShares: spec.SignInShares,
+		ExcludedCandidates: quotaExcluded(spec), ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}
@@ -714,10 +714,13 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			return spawnDropped // still stored; tried again on the next pass
 		}
 	}
-	base.ExcludedCandidates, base.SignInShares = q.ExcludedCandidates, q.SignInShares
+	if q.WaitingFor == domain.SpawnWaitImage {
+		s.readmitCandidates(ctx, q, cfg, inst, item)
+	}
+	base.ExcludedCandidates, base.ReadmittedCandidates, base.SignInShares = q.ExcludedCandidates, q.ReadmittedCandidates, q.SignInShares
 	if q.WaitingFor == domain.SpawnWaitBudget {
 		// The quota wait is over: accounts that ran out may have been reset.
-		base.ExcludedCandidates = nil
+		base.ExcludedCandidates, base.ReadmittedCandidates = nil, 0
 	}
 	spec, err := s.currentSpec(ctx, base)
 	var unusable unusableProviderError
@@ -734,17 +737,17 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		spec, routeErr = s.routeSpec(ctx, spec)
 		var budget *budgetWaitError
 		if errors.As(routeErr, &budget) {
-			s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
+			s.noteBudgetWait(ctx, q, budget, base)
 			return spawnDropped // holds nobody back
 		}
 		var noImage *noImageError
 		if errors.As(routeErr, &noImage) {
-			s.noteImageWait(ctx, q, noImage.Error(), base.ExcludedCandidates)
+			s.noteImageWait(ctx, q, noImage.Error(), base)
 			return spawnDropped // holds nobody back
 		}
 		if q.WaitingFor == domain.SpawnWaitImage && errors.Is(routeErr, domain.ErrRuntimeUnavailable) {
 			// Hive cannot be asked now; it still waits for the image.
-			s.noteImageWait(ctx, q, q.LastError, base.ExcludedCandidates)
+			s.noteImageWait(ctx, q, q.LastError, base)
 			return spawnDropped
 		}
 		var signIn accountSignInError
@@ -794,7 +797,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.noteAccountWait(ctx, q, unusable.waitsFor(), unusable.Error())
 		return spawnDropped // holds nobody back
 	case errors.As(err, &budget):
-		s.noteBudgetWait(ctx, q, budget, base.ExcludedCandidates)
+		s.noteBudgetWait(ctx, q, budget, base)
 		return spawnDropped
 	}
 	if errors.Is(err, domain.ErrWorkspaceLost) {
@@ -811,7 +814,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	if errors.Is(err, domain.ErrCredentialShareRefused) {
 		// Try the next candidate. Each round rules out one more account.
-		q.ExcludedCandidates = base.ExcludedCandidates
+		q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 		q.SignInShares = q.SignInShares.With(spec.CredentialShare, time.Time{})
 		if uerr := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); uerr != nil {
 			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
@@ -833,7 +836,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		!q.KeepWorkspace && !leftover && (q.WaitingFor != domain.SpawnWaitSlot || q.Attempts == 0)
 	switch {
 	case runtimeDown:
-		q.ExcludedCandidates = base.ExcludedCandidates
+		q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 		if !s.noteRuntimeDown(ctx, inst, q, err) {
 			s.dropQueuedSpawn(ctx, q.WorkItemID)
 			s.spawnFailed(context.WithoutCancel(ctx), inst, spec, "", fmt.Errorf("%s unreachable for %d minutes: %w", s.runtimeName(), int(runtimeDownLimit.Minutes()), err))
@@ -844,7 +847,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		if q.WaitingFor != domain.SpawnWaitDevice {
 			q.WaitingFor, q.Notified = domain.SpawnWaitDevice, false
 		}
-		q.ExcludedCandidates = base.ExcludedCandidates
+		q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 		s.noteSpawnAttempt(q, err)
 		log.Info("worker start waits for its remote device", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "err", err)
 		storeCtx := context.WithoutCancel(ctx)
@@ -875,7 +878,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			// image, a device, a sign-in, a provider or the runtime.
 			q.WaitingFor, q.Notified = domain.SpawnWaitSlot, false
 		}
-		q.ExcludedCandidates = base.ExcludedCandidates
+		q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 		s.noteSpawnAttempt(q, err)
 		log.Debug("queued worker still waiting", "work_item", q.WorkItemID, "attempt", q.Attempts, "next_retry_at", q.NextRetryAt, "err", err)
 		storeCtx := context.WithoutCancel(ctx)
