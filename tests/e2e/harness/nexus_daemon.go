@@ -57,7 +57,7 @@ func RequireNexusBinary(t testing.TB) string {
 func requireNexusCloneDriveEndpoint(t testing.TB, binary string) {
 	t.Helper()
 
-	addr, err := freePort()
+	addr, err := reservePort(t)
 	if err != nil {
 		t.Skipf("probe: free port: %v", err)
 	}
@@ -167,7 +167,7 @@ func StartNexusDaemon(t testing.TB) (baseURL string, stop func()) {
 		t.Fatalf("mkdir temp: %v", err)
 	}
 
-	addr, err := freePort()
+	addr, err := reservePort(t)
 	if err != nil {
 		os.RemoveAll(xdgDir)
 		t.Fatalf("free port: %v", err)
