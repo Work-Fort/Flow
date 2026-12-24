@@ -247,8 +247,8 @@ func TestSharkfinLink_Fields(t *testing.T) {
 }
 
 func TestBodyMentions(t *testing.T) {
-	got := bodyMentions("@a hi @B.c, not mail@x.io or path/@y, (@z) @a again @end.")
-	if want := []string{"a", "b.c", "z", "end"}; !slices.Equal(got, want) {
+	got := bodyMentions("@a hi @B_c, not mail@x.io or path/@y, (@z) @a again @end.")
+	if want := []string{"a", "b_c", "z", "end"}; !slices.Equal(got, want) {
 		t.Fatalf("mentions = %v, want %v", got, want)
 	}
 }
@@ -264,6 +264,30 @@ func TestBodyMentionsSkipsScopesAndCode(t *testing.T) {
 		{"~~~\n@flow\n~~~", nil},
 		{"hi @flow, and @nexus/x", []string{"flow"}},
 		{"unclosed ` @flow", []string{"flow"}},
+	} {
+		if got := bodyMentions(tc.body); !slices.Equal(got, tc.want) {
+			t.Errorf("bodyMentions(%q) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestBodyMentionsSkipsEmailAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{"by …@users.noreply.invalid", nil},
+		{"…@flow", nil},
+		{"me@kaz.codes", nil},
+		{"<x@users.noreply.invalid>", nil},
+		{"<@users.noreply.invalid>.", nil},
+		{"josé@flow", nil},
+		{"jose\u0301@flow", nil},
+		{"名@flow", nil},
+		{"٣@flow", nil},
+		{"(@flow)", []string{"flow"}},
+		{"ask @flow.", []string{"flow"}},
+		{"“@flow” — @agent-v1.2", []string{"flow", "agent-v1.2"}},
 	} {
 		if got := bodyMentions(tc.body); !slices.Equal(got, tc.want) {
 			t.Errorf("bodyMentions(%q) = %v, want %v", tc.body, got, tc.want)
