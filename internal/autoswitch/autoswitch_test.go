@@ -34,9 +34,20 @@ type fakeHive struct {
 	calls    []switchCall
 	finished map[string]bool
 	startErr error
+	// listErrs are the errors of the next list calls; then they succeed.
+	listErrs []error
+	lists    int
 }
 
-func (f *fakeHive) ListAutoSwitchAgents(context.Context) ([]Agent, error) { return f.agents, nil }
+func (f *fakeHive) ListAutoSwitchAgents(context.Context) ([]Agent, error) {
+	f.lists++
+	if len(f.listErrs) > 0 {
+		err := f.listErrs[0]
+		f.listErrs = f.listErrs[1:]
+		return nil, err
+	}
+	return f.agents, nil
+}
 func (f *fakeHive) StartSwitch(_ context.Context, account, model string, agents []string) (string, error) {
 	f.calls = append(f.calls, switchCall{account, model, strings.Join(agents, ",")})
 	if f.startErr != nil {
@@ -332,5 +343,49 @@ func TestMissingOffListIsUnchanged(t *testing.T) {
 	s.Pass(context.Background())
 	if len(hive.calls) != 1 || hive.calls[0].account != "claude-work" || len(post.lines) != 0 {
 		t.Fatalf("calls = %+v, lines = %v", hive.calls, post.lines)
+	}
+}
+
+// One failed list call doesn't lose the pass; two do, with one warning.
+func TestListAgentsIsRetriedOnce(t *testing.T) {
+	down := errors.New("timeout")
+	for name, tc := range map[string]struct {
+		errs                []error
+		lists, calls, warns int
+	}{
+		"first call fails": {[]error{down}, 2, 1, 0},
+		"both calls fail":  {[]error{down, down}, 2, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			defer log.SetOutput(os.Stderr)
+			_, s, hive, _, _ := tuesday(t0.Add(2 * time.Minute))
+			s.cfg.RetryAfter = time.Millisecond
+			hive.listErrs = tc.errs
+			s.Pass(context.Background())
+			if hive.lists != tc.lists || len(hive.calls) != tc.calls {
+				t.Fatalf("lists = %d, calls = %+v", hive.lists, hive.calls)
+			}
+			if n := strings.Count(logs.String(), "retrying once"); n != 1 {
+				t.Fatalf("retry logged %d times: %s", n, logs.String())
+			}
+			if n := strings.Count(logs.String(), "nothing is switched"); n != tc.warns {
+				t.Fatalf("warned %d times, want %d: %s", n, tc.warns, logs.String())
+			}
+		})
+	}
+}
+
+// The wait before the retry ends with ctx.
+func TestListRetryStopsWithContext(t *testing.T) {
+	_, s, hive, _, _ := tuesday(t0.Add(2 * time.Minute))
+	s.cfg.RetryAfter = time.Hour
+	hive.listErrs = []error{errors.New("timeout")}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	s.Pass(ctx)
+	if hive.lists != 1 || len(hive.calls) != 0 {
+		t.Fatalf("lists = %d, calls = %+v", hive.lists, hive.calls)
 	}
 }

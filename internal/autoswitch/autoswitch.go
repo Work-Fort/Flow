@@ -136,7 +136,10 @@ type Config struct {
 	// outside its list to wait for it.
 	ResetSoon time.Duration
 	Interval  time.Duration
-	Now       func() time.Time
+	// RetryAfter is how long a pass waits before it asks Hive for the agents
+	// a second time, when the first call failed.
+	RetryAfter time.Duration
+	Now        func() time.Time
 	// Held reports whether an agent has an open hold. A held agent is
 	// neither switched nor woken. Optional.
 	Held func(ctx context.Context, agentID string) bool
@@ -185,6 +188,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 2 * time.Minute
+	}
+	if cfg.RetryAfter <= 0 {
+		cfg.RetryAfter = 5 * time.Second
 	}
 	if cfg.Channel == "" {
 		cfg.Channel = "workfort"
@@ -256,6 +262,24 @@ func (s *Service) dead(p Pool, now time.Time) string {
 	}
 }
 
+// listAgents reads the agents from Hive and retries once after RetryAfter, so
+// that one failed call, as when Hive is slow at start, doesn't lose the pass.
+func (s *Service) listAgents(ctx context.Context) ([]Agent, error) {
+	agents, err := s.cfg.Switcher.ListAutoSwitchAgents(ctx)
+	if err == nil || ctx.Err() != nil {
+		return agents, err
+	}
+	log.Info("auto switch: can't list agents in Hive; retrying once", "after", s.cfg.RetryAfter, "err", err)
+	t := time.NewTimer(s.cfg.RetryAfter)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-t.C:
+	}
+	return s.cfg.Switcher.ListAutoSwitchAgents(ctx)
+}
+
 type group struct{ account, model string }
 
 // Pass finishes the running rollout, then starts the next one if any agent
@@ -282,7 +306,10 @@ func (s *Service) Pass(ctx context.Context) {
 			return
 		}
 	}
-	agents, err := s.cfg.Switcher.ListAutoSwitchAgents(ctx)
+	agents, err := s.listAgents(ctx)
+	if ctx.Err() != nil {
+		return // Flow is stopping
+	}
 	if err != nil {
 		log.Warn("auto switch: can't list agents in Hive; nothing is switched", "err", err)
 		return
