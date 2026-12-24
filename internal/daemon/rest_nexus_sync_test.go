@@ -27,6 +27,10 @@ func (n slowNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus,
 	return &domain.NexusJobStatus{ID: id, State: "done", ArtifactsCollected: true}, nil
 }
 
+func (slowNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
+	return nil, nil
+}
+
 func (slowNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return nil, domain.ErrNotFound
 }

@@ -26,6 +26,16 @@ type RemoteDeviceSelector struct {
 	Serial string `json:"serial,omitempty"`
 }
 
+// AskedRemoteDevices records the selectors a VM or job asked for as leases
+// without details, for when Nexus's own cannot be read.
+func AskedRemoteDevices(asked []RemoteDeviceSelector) []RemoteDeviceLease {
+	out := make([]RemoteDeviceLease, 0, len(asked))
+	for _, a := range asked {
+		out = append(out, RemoteDeviceLease{Kind: a.Kind, Owner: a.Owner, Serial: a.Serial})
+	}
+	return out
+}
+
 // RemoteDeviceLease is what Nexus answers about a device it leased to a
 // worker VM or job. Every field is optional: Flow only records it.
 type RemoteDeviceLease struct {

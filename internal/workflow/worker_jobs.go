@@ -424,7 +424,7 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 		if j.State == domain.NexusJobSubmitFailed { // an earlier try
 			j.Error, j.Settled = "", false
 		}
-		applyNexusStatus(j, st, s.nexus.webBase)
+		applyNexusStatus(j, st)
 	})
 	if err != nil {
 		return nil, err
@@ -474,7 +474,7 @@ func (s *Service) refreshWorkerJob(ctx context.Context, j *domain.NexusJob) (*do
 		return nil, fmt.Errorf("%w: read job %s: %w", domain.ErrRuntimeUnavailable, j.JobID, err)
 	}
 	return s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) {
-		applyNexusStatus(j, st, s.nexus.webBase)
+		applyNexusStatus(j, st)
 		j.Settled = j.Settled || domain.NexusJobTerminal(j.State)
 	})
 }

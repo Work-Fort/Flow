@@ -173,6 +173,10 @@ func (n *sinkNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus
 	return &domain.NexusJobStatus{ID: id, State: "running", Build: true}, nil
 }
 
+func (*sinkNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
+	return nil, nil
+}
+
 func (n *sinkNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return nil, domain.ErrNotFound
 }

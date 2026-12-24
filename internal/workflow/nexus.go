@@ -390,9 +390,6 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 			j.State, j.Error = st.State, ""
 		}
 		j.Build = j.Build || st.Build
-		if w := nexusWebURL(st.Links, s.nexus.webBase); w != "" {
-			j.WebURL = w
-		}
 	})
 	if uerr != nil {
 		log.Warn("nexus job submitted but not recorded", "job", job.JobID, "err", uerr)
@@ -405,11 +402,12 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 	s.clearHookError(ctx, item)
 	s.recordNexusOnItem(ctx, item, updated)
 	if submitted && len(asked) > 0 {
-		leases := st.RemoteDevices
+		leases, err := s.nexus.client.JobRemoteDevices(sctx, job.JobID)
+		if err != nil {
+			log.Warn("remote device leases of a nexus job not read", "job", job.JobID, "err", err)
+		}
 		if len(leases) == 0 {
-			for _, a := range asked {
-				leases = append(leases, domain.RemoteDeviceLease{Kind: a.Kind, Owner: a.Owner, Serial: a.Serial})
-			}
+			leases = domain.AskedRemoteDevices(asked)
 		}
 		s.recordRemoteDeviceAttach(ctx, inst, item.ID, item.InstanceID, job.JobID, "", leases)
 	}
@@ -748,10 +746,7 @@ func keepBuildResult(j *domain.NexusJob, commit string, r *domain.NexusSinkRecei
 
 // applyNexusStatus changes the job record by what Nexus says about the job
 // (sync).
-func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus, base string) {
-	if w := nexusWebURL(st.Links, base); w != "" {
-		j.WebURL = w
-	}
+func applyNexusStatus(j *domain.NexusJob, st *domain.NexusJobStatus) {
 	j.Build = j.Build || st.Build
 	keepBuildResult(j, st.Commit, st.SinkReceipt)
 	if !domain.NexusJobTerminal(j.State) || j.State == st.State {
@@ -1432,7 +1427,7 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 			errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
 			continue
 		}
-		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st, s.nexus.webBase) })
+		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st) })
 		if err != nil {
 			errs = append(errs, err)
 			continue

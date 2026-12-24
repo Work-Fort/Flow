@@ -397,7 +397,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	d.recordDriveNode(sec.GetId(), node)
 	h := domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: spec.WorkerRoot}
 	if len(spec.RemoteDevices) > 0 {
-		h.RemoteDevices = vmDeviceLeases(vm.GetRemoteDevices(), spec.RemoteDevices)
+		h.RemoteDevices = d.vmDeviceLeases(ctx, node, vm.GetId(), spec.RemoteDevices)
 	}
 	return h, nil
 }

@@ -37,6 +37,9 @@ type statefulNexus struct {
 	// deviceStatus, when set, answers a POST /v1/vms that asks for
 	// remote_devices (409 leased, 404 no device, 403 denied).
 	deviceStatus int
+	// devices answers GET /v1/remote-devices; deviceLists counts its reads.
+	devices     []map[string]any
+	deviceLists int
 	// noFolder, when set, is the 400 that answers the create, or with
 	// noFolderAtStart the start, of a VM.
 	noFolder        string
@@ -223,15 +226,21 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		n.lastVM, n.lastVMRaw = b, string(raw)
 		v := &fakeVM{ID: n.id("vm_"), Name: name, State: "created"}
 		n.vms[name] = v
-		answer := map[string]any{"id": v.ID}
 		if len(devices) > 0 {
 			sel, _ := devices[0].(map[string]any)
-			answer["remote_devices"] = []map[string]any{{
-				"id": "rdev_1", "kind": sel["kind"], "owner": sel["owner"], "serial": "R5CT",
-				"label": "Pixel 5", "lease": map[string]any{"lease_id": "lse_1", "leased_at": "2026-12-19T20:00:00Z"},
-			}}
+			n.devices = []map[string]any{
+				{"id": "rdev_0", "kind": sel["kind"], "owner": sel["owner"], "serial": "FREE", "lease": nil},
+				{"id": "rdev_2", "kind": sel["kind"], "owner": "sub-other", "serial": "OTHER",
+					"lease": map[string]any{"lease_id": "lse_2", "vm_id": "vm_other", "leased_at": "2026-12-19T20:00:00Z"}},
+				{"id": "rdev_1", "kind": sel["kind"], "owner": sel["owner"], "serial": "R5CT", "label": "Pixel 5",
+					"lease": map[string]any{"lease_id": "lse_1", "vm_id": v.ID, "leased_at": "2026-12-19T20:00:00Z"}},
+			}
 		}
-		writeJSON(http.StatusCreated, answer)
+		// Like Nexus, the answer says nothing about the VM's remote devices.
+		writeJSON(http.StatusCreated, map[string]any{"id": v.ID})
+	case len(parts) == 2 && parts[1] == "remote-devices" && r.Method == http.MethodGet:
+		n.deviceLists++
+		writeJSON(http.StatusOK, map[string]any{"devices": n.devices})
 	case len(parts) == 3 && parts[1] == "vms" && r.Method == http.MethodGet:
 		v := n.vm(parts[2])
 		if v == nil {
@@ -827,8 +836,21 @@ func TestWorker_RemoteDevices(t *testing.T) {
 				t.Errorf("%s sent without remote devices: %v", k, n.lastVM[k])
 			}
 		}
-		if h.RemoteDevices != nil {
-			t.Errorf("handle leases = %+v", h.RemoteDevices)
+		if h.RemoteDevices != nil || n.deviceLists != 0 {
+			t.Errorf("handle leases = %+v, device lists read = %d", h.RemoteDevices, n.deviceLists)
+		}
+	})
+	t.Run("an unreadable device list keeps the worker and records what was asked", func(t *testing.T) {
+		n := newStatefulNexus(t, "flow-state", "flow-secrets")
+		n.failures = map[string]bool{"GET /v1/remote-devices": true}
+		spec := workerSpec("")
+		spec.RemoteDevices, spec.Principal = devices, "agt_flow_dev"
+		h, err := New(Config{BaseURLs: []string{n.srv.URL}}).SpawnWorker(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []domain.RemoteDeviceLease{{Kind: "adb", Owner: "sub-kaz"}}; !reflect.DeepEqual(h.RemoteDevices, want) {
+			t.Fatalf("leases = %+v, want %+v", h.RemoteDevices, want)
 		}
 	})
 	t.Run("devices and principal are sent and the lease is read", func(t *testing.T) {

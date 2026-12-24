@@ -24,6 +24,8 @@ import (
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
@@ -176,71 +178,73 @@ func (c *Client) doJSONOn(ctx context.Context, base, method, path string, body [
 	return nil
 }
 
-// job is the part of Nexus's job record (GET /v1/jobs/{id}) Flow reads.
-type job struct {
-	ID    string            `json:"id"`
-	State string            `json:"state"`
-	Error string            `json:"error"`
-	Links map[string]string `json:"links"`
-	// RemoteDevices are the job's remote device leases.
-	RemoteDevices json.RawMessage `json:"remote_devices"`
-	Spec          struct {
-		Build json.RawMessage `json:"build"`
-	} `json:"spec"`
-	Run struct {
-		ErrorDetail string `json:"error_detail"`
-		Build       *struct {
-			Artifacts        []domain.NexusArtifact `json:"artifacts"`
-			Collected        bool                   `json:"collected"`
-			ArtifactsRemoved bool                   `json:"artifacts_removed"`
-			Commit           string                 `json:"commit"`
-		} `json:"build"`
-		// SinkReceipt is a nexusv1.OutputSinkReceipt.
-		SinkReceipt json.RawMessage `json:"sink_receipt"`
-	} `json:"run"`
-}
-
-func (j *job) status() *domain.NexusJobStatus {
+// jobStatus reads the parts of a job answer that Flow uses.
+func jobStatus(j *nexusv1.Job) (*domain.NexusJobStatus, error) {
+	run := j.GetRun().GetFields()
 	st := &domain.NexusJobStatus{
-		ID: j.ID, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail,
-		Build:         len(j.Spec.Build) > 0 && string(j.Spec.Build) != "null",
-		Links:         j.Links,
-		RemoteDevices: nexus.ParseRemoteDeviceLeases(j.RemoteDevices),
+		ID: j.GetId(), State: j.GetState(), Error: j.GetError(), ErrorDetail: run["error_detail"].GetStringValue(),
+		Build: j.GetSpec().GetBuild() != nil,
 	}
-	if b := j.Run.Build; b != nil {
+	if b := run["build"].GetStructValue(); b != nil {
+		f := b.GetFields()
 		st.Build = true
-		st.Artifacts = b.Artifacts
-		st.ArtifactsCollected = b.Collected || len(b.Artifacts) > 0
-		st.ArtifactsRemoved = b.ArtifactsRemoved
-		st.Commit = b.Commit
+		for _, v := range f["artifacts"].GetListValue().GetValues() {
+			var a nexusv1.ArtifactRef
+			if err := decodeValue(v, &a); err != nil {
+				return nil, fmt.Errorf("nexus job %s: read artifact: %w", j.GetId(), err)
+			}
+			st.Artifacts = append(st.Artifacts, domain.NexusArtifact{Name: a.GetName(), Bytes: a.GetBytes(), SHA256: a.GetSha256()})
+		}
+		st.ArtifactsCollected = f["collected"].GetBoolValue() || len(st.Artifacts) > 0
+		st.ArtifactsRemoved = f["artifacts_removed"].GetBoolValue()
+		st.Commit = f["commit"].GetStringValue()
 	}
-	if raw := j.Run.SinkReceipt; len(raw) > 0 && string(raw) != "null" {
+	if v := run["sink_receipt"]; v.GetStructValue() != nil {
 		var r nexusv1.OutputSinkReceipt
-		if err := wire.Unmarshal(raw, &r); err != nil {
-			log.Warn("nexus job has a sink receipt that cannot be read", "job", j.ID, "err", err)
+		if err := decodeValue(v, &r); err != nil {
+			log.Warn("nexus job has a sink receipt that cannot be read", "job", j.GetId(), "err", err)
 		} else {
 			st.SinkReceipt = &domain.NexusSinkReceipt{Type: r.GetType(), Ref: r.GetRef(), Digest: r.GetDigest()}
 		}
 	}
-	return st
+	return st, nil
+}
+
+// decodeValue reads a part of Job.run that has a Proto type of its own.
+func decodeValue(v *structpb.Value, out proto.Message) error {
+	b, err := v.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	return wire.Unmarshal(b, out)
 }
 
 // SubmitJob implements domain.NexusJobs.
 func (c *Client) SubmitJob(ctx context.Context, spec json.RawMessage) (*domain.NexusJobStatus, error) {
-	var j job
+	var j nexusv1.Job
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/jobs", spec, http.StatusCreated, "submit job", &j); err != nil {
 		return nil, err
 	}
-	return j.status(), nil
+	return jobStatus(&j)
 }
 
 // GetJob implements domain.NexusJobs.
 func (c *Client) GetJob(ctx context.Context, jobID string) (*domain.NexusJobStatus, error) {
-	var j job
+	var j nexusv1.Job
 	if err := c.doJSON(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(jobID), nil, http.StatusOK, "get job", &j); err != nil {
 		return nil, err
 	}
-	return j.status(), nil
+	return jobStatus(&j)
+}
+
+// JobRemoteDevices implements domain.NexusJobs. Nexus leases a job's devices
+// when it takes the job, on the node it was submitted to.
+func (c *Client) JobRemoteDevices(ctx context.Context, jobID string) ([]domain.RemoteDeviceLease, error) {
+	var list nexusv1.RemoteDeviceList
+	if err := c.doJSON(ctx, http.MethodGet, nexus.RemoteDevicesPath, nil, http.StatusOK, "list remote devices", &list); err != nil {
+		return nil, err
+	}
+	return nexus.DeviceLeases(&list, func(l *nexusv1.RemoteDeviceLease) bool { return l.GetJobId() == jobID }), nil
 }
 
 // OpenArtifact implements domain.NexusJobs.
