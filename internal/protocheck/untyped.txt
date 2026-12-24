@@ -67,7 +67,6 @@ client internal/infra/sharkfin.Adapter.RegisterWebhook struct
 client internal/infra/sharkfin.Adapter.RegisterWebhook struct
 client internal/infra/sharkfin.Adapter.ResolveA2UI struct
 client internal/infra/sharkfin.Adapter.SetWebhookFormat map[string]string
-client internal/infra/sharkfin.Adapter.StreamWakeEvents domain.OfflineMentionEvent
 client internal/infra/sharkfin.Adapter.UploadAttachment struct
 route /mcp
 route /ui/

@@ -2,15 +2,19 @@
 package sharkfin
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -151,5 +155,119 @@ func TestAdapter_StreamWakeEventsContextCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stream did not end on cancel")
+	}
+}
+
+func TestAdapter_StreamWakeEventsNumbersAndStrings(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// No event has a resolved_handle.
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":7,\"message_id\":9007199254740993}\n\n")
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":7,\"message_id\":\"9007199254740993\"}\n\n")
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":\"7\",\"message_id\":\"9007199254740993\"}\n\n")
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":\"7\",\"message_id\":null}\n\n")
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":\"7\"}\n\n")
+	}))
+	defer srv.Close()
+	var got []domain.OfflineMentionEvent
+	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(ev domain.OfflineMentionEvent) error {
+		got = append(got, ev)
+		return nil
+	})
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("err = %v, want EOF", err)
+	}
+	want := []int64{9007199254740993, 9007199254740993, 9007199254740993, 0, 0}
+	if len(got) != len(want) {
+		t.Fatalf("got %d events, want %d: %+v", len(got), len(want), got)
+	}
+	for i, ev := range got {
+		if ev.Target != "a" || ev.Seq != 7 || ev.MessageID != want[i] || ev.ResolvedHandle != "" {
+			t.Errorf("event %d = %+v, want message_id %d", i, ev, want[i])
+		}
+	}
+}
+
+func TestAdapter_StreamWakeEventsLogsUnparsable(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for range 3 {
+			fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":7,\"message_id\":\"msg_1\",\"body\":\"private words\"}\n\n")
+		}
+		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"b\",\"seq\":8}\n\n")
+	}))
+	defer srv.Close()
+	a := New(srv.URL, "")
+	stream := func() {
+		t.Helper()
+		var got []string
+		err := a.StreamWakeEvents(context.Background(), func(ev domain.OfflineMentionEvent) error {
+			got = append(got, ev.Target)
+			return nil
+		})
+		if !errors.Is(err, io.EOF) || len(got) != 1 || got[0] != "b" {
+			t.Fatalf("got %v, err = %v: the stream must go on after a bad event", got, err)
+		}
+	}
+	const msg = "can't be parsed"
+
+	stream()
+	out := logs.String()
+	if strings.Count(out, msg) != 1 {
+		t.Fatalf("want one warning for three bad events, got:\n%s", out)
+	}
+	for _, want := range []string{"WARN", "event=offline_mention", "field messageId"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("warning lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "private") {
+		t.Errorf("warning quotes the message body:\n%s", out)
+	}
+
+	stream() // a reconnect does not reset the limit
+	if n := strings.Count(logs.String(), msg); n != 1 {
+		t.Fatalf("%d warnings after a reconnect, want 1", n)
+	}
+
+	a.wakeParse.last = time.Now().Add(-wakeParseWarnEvery)
+	logs.Reset()
+	stream()
+	if out := logs.String(); strings.Count(out, msg) != 1 || !strings.Contains(out, "suppressed=5") {
+		t.Fatalf("want one warning that counts 5 suppressed, got:\n%s", out)
+	}
+}
+
+func TestParseOfflineMentionErrors(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"message_id":"secret"}`:           "invalid value for int64 field messageId",
+		`{"seq":1.5}`:                       "invalid value for int64 field seq",
+		`{"body":5550100}`:                  "invalid value for string field body",
+		`{"body":"a" secret}`:               "syntax error (line 1:",
+		`{"body":"secret`:                   "invalid JSON",
+		`secret`:                            "syntax error (line 1:1)",
+		`{"sent_at":"secret","target":"a"}`: "sent_at is not an RFC 3339 time",
+	} {
+		_, err := parseOfflineMention([]byte(data))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", data, err, want)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "5550100") {
+			t.Errorf("%s: error quotes the input: %v", data, err)
+		}
+	}
+}
+
+func TestParseOfflineMentionAllFields(t *testing.T) {
+	got, err := parseOfflineMention([]byte(`{"event":"offline_mention","target":"a","target_id":"i","target_type":"agent","resolved_handle":"h","from":"kaz","from_type":"user","channel":"flow","channel_uuid":"u","channel_type":"public","seq":7,"message_id":9,"body":"hi","sent_at":"2026-12-18T10:00:00.5Z","new_field":1}`))
+	want := domain.OfflineMentionEvent{
+		Event: "offline_mention", Target: "a", TargetID: "i", TargetType: "agent", ResolvedHandle: "h", From: "kaz", FromType: "user",
+		Channel: "flow", ChannelUUID: "u", ChannelType: "public", Seq: 7, MessageID: 9, Body: "hi",
+		SentAt: time.Date(2026, 12, 18, 10, 0, 0, 500000000, time.UTC),
+	}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v\nwant %+v", got, err, want)
 	}
 }
