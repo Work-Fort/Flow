@@ -239,6 +239,21 @@ describe('ActionQueue', () => {
     expect(q('[data-empty]')!.textContent).toContain('Nothing needs your action');
   });
 
+  it('shows the tags of each item in both modes', async () => {
+    for (const mode of ['needs', 'all'] as const) {
+      routes({ items: [entry({ tags: ['docs', 'ga'] }), entry({ id: 'wi_2' })] });
+      mount({ mode });
+      await tick();
+      const tags = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-tag`)).map((t) => t.textContent);
+      expect(tags('wi_1')).toEqual(['docs', 'ga']);
+      expect(tags('wi_2')).toEqual([]);
+      if (mode === 'needs') {
+        dispose!();
+        el.remove();
+      }
+    }
+  });
+
   it('searches every issue in All Issues mode and switches mode', async () => {
     const calls = routes();
     mount({ mode: 'all', filters: { action_kind: 'approval' } });

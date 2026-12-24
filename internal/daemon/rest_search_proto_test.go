@@ -51,6 +51,8 @@ func TestSearchWorkItems_MatchesProtoSample(t *testing.T) {
 	}
 	// A built-in template already has the sample's step ID.
 	want.GetItems()[0].CurrentStepId = "stp_wip"
+	// The sample has no tags; its second row stays without.
+	want.GetItems()[0].Tags = []string{"docs", "ga"}
 	ctx := context.Background()
 	store := seedRefsStore(t)
 	if err := store.CreateTemplate(ctx, &domain.WorkflowTemplate{
@@ -75,7 +77,7 @@ func TestSearchWorkItems_MatchesProtoSample(t *testing.T) {
 	for _, row := range want.GetItems() {
 		w := &domain.WorkItem{
 			ID: row.GetId(), InstanceID: row.GetInstanceId(), Title: row.GetTitle(), CurrentStepID: row.GetCurrentStepId(),
-			AssignedAgentID: row.GetAssignedAgentId(), Priority: domain.Priority(row.GetPriority()),
+			AssignedAgentID: row.GetAssignedAgentId(), Priority: domain.Priority(row.GetPriority()), Tags: row.GetTags(),
 			CreatedAt: time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC), UpdatedAt: row.GetUpdatedAt().AsTime(),
 		}
 		if pr := row.GetPr(); pr != nil {
@@ -174,8 +176,6 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 		}
 		return s
 	}
-	// Proto fields Flow does not send yet, so it doesn't document them.
-	notSent := map[protoreflect.Name][]protoreflect.Name{"WorkItemRow": {"tags"}}
 	var check func(s *huma.Schema, md protoreflect.MessageDescriptor)
 	check = func(s *huma.Schema, md protoreflect.MessageDescriptor) {
 		t.Helper()
@@ -185,9 +185,6 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 		}
 		for i := range md.Fields().Len() {
 			name := md.Fields().Get(i).Name()
-			if slices.Contains(notSent[md.Name()], name) {
-				continue
-			}
 			want = append(want, string(name))
 		}
 		slices.Sort(got)
