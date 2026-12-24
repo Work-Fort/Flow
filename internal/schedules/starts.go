@@ -171,7 +171,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 		settled(0)
 		return
 	}
-	wakes, err := s.cfg.Store.ListPendingAgentWakes(ctx, agentID, 0, s.now())
+	wakes, err := s.PendingWakes(ctx, agentID, 0, s.now())
 	if err != nil {
 		log.Warn("schedules: waiting wakes not read", "agent", agentID, "err", err, "retry_in", retry(0))
 		return
@@ -230,7 +230,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 // agent on or off. An agent that is switched off needs no start; Hive starts it
 // when it is switched on again. It is a pendingwakes.Needed.
 func (s *Service) StartNeeded(ctx context.Context, agentID string) (needed, now bool, err error) {
-	wakes, err := s.cfg.Store.ListPendingAgentWakes(ctx, agentID, 0, s.now())
+	wakes, err := s.PendingWakes(ctx, agentID, 0, s.now())
 	if err != nil {
 		return true, false, err
 	}

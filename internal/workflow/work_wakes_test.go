@@ -62,6 +62,10 @@ func wantWakes(t *testing.T, what string, got []string, want ...string) {
 func TestWorkWakes_LeadAtReviewAndGate(t *testing.T) {
 	f, rec := newWakeFixture(t, "app-lead")
 	f.mustHandIn(t, TransitionRequest{ActorAgentID: "app-dev", CallerIDs: []string{"app-dev"}})
+	f.svc.WaitWorkWakes()
+	if p := rec.list[0].Prompt; !strings.Contains(p, "no longer at step stp_df_local_review (check with: flow items get wi_wk)") {
+		t.Errorf("prompt = %q", p)
+	}
 	wantWakes(t, "hand-in", rec.take(f.svc), "app-lead review stp_df_local_review")
 	f.transition(t, "trn_df_gate")
 	wantWakes(t, "gate", rec.take(f.svc), "app-lead review stp_df_publish_gate")

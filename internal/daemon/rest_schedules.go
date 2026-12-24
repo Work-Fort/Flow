@@ -613,7 +613,7 @@ func (a *scheduleAPI) stream(w http.ResponseWriter, r *http.Request) {
 	_ = rc.Flush()
 
 	send := func() error {
-		wakes, err := store.ListPendingAgentWakes(ctx, agentID, after, time.Now())
+		wakes, err := a.svc.PendingWakes(ctx, agentID, after, time.Now())
 		if err != nil {
 			return err
 		}
