@@ -263,6 +263,17 @@ type CheckReader interface {
 	ListCommitChecks(ctx context.Context, repo, sha string) ([]CommitCheck, error)
 }
 
+// RepoReader is an optional capability implemented by forges (GitHub) that can
+// read a repository at a tag, branch or commit (ref).
+type RepoReader interface {
+	// ListTags returns the names of all tags, in no particular order.
+	ListTags(ctx context.Context, repo string) ([]string, error)
+	// ListFiles returns the names of the files directly in dir ("" is the
+	// root). A missing directory is ErrNotFound.
+	ListFiles(ctx context.Context, repo, ref, dir string) ([]string, error)
+	ReadFile(ctx context.Context, repo, ref, path string) ([]byte, error)
+}
+
 // ReleasePromoter is an optional capability implemented by forges (Combine)
 // that keep which release is live. It makes exactly the saved subject live and
 // returns the revision that made it so. Repeating a call that succeeded returns

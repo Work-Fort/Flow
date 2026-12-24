@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +82,39 @@ type fakeGitHub struct {
 	checks    []domain.CommitCheck
 	checksErr error
 	checkRead int
+
+	// refs are the files of each tag, by path. Tests that read a tag not in
+	// it get ErrNotFound.
+	refs    map[string]map[string]string
+	refsErr error
+	refRead int
+}
+
+func (g *fakeGitHub) ListTags(context.Context, string) ([]string, error) {
+	g.refRead++
+	return slices.Collect(maps.Keys(g.refs)), g.refsErr
+}
+
+func (g *fakeGitHub) ListFiles(_ context.Context, _, ref, dir string) ([]string, error) {
+	files, ok := g.refs[ref]
+	var names []string
+	for p := range files {
+		if d, name := path.Split(p); strings.TrimSuffix(d, "/") == dir {
+			names = append(names, name)
+		}
+	}
+	if !ok || (dir != "" && names == nil) {
+		return nil, domain.ErrNotFound
+	}
+	return names, nil
+}
+
+func (g *fakeGitHub) ReadFile(_ context.Context, _, ref, p string) ([]byte, error) {
+	text, ok := g.refs[ref][p]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return []byte(text), nil
 }
 
 func (g *fakeGitHub) ListCommitChecks(context.Context, string, string) ([]domain.CommitCheck, error) {

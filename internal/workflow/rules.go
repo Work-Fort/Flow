@@ -323,6 +323,7 @@ type ruleRunState struct {
 func (s *Service) runRule(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob) {
 	actx := domain.WithRuleOrigin(ctx, j.origin)
 	st := &ruleRunState{scope: j.scope, source: j.ev.Item}
+	s.addDeployChanges(ctx, j)
 	run := j.run
 	trailing := len(j.rule.Do)
 	for trailing > 0 && j.rule.Do[trailing-1].Optional {
