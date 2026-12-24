@@ -217,7 +217,7 @@ func TestAdapter_StreamWakeEventsLogsUnparsable(t *testing.T) {
 	if strings.Count(out, msg) != 1 {
 		t.Fatalf("want one warning for three bad events, got:\n%s", out)
 	}
-	for _, want := range []string{"WARN", "event=offline_mention", "message_id"} {
+	for _, want := range []string{"WARN", "event=offline_mention", "field messageId"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("warning lacks %q:\n%s", want, out)
 		}
@@ -236,5 +236,38 @@ func TestAdapter_StreamWakeEventsLogsUnparsable(t *testing.T) {
 	stream()
 	if out := logs.String(); strings.Count(out, msg) != 1 || !strings.Contains(out, "suppressed=5") {
 		t.Fatalf("want one warning that counts 5 suppressed, got:\n%s", out)
+	}
+}
+
+func TestParseOfflineMentionErrors(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"message_id":"secret"}`:           "invalid value for int64 field messageId",
+		`{"seq":1.5}`:                       "invalid value for int64 field seq",
+		`{"body":5550100}`:                  "invalid value for string field body",
+		`{"body":"a" secret}`:               "syntax error (line 1:",
+		`{"body":"secret`:                   "invalid JSON",
+		`secret`:                            "syntax error (line 1:1)",
+		`{"sent_at":"secret","target":"a"}`: "sent_at is not an RFC 3339 time",
+	} {
+		_, err := parseOfflineMention([]byte(data))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", data, err, want)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "5550100") {
+			t.Errorf("%s: error quotes the input: %v", data, err)
+		}
+	}
+}
+
+func TestParseOfflineMentionAllFields(t *testing.T) {
+	got, err := parseOfflineMention([]byte(`{"event":"offline_mention","target":"a","target_id":"i","target_type":"agent","resolved_handle":"h","from":"kaz","from_type":"user","channel":"flow","channel_uuid":"u","channel_type":"public","seq":7,"message_id":9,"body":"hi","sent_at":"2026-12-18T10:00:00.5Z","new_field":1}`))
+	want := domain.OfflineMentionEvent{
+		Event: "offline_mention", Target: "a", TargetID: "i", TargetType: "agent", ResolvedHandle: "h", From: "kaz", FromType: "user",
+		Channel: "flow", ChannelUUID: "u", ChannelType: "public", Seq: 7, MessageID: 9, Body: "hi",
+		SentAt: time.Date(2026, 12, 18, 10, 0, 0, 500000000, time.UTC),
+	}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v\nwant %+v", got, err, want)
 	}
 }

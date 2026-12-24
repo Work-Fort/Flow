@@ -5,17 +5,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -53,6 +55,46 @@ func (w *wakeParseWarner) warn(event string, err error) {
 	}
 	log.Warn("sharkfin wake stream: skipped an event that can't be parsed", "event", event, "err", err, "suppressed", w.suppressed)
 	w.last, w.suppressed = now, 0
+}
+
+// safeParseError matches the parts of a ProtoJSON error that don't quote the
+// input: the position and the field.
+var safeParseError = regexp.MustCompile(`(?:syntax error )?\(line \d+:\d+\)(?:: invalid value for \w+ field \w+)?`)
+
+// parseOfflineMention decodes the data of an offline_mention event. seq and
+// message_id may be numbers or strings (#workfort#2019). Its errors never
+// quote the data.
+func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
+	var m sharkfinv1.WakeEvent
+	if err := wire.Unmarshal(data, &m); err != nil {
+		if detail := safeParseError.FindString(err.Error()); detail != "" {
+			return domain.OfflineMentionEvent{}, errors.New(detail)
+		}
+		return domain.OfflineMentionEvent{}, errors.New("invalid JSON")
+	}
+	var sentAt time.Time
+	if m.GetSentAt() != "" {
+		var err error
+		if sentAt, err = time.Parse(time.RFC3339, m.GetSentAt()); err != nil {
+			return domain.OfflineMentionEvent{}, errors.New("sent_at is not an RFC 3339 time")
+		}
+	}
+	return domain.OfflineMentionEvent{
+		Event:          m.GetEvent(),
+		Target:         m.GetTarget(),
+		TargetID:       m.GetTargetId(),
+		TargetType:     m.GetTargetType(),
+		ResolvedHandle: m.GetResolvedHandle(),
+		From:           m.GetFrom(),
+		FromType:       m.GetFromType(),
+		Channel:        m.GetChannel(),
+		ChannelUUID:    m.GetChannelUuid(),
+		ChannelType:    m.GetChannelType(),
+		Seq:            m.GetSeq(),
+		MessageID:      m.GetMessageId(),
+		Body:           m.GetBody(),
+		SentAt:         sentAt,
+	}, nil
 }
 
 // AddReaction adds emoji as a reaction to message seq of channel.
@@ -101,8 +143,8 @@ func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.Offl
 		if event != offlineMentionEvent {
 			return nil
 		}
-		var ev domain.OfflineMentionEvent
-		if err := json.Unmarshal(data, &ev); err != nil {
+		ev, err := parseOfflineMention(data)
+		if err != nil {
 			a.wakeParse.warn(event, err)
 			return nil // a malformed frame must not end the stream
 		}
