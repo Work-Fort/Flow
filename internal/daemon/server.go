@@ -429,6 +429,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		} else {
 			svc = svc.WithTeamDirectory(teams)
 		}
+		if memory, err := hiveinfra.NewMemoryClient(hiveCfg); err != nil {
+			log.Warn("hive agent memory disabled", "err", err)
+		} else {
+			svc = svc.WithAgentMemory(memory)
+		}
 	}
 	if cfg.Nexus != nil {
 		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)

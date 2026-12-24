@@ -51,3 +51,13 @@ type DirectoryProject struct {
 type TeamDirectory interface {
 	ListTeams(ctx context.Context) ([]DirectoryTeam, error)
 }
+
+// AgentMemorySource counts the memory documents an agent has. An error means
+// the numbers are unknown, never zero: it wraps ErrPermissionDenied when Flow
+// may not read them and ErrNotFound when Hive doesn't know the agent or the
+// call.
+type AgentMemorySource interface {
+	// AgentMemory returns how many documents of the agent Flow can read, and
+	// how many more there are that it can't.
+	AgentMemory(ctx context.Context, agentID string) (readable, unreadable int, err error)
+}

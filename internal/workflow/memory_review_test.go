@@ -28,6 +28,21 @@ type fakeReviewDirectory struct {
 	teams      []domain.DirectoryTeam
 	principals []domain.Principal
 	err        error
+	// memory gives an agent's documents; without an entry it has one.
+	memory map[string]fakeMemory
+}
+
+type fakeMemory struct {
+	readable, unreadable int
+	err                  error
+}
+
+func (f *fakeReviewDirectory) AgentMemory(_ context.Context, id string) (int, int, error) {
+	m, ok := f.memory[strings.TrimPrefix(id, "agt_")]
+	if !ok {
+		return 1, 0, nil
+	}
+	return m.readable, m.unreadable, m.err
 }
 
 func (f *fakeReviewDirectory) ListTeams(context.Context) ([]domain.DirectoryTeam, error) {
@@ -87,8 +102,14 @@ type reviewFixture struct {
 
 func newReviewFixture(t *testing.T) *reviewFixture {
 	t.Helper()
-	f := &reviewFixture{store: openHumanStore(t), chat: &noticeChat{}, dir: twoTeams()}
-	f.svc = New(f.store, nil).WithChat(f.chat).WithPrincipals(f.dir).WithTeamDirectory(f.dir)
+	return newReviewFixtureOn(t, openHumanStore(t))
+}
+
+// newReviewFixtureOn uses a store that has the built-in templates.
+func newReviewFixtureOn(t *testing.T, store domain.Store) *reviewFixture {
+	t.Helper()
+	f := &reviewFixture{store: store, chat: &noticeChat{}, dir: twoTeams()}
+	f.svc = New(f.store, nil).WithChat(f.chat).WithPrincipals(f.dir).WithTeamDirectory(f.dir).WithAgentMemory(f.dir)
 	f.svc.rules.delays = []time.Duration{0, 0}
 	if err := f.store.CreateInstance(context.Background(), &domain.WorkflowInstance{
 		ID: "ins_mr", Key: "naps", TemplateID: BuiltinMemoryReviewTemplateID, TemplateVersion: 1, TeamID: "tm_a", Name: "naps", Status: domain.InstanceStatusActive,
@@ -271,6 +292,83 @@ func TestMemoryReview_SweepPostsLateAndMissedItems(t *testing.T) {
 	}
 }
 
+// Only agents that Hive still has, and that have memory, get a review, and the
+// review of a one-shot worker goes to its Lead.
+func TestMemoryReview_OnlyAgentsThatCanReview(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		ctx := context.Background()
+		if err := SeedBuiltinTemplates(ctx, store); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CreateInstance(ctx, &domain.WorkflowInstance{
+			ID: "ins_sdlc", TemplateID: BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1, TeamID: "tm_a", Name: "sdlc", Status: domain.InstanceStatusActive,
+			IntegrationConfigs: []domain.IntegrationConfig{{ID: "ic_sdlc", InstanceID: "ins_sdlc", AdapterType: RuntimeAdapterType,
+				Config: json.RawMessage(`{"worker_identity":["Alpha-Dev","beta-dev"]}`)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f := newReviewFixtureOn(t, store)
+		alpha, beta := &f.dir.teams[0], &f.dir.teams[1]
+		// gone is in the team, but no longer in the principal directory.
+		alpha.Members = append(alpha.Members, member("retired"), member("gone"), member("hidden"))
+		f.dir.principals = append(f.dir.principals, agentPrincipal("retired", false), agentPrincipal("hidden", false))
+		f.dir.memory = map[string]fakeMemory{"retired": {}, "beta-dev": {}, "beta-lead": {}, "hidden": {unreadable: 2}, "gone": {readable: 5}}
+
+		f.reset(napTime, "claude-work")
+		if run := f.run(t); run.Status != domain.RuleRunSucceeded || len(run.Warnings) != 0 {
+			t.Fatalf("run = %+v", run)
+		}
+		items := f.items(t)
+		want := []string{
+			"agent alpha-dev alpha-lead", "agent alpha-lead alpha-lead", "agent hidden hidden",
+			"org the organization alpha-lead", "project alpha alpha-lead", "team alpha alpha-lead", "team beta beta-lead",
+		}
+		if got := slices.Sorted(maps.Keys(items)); !slices.Equal(got, want) {
+			t.Fatalf("items = %q, want %q", got, want)
+		}
+		w := items["agent alpha-dev alpha-lead"]
+		if w.AssignedAgentID != "agt_alpha-lead" || !strings.Contains(w.Description, "--owner agt_alpha-dev") || strings.Contains(w.Description, "your own memory") {
+			t.Errorf("the worker's item is assigned to %q:\n%s", w.AssignedAgentID, w.Description)
+		}
+		if f.posted(w.ID, "alpha-lead") != 1 {
+			t.Error("the Lead was not told about the worker's review")
+		}
+		// Nobody in the team beta has memory, so its own review can start.
+		if open, err := f.svc.OpenBlockers(ctx, items["team "+beta.Slug+" beta-lead"].ID); err != nil || len(open) != 0 {
+			t.Errorf("the team beta is blocked by %v, %v", open, err)
+		}
+		if f.posted(items["team beta beta-lead"].ID, "beta-lead") != 1 {
+			t.Error("the review of the team beta was not posted")
+		}
+	})
+}
+
+// An agent whose memory Hive doesn't show keeps its review, with one warning;
+// an outage fails the run before it makes any item.
+func TestMemoryReview_UnknownMemory(t *testing.T) {
+	f := newReviewFixture(t)
+	f.dir.memory = map[string]fakeMemory{"alpha-dev": {err: domain.ErrPermissionDenied}, "beta-dev": {err: domain.ErrNotFound}}
+	f.reset(napTime, "claude-work")
+	run := f.run(t)
+	if run.Status != domain.RuleRunSucceeded || len(run.Warnings) != 1 || !strings.Contains(run.Warnings[0], "`alpha-dev`, `beta-dev`") ||
+		!strings.Contains(run.Warnings[0], "memory:read") {
+		t.Errorf("run = %+v", run)
+	}
+	if n := len(f.items(t)); n != 8 {
+		t.Errorf("items = %d", n)
+	}
+
+	f = newReviewFixture(t)
+	f.dir.memory = map[string]fakeMemory{"beta-dev": {err: domain.ErrRuntimeUnavailable}}
+	f.reset(napTime, "claude-work")
+	if run := f.run(t); run.Status != domain.RuleRunFailed || !strings.Contains(run.Error, "the agents' memory could not be read") {
+		t.Errorf("run = %+v", run)
+	}
+	if n := len(f.items(t)); n != 0 {
+		t.Errorf("items = %d", n)
+	}
+}
+
 func TestMemoryReview_FailureIsPosted(t *testing.T) {
 	f := newReviewFixture(t)
 	f.dir.err = domain.ErrPermissionDenied
@@ -302,7 +400,7 @@ func TestPlanMemoryReview(t *testing.T) {
 		{ID: "tm_2", Slug: "two", Members: []domain.DirectoryMember{member("helper")}},
 	}
 	plan := func(scope string) (map[string]reviewItem, error) {
-		items, _, err := planMemoryReview("run", parse(scope), teams, people)
+		items, _, err := planMemoryReview("run", parse(scope), teams, people, reviewFacts{})
 		out := map[string]reviewItem{}
 		for _, it := range items {
 			out[it.level+" "+it.owner+" "+it.assignee.Username] = it
@@ -343,7 +441,7 @@ func TestPlanMemoryReview(t *testing.T) {
 			t.Errorf("%s: %v", scope, err)
 		}
 	}
-	if _, _, err := planMemoryReview("run", parse(`{}`), teams, people[1:]); !errors.Is(err, domain.ErrValidation) {
+	if _, _, err := planMemoryReview("run", parse(`{}`), teams, people[1:], reviewFacts{}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("unknown summary owner: %v", err)
 	}
 }

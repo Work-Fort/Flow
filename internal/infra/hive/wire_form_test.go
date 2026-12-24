@@ -27,6 +27,7 @@ var hiveForms = map[string]map[string]string{
 		"/v1/agents/a1/wake": `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false,"retry_after_seconds":0,"error":""}`,
 		"/v1/auto-switch/agents": `{"agents":[{"id":"a1","name":"dev","account":"x","model":"m","switching":false,"off_list":false,
 			"accounts":[{"account":"x","model":"m","usable":true,"reason":"already on it"},{"account":"y","model":"","usable":false,"reason":"no key"}]}]}`,
+		"/v1/memory/review":               `{"level":"agent","owner_id":"a1","owner_name":"","documents":[],"unreadable":0}`,
 		"/v1/auto-switch":                 `{"id":"rol_1"}`,
 		"/v1/account-rollouts/rol_1":      `{"id":"rol_1","state":"running","switched":0,"total":2,"agents":[],"finished_at":null}`,
 		"/v1/directory/principals":        `{"etag":"e","principals":[{"kind":"user","principal":"s","username":"kaz","display_name":"","teams":[],"is_lead":false}]}`,
@@ -42,6 +43,7 @@ var hiveForms = map[string]map[string]string{
 		"/v1/agents/a1/wake":      `{"status":"waking","agent_id":"a1","nexus_vm_id":"vm1","recreated":false}`,
 		"/v1/auto-switch/agents": `{"agents":[{"id":"a1","name":"dev","account":"x","model":"m",
 			"accounts":[{"account":"x","model":"m","usable":true,"reason":"already on it"},{"account":"y","usable":false,"reason":"no key"}]}]}`,
+		"/v1/memory/review":               `{"level":"agent","owner_id":"a1"}`,
 		"/v1/auto-switch":                 `{"id":"rol_1"}`,
 		"/v1/account-rollouts/rol_1":      `{"id":"rol_1","state":"running","total":2}`,
 		"/v1/directory/principals":        `{"etag":"e","principals":[{"kind":"user","principal":"s","username":"kaz"}]}`,
@@ -93,6 +95,9 @@ func TestHive_BothForms(t *testing.T) {
 		add(sw.ListAutoSwitchAgents(ctx))
 		dir, _ := NewDirectory(cfg)
 		add(dir.ListPrincipals(ctx))
+		mem, _ := NewMemoryClient(cfg)
+		readable, unreadable, err := mem.AgentMemory(ctx, "a1")
+		add([2]int{readable, unreadable}, err)
 		cand, _ := NewCandidateClient(cfg)
 		set, err := cand.ResolveCandidates(ctx, domain.CandidateRequest{Agent: "a1"})
 		if err == nil {

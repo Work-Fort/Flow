@@ -991,15 +991,19 @@ instances:
 ```
 
 The run creates one item per reviewer, from Hive's directory of teams (`GET /v1/directory/teams`) and principals at that
-moment. Flow needs `team:read` in Hive for it. Each level is `blocked_by` the one below:
+moment. Flow needs `team:read` in Hive for it, and `memory:read` to see which agents have memory. Each level is
+`blocked_by` the one below:
 
 | Level | Items | Assignee | Blocked by |
 |---|---|---|---|
-| `agent` | one per agent in the scope | the agent | – |
+| `agent` | one per agent in the scope that has memory | the agent; for a one-shot worker its Lead, else `summary_owner` | – |
 | `team` | one per team | its agent in `team_owners`, else `summary_owner` if it is a member of the team, else the team's only Lead, else `summary_owner` | all agents of the team |
 | `project` | one per project | the team's only Lead, or the one with the project's name (`app-lead` for `app`), else `summary_owner` | the `team` item of the team that owns it |
 | `org` | one | `summary_owner` | all projects, and the `team` items of teams without projects |
 
+- An agent without a memory document (`GET /v1/memory/review`) gets no item, nor does a team member that Hive's principal
+  directory lacks. If Hive refuses to show an agent's memory, the agent gets its item and the run a warning.
+- One-shot workers are the names in `worker_identity` and `routing_agent` of any instance's `runtime` config.
 - When an item is ready, Flow posts it once in the channel and mentions its assignee, which wakes a sleeping agent. No
   worker is started.
 - The assignee finishes with the transition `done` and a `--report` that has the counts, such as
