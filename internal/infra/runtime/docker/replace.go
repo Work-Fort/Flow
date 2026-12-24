@@ -5,9 +5,6 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -57,33 +54,6 @@ func (d *Driver) AgentContainerState(ctx context.Context, agentID string) (domai
 		return domain.AgentContainerRunning, nil
 	}
 	return domain.AgentContainerStopped, nil
-}
-
-// agentFingerprint identifies what spec's container is created from: the
-// request to the engine (image, env, mounts, limits, account), the image that
-// its name stands for now, the provider's generation, which changes with its key,
-// and the network settings without passwords. Of the secret files only the paths count, never the contents.
-func (d *Driver) agentFingerprint(spec domain.AgentContainerSpec, imageID string) (string, error) {
-	in := struct {
-		Body               createContainerBody
-		ImageID            string
-		ProviderID         string
-		ProviderGeneration int64
-		Network            string
-		SecretPaths        []string
-	}{Network: spec.NetworkSettings, Body: d.agentBody(spec), ImageID: imageID, ProviderID: spec.AgentProviderID, ProviderGeneration: spec.AgentProviderGeneration}
-	for _, f := range spec.Secrets {
-		in.SecretPaths = append(in.SecretPaths, f.Path)
-	}
-	if d.cfg.ModelCredentialsFile != "" {
-		in.SecretPaths = append(in.SecretPaths, d.cfg.ModelCredentialsPath)
-	}
-	b, err := json.Marshal(in)
-	if err != nil {
-		return "", fmt.Errorf("fingerprint of agent %s: %w", spec.AgentID, err)
-	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // checkChosenAgent checks one of the containers chosen for base's agent.

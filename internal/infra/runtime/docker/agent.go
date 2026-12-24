@@ -3,6 +3,9 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -366,6 +369,28 @@ func (d *Driver) agentBody(spec domain.AgentContainerSpec) createContainerBody {
 	body := d.baseBody(base, spec.Image, d.workerEnv(spec.Env), mounts, labels)
 	body.HostConfig.RestartPolicy = &restartPolicy{Name: spec.RestartPolicy}
 	return body
+}
+
+// agentFingerprint identifies what spec's container is created from: the
+// request to the engine (image, env, mounts, limits, account), the image that
+// its name stands for now, the provider's generation, which changes with its key,
+// and the network settings without passwords. Of the secret files only the paths count, never the contents.
+func (d *Driver) agentFingerprint(spec domain.AgentContainerSpec, imageID string) (string, error) {
+	body, err := json.Marshal(d.agentBody(spec))
+	if err != nil {
+		return "", fmt.Errorf("fingerprint of agent %s: %w", spec.AgentID, err)
+	}
+	var secretPaths []string
+	for _, f := range spec.Secrets {
+		secretPaths = append(secretPaths, f.Path)
+	}
+	if d.cfg.ModelCredentialsFile != "" {
+		secretPaths = append(secretPaths, d.cfg.ModelCredentialsPath)
+	}
+	// Quoted, so that no two inputs look the same.
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %d %q %q",
+		body, imageID, spec.AgentProviderID, spec.AgentProviderGeneration, spec.NetworkSettings, secretPaths))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // StopAgent implements domain.AgentRuntime. The container, its keys and its
