@@ -102,7 +102,11 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		case "ready":
 			n = &githubNotice{wake: true, text: fmt.Sprintf("🚀 %s of %s is ready: its release workflow finished.", label, link)}
 		case "failed":
-			n = &githubNotice{wake: true, text: fmt.Sprintf("❌ %s of %s failed.", label, link)}
+			text := fmt.Sprintf("❌ %s of %s failed.", label, link)
+			if ev.Tag == "" {
+				text = untaggedReleaseFailure(ev, link)
+			}
+			n = &githubNotice{wake: true, text: text}
 			var records []githubEventRecord
 			if records, err = s.handledGitHubEvents(ctx, inst.ID); err == nil {
 				n.noticed = releaseFailureNoticed(records, newGitHubEventRecord("", ev, false))
@@ -116,6 +120,19 @@ func (s *Service) routeGitHubEvent(ctx context.Context, inst *domain.WorkflowIns
 		n.key = "github:" + ev.ID
 	}
 	return n, nil
+}
+
+// untaggedReleaseFailure names the workflow and commit of a failed release
+// that has no tag, as far as the event has them.
+func untaggedReleaseFailure(ev *domain.UpstreamEvent, link string) string {
+	what, on := "A release workflow", ""
+	if cleanText(ev.Title, 100) != "" {
+		what = mdCode(ev.Title, 100)
+	}
+	if sha := cleanSHA(ev.CommitSHA); sha != "" {
+		on = " on `" + sha + "`"
+	}
+	return fmt.Sprintf("❌ %s failed%s in %s, before it created a tag.", what, on, link)
 }
 
 // onIssueOpened creates a triage item for issues from the team. For anyone

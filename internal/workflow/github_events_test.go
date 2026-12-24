@@ -283,7 +283,11 @@ func TestGitHubEvents_Routing(t *testing.T) {
 		{"changes requested", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "changes_requested", Number: 8, AuthorAssociation: "COLLABORATOR", Actor: "kaz"}, "Changes requested", true},
 		{"changes requested by outsider", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "changes_requested", Number: 8, AuthorAssociation: "NONE"}, "", false},
 		{"approved", `{}`, domain.UpstreamEvent{Type: "review", Action: "submitted", Result: "approved", Number: 8, AuthorAssociation: "MEMBER"}, "", false},
-		{"release failed", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Tag: "v1.2.0"}, "`v1.2.0`", true},
+		{"release failed", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Tag: "v1.2.0", Title: "Release", CommitSHA: headSHA}, "❌ Release `v1.2.0` of [org/pub](https://github.com/org/pub/releases) failed.", true},
+		{"release failed without a tag", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Title: "Release", CommitSHA: "c565dfd0123456789", URL: "https://github.com/org/pub/actions/runs/1"}, "❌ `Release` failed on `c565dfd` in [org/pub](https://github.com/org/pub/actions/runs/1), before it created a tag.", true},
+		{"release failed without a tag or commit", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", Title: "Release"}, "❌ `Release` failed in [org/pub](https://github.com/org/pub/releases), before it created a tag.", true},
+		{"release failed without a tag or workflow name", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed", CommitSHA: "c565dfd0123456789"}, "❌ A release workflow failed on `c565dfd` in [org/pub](https://github.com/org/pub/releases), before it created a tag.", true},
+		{"release failed without any details", `{}`, domain.UpstreamEvent{Type: "release", Action: "failed"}, "❌ A release workflow failed in [org/pub](https://github.com/org/pub/releases), before it created a tag.", true},
 		{"release ready", `{}`, domain.UpstreamEvent{Type: "release", Action: "ready", Tag: "v1.2.0"}, "`v1.2.0` of [org/pub](https://github.com/org/pub/releases) is ready: its release workflow finished.", true},
 		{"release published", `{}`, domain.UpstreamEvent{Type: "release", Action: "published", Tag: "v1.2.0"}, "", false},
 		{"unknown type", `{}`, domain.UpstreamEvent{Type: "push", Action: "pushed"}, "", false},
@@ -511,7 +515,7 @@ func TestGitHubEvents_FailedReleaseIsPostedOnce(t *testing.T) {
 		return domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", Title: title, CommitSHA: "c1", Branch: "master"}
 	}
 	with := func(e domain.UpstreamEvent, f func(*domain.UpstreamEvent)) domain.UpstreamEvent { f(&e); return e }
-	const releaseMsg, ciMsg = "Release of [org/pub]", "CI failed"
+	const releaseMsg, ciMsg = "before it created a tag", "CI failed"
 	cases := []struct {
 		name   string
 		events []domain.UpstreamEvent
@@ -570,7 +574,7 @@ func TestGitHubEvents_FailedReleaseReachesEveryChannel(t *testing.T) {
 
 	f = newEventsFixture(t, eventsGitHubConfig, `{}`)
 	f.chat.postErr = func(n domain.ChatNotice) error {
-		if strings.Contains(n.Content, "Release of") {
+		if strings.Contains(n.Content, "before it created a tag") {
 			return fmt.Errorf("%w: rejected", domain.ErrValidation)
 		}
 		return nil
