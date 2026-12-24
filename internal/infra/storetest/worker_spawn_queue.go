@@ -117,35 +117,36 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 func RunExcludedCandidates(t *testing.T, open func(t *testing.T) domain.Store) {
 	s, ctx, now := open(t), context.Background(), time.Now().UTC()
 	q := &domain.QueuedSpawn{WorkItemID: "wi", InstanceID: "ins", Token: "t", QueuedAt: now, NextRetryAt: now,
-		WaitingFor: domain.SpawnWaitBudget, KeepWorkspace: true, ExcludedCandidates: []string{"acct-a:m", "acct-b:m"}, SignInShares: domain.SignInShares{"auth/a": {}}}
+		WaitingFor: domain.SpawnWaitBudget, KeepWorkspace: true, ExcludedCandidates: []string{"acct-a:m", "acct-b:m"}, SignInShares: domain.SignInShares{"auth/a": {}}, ReadmittedCandidates: 1}
 	if err := s.PutQueuedSpawn(ctx, q); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetQueuedSpawn(ctx, "wi")
-	if err != nil || !slices.Equal(got.ExcludedCandidates, q.ExcludedCandidates) || !sameSignIns(got.SignInShares, q.SignInShares) || got.WaitingFor != domain.SpawnWaitBudget || !got.KeepWorkspace {
+	if err != nil || !slices.Equal(got.ExcludedCandidates, q.ExcludedCandidates) || !sameSignIns(got.SignInShares, q.SignInShares) || got.WaitingFor != domain.SpawnWaitBudget || !got.KeepWorkspace || got.ReadmittedCandidates != 1 {
 		t.Fatalf("after put = %+v, %v", got, err)
 	}
 	got.ExcludedCandidates = append(got.ExcludedCandidates, "acct-c:m")
 	got.SignInShares = got.SignInShares.With("b", now)
+	got.ReadmittedCandidates = 2
 	if err := s.UpdateQueuedSpawn(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.ListQueuedSpawns(ctx)
-	if err != nil || len(list) != 1 || !slices.Equal(list[0].ExcludedCandidates, []string{"acct-a:m", "acct-b:m", "acct-c:m"}) || !sameSignIns(list[0].SignInShares, domain.SignInShares{"auth/a": {}, "b": now}) {
+	if err != nil || len(list) != 1 || !slices.Equal(list[0].ExcludedCandidates, []string{"acct-a:m", "acct-b:m", "acct-c:m"}) || !sameSignIns(list[0].SignInShares, domain.SignInShares{"auth/a": {}, "b": now}) || list[0].ReadmittedCandidates != 2 {
 		t.Fatalf("after update = %+v, %v", list, err)
 	}
-	got.ExcludedCandidates, got.SignInShares = nil, nil
+	got.ExcludedCandidates, got.SignInShares, got.ReadmittedCandidates = nil, nil, 0
 	if err := s.UpdateQueuedSpawn(ctx, got); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetQueuedSpawn(ctx, "wi"); err != nil || len(got.ExcludedCandidates)+len(got.SignInShares) != 0 {
+	if got, err := s.GetQueuedSpawn(ctx, "wi"); err != nil || len(got.ExcludedCandidates)+len(got.SignInShares)+got.ReadmittedCandidates != 0 {
 		t.Fatalf("after clearing = %+v, %v", got, err)
 	}
 	// A record put without exclusions has none.
 	if err := s.PutQueuedSpawn(ctx, &domain.QueuedSpawn{WorkItemID: "wi2", InstanceID: "ins", Token: "t", QueuedAt: now, NextRetryAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.GetQueuedSpawn(ctx, "wi2"); err != nil || len(got.ExcludedCandidates)+len(got.SignInShares) != 0 {
+	if got, err := s.GetQueuedSpawn(ctx, "wi2"); err != nil || len(got.ExcludedCandidates)+len(got.SignInShares)+got.ReadmittedCandidates != 0 {
 		t.Fatalf("plain record = %+v, %v", got, err)
 	}
 }

@@ -620,8 +620,11 @@ type QueuedSpawn struct {
 	// KeepWorkspace makes the worker continue in the item's old workspace.
 	KeepWorkspace bool
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for
-	// the item; they are skipped until a budget wait expires.
+	// the item; they are skipped until a budget wait expires, or until they have
+	// quota again when an image wait is rechecked.
 	ExcludedCandidates []string
+	// ReadmittedCandidates is WorkerSpec.ReadmittedCandidates.
+	ReadmittedCandidates int
 	// SignInShares are the accounts that need a sign-in. Unlike
 	// ExcludedCandidates they outlast a budget wait.
 	SignInShares SignInShares

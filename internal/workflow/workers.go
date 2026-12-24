@@ -479,7 +479,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
 		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
-		ExcludedCandidates: spec.ExcludedCandidates, SignInShares: spec.SignInShares,
+		ExcludedCandidates: spec.ExcludedCandidates, ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
 		q.Nodes = []string{node}

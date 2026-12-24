@@ -378,7 +378,9 @@ and the instance's `tool_set` from the `runtime` config (such as `"dev"`). Witho
   considers them again. If the rest have no quota, the item waits for quota, but at most 15 minutes at a time.
 - No image fits any candidate that is left: the item waits (`waiting_for_image`) with one notice that names every
   runtime without an image, such as `no adjutant-native or claude-acp image for tool set dev`. It never starts on the usual image, which could not serve the runtime. Flow asks again every 15 minutes, or
-  at once on `flow items worker restart`, which keeps a kept workspace.
+  at once on `flow items worker restart`, which keeps a kept workspace. Every 15 minutes it also asks Allot about the
+  candidates that used up their quota for the item: the start may go to those that have quota again. They still count
+  towards the 8 failovers in a row below, and `worker_spawned` gives their number as `readmitted_candidates`.
 - Hive does not answer this request, or with another error: the worker starts on the usual image, and `worker_spawned`
   records the reason as `image_fallback`.
 - `image_by_runtime` in the `runtime` config and `--nexus-vm-image-by-runtime` no longer have any effect. Add their

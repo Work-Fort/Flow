@@ -180,10 +180,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 	if agent == "" {
 		return spec, nil
 	}
-	r := s.workers.defaults.Routing
-	_, model, _ := itemAgentOverride(item.Fields)
-	model = cmp.Or(model, strings.TrimSpace(cfg.AgentModel))
-	set, err := r.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
+	set, err := s.routingCandidates(ctx, cfg, item, agent)
 	if errors.Is(err, domain.ErrNotFound) {
 		log.Warn("routing: Hive does not know the agent; the worker starts without routing", "work_item", item.ID, "agent", agent, "err", err)
 		return spec, nil
@@ -288,6 +285,49 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		spec.ExcludedCandidates = slices.Concat(spec.ExcludedCandidates, skipped)
 		return s.applyCandidate(spec, cfg, set.Candidates, winner, grants[winner.ID], route), nil
 	}
+}
+
+// routingCandidates asks Hive for the candidates of an item's agent.
+func (s *Service) routingCandidates(ctx context.Context, cfg runtimeInstanceConfig, item *domain.WorkItem, agent string) (*domain.CandidateSet, error) {
+	_, model, _ := itemAgentOverride(item.Fields)
+	model = cmp.Or(model, strings.TrimSpace(cfg.AgentModel))
+	return s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
+}
+
+// readmitCandidates drops from q's excluded candidates those that have quota
+// again, so that a start waiting for an image can go to them instead. They
+// still count as failovers. Unless Allot says that a candidate has quota, it
+// stays excluded.
+func (s *Service) readmitCandidates(ctx context.Context, q *domain.QueuedSpawn, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) {
+	if len(q.ExcludedCandidates) == 0 {
+		return
+	}
+	agent := s.routingAgent(cfg, inst, item)
+	if agent == "" {
+		return
+	}
+	set, err := s.routingCandidates(ctx, cfg, item, agent)
+	if err != nil {
+		return // routeSpec, which asks again, reports it
+	}
+	project := s.projectName(ctx, inst)
+	var left []string
+	for _, id := range q.ExcludedCandidates {
+		i := slices.IndexFunc(set.Candidates, func(c domain.RoutingCandidate) bool { return c.ID == id })
+		if i < 0 {
+			left = append(left, id)
+			continue
+		}
+		// Asked one by one, as Allot names only its first choice.
+		_, route, err := s.selectCandidate(ctx, set, set.Candidates[i:i+1], project, item.Priority, item.ID)
+		if err != nil || route.Verdict == domain.VerdictFailOpen {
+			left = append(left, id)
+			continue
+		}
+		log.Info("routing: candidate has quota again", "work_item", item.ID, "candidate", id)
+	}
+	q.ReadmittedCandidates += len(q.ExcludedCandidates) - len(left)
+	q.ExcludedCandidates = left
 }
 
 // quotaExcluded returns the excluded candidates of spec that ran out of quota.
@@ -544,6 +584,9 @@ func routingAudit(spec domain.WorkerSpec) map[string]any {
 	if len(spec.ExcludedCandidates) > 0 {
 		out["excluded_candidates"] = spec.ExcludedCandidates
 	}
+	if spec.ReadmittedCandidates > 0 {
+		out["readmitted_candidates"] = spec.ReadmittedCandidates
+	}
 	if len(r.NoImage) > 0 {
 		reasons := map[string]string{}
 		for _, id := range r.NoImage {
@@ -573,6 +616,8 @@ type spawnedRoute struct {
 	// ExcludedReasons gives another reason for.
 	Excluded        []string          `json:"excluded_candidates"`
 	ExcludedReasons map[string]string `json:"excluded_reasons"`
+	// Readmitted is domain.WorkerSpec.ReadmittedCandidates.
+	Readmitted int `json:"readmitted_candidates"`
 	// CredentialShare is the folder of an account that Flow delivers from the
 	// parent share or the keeper's folder; see domain.SignInShares.
 	CredentialShare string              `json:"credential_share"`
@@ -603,16 +648,16 @@ func (s *Service) routingNotPossible(ctx context.Context, inst *domain.WorkflowI
 	s.spawnFailed(ctx, inst, spec, transitionID, err)
 }
 
-// noteBudgetWait makes a queued start wait for quota. excluded are the
-// candidates its routing skipped.
-func (s *Service) noteBudgetWait(ctx context.Context, q *domain.QueuedSpawn, budget *budgetWaitError, excluded []string) {
+// noteBudgetWait makes a queued start wait for quota. base holds the candidates
+// its routing skipped.
+func (s *Service) noteBudgetWait(ctx context.Context, q *domain.QueuedSpawn, budget *budgetWaitError, base domain.WorkerSpec) {
 	ctx = context.WithoutCancel(ctx)
 	if q.WaitingFor != domain.SpawnWaitBudget {
 		q.Notified = false // an earlier notice was about something else
 	}
 	q.WaitingFor, q.LastError = domain.SpawnWaitBudget, budget.Error()
 	q.NextRetryAt = budget.retryAt(s.workers.now())
-	q.ExcludedCandidates = excluded
+	q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 	log.Info("worker start waits for model quota", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "reason", q.LastError)
 	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
 		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
@@ -622,15 +667,15 @@ func (s *Service) noteBudgetWait(ctx context.Context, q *domain.QueuedSpawn, bud
 }
 
 // noteImageWait makes a queued start wait until Hive has an image for it.
-// excluded are the candidates its routing skipped.
-func (s *Service) noteImageWait(ctx context.Context, q *domain.QueuedSpawn, reason string, excluded []string) {
+// base holds the candidates its routing skipped.
+func (s *Service) noteImageWait(ctx context.Context, q *domain.QueuedSpawn, reason string, base domain.WorkerSpec) {
 	ctx = context.WithoutCancel(ctx)
 	if q.WaitingFor != domain.SpawnWaitImage || q.LastError != reason {
 		q.Notified = false // an earlier notice was about something else
 	}
 	q.WaitingFor, q.LastError = domain.SpawnWaitImage, reason
 	q.NextRetryAt = s.workers.now().Add(imageRecheckInterval).UTC()
-	q.ExcludedCandidates = excluded
+	q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 	log.Info("worker start waits for an image", "work_item", q.WorkItemID, "next_retry_at", q.NextRetryAt, "reason", q.LastError)
 	if err := s.store.UpdateQueuedSpawn(ctx, q); err != nil {
 		log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
@@ -678,7 +723,7 @@ func (s *Service) noteRefusedAccount(ctx context.Context, inst *domain.WorkflowI
 func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, typ domain.AuditEventType, p deathPayload, route spawnedRoute) {
 	spec := s.workerSpec(cfg, inst, item, nil)
 	spec.KeepWorkspace = s.workers.releaser != nil
-	spec.ExcludedCandidates = route.Excluded
+	spec.ExcludedCandidates, spec.ReadmittedCandidates = route.Excluded, route.Readmitted
 	var rejectedAt time.Time
 	if s.accountLauncher() != nil { // it can tell whether the token was renewed since
 		rejectedAt = s.workers.now().UTC()
@@ -716,10 +761,10 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 	}
 	spec := s.workerSpec(cfg, inst, item, nil)
 	spec.KeepWorkspace = true
-	spec.ExcludedCandidates, spec.SignInShares = excluded, route.SignInShares
+	spec.ExcludedCandidates, spec.ReadmittedCandidates, spec.SignInShares = excluded, route.Readmitted, route.SignInShares
 	var cause error
-	if len(excluded) >= maxRoutingFailovers {
-		cause = &budgetWaitError{reason: fmt.Sprintf("no model quota left: %d routing candidates in a row used up their quota", len(excluded))}
+	if failovers := len(excluded) + route.Readmitted; failovers >= maxRoutingFailovers {
+		cause = &budgetWaitError{reason: fmt.Sprintf("no model quota left: routing candidates used up their quota %d times in a row", failovers)}
 	}
 
 	// Queue the start first: from then on nothing removes the workspace, even

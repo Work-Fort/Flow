@@ -205,7 +205,7 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 // from the work item and its instance.
 func copyRequest(spec *domain.WorkerSpec, from domain.WorkerSpec) {
 	spec.KeepWorkspace, spec.WorkspaceNode = from.KeepWorkspace, from.WorkspaceNode
-	spec.ExcludedCandidates, spec.SignInShares = from.ExcludedCandidates, from.SignInShares
+	spec.ExcludedCandidates, spec.ReadmittedCandidates, spec.SignInShares = from.ExcludedCandidates, from.ReadmittedCandidates, from.SignInShares
 }
 
 // accountRequest returns the Hive agent and model to ask accounts for. The
