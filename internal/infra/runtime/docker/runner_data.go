@@ -20,11 +20,16 @@ import (
 // secret: it is never a share, and no wake spec can name it.
 const (
 	runnerDataMount = "/state"
-	// labelRunnerData marks these volumes; labelAgent says whose they are.
+	// runnerStateMount is where runners with a user of their own keep their
+	// data, out of reach of the agent's tools. On its first start such a runner
+	// copies what it needs from runnerDataMount.
+	runnerStateMount = "/var/lib/adjutant/state"
+	// labelRunnerData marks both kinds of volume; labelAgent says whose they are.
 	labelRunnerData = "dev.workfort.runner-data"
 	// runnerDataMode lets other users of the container pass through and not
-	// list: newer runners have a user of their own, with a folder in there.
-	runnerDataMode = 0o711
+	// list: newer runners have a user of their own.
+	runnerDataMode  = 0o711
+	runnerStateMode = 0o700
 	// removeFilesLimit bounds the removal of old sign-in copies.
 	removeFilesLimit = time.Minute
 )
@@ -32,18 +37,23 @@ const (
 // runnerDataVolume names the volume. "-state" is the one at the workspace.
 func runnerDataVolume(agentID string) string { return agentContainerName(agentID) + "-runner" }
 
-// runnerDataDirs are the directories that must belong to the image's user: the
-// volume's root, and the vendors' folders in it, which the engine would
+// runnerStateVolume names the volume at runnerStateMount. It does not end in
+// "-state", because "<agent>-runner-state" is the workspace of an agent called
+// "<agent>-runner".
+func runnerStateVolume(agentID string) string { return agentContainerName(agentID) + "-runner-private" }
+
+// runnerDataDirs are the directories whose owner Flow sets: the roots of both
+// volumes, and the vendors' folders in runnerDataMount, which the engine would
 // otherwise make root's when it mounts a sign-in provider's volume there.
 //
-// Images that start as root run the agent as a user that Flow does not know.
-// Theirs stay as they are: the engine gives a new volume the owner and content
-// of the image's own folder.
+// uid is 0 if the image's user is a name that Flow cannot resolve. The folders
+// in runnerDataMount then stay as they are: the engine gives a new volume the
+// owner and content of the image's own folder.
 func runnerDataDirs(uid int) []string {
 	if uid == 0 {
-		return nil
+		return []string{runnerStateMount}
 	}
-	dirs := []string{runnerDataMount}
+	dirs := []string{runnerStateMount, runnerDataMount}
 	for _, k := range []domain.AgentProviderKind{domain.AgentProviderClaude, domain.AgentProviderAntigravity, domain.AgentProviderGitHubCopilot} {
 		if si, ok := k.SignIn(); ok {
 			dirs = append(dirs, si.Mount)

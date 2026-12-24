@@ -295,13 +295,15 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	keyCalls := peer.keyCalls
 	peer.mu.Unlock()
 	for spec, want := range map[string]string{
-		`{"runs_as":"hive"}`:                                   "runs_as",
-		`{"state_drive":"hive-data"}`:                          "hive-data",
-		`{"secrets_drive":"hive-data"}`:                        "hive-data",
-		`{"shares":["hive-data"]}`:                             "hive-data",
-		`{"shares":["workfort-agent-other-runner"]}`:           "workfort-agent-other-runner",
-		`{"state_drive":"workfort-agent-other-runner"}`:        "workfort-agent-other-runner",
-		`{"secrets_drive":"workfort-agent-onboarding-runner"}`: "workfort-agent-onboarding-runner",
+		`{"runs_as":"hive"}`:                                         "runs_as",
+		`{"state_drive":"hive-data"}`:                                "hive-data",
+		`{"secrets_drive":"hive-data"}`:                              "hive-data",
+		`{"shares":["hive-data"]}`:                                   "hive-data",
+		`{"shares":["workfort-agent-other-runner-private"]}`:         "workfort-agent-other-runner-private",
+		`{"state_drive":"workfort-agent-onboarding-runner-private"}`: "workfort-agent-onboarding-runner-private",
+		`{"shares":["workfort-agent-other-runner"]}`:                 "workfort-agent-other-runner",
+		`{"state_drive":"workfort-agent-other-runner"}`:              "workfort-agent-other-runner",
+		`{"secrets_drive":"workfort-agent-onboarding-runner"}`:       "workfort-agent-onboarding-runner",
 	} {
 		if out := start(http.StatusUnprocessableEntity, "onboarding", `{"agent_id":"onboarding","wake_spec":`+spec+`}`); out.Status != "not_wakeable" || !strings.Contains(out.Error, want) {
 			t.Errorf("%s: %+v", spec, out)
@@ -336,7 +338,8 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	for _, m := range c.Host.Mounts {
 		mounts[m.Target] = m.Source
 	}
-	if mounts["/workspace"] != "workfort-agent-onboarding-state" || mounts["/state"] != "workfort-agent-onboarding-runner" {
+	if mounts["/workspace"] != "workfort-agent-onboarding-state" || mounts["/state"] != "workfort-agent-onboarding-runner" ||
+		mounts["/var/lib/adjutant/state"] != "workfort-agent-onboarding-runner-private" {
 		t.Errorf("mounts = %v", mounts)
 	}
 	if c.files["/run/workfort/keys/hive"] != "peer-worker-key" || c.files["/run/workfort/model/credentials"] != `{"model":"key"}` {

@@ -136,17 +136,17 @@ type agentVolume struct {
 	builtIn bool
 }
 
-// agentVolumes lists the volumes that spec names, and the runner's.
+// agentVolumes lists the volumes that spec names, and the runner's two.
 func agentVolumes(spec domain.AgentContainerSpec) []agentVolume {
 	own := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
 	vols := []agentVolume{{use: "state volume", name: spec.StateVolume, labels: own, owner: labelAgent}}
 	if spec.SecretsVolume != "" {
 		vols = append(vols, agentVolume{use: "secrets volume", name: spec.SecretsVolume, labels: own, owner: labelAgent})
 	}
-	vols = append(vols, agentVolume{
-		use: "runner data volume", name: runnerDataVolume(spec.AgentID), owner: labelAgent, builtIn: true,
-		labels: map[string]string{labelLocal: "1", labelAgent: spec.AgentID, labelRunnerData: "1"},
-	})
+	runner := map[string]string{labelLocal: "1", labelAgent: spec.AgentID, labelRunnerData: "1"}
+	vols = append(vols,
+		agentVolume{use: "runner data volume", name: runnerDataVolume(spec.AgentID), labels: runner, owner: labelAgent, builtIn: true},
+		agentVolume{use: "runner state volume", name: runnerStateVolume(spec.AgentID), labels: runner, owner: labelAgent, builtIn: true})
 	for _, s := range spec.Shares {
 		vols = append(vols, agentVolume{use: "share", name: s, labels: map[string]string{labelLocal: "1", labelShare: "1"}, owner: labelShare})
 	}
@@ -252,7 +252,8 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 
 	labels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
 	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount},
-		{Type: "volume", Source: runnerDataVolume(spec.AgentID), Target: runnerDataMount}}
+		{Type: "volume", Source: runnerDataVolume(spec.AgentID), Target: runnerDataMount},
+		{Type: "volume", Source: runnerStateVolume(spec.AgentID), Target: runnerStateMount}}
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
