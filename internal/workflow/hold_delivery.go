@@ -478,7 +478,8 @@ func (s *Service) lockHoldVM(ctx context.Context, vmID string) (unlock func(), e
 // holdNexusVM holds a hold's VM in Nexus and records the answer. A release
 // that came before the answer could not release the VM, as it knew no Nexus
 // generation, so the VM is released here instead. The store decides which of
-// the two it is: a released hold takes no delivery update.
+// the two it is: a released hold takes no delivery update, so the generation
+// it was released with, if any, is the one ReleaseHold releases.
 func (s *Service) holdNexusVM(h *domain.Hold, vmID, attempt string) {
 	unlock, err := s.lockHoldVM(context.Background(), vmID)
 	if err != nil {
@@ -513,6 +514,9 @@ func (s *Service) holdNexusVM(h *domain.Hold, vmID, attempt string) {
 		s.notifyHold(updated)
 	case errors.As(err, &conflict) && conflict.Code == domain.HoldConflictAlreadyReleased:
 		released := *conflict.Hold
+		if g := released.VM.VMGeneration; released.AttemptID == attempt && g != nil && d.VMGeneration != nil && *g == *d.VMGeneration {
+			return // a Nexus event had recorded the generation, so ReleaseHold releases the VM
+		}
 		released.AttemptID, released.VM = attempt, d
 		if err := s.releaseLockedNexusVM(ctx, &released, vmID); err != nil {
 			log.Warn("hold: release nexus VM hold", "hold", h.ID, "vm", vmID, "err", err)

@@ -113,6 +113,28 @@ func TestHold_ReleasedWhileNexusHoldInFlight(t *testing.T) {
 	})
 }
 
+// A VM paused by Nexus tells Flow the Nexus generation before the hold
+// request is answered. A release in between knows what to release, so the late
+// answer must not release the VM a second time.
+func TestHold_ReleasedAfterPauseWhileNexusHoldInFlight(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		svc, vm := newSlowHoldService(t, store)
+		h := holdWorker(t, svc, "wi_wk")
+		vm.wantAsked(t, h)
+		paused, err := svc.NexusHoldEvent(context.Background(), "vm-1", "paused", &nexusv1.VmHold{Held: true, Generation: 1, HoldId: h.ID})
+		if err != nil || paused.State != domain.HoldPausedUnconfirmed {
+			t.Fatalf("paused event: %+v %v", paused, err)
+		}
+		releaseHold(t, svc, h)
+		vm.answer <- struct{}{}
+		waitUntil(t, "the VM to be released", func() bool { held, _, _ := vm.state(); return !held })
+		time.Sleep(50 * time.Millisecond) // give a second release a chance to show
+		if _, _, n := vm.state(); n != 1 {
+			t.Fatalf("nexus releases = %d, want 1", n)
+		}
+	})
+}
+
 // A new hold placed while the released one still waits for Nexus keeps the VM
 // held: the late release only ends the old Nexus hold.
 func TestHold_NextHoldSurvivesLateRelease(t *testing.T) {
