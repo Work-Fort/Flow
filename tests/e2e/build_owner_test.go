@@ -148,19 +148,20 @@ func TestBuildOwner(t *testing.T) {
 		})
 		return doc
 	}
-	// audited checks that event was recorded since the last look. The API does
-	// not show payloads; a unit test checks the owner in them.
+	// audited says whether event was recorded since it last said so. The API
+	// does not show payloads; a unit test checks the owner in them.
 	seen := map[string]int{}
-	audited := func(event string) {
+	audited := func(event string) bool {
 		t.Helper()
 		var out struct {
 			Events []any `json:"events"`
 		}
 		expect(t, dev, http.StatusOK, "GET", "/v1/audit?workflow_id="+inst+"&event_type="+event, nil, &out)
 		if len(out.Events) <= seen[event] {
-			t.Errorf("no new %s event", event)
+			return false
 		}
 		seen[event] = len(out.Events)
+		return true
 	}
 	type job struct {
 		Owner string `json:"owner"`
@@ -172,7 +173,9 @@ func TestBuildOwner(t *testing.T) {
 		if _, ok := doc["owner_kind"]; ok || doc["owner"] != kind+":"+principal {
 			t.Fatalf("submitted job = %v, want owner %s:%s and no owner_kind", doc, kind, principal)
 		}
-		audited("nexus_job_submitted")
+		if !audited("nexus_job_submitted") {
+			t.Error("no new nexus_job_submitted event")
+		}
 		var hist []struct {
 			Kind      string `json:"principal_kind"`
 			Principal string `json:"principal"`
@@ -205,7 +208,9 @@ func TestBuildOwner(t *testing.T) {
 		if e, _ := fields["last_hook_error"].(string); !strings.Contains(e, "needs a person or agent as its owner") {
 			t.Errorf("last_hook_error = %q", e)
 		}
-		audited("nexus_job_submit_failed")
+		// Flow records the event after the error on the item, and a schedule's
+		// item is refused in the background: the error can show up first.
+		eventually(t, "the nexus_job_submit_failed event of "+id, func() bool { return audited("nexus_job_submit_failed") })
 		// Sync does not submit it either.
 		expect(t, dev, http.StatusOK, "POST", "/v1/items/"+id+"/sync", nil, nil)
 		if doc := submitted(id); doc != nil {
