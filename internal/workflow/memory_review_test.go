@@ -302,7 +302,7 @@ func TestPlanMemoryReview(t *testing.T) {
 		{ID: "tm_2", Slug: "two", Members: []domain.DirectoryMember{member("helper")}},
 	}
 	plan := func(scope string) (map[string]reviewItem, error) {
-		items, err := planMemoryReview("run", parse(scope), teams, people)
+		items, _, err := planMemoryReview("run", parse(scope), teams, people)
 		out := map[string]reviewItem{}
 		for _, it := range items {
 			out[it.level+" "+it.owner+" "+it.assignee.Username] = it
@@ -323,7 +323,7 @@ func TestPlanMemoryReview(t *testing.T) {
 			t.Errorf("no item %q in %v", name, slices.Sorted(maps.Keys(got)))
 		}
 	}
-	if len(got) != 4+3+3+1 {
+	if len(got) != 4+2+3+1 {
 		t.Errorf("items = %v", slices.Sorted(maps.Keys(got)))
 	}
 	if a := got["agent app-web-dev app-web-dev"].above; a != "app-web-lead" {
@@ -332,7 +332,7 @@ func TestPlanMemoryReview(t *testing.T) {
 	if a := got["agent app-lead app-lead"].above; a != "boss" {
 		t.Errorf("above a Lead = %q", a)
 	}
-	if got, err = plan(`{"projects":["app"]}`); err != nil || len(got) != 4+2+1+1 {
+	if got, err = plan(`{"projects":["app"]}`); err != nil || len(got) != 4+1+1+1 {
 		t.Errorf("one project: %v, %v", slices.Sorted(maps.Keys(got)), err)
 	}
 	if got, err = plan(`{"teams":["two"]}`); err != nil || len(got) != 3 {
@@ -343,8 +343,111 @@ func TestPlanMemoryReview(t *testing.T) {
 			t.Errorf("%s: %v", scope, err)
 		}
 	}
-	if _, err := planMemoryReview("run", parse(`{}`), teams, people[1:]); !errors.Is(err, domain.ErrValidation) {
+	if _, _, err := planMemoryReview("run", parse(`{}`), teams, people[1:]); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("unknown summary owner: %v", err)
+	}
+}
+
+// Each team has one item, for the owner the config and Hive's directory give.
+func TestMemoryReview_TeamOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, owners string
+		// members of the team beta, whose names ending in -lead are Leads.
+		members  []string
+		want     string
+		warning  bool
+		failWith string
+	}{
+		{name: "owner by slug", owners: `{"Beta":"@beta-dev"}`, members: []string{"beta-lead", "beta-dev"}, want: "beta-dev"},
+		{name: "owner by ID, over the summary owner", owners: `{"tm_b":"agt_beta-lead"}`, members: []string{"alpha-lead", "beta-lead"}, want: "beta-lead"},
+		{name: "summary owner is a member", members: []string{"beta-lead", "beta-web-lead", "alpha-lead"}, want: "alpha-lead"},
+		{name: "summary owner is a member next to one Lead", members: []string{"beta-lead", "alpha-dev", "alpha-lead"}, want: "alpha-lead"},
+		{name: "only Lead", members: []string{"beta-lead", "beta-dev"}, want: "beta-lead"},
+		{name: "several Leads", members: []string{"beta-lead", "beta-web-lead", "beta-dev"}, want: "alpha-lead", warning: true},
+		{name: "several Leads and an owner", owners: `{"beta":"beta-web-lead"}`, members: []string{"beta-lead", "beta-web-lead"}, want: "beta-web-lead"},
+		{name: "no Lead", members: []string{"beta-dev"}, want: "alpha-lead"},
+		{name: "unknown team", owners: `{"gamma":"beta-lead"}`, members: []string{"beta-lead"}, failWith: "gamma"},
+		{name: "unknown owner", owners: `{"beta":"nobody"}`, members: []string{"beta-lead"}, failWith: "nobody"},
+		{name: "disabled owner", owners: `{"beta":"beta-old"}`, members: []string{"beta-lead"}, failWith: "beta-old"},
+		{name: "team named twice", owners: `{"beta":"beta-dev","tm_b":"beta-lead"}`, members: []string{"beta-lead"}, failWith: "twice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newReviewFixture(t)
+			old := agentPrincipal("beta-old", false)
+			old.Enabled = false
+			f.dir.principals = append(f.dir.principals, agentPrincipal("beta-web-lead", true), old)
+			beta := &f.dir.teams[1]
+			beta.Members, beta.Projects = nil, []domain.DirectoryProject{{ID: "prj_b", Name: "beta"}}
+			for _, m := range tc.members {
+				beta.Members = append(beta.Members, member(m))
+			}
+			if tc.owners != "" {
+				inst, err := f.store.GetInstance(ctx, "ins_mr")
+				if err != nil {
+					t.Fatal(err)
+				}
+				inst.IntegrationConfigs[0].Config = json.RawMessage(strings.Replace(reviewCfg, `"timeouts"`, `"team_owners":`+tc.owners+`,"timeouts"`, 1))
+				if err := f.store.UpdateInstance(ctx, inst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.reset(napTime, "claude-work")
+			run := f.run(t)
+			if tc.failWith != "" {
+				if run.Status != domain.RuleRunFailed || !strings.Contains(run.Error, tc.failWith) || len(f.items(t)) != 0 {
+					t.Fatalf("run = %+v", run)
+				}
+				return
+			}
+			if run.Status != domain.RuleRunSucceeded || (len(run.Warnings) == 1) != tc.warning || len(run.Warnings) > 1 {
+				t.Fatalf("run = %+v", run)
+			}
+			if tc.warning && (!strings.Contains(run.Warnings[0], "`beta`") || !strings.Contains(run.Warnings[0], "team_owners")) {
+				t.Errorf("warning = %q", run.Warnings[0])
+			}
+			list, err := f.store.ListWorkItems(ctx, "ins_mr", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			byID := map[string]*domain.WorkItem{}
+			var team, project *domain.WorkItem
+			for _, w := range list {
+				byID[w.ID] = w
+				if reviewField(w, reviewFieldOwner) != "beta" {
+					continue
+				}
+				switch reviewField(w, reviewFieldLevel) {
+				case domain.MemoryReviewTeam:
+					if team != nil {
+						t.Fatal("the team has two items")
+					}
+					team = w
+				case domain.MemoryReviewProject:
+					project = w
+				}
+			}
+			if team == nil || project == nil {
+				t.Fatalf("no item of the team or its project in %d items", len(list))
+			}
+			if team.AssignedAgentID != "agt_"+tc.want || reviewField(team, reviewFieldAssignee) != tc.want {
+				t.Errorf("assigned to %q (%q), want %s", team.AssignedAgentID, reviewField(team, reviewFieldAssignee), tc.want)
+			}
+			blockers, err := f.svc.OpenBlockers(ctx, team.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var agents []string
+			for _, b := range blockers {
+				agents = append(agents, reviewField(byID[b], reviewFieldAssignee))
+			}
+			if slices.Sort(agents); !slices.Equal(agents, slices.Sorted(slices.Values(tc.members))) {
+				t.Errorf("the team is blocked by %v, want %v", agents, tc.members)
+			}
+			if blockers, err = f.svc.OpenBlockers(ctx, project.ID); err != nil || !slices.Equal(blockers, []string{team.ID}) {
+				t.Errorf("the project is blocked by %v, %v", blockers, err)
+			}
+		})
 	}
 }
 
@@ -364,6 +467,8 @@ func TestCheckInstanceMemoryReview(t *testing.T) {
 		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","chanel":"x"}}`,
 		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","scope":{"teams":[""]}}}`,
 		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","timeouts":{"agents":"2h"}}}`,
+		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","team_owners":{"a":""}}}`,
+		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","team_owners":{" ":"o"}}}`,
 		`{"memory_review":{"channel":"c","skill_doc":"s","summary_owner":"o","timeouts":{"agent":"-2h"}}}`,
 	} {
 		if err := check(bad); !errors.Is(err, domain.ErrValidation) {

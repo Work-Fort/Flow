@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,10 +24,10 @@ import (
 )
 
 // A memory review is a run of work items, one per reviewer, that the
-// memory_review rule action creates in the rule's instance: agents, then team
-// Leads, then projects, then the organization. Each level is blocked_by the one
-// below. Flow only orchestrates: it posts in the run's channel, mentioning the
-// assignee, when an item is ready (at the start, or when its last blocker is
+// memory_review rule action creates in the rule's instance: agents, then teams
+// (one owner each), then projects, then the organization. Each level is
+// blocked_by the one below. Flow only orchestrates: it posts in the run's
+// channel, mentioning the assignee, when an item is ready (at the start, or when its last blocker is
 // done), once when an item takes too long, and a summary when the
 // organization's item is done. The review itself is the agents' work in Hive.
 //
@@ -79,6 +80,9 @@ type memoryReviewConfig struct {
 	} `json:"scope"`
 	// SummaryOwner is the agent that reviews the organization's memory.
 	SummaryOwner string `json:"summary_owner"`
+	// TeamOwners are the agents that review a team's memory, by team slug or
+	// ID. See teamReviewer for the teams it leaves out.
+	TeamOwners map[string]string `json:"team_owners"`
 	// Timeouts are Go durations by level; the default is 2h.
 	Timeouts map[string]string `json:"timeouts"`
 }
@@ -99,9 +103,17 @@ func parseMemoryReview(raw json.RawMessage) (memoryReviewConfig, error) {
 	c.Channel = strings.TrimPrefix(strings.TrimSpace(c.Channel), "#")
 	c.SkillDoc = strings.TrimSpace(c.SkillDoc)
 	c.SummaryOwner = strings.TrimPrefix(strings.TrimSpace(c.SummaryOwner), "@")
-	for _, f := range []struct{ name, value string }{
+	words := []struct{ name, value string }{
 		{"channel", c.Channel}, {"skill_doc", c.SkillDoc}, {"summary_owner", c.SummaryOwner},
-	} {
+	}
+	for _, team := range slices.Sorted(maps.Keys(c.TeamOwners)) {
+		if strings.TrimSpace(team) == "" {
+			return bad("team_owners has an empty team")
+		}
+		c.TeamOwners[team] = strings.TrimPrefix(strings.TrimSpace(c.TeamOwners[team]), "@")
+		words = append(words, struct{ name, value string }{"team_owners." + team, c.TeamOwners[team]})
+	}
+	for _, f := range words {
 		if f.value == "" || strings.ContainsFunc(f.value, func(r rune) bool { return r <= ' ' || r == '`' }) {
 			return bad("%s must be one word", f.name)
 		}
@@ -178,8 +190,9 @@ type reviewItem struct {
 	blockers []string
 }
 
-// planMemoryReview builds the items of a run, each after its blockers.
-func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal) ([]reviewItem, error) {
+// planMemoryReview builds the items of a run, each after its blockers, and
+// returns warnings about teams without a clear owner.
+func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal) ([]reviewItem, []string, error) {
 	people := map[string]domain.Principal{}
 	var summary domain.Principal
 	for _, p := range principals {
@@ -189,15 +202,19 @@ func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.Directo
 		}
 	}
 	if summary.Principal == "" {
-		return nil, fmt.Errorf("%w: memory_review: summary_owner %q is not an agent in Hive's directory", domain.ErrValidation, cfg.SummaryOwner)
+		return nil, nil, fmt.Errorf("%w: memory_review: summary_owner %q is not an agent in Hive's directory", domain.ErrValidation, cfg.SummaryOwner)
 	}
-	teams, err := reviewScope(cfg, teams)
+	owners, err := reviewTeamOwners(cfg, teams, principals)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	teams, err = reviewScope(cfg, teams)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var agentItems, teamItems, projectItems []reviewItem
-	var orgBlockers []string
+	var orgBlockers, warnings []string
 	agentItem := map[string]string{} // principal -> item ID
 	for _, t := range teams {
 		var agents, leads []domain.Principal
@@ -229,32 +246,74 @@ func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.Directo
 			}
 			ids = append(ids, id)
 		}
-		reviewers := leads
-		if len(reviewers) == 0 {
-			reviewers = []domain.Principal{summary}
+		reviewer, ok := teamReviewer(t, owners, leads, summary)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("the team %s has %d Leads and no owner, so its review went to %s; name one in %s before the next run",
+				mdCode(cmp.Or(t.Slug, t.ID), 100), len(leads), mdCode(summary.Username, 100), mdCode("memory_review.team_owners", 40)))
 		}
-		var teamIDs []string
-		for _, l := range reviewers {
-			id := reviewItemID(run, domain.MemoryReviewTeam, t.ID, l.Principal)
-			teamIDs = append(teamIDs, id)
-			teamItems = append(teamItems, reviewItem{id: id, level: domain.MemoryReviewTeam, ownerID: t.ID, owner: cmp.Or(t.Slug, t.ID), assignee: l, above: summary.Username, blockers: ids})
-		}
+		// The ID leaves the reviewer out, so that a retry after a change of
+		// owner doesn't make a second item.
+		teamItem := reviewItemID(run, domain.MemoryReviewTeam, t.ID, "")
+		teamItems = append(teamItems, reviewItem{id: teamItem, level: domain.MemoryReviewTeam, ownerID: t.ID, owner: cmp.Or(t.Slug, t.ID),
+			assignee: reviewer, above: summary.Username, blockers: ids})
 		for _, p := range t.Projects {
 			id := reviewItemID(run, domain.MemoryReviewProject, p.ID, "")
 			orgBlockers = append(orgBlockers, id)
 			projectItems = append(projectItems, reviewItem{id: id, level: domain.MemoryReviewProject, ownerID: p.ID, owner: cmp.Or(p.Name, p.ID),
-				assignee: reviewLead(p.Name, t.Projects, leads, summary), above: summary.Username, blockers: teamIDs})
+				assignee: reviewLead(p.Name, t.Projects, leads, summary), above: summary.Username, blockers: []string{teamItem}})
 		}
 		if len(t.Projects) == 0 {
-			orgBlockers = append(orgBlockers, teamIDs...)
+			orgBlockers = append(orgBlockers, teamItem)
 		}
 	}
 	if len(agentItems) == 0 {
-		return nil, fmt.Errorf("%w: memory_review: the scope has no agents", domain.ErrValidation)
+		return nil, nil, fmt.Errorf("%w: memory_review: the scope has no agents", domain.ErrValidation)
 	}
 	org := reviewItem{id: reviewItemID(run, domain.MemoryReviewOrg, "", ""), level: domain.MemoryReviewOrg, owner: cmp.Or(cfg.Scope.Org, "the organization"),
 		assignee: summary, above: summary.Username, blockers: orgBlockers}
-	return append(slices.Concat(agentItems, teamItems, projectItems), org), nil
+	return append(slices.Concat(agentItems, teamItems, projectItems), org), warnings, nil
+}
+
+// reviewTeamOwners resolves cfg.TeamOwners to agents by team ID. A team or
+// agent Hive doesn't know is an error, as in reviewScope.
+func reviewTeamOwners(cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal) (map[string]domain.Principal, error) {
+	out := map[string]domain.Principal{}
+	for _, name := range slices.Sorted(maps.Keys(cfg.TeamOwners)) {
+		owner, key := cfg.TeamOwners[name], strings.TrimSpace(name)
+		t := slices.IndexFunc(teams, func(t domain.DirectoryTeam) bool {
+			return strings.EqualFold(t.ID, key) || strings.EqualFold(t.Slug, key)
+		})
+		if t < 0 {
+			return nil, fmt.Errorf("%w: memory_review: team_owners: Hive has no team %q", domain.ErrValidation, name)
+		}
+		p := slices.IndexFunc(principals, func(p domain.Principal) bool {
+			return p.Kind == "agent" && p.Enabled && (strings.EqualFold(p.Username, owner) || p.Principal == owner)
+		})
+		if p < 0 {
+			return nil, fmt.Errorf("%w: memory_review: team_owners: %q, the owner of %q, is not an enabled agent in Hive's directory", domain.ErrValidation, owner, name)
+		}
+		if _, ok := out[teams[t].ID]; ok {
+			return nil, fmt.Errorf("%w: memory_review: team_owners names the team %q twice", domain.ErrValidation, cmp.Or(teams[t].Slug, teams[t].ID))
+		}
+		out[teams[t].ID] = principals[p]
+	}
+	return out, nil
+}
+
+// teamReviewer returns the one agent that reviews t's memory: its configured
+// owner, else the summary owner when it is a member, else the only Lead, else
+// the summary owner. It reports false when several Leads leave the choice open.
+func teamReviewer(t domain.DirectoryTeam, owners map[string]domain.Principal, leads []domain.Principal, summary domain.Principal) (domain.Principal, bool) {
+	if o, ok := owners[t.ID]; ok {
+		return o, true
+	}
+	if slices.ContainsFunc(t.Members, func(m domain.DirectoryMember) bool { return m.Kind == "agent" && m.Principal == summary.Principal }) {
+		return summary, true
+	}
+	if len(leads) == 1 {
+		return leads[0], true
+	}
+	return summary, len(leads) == 0
 }
 
 func reviewItemID(run, level, owner, reviewer string) string {
@@ -371,7 +430,7 @@ func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowIns
 		return fail("Hive's teams could not be read", err)
 	}
 	run := j.origin.RunID
-	plan, err := planMemoryReview(run, cfg, teams, principals)
+	plan, warnings, err := planMemoryReview(run, cfg, teams, principals)
 	if err != nil {
 		return fail("the memory review could not be planned", err)
 	}
@@ -414,7 +473,7 @@ func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowIns
 			ready = append(ready, items[i])
 		}
 	}
-	st.warnings = append(st.warnings, s.postReviewsReady(ctx, inst, cfg, j.run, ready)...)
+	st.warnings = slices.Concat(st.warnings, s.postReviewsReady(ctx, inst, cfg, j.run, ready), warnings)
 	return "", false, nil
 }
 
