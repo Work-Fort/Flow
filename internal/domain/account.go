@@ -165,7 +165,9 @@ type AccountLauncher interface {
 	// that was started. A running worker is returned without calling choose,
 	// with its account in the handle and base as the spec.
 	SpawnWorkerWithAccount(ctx context.Context, base WorkerSpec, choose func(context.Context) ([]WorkerSpec, error)) (WorkerHandle, WorkerSpec, error)
-	// CreateAgentWithAccount is AgentRuntime.CreateAgent with choose.
+	// CreateAgentWithAccount is AgentRuntime.CreateAgent with choose. If the
+	// agent has a stopped container, and so has keys, choose is called before
+	// new ones are minted. An error from it then leaves that container as it is.
 	CreateAgentWithAccount(ctx context.Context, base AgentContainerSpec, choose func(context.Context) ([]AgentContainerSpec, error)) (WakeAgentResult, error)
 	// AccountSignedIn reports whether a worker from image could start on the
 	// account now. It only looks at the token file's metadata.

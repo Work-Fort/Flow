@@ -369,17 +369,14 @@ func (d *Driver) SpawnWorkerWithAccount(ctx context.Context, base domain.WorkerS
 
 // CreateAgentWithAccount implements domain.AccountLauncher.
 func (d *Driver) CreateAgentWithAccount(ctx context.Context, base domain.AgentContainerSpec, choose func(context.Context) ([]domain.AgentContainerSpec, error)) (domain.WakeAgentResult, error) {
-	return d.createAgent(ctx, base, func(ctx context.Context) (string, error) {
+	return d.createAgent(ctx, base, choose, func(ctx context.Context, choose agentChooser) (string, error) {
 		id, _, err := startOnAccount(ctx, d, base.AgentID, choose,
 			func(spec domain.AgentContainerSpec) string {
 				return agentRuntime(spec.AgentProvider, spec.SignIn, spec.Account)
 			},
 			func(spec domain.AgentContainerSpec) *domain.WorkerAccount { return spec.Account },
 			func(spec domain.AgentContainerSpec, keys []secretFile) (string, error) {
-				if spec.AgentID != base.AgentID || spec.StateVolume != base.StateVolume || spec.SecretsVolume != base.SecretsVolume {
-					return "", fmt.Errorf("the chosen container is not the one of %s: %w", base.AgentID, domain.ErrValidation)
-				}
-				if err := d.checkAgentSpec(spec); err != nil {
+				if err := d.checkChosenAgent(base, spec); err != nil {
 					return "", err
 				}
 				return d.launchAgent(ctx, spec, keys)

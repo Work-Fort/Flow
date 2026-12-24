@@ -62,7 +62,7 @@ func TestCreateAgent(t *testing.T) {
 	if c == nil || c.status != "running" {
 		t.Fatalf("container = %+v", c)
 	}
-	if want := map[string]string{labelLocal: "1", labelAgent: "onboarding"}; !mapsEqual(c.body.Labels, want) {
+	if want := map[string]string{labelLocal: "1", labelAgent: "onboarding", labelFingerprint: c.body.Labels[labelFingerprint]}; !mapsEqual(c.body.Labels, want) || len(want[labelFingerprint]) != 64 {
 		t.Errorf("labels = %v", c.body.Labels)
 	}
 	checkLimitedRights(t, c)
@@ -108,14 +108,14 @@ func TestCreateAgent(t *testing.T) {
 	if res, err := d.WakeAgent(t.Context(), domain.WakeAgentRequest{AgentID: "onboarding"}); err != nil || res.Status != domain.WakeStatusAlreadyRunning {
 		t.Fatalf("wake running: %+v %v", res, err)
 	}
-	if err := d.StopAgent(t.Context(), "onboarding"); err != nil {
-		t.Fatal(err)
+	if was, err := d.StopAgent(t.Context(), "onboarding"); err != nil || !was {
+		t.Fatalf("stop: was running %v, %v", was, err)
 	}
 	if c.status != "exited" {
 		t.Fatalf("after stop: %s", c.status)
 	}
-	if err := d.StopAgent(t.Context(), "onboarding"); err != nil {
-		t.Fatalf("second stop: %v", err)
+	if was, err := d.StopAgent(t.Context(), "onboarding"); err != nil || was {
+		t.Fatalf("second stop: was running %v, %v", was, err)
 	}
 	res, err = d.CreateAgent(t.Context(), spec)
 	if err != nil || res.Status != domain.WakeStatusWaking || res.NexusVMID != "cid1" || c.status != "running" {
@@ -309,8 +309,8 @@ func TestStopAgentWithoutContainer(t *testing.T) {
 	d := newTestDriver(t, sock, nil)
 	f.seed("workfort-agent-erin", "running", map[string]string{labelWorkItem: "wi_2"})
 	for _, id := range []string{"nobody", "../etc", "erin"} {
-		if err := d.StopAgent(t.Context(), id); err != nil {
-			t.Errorf("%s: %v", id, err)
+		if was, err := d.StopAgent(t.Context(), id); err != nil || was {
+			t.Errorf("%s: was running %v, %v", id, was, err)
 		}
 	}
 	if f.containers["workfort-agent-erin"].status != "running" {

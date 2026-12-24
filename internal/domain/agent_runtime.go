@@ -43,6 +43,9 @@ type AgentContainerSpec struct {
 	// HostGateway makes the host reachable as host.docker.internal.
 	HostGateway bool
 	NetworkID   string
+	// NetworkSettings are the company network settings among Secrets, without
+	// user names and passwords. A container with others is outdated.
+	NetworkSettings string
 	// AgentProvider, AgentProviderID and AgentProviderGeneration say which
 	// provider the agent uses, if any.
 	AgentProvider           string
@@ -62,17 +65,32 @@ type AgentContainerSpec struct {
 	WorkerSizing
 }
 
+// AgentContainerState says whether a persistent agent has a container.
+type AgentContainerState string
+
+// The states of a persistent agent's container.
+const (
+	AgentContainerNone    AgentContainerState = "none"
+	AgentContainerStopped AgentContainerState = "stopped"
+	AgentContainerRunning AgentContainerState = "running"
+)
+
 // AgentRuntime runs persistent agents as long-lived containers (local mode).
 // Its WakeAgent starts an agent's existing container and answers
 // WakeStatusNotWakeable when there is none.
 type AgentRuntime interface {
 	AgentWaker
+	// AgentContainerState looks for the agent's container.
+	AgentContainerState(ctx context.Context, agentID string) (AgentContainerState, error)
 	// CreateAgent creates and starts the container of spec.AgentID. If the
-	// agent already has one, that one is started instead.
+	// agent already has one, that one is started instead, except that a stopped
+	// one that was not created from spec, or from another image of the same
+	// name, is replaced. A running one is never touched.
 	CreateAgent(ctx context.Context, spec AgentContainerSpec) (WakeAgentResult, error)
 	// StopAgent stops the agent's container and keeps it. An agent without a
 	// container, or with a stopped one, is not an error.
-	StopAgent(ctx context.Context, agentID string) error
+	// wasRunning says whether it was running when the stop was requested.
+	StopAgent(ctx context.Context, agentID string) (wasRunning bool, err error)
 }
 
 // AgentWakeSpecSource reads an agent's wake spec; nil without an error when

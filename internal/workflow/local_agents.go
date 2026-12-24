@@ -39,12 +39,27 @@ func (s *Service) agentRuntime() domain.AgentRuntime {
 // RunsAgents reports whether Flow runs persistent agents (local mode).
 func (s *Service) RunsAgents() bool { return s.agentRuntime() != nil }
 
+// accountsUnknownError means that Hive could not say which account an agent
+// with a stopped container should use now.
+type accountsUnknownError struct{ err error }
+
+func (e *accountsUnknownError) Error() string { return e.err.Error() }
+func (e *accountsUnknownError) Unwrap() error { return e.err }
+
 // StartAgent starts agentID's persistent container, or creates it from spec
-// when it has none. A nil spec only starts an existing container. Refusals
+// when it has none or a stopped one that is outdated: created from another
+// image, account, provider or spec. A running one is left alone. A nil spec only
+// starts an existing container, as it is. Refusals
 // (no container and no spec, no usable agent provider, an invalid spec) are
 // results with WakeStatusNotWakeable, not errors. The call never asks Hive to
 // wake the agent, so Hive may call it from its own wake.
 func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.AgentWakeSpec) (domain.WakeAgentResult, error) {
+	return s.startAgent(ctx, agentID, func(context.Context) (*domain.AgentWakeSpec, error) { return spec, nil })
+}
+
+// startAgent is StartAgent with a spec that is only asked for when the agent has
+// no running container.
+func (s *Service) startAgent(ctx context.Context, agentID string, getSpec func(context.Context) (*domain.AgentWakeSpec, error)) (domain.WakeAgentResult, error) {
 	rt := s.agentRuntime()
 	if rt == nil {
 		return domain.WakeAgentResult{}, ErrNoAgentRuntime
@@ -52,19 +67,40 @@ func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.A
 	if reason, held := s.AgentHeld(ctx, agentID); held {
 		return domain.WakeAgentResult{Status: domain.WakeStatusHeld, AgentID: agentID, Error: reason}, nil
 	}
-	res, err := rt.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: agentID})
-	if err != nil || res.Status != domain.WakeStatusNotWakeable {
-		return res, err
+	state, err := rt.AgentContainerState(ctx, agentID)
+	if err != nil {
+		return domain.WakeAgentResult{}, err
 	}
+	asItIs := func() (domain.WakeAgentResult, error) {
+		return rt.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: agentID})
+	}
+	if state == domain.AgentContainerRunning {
+		return asItIs()
+	}
+	stopped := state == domain.AgentContainerStopped
 	notWakeable := func(reason string) (domain.WakeAgentResult, error) {
 		return domain.WakeAgentResult{Status: domain.WakeStatusNotWakeable, AgentID: agentID, Error: reason}, nil
 	}
-	if spec == nil {
+	// When Hive cannot be asked, an agent that has a container still starts.
+	spec, err := getSpec(ctx)
+	switch {
+	case err != nil && stopped:
+		log.Warn("agent started without checking whether its container is outdated: no wake spec from Hive", "agent", agentID, "err", err)
+		return asItIs()
+	case err != nil:
+		return domain.WakeAgentResult{}, err
+	case spec == nil && stopped:
+		return asItIs()
+	case spec == nil:
 		return notWakeable(noWakeSpec)
 	}
-	res, err = s.createAgent(ctx, rt, agentID, spec)
+	res, err := s.createAgent(ctx, rt, agentID, spec, stopped)
 	var unusable unusableProviderError
+	var unknown *accountsUnknownError
 	switch {
+	case errors.As(err, &unknown):
+		log.Warn("agent started without checking whether its container is outdated: no accounts from Hive", "agent", agentID, "err", err)
+		return asItIs()
 	case errors.As(err, &unusable), errors.Is(err, domain.ErrValidation):
 		return notWakeable(err.Error())
 	case errors.Is(err, domain.ErrInvalidState):
@@ -73,13 +109,14 @@ func (s *Service) StartAgent(ctx context.Context, agentID string, spec *domain.A
 	case err != nil:
 		return domain.WakeAgentResult{}, err
 	}
-	log.Info("persistent agent container created", "agent", agentID, "container", res.NexusVMID)
+	log.Info("persistent agent container started", "agent", agentID, "container", res.NexusVMID)
 	return res, nil
 }
 
 // createAgent creates an agent's container with an account from Hive or Flow's
-// default agent provider.
-func (s *Service) createAgent(ctx context.Context, rt domain.AgentRuntime, agentID string, ws *domain.AgentWakeSpec) (domain.WakeAgentResult, error) {
+// default agent provider. stopped says that the agent has a stopped container,
+// which is started instead if it is not outdated.
+func (s *Service) createAgent(ctx context.Context, rt domain.AgentRuntime, agentID string, ws *domain.AgentWakeSpec, stopped bool) (domain.WakeAgentResult, error) {
 	if al := s.accountLauncher(); al != nil {
 		// Checked before any key is minted. Its image is never started.
 		base, err := s.agentContainerSpec(ctx, agentID, ws, nil, nil)
@@ -87,15 +124,11 @@ func (s *Service) createAgent(ctx context.Context, rt domain.AgentRuntime, agent
 			return domain.WakeAgentResult{}, err
 		}
 		res, err := al.CreateAgentWithAccount(ctx, base, func(ctx context.Context) ([]domain.AgentContainerSpec, error) {
-			return s.agentChoices(ctx, agentID, ws)
+			return s.agentChoices(ctx, agentID, ws, stopped)
 		})
 		var signIn *domain.AccountSignInError
-		var budget *budgetWaitError
-		switch {
-		case errors.As(err, &signIn):
+		if errors.As(err, &signIn) {
 			return res, accountSignInError{signIn}
-		case errors.As(err, &budget):
-			return domain.WakeAgentResult{Status: domain.WakeStatusNotWakeable, AgentID: agentID, Error: budget.Error()}, nil
 		}
 		return res, err
 	}
@@ -136,11 +169,11 @@ func checkRunsAs(agentID string, ws *domain.AgentWakeSpec) error {
 }
 
 // StopAgent stops agentID's persistent container and keeps it. Stopping an
-// agent that is stopped or has no container succeeds.
-func (s *Service) StopAgent(ctx context.Context, agentID string) error {
+// agent that is stopped or has no container succeeds; wasRunning is then false.
+func (s *Service) StopAgent(ctx context.Context, agentID string) (wasRunning bool, err error) {
 	rt := s.agentRuntime()
 	if rt == nil {
-		return ErrNoAgentRuntime
+		return false, ErrNoAgentRuntime
 	}
 	return rt.StopAgent(ctx, agentID)
 }
@@ -204,10 +237,11 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	if err := sizing.Validate(); err != nil {
 		return domain.AgentContainerSpec{}, err
 	}
-	network, err := s.withNetwork(ctx, domain.WorkerSpec{Env: env, Secrets: files})
+	settings, err := s.store.GetAgentNetwork(ctx)
 	if err != nil {
 		return domain.AgentContainerSpec{}, err
 	}
+	network := deliverNetwork(domain.WorkerSpec{Env: env, Secrets: files}, settings)
 	shares := make([]string, 0, len(ws.Shares))
 	for _, sh := range ws.Shares {
 		if sh = strings.TrimSpace(sh); sh != "" {
@@ -221,6 +255,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		Secrets:         network.Secrets,
 		HostGateway:     provider != nil || account != nil,
 		NetworkID:       d.NetworkID,
+		NetworkSettings: settings.Fingerprint(),
 		StateVolume:     cmp.Or(strings.TrimSpace(ws.StateDrive), agentContainerPrefix+agentID+"-state"),
 		SecretsVolume:   strings.TrimSpace(ws.SecretsDrive),
 		SecretsReadOnly: ws.SecretsDriveReadOnly,
@@ -298,7 +333,8 @@ func agentRestartPolicy(agentID, p string) string {
 
 // LocalAgentWaker returns the waker of persistent agents in local mode: it
 // starts an agent's container, or creates it from the wake spec that specs
-// returns. specs may be nil; then only existing containers are started.
+// returns if there is none or an outdated one. specs may be nil; then only
+// existing containers are started.
 func (s *Service) LocalAgentWaker(specs domain.AgentWakeSpecSource) domain.AgentWaker {
 	return &localAgentWaker{s: s, specs: specs}
 }
@@ -309,18 +345,16 @@ type localAgentWaker struct {
 }
 
 // WakeAgent implements domain.AgentWaker. The wake spec is only fetched when
-// the agent has no container.
+// the agent has no running container.
 func (w *localAgentWaker) WakeAgent(ctx context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
-	res, err := w.s.StartAgent(ctx, req.AgentID, nil)
-	if err != nil || res.Status != domain.WakeStatusNotWakeable || res.Error != noWakeSpec || w.specs == nil {
-		return res, err
-	}
-	spec, err := w.specs.GetAgentWakeSpec(ctx, req.AgentID)
-	if err != nil {
-		return domain.WakeAgentResult{}, fmt.Errorf("get wake spec of %s: %w", req.AgentID, err)
-	}
-	if spec == nil {
-		return res, nil
-	}
-	return w.s.StartAgent(ctx, req.AgentID, spec)
+	return w.s.startAgent(ctx, req.AgentID, func(ctx context.Context) (*domain.AgentWakeSpec, error) {
+		if w.specs == nil {
+			return nil, nil
+		}
+		spec, err := w.specs.GetAgentWakeSpec(ctx, req.AgentID)
+		if err != nil {
+			return nil, fmt.Errorf("get wake spec of %s: %w", req.AgentID, err)
+		}
+		return spec, nil
+	})
 }

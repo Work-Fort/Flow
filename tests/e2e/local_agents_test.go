@@ -32,6 +32,8 @@ type agentEngine struct {
 	// data are the files at /state of a container without other mounts in it,
 	// by volume and path.
 	data map[string]map[string]bool
+	// imageID is what every image name stands for.
+	imageID string
 }
 
 // state returns the files at /state in c.
@@ -116,7 +118,7 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/_ping":
 		reply(http.StatusOK, "OK")
 	case strings.HasPrefix(path, "/images/"):
-		reply(http.StatusOK, map[string]any{"Config": map[string]string{"User": "1000:1000"}})
+		reply(http.StatusOK, map[string]any{"Id": e.imageID, "Config": map[string]string{"User": "1000:1000"}})
 	case path == "/volumes/create":
 		var b struct {
 			Name   string
@@ -168,7 +170,11 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			notFound()
 			return
 		}
-		reply(http.StatusOK, map[string]any{"Id": c.ID, "Config": map[string]any{"Labels": c.Labels},
+		mounts := []map[string]string{}
+		for _, m := range c.Host.Mounts {
+			mounts = append(mounts, map[string]string{"Name": m.Source, "Destination": m.Target})
+		}
+		reply(http.StatusOK, map[string]any{"Id": c.ID, "Mounts": mounts, "Config": map[string]any{"Labels": c.Labels},
 			"State": map[string]any{"Running": c.running, "Status": map[bool]string{true: "running", false: "exited"}[c.running]}})
 	case len(parts) == 2 && parts[1] == "archive":
 		c := e.find(parts[0])
@@ -217,7 +223,11 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[1] == "wait":
 		reply(http.StatusOK, map[string]int{"StatusCode": 0})
 	case len(parts) == 1 && r.Method == http.MethodDelete:
-		delete(e.containers, parts[0])
+		for name, c := range e.containers {
+			if name == parts[0] || c.ID == parts[0] {
+				delete(e.containers, name)
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case len(parts) == 2 && parts[1] == "stop":
 		c := e.find(parts[0])
@@ -241,6 +251,7 @@ type runtimeAgentAnswer struct {
 	AgentID     string `json:"agent_id"`
 	ContainerID string `json:"container_id"`
 	Error       string `json:"error"`
+	WasRunning  *bool  `json:"was_running"`
 }
 
 // TestLocalAgents_StartAndStop starts a persistent agent through the runtime
@@ -358,10 +369,10 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	}
 
 	// Stop keeps the container; stopping again is fine; the next start reuses it.
-	for range 2 {
+	for _, wasRunning := range []bool{true, false} {
 		var stopped runtimeAgentAnswer
 		expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/stop", json.RawMessage(`{"agent_id":"onboarding"}`), &stopped)
-		if stopped.Status != "stopped" {
+		if stopped.Status != "stopped" || stopped.WasRunning == nil || *stopped.WasRunning != wasRunning {
 			t.Fatalf("stop: %+v", stopped)
 		}
 	}
@@ -387,6 +398,35 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 		t.Errorf("runner data lost: mounts %v", again.Host.Mounts)
 	}
 	engine.mu.Unlock()
+
+	// After an update, the same image name stands for another image. The running
+	// agent stays; stopped and started, it is on the new image with its data.
+	stop := func() {
+		t.Helper()
+		expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/stop", json.RawMessage(`{"agent_id":"onboarding"}`), nil)
+	}
+	before := engine.get("workfort-agent-onboarding")
+	engine.mu.Lock()
+	engine.imageID = "sha256:updated"
+	engine.mu.Unlock()
+	if out := start(http.StatusOK, "onboarding", `{"agent_id":"onboarding","wake_spec":{}}`); out.Status != "already_running" || out.ContainerID != before.ID {
+		t.Fatalf("running after an update: %+v", out)
+	}
+	stop()
+	updated := start(http.StatusOK, "onboarding", `{"agent_id":"onboarding","wake_spec":{}}`)
+	if updated.Status != "started" || updated.ContainerID == before.ID {
+		t.Fatalf("after an update: %+v", updated)
+	}
+	engine.mu.Lock()
+	if c := engine.containers["workfort-agent-onboarding"]; !engine.state(c)["/state/sharkfin-watch.state"] {
+		t.Error("runner data lost in the update")
+	}
+	engine.mu.Unlock()
+	stop()
+	if out := start(http.StatusOK, "onboarding", `{"agent_id":"onboarding","wake_spec":{}}`); out.ContainerID != updated.ContainerID {
+		t.Errorf("replaced without a change: %+v", out)
+	}
+
 	var stopped runtimeAgentAnswer
 	expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/nobody/stop", json.RawMessage(`{"agent_id":"nobody"}`), &stopped)
 

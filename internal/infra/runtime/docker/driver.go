@@ -578,19 +578,27 @@ type imageUser struct {
 
 // imageUser asks the engine for the user of an image.
 func (d *Driver) imageUser(ctx context.Context, image string) (imageUser, error) {
+	_, user, err := d.inspectImage(ctx, image)
+	return user, err
+}
+
+// inspectImage returns the ID of the image that a name stands for now, and its
+// user.
+func (d *Driver) inspectImage(ctx context.Context, image string) (id string, _ imageUser, _ error) {
 	var info struct {
+		ID     string `json:"Id"`
 		Config struct {
 			User string `json:"User"`
 		} `json:"Config"`
 	}
 	if err := d.engine.get(ctx, "/images/"+image+"/json", nil, &info); err != nil {
-		return imageUser{}, fmt.Errorf("inspect worker image %s: %w", image, err)
+		return "", imageUser{}, fmt.Errorf("inspect worker image %s: %w", image, err)
 	}
 	user, ok := parseImageUser(info.Config.User)
 	if !ok {
 		log.Warn("worker image user is not numeric; its secret files will belong to root", "image", image, "user", info.Config.User)
 	}
-	return user, nil
+	return info.ID, user, nil
 }
 
 // parseImageUser parses an image's "uid" or "uid:gid" user. Root, which is also

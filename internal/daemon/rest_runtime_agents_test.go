@@ -37,6 +37,17 @@ type agentRuntimeLauncher struct {
 	result  *domain.WakeAgentResult // answer of CreateAgent, if set
 }
 
+func (l *agentRuntimeLauncher) AgentContainerState(_ context.Context, agentID string) (domain.AgentContainerState, error) {
+	running, ok := l.running[agentID]
+	switch {
+	case !ok:
+		return domain.AgentContainerNone, nil
+	case running:
+		return domain.AgentContainerRunning, nil
+	}
+	return domain.AgentContainerStopped, nil
+}
+
 func (l *agentRuntimeLauncher) WakeAgent(_ context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	running, ok := l.running[req.AgentID]
 	switch {
@@ -58,9 +69,13 @@ func (l *agentRuntimeLauncher) CreateAgent(_ context.Context, spec domain.AgentC
 	return domain.WakeAgentResult{Status: domain.WakeStatusWaking, AgentID: spec.AgentID, NexusVMID: "cid-" + spec.AgentID}, nil
 }
 
-func (l *agentRuntimeLauncher) StopAgent(_ context.Context, id string) error {
+func (l *agentRuntimeLauncher) StopAgent(_ context.Context, id string) (bool, error) {
 	l.stopped = append(l.stopped, id)
-	return nil
+	was, ok := l.running[id]
+	if ok {
+		l.running[id] = false
+	}
+	return was, nil
 }
 
 type runtimeAgentsEnv struct {
@@ -172,13 +187,24 @@ func TestRuntimeAgentRoutes(t *testing.T) {
 	e.post(hiveIdentity, 413, "/v1/runtime/agents/a/start", `{"agent_id":"a","x":"`+strings.Repeat("a", maxRuntimeAgentBody)+`"}`)
 
 	// Stop is idempotent.
-	for range 2 {
+	for _, wasRunning := range []bool{true, false} {
 		out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/up/stop", `{"agent_id":"up"}`)
 		check(out, "stopped", "up", "")
+		if got, ok := out["was_running"]; !ok || got != wasRunning {
+			t.Errorf("was_running = %v (%v), want %v", got, ok, wasRunning)
+		}
+	}
+	if out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/nobody/stop", `{}`); out["was_running"] != false {
+		t.Errorf("without container: %v", out)
+	}
+	if out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/up/start", `{}`); out["status"] != "started" {
+		t.Errorf("start: %v", out)
+	} else if _, ok := out["was_running"]; ok {
+		t.Errorf("start has was_running: %v", out)
 	}
 	out, _ = e.post(hiveIdentity, 200, "/v1/runtime/agents/up/stop", `{}`)
 	check(out, "stopped", "up", "")
-	if len(l.stopped) != 3 {
+	if len(l.stopped) != 4 {
 		t.Errorf("stopped = %v", l.stopped)
 	}
 
