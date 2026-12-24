@@ -412,7 +412,9 @@ func (s *Service) storeTeardown(ctx context.Context, rec *domain.WorkerTeardown)
 
 // queueSpawn spawns a worker. If a teardown is still outstanding for the item,
 // the old worker is removed first, and nothing is spawned while that fails: a
-// running worker that is marked for teardown must never be reused. While other
+// running worker that is marked for teardown must never be reused. If it fails
+// because the runtime cannot be reached, the start waits for the runtime in the
+// queue; any other failure ends it. While other
 // items wait for a VM slot the new one joins the queue, and so it does while it
 // has no agent provider to use. A start of an instance with a slot_share always
 // goes through the queue, whose passes count the slots one start at a time.
@@ -433,9 +435,14 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 		} else if err == nil {
 			err = s.clearStaleWorker(ctx, inst, stale, transitionID)
 		}
+		var down error
 		if err != nil {
-			s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("previous worker is still awaiting teardown: %w", err))
-			return
+			err = staleWorkerError(err)
+			if !errors.Is(err, domain.ErrRuntimeUnavailable) {
+				s.spawnFailed(ctx, inst, spec, transitionID, err)
+				return
+			}
+			down = err
 		}
 		if item, err := s.store.GetWorkItem(ctx, spec.WorkItemID); err != nil {
 			log.Warn("worker start: assignee not checked", "work_item", spec.WorkItemID, "err", err)
@@ -445,6 +452,12 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 		}
 		if held, ok := s.workerHeld(ctx, spec.WorkItemID); ok {
 			s.holdSpawn(ctx, inst, spec, transitionID, held)
+			return
+		}
+		if down != nil {
+			if qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, &runtimeDownError{down}); qerr != nil {
+				s.spawnFailed(ctx, inst, spec, transitionID, fmt.Errorf("%w (and the start could not be queued: %v)", down, qerr))
+			}
 			return
 		}
 		if spec, err = s.currentSpec(ctx, spec); err != nil {
@@ -515,6 +528,12 @@ func (w *workerState) ownsStart(q *domain.QueuedSpawn) bool {
 	return w.starting[q.WorkItemID] == q.Token
 }
 
+// staleWorkerError says that a start failed because the item's previous worker
+// could not be removed.
+func staleWorkerError(err error) error {
+	return fmt.Errorf("previous worker is still awaiting teardown: %w", err)
+}
+
 // clearStaleWorker runs the teardown that was outstanding when a spawn was
 // requested, unless it has finished since.
 func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowInstance, stale *domain.WorkerTeardown, transitionID string) error {
@@ -533,14 +552,31 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 
 // attemptTeardown makes one attempt and records its outcome. The first attempt
 // stops the worker and saves its log. transitionID is empty for attempts made by the
-// reconciler. A start still queued for the item is older than the teardown, so
-// it is dropped, unless it is the reason to keep the workspace. A start in
-// progress is not: queueTeardown drops it when the item leaves its worker steps,
-// so any that is left was requested after the teardown and clears it first.
+// reconciler. A start that waits in the queue at the first attempt is older than
+// the teardown, so it is dropped, unless it is the reason to keep the workspace.
+// One that waits at a later attempt was requested after the teardown, and waits
+// for it. A start in progress is not dropped either: queueTeardown drops it when
+// the item leaves its worker steps, so any that is left was requested after the
+// teardown and clears it first.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
+	return s.tryTeardown(ctx, inst, rec, transitionID, true)
+}
+
+// attemptTeardownForStart is attemptTeardown for a queued start that waits for
+// the teardown. While the runtime cannot be reached, its frequent retries leave
+// the teardown's own schedule alone, or they would soon wedge it.
+func (s *Service) attemptTeardownForStart(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown) error {
+	return s.tryTeardown(ctx, inst, rec, "", rec.Attempts == 0)
+}
+
+// tryTeardown is attemptTeardown. Unless countOutage is set, an attempt that
+// cannot reach the runtime is not recorded.
+func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string, countOutage bool) error {
 	remove := s.workers.launcher.TeardownWorker
 	if !rec.KeepWorkspace {
-		s.dropWaitingSpawn(ctx, rec.WorkItemID)
+		if rec.Attempts == 0 {
+			s.dropWaitingSpawn(ctx, rec.WorkItemID)
+		}
 	} else if s.workers.releaser != nil {
 		remove = s.workers.releaser.ReleaseWorker
 	}
@@ -549,6 +585,10 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 	}
 	s.workers.dropWatch(rec.WorkItemID)
 	err := remove(ctx, rec.WorkItemID, rec.NodeURL)
+	if !countOutage && errors.Is(err, domain.ErrRuntimeUnavailable) {
+		log.Debug("worker teardown for a queued start failed", "work_item", rec.WorkItemID, "err", err)
+		return err
+	}
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
 	if rec.KeepWorkspace && s.workers.releaser != nil {

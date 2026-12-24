@@ -476,6 +476,10 @@ func (d *Driver) removeWorker(ctx context.Context, workItemID, nodeURL string, k
 		return err
 	}
 	if err := d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWork}); err != nil {
+		var te transportError
+		if errors.As(err, &te) {
+			err = fmt.Errorf("%w: %w", err, domain.ErrRuntimeUnavailable)
+		}
 		return err
 	}
 	d.setMaybeRunning(workItemID, "")
