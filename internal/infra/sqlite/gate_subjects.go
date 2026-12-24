@@ -33,7 +33,8 @@ func gateSubjectConfigFromText(s string) (*domain.GateSubjectConfig, error) {
 	return &c, nil
 }
 
-// insertGateSubject saves g as the newest subject of its work item. seq orders
+// insertGateSubject saves g as the newest subject of its work item, with its
+// action inputs for searches. seq orders
 // an item's subjects, because two can have the same time.
 func insertGateSubject(ctx context.Context, tx *sql.Tx, g *domain.GateSubject) error {
 	if g.CreatedAt.IsZero() {
@@ -52,6 +53,15 @@ func insertGateSubject(ctx context.Context, tx *sql.Tx, g *domain.GateSubject) e
 		VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM gate_subjects WHERE work_item_id = ?), ?, ?, ?, ?, ?, ?, ?)`,
 		g.ID, g.WorkItemID, g.WorkItemID, g.StepID, g.Kind, g.Ref, g.Digest, string(details), string(action), g.CreatedAt); err != nil {
 		return fmt.Errorf("save gate subject: %w", err)
+	}
+	for k, v := range g.Action {
+		if !domain.SearchableAction(k, v) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO gate_subject_actions (subject_id, key, value) VALUES (?, ?, ?)`, g.ID, k, v); err != nil {
+			return fmt.Errorf("save gate subject action: %w", err)
+		}
 	}
 	return nil
 }

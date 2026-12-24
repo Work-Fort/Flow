@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -178,6 +179,20 @@ func (g *GateSubject) ComputeDigest() string {
 		put(k, g.Action[k])
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Limits of an action input that a search can name.
+const (
+	MaxSubjectActionKey   = 63
+	MaxSubjectActionValue = 256
+)
+
+// SearchableAction reports whether a work item search can name the action
+// input key:value (WorkItemSearchFilter.SubjectAction). Stores index only such
+// inputs.
+func SearchableAction(key, value string) bool {
+	return key != "" && len(key) <= MaxSubjectActionKey && len(value) <= MaxSubjectActionValue &&
+		utf8.ValidString(key) && utf8.ValidString(value) && !strings.Contains(key+value, "\x00")
 }
 
 // SinkBuild is a finished Nexus job of an item whose outputs went to an

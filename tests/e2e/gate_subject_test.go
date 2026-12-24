@@ -141,6 +141,28 @@ func TestGateSubject_BuildToApproval(t *testing.T) {
 		len(s.Details) != 4 || s.Details[0]["value"] != "prj_1 / app_1" || s.Details[3]["value"] != "0" {
 		t.Fatalf("gate = %+v", gate)
 	}
+	// Scope's query for the releases of one app. The item's fields already name
+	// another app: what was saved at the gate counts.
+	releases := func(app string) []map[string]any {
+		t.Helper()
+		var res struct {
+			Items []map[string]any `json:"items"`
+			Total int              `json:"total"`
+		}
+		must(http.StatusOK)(c.GetJSON("/v1/items?subject_kind=web-bundle-release&subject_action=project_id:prj_1&subject_action=app_id:"+app+"&include=subject", &res))
+		if res.Total != len(res.Items) {
+			t.Fatalf("releases of %s = %+v", app, res)
+		}
+		return res.Items
+	}
+	if got := releases("app_1"); len(got) != 1 || got[0]["id"] != item {
+		t.Fatalf("releases of app_1 = %v", got)
+	} else if s, _ := got[0]["subject"].(map[string]any); s["digest"] != gate.Subject.Digest || s["ref"] != sha || s["kind"] != gate.Subject.Kind {
+		t.Fatalf("subject in the search = %v, at the gate %+v", s, gate.Subject)
+	}
+	if got := releases("app_2"); len(got) != 0 {
+		t.Fatalf("releases of app_2 = %v", got)
+	}
 	must(http.StatusConflict)(c.PostJSON("/v1/items/"+item+"/approve", map[string]any{}, nil))
 	must(http.StatusConflict)(c.PostJSON("/v1/items/"+item+"/approve", map[string]any{"subject_digest": digest}, nil))
 	// Another release goes live first. The item enters the gate again, from the
@@ -163,6 +185,9 @@ func TestGateSubject_BuildToApproval(t *testing.T) {
 	}
 	if step, _ := itemStepKey(t, c, item); step != "done" {
 		t.Fatalf("item is at %s", step)
+	}
+	if got := releases("app_1"); len(got) != 0 {
+		t.Fatalf("releases after the approval = %v", got)
 	}
 	var approvals []map[string]any
 	must(http.StatusOK)(c.GetJSON("/v1/items/"+item+"/approvals", &approvals))

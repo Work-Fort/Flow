@@ -110,7 +110,30 @@ func whereClause(f domain.WorkItemSearchFilter) (string, []any, bool) {
 		}
 		conds = append(conds, `(`+strings.Join(or, ` OR `)+`)`)
 	}
+	if f.SubjectKind != "" || len(f.SubjectAction) > 0 {
+		cond, condArgs := subjectCondition(f)
+		conds = append(conds, cond)
+		args = append(args, condArgs...)
+	}
 	return strings.Join(conds, ` AND `), args, true
+}
+
+// subjectCondition keeps items whose newest gate subject at their current step
+// has f's kind and action inputs. The subquery does not depend on the item, so
+// that it can start from the indexes on kind and on (key, value).
+func subjectCondition(f domain.WorkItemSearchFilter) (string, []any) {
+	var args []any
+	cond := `(id, current_step_id) IN (SELECT g.work_item_id, g.step_id FROM gate_subjects g
+		WHERE NOT EXISTS (SELECT 1 FROM gate_subjects n WHERE n.work_item_id = g.work_item_id AND n.step_id = g.step_id AND n.seq > g.seq)`
+	if f.SubjectKind != "" {
+		cond += ` AND g.kind = ?`
+		args = append(args, f.SubjectKind)
+	}
+	for _, in := range f.SubjectAction {
+		cond += ` AND g.id IN (SELECT subject_id FROM gate_subject_actions WHERE key = ? AND value = ?)`
+		args = append(args, in.Key, in.Value)
+	}
+	return cond + `)`, args
 }
 
 // orderBy returns the ORDER BY terms of sort (without the query rank).

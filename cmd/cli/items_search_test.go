@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -63,5 +65,28 @@ func TestCLI_ItemsSearch(t *testing.T) {
 				t.Errorf("--json = %q", out)
 			}
 		})
+	}
+}
+
+func TestItemsSearch_SubjectFlags(t *testing.T) {
+	var got url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		_, _ = w.Write([]byte(`{"total":0}`))
+	}))
+	defer srv.Close()
+	tokFile := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tokFile, []byte("flk_cli_tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := newTestRoot(t, srv.URL, tokFile)
+	root.SetOut(&bytes.Buffer{})
+	root.SetArgs([]string{"items", "search", "--subject-kind", "release", "--subject-action", "app_id:a,b", "--subject-action", "url:https://x", "--include", "subject"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	want := url.Values{"subject_kind": {"release"}, "subject_action": {"app_id:a,b", "url:https://x"}, "include": {"subject"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("query = %v, want %v", got, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
@@ -37,6 +38,9 @@ const (
 	actionKindBoth     = "both"
 )
 
+// includeSubject is the include value that adds WorkItemRow.subject.
+const includeSubject = "subject"
+
 // SearchWorkItemsInput is the query of GET /v1/items.
 type SearchWorkItemsInput struct {
 	Q             string   `query:"q" doc:"Matches a work item ID (exact or prefix, with or without wi_), a title substring or a description substring, case-insensitively, ranked in that order. Empty returns all items in sort order."`
@@ -57,6 +61,17 @@ type SearchWorkItemsInput struct {
 	PRRepo        string   `query:"pr_repo" doc:"Only items whose pr link is in one of these repositories (comma-separated, case-insensitive): its forge repo (owner/name) or its Combine repo"`
 	PRNumber      string   `query:"pr_number" doc:"Only items whose pr link has one of these pull request numbers (comma-separated)"`
 	HasPR         bool     `query:"has_pr" doc:"Only items with a pr link: a GitHub pull request, or a Combine branch before it is published"`
+	SubjectKind   string   `query:"subject_kind" doc:"Only items at a gate whose saved approval subject for this visit has exactly this kind"`
+	SubjectAction []string `query:"subject_action,explode" doc:"<key>:<value>, split at the first colon: only items at a gate whose saved approval subject for this visit has exactly this action input. Repeat it (at most 8) to require several. A key has 1 to 63 bytes, a value at most 256."`
+	Include       []string `query:"include,explode" doc:"Optional parts to add to each item (repeated). Known: subject. Others are ignored."`
+}
+
+// Resolve reads subject_action as sent: Huma drops an empty value, which would
+// return every item instead of refusing the malformed entry.
+func (in *SearchWorkItemsInput) Resolve(ctx huma.Context) []error {
+	u := ctx.URL()
+	in.SubjectAction = u.Query()["subject_action"]
+	return nil
 }
 
 // workItemSearchEntry documents one row, workfort.flow.v1.WorkItemRow, in the
@@ -86,6 +101,15 @@ type workItemSearchEntry struct {
 	CreatedAt       *time.Time      `json:"created_at,omitempty"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	PR              *workItemPRLink `json:"pr,omitempty" doc:"Pull request the item is linked to; absent when it has neither a pull request nor a Combine branch"`
+	Subject         *searchSubject  `json:"subject,omitempty" doc:"What an approval at the item's current gate is for, as in GET /v1/items/{id}/gate; only with include=subject, and absent when there is none"`
+}
+
+// searchSubject documents workfort.flow.v1.ApprovalSubject.
+type searchSubject struct {
+	Kind    string                     `json:"kind"`
+	Ref     string                     `json:"ref"`
+	Digest  string                     `json:"digest"`
+	Details []domain.GateSubjectDetail `json:"details,omitempty" nullable:"false"`
 }
 
 // searchWorkItemsBody documents the answer, workfort.flow.v1.SearchWorkItemsResponse,
@@ -175,7 +199,14 @@ func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflo
 	})
 }
 
+// errSubjectAction is a malformed subject_action, answered with 400 as Proto's
+// SearchWorkItemsRequest says.
+var errSubjectAction = fmt.Errorf("%w: invalid subject_action", domain.ErrValidation)
+
 func mapSearchErr(err error) error {
+	if errors.Is(err, errSubjectAction) {
+		return huma.Error400BadRequest(err.Error())
+	}
 	if errors.Is(err, domain.ErrValidation) {
 		return huma.Error422UnprocessableEntity(err.Error())
 	}
@@ -189,6 +220,8 @@ type itemSearchParams struct {
 	Sort                                           string
 	PRRepo, PRNumber                               string
 	Tags                                           []string
+	SubjectKind                                    string
+	SubjectAction, Include                         []string
 	NeedsMyAction, HasPR                           bool
 	Limit, Offset                                  int
 }
@@ -199,6 +232,7 @@ func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
 		Assignee: in.Assignee, ActionKind: in.ActionKind, Priority: in.Priority, State: in.State,
 		StepType: in.StepType, StepID: in.StepID, Sort: in.Sort, NeedsMyAction: in.NeedsMyAction,
 		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR, Tags: in.Tag,
+		SubjectKind: in.SubjectKind, SubjectAction: in.SubjectAction, Include: in.Include,
 		Limit: in.Limit, Offset: in.Offset,
 	}
 }
@@ -284,6 +318,30 @@ func validateSearch(p *itemSearchParams) error {
 		}
 	}
 	return nil
+}
+
+// maxSubjectActions bounds subject_action.
+const maxSubjectActions = 8
+
+// parseSubjectAction splits the "<key>:<value>" entries of subject_action.
+func parseSubjectAction(entries []string) ([]domain.SubjectActionInput, error) {
+	if len(entries) > maxSubjectActions {
+		return nil, fmt.Errorf("%w: at most %d are allowed", errSubjectAction, maxSubjectActions)
+	}
+	var out []domain.SubjectActionInput
+	for _, e := range entries {
+		key, value, ok := strings.Cut(e, ":")
+		switch {
+		case !ok || key == "":
+			return nil, fmt.Errorf("%w: it must be <key>:<value>", errSubjectAction)
+		case len(key) > domain.MaxSubjectActionKey:
+			return nil, fmt.Errorf("%w: a key has at most %d bytes", errSubjectAction, domain.MaxSubjectActionKey)
+		case len(value) > domain.MaxSubjectActionValue:
+			return nil, fmt.Errorf("%w: a value has at most %d bytes", errSubjectAction, domain.MaxSubjectActionValue)
+		}
+		out = append(out, domain.SubjectActionInput{Key: key, Value: value})
+	}
+	return out, nil
 }
 
 func hasNUL(ss ...string) bool {
@@ -396,11 +454,12 @@ func (x *itemSearcher) templates(ctx context.Context, sc *searchScope) (map[stri
 	return out, nil
 }
 
-// stepFilter returns the step IDs the state, step_type and step_id filters
-// allow, and whether any of them is set.
+// stepFilter returns the step IDs the state, step_type, step_id and subject
+// filters allow (the latter only gates with an approval subject), and whether any of them is set.
 func stepFilter(p itemSearchParams, tpls map[string]*refTemplate) ([]string, bool) {
 	stepRefs := splitList(p.StepID)
-	if p.State == "all" && p.StepType == "" && len(stepRefs) == 0 {
+	bySubject := p.SubjectKind != "" || len(p.SubjectAction) > 0
+	if !bySubject && p.State == "all" && p.StepType == "" && len(stepRefs) == 0 {
 		return nil, false
 	}
 	ids := []string{}
@@ -411,6 +470,8 @@ func stepFilter(p itemSearchParams, tpls map[string]*refTemplate) ([]string, boo
 			case p.State == "open" && terminal, p.State == "closed" && !terminal:
 				continue
 			case p.StepType != "" && string(step.Type) != p.StepType:
+				continue
+			case bySubject && !workflow.HasSubject(&step):
 				continue
 			case len(stepRefs) > 0 && !slices.Contains(stepRefs, step.ID) && !slices.Contains(stepRefs, step.Key):
 				continue
@@ -457,6 +518,10 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	if err := validateSearch(&p); err != nil {
 		return nil, err
 	}
+	subjectAction, err := parseSubjectAction(p.SubjectAction)
+	if err != nil {
+		return nil, err
+	}
 	prf, err := prFilterOf(p)
 	if err != nil {
 		return nil, err
@@ -464,6 +529,15 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	// No stored ID or title contains NUL, and Postgres rejects it in a query.
 	if hasNUL(p.Q, p.ProjectID, p.InstanceID, p.TemplateID, p.Assignee, p.StepID, p.PRRepo) {
 		return res, nil
+	}
+	// Nor does a saved subject contain text that isn't valid.
+	if !utf8.ValidString(p.SubjectKind) || hasNUL(p.SubjectKind) {
+		return res, nil
+	}
+	for _, in := range subjectAction {
+		if !domain.SearchableAction(in.Key, in.Value) {
+			return res, nil
+		}
 	}
 	x.setCaller(ctx)
 	sc, err := x.resolveScope(ctx, p, true)
@@ -480,6 +554,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	f := domain.WorkItemSearchFilter{
 		InstanceIDs: sc.ids, Query: strings.TrimSpace(p.Q), Limit: p.Limit, Offset: p.Offset,
 		Priorities: splitList(p.Priority), Tags: p.Tags, Sort: p.Sort,
+		SubjectKind: p.SubjectKind, SubjectAction: subjectAction,
 	}
 	f.StepIDs, f.FilterSteps = stepFilter(p, tpls)
 	if !x.assigneeFilter(ctx, p.Assignee, &f) {
@@ -510,7 +585,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 			if err != nil {
 				return nil, err
 			}
-			entry, err := x.r.searchEntry(ctx, kept[i])
+			entry, err := x.entry(ctx, p, kept[i])
 			if err != nil {
 				return nil, err
 			}
@@ -535,7 +610,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 			if err != nil {
 				return nil, err
 			}
-			entry, err := x.r.searchEntry(ctx, wi)
+			entry, err := x.entry(ctx, p, wi)
 			if err != nil {
 				return nil, err
 			}
@@ -569,7 +644,7 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	}
 	res.Total = proto.Int32(int32(len(kept)))
 	for i := p.Offset; i < len(kept) && i < p.Offset+p.Limit; i++ {
-		entry, err := x.r.searchEntry(ctx, kept[i].item)
+		entry, err := x.entry(ctx, p, kept[i].item)
 		if err != nil {
 			return nil, err
 		}
@@ -577,6 +652,31 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 		res.Items = append(res.Items, entry)
 	}
 	return res, nil
+}
+
+// entry is the row of wi with the optional parts p includes.
+func (x *itemSearcher) entry(ctx context.Context, p itemSearchParams, wi *domain.WorkItem) (*flowv1.WorkItemRow, error) {
+	row, err := x.r.searchEntry(ctx, wi)
+	if err != nil || !slices.Contains(p.Include, includeSubject) {
+		return row, err
+	}
+	tpl, err := x.r.template(ctx, row.GetTemplateId())
+	if errors.Is(err, domain.ErrNotFound) {
+		return row, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	step, ok := tpl.steps[wi.CurrentStepID]
+	if !ok {
+		return row, nil
+	}
+	g, err := x.svc.ShownSubject(ctx, &step, wi)
+	if err != nil {
+		return nil, err
+	}
+	row.Subject = gateSubjectToProto(g)
+	return row, nil
 }
 
 type actionMatch struct {

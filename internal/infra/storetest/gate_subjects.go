@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -193,6 +195,7 @@ type gateEnv struct {
 	bundles *bundleServer
 	combine *combine.Adapter
 	nexus   *sinkNexus
+	visits  int // subjects made by enter
 }
 
 const bundleFields = `{"project":"prj_1","app":"app_1","channel":"live"}`
@@ -692,4 +695,117 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 			seen[g.ComputeDigest()] = name
 		}
 	})
+}
+
+// found returns the IDs of the items a subject filter finds, sorted by ID.
+func (e *gateEnv) found(kind string, action ...string) string {
+	e.Helper()
+	f := domain.WorkItemSearchFilter{InstanceIDs: []string{"ins_g"}, SubjectKind: kind, Limit: 50}
+	for _, a := range action {
+		k, v, _ := strings.Cut(a, ":")
+		f.SubjectAction = append(f.SubjectAction, domain.SubjectActionInput{Key: k, Value: v})
+	}
+	items, err := e.store.SearchWorkItems(e.ctx, f)
+	e.must(err)
+	n, err := e.store.CountWorkItems(e.ctx, f)
+	e.must(err)
+	if n != len(items) {
+		e.Fatalf("%s %v: count %d, %d items", kind, action, n, len(items))
+	}
+	ids := []string{}
+	for _, w := range items {
+		ids = append(ids, w.ID)
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, " ")
+}
+
+// enter puts an item at the gate with a subject of kind and action.
+func (e *gateEnv) enter(id, kind string, action map[string]string) {
+	e.Helper()
+	gate := "stp_gate"
+	g := &domain.GateSubject{ID: fmt.Sprintf("gsub_%s_%d", id, e.visits), WorkItemID: id, StepID: gate, Kind: kind, Ref: shaA, Action: action}
+	e.visits++
+	g.Digest = g.ComputeDigest()
+	_, err := e.store.PatchWorkItem(e.ctx, id, &domain.WorkItemPatch{CurrentStepID: &gate, GateSubject: g})
+	e.must(err)
+}
+
+func (e *gateEnv) leave(id string) {
+	e.Helper()
+	step := "stp_new"
+	_, err := e.store.PatchWorkItem(e.ctx, id, &domain.WorkItemPatch{CurrentStepID: &step})
+	e.must(err)
+}
+
+// RunGateSubjectSearch checks that items are found by the subject of their
+// current gate visit.
+func RunGateSubjectSearch(t *testing.T, open func(t *testing.T) domain.Store) {
+	e := newGateEnv(t, open, bundleSubject(), 1)
+	long, maxValue := strings.Repeat("v", domain.MaxSubjectActionValue+1), strings.Repeat("v", domain.MaxSubjectActionValue)
+	for _, id := range []string{"wi_1", "wi_2", "wi_3", "wi_4", "wi_5"} {
+		e.item(id, "{}")
+	}
+	e.enter("wi_1", "release", map[string]string{"project_id": "p1", "app_id": "a1", "url": "https://x:1/a,b", "empty": "", "long": long, "max": maxValue, "nul": "a\x00b"})
+	e.enter("wi_2", "release", map[string]string{"project_id": "p1", "app_id": "a2"})
+	e.enter("wi_3", "deploy", map[string]string{"project_id": "p2", "app_id": "a1"})
+	e.enter("wi_4", "release", nil)
+
+	check := func(want, kind string, action ...string) {
+		t.Helper()
+		if got := e.found(kind, action...); got != want {
+			t.Errorf("%q %.80q found %q, want %q", kind, action, got, want)
+		}
+	}
+	check("wi_1 wi_2 wi_4", "release")
+	check("wi_3", "deploy")
+	check("", "Release")
+	check("wi_1 wi_2", "", "project_id:p1")
+	check("wi_1 wi_3", "", "app_id:a1")
+	check("wi_1", "", "project_id:p1", "app_id:a1")
+	check("wi_1", "release", "app_id:a1")
+	check("", "release", "project_id:p2", "app_id:a1")
+	check("", "", "project_id:p1", "project_id:p2")
+	check("", "", "app_id:p1") // the value of another key
+	check("wi_1", "", "url:https://x:1/a,b")
+	check("wi_1", "", "empty:")
+	check("", "", "missing:")
+	check("wi_1", "", "max:"+maxValue)
+	check("", "", "long:"+long)
+	// What a search cannot name is still saved.
+	if g, err := e.store.LatestGateSubject(e.ctx, "wi_1", "stp_gate"); err != nil || g.Action["long"] != long || g.Action["nul"] != "a\x00b" {
+		t.Errorf("saved subject = %+v, %v", g, err)
+	}
+
+	// Only the current visit counts.
+	e.leave("wi_1")
+	check("wi_2 wi_4", "release")
+	check("", "", "project_id:p1", "app_id:a1")
+	e.enter("wi_1", "release", map[string]string{"project_id": "p1", "app_id": "a9"})
+	check("", "", "project_id:p1", "app_id:a1")
+	check("wi_1", "", "project_id:p1", "app_id:a9")
+}
+
+// RunGateSubjectBackfill checks that subjects saved before migration 059 are
+// found after it. db is the database open opens.
+func RunGateSubjectBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	e := newGateEnv(t, open, bundleSubject(), 1)
+	for _, id := range []string{"wi_1", "wi_2", "wi_3"} {
+		e.item(id, "{}")
+	}
+	long := strings.Repeat("v", 5000)
+	e.enter("wi_1", "release", map[string]string{"project_id": "p1", "app_id": `a"<1>é`, "empty": "", "long": long})
+	e.enter("wi_2", "release", nil)
+	e.enter("wi_3", "release", map[string]string{"nul": "a\x00b"})
+	for _, q := range []string{`DROP INDEX idx_gate_subjects_kind`, `DROP TABLE gate_subject_actions`, `DELETE FROM goose_db_version WHERE version_id >= 59`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	e.store = open(t)
+	for _, tc := range [][]string{{"wi_1", "project_id:p1", `app_id:a"<1>é`}, {"wi_1", "empty:"}, {"", "long:" + long}, {"wi_1 wi_2 wi_3"}} {
+		if got := e.found("release", tc[1:]...); got != tc[0] {
+			t.Errorf("%.80q found %q, want %q", tc[1:], got, tc[0])
+		}
+	}
 }

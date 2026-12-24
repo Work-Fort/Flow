@@ -864,6 +864,9 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("pr_repo", mcp.Description("Comma-separated repositories of the item's pr link: forge repo (owner/name) or Combine repo")),
 			mcp.WithString("pr_number", mcp.Description("Comma-separated pull request numbers of the item's pr link")),
 			mcp.WithBoolean("has_pr", mcp.Description("Only items with a pr link (a GitHub pull request, or a Combine branch before publish)")),
+			mcp.WithString("subject_kind", mcp.Description("Only items at a gate whose saved approval subject has exactly this kind")),
+			mcp.WithArray("subject_action", mcp.WithStringItems(), mcp.Description("<key>:<value> entries (at most 8): only items at a gate whose saved approval subject has all of these action inputs")),
+			mcp.WithArray("include", mcp.WithStringItems(), mcp.Description("Optional parts to add to each item: subject (what an approval at its gate is for)")),
 			mcp.WithNumber("limit", mcp.Description("Maximum number of items (default 15, at most 200)")),
 			mcp.WithNumber("offset", mcp.Description("Number of matching items to skip")),
 		),
@@ -875,7 +878,16 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			subjectAction, err := stringsArg(req, "subject_action")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			include, err := stringsArg(req, "include")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
 			res, err := newItemSearcher(deps.Store, deps.Svc, deps.Authz).search(ctx, itemSearchParams{
+				SubjectKind: req.GetString("subject_kind", ""), SubjectAction: subjectAction, Include: include,
 				Tags: tags,
 				Q:    req.GetString("q", ""), Assignee: req.GetString("assignee", ""),
 				NeedsMyAction: req.GetBool("needs_my_action", false), ActionKind: req.GetString("action_kind", ""),
