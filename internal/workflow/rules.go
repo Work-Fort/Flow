@@ -100,7 +100,8 @@ type ruleEvent struct {
 	Item *domain.WorkItem
 	// Subject is what rule cooldowns count per; empty is Item's ID.
 	Subject string
-	// WIP and Ready are the wip and ready of instance.idle.
+	// WIP (instance.idle, item.created) and Ready (instance.idle) are the
+	// wip and ready of the rule's scope.
 	WIP   int
 	Ready []any
 }
@@ -627,7 +628,7 @@ func (s *Service) ruleCreateItem(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	s.syncItemSchedules(ctx, tmpl, item, true)
 	st.setCreated(s.itemScope(ctx, item), item, j.run)
-	s.emitRuleEvent(ctx, target, itemCreatedEvent(item))
+	s.emitItemCreated(ctx, target, item)
 	return "", false, nil
 }
 
@@ -892,8 +893,23 @@ func eventRepo(inst *domain.WorkflowInstance, ev *domain.UpstreamEvent) string {
 	return repo
 }
 
-func itemCreatedEvent(w *domain.WorkItem) ruleEvent {
-	return ruleEvent{ID: "item.created:" + w.ID, Trigger: domain.TriggerItemCreated, Item: w}
+// emitItemCreated fires item.created for a stored item of inst, with the
+// number of active items inst has now.
+func (s *Service) emitItemCreated(ctx context.Context, inst *domain.WorkflowInstance, w *domain.WorkItem) {
+	if len(rulesOn(inst, domain.TriggerItemCreated)) == 0 {
+		return
+	}
+	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
+	if err != nil {
+		log.Warn("rules: item.created not fired", "work_item", w.ID, "err", err)
+		return
+	}
+	wip, err := s.countActive(ctx, tmpl, inst)
+	if err != nil {
+		log.Warn("rules: item.created not fired", "work_item", w.ID, "err", err)
+		return
+	}
+	s.emitRuleEvent(ctx, inst, ruleEvent{ID: "item.created:" + w.ID, Trigger: domain.TriggerItemCreated, Item: w, WIP: wip})
 }
 
 // ruleItemCreated fires item.created for an item stored outside the
@@ -904,7 +920,7 @@ func (s *Service) ruleItemCreated(ctx context.Context, w *domain.WorkItem) {
 		log.Warn("rules: item.created not fired", "work_item", w.ID, "err", err)
 		return
 	}
-	s.emitRuleEvent(ctx, inst, itemCreatedEvent(w))
+	s.emitItemCreated(ctx, inst, w)
 }
 
 // emitTransitionRuleEvents fires item.left_step and item.entered_step for

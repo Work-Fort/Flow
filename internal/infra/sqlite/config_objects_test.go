@@ -14,3 +14,9 @@ func TestConfigObjects(t *testing.T) {
 		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
 	})
 }
+
+func TestMaxWIP(t *testing.T) {
+	storetest.RunMaxWIP(t, func(t *testing.T) domain.Store {
+		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+	})
+}

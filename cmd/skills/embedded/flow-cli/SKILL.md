@@ -109,6 +109,7 @@ flow instances create ... --rules-file rules.json
 flow instances update <instance> --rules-file rules.json   # replaces all rules; --rules '[]' removes them
 flow instances get <instance> --json                       # shows the current rules
 flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
+flow instances update <instance> --max-wip 1               # at most 1 item past the first step and not done; 0 removes the limit
 flow instances update <instance> --team <team-id> --project <project>   # moves the board with its items; --project '' clears the project
 ```
 
@@ -126,6 +127,7 @@ A move needs `instance:write` on the old and the new project. Flow refuses it, l
 
 - `key`: unique within the instance.
 - `on`, the trigger: `item.created`, `item.entered_step`, `item.left_step`, `gate.approved`, `gate.rejected`, `schedule` (with `schedule`, a 5-field cron expression in UTC), `upstream.release.ready`, `upstream.release.failed`, `upstream.issue.opened`, `upstream.pull_request.<action>` and `upstream.ci.<action>` (`*` for any action).
+- `wip` (the number of items past the first step and not at a final one) is in the scope of `item.created` and `instance.idle`. For a queue that runs one item at a time, set `--max-wip 1` and start items with two rules: `item.created` with `"when": "wip == 0"`, and `instance.idle` with `"when": "size(ready) > 0"`. Starting an item at the limit is refused (409).
 - Wake triggers, which need nobody to poll: `instance.idle` (fewer active items than the rule's `floor`, default 1; the source item is the top ready triage item, and `ready` lists the top 3), `item.unblocked` (the last open `blocks`/`blocked_by` blocker reached a final step) and `item.stale` (an item without activity, or whose worker exited and wasn't started again, for the rule's `after`, such as `24h`; `reason` is `step` or `worker_exited`).
 - `cooldown`, optional on any rule (`1m` to `2160h`): the least time between two runs for the same source item.
 - `when`, optional: a CEL condition over the event's fields (such as `step`, `from_step`, `transition`, `tag`, `repo`), `item`, `instance` and the rule's `vars`. A field the item doesn't have makes the rule not run; test it with `has(item.fields.x)`.

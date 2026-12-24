@@ -35,6 +35,7 @@ instances:
     template: access-request
     team_id: t
     accepts_items_from: [app]
+    max_wip: 1
 `
 
 func TestLoad_Rules(t *testing.T) {
@@ -55,7 +56,12 @@ func TestLoad_Rules(t *testing.T) {
 		t.Fatalf("accepts_items_from = %v", got)
 	}
 
+	if got := c.Instances[1].MaxWIP; got != 1 {
+		t.Fatalf("max_wip = %d", got)
+	}
+
 	for name, tc := range map[string]struct{ yaml, want string }{
+		"negative max_wip": {strings.Replace(rulesYAML, "max_wip: 1", "max_wip: -1", 1), "max_wip must be 0"},
 		"target does not accept": {strings.Replace(rulesYAML, "accepts_items_from: [app]", "accepts_items_from: [other]", 1),
 			`rules create items in instance "zeta", which does not list "app" in accepts_items_from`},
 		"bad trigger":   {strings.Replace(rulesYAML, "on: upstream.release.ready", "on: release", 1), `unknown trigger "release"`},

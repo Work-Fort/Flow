@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -89,6 +90,9 @@ type WorkItemPatch struct {
 	// step move a compare-and-swap, so two concurrent moves from the same
 	// step cannot both apply.
 	ExpectedStepID *string
+	// MaxWIP, when set, makes the move fail with ErrMaxWIP if it would put
+	// more items in progress than the instance allows. Workflow code only.
+	MaxWIP *MaxWIPCheck
 	// GateSubject is saved in the same transaction as the move to its step.
 	// Workflow code only.
 	GateSubject *GateSubject
@@ -110,6 +114,33 @@ type WorkItemPatch struct {
 	Tags       *[]string
 	AddTags    []string
 	RemoveTags []string
+}
+
+// MaxWIPCheck has the store check an instance's max_wip in the transaction that
+// moves an item, one such transaction per instance at a time, so that
+// concurrent starts cannot exceed it.
+type MaxWIPCheck struct {
+	InstanceID string
+	// InactiveStepIDs are the steps whose items don't count: the template's
+	// first step and its final ones.
+	InactiveStepIDs []string
+}
+
+// CheckMaxWIP returns an ErrMaxWIP if one more active item is too many for an
+// instance with this max_wip (0: no limit) and active items.
+func CheckMaxWIP(instanceID string, maxWIP, active int) error {
+	if maxWIP <= 0 || active < maxWIP {
+		return nil
+	}
+	return fmt.Errorf("%w: instance %s has %d of at most %d active items; start the item when one of them is done", ErrMaxWIP, instanceID, active, maxWIP)
+}
+
+// ValidateMaxWIP checks an instance's max_wip.
+func ValidateMaxWIP(n int) error {
+	if n < 0 || n > math.MaxInt32 {
+		return fmt.Errorf("%w: max_wip must be 0 (no limit) or a positive number up to %d", ErrValidation, math.MaxInt32)
+	}
+	return nil
 }
 
 // Validate checks the patch for values that can never be applied.

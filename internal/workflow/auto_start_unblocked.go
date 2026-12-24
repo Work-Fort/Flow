@@ -186,6 +186,9 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 		_, err = s.TransitionItem(ctx, TransitionRequest{
 			WorkItemID: item.ID, TransitionID: tr.ID, ActorAgentID: autoStartActor, Reason: unblockedReason,
 		})
+		if errors.Is(err, domain.ErrMaxWIP) {
+			return false // it starts when an active item is done
+		}
 	}
 	s.reportUnblockedStart(ctx, u, item, payload, err)
 	return true

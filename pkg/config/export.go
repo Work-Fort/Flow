@@ -240,7 +240,7 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		if err != nil {
 			return nil, fmt.Errorf("config: get instance %s: %w", sum.Key, err)
 		}
-		out := Instance{Key: in.Key, Name: in.Name, TeamID: in.TeamID, Lead: in.Lead, Status: in.Status, UIConfig: in.UIConfig}
+		out := Instance{Key: in.Key, Name: in.Name, TeamID: in.TeamID, Lead: in.Lead, Status: in.Status, UIConfig: in.UIConfig, MaxWIP: in.MaxWIP}
 		if out.Template, err = lookupKey(tmplKeys, in.TemplateID, "template"); err != nil {
 			out.Template = in.TemplateID
 			res.unresolved(KindInstance, in.Key, "template", in.TemplateID, err)

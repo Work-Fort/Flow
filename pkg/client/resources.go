@@ -184,9 +184,12 @@ type Instance struct {
 	Rules []Rule `json:"rules,omitempty"`
 	// AcceptsItemsFrom lists the keys of the instances whose rules may
 	// create items in this one.
-	AcceptsItemsFrom []string  `json:"accepts_items_from,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty"`
+	// MaxWIP is how many items may be active (past the first step and not at
+	// a final one) at once; 0 is no limit.
+	MaxWIP    int       `json:"max_wip,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Rule is an instance rule (domain.InstanceRule): when its trigger (On) happens and its filter

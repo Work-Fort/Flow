@@ -145,6 +145,7 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 		UIConfig:           i.UIConfig,
 		Rules:              i.Rules,
 		AcceptsItemsFrom:   i.AcceptsItemsFrom,
+		MaxWIP:             i.MaxWIP,
 		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
 }
@@ -574,6 +575,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			UIConfig:           uiCfg,
 			Rules:              input.Body.Rules,
 			AcceptsItemsFrom:   input.Body.AcceptsItemsFrom,
+			MaxWIP:             input.Body.MaxWIP,
 		}
 		// The rules are checked with the key the instance will get.
 		check := *inst
@@ -685,6 +687,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if input.Body.Lead != nil {
 			existing.Lead = strings.TrimSpace(*input.Body.Lead)
 		}
+		if input.Body.MaxWIP != nil {
+			existing.MaxWIP = *input.Body.MaxWIP
+		}
 		if input.Body.Status != "" {
 			existing.Status = domain.InstanceStatus(input.Body.Status)
 		}
@@ -753,8 +758,12 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		// Turning auto_start on, or raising max_parallel, may free slots now.
+		// Turning auto_start on, or raising max_parallel or max_wip, may free
+		// slots now.
 		svc.CheckAutoStart(ctx, updated.ID)
+		if updated.MaxWIP != stored.MaxWIP {
+			svc.MaxWIPChanged(ctx, updated.ID)
+		}
 		return &InstanceOutput{Body: instanceWithWarnings(ctx, svc, updated)}, nil
 	})
 

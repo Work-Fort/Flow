@@ -534,7 +534,7 @@ func applyInstance(ctx context.Context, w Writer, a Action) (string, error) {
 		out, err := w.CreateInstance(ctx, client.InstanceCreate{
 			TemplateID: in.Template, TeamID: in.TeamID, Lead: in.Lead, ProjectID: in.Project,
 			Name: in.Name, Key: in.Key, IntegrationConfigs: cfgs, UIConfig: ui,
-			Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom,
+			Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom, MaxWIP: in.MaxWIP,
 		})
 		if err != nil {
 			return "", err
@@ -553,7 +553,7 @@ func applyInstance(ctx context.Context, w Writer, a Action) (string, error) {
 	accepts := append([]string{}, in.AcceptsItemsFrom...)
 	out, err := w.UpdateInstance(ctx, a.Key, client.InstancePatch{
 		Name: in.Name, Status: status, IntegrationConfigs: &cfgs, UIConfig: ui,
-		Rules: &rules, AcceptsItemsFrom: &accepts, Lead: &in.Lead,
+		Rules: &rules, AcceptsItemsFrom: &accepts, Lead: &in.Lead, MaxWIP: &in.MaxWIP,
 	})
 	if err != nil {
 		return "", err

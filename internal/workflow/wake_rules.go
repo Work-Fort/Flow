@@ -217,8 +217,12 @@ func (s *Service) emitWakeEvents(ctx context.Context, tmpl *domain.WorkflowTempl
 	if tmpl == nil || item == nil || rec == nil {
 		return
 	}
-	if s.leavesWorkerStep(tmpl, inst, rec) {
+	freed := freesMaxWIP(tmpl, inst, rec)
+	if freed || s.leavesWorkerStep(tmpl, inst, rec) {
 		s.checkAutoStart(ctx, inst.ID)
+	}
+	if freed {
+		s.sweepUnblocked(context.WithoutCancel(ctx), inst.ID, "")
 	}
 	final := finalSteps(tmpl)
 	if final[rec.ToStepID] {
@@ -384,24 +388,17 @@ func waitingOnHuman(w *domain.WorkItem) bool {
 }
 
 // emitIdle fires instance.idle when the instance's active work is below the
-// floor of one of its instance.idle rules.
+// floor of one of its instance.idle rules and its max_wip.
 func (s *Service) emitIdle(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, rec *domain.TransitionHistory) error {
 	maxFloor := 0
 	for _, r := range rulesOn(inst, domain.TriggerInstanceIdle) {
 		maxFloor = max(maxFloor, r.IdleFloor())
 	}
-	all, err := s.store.ListWorkItems(ctx, inst.ID, "", "", "")
+	wip, err := s.countActive(ctx, tmpl, inst)
 	if err != nil {
 		return err
 	}
-	first, final := firstStep(tmpl), finalSteps(tmpl)
-	wip := 0
-	for _, w := range all {
-		if activeItem(first, final, w.CurrentStepID) {
-			wip++
-		}
-	}
-	if wip >= maxFloor {
+	if wip >= maxFloor || (inst.MaxWIP > 0 && wip >= inst.MaxWIP) {
 		return nil
 	}
 	ready, err := s.readyItems(ctx, tmpl, inst)

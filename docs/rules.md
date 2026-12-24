@@ -28,6 +28,7 @@ instances:
   - key: infra-queue
     # ...
     accepts_items_from: [flow-sdlc]
+    max_wip: 1                          # optional: see "One item at a time"
 ```
 
 Rules are set through `flow config apply` (`pkg/config`), or the REST API:
@@ -86,7 +87,11 @@ model) having to look.
   `milestone_id`, `horizon` and `rank`), and the event fields `floor`,
   `ready_count`, `ready_text` (the top items, one Markdown line each),
   `from_step`, `to_step` and `actor`. Its source item is the top ready item,
-  so an opt-in auto-dispatch rule is just a `transition: trn_df_start`.
+  so an opt-in auto-dispatch rule is just a `transition: trn_df_start`. It
+  does not fire while the instance is at its [`max_wip`](#one-item-at-a-time).
+- **`item.created`** has `wip` too: the number of active items right after the
+  item was created. The new item counts only if it was created past the first
+  step (an adopted pull request). `ready` is empty.
 - **Blocking links** are work item links of adapter `flow` with type
   `blocks` (the external ID is the item it blocks) or `blocked_by` (the item
   blocking it). `--depends-on <blocker>` on `flow items create` and
@@ -197,6 +202,45 @@ rules:
 
 Disabled rules may be just a key; every other rule field still has to be
 valid.
+
+## One item at a time
+
+`max_wip` on an instance is how many of its items may be active at once (0, the
+default: no limit). Set it with `flow instances create` or `update --max-wip
+<n>`, `max_wip` in REST, MCP `create_instance` or a config file. Active is as
+above: every step between the first and the final ones counts, gates included.
+(`max_parallel` in the `runtime` config is different: it only counts worker
+steps, and only limits auto start.)
+
+- Moving an item from the first step to an active one is refused with 409
+  while the instance is at the limit, whoever asks. Flow checks this for one
+  item of the instance at a time, so simultaneous starts can't exceed it.
+- Moves between active steps and to a final step are never refused. Lowering
+  `max_wip` leaves items that are already active alone.
+- Auto start waits for room, and goes on when an active item is done.
+
+A queue that works through its items one by one, whatever its template:
+
+```yaml
+max_wip: 1
+rules:
+  - key: start_when_idle          # a new item on an idle board
+    on: item.created
+    when: wip == 0
+    do:
+      - transition: {transition: start}
+  - key: start_next               # the active item is done
+    on: instance.idle
+    when: size(ready) > 0
+    do:
+      - transition: {transition: start}
+```
+
+If two items are created at the same moment, both rules may see `wip == 0`. One
+item starts; the other's run fails without another attempt, with a failure
+notice, and its item stays at the first step until `instance.idle` starts it.
+For a higher `max_wip`, use `when: wip < <n>` and set the idle rule's `floor`
+to the same number.
 
 ## Filters and templates
 

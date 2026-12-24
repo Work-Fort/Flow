@@ -181,7 +181,7 @@ func (s *Service) ensureIssueItem(ctx context.Context, inst *domain.WorkflowInst
 			return nil, err // do not keep a bodyless item because of a shutdown
 		}
 		if err = s.store.CreateWorkItem(ctx, item); err == nil {
-			defer s.emitRuleEvent(ctx, inst, itemCreatedEvent(item))
+			defer s.emitItemCreated(ctx, inst, item)
 		}
 	}
 	if err != nil {

@@ -182,7 +182,7 @@ func TestRules_ItemCreatedCreatesInAcceptingInstanceAndPosts(t *testing.T) {
 
 	// Firing the same event again (a replay) runs nothing.
 	inst, _ := f.store.GetInstance(ctx, "ins_app")
-	f.svc.emitRuleEvent(ctx, inst, itemCreatedEvent(src))
+	f.svc.emitItemCreated(ctx, inst, src)
 	f.svc.WaitRules()
 	if n := len(f.items(t, "ins_infra")); n != 1 {
 		t.Fatalf("infra items after replay = %d", n)
