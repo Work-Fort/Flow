@@ -120,7 +120,7 @@ func StartDaemon(
 		return nil, fmt.Errorf("create temp dir: %w", err)
 	}
 
-	addr, err := freePort()
+	addr, err := reservePort(t)
 	if err != nil {
 		os.RemoveAll(xdgDir)
 		return nil, err
@@ -147,7 +147,7 @@ func StartDaemon(
 	}
 	var mtlsAddr string
 	if cfg.mtls != nil {
-		mtlsAddr, err = freePort()
+		mtlsAddr, err = reservePort(t)
 		if err != nil {
 			os.RemoveAll(xdgDir)
 			return nil, err
@@ -332,16 +332,6 @@ func (d *Daemon) kill() {
 	closeAndRemove(d.stdoutFile)
 	closeAndRemove(d.stderrFile)
 	os.RemoveAll(d.xdgDir)
-}
-
-func freePort() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr, nil
 }
 
 func waitReady(addr string, timeout time.Duration) error {
