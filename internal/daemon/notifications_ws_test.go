@@ -406,6 +406,63 @@ func TestNotificationStreamKeepalive(t *testing.T) {
 	}
 }
 
+// The badge and keepalive frames keep their exact bytes, and a client message
+// that is not a pong neither ends the stream nor is answered.
+func TestNotificationStreamBadgeAndPingBytes(t *testing.T) {
+	e := newNotifyEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.srv.URL, "http")+NotificationPath+"?ping_interval=20ms&pong_timeout=5s",
+		&websocket.DialOptions{HTTPHeader: http.Header{"X-Test-User": {"flow-lead"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	// expect reads up to the frame want; only frames that skip accepts may
+	// come before it.
+	expect := func(want string, skip func(string) bool) {
+		t.Helper()
+		for {
+			typ, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", want, err)
+			}
+			if typ != websocket.MessageText {
+				t.Fatalf("frame type = %v, want text", typ)
+			}
+			if string(data) == want {
+				return
+			}
+			if !skip(string(data)) {
+				t.Fatalf("frame = %s, want %s", data, want)
+			}
+		}
+	}
+	const ping = `{"type":"ping"}`
+	none := func(string) bool { return false }
+
+	expect(`{"type":"badge","count":0}`, none)
+	expect(ping, none)
+	for _, msg := range []string{`{"type":"pong"}`, `{"type":"later","x":1}`, `{"type":7}`, `not json`, ``} {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		expect(ping, none)
+		expect(ping, none)
+	}
+
+	for i := 1; i <= 3; i++ {
+		id := "wi_b" + strconv.Itoa(i)
+		if err := e.ns.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins_ha", Title: id,
+			CurrentStepID: "stp_ha_open", AssignedAgentID: "flow-lead", Priority: domain.PriorityNormal}); err != nil {
+			t.Fatal(err)
+		}
+		expect(`{"type":"badge","count":`+strconv.Itoa(i)+`}`, func(f string) bool {
+			return f == ping || strings.Contains(f, `"channel":"`+id+`"`)
+		})
+	}
+}
+
 func TestNotificationStreamRefusals(t *testing.T) {
 	e := newNotifyEnv(t)
 	if _, status, err := e.dialRaw("", ""); err == nil || status != http.StatusUnauthorized {
