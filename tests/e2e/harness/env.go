@@ -2,6 +2,7 @@
 package harness
 
 import (
+	"cmp"
 	"os"
 	"testing"
 )
@@ -55,10 +56,14 @@ func WithEnvExtraArgs(args ...string) EnvOption {
 	return func(c *envCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
 
-var defaultBackend = "sqlite"
+var defaultBackend = cmp.Or(os.Getenv("FLOW_E2E_BACKEND"), "sqlite")
 
-// SetDefaultBackend overrides the backend used when NewEnv is called
-// without WithBackend. Wired from main_test.go's -backend flag.
+// DefaultBackend returns the backend used when NewEnv is called without
+// WithBackend: FLOW_E2E_BACKEND, or sqlite when that is unset.
+func DefaultBackend() string { return defaultBackend }
+
+// SetDefaultBackend overrides DefaultBackend. Wired from main_test.go's
+// -backend flag.
 func SetDefaultBackend(b string) { defaultBackend = b }
 
 // Env is the all-in-one harness construction.

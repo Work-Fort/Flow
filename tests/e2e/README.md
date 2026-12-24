@@ -128,6 +128,7 @@ without per-test API-key minting.
 |---|---|---|---|
 | `FLOW_BINARY` | `harness.NewEnv` (`harness/env.go:73`) | `../../build/flow` | `mise run e2e` sets this to a fresh `e2e`-tagged build |
 | `FLOW_DB` | `harness.StartDaemon` (`harness/daemon.go:102`) | (unset; SQLite default) | Used as `--db <dsn>` arg when set; takes precedence over `WithDB(...)` |
+| `FLOW_E2E_BACKEND` | `harness.NewEnv` (`harness/env.go`) | `sqlite` | `sqlite` or `postgres`; `mise run e2e` sets it from `--backend` |
 | `FLOW_E2E_PG_DSN` | `harness.NewEnv` PG backend (`harness/env.go:97`) | `postgres://postgres@127.0.0.1/flow_test?sslmode=disable` | Only consulted when backend is `postgres` |
 | `FLOW_E2E_RUNTIME_STUB` | `harness.WithStubRuntime` (`harness/daemon.go:130`) | (unset) | When `1`, the daemon binds the stub `RuntimeDriver` so `/v1/runtime/_diag/*` works |
 | `FLOW_LEASE_RENEWER_INTERVAL` | daemon, set by harness (`harness/daemon.go:126`) | `100ms` | Override only if a test needs a different cadence |

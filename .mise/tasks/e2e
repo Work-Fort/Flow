@@ -56,4 +56,11 @@ case "$BACKEND" in
 esac
 
 cd "$REPO_ROOT/tests/e2e"
-exec go test -race -count=1 -backend "$BACKEND" "$@" ./...
+# The backend goes through the environment, not a test flag: go test stops
+# reading packages at the first flag it doesn't know, and hands that flag to
+# every test binary, also those that don't define it.
+export FLOW_E2E_BACKEND="$BACKEND"
+
+# -p 1: every daemon start on Postgres resets the one shared database, so the
+# test packages must not run at the same time.
+exec go test -race -count=1 -p 1 "$@" ./...

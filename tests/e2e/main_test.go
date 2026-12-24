@@ -9,7 +9,7 @@ import (
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
 
-var backendFlag = flag.String("backend", "sqlite", "storage backend: sqlite | postgres")
+var backendFlag = flag.String("backend", harness.DefaultBackend(), "storage backend: sqlite | postgres")
 
 func TestMain(m *testing.M) {
 	flag.Parse()
