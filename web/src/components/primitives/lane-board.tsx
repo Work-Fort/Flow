@@ -69,7 +69,7 @@ export function LaneBoard<T>(props: LaneBoardProps<T>) {
       style={{
         '--void-board-height': BOARD_HEIGHT,
         'mask-image': edgeFade(edges()),
-        // A lane or card scrolled to rests clear of the fade.
+        // The lane the board snaps to rests clear of the fade.
         'scroll-padding-inline': FADE,
       }}
     >
