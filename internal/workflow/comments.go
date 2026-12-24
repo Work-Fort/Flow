@@ -214,15 +214,104 @@ func sameHandle(a, b string) bool {
 var mentionPattern = regexp.MustCompile(`(?:^|[^\w@/.])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
 
 // bodyMentions returns the handles a body mentions, in order, once each.
+// Like Sharkfin's parser it skips npm scopes (`@workfort/auth`) and
+// anything inside inline code or fenced code blocks.
 func bodyMentions(body string) []string {
+	body = stripCode(body)
 	var out []string
-	for _, m := range mentionPattern.FindAllStringSubmatch(body, -1) {
-		h := strings.ToLower(strings.TrimRight(m[1], "._-"))
+	for _, m := range mentionPattern.FindAllStringSubmatchIndex(body, -1) {
+		if m[1] < len(body) && body[m[1]] == '/' {
+			continue
+		}
+		h := strings.ToLower(strings.TrimRight(body[m[2]:m[3]], "._-"))
 		if h != "" && !slices.Contains(out, h) {
 			out = append(out, h)
 		}
 	}
 	return out
+}
+
+// stripCode blanks out fenced code blocks and inline code spans, keeping
+// line breaks so the text around them still splits into words.
+func stripCode(body string) string {
+	lines := strings.Split(body, "\n")
+	fence := ""
+	for i, line := range lines {
+		t := strings.TrimLeft(line, " ")
+		if fence == "" {
+			if f := fenceMarker(t); f != "" && len(line)-len(t) <= 3 {
+				fence = f
+				lines[i] = ""
+				continue
+			}
+			lines[i] = stripInlineCode(line)
+			continue
+		}
+		if strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
+			fence = ""
+		}
+		lines[i] = ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+// fenceMarker returns the run of three or more backticks or tildes a line
+// opens a fenced code block with, or "".
+func fenceMarker(t string) string {
+	for _, c := range []byte{'`', '~'} {
+		n := 0
+		for n < len(t) && t[n] == c {
+			n++
+		}
+		if n >= 3 {
+			return t[:n]
+		}
+	}
+	return ""
+}
+
+// stripInlineCode blanks out `code` spans on one line, matching backtick
+// runs of equal length; an unmatched run is left as text.
+func stripInlineCode(line string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(line) && line[i+n] == '`' {
+			n++
+		}
+		run := line[i : i+n]
+		end := -1
+		for j := i + n; j < len(line); {
+			k := strings.Index(line[j:], run)
+			if k < 0 {
+				break
+			}
+			k += j
+			m := k + n
+			if m < len(line) && line[m] == '`' {
+				for m < len(line) && line[m] == '`' {
+					m++
+				}
+				j = m
+				continue
+			}
+			end = k
+			break
+		}
+		if end < 0 {
+			b.WriteString(run)
+			i += n
+			continue
+		}
+		b.WriteByte(' ')
+		i = end + n
+	}
+	return b.String()
 }
 
 // commentMentions are the handles a comment's notice pings: the item's
