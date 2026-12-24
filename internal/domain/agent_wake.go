@@ -3,6 +3,9 @@ package domain
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"strconv"
 	"time"
 )
 
@@ -24,6 +27,44 @@ type OfflineMentionEvent struct {
 	MessageID      int64     `json:"message_id,omitempty"`
 	Body           string    `json:"body,omitempty"`
 	SentAt         time.Time `json:"sent_at,omitempty"`
+}
+
+// UnmarshalJSON accepts seq and message_id as numbers and as strings
+// (#workfort#2019).
+func (e *OfflineMentionEvent) UnmarshalJSON(data []byte) error {
+	type plain OfflineMentionEvent // without this method
+	// The outer fields take precedence over the embedded ones.
+	var wire struct {
+		plain
+		Seq       flexInt64 `json:"seq"`
+		MessageID flexInt64 `json:"message_id"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*e = OfflineMentionEvent(wire.plain)
+	e.Seq, e.MessageID = int64(wire.Seq), int64(wire.MessageID)
+	return nil
+}
+
+// flexInt64 is an integer sent as a JSON number or as a string holding one.
+type flexInt64 int64
+
+func (n *flexInt64) UnmarshalJSON(b []byte) error {
+	raw := string(b)
+	if raw == "null" {
+		return nil
+	}
+	if len(raw) >= 2 && raw[0] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		// encoding/json adds the field's name to this error type.
+		return &json.UnmarshalTypeError{Value: "non-integer value", Type: reflect.TypeFor[int64]()}
+	}
+	*n = flexInt64(v)
+	return nil
 }
 
 // WakeStatus is the uniform "status" of a wake answer (#workfort#1396).

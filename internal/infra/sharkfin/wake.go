@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,43 +53,6 @@ func (w *wakeParseWarner) warn(event string, err error) {
 	}
 	log.Warn("sharkfin wake stream: skipped an event that can't be parsed", "event", event, "err", err, "suppressed", w.suppressed)
 	w.last, w.suppressed = now, 0
-}
-
-// flexInt64 is an integer that Sharkfin sends as a JSON number or as a string
-// holding one (#workfort#2019).
-type flexInt64 int64
-
-func (n *flexInt64) UnmarshalJSON(b []byte) error {
-	raw := string(b)
-	if raw == "null" {
-		return nil
-	}
-	if len(raw) >= 2 && raw[0] == '"' {
-		raw = raw[1 : len(raw)-1]
-	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil {
-		// encoding/json adds the field's name to this error type.
-		return &json.UnmarshalTypeError{Value: "non-integer value", Type: reflect.TypeFor[int64]()}
-	}
-	*n = flexInt64(v)
-	return nil
-}
-
-// parseOfflineMention decodes the data of an offline_mention event.
-func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
-	// The outer fields take precedence over the embedded ones.
-	var wire struct {
-		domain.OfflineMentionEvent
-		Seq       flexInt64 `json:"seq"`
-		MessageID flexInt64 `json:"message_id"`
-	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return domain.OfflineMentionEvent{}, err
-	}
-	ev := wire.OfflineMentionEvent
-	ev.Seq, ev.MessageID = int64(wire.Seq), int64(wire.MessageID)
-	return ev, nil
 }
 
 // AddReaction adds emoji as a reaction to message seq of channel.
@@ -139,8 +101,8 @@ func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.Offl
 		if event != offlineMentionEvent {
 			return nil
 		}
-		ev, err := parseOfflineMention(data)
-		if err != nil {
+		var ev domain.OfflineMentionEvent
+		if err := json.Unmarshal(data, &ev); err != nil {
 			a.wakeParse.warn(event, err)
 			return nil // a malformed frame must not end the stream
 		}
