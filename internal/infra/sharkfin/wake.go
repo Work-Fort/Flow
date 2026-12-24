@@ -100,7 +100,7 @@ func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
 // AddReaction adds emoji as a reaction to message seq of channel.
 func (a *Adapter) AddReaction(ctx context.Context, channel string, seq int64, emoji string) error {
 	path := "/api/v1/channels/" + url.PathEscape(channel) + "/messages/" + strconv.FormatInt(seq, 10) + "/reactions"
-	if err := a.client.do(ctx, http.MethodPost, path, map[string]string{"emoji": emoji}, nil); err != nil {
+	if err := a.client.do(ctx, http.MethodPost, path, &sharkfinv1.AddReactionRequest{Emoji: emoji}, nil); err != nil {
 		return fmt.Errorf("sharkfin react to %s#%d: %w", channel, seq, err)
 	}
 	return nil

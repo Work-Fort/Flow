@@ -61,6 +61,21 @@ var nonJSONRoutes = []string{
 	"sample-not-a-stream",
 }
 
+// typedRequests are the packages whose request bodies all have a Proto type.
+// There, only the listed functions may make a request with a body, and nothing
+// may write JSON by hand. A finding can't go in untyped.txt. A body that has no
+// Proto type yet needs an entry here with the work item that adds the type.
+var typedRequests = map[string][]string{
+	"internal/infra/sharkfin": {
+		"restClient.do",            // takes only a proto.Message
+		"Adapter.UploadAttachment", // the body is the file
+	},
+	"internal/protocheck/testdata/requests": {"do"},
+}
+
+// requestKey starts the findings in typedRequests.
+const requestKey = "request "
+
 const allowlistHead = `# Flow routes and service calls whose bodies have no Proto type yet.
 # See doc.go. Lines are only ever removed; a call that occurs twice in a
 # function is listed twice.
@@ -75,6 +90,13 @@ func TestNoNewUntypedCalls(t *testing.T) {
 	if len(found) == 0 {
 		t.Fatal("found no routes or calls at all: the scan is broken")
 	}
+	found = slices.DeleteFunc(found, func(f finding) bool {
+		if !strings.HasPrefix(f.key, requestKey) {
+			return false
+		}
+		t.Errorf("%s: %q: every request body of this package must be a Proto type, written by its client (see typedRequests).", f.pos, f.key)
+		return true
+	})
 	if *update {
 		if err := os.WriteFile(allowlist, []byte(allowlistHead+strings.Join(lines(found), "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -117,6 +139,47 @@ func TestScan(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("scan =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestScanTypedRequests checks the stricter rule for typedRequests.
+func TestScanTypedRequests(t *testing.T) {
+	got := lines(scan(t, "testdata/requests"))
+	const pkg = "request internal/protocheck/testdata/requests."
+	want := []string{
+		pkg + "Encodes json.NewEncoder",
+		pkg + "Marshals json.Marshal",
+		pkg + "Posts http.Post",
+		pkg + "Requests http.NewRequest",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("scan =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestTypedRequestsExist fails when an entry of typedRequests names a package
+// or function that is gone, which would switch the rule off unnoticed.
+func TestTypedRequestsExist(t *testing.T) {
+	for dir, funcs := range typedRequests {
+		pkgs, err := filepath.Glob(filepath.Join("../..", dir, "*.go"))
+		if err != nil || len(pkgs) == 0 {
+			t.Errorf("%s: no Go files (%v)", dir, err)
+		}
+		declared := map[string]bool{}
+		for _, name := range pkgs {
+			f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range f.Decls {
+				declared[declName(d)] = true
+			}
+		}
+		for _, fn := range funcs {
+			if !declared[fn] {
+				t.Errorf("%s has no function %s", dir, fn)
+			}
+		}
 	}
 }
 
@@ -239,6 +302,7 @@ func (s *scanner) scan() []finding {
 					return true
 				}
 				s.route(d, call)
+				s.typedRequest(d, call)
 				if calls {
 					s.clientCall(d, call)
 				}
@@ -438,6 +502,29 @@ func (s *scanner) clientCall(in ast.Decl, call *ast.CallExpr) {
 		}
 		s.add(a, "client %s.%s %s", s.dir, declName(in), typeName(at))
 	}
+}
+
+// typedRequest flags, in the packages of typedRequests, JSON written by hand
+// and requests with a body outside the listed functions.
+func (s *scanner) typedRequest(in ast.Decl, call *ast.CallExpr) {
+	allowed, ok := typedRequests[s.dir]
+	if !ok {
+		return
+	}
+	o := s.callee(call)
+	switch {
+	case isFunc(o, "encoding/json", "Marshal", "MarshalIndent", "NewEncoder"):
+	case slices.Contains(allowed, declName(in)):
+		return
+	case isFunc(o, "net/http", "NewRequest", "NewRequestWithContext"):
+		if s.info.Types[call.Args[len(call.Args)-1]].IsNil() {
+			return
+		}
+	case isFunc(o, "net/http", "Post", "PostForm"): // also the methods of http.Client
+	default:
+		return
+	}
+	s.add(call, requestKey+"%s.%s %s.%s", s.dir, declName(in), o.Pkg().Name(), o.Name())
 }
 
 func deref(t types.Type) types.Type {

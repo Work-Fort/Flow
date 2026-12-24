@@ -213,7 +213,7 @@ func (s *webhookServer) adapter(t *testing.T) *Adapter {
 func TestEnsureWebhook(t *testing.T) {
 	const (
 		callback   = "http://flow/v1/webhooks/sharkfin"
-		withFormat = `POST /api/v1/webhooks {"format":"proto","url":"` + callback + `"}`
+		withFormat = `POST /api/v1/webhooks {"url":"` + callback + `","format":"proto"}`
 		without    = `POST /api/v1/webhooks {"url":"` + callback + `"}`
 		patch      = `PATCH /api/v1/webhooks/wh_1 {"format":"proto"}`
 		deleteOld  = `DELETE /api/v1/webhooks/wh_old `

@@ -52,15 +52,16 @@ func newRESTClient(cfg Config) restClient {
 	return c
 }
 
-// do sends body as JSON, unless it is nil, and decodes the response into out,
-// unless that is nil.
-func (c *restClient) do(ctx context.Context, method, path string, body, out any) error {
+// do sends body as ProtoJSON, unless it is nil, and decodes the response into
+// out, unless that is nil. Every request body has a Proto type, so do takes
+// nothing else (internal/protocheck checks that no call bypasses it).
+func (c *restClient) do(ctx context.Context, method, path string, body proto.Message, out any) error {
 	if c.initErr != nil {
 		return fmt.Errorf("sharkfin client: %w", c.initErr)
 	}
 	var payload io.Reader
 	if body != nil {
-		raw, err := marshalBody(body)
+		raw, err := wire.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("marshal sharkfin request: %w", err)
 		}
@@ -120,13 +121,9 @@ func errorText(body []byte) string {
 	return tracescrub.Text(text, nil)
 }
 
-// marshalBody encodes a request: Proto messages as ProtoJSON.
-func marshalBody(body any) ([]byte, error) {
-	if m, ok := body.(proto.Message); ok {
-		return wire.Marshal(m)
-	}
-	return json.Marshal(body)
-}
+// validText replaces invalid UTF-8 in s, which ProtoJSON refuses to encode, so
+// that a text cut inside a character is still sent.
+func validText(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 
 // unmarshalBody decodes a response: Proto messages from ProtoJSON.
 func unmarshalBody(raw []byte, out any) error {
