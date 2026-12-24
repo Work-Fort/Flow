@@ -145,6 +145,11 @@ type workerView struct {
 		Available   bool   `json:"available"`
 		WorkerEnded string `json:"worker_ended"`
 	} `json:"saved_log"`
+	Runs []struct {
+		Outcome string `json:"outcome"`
+		EndedBy string `json:"ended_by"`
+		EndedAt string `json:"ended_at"`
+	} `json:"runs"`
 }
 
 func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
@@ -253,14 +258,9 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 		t.Fatalf("log of the stopped worker: status=%d body=%q err=%v", status, body, err)
 	}
 	// Both workers stay on record, also across the restart of Flow.
-	var runs []struct {
-		Outcome string `json:"outcome"`
-		EndedBy string `json:"ended_by"`
-		EndedAt string `json:"ended_at"`
-	}
-	if status, body, err := c.GetJSON("/v1/items/"+item.ID+"/worker/runs", &runs); err != nil || status != http.StatusOK || len(runs) != 2 ||
-		runs[0].Outcome != "crashed" || runs[1].Outcome != "stopped" || runs[1].EndedBy != "dev" || runs[0].EndedAt == "" || runs[1].EndedAt == "" {
-		t.Fatalf("runs: status=%d body=%s err=%v", status, body, err)
+	if runs := inspect().Runs; len(runs) != 2 || runs[0].Outcome != "crashed" || runs[1].Outcome != "stopped" || runs[1].EndedBy != "dev" ||
+		runs[0].EndedAt == "" || runs[1].EndedAt == "" {
+		t.Fatalf("runs = %+v", runs)
 	}
 	if n := func() (n int) { nexus.with(func() { n = nexus.created }); return }(); n != 2 {
 		t.Fatalf("vms created = %d, want 2", n)

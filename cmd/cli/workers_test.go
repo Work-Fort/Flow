@@ -37,8 +37,6 @@ func newWorkersTestServer(t *testing.T) (*httptest.Server, string, *[]string) {
 			_ = json.NewEncoder(w).Encode(worker)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_rework/worker":
 			_ = json.NewEncoder(w).Encode(map[string]any{"work_item_id": "wi_rework", "state": "exited", "runs": testRuns})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_rework/worker/runs":
-			_ = json.NewEncoder(w).Encode(testRuns)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/wi_1/worker/logs":
 			w.Header().Set("X-Flow-Log-Source", "snapshot")
 			w.Header().Set("X-Flow-Log-Saved-At", "2026-12-15T10:25:00Z")
@@ -292,5 +290,8 @@ func TestWorkerRunsCLI(t *testing.T) {
 	var runs []map[string]any
 	if err != nil || json.Unmarshal([]byte(out), &runs) != nil || len(runs) != 3 {
 		t.Fatalf("runs --json = %q, %v", out, err)
+	}
+	if out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "runs", "wi_1", "--json"); err != nil || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("runs --json without runs = %q, %v", out, err)
 	}
 }

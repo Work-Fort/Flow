@@ -511,8 +511,8 @@ normally.
 #### Worker runs
 
 Flow keeps one record per started worker of an item, for as long as the item exists, so an item that was sent back for
-rework shows each of its runs. `flow items worker runs <item>` (`GET /v1/items/{id}/worker/runs`) lists them, oldest
-first, and `flow items worker inspect <item>` shows them at the end (JSON `runs`).
+rework shows each of its runs. `flow items worker runs <item>` lists them, oldest first, and `flow items
+worker inspect <item>` shows them at the end (JSON `runs`, also in `GET /v1/items/{id}/worker`).
 
 - `OUTCOME` is `running`, `handed_in`, `withdrawn` (the item left its worker steps without a hand-in, for example back to
   triage), `stopped` (also by a restart), `timeout`, `crashed` or `unknown` (Flow did not see the end).

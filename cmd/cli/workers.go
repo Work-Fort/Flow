@@ -64,7 +64,7 @@ type workerVM struct {
 	Runs          []workerRunVM     `json:"runs,omitempty"`
 }
 
-// workerRunVM mirrors one element of GET /v1/items/{id}/worker/runs.
+// workerRunVM mirrors one element of runs in GET /v1/items/{id}/worker.
 type workerRunVM struct {
 	ID        string     `json:"id"`
 	SpawnedAt time.Time  `json:"spawned_at"`
@@ -506,13 +506,21 @@ ENDED is the time of the hand-in, of the stop request or of the crash. MODEL is
 			if err != nil {
 				return err
 			}
-			var runs []workerRunVM
-			raw, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/worker/runs", nil, &runs)
-			if err != nil {
+			var w struct {
+				Runs json.RawMessage `json:"runs"`
+			}
+			if _, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/items/"+url.PathEscape(args[0])+"/worker", nil, &w); err != nil {
 				return err
 			}
+			if len(w.Runs) == 0 {
+				w.Runs = json.RawMessage("[]")
+			}
 			if opts.JSON {
-				return writeJSONBytes(c.OutOrStdout(), raw)
+				return writeJSONBytes(c.OutOrStdout(), w.Runs)
+			}
+			var runs []workerRunVM
+			if err := json.Unmarshal(w.Runs, &runs); err != nil {
+				return err
 			}
 			return writeWorkerRuns(c.OutOrStdout(), runs)
 		},

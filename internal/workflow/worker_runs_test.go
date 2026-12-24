@@ -3,7 +3,6 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,26 +11,18 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// runs returns "<outcome> <who> <exit code> <reason> <transition>" of each run,
-// and checks that inspect shows the same runs.
+// runs returns "<outcome>|<who>|<exit code>|<reason>|<transition>" of each run
+// that inspect shows.
 func (f *livenessFixture) runs(t *testing.T) []string {
 	t.Helper()
-	ctx := context.Background()
-	runs, err := f.svc.ItemWorkerRuns(ctx, "wi_wk")
+	info, err := f.svc.InspectItemWorker(context.Background(), "wi_wk")
 	if err != nil {
 		t.Fatal(err)
-	}
-	info, err := f.svc.InspectItemWorker(ctx, "wi_wk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(info.Runs) != len(runs) {
-		t.Fatalf("inspect shows %d runs, want %d", len(info.Runs), len(runs))
 	}
 	var out []string
-	for i, r := range runs {
-		if r.ID == "" || r.SpawnedAt.IsZero() || r.ID != info.Runs[i].ID {
-			t.Fatalf("run %d = %+v; inspect has %+v", i, r, info.Runs[i])
+	for i, r := range info.Runs {
+		if r.ID == "" || r.SpawnedAt.IsZero() {
+			t.Fatalf("run %d = %+v", i, r)
 		}
 		if (r.EndedAt == nil) != (r.Outcome == domain.WorkerRunRunning) || r.EndedAt != nil && r.EndedAt.Before(r.SpawnedAt) {
 			t.Fatalf("run %d ended at %v: %+v", i, r.EndedAt, r)
@@ -113,10 +104,6 @@ func TestWorkerRuns_Outcomes(t *testing.T) {
 		}
 		want = append(want, "stopped|bob|-||")
 		f.wantRuns(t, want...)
-
-		if _, err := f.svc.ItemWorkerRuns(ctx, "wi_none"); !errors.Is(err, domain.ErrNotFound) {
-			t.Fatalf("runs of an unknown item: %v", err)
-		}
 	})
 }
 
@@ -133,7 +120,7 @@ func TestWorkerRuns_AdoptedWorkerKeepsItsRun(t *testing.T) {
 	f.wantRuns(t, "running||-||")
 	f.svc.workerSpawned(ctx, inst, spec, "", domain.WorkerHandle{VMID: "vm2"}, true) // its start was not recorded
 	f.wantRuns(t, "unknown||-||", "running||-||")
-	runs, err := f.svc.ItemWorkerRuns(ctx, "wi_wk")
+	runs, err := f.store.ListWorkerRuns(ctx, "wi_wk")
 	if err != nil || runs[1].Model != "model-a" || runs[1].VMID != "vm2" {
 		t.Fatalf("runs = %+v, %v", runs[1], err)
 	}

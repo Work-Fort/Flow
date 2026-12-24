@@ -11,14 +11,6 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// ItemWorkerRuns returns every worker run of a work item, oldest first.
-func (s *Service) ItemWorkerRuns(ctx context.Context, workItemID string) ([]*domain.WorkerRun, error) {
-	if _, err := s.store.GetWorkItem(ctx, workItemID); err != nil {
-		return nil, err
-	}
-	return s.store.ListWorkerRuns(ctx, workItemID)
-}
-
 // recordRun stores the run of a worker that has started; spawned is its audit
 // event. An adopted worker whose run is still open goes on with that one.
 func (s *Service) recordRun(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, spawned domain.AuditEvent, adopted bool) {

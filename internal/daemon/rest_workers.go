@@ -37,10 +37,6 @@ type WorkerInfoOutput struct {
 	Body *workflow.WorkerInfo
 }
 
-type WorkerRunsOutput struct {
-	Body []*domain.WorkerRun
-}
-
 type WorkerLogsInput struct {
 	ID     string `path:"id" doc:"Work item ID"`
 	Tail   int    `query:"tail" default:"200" minimum:"0" maximum:"10000" doc:"Return the last N lines (0 = runtime default)"`
@@ -110,24 +106,6 @@ func registerWorkerRoutes(api huma.API, svc *workflow.Service, authz *AuthzServi
 			return nil, mapDomainErr(err)
 		}
 		return &WorkerInfoOutput{Body: info}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "list-work-item-worker-runs",
-		Method:      http.MethodGet,
-		Path:        "/v1/items/{id}/worker/runs",
-		Summary:     "List every worker run of a work item",
-		Description: "One record per started worker, oldest first, kept for as long as the item. outcome is running, handed_in, withdrawn (the item left its worker steps without a hand-in), stopped, timeout, crashed or unknown.",
-		Tags:        []string{"Workers"},
-	}, func(ctx context.Context, input *WorkerItemInput) (*WorkerRunsOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
-			return nil, err
-		}
-		runs, err := svc.ItemWorkerRuns(ctx, input.ID)
-		if err != nil {
-			return nil, mapDomainErr(err)
-		}
-		return &WorkerRunsOutput{Body: runs}, nil
 	})
 
 	huma.Register(api, huma.Operation{
