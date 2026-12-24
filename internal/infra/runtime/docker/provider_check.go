@@ -86,6 +86,23 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 	return exitCode, nil
 }
 
+// waitExit waits until a container has exited and returns its exit code.
+func (d *Driver) waitExit(ctx context.Context, containerID string) (int, error) {
+	var exit struct {
+		StatusCode *int `json:"StatusCode"`
+		Error      struct {
+			Message string `json:"Message"`
+		} `json:"Error"`
+	}
+	if err := d.engine.post(ctx, "/containers/"+containerID+"/wait", nil, nil, &exit); err != nil {
+		return 0, fmt.Errorf("wait for container: %w", err)
+	}
+	if exit.StatusCode == nil || exit.Error.Message != "" {
+		return 0, errors.New("the engine did not report the container's exit code")
+	}
+	return *exit.StatusCode, nil
+}
+
 // cleanUpTest removes a test's container, and with it its secret files, and
 // then its volumes. It returns after testCleanupWait at the latest; the sweep
 // takes over on failure.
