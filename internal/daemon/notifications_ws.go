@@ -13,9 +13,11 @@ import (
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -39,6 +41,13 @@ const (
 	notifyMaxPong      = 15 * time.Minute
 	notifyWriteTimeout = 10 * time.Second
 	notifyReplayPage   = 500
+)
+
+// Values of "type" on the badge and keepalive frames.
+const (
+	notifyTypeBadge = "badge"
+	notifyTypePing  = "ping"
+	notifyTypePong  = "pong"
 )
 
 // notificationAPI serves GET /v1/notifications/subscribe.
@@ -181,7 +190,7 @@ type notifyStream struct {
 	params subscribeParams
 	caller workflow.ActionCaller
 	// badge is the last badge count sent (-1: none yet).
-	badge int
+	badge int32
 	// windowed is set while the subscriber has a due window; dueSoon then
 	// fires when the next item enters it.
 	windowed bool
@@ -207,7 +216,12 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 				return
 			}
 			s.activity.Store(time.Now().UnixNano())
-			_ = data // {"type":"pong"} or anything else: the client is alive
+			// Any message shows that the client is alive; the pong is the
+			// only one Flow knows, others are ignored.
+			var msg flowv1.NotificationKeepalive
+			if err := wire.Unmarshal(data, &msg); err != nil || msg.GetType() != notifyTypePong {
+				log.Debug("notification stream: ignored a client message that is not a pong")
+			}
 		}
 	}()
 
@@ -278,7 +292,11 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 			if time.Since(time.Unix(0, s.activity.Load())) > s.params.pong {
 				return errPongTimeout
 			}
-			if err := s.write(ctx, []byte(`{"type":"ping"}`)); err != nil {
+			frame, err := wire.Marshal(&flowv1.NotificationKeepalive{Type: notifyTypePing})
+			if err != nil {
+				return err
+			}
+			if err := s.write(ctx, frame); err != nil {
 				return err
 			}
 		}
@@ -346,8 +364,7 @@ func (s *notifyStream) refreshes(n *domain.Notification) bool {
 
 // sendBadge sends the caller's action count (as GET /v1/me/action-summary
 // counts it: due_soon_count when set, else total_count) when it changed, and
-// sets the timer for the next item to become due soon. Proto has no message for
-// the badge and ping frames, so they are written as plain JSON.
+// sets the timer for the next item to become due soon.
 func (s *notifyStream) sendBadge(ctx context.Context) error {
 	sum, next, err := newItemSearcher(s.api.store, s.api.svc, s.api.authz).actionSummary(ctx)
 	if err != nil {
@@ -358,15 +375,24 @@ func (s *notifyStream) sendBadge(ctx context.Context) error {
 	if !next.IsZero() {
 		s.dueSoon.Reset(time.Until(next))
 	}
-	count := int(sum.GetTotalCount())
+	count := sum.GetTotalCount()
 	if s.windowed {
-		count = int(sum.GetDueSoonCount())
+		count = sum.GetDueSoonCount()
 	}
 	if count == s.badge {
 		return nil
 	}
 	s.badge = count
-	return s.write(ctx, fmt.Appendf(nil, `{"type":"badge","count":%d}`, count))
+	frame, err := badgeFrame(count)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, frame)
+}
+
+// badgeFrame encodes the badge number; 0, which clears the badge, is sent too.
+func badgeFrame(count int32) ([]byte, error) {
+	return wire.Marshal(&flowv1.NotificationBadge{Type: notifyTypeBadge, Count: proto.Int32(count)})
 }
 
 // notificationFrame encodes n as a workfort.common.v1 frame.
