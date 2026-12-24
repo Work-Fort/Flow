@@ -94,14 +94,17 @@ func TestMilestones_LinksPolicy(t *testing.T) {
 	if got := [2][]string{keysOf(links.Parents), keysOf(links.Children)}; got[0][0] != "ga" || len(got[0]) != 1 || len(got[1]) != 1 || links.Children[0].ID != wb.ID {
 		t.Fatalf("planner wa links = %+v", links)
 	}
-	// alpha-reader reads wa but neither the org milestone nor beta's.
+	// alpha-reader reads wa and the org milestone, but not beta's.
 	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+wa.ID+"/links", nil, &links)
-	if len(links.Parents) != 0 || len(links.Children) != 0 {
+	if len(links.Parents) != 1 || links.Parents[0].ID != ga.ID || len(links.Children) != 0 {
 		t.Fatalf("reader wa links = %+v", links)
 	}
-	expect(t, reader, http.StatusForbidden, "GET", "/v1/milestones/"+ga.ID+"/links", nil, nil)
+	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+ga.ID+"/links", nil, &links)
+	if len(links.Parents) != 0 || len(links.Children) != 1 || links.Children[0].ID != wa.ID {
+		t.Fatalf("reader ga links = %+v", links)
+	}
 	expect(t, lead, http.StatusOK, "GET", "/v1/milestones/"+wa.ID+"/links", nil, &links)
-	if len(links.Parents) != 0 || len(links.Children) != 1 || links.Children[0].ID != wb.ID {
+	if len(links.Parents) != 1 || links.Parents[0].ID != ga.ID || len(links.Children) != 1 || links.Children[0].ID != wb.ID {
 		t.Fatalf("lead wa links = %+v", links)
 	}
 
@@ -118,6 +121,10 @@ func TestMilestones_LinksPolicy(t *testing.T) {
 	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+wa.ID+"/items", nil, &items)
 	if got := itemIDs(items); !slices.Equal(got, []string{a1.ID}) {
 		t.Fatalf("reader wa rollup = %v", got)
+	}
+	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+ga.ID+"/items", nil, &items)
+	if got := itemIDs(items); !slices.Equal(got, sortedIDs(g1.ID, a1.ID)) {
+		t.Fatalf("reader ga rollup = %v", got)
 	}
 	expect(t, lead, http.StatusOK, "GET", "/v1/milestones/"+wa.ID+"/items", nil, &items)
 	if got := itemIDs(items); !slices.Equal(got, sortedIDs(a1.ID, b1.ID)) {

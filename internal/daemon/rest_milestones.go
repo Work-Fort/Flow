@@ -5,14 +5,21 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
+
+// milestoneTeamsTimeout bounds the question to Hive's team directory for one
+// read of team milestones.
+const milestoneTeamsTimeout = 5 * time.Second
 
 // --- milestone types ---
 
@@ -103,7 +110,8 @@ type ReorderMilestonesInput struct {
 }
 
 // milestoneTarget is the project a milestone's scope is authorized on:
-// project milestones on their project, team and org milestones on "*".
+// project milestones on their project, team and org milestones on "*". Reading
+// team and org milestones needs less: see milestoneReader.
 func milestoneTarget(ctx context.Context, authz *AuthzService, scopeType domain.MilestoneScopeType, scopeID string) policy.ProjectRef {
 	if scopeType == domain.MilestoneScopeProject {
 		return authz.ResolveProject(ctx, scopeID)
@@ -145,23 +153,128 @@ func loadMilestoneAuthorized(ctx context.Context, store domain.Store, authz *Aut
 }
 
 // milestoneReader decides for one request which milestones the caller may
-// read: those of a scope they may read work items of, and, with a rule for some
+// read: those of a scope they may read (see scope), and, with a rule for some
 // instances, those that have an item in one of these.
 type milestoneReader struct {
 	store domain.Store
 	authz *AuthzService
+	// scopes are the answers of scope so far.
+	scopes map[milestoneScope]error
+	// teams is Hive's team directory by team ID; nil until needed.
+	teams map[string]domain.DirectoryTeam
 	// byItem are the milestones of the items read through rules for some
 	// instances; nil until needed.
 	byItem map[string]bool
 }
 
+type milestoneScope struct {
+	scopeType domain.MilestoneScopeType
+	id        string
+}
+
 func newMilestoneReader(store domain.Store, authz *AuthzService) *milestoneReader {
-	return &milestoneReader{store: store, authz: authz}
+	return &milestoneReader{store: store, authz: authz, scopes: map[milestoneScope]error{}}
+}
+
+// scope returns nil if the caller may read every milestone of a scope: with
+// work_item:read on the project of a project scope, or on "*". For a team, being
+// its member or work_item:read on one of its projects is enough; for the org,
+// work_item:read on any project. Rules for some instances don't count here.
+func (r *milestoneReader) scope(ctx context.Context, scopeType domain.MilestoneScopeType, id string) error {
+	key := milestoneScope{scopeType, id}
+	err, seen := r.scopes[key]
+	if !seen {
+		err = r.authz.Authorize(ctx, policy.CapWorkItemRead, milestoneTarget(ctx, r.authz, scopeType, id))
+		if errors.Is(err, domain.ErrPermissionDenied) {
+			switch scopeType {
+			case domain.MilestoneScopeTeam:
+				if r.readsTeam(ctx, id) {
+					err = nil
+				}
+			case domain.MilestoneScopeOrg:
+				err = r.authz.AuthorizeAnyProject(ctx, policy.CapWorkItemRead)
+			}
+		}
+		r.scopes[key] = err
+	}
+	return err
+}
+
+// readsTeam reports whether the caller is a member of the Hive team with the
+// ID, or may read the work items of one of its projects (see
+// directoryProject). The team_id of an instance does not count, because whoever
+// creates the instance chooses it freely.
+func (r *milestoneReader) readsTeam(ctx context.Context, teamID string) bool {
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if !ok || teamID == "" {
+		return false
+	}
+	r.loadTeams(ctx)
+	team, ok := r.teams[teamID]
+	if !ok {
+		return false
+	}
+	return isTeamMember(team, id) || slices.ContainsFunc(team.Projects, func(p domain.DirectoryProject) bool {
+		ref, ok := r.directoryProject(ctx, p)
+		return ok && r.authz.Authorize(ctx, policy.CapWorkItemRead, ref) == nil
+	})
+}
+
+// directoryProject returns the Flow project of a project in Hive's directory:
+// the one with its ID, else the one that has its name as key or name. Hive and
+// Flow give their projects IDs of their own, so mostly the name decides. A name
+// that Flow does not know still matches rules by name. It returns false if the
+// project has no name either, or the lookup fails.
+func (r *milestoneReader) directoryProject(ctx context.Context, p domain.DirectoryProject) (policy.ProjectRef, bool) {
+	if p.ID != "" {
+		found, err := r.store.GetProject(ctx, p.ID)
+		if err == nil {
+			return policy.RefOf(found), true
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return policy.ProjectRef{}, false
+		}
+	}
+	if p.Name == "" {
+		return policy.ProjectRef{}, false
+	}
+	ref, err := r.authz.ProjectFromRequest(ctx, p.Name)
+	return ref, err == nil
+}
+
+// isTeamMember reports whether id is a member of team, by its principal or its
+// exact username. A caller of an additional issuer never is.
+func isTeamMember(team domain.DirectoryTeam, id flowauth.Identity) bool {
+	return !id.External && slices.ContainsFunc(team.Members, func(m domain.DirectoryMember) bool {
+		return m.Principal != "" && m.Principal == id.Subject || m.Username != "" && m.Username == id.Username
+	})
+}
+
+// loadTeams asks Hive for its teams, once per request. Without an answer no
+// team counts, so that only "*" readers see team milestones.
+func (r *milestoneReader) loadTeams(ctx context.Context) {
+	if r.teams != nil {
+		return
+	}
+	r.teams = map[string]domain.DirectoryTeam{}
+	if r.authz.teams == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, milestoneTeamsTimeout)
+	defer cancel()
+	list, err := r.authz.teams.ListTeams(ctx)
+	if err != nil {
+		log.Warn("team milestones checked without hive's team directory", "err", err)
+		return
+	}
+	for _, t := range list {
+		r.teams[t.ID] = t
+	}
 }
 
 // check returns nil if the caller may read m.
 func (r *milestoneReader) check(ctx context.Context, m *domain.Milestone) error {
-	denied := r.authz.Authorize(ctx, policy.CapWorkItemRead, milestoneTarget(ctx, r.authz, m.ScopeType, m.ScopeID))
+	denied := r.scope(ctx, m.ScopeType, m.ScopeID)
 	if !errors.Is(denied, domain.ErrPermissionDenied) {
 		return denied
 	}
@@ -276,22 +389,23 @@ func registerMilestoneRoutes(api huma.API, store domain.Store, svc *workflow.Ser
 		if f.ScopeType == domain.MilestoneScopeOrg && f.ScopeID == "" {
 			f.ScopeID = domain.DefaultOrgScopeID
 		}
+		reader := newMilestoneReader(store, authz)
 		var denied error
 		if f.ScopeType != "" && f.ScopeID != "" {
-			denied = requireAuthz(ctx, authz, "work_item:read", milestoneTarget(ctx, authz, f.ScopeType, f.ScopeID))
+			denied = reader.scope(ctx, f.ScopeType, f.ScopeID)
 		}
 		list, err := store.ListMilestones(ctx, f)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		out, err := newMilestoneReader(store, authz).readable(ctx, list)
+		out, err := reader.readable(ctx, list)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
 		// Rules for some instances can show milestones of a scope that the
 		// caller may not read as a whole.
 		if denied != nil && len(out) == 0 {
-			return nil, denied
+			return nil, projectListErr(denied)
 		}
 		return &MilestoneListOutput{Body: out}, nil
 	})

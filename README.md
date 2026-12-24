@@ -2352,6 +2352,7 @@ or key, both exact. Without it the rule covers every instance, as before.
 - Such a rule can give `instance:read`, `work_item:read`, `work_item:write` and `work_item:transition` only, and not `*`.
 - Items of other instances stay hidden everywhere: lists, search, boards, refs, comments, files, workers, MCP and the
   notification stream. A milestone is readable if one of the readable items is in it, and shows only those.
+  It opens no other team or org milestone (see **Milestones** below).
 - `work_item:write` in it allows creating items and commenting on them (with files), nothing else. Moving, approving,
   rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
   `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
@@ -2362,6 +2363,16 @@ or key, both exact. Without it the rule covers every instance, as before.
 - `flow policy rules add --instance <id-or-key>` and `flow policy eval <capability> --instance <id-or-key>` take
   instances too; in `flow policy check` tests, give both `instance` (the key) and `instance_id`. Flow warns about rules
   that name an unknown instance.
+
+**Milestones:** a project milestone needs `work_item:read` or `work_item:write` on its project. Creating and changing a
+team or org milestone needs `work_item:write` on `*`. Reading one needs less:
+
+- A team milestone: membership of the team in Hive's team directory, or `work_item:read` on one of the projects that
+  the directory lists for the team. A Hive project is the Flow project with the same ID or, if there is none, the one
+  whose key or name is the Hive project's name. While Hive does not answer, only `work_item:read` on `*` counts.
+- An org milestone: `work_item:read` on any project.
+
+The items of a milestone are always checked one by one, so each caller sees only those they may read.
 
 `GET /v1/items/{id}` answers `can_write` (the caller may change the item) and `can_comment`.
 

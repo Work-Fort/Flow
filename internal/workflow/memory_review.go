@@ -397,6 +397,9 @@ func (s *Service) WithTeamDirectory(d domain.TeamDirectory) *Service {
 	return s
 }
 
+// TeamDirectory returns Hive's team directory, or nil when none is configured.
+func (s *Service) TeamDirectory() domain.TeamDirectory { return s.teamDirectory }
+
 // ruleMemoryReview creates the items of a memory review and posts the ones that
 // are ready. A retry finds what an earlier attempt created and posted.
 func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob, st *ruleRunState) (string, bool, error) {
