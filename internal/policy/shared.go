@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 
+	"google.golang.org/protobuf/proto"
+
 	policyv1 "github.com/Work-Fort/Proto/gen/go/workfort/policy/v1"
 )
 
@@ -128,6 +130,8 @@ func SharedCapabilities() *policyv1.ListCapabilitiesResponse {
 				"With it, creating and commenting on work items does not include moving and changing them.",
 			Examples: []string{"ins_d9bc4ccc", "feedback"},
 		}},
+		// Flow refuses bundle_assignments and does not read Hive's central ones.
+		BundlesSupported: proto.Bool(false),
 	}
 	for _, c := range sharedCapabilities {
 		out := &policyv1.Capability{

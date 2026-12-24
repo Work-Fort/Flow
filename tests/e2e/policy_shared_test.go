@@ -130,8 +130,13 @@ func TestSharedPolicy_DiscoveryAndReading(t *testing.T) {
 			Aliases    []string `json:"aliases"`
 			Privileged bool     `json:"privileged"`
 		} `json:"capabilities"`
+		BundlesSupported *bool `json:"bundles_supported"`
 	}
 	expect(t, reader, http.StatusOK, "GET", base+"/capabilities", nil, &caps)
+	// Absent would mean unknown, so false must be on the wire.
+	if caps.BundlesSupported == nil || *caps.BundlesSupported {
+		t.Errorf("bundles_supported = %v, want false to be sent", caps.BundlesSupported)
+	}
 	found := false
 	for _, c := range caps.Capabilities {
 		found = found || c.Name == "flow:audit:read" && c.Privileged && slices.Equal(c.Aliases, []string{"audit:read"})
