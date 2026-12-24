@@ -365,7 +365,12 @@ func (*fakeStore) PutWorkerLog(context.Context, *domain.WorkerLog) error { retur
 func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, error) {
 	return nil, domain.ErrNotFound
 }
-func (*fakeStore) DeleteWorkerLog(context.Context, string) error             { return nil }
+func (*fakeStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
+func (*fakeStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*fakeStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
+func (*fakeStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
+	return nil, nil
+}
 func (*fakeStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
 func (*fakeStore) GetWorkerTracePolicy(context.Context, string) (*domain.WorkerTracePolicy, error) {

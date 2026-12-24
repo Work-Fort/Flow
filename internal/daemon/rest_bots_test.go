@@ -228,7 +228,12 @@ func (*minimalBotStore) PutWorkerLog(context.Context, *domain.WorkerLog) error {
 func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, error) {
 	return nil, domain.ErrNotFound
 }
-func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error             { return nil }
+func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
+func (*minimalBotStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*minimalBotStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
+func (*minimalBotStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
+	return nil, nil
+}
 func (*minimalBotStore) PruneWorkerLogs(context.Context, time.Time) (int64, error) { return 0, nil }
 
 func (*minimalBotStore) GetWorkerTracePolicy(context.Context, string) (*domain.WorkerTracePolicy, error) {

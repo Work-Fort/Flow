@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+package storetest
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
+)
+
+func seedWorkerRuns(t *testing.T, s domain.Store) {
+	t.Helper()
+	ctx := t.Context()
+	if err := s.CreateTemplate(ctx, &domain.WorkflowTemplate{
+		ID: "tpl", Name: "t", Version: 1,
+		Steps: []domain.Step{
+			{ID: "stp_triage", TemplateID: "tpl", Key: "triage", Name: "T", Type: domain.StepTypeTask},
+			{ID: "stp_work", TemplateID: "tpl", Key: "work", Name: "W", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_done", TemplateID: "tpl", Key: "done", Name: "D", Type: domain.StepTypeTask, Position: 2},
+		},
+		Transitions: []domain.Transition{
+			{ID: "trn_done", TemplateID: "tpl", Key: "finish", Name: "F", FromStepID: "stp_work", ToStepID: "stp_done"},
+			{ID: "trn_back", TemplateID: "tpl", Key: "back", Name: "B", FromStepID: "stp_work", ToStepID: "stp_triage"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins", TemplateID: "tpl", TemplateVersion: 1, TeamID: "t", Name: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"wi_1", "wi_2"} {
+		if err := s.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins", Title: id, CurrentStepID: "stp_work"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// describeRuns returns one line per run, with times as seconds since start.
+func describeRuns(t *testing.T, s domain.Store, itemID string, start time.Time) []string {
+	t.Helper()
+	runs, err := s.ListWorkerRuns(t.Context(), itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range runs {
+		ended, code := "-", "-"
+		if r.EndedAt != nil {
+			ended = fmt.Sprint(r.EndedAt.Sub(start).Seconds())
+		}
+		if r.ExitCode != nil {
+			code = fmt.Sprint(*r.ExitCode)
+		}
+		out = append(out, fmt.Sprintf("%s %s %s vm=%s model=%s %v..%s %s by=%s trn=%s exit=%s reason=%s",
+			r.ID, r.WorkItemID, r.InstanceID, r.VMID, r.Model, r.SpawnedAt.Sub(start).Seconds(), ended, r.Outcome, r.EndedBy, r.TransitionID, code, r.Reason))
+	}
+	return out
+}
+
+func wantRuns(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("runs = %q\nwant   %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("run %d = %q\nwant    %q", i, got[i], want[i])
+		}
+	}
+}
+
+// RunWorkerRuns runs the WorkerRunStore contract tests.
+func RunWorkerRuns(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), t.Context()
+	seedWorkerRuns(t, s)
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	at := func(sec int) *time.Time { v := start.Add(time.Duration(sec) * time.Second); return &v }
+	add := func(id, item string, sec int) {
+		t.Helper()
+		if err := s.AddWorkerRun(ctx, &domain.WorkerRun{ID: id, WorkItemID: item, InstanceID: "ins", VMID: "vm_" + id, Model: "m", SpawnedAt: *at(sec)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end := func(e domain.WorkerRunEnd) {
+		t.Helper()
+		if err := s.EndWorkerRun(ctx, "wi_1", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantRuns(t, describeRuns(t, s, "wi_1", start))
+	end(domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedAt: at(0)}) // nothing to end
+
+	add("ae_1", "wi_1", 0)
+	add("ae_other", "wi_2", 1)
+	code := 3
+	end(domain.WorkerRunEnd{Outcome: domain.WorkerRunCrashed, EndedAt: at(60), ExitCode: &code, Reason: "oom"})
+	end(domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedAt: at(70), EndedBy: "late"}) // the first end counts
+	add("ae_2", "wi_1", 100)
+	add("ae_3", "wi_1", 200) // the end of ae_2 was never recorded
+	end(domain.WorkerRunEnd{Outcome: domain.WorkerRunHandedIn, EndedAt: at(260), TransitionID: "trn_done"})
+	add("ae_4", "wi_1", 300)
+	wantRuns(t, describeRuns(t, s, "wi_1", start),
+		"ae_1 wi_1 ins vm=vm_ae_1 model=m 0..60 crashed by= trn= exit=3 reason=oom",
+		"ae_2 wi_1 ins vm=vm_ae_2 model=m 100..200 unknown by= trn= exit=- reason=",
+		"ae_3 wi_1 ins vm=vm_ae_3 model=m 200..260 handed_in by= trn=trn_done exit=- reason=",
+		"ae_4 wi_1 ins vm=vm_ae_4 model=m 300..- running by= trn= exit=- reason=")
+	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_other wi_2 ins vm=vm_ae_other model=m 1..- running by= trn= exit=- reason=")
+
+	if err := s.EndWorkerRun(ctx, "wi_1", domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("end without a time: %v", err)
+	}
+	if err := s.AddWorkerRun(ctx, &domain.WorkerRun{ID: "ae_x", WorkItemID: "wi_none", InstanceID: "ins", SpawnedAt: start}); err == nil {
+		t.Error("stored a run of an item that does not exist")
+	}
+}
+
+// RunWorkerRunMigration checks that migration 061 reads the earlier runs from
+// the audit events. open opens the store, migrating it; db is the same database.
+func RunWorkerRunMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	s := open(t)
+	seedWorkerRuns(t, s)
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i, e := range []struct {
+		typ     domain.AuditEventType
+		payload string
+	}{
+		{domain.AuditEventWorkerSpawnQueued, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1","vm_id":"vm1","model":"m1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_2"}`}, // still running
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_gone"}`},
+		{domain.AuditEventWorkerTeardownFailed, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerTornDown, `{"work_item_id":"wi_1","transition_id":"trn_done"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerExited, `{"work_item_id":"wi_1","exit_code":3,"exit_reason":"oom","log_tail":"boom"}`},
+		{domain.AuditEventWorkerTornDown, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerExited, `{"work_item_id":"wi_1","exit_code":1,"log_tail":"x\nadjutant-acp: worker: worker timeout (45m0s) exceeded; work item wi_1 was NOT handed in\n"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerReaped, `{"work_item_id":"wi_1","exit_reason":"max_duration"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerRestarted, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerTornDown, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerStopped, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerTornDown, `{"work_item_id":"wi_1","transition_id":"trn_back"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerSpawned, `{"work_item_id":"wi_1"}`},
+		{domain.AuditEventWorkerTornDown, `{"work_item_id":"wi_1"}`},
+	} {
+		ev := &domain.AuditEvent{ID: fmt.Sprintf("ae_%02d", i), Type: e.typ, AgentID: "op", WorkflowID: "ins", OccurredAt: start.Add(time.Duration(i) * time.Second), Payload: []byte(e.payload)}
+		if err := s.RecordAuditEvent(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{`DROP TABLE worker_runs`, `DELETE FROM goose_db_version WHERE version_id >= 61`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	s = open(t)
+	wantRuns(t, describeRuns(t, s, "wi_1", start),
+		"ae_01 wi_1 ins vm=vm1 model=m1 1..5 handed_in by= trn=trn_done exit=- reason=",
+		"ae_06 wi_1 ins vm= model= 6..7 crashed by= trn= exit=3 reason=oom",
+		"ae_09 wi_1 ins vm= model= 9..10 timeout by= trn= exit=1 reason=",
+		"ae_11 wi_1 ins vm= model= 11..12 timeout by= trn= exit=- reason=max_duration",
+		"ae_13 wi_1 ins vm= model= 13..14 stopped by=op trn= exit=- reason=restarted",
+		"ae_16 wi_1 ins vm= model= 16..17 stopped by=op trn= exit=- reason=",
+		"ae_18 wi_1 ins vm= model= 18..19 withdrawn by= trn=trn_back exit=- reason=",
+		"ae_20 wi_1 ins vm= model= 20..21 unknown by= trn= exit=- reason=",
+		"ae_21 wi_1 ins vm= model= 21..22 unknown by= trn= exit=- reason=")
+	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_02 wi_2 ins vm= model= 2..- running by= trn= exit=- reason=")
+	// A run that was going on during the upgrade can still be ended.
+	at := start.Add(time.Minute)
+	if err := s.EndWorkerRun(t.Context(), "wi_2", domain.WorkerRunEnd{Outcome: domain.WorkerRunHandedIn, EndedAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_02 wi_2 ins vm= model= 2..60 handed_in by= trn= exit=- reason=")
+}

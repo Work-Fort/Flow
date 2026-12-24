@@ -238,6 +238,10 @@ type WorkerInfo struct {
 	// InspectItemWorker sets it.
 	WipBranch *WorkerWipBranch `json:"wip_branch,omitempty"`
 
+	// Runs are all workers of the item so far, oldest first. Only
+	// InspectItemWorker sets it.
+	Runs []*domain.WorkerRun `json:"runs,omitempty"`
+
 	OperatorStopped bool `json:"operator_stopped"`
 	// StoppedBy and StoppedAt say who stopped the worker and when. They are
 	// only set if OperatorStopped is.
@@ -596,6 +600,9 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 			info.State, info.WaitingForPerson = WorkerStateWaitingPerson, person // auto start passes it over
 		}
 	}
+	if info.Runs, err = s.store.ListWorkerRuns(ctx, item.ID); err != nil {
+		return nil, err
+	}
 	info.WipBranch = s.wipBranch(ctx, inst, cfg, item)
 	return &info, nil
 }
@@ -749,7 +756,7 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil && s.restartKeepsWorkspace(q) {
 		s.runWorkerOp(item.ID, func(ctx context.Context) { s.restartWaitingSpawn(ctx, inst, cfg, item) })
 	} else {
-		s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL))
+		s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL, actor, "restarted"))
 		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
 	}
 	return res, nil
@@ -797,7 +804,7 @@ func (s *Service) StopItemWorker(ctx context.Context, workItemID, actor string) 
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker stop requested", "work_item", item.ID, "actor", actor)
 	res := &WorkerActionResult{WorkItemID: item.ID, Action: "stop", Queued: true}
-	s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL))
+	s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL, actor, ""))
 	return res, nil
 }
 
@@ -1061,6 +1068,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 // still needed.
 func (s *Service) recordWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, typ domain.AuditEventType, p deathPayload) {
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
+	s.endRun(ctx, p.WorkItemID, runEndOfDeath(p))
 	s.metrics.WorkerExited(inst.ID, domain.WorkerExitReason(p.ExitCode, p.RuntimeEvent == domain.WorkerEventReaped))
 }
 

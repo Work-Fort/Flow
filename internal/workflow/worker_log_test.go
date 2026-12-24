@@ -407,7 +407,7 @@ func TestLastLog_RestartBetweenStopAndRemoval(t *testing.T) {
 		restarted.ReconcileWorkerTeardowns(ctx, true) // removes the worker
 		f.wantSaved(t, "working\nsummary\n", WorkerEndedNormally)
 	}
-	f.svc.queueTeardown(inst, item, "", "") // its removal finds nothing left
+	f.svc.queueTeardown(inst, item, "", domain.WorkerRunEnd{}) // its removal finds nothing left
 
 	if !stopped || f.l.stops != 2 {
 		t.Fatalf("stops = %d", f.l.stops)

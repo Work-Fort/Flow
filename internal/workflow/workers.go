@@ -364,29 +364,34 @@ func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domai
 	case nowIn && !wasIn:
 		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), transitionID)
 	case wasIn && !nowIn:
-		s.queueTeardown(inst, item, cfg.NodeURL, transitionID)
+		s.queueTeardown(inst, item, cfg.NodeURL, runEndOfMove(tmpl, fromStepID, toStepID, transitionID))
 	}
 }
 
 // queueTeardown persists the teardown before running it, so that it survives
 // a restart.
-func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node, transitionID string) {
-	s.runTeardown(inst, s.putTeardown(context.Background(), item, node, false), transitionID)
+func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node string, end domain.WorkerRunEnd) {
+	s.runTeardown(inst, s.putTeardown(context.Background(), item, node, false), end)
 }
 
 // queueOperatorStop is queueTeardown for an operator's stop or restart, which
-// gives the worker time to save its unpushed work. It returns the stop's ID.
-func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.WorkItem, node string) string {
+// gives the worker time to save its unpushed work. reason is recorded with the
+// worker's run. It returns the stop's ID.
+func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.WorkItem, node, actor, reason string) string {
 	rec := s.storeTeardown(context.Background(), &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node, SaveWork: true})
 	id := rec.Token
-	s.runTeardown(inst, rec, "")
+	s.runTeardown(inst, rec, domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedBy: actor, Reason: reason})
 	return id
 }
 
-func (s *Service) runTeardown(inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) {
+func (s *Service) runTeardown(inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, end domain.WorkerRunEnd) {
+	s.endRun(context.Background(), rec.WorkItemID, end)
 	// attemptTeardown does this too, for a spawn that is still running now.
 	s.dropQueuedSpawn(context.Background(), rec.WorkItemID)
-	s.runWorkerOp(rec.WorkItemID, func(ctx context.Context) { _ = s.attemptTeardown(ctx, inst, rec, transitionID) })
+	s.runWorkerOp(rec.WorkItemID, func(ctx context.Context) {
+		s.endRun(ctx, rec.WorkItemID, end) // of a worker whose start was still running above
+		_ = s.attemptTeardown(ctx, inst, rec, end.TransitionID)
+	})
 }
 
 // putTeardown persists a teardown request whose first attempt the caller
@@ -560,6 +565,7 @@ func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInst
 
 	if err == nil {
 		s.closeTraces(storeCtx, rec.WorkItemID)
+		s.endRun(storeCtx, rec.WorkItemID, domain.WorkerRunEnd{Outcome: domain.WorkerRunUnknown}) // normally ended already
 		if derr := s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token); derr != nil {
 			log.Warn("worker teardown record not removed", "work_item", rec.WorkItemID, "err", derr)
 		}
@@ -885,7 +891,8 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		payload["share_rules"] = rules
 	}
 	maps.Copy(payload, routingAudit(spec))
-	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	ev := s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
+	s.recordRun(ctx, spec, h, ev, adopted)
 	s.recordImplicitShare(ctx, inst, spec)
 	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }
