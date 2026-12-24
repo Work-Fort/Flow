@@ -163,8 +163,13 @@ func Apply(ctx context.Context, w Writer, plan *PlanResult, opts ApplyOptions) (
 	return res, nil
 }
 
-// immutableInstanceFields can't be changed by an update.
-var immutableInstanceFields = []string{"template", "project", "team_id"}
+// immutableInstanceFields are the fields that apply doesn't change, with what to
+// do instead.
+var immutableInstanceFields = map[string]string{
+	"template": "delete and recreate the instance",
+	"project":  "move it with 'flow instances update --project' first",
+	"team_id":  "move it with 'flow instances update --team' first",
+}
 
 func checkPlan(plan *PlanResult, opts ApplyOptions) error {
 	var reasons []string
@@ -195,10 +200,8 @@ func checkPlan(plan *PlanResult, opts ApplyOptions) error {
 			}
 			if a.Kind == KindInstance {
 				for _, ch := range a.Changes {
-					for _, f := range immutableInstanceFields {
-						if ch.Path == f {
-							reasons = append(reasons, fmt.Sprintf("update %s: %s can't be changed in place (delete and recreate the instance)", name, f))
-						}
+					if hint, ok := immutableInstanceFields[ch.Path]; ok {
+						reasons = append(reasons, fmt.Sprintf("update %s: %s can't be changed in place (%s)", name, ch.Path, hint))
 					}
 				}
 			}

@@ -180,6 +180,33 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		},
 	)
 
+	// update_instance
+	s.AddTool(
+		mcp.NewTool("update_instance",
+			mcp.WithDescription("Move a workflow instance, with its items, to another team or project. Refused while open items are in milestones of the old team or project."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Instance ID or key")),
+			mcp.WithString("team_id", mcp.Description("Team ID to move the instance to; omit to leave unchanged")),
+			mcp.WithString("project_id", mcp.Description("Project ID or key to move the instance to; omit to leave unchanged, empty takes it out of its project")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			given := func(name string) *string {
+				if v, ok := req.GetArguments()[name].(string); ok {
+					return &v
+				}
+				return nil
+			}
+			teamID, projectID := given("team_id"), given("project_id")
+			if teamID == nil && projectID == nil {
+				return mcp.NewToolResultError("give team_id, project_id or both"), nil
+			}
+			inst, err := moveInstance(ctx, deps.Store, deps.Svc, deps.Authz, req.GetString("id", ""), teamID, projectID)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(inst)
+		},
+	)
+
 	// list_instances
 	s.AddTool(
 		mcp.NewTool("list_instances",
