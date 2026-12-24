@@ -117,7 +117,7 @@ func (p *PlanResult) WriteText(w io.Writer, opts TextOptions) error {
 		}
 	}
 	for _, k := range p.Kept {
-		fmt.Fprintf(&b, "= keep %s (left out of the export the files come from, or used by an object that was)\n", objectLabel(k.Kind, k.Key))
+		fmt.Fprintf(&b, "= keep %s (left out of the export the files come from, or used by something that was)\n", objectLabel(k.Kind, k.Key))
 	}
 	for _, s := range p.NotCompared {
 		b.WriteString(paint(ansiRed, "! not compared: "+s.String()) + "\n")

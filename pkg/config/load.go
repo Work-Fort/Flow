@@ -324,6 +324,17 @@ func (b *builder) addDoc(file string, doc *Config, node *yaml.Node) {
 			b.cfg.Skipped = append(b.cfg.Skipped, sk)
 		}
 	}
+	for i, u := range doc.Unresolved {
+		s := src("unresolved", i)
+		switch {
+		case !slices.Contains(Kinds, u.Kind):
+			b.fail(s, "", "", "unresolved[%d]: unknown kind %q", i, u.Kind)
+		case u.Key == "" || u.Field == "" || u.ID == "":
+			b.fail(s, "", "", "unresolved[%d]: key, field and id are required", i)
+		default:
+			b.cfg.Unresolved = append(b.cfg.Unresolved, u)
+		}
+	}
 	if doc.Policy != nil {
 		s := Source{File: file, Line: fieldLine(node, "policy")}
 		if b.policy != nil {
@@ -346,6 +357,13 @@ func (b *builder) validKey(s Source, kind Kind, key string) bool {
 		return false
 	}
 	return true
+}
+
+// unresolved reports whether the files list the reference as an unresolved ID.
+func (b *builder) unresolved(kind Kind, key, field, id string) bool {
+	return slices.ContainsFunc(b.cfg.Unresolved, func(u UnresolvedReference) bool {
+		return u.Kind == kind && u.Key == key && u.Field == field && u.ID == id
+	})
 }
 
 var (
@@ -414,10 +432,10 @@ func (b *builder) finish() (*Loaded, error) {
 		if strings.TrimSpace(p.ChannelName) == "" {
 			b.fail(s, KindProject, p.Key, "channel_name is required")
 		}
-		if p.Template != "" && !templates[p.Template] {
+		if p.Template != "" && !templates[p.Template] && !b.unresolved(KindProject, p.Key, "template", p.Template) {
 			b.fail(s, KindProject, p.Key, "template %q is not declared", p.Template)
 		}
-		if p.Vocabulary != "" && !vocabs[p.Vocabulary] {
+		if p.Vocabulary != "" && !vocabs[p.Vocabulary] && !b.unresolved(KindProject, p.Key, "vocabulary", p.Vocabulary) {
 			b.fail(s, KindProject, p.Key, "vocabulary %q is not declared", p.Vocabulary)
 		}
 		if p.RetentionDays != nil && *p.RetentionDays < 0 {
@@ -436,10 +454,10 @@ func (b *builder) finish() (*Loaded, error) {
 		switch {
 		case in.Template == "":
 			b.fail(s, KindInstance, in.Key, "template is required")
-		case !templates[in.Template]:
+		case !templates[in.Template] && !b.unresolved(KindInstance, in.Key, "template", in.Template):
 			b.fail(s, KindInstance, in.Key, "template %q is not declared and is not a built-in template", in.Template)
 		}
-		if in.Project != "" && !projects[in.Project] {
+		if in.Project != "" && !projects[in.Project] && !b.unresolved(KindInstance, in.Key, "project", in.Project) {
 			b.fail(s, KindInstance, in.Key, "project %q is not declared", in.Project)
 		}
 		if in.Status != "" && !slices.Contains(instanceStatuses, in.Status) {
@@ -544,6 +562,7 @@ func (b *builder) checkRules(s Source, c *Config, in Instance) {
 
 func (b *builder) checkTemplate(s Source, t Template) {
 	fail := func(format string, args ...any) { b.fail(s, KindTemplate, t.Key, format, args...) }
+	unresolved := func(field, id string) bool { return b.unresolved(KindTemplate, t.Key, field, id) }
 	if strings.TrimSpace(t.Name) == "" {
 		fail("name is required")
 	}
@@ -582,7 +601,7 @@ func (b *builder) checkTemplate(s Source, t Template) {
 		if a.RequiredApprovers < 0 {
 			fail("step %q: approval.required_approvers must not be negative", st.Key)
 		}
-		if a.RejectionStep != "" && !steps[a.RejectionStep] {
+		if a.RejectionStep != "" && !steps[a.RejectionStep] && !unresolved(rejectionStepField(st.Key), a.RejectionStep) {
 			fail("step %q: approval.rejection_step %q is not a step of this template", st.Key, a.RejectionStep)
 		}
 	}
@@ -595,15 +614,15 @@ func (b *builder) checkTemplate(s Source, t Template) {
 			fail("transitions: key %q is declared more than once", tr.Key)
 		}
 		transitions[tr.Key] = true
-		if !steps[tr.From] {
+		if !steps[tr.From] && !unresolved(transitionField(tr.Key, "from"), tr.From) {
 			fail("transition %q: from %q is not a step of this template", tr.Key, tr.From)
 		}
-		if !steps[tr.To] {
+		if !steps[tr.To] && !unresolved(transitionField(tr.Key, "to"), tr.To) {
 			fail("transition %q: to %q is not a step of this template", tr.Key, tr.To)
 		}
 	}
 	for i, h := range t.IntegrationHooks {
-		if h.Transition != "" && !transitions[h.Transition] {
+		if h.Transition != "" && !transitions[h.Transition] && !unresolved(hookTransitionField(h), h.Transition) {
 			fail("integration_hooks[%d]: transition %q is not a transition of this template", i, h.Transition)
 		}
 		if h.AdapterType == "" {

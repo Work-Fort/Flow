@@ -179,11 +179,11 @@ func TestTemplateRefs(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, s := range res.Config.Skipped {
-				got = append(got, string(s.Kind)+"/"+s.Key)
+			for _, u := range res.Config.Unresolved {
+				got = append(got, string(u.Kind)+"/"+u.Key)
 			}
 			if strings.Join(got, " ") != strings.Join(want, " ") {
-				t.Errorf("skipped = %v, want %v", res.Config.Skipped, want)
+				t.Errorf("unresolved = %v, want %v", res.Config.Unresolved, want)
 			}
 			return res.Config
 		}
