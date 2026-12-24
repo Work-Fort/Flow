@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,11 +37,11 @@ var migrationDirs = []struct{ db, dir string }{
 // addDeployChanges sets deploy_changes in the scope of a run on a ready
 // release. It is worked out when a template first uses it, so rules that
 // don't use it cost no requests.
-func (s *Service) addDeployChanges(ctx context.Context, j *ruleJob) {
+func (s *Service) addDeployChanges(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob) {
 	if j.ev.Trigger != domain.TriggerReleaseReady {
 		return
 	}
-	v := sync.OnceValue(func() string { return s.deployChanges(ctx, j) })
+	v := sync.OnceValue(func() string { return s.deployChanges(ctx, inst, j) })
 	j.scope["deploy_changes"] = v
 	if event, ok := j.scope["event"].(map[string]any); ok {
 		event["deploy_changes"] = v
@@ -49,11 +50,11 @@ func (s *Service) addDeployChanges(ctx context.Context, j *ruleJob) {
 
 // deployChanges describes what a deploy of the release changes: its new
 // migrations, then the source item's own deploy_changes; "none" for neither.
-func (s *Service) deployChanges(ctx context.Context, j *ruleJob) string {
+func (s *Service) deployChanges(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob) string {
 	repo, _ := j.scope["repo"].(string)
 	tag, _ := j.scope["tag"].(string)
 	var parts []string
-	text, err := s.migrationChanges(ctx, repo, tag)
+	text, err := s.migrationChanges(ctx, inst, repo, tag)
 	if err != nil {
 		log.Error("rules: could not list the new migrations of a release", "repo", repo, "tag", tag, "rule", j.rule.Key, "event", j.ev.ID, "err", err)
 		text = migrationsUnknown
@@ -72,21 +73,44 @@ func (s *Service) deployChanges(ctx context.Context, j *ruleJob) string {
 	return strings.Join(parts, "; ")
 }
 
+// errTagMissing is a release tag that Combine has not synced yet. It is worth
+// another attempt.
+var errTagMissing = errors.New("the forge does not have the release tag")
+
 // migrationChanges names the migrations that tag has and the release before
-// it lacks; "" when there are none.
-func (s *Service) migrationChanges(ctx context.Context, repo, tag string) (string, error) {
-	forge, ok := s.forges.Get("github")
-	if !ok {
-		return "", fmt.Errorf("%w: github is not configured", domain.ErrInvalidState)
-	}
-	reader, ok := forge.(domain.RepoReader)
-	if !ok {
-		return "", fmt.Errorf("%w: the github adapter can't read files", domain.ErrInvalidState)
-	}
+// it lacks; "" when there are none. repo is the GitHub repository. It is read
+// through the instance's Combine repository; GitHub is only asked when there
+// is none, or when Combine doesn't get the tag.
+func (s *Service) migrationChanges(ctx context.Context, inst *domain.WorkflowInstance, repo, tag string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deployChangesTimeout)
 	defer cancel()
+	var gh releaseSource
+	if forge, ok := s.forges.Get("github"); ok {
+		if r, ok := forge.(domain.RepoReader); ok {
+			gh = repoFiles{r}
+		}
+	}
+	if combineRepo := strings.TrimSpace(instanceConfig(inst, "combine").Repo); combineRepo != "" {
+		if forge, ok := s.forges.Get("combine"); ok {
+			if c, ok := forge.(domain.RefComparer); ok {
+				text, err := s.compareRelease(ctx, comparedFiles{c}, combineRepo, tag)
+				if gh == nil || !errors.Is(err, errTagMissing) {
+					return text, err
+				}
+				log.Warn("rules: combine does not have the tag of a release; reading it from github", "repo", combineRepo, "tag", tag)
+			}
+		}
+	}
+	if gh == nil {
+		return "", fmt.Errorf("%w: neither combine nor github can read the release", domain.ErrInvalidState)
+	}
+	return s.compareRelease(ctx, gh, repo, tag)
+}
+
+// compareRelease describes the new migrations of tag, with retries.
+func (s *Service) compareRelease(ctx context.Context, src releaseSource, repo, tag string) (string, error) {
 	for attempt := 1; ; attempt++ {
-		prev, found, err := newMigrations(ctx, reader, repo, tag)
+		prev, found, err := newMigrations(ctx, src, repo, tag)
 		if err == nil {
 			return describeMigrations(prev, found), nil
 		}
@@ -99,6 +123,69 @@ func (s *Service) migrationChanges(ctx context.Context, repo, tag string) (strin
 		case <-time.After(s.rules.delay(attempt)):
 		}
 	}
+}
+
+// releaseSource reads releases from a forge.
+type releaseSource interface {
+	domain.RefReader
+	// newFiles returns the paths of the files directly in the migration
+	// directories that tag has and prev lacks. prev is "" for the first release.
+	newFiles(ctx context.Context, repo, prev, tag string) ([]string, error)
+}
+
+// comparedFiles gets the new files from a comparison of the two tags.
+type comparedFiles struct{ domain.RefComparer }
+
+func (c comparedFiles) newFiles(ctx context.Context, repo, prev, tag string) ([]string, error) {
+	if prev == "" {
+		return nil, fmt.Errorf("%w: no release before %s to compare with", domain.ErrInvalidState, tag)
+	}
+	added, err := c.ListAddedFiles(ctx, repo, prev, tag)
+	if err != nil {
+		return nil, fmt.Errorf("compare %s with %s: %w", tag, prev, err)
+	}
+	return added, nil
+}
+
+// repoFiles gets the new files by listing the migration directories at both
+// tags.
+type repoFiles struct{ domain.RepoReader }
+
+func (r repoFiles) newFiles(ctx context.Context, repo, prev, tag string) ([]string, error) {
+	// GitHub answers "not found" for files that the token may not read as
+	// well. The root always exists, so reading it tells the two apart.
+	if _, err := r.ListFiles(ctx, repo, tag, ""); err != nil {
+		return nil, fmt.Errorf("read %s: %w", tag, err)
+	}
+	list := func(ref, dir string) ([]string, error) {
+		names, err := r.ListFiles(ctx, repo, ref, dir)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil // no such directory in this release
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %s at %s: %w", dir, ref, err)
+		}
+		return names, nil
+	}
+	var added []string
+	for _, d := range migrationDirs {
+		names, err := list(tag, d.dir)
+		if err != nil {
+			return nil, err
+		}
+		var old []string
+		if prev != "" && len(names) > 0 {
+			if old, err = list(prev, d.dir); err != nil {
+				return nil, err
+			}
+		}
+		for _, name := range names {
+			if !slices.Contains(old, name) {
+				added = append(added, d.dir+"/"+name)
+			}
+		}
+	}
+	return added, nil
 }
 
 // newMigration is a migration file that a release adds.
@@ -118,49 +205,32 @@ func (m newMigration) additive() bool {
 
 // newMigrations returns the release before tag ("" for the first one) and the
 // migration files that only tag has, by name.
-func newMigrations(ctx context.Context, r domain.RepoReader, repo, tag string) (string, []newMigration, error) {
-	tags, err := r.ListTags(ctx, repo)
+func newMigrations(ctx context.Context, src releaseSource, repo, tag string) (string, []newMigration, error) {
+	tags, err := src.ListTags(ctx, repo)
 	if err != nil {
 		return "", nil, fmt.Errorf("list tags: %w", err)
+	}
+	if !slices.Contains(tags, tag) {
+		return "", nil, fmt.Errorf("%w: %s", errTagMissing, tag)
 	}
 	prev, err := previousRelease(tags, tag)
 	if err != nil {
 		return "", nil, err
 	}
-	// GitHub answers "not found" for files that the token may not read as
-	// well. The root always exists, so reading it tells the two apart.
-	if _, err := r.ListFiles(ctx, repo, tag, ""); err != nil {
-		return "", nil, fmt.Errorf("read %s: %w", tag, err)
-	}
-	list := func(ref, dir string) ([]string, error) {
-		names, err := r.ListFiles(ctx, repo, ref, dir)
-		if errors.Is(err, domain.ErrNotFound) {
-			return nil, nil // no such directory in this release
-		}
-		if err != nil {
-			return nil, fmt.Errorf("list %s at %s: %w", dir, ref, err)
-		}
-		return names, nil
+	paths, err := src.newFiles(ctx, repo, prev, tag)
+	if err != nil {
+		return "", nil, err
 	}
 	found := map[string]*newMigration{}
 	for _, d := range migrationDirs {
-		names, err := list(tag, d.dir)
-		if err != nil {
-			return "", nil, err
-		}
-		var old []string
-		if prev != "" && len(names) > 0 {
-			if old, err = list(prev, d.dir); err != nil {
-				return "", nil, err
-			}
-		}
-		for _, name := range names {
-			if slices.Contains(old, name) {
+		for _, p := range paths {
+			dir, name := path.Split(p)
+			if dir != d.dir+"/" {
 				continue
 			}
-			sql, err := r.ReadFile(ctx, repo, tag, d.dir+"/"+name)
+			sql, err := src.ReadFile(ctx, repo, tag, p)
 			if err != nil {
-				return "", nil, fmt.Errorf("read %s/%s at %s: %w", d.dir, name, tag, err)
+				return "", nil, fmt.Errorf("read %s at %s: %w", p, tag, err)
 			}
 			if found[name] == nil {
 				found[name] = &newMigration{name: name}

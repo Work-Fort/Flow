@@ -244,7 +244,7 @@ in the instance's channel instead.
 database migrations, then the source item's own `deploy_changes` field, or
 `none` when there is neither. Flow compares the release tag with the previous
 one (the highest lower version with the same tag prefix; pre-releases only
-count for pre-releases) on GitHub, and names the files that are new in
+count for pre-releases) and names the files that are new in
 `internal/infra/sqlite/migrations` and `internal/infra/postgres/migrations`:
 
 ```
@@ -254,9 +254,17 @@ new database migrations since v0.116.0: `048_gate_subjects.sql` (sqlite: additiv
 A migration is additive when its Up part only has `CREATE TABLE`,
 `CREATE INDEX` and `ADD COLUMN` statements; a unique index is not, since it can
 fail on existing rows. When the releases can't be compared, the text says that
-the migrations are unknown, never `none`. Flow's GitHub token needs read access
-to the repository's contents. Migrations kept in other directories are not
-found. The value is worked out after `when` passed, so filters see it as empty.
+the migrations are unknown, never `none`. Migrations kept in other directories
+are not found.
+
+Flow reads the releases from the instance's Combine repository, which needs no
+GitHub token. It waits a few seconds for a tag that Combine has not synced yet.
+It reads them from GitHub only when the instance has no Combine repository or
+the tag doesn't arrive; Flow's GitHub token then needs read access to the
+repository's contents. In Combine the first release has nothing to be compared
+with, so its migrations are unknown.
+
+The value is worked out after `when` passed, so filters see it as empty.
 
 ## Actions
 

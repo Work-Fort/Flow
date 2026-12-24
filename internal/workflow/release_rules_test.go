@@ -44,7 +44,7 @@ func newHandoffFixture(t *testing.T, fields string) *eventsFixture {
 
 	f := newEventsFixture(t, eventsGitHubConfig, fields)
 	f.svc.rules.delays = []time.Duration{0, 0}
-	f.gh.refs = map[string]map[string]string{"v1.0.0": {}, "v1.2.3": {}, "v2.0.0": {}, "v2.0.1": {}, "v3.0.0": {}, "v4.0.0": {}}
+	f.feed.refs = map[string]map[string]string{"v1.0.0": {}, "v1.2.3": {}, "v2.0.0": {}, "v2.0.1": {}, "v3.0.0": {}, "v4.0.0": {}}
 	if err := f.store.CreateInstance(ctx, &domain.WorkflowInstance{
 		ID: handoffOps, Key: "example-ops", TemplateID: BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1, TeamID: "team_1", Name: "ops",
 		AcceptsItemsFrom: []string{"example-sdlc"},

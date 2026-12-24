@@ -30,6 +30,17 @@ type fakeFeed struct {
 	id     string
 	err    error
 	calls  int
+	fakeRefs
+}
+
+func (f *fakeFeed) ListAddedFiles(_ context.Context, _, base, head string) ([]string, error) {
+	var added []string
+	for p := range f.refs[head] {
+		if _, ok := f.refs[base][p]; !ok {
+			added = append(added, p)
+		}
+	}
+	return added, nil
 }
 
 func (f *fakeFeed) Name() string { return "combine" }
@@ -83,16 +94,7 @@ type fakeGitHub struct {
 	checksErr error
 	checkRead int
 
-	// refs are the files of each tag, by path. Tests that read a tag not in
-	// it get ErrNotFound.
-	refs    map[string]map[string]string
-	refsErr error
-	refRead int
-}
-
-func (g *fakeGitHub) ListTags(context.Context, string) ([]string, error) {
-	g.refRead++
-	return slices.Collect(maps.Keys(g.refs)), g.refsErr
+	fakeRefs
 }
 
 func (g *fakeGitHub) ListFiles(_ context.Context, _, ref, dir string) ([]string, error) {
@@ -109,8 +111,25 @@ func (g *fakeGitHub) ListFiles(_ context.Context, _, ref, dir string) ([]string,
 	return names, nil
 }
 
-func (g *fakeGitHub) ReadFile(_ context.Context, _, ref, p string) ([]byte, error) {
-	text, ok := g.refs[ref][p]
+// fakeRefs are the tags of a repository.
+type fakeRefs struct {
+	// refs are the files of each tag, by path. Tests that read a tag not in
+	// it get ErrNotFound.
+	refs    map[string]map[string]string
+	refsErr error
+	refRead int
+	// refRepo is the repository of the last read.
+	refRepo string
+}
+
+func (r *fakeRefs) ListTags(_ context.Context, repo string) ([]string, error) {
+	r.refRead++
+	r.refRepo = repo
+	return slices.Collect(maps.Keys(r.refs)), r.refsErr
+}
+
+func (r *fakeRefs) ReadFile(_ context.Context, _, ref, p string) ([]byte, error) {
+	text, ok := r.refs[ref][p]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
