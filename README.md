@@ -2310,7 +2310,7 @@ or key, both exact. Without it the rule covers every instance, as before.
 - Such a rule can give `instance:read`, `work_item:read`, `work_item:write` and `work_item:transition` only, and not `*`.
 - Items of other instances stay hidden everywhere: lists, search, boards, refs, comments, files, workers, MCP and the
   notification stream. A milestone is readable if one of the readable items is in it, and shows only those.
-  Such a rule alone does not open team and org milestones (below).
+  It opens no other team or org milestone (see **Milestones** below).
 - `work_item:write` in it allows creating items and commenting on them (with files), nothing else. Moving, approving,
   rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
   `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
