@@ -243,6 +243,8 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 //   - where Flow's secrets go: the service addresses that keys and git
 //     credentials are sent to, the key and secret files, the address and auth
 //     of the agent provider or account, and any proxy on the way;
+//   - where the runner keeps its data and its copy of the agent's sign-in, which
+//     must not be a share;
 //   - which certificates are trusted;
 //   - what is executed: the search path, the loader, interpreter and shell
 //     start-up, and the programs that git and adjutant run;
@@ -250,6 +252,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 var (
 	agentEnvDenied = slices.Concat(workerServiceVars, domain.SignInStrippedEnv, []string{
 		"ADJUTANT_PROVIDER", "ADJUTANT_AGENT_NAME", envDispatchProfile, envAllotAccount, proxyFileVar, extraCAVar,
+		"ADJUTANT_STATE_DIR", "ADJUTANT_CLAUDE_CONFIG_DIR", "ADJUTANT_GEMINI_DIR", "ADJUTANT_COPILOT_CONFIG_DIR",
 		"NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
 		"PATH", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
 		"GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_EDITOR", "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",

@@ -781,7 +781,8 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
   variables listed below; `restart_policy` is `always`, `on-failure`, `unless-stopped` (the default) or
   `no`/`never`; `state_drive` (default `workfort-agent-<agent ID>-state`) is a named volume at `/workspace`,
   `secrets_drive` one at `/mnt/secrets` (read-only with `secrets_drive_read_only`), and each of `shares` one at
-  `/mnt/shares/<name>`. `max_idle_minutes` and `max_duration_minutes` are accepted but not enforced. Nexus-only fields (`node_url`, `node_id`, `vm_name`,
+  `/mnt/shares/<name>`. The runner's own data has [another volume](#runner-data). `max_idle_minutes`
+  and `max_duration_minutes` are accepted but not enforced. Nexus-only fields (`node_url`, `node_id`, `vm_name`,
   `network_id`, `tags`, `root_size`, `stopped_ttl_sec`) and unknown fields are ignored.
 - **What a wake spec cannot do.** Another agent may have written it, so Flow treats it as untrusted.
   - `runs_as` must be empty or the agent's own ID, else the agent is `not_wakeable`.
@@ -789,14 +790,40 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
     `dev.workfort.agent=<agent ID>`, `shares` need `dev.workfort.share=1`. Flow sets these labels on the volumes it
     creates; to share a volume you made yourself, create it with the share label. Names that start with `workfort-`
     are reserved, except `workfort-agent-<agent ID>-state` and `workfort-agent-<agent ID>-secrets` for the agent's own
-    state and secrets. Otherwise the agent is `not_wakeable`, and `error` names the volume.
+    state and secrets. That also covers every agent's runner data. Otherwise the agent is `not_wakeable`, and `error`
+    names the volume.
   - `env` variables that choose where secrets go, what is trusted, what is executed or who the agent is are ignored
     with a warning in the log, in upper or lower case: service URLs, `*_BASE_URL`, `*_TOKEN_FILE`, provider settings,
     `*_PROXY`, `SSL_CERT_*`, `*_CA_CERT`, `*_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS`, `LD_*`, `PATH`,
-    `ADJUTANT_*_BIN`, `ADJUTANT_AGENT_NAME`, `GIT_CONFIG_*`, `GIT_SSH*`, `GIT_SSL_*` and similar. The daemon's own
-    worker env can still set them.
+    `ADJUTANT_*_BIN`, `ADJUTANT_STATE_DIR`, `ADJUTANT_CLAUDE_CONFIG_DIR`, `ADJUTANT_GEMINI_DIR`,
+    `ADJUTANT_COPILOT_CONFIG_DIR`, `ADJUTANT_AGENT_NAME`, `GIT_CONFIG_*`, `GIT_SSH*`, `GIT_SSL_*` and
+    similar. The daemon's own worker env can still set them.
 - **Stopping and restarting.** A stopped container keeps its keys and volumes, and the next wake starts it as it was.
-  Remove it with the engine to have the next wake create it again from the current wake spec.
+  Remove it with the engine to have the next wake create it again from the current wake spec. The volumes stay, so the
+  agent keeps its workspace and its runner data.
+
+##### Runner data
+
+The runner in the container (`adjutant-acp` or `adjutant-native`) keeps its own data at `/state`: sessions, its place in
+the Sharkfin messages, messages waiting for a retry, schedules, and an unsaved handoff note. Flow mounts a volume there,
+`workfort-agent-<agent ID>-runner`, so that the data outlives the container, for example when the agent moves to a new
+image. An agent whose container was created by an older Flow gets the volume, empty, when its container is created again.
+
+- **Treat this volume as a secret.** On an Antigravity or Claude account from Hive, it holds a copy of the account's
+  sign-in: the complete one for Antigravity, one without the refresh token for Claude. An agent that signed in by itself
+  has its only sign-in there. Do not mount the volume elsewhere, share it, or put it in an unencrypted backup.
+- **One volume per agent.** It is never a share, and no wake spec can name it.
+- **Labels:** `dev.workfort.local=1`, `dev.workfort.agent=<agent ID>` and `dev.workfort.runner-data=1`. Flow does not
+  remove the volume. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
+- **Owner:** the image's user. If the image starts as root, Flow leaves the owner as the image has it, because the
+  runner then changes to a user of its own.
+- **Sign-in providers** mount their volume and the agent's session volumes inside `/state`, as for workers.
+- **Changing accounts.** `adjutant-acp` cleans up its copies itself. `adjutant-native` does not, so when an agent moves to
+  a ChatGPT account or an API key, Flow removes `/state/claude/.credentials.json` and
+  `/state/gemini/antigravity-cli/antigravity-oauth-token` before the new container starts, with `rm` in a short-lived
+  container of the agent's image. It only does so for a copy that came from a keeper's folder, which it records in the
+  volume as `/state/.workfort-keeper-copy-claude` or `-antigravity`. If that is not known, for example because the agent
+  signed in by itself, Flow removes nothing. If the removal fails, the agent does not start, and the next wake tries again.
 
 ### GitHub events
 

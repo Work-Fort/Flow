@@ -110,7 +110,7 @@ func (d *Driver) revokeKeysOf(ctx context.Context, principal string) error {
 
 // secretArchive builds a tar, rooted at /, of the files (0400) and their
 // parent directories from secretsRoot down (0700), all owned by uid:gid. It also
-// holds ownedDirs (signInDirMode), which are mount points: the engine gives the
+// holds ownedDirs (signInDirMode or runnerDataMode), which are mount points: the engine gives the
 // volumes mounted there to uid:gid without reading or changing what is in them.
 func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte, error) {
 	dirs := map[string]bool{}
@@ -133,9 +133,13 @@ func secretArchive(files []secretFile, ownedDirs []string, uid, gid int) ([]byte
 	}
 	// Given in mount order, which puts each volume before those inside it.
 	for _, dir := range ownedDirs {
+		mode := int64(signInDirMode)
+		if dir == runnerDataMount {
+			mode = runnerDataMode
+		}
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeDir, Name: strings.TrimPrefix(dir, "/") + "/",
-			Mode: signInDirMode, Uid: uid, Gid: gid, ModTime: now,
+			Mode: mode, Uid: uid, Gid: gid, ModTime: now,
 		}); err != nil {
 			return nil, err
 		}

@@ -76,22 +76,14 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 
 	waitCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	var exit struct {
-		StatusCode *int `json:"StatusCode"`
-		Error      struct {
-			Message string `json:"Message"`
-		} `json:"Error"`
-	}
-	err = d.engine.post(waitCtx, "/containers/"+id+"/wait", nil, nil, &exit)
+	exitCode, err = d.waitExit(waitCtx, id)
 	switch {
 	case err != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
 		return 0, fmt.Errorf("%w: still running after %s", domain.ErrProviderTestTimeout, limit)
 	case err != nil:
-		return 0, fmt.Errorf("wait for provider test container: %w", err)
-	case exit.StatusCode == nil || exit.Error.Message != "":
-		return 0, errors.New("the engine did not report an exit code for the provider test container")
+		return 0, fmt.Errorf("provider test: %w", err)
 	}
-	return *exit.StatusCode, nil
+	return exitCode, nil
 }
 
 // cleanUpTest removes a test's container, and with it its secret files, and

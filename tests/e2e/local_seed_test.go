@@ -92,10 +92,12 @@ func bindMounts(mounts []engineMount, tokens map[string]*time.Time) (binds []eng
 	return binds, missing
 }
 
-// replyTokenStat answers a HEAD for the token file in one of binds.
+// replyTokenStat answers a HEAD for the sign-in file, of ChatGPT or Claude, in
+// one of binds.
 func replyTokenStat(w http.ResponseWriter, r *http.Request, binds []engineMount, tokens map[string]*time.Time) {
 	for _, m := range binds {
-		if at := tokens[m.Source]; at != nil && r.URL.Query().Get("path") == m.Target+"/access-token" {
+		file := r.URL.Query().Get("path")
+		if at := tokens[m.Source]; at != nil && (file == m.Target+"/access-token" || file == m.Target+"/.credentials.json") {
 			b, _ := json.Marshal(map[string]any{"name": "access-token", "size": 10, "mtime": at})
 			w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(b))
 			return

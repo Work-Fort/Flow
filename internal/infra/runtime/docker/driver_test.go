@@ -75,6 +75,32 @@ type fakeEngine struct {
 	// missing folder of a bind mount, and a volume is also found by the
 	// beginning of its name if no other one matches.
 	podman bool
+	// files are the regular files in volumes, by volume and path in it. rmExit
+	// is the exit code of a container that runs rm.
+	files  map[string]map[string]bool
+	rmExit int
+}
+
+// volumeFile returns the volume that c has at file, and file's path in it.
+func (c *fakeContainer) volumeFile(file string) (volume, rel string) {
+	best := ""
+	for _, m := range c.body.HostConfig.Mounts {
+		if m.Type == "volume" && strings.HasPrefix(file, m.Target+"/") && len(m.Target) > len(best) {
+			best, volume, rel = m.Target, m.Source, strings.TrimPrefix(file, m.Target+"/")
+		}
+	}
+	return volume, rel
+}
+
+// putFile puts a file into a volume.
+func (f *fakeEngine) putFile(volume, rel string) {
+	if f.files == nil {
+		f.files = map[string]map[string]bool{}
+	}
+	if f.files[volume] == nil {
+		f.files[volume] = map[string]bool{}
+	}
+	f.files[volume][rel] = true
 }
 
 // volume returns the name of the volume that the engine finds for name.
@@ -289,13 +315,29 @@ func (f *fakeEngine) handler() http.Handler {
 		}})
 	}))
 	mux.HandleFunc("PUT /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
-		if c.status != "created" || r.URL.Query().Get("path") != "/" {
+		if (c.status != "created" && c.status != "running") || r.URL.Query().Get("path") != "/" {
 			reply(w, 400, map[string]string{"message": "bad archive request"})
 			return
 		}
-		c.archive, _ = io.ReadAll(r.Body)
+		archive, _ := io.ReadAll(r.Body)
+		if c.status == "created" {
+			c.archive = archive
+		}
+		for tr := tar.NewReader(bytes.NewReader(archive)); ; {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			if vol, rel := c.volumeFile("/" + h.Name); h.Typeflag == tar.TypeReg && vol != "" {
+				f.putFile(vol, rel)
+			}
+		}
 	}))
 	mux.HandleFunc("HEAD /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
+		if vol, rel := c.volumeFile(r.URL.Query().Get("path")); f.files[vol][rel] {
+			w.Header().Set(pathStatHeader, base64.StdEncoding.EncodeToString([]byte(`{"size":1}`)))
+			return
+		}
 		for _, m := range c.body.HostConfig.Mounts {
 			name := cmp.Or(f.hostFile[m.Source], "access-token")
 			if tok := f.host[m.Source]; tok != nil && r.URL.Query().Get("path") == m.Target+"/"+name {
@@ -312,6 +354,14 @@ func (f *fakeEngine) handler() http.Handler {
 			return
 		}
 		c.status = "running"
+		if slices.Equal(c.body.Entrypoint, []string{"rm"}) {
+			c.status = "exited"
+			for _, file := range c.body.Cmd {
+				if vol, rel := c.volumeFile(file); f.rmExit == 0 {
+					delete(f.files[vol], rel)
+				}
+			}
+		}
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("POST /containers/{ref}/stop", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
@@ -331,12 +381,18 @@ func (f *fakeEngine) handler() http.Handler {
 	mux.HandleFunc("GET /containers/{ref}/logs", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, _ *fakeContainer) {
 		_, _ = w.Write(f.logs)
 	}))
+	mux.HandleFunc("POST /containers/{ref}/wait", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, _ *fakeContainer) {
+		reply(w, 200, map[string]int{"StatusCode": f.rmExit})
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		call := r.Method + " " + r.URL.Path
 		f.calls = append(f.calls, call)
 		waiting := strings.HasSuffix(call, "/wait")
+		if _, c := f.find(strings.Split(r.URL.Path+"//", "/")[2]); waiting && c != nil && c.status == "exited" && c.body.Entrypoint != nil {
+			waiting = false // it is over: mux answers
+		}
 		if (f.hang != "" && strings.HasPrefix(call, f.hang)) || (waiting && f.wait == "") {
 			release := f.release
 			f.mu.Unlock()

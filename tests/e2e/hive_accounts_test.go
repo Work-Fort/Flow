@@ -173,3 +173,65 @@ func TestLocalAgents_HiveAccount(t *testing.T) {
 		t.Errorf("container = %+v", c)
 	}
 }
+
+// TestLocalAgents_ChangesAccount moves an agent from a Claude account to a
+// ChatGPT one. Its volume stays, and Flow removes the copy of the Claude
+// sign-in, unless the agent had signed in by itself.
+func TestLocalAgents_ChangesAccount(t *testing.T) {
+	const (
+		loginDir     = "/home/user/.local/state/workfort/login-keeper"
+		claudeAnswer = `{"agent_id":"agt","strategy":"drain","candidates":[{"id":"claude:m","credential_source":"auth_share","allot":{"account":"claude"},` +
+			`"profile":{"runtime":"adjutant-acp","harness":"claude-agent-acp","model":"m","credential_ref":"claude"}}]}`
+		signIn, watch = "/state/claude/.credentials.json", "/state/sharkfin-watch.state"
+	)
+	for name, own := range map[string]bool{"keeper's sign-in": false, "own sign-in": true} {
+		t.Run(name, func(t *testing.T) {
+			jwks := harness.StartJWKSStub()
+			defer jwks.Stop()
+			peer := &peerStub{git: http.NotFoundHandler(), sharkfin: http.NotFoundHandler(), mints: map[string]string{}, candidates: claudeAnswer}
+			peerSrv := httptest.NewServer(peer)
+			defer peerSrv.Close()
+			engine, sock := startAgentEngine(t)
+			now := time.Now()
+			engine.tokens = map[string]*time.Time{keeperDir + "/openai-chatgpt": &now, loginDir + "/claude": &now}
+			if own {
+				engine.data["workfort-agent-onboarding-runner"] = map[string]bool{signIn: true}
+			}
+			env := harness.NewEnv(t,
+				harness.WithEnvDaemonEnv("XDG_STATE_HOME="+t.TempDir()),
+				harness.WithEnvExtraArgs("--oidc-issuer=", "--oidc-client-id=", "--pylon-url=", "--wake-controller=false",
+					"--worker-runtime=local", "--seed-file", writeLocalSeed(t, "http://"+jwks.Addr, peerSrv.URL),
+					"--local-engine-socket", sock, "--local-native-worker-image", "e2e-native-image", "--local-worker-image", "e2e-acp-image",
+					"--local-auth-keeper-dir", keeperDir, "--local-login-keeper-dir", loginDir))
+			defer env.Cleanup(t)
+			human := harness.NewClient(env.Daemon.BaseURL(), jwks.SignJWTForAudience(seedHumanSub, "localuser", "workfort-local", nil))
+			start := func(image string) map[string]bool {
+				t.Helper()
+				var out runtimeAgentAnswer
+				expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/start", json.RawMessage(`{"agent_id":"onboarding","wake_spec":{}}`), &out)
+				engine.mu.Lock()
+				defer engine.mu.Unlock()
+				c := engine.containers["workfort-agent-onboarding"]
+				if out.Status != "started" || c == nil || !c.running || c.Image != image {
+					t.Fatalf("start: %+v, container %+v", out, c)
+				}
+				return engine.state(c)
+			}
+
+			files := start("e2e-acp-image")
+			engine.mu.Lock()
+			files[signIn], files[watch] = true, true // the runner's
+			delete(engine.containers, "workfort-agent-onboarding")
+			engine.mu.Unlock()
+			peer.mu.Lock()
+			peer.candidates = chatGPTAnswer
+			peer.mu.Unlock()
+			files = start("e2e-native-image")
+			engine.mu.Lock()
+			defer engine.mu.Unlock()
+			if files[signIn] != own || !files[watch] {
+				t.Errorf("files = %v, want the sign-in: %v", files, own)
+			}
+		})
+	}
+}
