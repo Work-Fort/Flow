@@ -490,6 +490,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
 	authz.WithRequirePolicy(cfg.RequirePolicy)
+	authz.WithTeamDirectory(svc.TeamDirectory())
 	if cfg.RequirePolicy && cfg.Health != nil {
 		cfg.Health.RegisterPeriodicCheck("policy", policyCheck(authz))
 	}

@@ -400,7 +400,8 @@ func TestMilestones_CLI(t *testing.T) {
 }
 
 // TestMilestones_Policy: project milestones need work_item rights on their
-// project; team and org milestones need them on "*".
+// project; changing team and org milestones needs them on "*", and reading org
+// milestones needs work_item:read on any project.
 func TestMilestones_Policy(t *testing.T) {
 	p := setupPlan(t, "", harness.WithEnvDaemonEnv("FLOW_BOOTSTRAP_ADMIN=kazw"))
 	rule := func(principal, project string, caps ...string) map[string]any {
@@ -425,11 +426,13 @@ func TestMilestones_Policy(t *testing.T) {
 
 	var list []e2eMilestone
 	expect(t, reader, http.StatusOK, "GET", "/v1/milestones", nil, &list)
-	if got := keysOf(list); !slices.Equal(got, []string{"p"}) {
+	if got := keysOf(list); !slices.Equal(got, []string{"o", "p"}) {
 		t.Fatalf("reader sees %v", got)
 	}
 	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+prjM.ID, nil, nil)
-	expect(t, reader, http.StatusForbidden, "GET", "/v1/milestones/"+orgM.ID, nil, nil)
+	expect(t, reader, http.StatusOK, "GET", "/v1/milestones/"+orgM.ID, nil, nil)
+	expect(t, as("nobody"), http.StatusForbidden, "GET", "/v1/milestones/"+orgM.ID, nil, nil)
+	expect(t, as("nobody"), http.StatusForbidden, "GET", "/v1/milestones?scope_type=org", nil, nil)
 	expect(t, reader, http.StatusForbidden, "POST", "/v1/milestones/"+prjM.ID+"/activate", map[string]any{}, nil)
 	expect(t, dev, http.StatusOK, "POST", "/v1/milestones/"+prjM.ID+"/activate", map[string]any{}, nil)
 	expect(t, dev, http.StatusForbidden, "POST", "/v1/milestones/"+orgM.ID+"/complete", map[string]any{}, nil)

@@ -13,8 +13,8 @@ import (
 )
 
 // registerMilestoneTools adds the milestone planning tools. Authorization
-// matches REST: project milestones on their project, team and org milestones
-// on "*".
+// matches REST: writes need project milestones' project, or "*" for team and org
+// milestones; milestoneReader decides reads.
 func registerMilestoneTools(s *server.MCPServer, deps MCPDeps) {
 	authorizeMilestone := func(ctx context.Context, capability, id string) (*domain.Milestone, error) {
 		m, err := deps.Store.GetMilestone(ctx, id)
