@@ -184,7 +184,8 @@ with its VM count quota, or with 503 and `insufficient_capacity`. Flow starts it
 
 If Nexus cannot be reached (connection refused or reset, timeout, DNS, or any other 503), the start waits as
 `waiting_for_runtime` with one notice, "Nexus unreachable, retrying". Flow tries again after 30s, 1m, 2m and then every
-5m, and holds no other start back meanwhile. If Nexus is still unreachable after about 30 minutes, the start ends as
+5m, and holds no other start back meanwhile. A rework or restart whose old worker cannot be removed because Nexus is
+unreachable waits the same way; the new worker starts only once the old one is gone. If Nexus is still unreachable after about 30 minutes, the start ends as
 `spawn_failed` with the last error. Starts that continue in a kept workspace, or that were already waiting for a free
 slot, keep waiting instead. Refusals such as 400 or 403 fail right away. The same goes for the local container engine.
 

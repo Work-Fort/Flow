@@ -172,3 +172,146 @@ func TestRuntimeDown_StopEndsTheWait(t *testing.T) {
 	}
 	wantIDs(t, "queue", f.queued(t))
 }
+
+// newStaleFixture has a running worker for wi_a that cannot be removed, because
+// Nexus is down. stillDown is how many more teardown attempts fail.
+func newStaleFixture(t *testing.T, stillDown int) *queueFixture {
+	t.Helper()
+	f := newQueueFixture(t, false)
+	f.ll.limit = 10
+	f.start(t, "wi_a", domain.PriorityNormal)
+	f.ll.started, f.l.teardowns = nil, nil
+	for range stillDown {
+		f.l.teardownErrs = append(f.l.teardownErrs, errNexusDown)
+	}
+	f.l.inspectErr = errNexusDown
+	return f
+}
+
+func (f *queueFixture) nexusBack() { f.l.teardownErrs, f.l.inspectErr = nil, nil }
+
+func (f *queueFixture) restartWorker(t *testing.T) {
+	t.Helper()
+	if _, err := f.svc.RestartItemWorker(context.Background(), "wi_a", "alice"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *queueFixture) teardown(t *testing.T) *domain.WorkerTeardown {
+	t.Helper()
+	rec, err := f.store.GetWorkerTeardown(context.Background(), "wi_a")
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestRuntimeDown_RestartWaitsForTeardown(t *testing.T) {
+	for name, back := range map[string]func(*queueFixture){
+		"the start's retry removes the old worker": func(f *queueFixture) { f.retryAfter(time.Minute) },
+		"the teardown's retry removes it":          func(f *queueFixture) { f.svc.ReconcileWorkerTeardowns(context.Background(), true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStaleFixture(t, 1000)
+			f.restartWorker(t)
+			f.wantDown(t, 1)
+
+			// Neither retry loses the start or starts a second worker.
+			f.svc.ReconcileWorkerTeardowns(context.Background(), true)
+			f.wantDown(t, 1)
+			f.retryAfter(30 * time.Second)
+			f.wantDown(t, 2)
+			wantIDs(t, "started while the old worker may run", f.ll.started)
+
+			f.nexusBack()
+			back(f)
+			wantIDs(t, "started", f.ll.started, "wi_a")
+			if info := f.info(t, "wi_a"); info.State != domain.WorkerStateRunning || info.SpawnQueue != nil || info.PendingTeardown {
+				t.Fatalf("after Nexus is back: %+v", info)
+			}
+			types := auditTypes(t, f.store, "ins_wk")
+			if types[domain.AuditEventWorkerSpawnQueued] != 1 || types[domain.AuditEventWorkerSpawnFailed] != 0 {
+				t.Fatalf("audits = %v", types)
+			}
+			if msgs := f.chat.all(); len(msgs) != 1 || !strings.Contains(msgs[0], "Nexus unreachable, retrying") {
+				t.Fatalf("notices = %v", msgs)
+			}
+		})
+	}
+}
+
+func TestRuntimeDown_ReworkWaitsForTeardown(t *testing.T) {
+	f := newStaleFixture(t, 1000)
+	f.move(t, "wi_a", "trn_df_review")
+	f.move(t, "wi_a", "trn_df_gate")
+	if _, err := f.svc.RejectItem(context.Background(), RejectRequest{WorkItemID: "wi_a", AgentID: "reviewer", Comment: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantDown(t, 1)
+	f.nexusBack()
+	f.retryAfter(time.Minute)
+	wantIDs(t, "started", f.ll.started, "wi_a")
+}
+
+// The start's retries do not use up those of the teardown.
+func TestRuntimeDown_WaitForTeardownGivesUpAfterLimit(t *testing.T) {
+	f := newStaleFixture(t, 1000)
+	f.restartWorker(t)
+	attempts := f.teardown(t).Attempts
+	for range 35 {
+		f.retryAfter(time.Minute)
+	}
+	info := f.info(t, "wi_a")
+	if info.SpawnQueue != nil || !strings.Contains(info.LastSpawnError, "Nexus unreachable for 30 minutes") || !strings.Contains(info.LastSpawnError, "awaiting teardown") {
+		t.Fatalf("info = %+v", info)
+	}
+	if rec := f.teardown(t); rec == nil || rec.Wedged || rec.Attempts != attempts {
+		t.Fatalf("teardown = %+v, want %d attempts", rec, attempts)
+	}
+	wantIDs(t, "started", f.ll.started)
+}
+
+func TestRuntimeDown_TeardownRefusedFailsTheStart(t *testing.T) {
+	f := newStaleFixture(t, 2)
+	f.restartWorker(t)
+	f.wantDown(t, 1)
+	f.l.teardownErrs = []error{errors.New("delete vm: nexus http 403: not permitted")}
+	f.retryAfter(time.Minute)
+	if info := f.info(t, "wi_a"); info.SpawnQueue != nil || !strings.Contains(info.LastSpawnError, "403") {
+		t.Fatalf("info = %+v", info)
+	}
+	wantIDs(t, "started", f.ll.started)
+}
+
+// A stop is newer than the queued start, whose old worker it still removes.
+func TestRuntimeDown_StopEndsTheWaitForTeardown(t *testing.T) {
+	f := newStaleFixture(t, 1000)
+	f.restartWorker(t)
+	if _, err := f.svc.StopItemWorker(context.Background(), "wi_a", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, "queue", f.queued(t))
+	f.nexusBack()
+	f.svc.ReconcileWorkerTeardowns(context.Background(), true)
+	f.retryAfter(time.Minute)
+	if rec := f.teardown(t); rec != nil {
+		t.Fatalf("teardown = %+v", rec)
+	}
+	wantIDs(t, "started", f.ll.started)
+}
+
+// The wait also survives a restart of Flow, whose first pass tries everything.
+func TestRuntimeDown_WaitForTeardownSurvivesFlowRestart(t *testing.T) {
+	f := newStaleFixture(t, 1000)
+	f.restartWorker(t)
+	f.restartFlow(false)
+	f.svc.ReconcileWorkerTeardowns(context.Background(), true)
+	f.svc.retryQueuedSpawns(spawnWake{all: true})
+	f.wantDown(t, 2)
+	f.nexusBack()
+	f.retryAfter(time.Minute)
+	wantIDs(t, "started", f.ll.started, "wi_a")
+}

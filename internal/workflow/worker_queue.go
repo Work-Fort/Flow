@@ -767,10 +767,21 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	var h domain.WorkerHandle
 	var removeErr error
-	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr == nil {
-		if !rec.KeepWorkspace && !leftover {
+	staleDown := false // the runtime could not be reached to remove the previous worker
+	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr != nil && !errors.Is(terr, domain.ErrNotFound) {
+		// Starting now could reuse a worker that is about to be removed.
+		log.Warn("queued worker start: teardown lookup", "work_item", q.WorkItemID, "err", terr)
+		return spawnDropped // still stored; tried again on the next pass
+	} else if err == nil && terr == nil && !rec.KeepWorkspace && !leftover {
+		if rec.Attempts == 0 {
 			return spawnDropped // newer than q, and about to drop it
 		}
+		// q was requested after it (see attemptTeardown), and waits for it.
+		if terr := s.attemptTeardownForStart(ctx, inst, rec); terr != nil {
+			err = staleWorkerError(terr)
+			staleDown = errors.Is(terr, domain.ErrRuntimeUnavailable)
+		}
+	} else if err == nil && terr == nil {
 		// Otherwise its retry would remove the new worker. A leftover start
 		// is newer than any teardown (see attemptTeardown), as in queueSpawn.
 		removeErr = s.attemptTeardown(ctx, inst, rec, "")
@@ -832,7 +843,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	// The runtime cannot be reached. The starts that wait longer than
 	// runtimeDownLimit for it are left to the cases below: those with a kept
 	// workspace, leftover ones, and those that already wait for a slot.
-	runtimeDown := launched && errors.Is(err, domain.ErrRuntimeUnavailable) && !errors.Is(err, domain.ErrWorkerCapacity) &&
+	runtimeDown := (launched || staleDown) && errors.Is(err, domain.ErrRuntimeUnavailable) && !errors.Is(err, domain.ErrWorkerCapacity) &&
 		!q.KeepWorkspace && !leftover && (q.WaitingFor != domain.SpawnWaitSlot || q.Attempts == 0)
 	switch {
 	case runtimeDown:

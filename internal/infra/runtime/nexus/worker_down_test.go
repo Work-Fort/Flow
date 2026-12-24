@@ -68,3 +68,24 @@ func TestWorker_MissingMasterDriveOnEveryNodeIsNotAnOutage(t *testing.T) {
 		t.Fatalf("one node down: err = %v, want ErrRuntimeUnavailable", err)
 	}
 }
+
+func TestWorker_TeardownReportsAnOutage(t *testing.T) {
+	ctx := context.Background()
+	n := newStatefulNexus(t, "flow-state", "flow-secrets")
+	url, down, _ := flakyNexus(t, n)
+	d := New(Config{BaseURLs: []string{url}})
+	spec := workerSpec("")
+	if _, err := d.SpawnWorker(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	down.Store(true)
+	for name, remove := range map[string]func(context.Context, string, string) error{"teardown": d.TeardownWorker, "release": d.ReleaseWorker} {
+		if err := remove(ctx, spec.WorkItemID, ""); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+			t.Fatalf("%s: err = %v, want ErrRuntimeUnavailable", name, err)
+		}
+	}
+	down.Store(false)
+	if err := d.TeardownWorker(ctx, spec.WorkItemID, ""); err != nil || len(n.vms) != 0 {
+		t.Fatalf("err = %v, vms = %v", err, n.vms)
+	}
+}
