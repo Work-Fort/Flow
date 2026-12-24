@@ -175,7 +175,7 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 		return s
 	}
 	// Proto fields Flow does not send yet, so it doesn't document them.
-	notSent := map[protoreflect.Name][]protoreflect.Name{"WorkItemRow": {"subject", "tags"}}
+	notSent := map[protoreflect.Name][]protoreflect.Name{"WorkItemRow": {"tags"}}
 	var check func(s *huma.Schema, md protoreflect.MessageDescriptor)
 	check = func(s *huma.Schema, md protoreflect.MessageDescriptor) {
 		t.Helper()
@@ -201,6 +201,7 @@ func TestSearchWorkItems_OpenAPI(t *testing.T) {
 	row := deref(body.Properties["items"].Items)
 	check(row, (&flowv1.WorkItemRow{}).ProtoReflect().Descriptor())
 	check(deref(row.Properties["pr"]), (&flowv1.WorkItemPullRequest{}).ProtoReflect().Descriptor())
+	check(deref(row.Properties["subject"]), (&flowv1.ApprovalSubject{}).ProtoReflect().Descriptor())
 	if !slices.Contains(body.Required, "total") || slices.Contains(body.Required, "items") || !slices.Contains(row.Required, "is_terminal") {
 		t.Errorf("required: body %v, row %v", body.Required, row.Required)
 	}

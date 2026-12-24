@@ -28,12 +28,14 @@ var itemSearchFlags = []struct{ flag, param, usage string }{
 	{"sort", "sort", "updated_desc (default), priority_desc, created_desc or due_asc"},
 	{"pr-repo", "pr_repo", "Comma-separated repositories of the linked PR (forge owner/name or Combine repo)"},
 	{"pr-number", "pr_number", "Comma-separated numbers of the linked PR"},
+	{"subject-kind", "subject_kind", "Only items at a gate whose approval subject has this kind"},
 }
 
 func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 	values := make([]string, len(itemSearchFlags))
 	var needsMyAction, hasPR bool
 	var limit, offset int
+	var subjectAction, include []string
 	cmd := &cobra.Command{
 		Use:     "search",
 		Aliases: []string{"inbox"},
@@ -45,6 +47,12 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 				if values[i] != "" {
 					q.Set(f.param, values[i])
 				}
+			}
+			for _, a := range subjectAction {
+				q.Add("subject_action", a)
+			}
+			for _, part := range include {
+				q.Add("include", part)
 			}
 			if needsMyAction || c.CalledAs() == "inbox" {
 				q.Set("needs_my_action", "true")
@@ -98,6 +106,8 @@ func newItemsSearchCmd(opts *cliOptions) *cobra.Command {
 	for i, f := range itemSearchFlags {
 		cmd.Flags().StringVar(&values[i], f.flag, "", f.usage)
 	}
+	cmd.Flags().StringArrayVar(&subjectAction, "subject-action", nil, "Only items at a gate whose approval subject has this action input, as key:value (repeat to require several)")
+	cmd.Flags().StringArrayVar(&include, "include", nil, "Part to add to each item with --json: subject (repeatable)")
 	cmd.Flags().BoolVar(&needsMyAction, "needs-my-action", false, "Only open items assigned to you or waiting for your approval")
 	cmd.Flags().BoolVar(&hasPR, "has-pr", false, "Only items linked to a pull request or Combine branch")
 	cmd.Flags().IntVar(&limit, "limit", 15, "Maximum number of items (at most 200)")

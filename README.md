@@ -1949,6 +1949,9 @@ by ID or key; an unknown or unreadable one returns no items):
 | `has_pr` | `true`: only items with a `pr` link (below) |
 | `pr_repo` | Only items whose `pr` link is in one of these repos (case-insensitive): its forge `repo` (`owner/name`) or its `combine_repo` |
 | `pr_number` | Only items whose `pr` link has one of these pull request numbers |
+| `subject_kind` | Only items at a gate whose saved [approval subject](#approving-one-exact-action) has exactly this `kind` |
+| `subject_action` | `<key>:<value>`, split at the first `:`; only items at a gate whose saved approval subject has exactly this action input. Repeat it to require several (at most 8; key 1 to 63 bytes, value up to 256; otherwise 400) |
+| `include` | `subject` adds the approval subject to each item (repeatable; unknown values are ignored) |
 | `limit`, `offset` | Page: `limit` defaults to 15 (1 to 200) |
 
 The answer is a `workfort.flow.v1.SearchWorkItemsResponse` of
@@ -1970,6 +1973,22 @@ and `pr` when it is linked to a pull request or a Combine branch:
 its `combine` integration when the field is empty). Before publish only the
 Combine fields are set. `?needs_my_action=true&has_pr=true` lists the caller's
 inbox to join with a PR list on (`repo`, `number`).
+
+The subject filters look only at what was saved when the item entered the gate it
+is at now; an item that left the gate never matches. The keys are the action
+inputs of the subject's kind, not the `details` shown to an approver. For
+`web-bundle-release` they are `project_id`, `app_id`, `channel`, `digest`,
+`source_sha` and `expected_prior_revision`. A subject written out with `ref` and
+`details` has none, so only `subject_kind` finds it. The releases of one app
+that wait for the caller, each with its `subject` (`kind`, `ref`, `digest`,
+`details`, as in `GET /v1/items/{id}/gate`):
+
+```sh
+curl -sS "$FLOW_URL/v1/items?needs_my_action=true&subject_kind=web-bundle-release&subject_action=project_id:prj_1&subject_action=app_id:app_1&include=subject" \
+  -H "Authorization: Bearer $TOKEN"
+flow items inbox --subject-kind web-bundle-release --subject-action project_id:prj_1 --subject-action app_id:app_1 --include subject --json
+```
+
 `GET /v1/me/action-summary` counts the caller's inbox with the same predicate:
 `{"assigned_count", "approval_count", "total_count"}` (a
 `workfort.flow.v1.ActionSummary`), and `due_soon_count` while the caller has a

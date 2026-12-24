@@ -57,6 +57,13 @@ type WorkItemSearchFilter struct {
 	ActionAssigneeIDs []string
 	ActionStepIDs     []string
 
+	// SubjectKind, when set, keeps items whose current step saved a gate
+	// subject of this kind when they last entered it. SubjectAction keeps
+	// those whose subject has all of these action inputs; inputs that are not
+	// a SearchableAction match nothing.
+	SubjectKind   string
+	SubjectAction []SubjectActionInput
+
 	// Sort is one of the Sort* constants; empty means SortUpdatedDesc.
 	Sort string
 }
@@ -81,3 +88,6 @@ type WorkItemStepCount struct {
 	// LastUpdatedAt is when an item at the step was last updated.
 	LastUpdatedAt time.Time
 }
+
+// SubjectActionInput is one action input of a GateSubject.
+type SubjectActionInput struct{ Key, Value string }

@@ -240,6 +240,20 @@ func (s *Service) currentSubject(ctx context.Context, step *domain.Step, w *doma
 	return g, nil
 }
 
+// ShownSubject returns what approvals of w at step are for, as GateDecisions
+// does, or nil if there is nothing to approve: no approval subject, or none
+// that could be approved.
+func (s *Service) ShownSubject(ctx context.Context, step *domain.Step, w *domain.WorkItem) (*domain.GateSubject, error) {
+	g, err := s.currentSubject(ctx, step, w)
+	if errors.Is(err, domain.ErrGateSubjectRefused) {
+		return nil, nil
+	}
+	return g, err
+}
+
+// HasSubject reports whether step is a gate whose approvals are for a subject.
+func HasSubject(step *domain.Step) bool { return stepSubject(step) != nil }
+
 // checkSubjectDigest refuses an approval that does not name the digest of cur,
 // the gate's saved subject.
 func checkSubjectDigest(cur *domain.GateSubject, digest string) error {
