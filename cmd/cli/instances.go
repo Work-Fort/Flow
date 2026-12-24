@@ -51,6 +51,7 @@ func newInstancesCmd() *cobra.Command {
 		newInstancesGetCmd(opts),
 		newInstancesCreateCmd(opts),
 		newInstancesUpdateCmd(opts),
+		newInstancesRuleRunsCmd(opts),
 	)
 	return cmd
 }

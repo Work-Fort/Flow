@@ -212,12 +212,15 @@ type (
 // RuleRun is one run of an instance rule, as GET
 // /v1/instances/{id}/rule-runs returns it.
 type RuleRun struct {
+	ID        string    `json:"id"`
 	RuleKey   string    `json:"rule_key"`
 	EventID   string    `json:"event_id"`
 	Trigger   string    `json:"trigger"`
 	Status    string    `json:"status"`
 	Attempts  int       `json:"attempts"`
 	Error     string    `json:"error,omitempty"`
+	Warnings  []string  `json:"warnings,omitempty"`
+	Retries   int       `json:"retries,omitempty"`
 	Depth     int       `json:"depth"`
 	ItemIDs   []string  `json:"item_ids,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -236,6 +239,13 @@ func (c *APIClient) ListRuleRuns(ctx context.Context, idOrKey string, limit int)
 		return nil, err
 	}
 	return out, nil
+}
+
+// RetryRuleRun starts a run that failed, or succeeded with warnings, again in
+// the background; ListRuleRuns shows the outcome.
+func (c *APIClient) RetryRuleRun(ctx context.Context, idOrKey, runID string) error {
+	_, err := c.DoJSON(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(idOrKey)+"/rule-runs/"+url.PathEscape(runID)+"/retry", nil, nil)
+	return err
 }
 
 // PolicyRule is one rule of the "flow" section of the policy.

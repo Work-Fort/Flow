@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,16 @@ func TestMemoryReview(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 
+	// Sharkfin refuses b-dev's ready post until the run is retried.
+	var refusing atomic.Bool
+	refusing.Store(true)
+	env.Sharkfin.SetFault(func(body string) harness.NoticeFault {
+		if refusing.Load() && strings.Contains(body, "💤") && strings.Contains(body, "@b-dev") {
+			return harness.NoticeRefused
+		}
+		return 0
+	})
+
 	instance := func(review map[string]any) map[string]any {
 		return map[string]any{
 			"template_id": "tpl_builtin_memory_review", "team_id": "team-eng", "key": "naps", "name": "Naps",
@@ -61,7 +72,7 @@ func TestMemoryReview(t *testing.T) {
 		ID string `json:"id"`
 	}
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", instance(map[string]any{
-		"channel": "dream", "skill_doc": "doc_nap", "summary_owner": "a-lead", "timeouts": map[string]any{"agent": "2s"}}), &inst)
+		"channel": "dream", "skill_doc": "doc_nap", "summary_owner": "a-lead", "timeouts": map[string]any{"agent": "10s"}}), &inst)
 
 	type item struct {
 		ID        string            `json:"id"`
@@ -88,6 +99,29 @@ func TestMemoryReview(t *testing.T) {
 		}
 		return out
 	}
+	type ruleRun struct {
+		ID       string   `json:"id"`
+		Status   string   `json:"status"`
+		Warnings []string `json:"warnings"`
+		Retries  int      `json:"retries"`
+	}
+	run := func() ruleRun {
+		t.Helper()
+		var runs []ruleRun
+		expect(t, c, http.StatusOK, "GET", "/v1/instances/naps/rule-runs", nil, &runs)
+		if len(runs) != 1 {
+			return ruleRun{}
+		}
+		return runs[0]
+	}
+	eventually(t, "the run's warning", func() bool { return run().Status == "succeeded" })
+	if r := run(); len(posts("💤")) != 3 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "HTTP 503: unavailable") {
+		t.Fatalf("posts = %d, run = %+v", len(posts("💤")), r)
+	}
+	refusing.Store(false)
+	expect(t, c, http.StatusAccepted, "POST", "/v1/instances/naps/rule-runs/"+run().ID+"/retry", nil, nil)
+	eventually(t, "the retried run", func() bool { r := run(); return r.Status == "succeeded" && r.Retries == 1 && len(r.Warnings) == 0 })
+	expect(t, c, http.StatusConflict, "POST", "/v1/instances/naps/rule-runs/"+run().ID+"/retry", nil, nil)
 	eventually(t, "the agents' posts", func() bool { return len(posts("💤")) == 4 })
 	items := load()
 	if len(items) != 9 {

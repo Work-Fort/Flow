@@ -462,6 +462,12 @@ func (*minimalFakeStore) FinishRuleRun(context.Context, *domain.RuleRun) error {
 func (*minimalFakeStore) GetRuleRun(context.Context, string, string, string) (*domain.RuleRun, error) {
 	return nil, domain.ErrNotFound
 }
+func (*minimalFakeStore) GetRuleRunByID(context.Context, string, string) (*domain.RuleRun, error) {
+	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) RestartRuleRun(context.Context, *domain.RuleRun) (bool, error) {
+	return false, nil
+}
 func (*minimalFakeStore) ListRuleRuns(context.Context, string, int) ([]*domain.RuleRun, error) {
 	return nil, nil
 }

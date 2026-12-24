@@ -136,6 +136,13 @@ Dual-forge SDLC instances have the preset rules `idle_backlog`, `unblocked`, `st
 
 A rule runs at most once per event, in the background, as `system:instance:<key>`. It does not run for items created before it was added, nor for events it caused itself. A failed run posts a notice to the instance's channel (`failure_notice` sets the text).
 
+```sh
+flow instances rule-runs list <instance>             # latest runs: status, error, warnings
+flow instances rule-runs retry <instance> <run-id>   # start a failed run, or one with warnings, again (instance:write)
+```
+
+A retry uses the rule as it is now, creates no item twice and leaves out the actions that already ran.
+
 `gate_card` shows files with `attachment_ids` (Sharkfin attachments) and `item_attachment_ids` (attachments of the item; `["latest_video"]` is its newest video). The first video plays inside the card. A missing or too large one fails the run, without a card.
 
 To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.

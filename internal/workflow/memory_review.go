@@ -44,6 +44,8 @@ const (
 	reviewFieldAccount  = "memory_review_account"
 	reviewFieldReadyAt  = "memory_review_ready_at"
 	reviewFieldLateAt   = "memory_review_late_at"
+	// reviewFieldReadyError is why the last ready post failed.
+	reviewFieldReadyError = "memory_review_ready_error"
 )
 
 // Transition keys a memory review's template has out of its first step.
@@ -405,15 +407,75 @@ func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowIns
 		items[i] = w
 		st.setCreated(s.itemScope(ctx, w), w, j.run)
 	}
+	var ready []*domain.WorkItem
 	for i, p := range plan {
-		if len(p.blockers) > 0 {
-			continue
-		}
-		if err := s.postReviewReady(ctx, inst, cfg, items[i]); err != nil {
-			return "the message to " + mdCode(cfg.Channel, 60) + " could not be posted", ruleRetry(err), err
+		// A retry may find items that moved on without a post.
+		if len(p.blockers) == 0 && items[i].CurrentStepID == first.ID {
+			ready = append(ready, items[i])
 		}
 	}
+	st.warnings = append(st.warnings, s.postReviewsReady(ctx, inst, cfg, j.run, ready)...)
 	return "", false, nil
+}
+
+// postReviewsReady posts the ready items of a starting run. An item that can't
+// be posted doesn't stop the others: it is tried at most ruleAttempts times,
+// keeps the reason in a field, and is returned as a warning. The stale sweep
+// and a retry of the run post it later.
+func (s *Service) postReviewsReady(ctx context.Context, inst *domain.WorkflowInstance, cfg memoryReviewConfig, run *domain.RuleRun, ready []*domain.WorkItem) []string {
+	failed := map[string]error{}
+	todo := ready
+	for attempt := 1; attempt <= ruleAttempts && len(todo) > 0; attempt++ {
+		if attempt > 1 {
+			time.Sleep(s.rules.delay(attempt - 1))
+		}
+		run.Attempts = max(run.Attempts, attempt)
+		var again []*domain.WorkItem
+		for i, w := range todo {
+			err := s.postReviewReady(ctx, inst, cfg, w)
+			if err == nil {
+				delete(failed, w.ID)
+				continue
+			}
+			failed[w.ID] = err
+			log.Warn("memory review: item not posted", "work_item", w.ID, "event", run.EventID, "attempt", attempt, "err", err)
+			if ruleRetry(err) {
+				again = append(again, w)
+			}
+			if chatTimedOut(err) {
+				// Don't wait for the timeout of every other item too.
+				for _, rest := range todo[i+1:] {
+					failed[rest.ID] = err
+				}
+				again = append(again, todo[i+1:]...)
+				break
+			}
+		}
+		todo = again
+	}
+	var warnings []string
+	for _, w := range ready {
+		err := failed[w.ID]
+		if err == nil {
+			continue
+		}
+		s.setReadyError(ctx, w, err)
+		warnings = append(warnings, fmt.Sprintf("the ready message of %s for %s to %s could not be posted: %s",
+			mdCode(w.ID, 40), mdCode(reviewField(w, reviewFieldAssignee), 100), mdCode(cfg.Channel, 60), postReason(err)))
+	}
+	return warnings
+}
+
+// setReadyError records on w why its ready post failed.
+func (s *Service) setReadyError(ctx context.Context, w *domain.WorkItem, cause error) {
+	reason := postReason(cause)
+	if reviewField(w, reviewFieldReadyError) == reason {
+		return
+	}
+	if _, err := s.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{
+		FieldsPatch: map[string]json.RawMessage{reviewFieldReadyError: mustMarshalJSON(reason)}}); err != nil {
+		log.Warn("memory review: failed post not recorded", "work_item", w.ID, "err", err)
+	}
 }
 
 // reviewDescription is what the reviewer has to do.
@@ -486,7 +548,12 @@ func (s *Service) postReviewReady(ctx context.Context, inst *domain.WorkflowInst
 	}, map[string]any{"work_item_id": w.ID}); err != nil {
 		return err
 	}
-	return s.setReviewField(ctx, w, reviewFieldReadyAt, time.Now())
+	patch := map[string]json.RawMessage{reviewFieldReadyAt: mustMarshalJSON(time.Now().UTC().Format(time.RFC3339Nano))}
+	if reviewField(w, reviewFieldReadyError) != "" {
+		patch[reviewFieldReadyError] = json.RawMessage("null")
+	}
+	_, err = s.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{FieldsPatch: patch})
+	return err
 }
 
 // reviewUnblocked posts, in the background, an item of a memory review whose
@@ -503,6 +570,7 @@ func (s *Service) reviewUnblocked(ctx context.Context, inst *domain.WorkflowInst
 	s.rules.wg.Go(func() {
 		if err := s.postReviewReady(ctx, inst, cfg, w); err != nil {
 			log.Warn("memory review: item not posted; the stale sweep tries again", "work_item", w.ID, "err", err)
+			s.setReadyError(ctx, w, err)
 		}
 	})
 }
@@ -530,6 +598,7 @@ func (s *Service) sweepMemoryReview(ctx context.Context, inst *domain.WorkflowIn
 		return err
 	}
 	var graph *domain.BlockGraph
+	var refused []error
 	for _, w := range items {
 		if reviewField(w, reviewFieldRun) == "" {
 			continue
@@ -550,6 +619,12 @@ func (s *Service) sweepMemoryReview(ctx context.Context, inst *domain.WorkflowIn
 			}
 			if len(open) == 0 {
 				if err := s.postReviewReady(ctx, inst, cfg, w); err != nil {
+					s.setReadyError(ctx, w, err)
+					// The service answered: it may take the next item's post.
+					if ce := (*domain.ChatError)(nil); errors.As(err, &ce) {
+						refused = append(refused, fmt.Errorf("work item %s: %w", w.ID, err))
+						continue
+					}
 					return err
 				}
 			}
@@ -572,7 +647,7 @@ func (s *Service) sweepMemoryReview(ctx context.Context, inst *domain.WorkflowIn
 			return err
 		}
 	}
-	return nil
+	return errors.Join(refused...)
 }
 
 // --- summary ---
