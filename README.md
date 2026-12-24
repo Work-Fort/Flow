@@ -2581,7 +2581,7 @@ still served from `--policy-file`.
 | Route | Returns |
 | --- | --- |
 | `GET /v1/policy/shared` | The current policy, structured and as its source, and whether you may save (`can_replace`) |
-| `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it |
+| `GET /v1/policy/shared/capabilities` | Every permission with a label, a description, whether it is privileged, and whether a project can narrow it. `bundles_supported` is `false`: Flow does not accept shared bundles |
 | `GET /v1/policy/shared/revisions?before=&limit=` | Saved revisions, newest first (50, at most 200). Pass `next_before` as `before` for the next page |
 | `GET /v1/policy/shared/revisions/{revision}` | One revision. If it is not valid any more, only its source |
 | `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
