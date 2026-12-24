@@ -90,6 +90,9 @@ const sentBackTipTimeout = 10 * time.Second
 // it first records the tip of its branch, before a worker can push or hand in
 // again. Not being able to record it never stops the move.
 func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, toStepID string) error {
+	if !tmpl.HasStep(toStepID) {
+		return fmt.Errorf("%w: template %q has no step %s", domain.ErrForeignStep, tmpl.Name, toStepID)
+	}
 	if err := CheckTimedWake(tmpl, item, toStepID); err != nil {
 		return err
 	}

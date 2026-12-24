@@ -23,7 +23,6 @@ type Writer interface {
 	CreateTemplate(ctx context.Context, in client.TemplateCreate) (*client.Template, error)
 	UpdateTemplate(ctx context.Context, idOrKey string, in client.TemplatePatch) (*client.Template, error)
 	DeleteTemplate(ctx context.Context, idOrKey string) error
-	GetProject(ctx context.Context, idOrKey string) (*client.Project, error)
 	CreateProject(ctx context.Context, in client.ProjectCreate) (*client.Project, error)
 	UpdateProject(ctx context.Context, idOrKey string, in client.ProjectPatch) (*client.Project, error)
 	DeleteProject(ctx context.Context, idOrKey string) error
@@ -120,8 +119,9 @@ func (e *ActionError) Unwrap() error { return e.Err }
 //
 // Before writing anything Apply refuses (with a *RefusedError) deletes and
 // destructive updates the options don't allow, changes Flow can't make in
-// place (an instance's template, project or team), built-in templates, and
-// removing a step that holds work items. It stops at the first failing
+// place (an instance's template, project or team), built-in templates,
+// removing a step that holds work items, and plans with declared objects that
+// could not be compared (see [PlanResult].NotCompared). It stops at the first failing
 // action (with an *ActionError) and the result lists what was applied.
 //
 // Every write is a config-apply write (see client.WithConfigApply): Flow
@@ -168,6 +168,9 @@ var immutableInstanceFields = []string{"template", "project", "team_id"}
 
 func checkPlan(plan *PlanResult, opts ApplyOptions) error {
 	var reasons []string
+	for _, s := range plan.NotCompared {
+		reasons = append(reasons, s.String()+": can't be compared with the live one; fix that, or take it out of the files")
+	}
 	for _, a := range plan.Actions {
 		name := fmt.Sprintf("%s %q", a.Kind, a.Key)
 		if a.Kind == KindTemplate && IsBuiltinTemplateKey(a.Key) {

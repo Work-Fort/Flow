@@ -83,14 +83,11 @@ func (p *PlanResult) WriteText(w io.Writer, opts TextOptions) error {
 		return color + s + ansiReset
 	}
 	var b strings.Builder
-	if p.Empty() {
+	if p.Empty() && len(p.NotCompared) == 0 {
 		b.WriteString("No changes: the live configuration matches.\n")
 	}
 	for _, a := range p.Actions {
-		label := fmt.Sprintf("%s %q", a.Kind, a.Key)
-		if a.Kind == KindPolicy {
-			label = string(a.Kind)
-		}
+		label := objectLabel(a.Kind, a.Key)
 		var line string
 		switch a.Op {
 		case OpCreate:
@@ -119,10 +116,19 @@ func (p *PlanResult) WriteText(w io.Writer, opts TextOptions) error {
 			}
 		}
 	}
+	for _, k := range p.Kept {
+		fmt.Fprintf(&b, "= keep %s (left out of the export the files come from, or used by an object that was)\n", objectLabel(k.Kind, k.Key))
+	}
+	for _, s := range p.NotCompared {
+		b.WriteString(paint(ansiRed, "! not compared: "+s.String()) + "\n")
+	}
 	s := p.Summary
 	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to delete, %d unchanged", s.Create, s.Update, s.Delete, s.Unchanged)
 	if s.Destructive > 0 {
 		fmt.Fprintf(&b, " (%d destructive)", s.Destructive)
+	}
+	if n := len(p.NotCompared); n > 0 {
+		fmt.Fprintf(&b, ", %d not compared", n)
 	}
 	b.WriteString(".\n")
 	_, err := io.WriteString(w, b.String())

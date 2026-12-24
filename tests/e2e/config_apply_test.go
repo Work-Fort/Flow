@@ -255,7 +255,8 @@ func TestConfigAsCode_Apply(t *testing.T) {
 				"approval": map[string]any{"mode": "any", "required_approvers": 1, "approver_role_id": "role-reviewer"}},
 			{"id": stepIDs["done"], "key": "done", "name": "Done", "type": "task", "position": 2},
 		},
-		"transitions": []map[string]any{},
+		"transitions":       []map[string]any{},
+		"integration_hooks": []map[string]any{}, // the live one is on a transition dropped here
 	}, nil)
 	expect(t, ops, http.StatusConflict, "DELETE", "/v1/instances/cfg-apply-queue", nil, nil)
 	var after struct {

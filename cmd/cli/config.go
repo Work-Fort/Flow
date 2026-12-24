@@ -47,6 +47,12 @@ from config files; hand edits of such objects need policy:operate.`,
 	return cmd
 }
 
+func printExportWarnings(c *cobra.Command, res *flowconfig.ExportResult) {
+	for _, w := range res.Warnings {
+		_, _ = fmt.Fprintln(c.ErrOrStderr(), "warning: "+w)
+	}
+}
+
 func policyMode(include, skip bool) (flowconfig.PolicyMode, error) {
 	switch {
 	case include && skip:
@@ -72,7 +78,12 @@ built-ins, instances and the policy) as a config file, with IDs resolved to
 keys. The output loads back with "flow config plan", which then shows no
 changes. By default the policy is left out, with a warning, if the caller may
 not read it (policy:read); --include-policy makes that an error and
---skip-policy never reads it. --json is the same as --format json.`,
+--skip-policy never reads it. --json is the same as --format json.
+
+An object that can't be exported (a template that refers to another template's
+step, an instance of a project you may not read) is left out with a warning
+and listed under "skipped" in the output; the rest is written and the exit
+status is 1. "flow config plan" never proposes to delete a skipped object.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if opts.JSON && !c.Flags().Changed("format") {
@@ -94,23 +105,26 @@ not read it (policy:read); --include-policy makes that an error and
 			if err != nil {
 				return err
 			}
-			for _, w := range res.Warnings {
-				_, _ = fmt.Fprintln(c.ErrOrStderr(), "warning: "+w)
-			}
+			printExportWarnings(c, res)
 			data, err := flowconfig.Marshal(res.Config, f)
 			if err != nil {
 				return err
 			}
 			if out == "" || out == "-" {
 				_, err = c.OutOrStdout().Write(data)
-				return err
-			}
-			if dir := filepath.Dir(out); dir != "" {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
+			} else {
+				if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 					return err
 				}
+				err = os.WriteFile(out, data, 0o644)
 			}
-			return os.WriteFile(out, data, 0o644)
+			if err != nil {
+				return err
+			}
+			if res.Incomplete() {
+				return &ExitCodeError{Code: 1, Msg: fmt.Sprintf("the export is incomplete: %d object(s) left out (see the warnings)", len(res.Config.Skipped))}
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&out, "out", "o", "", "Write to this file instead of stdout")
@@ -138,7 +152,11 @@ events, groups or rules) are marked. --json prints the plan as JSON.
 The policy is compared only when the files declare it; reading it needs
 policy:read. Read-only: nothing is written to Flow.
 
-Exit status: 0 on success (with or without changes), 1 on errors. With
+A declared object whose live state can't be exported is listed as not
+compared. Objects under "skipped" in the files are never deleted.
+
+Exit status: 0 on success (with or without changes), 1 on errors or when a
+declared object could not be compared. With
 --detailed-exitcode: 0 when there are no changes, 2 when there are.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -161,6 +179,7 @@ Exit status: 0 on success (with or without changes), 1 on errors. With
 			if err != nil {
 				return err
 			}
+			printExportWarnings(c, live)
 			plan, err := flowconfig.Plan(desired, live.Config)
 			if err != nil {
 				return err
@@ -176,6 +195,9 @@ Exit status: 0 on success (with or without changes), 1 on errors. With
 			}
 			if err != nil {
 				return err
+			}
+			if n := len(plan.NotCompared); n > 0 {
+				return &ExitCodeError{Code: 1, Msg: fmt.Sprintf("the plan is incomplete: %d declared object(s) could not be compared", n)}
 			}
 			if detailedExitCode && !plan.Empty() {
 				return &ExitCodeError{Code: 2}
@@ -235,7 +257,8 @@ Refused before anything is written:
     vocabulary events, policy groups or rules, unless --allow-destructive;
   - removing a step that holds work items, or deleting an instance that has
     work items (never allowed);
-  - changing an instance's template, project or team.
+  - changing an instance's template, project or team;
+  - declared objects whose live state can't be exported.
 
 Flow marks every object apply writes, and every declared object that already
 matches, as deployed from config files. Writes need policy:operate (or
@@ -279,6 +302,7 @@ the plan is refused or not confirmed.`,
 			if err != nil {
 				return err
 			}
+			printExportWarnings(c, live)
 			plan, err := flowconfig.Plan(desired, live.Config)
 			if err != nil {
 				return err

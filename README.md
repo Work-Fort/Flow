@@ -1653,6 +1653,20 @@ policy:
 [--allow-destructive] [--skip-policy]` are the CLI on top (see
 `flow config --help`).
 
+**What can't be exported** does not stop the rest. A template that refers to
+another template's step, an instance of a project the caller may not read
+(`project:read`), or a policy with a rule for the ID of such a project is left
+out: `export` warns, lists it under `skipped` in the output and exits 1. `plan`
+never deletes an object the files list as `skipped`, nor what it refers to. A
+declared object whose live state can't be exported is reported as not compared:
+`plan` exits 1 and `apply` refuses before writing anything.
+
+`PATCH /v1/templates/{id}` refuses (422) rejection steps, transition ends and
+hook transitions that are not the template's own. A template stored with such
+a reference stays readable; a patch that corrects it is accepted. Rejecting an
+item at a gate whose rejection step is not in its template returns 409 and
+records nothing.
+
 **Deployed objects and hand edits.** Apply's writes carry
 `X-Flow-Config-Apply: true`, which needs `policy:operate`; Flow then marks the
 object as deployed from config files (declared objects that already match are

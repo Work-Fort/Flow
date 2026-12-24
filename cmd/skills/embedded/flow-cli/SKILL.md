@@ -235,8 +235,9 @@ flow config plan -f flow.yaml [-f dir/ ...] [--json] [--color auto|always|never]
 flow config apply -f flow.yaml [-f dir/ ...] [--yes] [--allow-deletes] [--allow-destructive] [--include-policy | --skip-policy] [--json] [--color ...]
 ```
 
-- `export`: without `policy:read` the policy is left out with a warning; `--include-policy` makes that an error.
+- `export`: without `policy:read` the policy is left out with a warning; `--include-policy` makes that an error. An object that can't be exported (a template that refers to another template's step, an instance of a project you may not read, the policy if a rule is for such a project) is left out with a warning and listed under `skipped` in the file; the rest is written and the exit status is 1. Keep the `skipped` list: `plan` never deletes what it names.
 - `plan`: `+` create, `~` update (field paths such as `steps.review.name`), `-` delete; deletes and removed steps, transitions, hooks, events, groups or rules are marked `(destructive)`. Every kind is managed in full (an undeclared live object is a delete); the policy only when the files declare it.
+- A declared object whose live state can't be exported shows as `! not compared`; `plan` then exits 1 and `apply` refuses the files.
 - Exit status: 0, or 1 on errors. With `--detailed-exitcode`: 0 no changes, 2 changes.
 - A fresh export plans to no changes.
 - `apply`: prints the plan, asks for `yes` (or `--yes`/`--auto-approve`; `--json` needs `--yes`), then applies in dependency order and stops at the first error. Refused before any write: deletes without `--allow-deletes` (or `--allow-destructive`), removals of sub-objects without `--allow-destructive`, removing a step that holds work items or deleting an instance with items (never), changing an instance's template, project or team. Exit 0 on success, 1 on errors or refusal.

@@ -108,3 +108,24 @@ func TestGateDecisions_Hive(t *testing.T) {
 		t.Errorf("hive down = %v", err)
 	}
 }
+
+// A gate that rejects to a step of another template never moves an item there,
+// and the refused rejection is not recorded.
+func TestReject_StepOfAnotherTemplate(t *testing.T) {
+	f := newGateCardFixture(t)
+	if err := SeedBuiltinTemplates(context.Background(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	f.updateGate(t, func(a *domain.ApprovalConfig, _ []domain.Transition) { a.RejectionStepID = "stp_df_in_progress" })
+	w := f.item(t, "wi_1", "")
+	_, err := f.svc.RejectItem(context.Background(), RejectRequest{WorkItemID: w.ID, CallerID: "kaz"})
+	if !errors.Is(err, domain.ErrForeignStep) || !errors.Is(err, domain.ErrInvalidState) {
+		t.Errorf("reject = %v", err)
+	}
+	if a := f.approvals(t, w.ID); len(a) != 0 || f.stepOf(t, w.ID) != "stp_review" {
+		t.Errorf("the refused rejection changed the item: step %s, approvals %+v", f.stepOf(t, w.ID), a)
+	}
+	if d := gateDecisions(t, f.svc, w.ID, "kaz"); d != (GateDecisions{CanApprove: true}) {
+		t.Errorf("decisions = %+v", d)
+	}
+}

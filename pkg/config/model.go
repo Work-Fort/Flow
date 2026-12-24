@@ -31,6 +31,7 @@
 package config
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -46,6 +47,30 @@ type Config struct {
 	// Policy is the policy's groups and Flow rules. Nil means the policy is
 	// not managed: Plan leaves it alone.
 	Policy *Policy `json:"policy,omitempty" yaml:"policy,omitempty"`
+	// Skipped lists the live objects that Export could not export. They exist
+	// but are not declared here, so Plan leaves them alone instead of
+	// proposing to delete them. An object that is also declared is managed as
+	// usual.
+	Skipped []SkippedObject `json:"skipped,omitempty" yaml:"skipped,omitempty"`
+}
+
+// SkippedObject is an object left out of an export, and why.
+type SkippedObject struct {
+	Kind   Kind   `json:"kind" yaml:"kind"`
+	Key    string `json:"key" yaml:"key"`
+	Reason string `json:"reason,omitempty" yaml:"reason,omitempty"`
+}
+
+func (s SkippedObject) String() string {
+	return fmt.Sprintf("%s: %s", objectLabel(s.Kind, s.Key), s.Reason)
+}
+
+// objectLabel names an object in messages; the policy is a single object.
+func objectLabel(kind Kind, key string) string {
+	if kind == KindPolicy {
+		return string(kind)
+	}
+	return fmt.Sprintf("%s %q", kind, key)
 }
 
 // Project is a declared project.

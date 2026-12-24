@@ -98,6 +98,11 @@ func Normalize(c *Config) error {
 	slices.SortStableFunc(c.Instances, func(a, b Instance) int { return cmp.Compare(a.Key, b.Key) })
 	c.Instances = emptyNil(c.Instances)
 
+	slices.SortStableFunc(c.Skipped, func(a, b SkippedObject) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
+	})
+	c.Skipped = emptyNil(c.Skipped)
+
 	if p := c.Policy; p != nil {
 		groups := make(map[string][]string, len(p.Groups))
 		for name, members := range p.Groups {
