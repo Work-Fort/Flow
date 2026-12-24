@@ -979,6 +979,7 @@ instances:
             channel: team-naps              # where the run is posted and discussed
             skill_doc: doc_0123456789abcdef # the Hive document with the procedure
             summary_owner: main-lead        # agent that reviews the organization's memory
+            team_owners: {core: core-lead}  # optional; team slug or ID -> agent that reviews the team's memory
             scope: {org: Example, teams: [core], projects: [app]}  # optional; default: everything
             timeouts: {agent: 2h, team: 2h, project: 2h, org: 2h}  # optional; default: 2h each
     rules:
@@ -995,8 +996,8 @@ moment. Flow needs `team:read` in Hive for it. Each level is `blocked_by` the on
 | Level | Items | Assignee | Blocked by |
 |---|---|---|---|
 | `agent` | one per agent in the scope | the agent | – |
-| `team` | one per Lead of the team | the Lead, or `summary_owner` in a team without one | all agents of the team |
-| `project` | one per project | the team's only Lead, or the one with the project's name (`app-lead` for `app`), else `summary_owner` | all `team` items of the team that owns it |
+| `team` | one per team | its agent in `team_owners`, else `summary_owner` if it is a member of the team, else the team's only Lead, else `summary_owner` | all agents of the team |
+| `project` | one per project | the team's only Lead, or the one with the project's name (`app-lead` for `app`), else `summary_owner` | the `team` item of the team that owns it |
 | `org` | one | `summary_owner` | all projects, and the `team` items of teams without projects |
 
 - When an item is ready, Flow posts it once in the channel and mentions its assignee, which wakes a sleeping agent. No
@@ -1012,8 +1013,11 @@ A ready post that fails doesn't stop the run: the others are still posted, the i
 `memory_review_ready_error`, and the run succeeds with a warning per item, which Flow posts as one notice.
 `flow instances rule-runs retry <instance> <run-id>` posts the missing ones ([Retry a run](docs/rules.md#retry-a-run)).
 
-Timeouts, and ready items whose post failed, are checked by the stale sweep (`--stale-sweep-interval`). A name in `scope`
-or `summary_owner` that Hive doesn't know fails the run, which posts its failure notice.
+Timeouts, and ready items whose post failed, are checked by the stale sweep (`--stale-sweep-interval`). A name in `scope`,
+`summary_owner` or `team_owners` that Hive doesn't know fails the run, which posts its failure notice.
+
+A team with several Leads, no entry in `team_owners` and no `summary_owner` among its members gives the run a warning: its
+review goes to `summary_owner`. Name an owner before the next run; a retry doesn't reassign items that exist.
 
 ### Hand-in check
 

@@ -309,6 +309,7 @@ instead.
   When a chat post failed, the reason has Sharkfin's HTTP status and error text.
 - **Warnings:** a `memory_review` whose ready posts partly fail still succeeds.
   The run lists the posts that failed in `warnings`, and Flow posts one notice.
+  A team with several Leads and no owner to review its memory is a warning too.
 - **No loops:** events caused by a rule's actions carry the run. A rule never
   fires on events its own chain caused, and chains stop at depth 3 (audited as
   `rule_skipped`).
