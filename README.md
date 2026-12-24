@@ -1296,6 +1296,7 @@ daemon start.
 | `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
+| `get_work_item_attachment` | An attachment's metadata with its signed `download_url` and `url`, relative to Flow's base URL |
 | `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
 
 ## Approved commits
@@ -1521,9 +1522,14 @@ new flag is needed, or an S3-compatible bucket.
 ```sh
 flow items attach <item-id> ./render.mp4          # or --sharkfin att_... to copy a Sharkfin attachment
 flow items attachments <item-id>
+flow items attachment get <item-id> <att-id> [-o <path>]   # download it
 flow items comment <item-id> "Audio pops at 0:42 @showrunner-lead" [--kind review] [--attachment att_...] [--no-notify]
 flow items comments <item-id>
 ```
+
+`attachment get` saves the file under its own name in the current directory and
+refuses to replace a file there. `-o` names the file (replacing it) or an
+existing directory; `-o -` writes to standard output.
 
 | Endpoint | Capability | |
 |---|---|---|

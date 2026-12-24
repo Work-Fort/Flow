@@ -267,10 +267,35 @@ func TestWorkItemMedia_CommentsWakeSharkfin(t *testing.T) {
 		t.Fatalf("cli attachments: %s", out)
 	}
 
+	if out := cli("items", "attachment", "get", wi, att.ID); !strings.Contains(out, "saved "+att.ID+" to frame.png") {
+		t.Fatalf("cli attachment get: %s", out)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "frame.png")); err != nil || string(b) != "png" {
+		t.Fatalf("downloaded %q, %v", b, err)
+	}
+	if out := cli("items", "attachment", "get", wi, att.ID, "-o", "-"); out != "png" {
+		t.Fatalf("cli attachment get -o -: %q", out)
+	}
+
 	// MCP parity.
 	mcp := harness.NewMCPClient(base+"/mcp", leadTok)
 	if err := mcp.Initialize(); err != nil {
 		t.Fatal(err)
+	}
+	rawAtt, err := mcp.Call("get_work_item_attachment", map[string]any{"id": wi, "attachment_id": att.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ma attachmentVM
+	if err := json.Unmarshal([]byte(rawAtt), &ma); err != nil || ma.ID != att.ID || ma.URLExpiresAt.IsZero() {
+		t.Fatalf("mcp attachment = %s (%v)", rawAtt, err)
+	}
+	if resp, body := rawRequest(t, http.MethodGet, base+ma.DownloadURL, "", "", nil, nil); resp.StatusCode != http.StatusOK || string(body) != "png" {
+		t.Fatalf("mcp download_url: %d %q", resp.StatusCode, body)
+	}
+	otherItem := submitToReview(t, lead, instID, nil)
+	if out, err := mcp.Call("get_work_item_attachment", map[string]any{"id": otherItem, "attachment_id": att.ID}); err == nil {
+		t.Fatalf("mcp returns another item's attachment: %s", out)
 	}
 	raw, err := mcp.Call("comment_work_item", map[string]any{"id": wi, "body": "From MCP", "notify_sharkfin": false})
 	if err != nil {
