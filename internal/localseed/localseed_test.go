@@ -130,6 +130,33 @@ func TestLoadValid(t *testing.T) {
 	}
 }
 
+func TestSeededWorkers(t *testing.T) {
+	doc := validDoc()
+	doc["identities"] = []any{identityDoc("svc", "admin", testKey), identityDoc("helper", "local-worker", testKey2), identityDoc("idle", "local-worker")}
+	data, _ := json.Marshal(doc)
+	seed, err := Load(write(t, data, 0o400))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := SeededWorkers(seed.Policy); err != nil || !slices.Equal(got, []string{"helper", "idle"}) {
+		t.Errorf("SeededWorkers = %v, %v", got, err)
+	}
+	// Only the seed's revision counts: later ones could name anyone.
+	later := *seed.Policy
+	later.Source = policy.RevisionAPI
+	if got, err := SeededWorkers(&later); err != nil || got != nil {
+		t.Errorf("SeededWorkers(api revision) = %v, %v", got, err)
+	}
+	if got, err := SeededWorkers(nil); err != nil || got != nil {
+		t.Errorf("SeededWorkers(nil) = %v, %v", got, err)
+	}
+	broken := *seed.Policy
+	broken.RulesJSON = json.RawMessage("not json")
+	if _, err := SeededWorkers(&broken); err == nil {
+		t.Error("SeededWorkers accepted broken rules")
+	}
+}
+
 func ruleIDs(p *policy.Policy) []string {
 	var ids []string
 	for _, r := range p.Flow {

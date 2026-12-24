@@ -209,6 +209,28 @@ func TestImportLocalSeedOnlyOnFirstLocalStart(t *testing.T) {
 	}
 }
 
+// TestStoredLocalSettingsWorkers: the names the seed gave the local-worker role
+// come from the seed's policy revision, and later revisions do not add any.
+func TestStoredLocalSettingsWorkers(t *testing.T) {
+	store := openStore(t, "")
+	doc := seedDoc("http://127.0.0.1:1")
+	doc["identities"] = []any{
+		map[string]any{"username": "helper-bot", "type": "service", "role": "local-worker", "keys": []string{}},
+		map[string]any{"username": "svc", "type": "service", "role": "admin", "keys": []string{}},
+	}
+	setup(t, map[string]string{"FLOW_WORKER_RUNTIME": "local", "FLOW_SEED_FILE": writeSeed(t, doc)})
+	if err := importLocalSeed(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := storedLocalSettings(t.Context(), store)
+	if err != nil || ls == nil || !slices.Equal(ls.Workers, []string{"helper-bot"}) {
+		t.Fatalf("stored settings: %+v, %v", ls, err)
+	}
+	if got := seededWorkers(ls); !slices.Equal(got, []string{"helper-bot"}) || seededWorkers(nil) != nil {
+		t.Errorf("seededWorkers = %v", got)
+	}
+}
+
 func TestResolveOIDCConfig(t *testing.T) {
 	stored := &domain.LocalSettings{OIDCIssuer: "http://seed", OIDCJWKSURL: "http://seed/jwks", OIDCAudience: "seed-aud", OIDCClientID: "seed-client"}
 

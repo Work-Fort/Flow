@@ -117,6 +117,7 @@ func injectLocalRuntime(cfg *flowDaemon.ServerConfig, stored *domain.LocalSettin
 		AgentProviders: &workflow.AgentProviderConfig{
 			APIImage:        apiImage,
 			CredentialsFile: dcfg.ModelCredentialsFile != "",
+			SeededWorkers:   seededWorkers(stored),
 		},
 	}
 
@@ -215,4 +216,11 @@ func localWorkerEnv(stored *domain.LocalSettings) map[string]string {
 		set(svc.name, seeded)
 	}
 	return env
+}
+
+func seededWorkers(stored *domain.LocalSettings) []string {
+	if stored == nil {
+		return nil
+	}
+	return stored.Workers
 }

@@ -327,6 +327,35 @@ func checkName(field, name string) error {
 	return nil
 }
 
+// localWorkerRuleID names the seed's rule for local workers.
+const localWorkerRuleID = "seed-local-worker"
+
+// SeededWorkers returns the names that rev, the policy a seed wrote, gives the
+// local-worker role, without the local workers' name prefix. It returns nil
+// for revisions that no seed wrote: a later revision could name anyone in a
+// rule of that ID.
+func SeededWorkers(rev *domain.PolicyRevision) ([]string, error) {
+	if rev == nil || rev.Source != policy.RevisionSeed {
+		return nil, nil
+	}
+	var rules []policy.Rule
+	if err := json.Unmarshal(rev.RulesJSON, &rules); err != nil {
+		return nil, fmt.Errorf("read the seed's policy rules: %w", err)
+	}
+	var names []string
+	for _, r := range rules {
+		if r.ID != localWorkerRuleID {
+			continue
+		}
+		for _, p := range r.Principals {
+			if !strings.HasPrefix(p, domain.LocalWorkerPrincipalPrefix) {
+				names = append(names, p)
+			}
+		}
+	}
+	return names, nil
+}
+
 func initialPolicy(humanSub string, byRole map[string][]string) *policy.Policy {
 	p := &policy.Policy{Flow: []policy.Rule{
 		{
@@ -334,7 +363,7 @@ func initialPolicy(humanSub string, byRole map[string][]string) *policy.Policy {
 			Principals: []string{humanSub}, Capabilities: []string{"*"},
 		},
 		{
-			ID: "seed-local-worker", Description: "Local workers", Project: "*",
+			ID: localWorkerRuleID, Description: "Local workers", Project: "*",
 			Principals:   append([]string{domain.LocalWorkerPrincipalPrefix + "*"}, byRole[domain.LocalWorkerRole]...),
 			Capabilities: workerCapabilities,
 		},
