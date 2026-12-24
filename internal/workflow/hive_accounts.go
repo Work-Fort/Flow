@@ -271,8 +271,16 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (dom
 		return domain.WorkerHandle{}, spec, err
 	}
 	spec = withSpawnAttempt(spec)
+	started, attempt := false, spec.SpawnAttemptID
+	spec.BeforeStart = func(ctx context.Context) {
+		started = true
+		s.recordStartingAttempt(ctx, spec.WorkItemID, attempt)
+	}
 	spec, trace := s.beginTrace(ctx, spec)
 	h, used, err := s.launchTraced(ctx, spec, trace)
+	if !started {
+		used.SpawnAttemptID = "" // no worker got it; see recordWorkerAttempt
+	}
 	s.settleTrace(ctx, trace, used, err)
 	return h, used, err
 }

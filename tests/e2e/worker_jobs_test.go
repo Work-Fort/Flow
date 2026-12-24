@@ -20,9 +20,10 @@ import (
 
 // TestWorkerJobs follows a job of an item's worker: only that worker starts it,
 // only on the pushed commit, a repeated request starts no second one, and the
-// result, log and artifact are readable while the item stays where it is.
+// result, log and artifact are readable while the item stays where it is. The
+// worker is up before Nexus has answered Flow's start of its VM.
 func TestWorkerJobs(t *testing.T) {
-	vms := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}}
+	vms := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}, starting: make(chan struct{})}
 	vmSrv := httptest.NewServer(vms)
 	t.Cleanup(vmSrv.Close)
 	repo := harness.NewGitRepo(t, "app")
@@ -124,6 +125,7 @@ func TestWorkerJobs(t *testing.T) {
 			t.Fatalf("run: %d %s", status, body)
 		}
 	}
+	close(vms.starting)
 	if status, _, body := run(worker, func(r *flowv1.RunWorkerJobRequest) { r.Large = false }); status != http.StatusConflict {
 		t.Fatalf("another request with the key: %d %s", status, body)
 	}

@@ -24,13 +24,14 @@ type fakeLauncher struct {
 	teardownErrs []error
 }
 
-func (f *fakeLauncher) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+func (f *fakeLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.spawns = append(f.spawns, spec)
 	if f.spawnErr != nil {
 		return domain.WorkerHandle{}, f.spawnErr
 	}
+	spec.WillStart(ctx)
 	return domain.WorkerHandle{VMName: "worker-" + spec.WorkItemID, VMID: "vm-1", Node: "http://n1"}, nil
 }
 
@@ -323,7 +324,8 @@ type orderLauncher struct {
 	order []string
 }
 
-func (o *orderLauncher) SpawnWorker(_ context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+func (o *orderLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	spec.WillStart(ctx)
 	time.Sleep(20 * time.Millisecond)
 	o.mu.Lock()
 	o.order = append(o.order, "spawn")

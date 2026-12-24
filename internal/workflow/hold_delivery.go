@@ -195,16 +195,38 @@ func withSpawnAttempt(spec domain.WorkerSpec) domain.WorkerSpec {
 	return spec
 }
 
-// recordWorkerAttempt makes a started worker's attempt the current one of its
-// hold target, and delivers a hold placed while the VM was being created. An
-// adopted worker keeps the attempt it was started with.
-func (s *Service) recordWorkerAttempt(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, adopted bool) {
-	if adopted || spec.SpawnAttemptID == "" {
-		return
+// recordStartingAttempt makes attempt the current one of a work item's worker
+// right before its VM starts, because the worker may call Flow, for example to
+// run a job, before the start has returned. The attempt gets its VM ID only
+// from recordWorkerAttempt, so that Nexus isn't asked to hold a VM that does
+// not run yet.
+func (s *Service) recordStartingAttempt(ctx context.Context, itemID, attempt string) {
+	if err := s.store.PutHoldAttempt(ctx, domain.HoldAttempt{
+		TargetKind: domain.HoldTargetWorker, TargetID: "wkr_" + itemID, SpawnAttemptID: attempt, UpdatedAt: time.Now(),
+	}); err != nil {
+		log.Warn("hold: record starting worker attempt", "work_item", itemID, "err", err) // recordWorkerAttempt tries again
 	}
+}
+
+// recordWorkerAttempt records the VM of a started worker's attempt, and
+// delivers a hold placed while the VM was being created. A worker that was
+// running already, for which spec has no attempt, keeps the attempt it was
+// started with; that one lacks its VM if Flow never saw the start succeed.
+func (s *Service) recordWorkerAttempt(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle) {
 	a := domain.HoldAttempt{
 		TargetKind: domain.HoldTargetWorker, TargetID: "wkr_" + spec.WorkItemID,
 		SpawnAttemptID: spec.SpawnAttemptID, VMID: h.VMID, UpdatedAt: time.Now(),
+	}
+	if a.SpawnAttemptID == "" {
+		cur, err := s.CurrentHoldAttempt(ctx, a.TargetKind, a.TargetID)
+		if err != nil {
+			log.Warn("hold: running worker's attempt not read", "work_item", spec.WorkItemID, "err", err)
+			return
+		}
+		if cur == nil || cur.SpawnAttemptID == "" || cur.VMID != "" {
+			return
+		}
+		a.SpawnAttemptID = cur.SpawnAttemptID
 	}
 	if err := s.store.PutHoldAttempt(ctx, a); err != nil {
 		log.Warn("hold: record worker attempt", "work_item", spec.WorkItemID, "err", err)
@@ -645,6 +667,6 @@ func withAttemptOf(choice, start domain.WorkerSpec) domain.WorkerSpec {
 		env[k] = v
 	}
 	env[EnvSpawnAttemptID] = start.SpawnAttemptID
-	choice.Env, choice.SpawnAttemptID = env, start.SpawnAttemptID
+	choice.Env, choice.SpawnAttemptID, choice.BeforeStart = env, start.SpawnAttemptID, start.BeforeStart
 	return choice
 }
