@@ -222,8 +222,9 @@ func (s *Service) authorizeWorkCheckOverride(inst *domain.WorkflowInstance, item
 // caller, or the actor they name, is item's own worker, or when Flow cannot
 // tell. action completes "the item's own worker cannot ...".
 //
-// The worker is known by worker_identity and by local workers' names, which
-// work_item:write cannot change; the item's current assignee is refused too.
+// The worker is known by worker_identity, by local workers' names and by the
+// names the local seed gave the local-worker role, which work_item:write
+// cannot change; the item's current assignee is refused too.
 // Earlier assignees are deliberately not: assignment says who should act next,
 // not who did the work, and anyone with work_item:write could otherwise block a
 // Lead for good by assigning them the item once.
@@ -241,6 +242,10 @@ func (s *Service) refuseItemWorker(inst *domain.WorkflowInstance, item *domain.W
 			return fmt.Errorf("%w: nobody can %s until worker_identity is set in the instance's runtime config, because Flow cannot tell you from the item's worker", domain.ErrPermissionDenied, action)
 		}
 		workers = append(workers, cfg.WorkerIdentity...)
+	}
+	if c := s.agentProviderConfig(); c != nil {
+		// Seeded worker identities carry no groups; only their names tell.
+		workers = append(workers, c.SeededWorkers...)
 	}
 	if a := strings.TrimSpace(item.AssignedAgentID); a != "" {
 		workers = append(workers, a)

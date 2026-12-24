@@ -33,6 +33,10 @@ type LocalSettings struct {
 	OIDCAudience string
 	OIDCClientID string
 	Peers        map[string]LocalPeer
+	// Workers are the names the seed gave the local-worker role besides
+	// LocalWorkerPrincipalPrefix ones. Read from the seed's policy revision,
+	// not stored with the settings.
+	Workers []string
 }
 
 // LocalSeed is everything the first start in local mode stores.

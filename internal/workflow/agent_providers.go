@@ -38,6 +38,9 @@ type AgentProviderConfig struct {
 	// CredentialsFile means --local-model-credentials-file is set. Workers
 	// then get that file instead of a provider.
 	CredentialsFile bool
+	// SeededWorkers are the other names the local seed gave the local-worker
+	// role. Flow treats them as workers, like local workers' own names.
+	SeededWorkers []string
 }
 
 // agentProviderConfig returns nil outside local mode.

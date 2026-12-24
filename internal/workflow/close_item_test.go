@@ -400,6 +400,8 @@ func TestClose_LocalRuntimeWithoutWorkerIdentity(t *testing.T) {
 	actorWorker := TransitionRequest{ActorAgentID: domain.LocalWorkerPrincipal("wi_pr"), CallerIDs: []string{"local-user"}, Reason: "Not needed"}
 	assignee := TransitionRequest{CallerIDs: []string{"dev"}, Reason: "Not needed"}
 	listed := TransitionRequest{CallerIDs: []string{"flow-worker"}, Reason: "Not needed"}
+	seeded := TransitionRequest{CallerIDs: []string{"helper-bot"}, Reason: "Not needed"}
+	actorSeeded := TransitionRequest{ActorAgentID: "Helper-Bot", CallerIDs: []string{"local-user"}, Reason: "Not needed"}
 	cases := []struct {
 		name, runtime string
 		local         bool
@@ -412,6 +414,9 @@ func TestClose_LocalRuntimeWithoutWorkerIdentity(t *testing.T) {
 		{"local worker named as actor", `{}`, true, actorWorker, domain.ErrPermissionDenied},
 		{"assignee, local runtime", `{}`, true, assignee, domain.ErrPermissionDenied},
 		{"listed worker, local runtime", `{"worker_identity":"flow-worker"}`, true, listed, domain.ErrPermissionDenied},
+		{"seeded local worker, local runtime", `{}`, true, seeded, domain.ErrPermissionDenied},
+		{"seeded local worker named as actor", `{}`, true, actorSeeded, domain.ErrPermissionDenied},
+		{"seeded local worker, worker_identity set", `{"worker_identity":"flow-worker"}`, true, seeded, domain.ErrPermissionDenied},
 		{"local user, other runtime", `{}`, false, user, domain.ErrPermissionDenied},
 	}
 	for _, tc := range cases {
@@ -420,7 +425,7 @@ func TestClose_LocalRuntimeWithoutWorkerIdentity(t *testing.T) {
 			f.setRuntime(t, tc.runtime)
 			defaults := WorkerDefaults{}
 			if tc.local {
-				defaults.AgentProviders = &AgentProviderConfig{APIImage: "native"}
+				defaults.AgentProviders = &AgentProviderConfig{APIImage: "native", SeededWorkers: []string{"helper-bot"}}
 			}
 			f.svc.WithWorkers(&fakeLauncher{}, defaults)
 			f.svc.workers.sync = true

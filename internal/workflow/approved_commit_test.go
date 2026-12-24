@@ -333,9 +333,13 @@ func TestApproveCommitRefusals(t *testing.T) {
 		caller []string
 		want   error
 	}{
-		"worker":                  {worker, sha2Pushed, "", []string{"flow-dev"}, domain.ErrPermissionDenied},
-		"worker posing as lead":   {worker, sha2Pushed, "lead", []string{"flow-dev"}, domain.ErrPermissionDenied},
-		"local worker":            {nil, sha2Pushed, "", []string{domain.LocalWorkerPrincipalPrefix + "wi-pr"}, domain.ErrPermissionDenied},
+		"worker":                {worker, sha2Pushed, "", []string{"flow-dev"}, domain.ErrPermissionDenied},
+		"worker posing as lead": {worker, sha2Pushed, "lead", []string{"flow-dev"}, domain.ErrPermissionDenied},
+		"local worker":          {nil, sha2Pushed, "", []string{domain.LocalWorkerPrincipalPrefix + "wi-pr"}, domain.ErrPermissionDenied},
+		"seeded local worker": {func(t *testing.T, f *commitFixture) {
+			setRuntime(`{}`)(t, f)
+			f.svc.WithWorkers(&fakeLauncher{}, WorkerDefaults{AgentProviders: &AgentProviderConfig{APIImage: "native", SeededWorkers: []string{"helper-bot"}}})
+		}, sha2Pushed, "", []string{"helper-bot"}, domain.ErrPermissionDenied},
 		"worker identity unknown": {setRuntime(`{}`), sha2Pushed, "", []string{"lead"}, domain.ErrPermissionDenied},
 		"unauthenticated":         {nil, sha2Pushed, "lead", nil, domain.ErrPermissionDenied},
 		"assigned agent": {func(t *testing.T, f *commitFixture) {

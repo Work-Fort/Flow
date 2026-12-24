@@ -67,7 +67,7 @@ func requireLocalPolicy(active bool) error {
 
 // storedLocalSettings returns what an earlier or the current start imported, or
 // nil when there is none or Flow is not in local mode.
-func storedLocalSettings(ctx context.Context, store domain.LocalSeedStore) (*domain.LocalSettings, error) {
+func storedLocalSettings(ctx context.Context, store localSettingsStore) (*domain.LocalSettings, error) {
 	if !localMode() {
 		return nil, nil
 	}
@@ -75,7 +75,23 @@ func storedLocalSettings(ctx context.Context, store domain.LocalSeedStore) (*dom
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, nil
 	}
-	return ls, err
+	if err != nil {
+		return nil, err
+	}
+	// The seed always writes revision 1.
+	rev, err := store.GetPolicyRevision(ctx, 1)
+	if err != nil {
+		return nil, fmt.Errorf("read the seed's policy revision: %w", err)
+	}
+	if ls.Workers, err = localseed.SeededWorkers(rev); err != nil {
+		return nil, err
+	}
+	return ls, nil
+}
+
+type localSettingsStore interface {
+	domain.LocalSeedStore
+	GetPolicyRevision(ctx context.Context, revision int64) (*domain.PolicyRevision, error)
 }
 
 // resolveOIDCConfig takes who to trust either wholly from the --oidc-* flags,

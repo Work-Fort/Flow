@@ -211,6 +211,33 @@ func TestWorkCheck_Override(t *testing.T) {
 	}
 }
 
+// TestWorkCheck_OverrideLocalSeededWorker: in local mode, an identity the seed
+// gave the local-worker role is refused the override, though it has no
+// local-worker name, while the local user may override.
+func TestWorkCheck_OverrideLocalSeededWorker(t *testing.T) {
+	for _, tc := range []struct {
+		caller  string
+		wantErr error
+	}{{"Helper-Bot", domain.ErrPermissionDenied}, {"local-user", nil}} {
+		t.Run(tc.caller, func(t *testing.T) {
+			f := newWorkCheckFixture(t, `{}`, `{}`)
+			f.svc.WithWorkers(&fakeLauncher{}, WorkerDefaults{AgentProviders: &AgentProviderConfig{APIImage: "native", SeededWorkers: []string{"helper-bot"}}})
+			f.svc.workers.sync = true
+			err := f.handIn(TransitionRequest{Reason: "parked", OverrideWorkCheck: true, CallerIDs: []string{tc.caller}})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				f.assertNotMoved(t)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // TestRefuseItemWorker_AfterReassignment: assigning the item to someone else
 // does not free its worker, and a former assignee is not taken for the worker.
 func TestRefuseItemWorker_AfterReassignment(t *testing.T) {
