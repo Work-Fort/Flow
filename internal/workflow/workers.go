@@ -827,6 +827,12 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 			return
 		}
 		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
+	} else if errors.Is(err, domain.ErrRuntimeUnavailable) {
+		qerr := s.enqueueSpawn(ctx, inst, spec, transitionID, &runtimeDownError{err})
+		if qerr == nil {
+			return
+		}
+		err = fmt.Errorf("%w (and the start could not be queued: %v)", err, qerr)
 	}
 	if err != nil {
 		s.spawnFailed(ctx, inst, spec, transitionID, err)
@@ -895,9 +901,9 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 		channel = s.workerNotifyChannel(ctx, inst, cfg, item)
 		payload["notify_channel"] = channel
 	}
-	// These failures are never retried automatically (only a full node, a
-	// busy remote device and an unusable agent provider are, see
-	// worker_queue.go), so the notice below is posted once per attempt.
+	// These failures are not retried automatically (any more): what may pass by
+	// itself waits in the queue, see worker_queue.go. So the notice below is
+	// posted once per start.
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawnFailed, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
 	if item != nil {
 		s.postWorkerNotice(ctx, inst, channel, item, "failed to start: "+truncate(err.Error(), 400), workerLogsHint(item.ID))

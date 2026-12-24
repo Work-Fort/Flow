@@ -205,7 +205,7 @@ func (w workerVM) since() *time.Time {
 // waiting reports whether the worker waits for a free VM slot or a provider,
 // or for its start to end.
 func (w workerVM) waiting() bool {
-	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "waiting_for_image" || w.State == "start_pending" || w.State == "held")
+	return w.SpawnQueue != nil && (w.State == "waiting_for_slot" || w.State == "waiting_for_provider" || w.State == "waiting_for_sign_in" || w.State == "waiting_for_budget" || w.State == "waiting_for_image" || w.State == "waiting_for_runtime" || w.State == "start_pending" || w.State == "held")
 }
 
 // detail summarizes why a worker is not running.
@@ -224,6 +224,9 @@ func (w workerVM) detail() string {
 				parts = append(parts, "retry at "+at.Format(time.RFC3339))
 			}
 			return strings.Join(parts, "; ")
+		}
+		if w.State == "waiting_for_runtime" {
+			return strings.Join(append(parts, w.SpawnQueue.Reason, fmt.Sprintf("%d attempts", w.SpawnQueue.Attempts), w.SpawnQueue.LastError), "; ")
 		}
 		if w.State == "start_pending" {
 			parts = append(parts, "starting")
@@ -370,6 +373,9 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 					row("QUEUE", q.place()+": "+q.Reason)
 					row("SLOT_PRIORITY", strconv.Itoa(q.SlotPriority))
 					row("SLOT_SHARE", map[bool]string{true: strconv.Itoa(q.SlotShare)}[q.SlotShare > 0])
+				}
+				if q.Position == 0 {
+					row("QUEUE", q.Reason)
 				}
 				row("QUEUED", fmtTime(&q.QueuedAt))
 				row("QUEUE_ATTEMPTS", strconv.Itoa(q.Attempts))

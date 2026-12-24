@@ -149,6 +149,14 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		image = d.cfg.VMImage
 	}
 
+	// A second worker elsewhere would work on the same item, so the node that may
+	// already run one has to answer first.
+	if node := d.maybeRunningOn(spec.WorkItemID); slices.Contains(candidates, node) {
+		if err := d.getJSONOn(ctx, node, "/v1/vms/"+vmName, nil); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return domain.WorkerHandle{}, fmt.Errorf("worker %s may still run on %s: %w: %w", vmName, node, err, domain.ErrRuntimeUnavailable)
+		}
+		candidates = slices.Concat([]string{node}, slices.DeleteFunc(slices.Clone(candidates), func(n string) bool { return n == node }))
+	}
 	// Idempotency: an already-running worker is reused.
 	for _, node := range candidates {
 		var vm nexusv1.Vm
@@ -161,6 +169,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		if vm.GetState() == "running" {
 			d.recordVMNode(vm.GetId(), node)
 			d.recordWorker(spec.WorkItemID, vmName, vm.GetId())
+			d.setMaybeRunning(spec.WorkItemID, "")
 			return domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName,
 				WorkerRoot: domain.WorkerRoot{AllowRoot: vm.GetAllowRoot(), AllowRootReason: vm.GetAllowRootReason()}}, nil
 		}
@@ -189,7 +198,10 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 
+	d.setMaybeRunning(spec.WorkItemID, "") // its node answered, and has been cleared
+
 	var lastErr, fullErr, refusedErr error
+	unreachable := false
 	var full []string
 	for _, node := range candidates {
 		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName, kept)
@@ -208,8 +220,9 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 		}
 		// Skip nodes that are unreachable, have VMs disabled, or do not hold
 		// the master drive (404 on clone); anything else is a hard failure.
-		if len(candidates) > 1 && isPlacementSkip(err) {
+		if len(candidates) > 1 && isPlacementSkip(err) && d.maybeRunningOn(spec.WorkItemID) == "" {
 			lastErr = err
+			unreachable = unreachable || !errors.Is(err, domain.ErrNotFound)
 			log.Debug("nexus worker placement skipped node", "node", node, "err", err)
 			continue
 		}
@@ -225,7 +238,30 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	if len(full) > 0 {
 		return domain.WorkerHandle{}, &domain.WorkerCapacityError{Nodes: full, Err: fullErr}
 	}
+	if !unreachable { // e.g. no node has the master drive, which waiting does not change
+		return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s: %w", vmName, lastErr)
+	}
 	return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s (%v): %w", vmName, lastErr, domain.ErrRuntimeUnavailable)
+}
+
+func (d *Driver) maybeRunningOn(workItemID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.maybeRunning[workItemID]
+}
+
+// setMaybeRunning sets the node of maybeRunning; an empty one forgets it.
+func (d *Driver) setMaybeRunning(workItemID, node string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if node == "" {
+		delete(d.maybeRunning, workItemID)
+		return
+	}
+	if d.maybeRunning == nil {
+		d.maybeRunning = map[string]string{}
+	}
+	d.maybeRunning[workItemID] = node
 }
 
 // keptDrive finds the work drive that an earlier worker of spec's work item left,
@@ -345,6 +381,13 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
+		var te transportError
+		if errors.As(err, &te) {
+			// It may have started. Unless the VM can be removed, that stays open.
+			if delErr := d.deleteOn(context.Background(), node, "/v1/vms/"+vmName); delErr != nil && !errors.Is(delErr, domain.ErrNotFound) {
+				d.setMaybeRunning(spec.WorkItemID, node)
+			}
+		}
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("start worker vm: %w", credentialShareError(err, spec.CredentialShare)))
 	}
 
@@ -432,7 +475,11 @@ func (d *Driver) removeWorker(ctx context.Context, workItemID, nodeURL string, k
 	if err != nil {
 		return err
 	}
-	return d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWork})
+	if err := d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWork}); err != nil {
+		return err
+	}
+	d.setMaybeRunning(workItemID, "")
+	return nil
 }
 
 type teardownOptions struct {

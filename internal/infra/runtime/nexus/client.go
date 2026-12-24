@@ -212,7 +212,7 @@ const maxAnswer = 8 << 20
 func decodeAnswer(r io.Reader, out any) error {
 	data, err := io.ReadAll(io.LimitReader(r, maxAnswer))
 	if err != nil {
-		return err
+		return fmt.Errorf("read the answer of nexus: %w", transportError{err: err})
 	}
 	return svcclient.Decode(data, out)
 }

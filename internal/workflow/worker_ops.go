@@ -179,7 +179,8 @@ type WorkerInfo struct {
 	// State is the live runtime state when the worker exists, otherwise
 	// one of not_spawned, waiting_for_slot, waiting_for_provider, waiting_for_sign_in,
 	// waiting_for_budget (no model quota until spawn_queue.next_retry_at),
-	// waiting_for_image (Hive has no image for the runtime), spawn_failed,
+	// waiting_for_image (Hive has no image for the runtime),
+	// waiting_for_runtime (Nexus cannot be reached), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
 	State        string               `json:"state"`
@@ -281,7 +282,8 @@ type WorkerQueueInfo struct {
 
 	// Position is the item's place (from 1) among the Waiting starts that wait
 	// for a slot, of all instances, and Reason says why it waits. They are unset
-	// while the item waits for something else.
+	// while the item waits for something else, but for the Reason of a wait for
+	// the runtime.
 	Position int    `json:"position,omitempty"`
 	Waiting  int    `json:"waiting,omitempty"`
 	Reason   string `json:"reason,omitempty"`
@@ -404,10 +406,15 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 			waiting = WorkerStateWaitingDevice
 		case q.WaitingFor == domain.SpawnWaitHold:
 			waiting = WorkerStateHeld
+		case q.WaitingFor == domain.SpawnWaitRuntime:
+			waiting = WorkerStateWaitingRuntime
 		}
 		info.SpawnQueue = &WorkerQueueInfo{QueuedAt: q.QueuedAt.UTC(), Attempts: q.Attempts, LastError: q.LastError}
 		if q.NextRetryAt.After(time.Now()) {
 			info.SpawnQueue.NextRetryAt = timePtr(q.NextRetryAt)
+		}
+		if q.WaitingFor == domain.SpawnWaitRuntime {
+			info.SpawnQueue.Reason = s.runtimeName() + " unreachable, retrying"
 		}
 	}
 
