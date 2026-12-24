@@ -89,11 +89,28 @@ export interface SharkfinLink {
   gate_card_id?: string;
 }
 
+/** An attachment as sent: ProtoJSON writes size_bytes as a string and leaves empty fields out. */
+type WireAttachment = Omit<Attachment, 'size_bytes' | 'content_type'> & {
+  size_bytes?: number | string;
+  content_type?: string;
+};
+
+/**
+ * Decodes GET /v1/items/{id}/attachments, a
+ * workfort.flow.v1.ListWorkItemAttachmentsResponse; an older Flow answers with
+ * a bare array.
+ */
+export function decodeAttachments(body: WireAttachment[] | { attachments?: WireAttachment[] }): Attachment[] {
+  const list = Array.isArray(body) ? body : (body.attachments ?? []);
+  return list.map((a) => ({ ...a, content_type: a.content_type ?? '', size_bytes: Number(a.size_bytes ?? 0) }));
+}
+
 const enc = encodeURIComponent;
 const item = (id: string) => `/v1/items/${enc(id)}`;
 
 export const mediaAPI = {
-  list: (itemId: string) => flowAPI.get<Attachment[]>(`${item(itemId)}/attachments`),
+  list: async (itemId: string) =>
+    decodeAttachments(await flowAPI.get<Parameters<typeof decodeAttachments>[0]>(`${item(itemId)}/attachments`)),
   upload: (itemId: string, file: File) => {
     const form = new FormData();
     form.append('file', file, file.name);

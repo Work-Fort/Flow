@@ -1472,7 +1472,8 @@ flow items comments <item-id>
 | Endpoint | Capability | |
 |---|---|---|
 | `POST /v1/items/{id}/attachments` | `work_item:write` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to copy a Sharkfin attachment Flow may read. Streams; `413` above `--media-max-upload-bytes`. |
-| `GET /v1/items/{id}/attachments`, `GET .../attachments/{att_id}` | `work_item:read` | Metadata with signed `url` (inline), `download_url` and `url_expires_at`. |
+| `GET /v1/items/{id}/attachments` | `work_item:read` | `workfort.flow.v1.ListWorkItemAttachmentsResponse`: `{"attachments": [...]}`, oldest first, left out when there are none; `size_bytes` is a string. Each has metadata with signed `url` (inline), `download_url` and `url_expires_at`. Until v0.136 the answer was a bare array. |
+| `GET .../attachments/{att_id}` | `work_item:read` | One attachment, with signed URLs; `size_bytes` is a number. |
 | `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
 | `DELETE .../attachments/{att_id}` | `work_item:write` | Deletes the attachment and its bytes. |
 | `GET`/`POST /v1/items/{id}/comments` | `work_item:read`/`:write` | List (oldest first) or add (`body`, `attachment_ids`, `kind` `comment` or `review`, `notify_sharkfin` default true). |

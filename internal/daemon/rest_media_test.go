@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
@@ -243,10 +246,31 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("upload to missing item: %d", resp.StatusCode)
 	}
 
-	var list []attachmentResponse
-	e.json(t, http.MethodGet, "/v1/items/wi_m/attachments", nil, &list, http.StatusOK)
-	if len(list) != 3 || list[0].ID != up.ID {
-		t.Fatalf("list = %+v", list)
+	resp, b = e.do(t, http.MethodGet, "/v1/items/wi_m/attachments", "", nil, nil)
+	var list flowv1.ListWorkItemAttachmentsResponse
+	if err := wire.Unmarshal(b, &list); err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("list: %d %v %s", resp.StatusCode, err, b)
+	}
+	if want, err := wire.Marshal(&list); err != nil || string(want) != string(b) {
+		t.Errorf("list is not ProtoJSON: %s, want %s (%v)", b, want, err)
+	}
+	if len(list.GetAttachments()) != 3 {
+		t.Fatalf("list = %s", b)
+	}
+	if first := list.GetAttachments()[0]; first.GetId() != up.ID || first.GetWorkItemId() != "wi_m" || first.GetFilename() != up.Filename ||
+		first.GetContentType() != "video/mp4" || first.GetSizeBytes() != int64(len(content)) || first.GetSource() != "upload" ||
+		!first.GetCreatedAt().AsTime().Equal(up.CreatedAt) || first.GetUrl() == "" || first.GetDownloadUrl() == "" ||
+		first.GetUrlExpiresAt() == nil {
+		t.Errorf("first = %v, uploaded %+v", first, up)
+	}
+	var copied *flowv1.WorkItemAttachment
+	for _, a := range list.GetAttachments() {
+		if a.GetId() == sf.ID {
+			copied = a
+		}
+	}
+	if copied.GetSource() != "sharkfin" || copied.GetSharkfinAttachmentId() != "att_sf" {
+		t.Errorf("Sharkfin copy = %v", copied)
 	}
 
 	// Signed playback, without Authorization.

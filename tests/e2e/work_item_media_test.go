@@ -119,8 +119,14 @@ func TestWorkItemMedia_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("sharkfin copy = %+v", sf)
 	}
 
-	var list []attachmentVM
-	if status, raw, err := lead.GetJSON("/v1/items/"+wi+"/attachments", &list); err != nil || status != http.StatusOK || len(list) != 2 {
+	var list struct {
+		Attachments []struct {
+			ID        string `json:"id"`
+			SizeBytes string `json:"size_bytes"`
+		} `json:"attachments"`
+	}
+	if status, raw, err := lead.GetJSON("/v1/items/"+wi+"/attachments", &list); err != nil || status != http.StatusOK ||
+		len(list.Attachments) != 2 || list.Attachments[1].ID != sf.ID || list.Attachments[1].SizeBytes != "9" {
 		t.Fatalf("list: %d %v %s", status, err, raw)
 	}
 
