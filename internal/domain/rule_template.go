@@ -318,6 +318,8 @@ func scalarString(v any) string {
 		return ""
 	case string:
 		return x
+	case func() string: // worked out when used
+		return x()
 	case bool:
 		return strconv.FormatBool(x)
 	case int:

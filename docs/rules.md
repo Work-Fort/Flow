@@ -206,7 +206,7 @@ available by name and under `event.`: `trigger`, `type`, `action`, `result`,
 `head_repo`, `number`,
 `url`, `title`, `actor`, `author_association`, `run_id`, `step`, `from_step`,
 `to_step`, `transition`, `comment`, `slot`, `account`, `model`, `since`, `agent_count`,
-`team_count`, `affected`, `reset_at` and the wake trigger fields above
+`team_count`, `affected`, `reset_at`, `deploy_changes` (templates only) and the wake trigger fields above
 (empty when the event has none),
 plus `event.id` and `event.backfill`. For pull request events `branch` is the
 head branch and `target_branch` the branch it merges into, so
@@ -234,11 +234,37 @@ is the created item.
 
 [`examples/deploy-handoff-rules.yaml`](examples/deploy-handoff-rules.yaml)
 hands every release over to an ops instance: on `upstream.release.ready` it
-queues a deploy item with the service, tag, short commit, image and the
-source item's `deploy_changes` and `deploy_rollout` fields, links it to the
+queues a deploy item with the service, tag, short commit, image,
+`{{deploy_changes}}` and the source item's `deploy_rollout` field, links it to the
 item that shipped the release, and posts the handoff to the ops channel.
 Releases whose item asks for a non-rolling rollout get a coordination notice
 in the instance's channel instead.
+
+`{{deploy_changes}}` says what a deploy of the release changes: its new
+database migrations, then the source item's own `deploy_changes` field, or
+`none` when there is neither. Flow compares the release tag with the previous
+one (the highest lower version with the same tag prefix; pre-releases only
+count for pre-releases) and names the files that are new in
+`internal/infra/sqlite/migrations` and `internal/infra/postgres/migrations`:
+
+```
+new database migrations since v0.116.0: `048_gate_subjects.sql` (sqlite: additive, postgres: additive)
+```
+
+A migration is additive when its Up part only has `CREATE TABLE`,
+`CREATE INDEX` and `ADD COLUMN` statements; a unique index is not, since it can
+fail on existing rows. When the releases can't be compared, the text says that
+the migrations are unknown, never `none`. Migrations kept in other directories
+are not found.
+
+Flow reads the releases from the instance's Combine repository, which needs no
+GitHub token. It waits a few seconds for a tag that Combine has not synced yet.
+It reads them from GitHub only when the instance has no Combine repository or
+the tag doesn't arrive; Flow's GitHub token then needs read access to the
+repository's contents. In Combine the first release has nothing to be compared
+with, so its migrations are unknown.
+
+The value is worked out after `when` passed, so filters see it as empty.
 
 ## Actions
 
