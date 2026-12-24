@@ -67,7 +67,7 @@ var nonJSONRoutes = []string{
 // Proto type yet needs an entry here with the work item that adds the type.
 var typedRequests = map[string][]string{
 	"internal/infra/sharkfin": {
-		"restClient.do",            // takes only a proto.Message
+		"restClient.send",          // takes only a proto.Message
 		"Adapter.UploadAttachment", // the body is the file
 	},
 	"internal/protocheck/testdata/requests": {"do"},

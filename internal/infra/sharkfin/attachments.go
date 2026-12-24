@@ -3,7 +3,6 @@ package sharkfin
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,21 +10,19 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
+	"github.com/Work-Fort/Proto/wire"
 )
 
 var _ domain.ChatAttachments = (*Adapter)(nil)
 
 // MediaConfig implements domain.ChatAttachments with GET /api/v1/media/config.
 func (a *Adapter) MediaConfig(ctx context.Context) (*domain.ChatMediaConfig, error) {
-	var out struct {
-		Enabled        bool  `json:"enabled"`
-		MaxUploadBytes int64 `json:"max_upload_bytes"`
-		MaxAttachments int   `json:"max_attachments"`
-	}
+	var out sharkfinv1.MediaConfig
 	if err := a.client.do(ctx, http.MethodGet, "/api/v1/media/config", nil, &out); err != nil {
 		return nil, fmt.Errorf("sharkfin media config: %w", err)
 	}
-	return &domain.ChatMediaConfig{Enabled: out.Enabled, MaxUploadBytes: out.MaxUploadBytes, MaxAttachments: out.MaxAttachments}, nil
+	return &domain.ChatMediaConfig{Enabled: out.GetEnabled(), MaxUploadBytes: out.GetMaxUploadBytes(), MaxAttachments: int(out.GetMaxAttachments())}, nil
 }
 
 // UploadAttachment implements domain.ChatAttachments: it streams r to
@@ -64,13 +61,9 @@ func (a *Adapter) UploadAttachment(ctx context.Context, channel, filename, conte
 		}
 		return "", err
 	}
-	var out struct {
-		Attachment struct {
-			ID string `json:"id"`
-		} `json:"attachment"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil || out.Attachment.ID == "" {
+	var out sharkfinv1.UploadAttachmentResponse
+	if err := wire.Unmarshal(body, &out); err != nil || out.GetAttachment().GetId() == "" {
 		return "", fmt.Errorf("sharkfin upload to %s: answer has no attachment id", channel)
 	}
-	return out.Attachment.ID, nil
+	return out.GetAttachment().GetId(), nil
 }

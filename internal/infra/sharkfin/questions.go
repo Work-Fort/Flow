@@ -87,22 +87,17 @@ func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCa
 func (a *Adapter) DownloadAttachment(ctx context.Context, id string) (*domain.ChatAttachmentFile, error) {
 	c := a.client
 	req := &sharkfinv1.CreateAttachmentUrlsRequest{Ids: []string{id}, Disposition: "attachment", Proxy: true}
-	var out struct {
-		URLs map[string]struct {
-			URL          string `json:"url"`
-			URLExpiresAt string `json:"url_expires_at"`
-		} `json:"urls"`
-	}
+	var out sharkfinv1.CreateAttachmentUrlsResponse
 	if err := c.do(ctx, http.MethodPost, "/api/v1/attachments/urls", req, &out); err != nil {
 		return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
 	}
 	// Sharkfin leaves out attachments that don't exist or that this identity
 	// may not read.
-	ref, ok := out.URLs[id]
-	if !ok || ref.URL == "" {
+	ref := out.GetUrls()[id].GetUrl()
+	if ref == "" {
 		return nil, fmt.Errorf("%w: sharkfin download %s: attachment has no url", domain.ErrNotFound, id)
 	}
-	target, err := c.resolve(ref.URL)
+	target, err := c.resolve(ref)
 	if err != nil {
 		return nil, fmt.Errorf("sharkfin download %s: %w", id, err)
 	}

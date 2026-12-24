@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,24 +51,38 @@ func newRESTClient(cfg Config) restClient {
 	return c
 }
 
-// do sends body as ProtoJSON, unless it is nil, and decodes the response into
-// out, unless that is nil. Every request body has a Proto type, so do takes
-// nothing else (internal/protocheck checks that no call bypasses it).
-func (c *restClient) do(ctx context.Context, method, path string, body proto.Message, out any) error {
+// do sends body as send does and decodes the response into out, unless that is
+// nil. ProtoJSON reads int64 fields both as the numbers Sharkfin sends today
+// and as strings.
+func (c *restClient) do(ctx context.Context, method, path string, body, out proto.Message) error {
+	respBody, err := c.send(ctx, method, path, body)
+	if err != nil || out == nil {
+		return err
+	}
+	if err := wire.Unmarshal(respBody, out); err != nil {
+		return fmt.Errorf("decode sharkfin response: %w", err)
+	}
+	return nil
+}
+
+// send sends body as ProtoJSON, unless it is nil, and returns the response's
+// body. Every request body has a Proto type, so send takes nothing else
+// (internal/protocheck checks that no call bypasses it).
+func (c *restClient) send(ctx context.Context, method, path string, body proto.Message) ([]byte, error) {
 	if c.initErr != nil {
-		return fmt.Errorf("sharkfin client: %w", c.initErr)
+		return nil, fmt.Errorf("sharkfin client: %w", c.initErr)
 	}
 	var payload io.Reader
 	if body != nil {
 		raw, err := wire.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("marshal sharkfin request: %w", err)
+			return nil, fmt.Errorf("marshal sharkfin request: %w", err)
 		}
 		payload = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
 	if err != nil {
-		return fmt.Errorf("create sharkfin request: %w", err)
+		return nil, fmt.Errorf("create sharkfin request: %w", err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -77,32 +90,26 @@ func (c *restClient) do(ctx context.Context, method, path string, body proto.Mes
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("read sharkfin response: %w", err)
+		return nil, fmt.Errorf("read sharkfin response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var err error = &domain.ChatError{Status: resp.StatusCode, Text: errorText(respBody)}
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			return fmt.Errorf("%w: %w", domain.ErrValidation, err)
+			return nil, fmt.Errorf("%w: %w", domain.ErrValidation, err)
 		case http.StatusNotFound:
-			return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		case http.StatusConflict:
-			return fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
+			return nil, fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
 		}
-		return err
+		return nil, err
 	}
-	if out == nil {
-		return nil
-	}
-	if err := unmarshalBody(respBody, out); err != nil {
-		return fmt.Errorf("decode sharkfin response: %w", err)
-	}
-	return nil
+	return respBody, nil
 }
 
 // errorText returns the text of an error response, without credentials. Of a
@@ -124,14 +131,6 @@ func errorText(body []byte) string {
 // validText replaces invalid UTF-8 in s, which ProtoJSON refuses to encode, so
 // that a text cut inside a character is still sent.
 func validText(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
-
-// unmarshalBody decodes a response: Proto messages from ProtoJSON.
-func unmarshalBody(raw []byte, out any) error {
-	if m, ok := out.(proto.Message); ok {
-		return wire.Unmarshal(raw, m)
-	}
-	return json.Unmarshal(raw, out)
-}
 
 // authorize sets the request's API key, if there is one.
 func (c *restClient) authorize(req *http.Request) {
