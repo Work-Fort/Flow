@@ -76,6 +76,7 @@ func TestCreateAgent(t *testing.T) {
 	wantMounts := []mount{
 		{Type: "volume", Source: "workfort-agent-onboarding-state", Target: "/workspace"},
 		{Type: "volume", Source: "workfort-agent-onboarding-runner", Target: "/state"},
+		{Type: "volume", Source: "workfort-agent-onboarding-runner-private", Target: "/var/lib/adjutant/state"},
 		{Type: "volume", Source: "workfort-tools", Target: "/opt/workfort/tools", ReadOnly: true},
 		{Type: "volume", Source: "onboarding-secrets", Target: "/mnt/secrets", ReadOnly: true},
 		{Type: "volume", Source: "team-share", Target: "/mnt/shares/team-share"},
@@ -168,6 +169,11 @@ func TestCreateAgentRefusesForeignVolumes(t *testing.T) {
 		"secrets: own runner data":  {secrets, "workfort-agent-onboarding-runner", nil},
 		"share: own runner data":    {share, "workfort-agent-onboarding-runner", own},
 		"share: other runner data":  {share, "workfort-agent-other-runner", nil},
+		"state: own runner state":   {state, testRunnerState, nil},
+		"state: other runner state": {state, "workfort-agent-other-runner-private", nil},
+		"secrets: own runner state": {secrets, testRunnerState, nil},
+		"share: own runner state":   {share, testRunnerState, own},
+		"runner state: foreign":     {func(*domain.AgentContainerSpec, string) {}, testRunnerState, map[string]string{labelLocal: "1", labelAgent: "other"}},
 		"runner data: foreign":      {func(*domain.AgentContainerSpec, string) {}, "workfort-agent-onboarding-runner", map[string]string{labelLocal: "1", labelAgent: "other"}},
 		"share: tools, not created": {share, "my-tools", nil},
 	} {

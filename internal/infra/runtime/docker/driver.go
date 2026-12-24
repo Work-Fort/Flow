@@ -558,7 +558,17 @@ func (d *Driver) checkCapacity(ctx context.Context, workItemID string) error {
 	return nil
 }
 
-// imageUser returns the numeric user the image runs as.
+// The users of an agent image that starts as root (see Adjutant's
+// docs/deployment.md). The runner needs root only to become a user of its own:
+// tools run as toolUID, which must own every file that they read. The runner
+// does so too, until it runs as runnerUID.
+const (
+	toolUID, toolGID     = 1000, 1000
+	runnerUID, runnerGID = 999, 999
+)
+
+// imageUser returns the numeric user that the files for the image's tools and
+// agent must belong to: the user the image runs as, or toolUID if that is root.
 func (d *Driver) imageUser(ctx context.Context, image string) (uid, gid int, err error) {
 	var info struct {
 		Config struct {
@@ -575,17 +585,20 @@ func (d *Driver) imageUser(ctx context.Context, image string) (uid, gid int, err
 	return uid, gid, nil
 }
 
-// parseImageUser parses an image's "uid" or "uid:gid" user. Anything unset or
-// non-numeric is 0; ok is false when a name had to be dropped.
+// parseImageUser parses an image's "uid" or "uid:gid" user. Root, which is also
+// what an unset user means, gives toolUID:toolGID. Any other name is 0; ok is
+// false when a name had to be dropped.
 func parseImageUser(user string) (uid, gid int, ok bool) {
-	user = strings.TrimSpace(user)
-	if user == "" {
-		return 0, 0, true
+	u, g, hasGroup := strings.Cut(strings.TrimSpace(user), ":")
+	if u == "" || u == "root" {
+		return toolUID, toolGID, true
 	}
-	u, g, hasGroup := strings.Cut(user, ":")
 	id, err := strconv.ParseUint(u, 10, 31)
 	if err != nil {
 		return 0, 0, false
+	}
+	if id == 0 {
+		return toolUID, toolGID, true
 	}
 	if !hasGroup {
 		return int(id), 0, true

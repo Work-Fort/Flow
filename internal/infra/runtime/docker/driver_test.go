@@ -499,7 +499,9 @@ func TestParseImageUser(t *testing.T) {
 		uid, gid int
 		ok       bool
 	}{
-		{"", 0, 0, true}, {"1000", 1000, 0, true}, {"1000:1001", 1000, 1001, true},
+		{"1000", 1000, 0, true}, {"1000:1001", 1000, 1001, true}, {"999:999", 999, 999, true},
+		{"", 1000, 1000, true}, {"0", 1000, 1000, true}, {"0:0", 1000, 1000, true}, {"0:5", 1000, 1000, true},
+		{"root", 1000, 1000, true}, {"root:root", 1000, 1000, true},
 		{"agent", 0, 0, false}, {"agent:1000", 0, 0, false}, {"1000:staff", 1000, 0, false}, {"-1", 0, 0, false},
 	} {
 		uid, gid, ok := parseImageUser(tc.in)

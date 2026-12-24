@@ -599,9 +599,9 @@ flow providers signed-in claude-team
 - **Only `name`, `kind` and `model`.** `secret`, `base_url`, `auth` and `ca_cert` are refused (422). The company proxy
   and certificates come from [`/v1/agent-network`](#company-proxy-and-certificates), as for every worker.
 - **One volume per provider.** Adding one creates the volume `workfort-signin-<id>`, reported as `volume_name`, with
-  the label `dev.workfort.local=1`, writable by the worker image's user. Every worker of that provider mounts it
-  writable, so that the vendor's CLI refreshes its own sign-in there. Flow never reads, copies, stores or refreshes a
-  sign-in. Workers of other providers never see it; two accounts of the same kind have two volumes.
+  the label `dev.workfort.local=1`, writable by the worker image's user (`1000:1000` if the image starts as root). Every
+  worker of that provider mounts it writable, so that the vendor's CLI refreshes its own sign-in there. Flow never reads,
+  copies, stores or refreshes a sign-in. Workers of other providers never see it; two accounts of the same kind have two volumes.
 - **`sign_in_required` until someone signs in.** A new sign-in provider has the `status` `sign_in_required`, and work
   that would start with it waits as `waiting_for_sign_in`, with one chat notice per item. It never moves to another
   provider. `flow providers signed-in <name or ID>`, or `POST /v1/agent-providers/{id}/signed-in` (needs
@@ -817,19 +817,29 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
 
 ##### Runner data
 
-The runner in the container (`adjutant-acp` or `adjutant-native`) keeps its own data at `/state`: sessions, its place in
-the Sharkfin messages, messages waiting for a retry, schedules, and an unsaved handoff note. Flow mounts a volume there,
-`workfort-agent-<agent ID>-runner`, so that the data outlives the container, for example when the agent moves to a new
-image. An agent whose container was created by an older Flow gets the volume, empty, when its container is created again.
+The runner in the container (`adjutant-acp` or `adjutant-native`) keeps its own data: sessions, its place in the Sharkfin
+messages, messages waiting for a retry, schedules, and an unsaved handoff note. Flow mounts two volumes for it, so that
+the data outlives the container, for example when the agent moves to a new image:
 
-- **Treat this volume as a secret.** On an Antigravity or Claude account from Hive, it holds a copy of the account's
+| Volume | Mounted at | Owner and mode | Holds |
+|---|---|---|---|
+| `workfort-agent-<agent ID>-runner` | `/state` | the agent's user, `0711` | the sign-in folders, and the runner's data while the runner runs as the agent's user |
+| `workfort-agent-<agent ID>-runner-private` | `/var/lib/adjutant/state` | `999:999`, `0700` | the runner's data once the runner has a user of its own (`999`), out of reach of the agent's tools |
+
+Until an Adjutant release switches to its own user, the second volume stays empty. On the first start after the switch,
+the runner copies what it needs from `/state` once; files that are already in the new folder win. An agent whose container
+was created by an older Flow gets the volumes, empty, when its container is created again.
+
+- **Treat both volumes as secrets.** On an Antigravity or Claude account from Hive, the one at `/state` holds a copy of the account's
   sign-in: the complete one for Antigravity, one without the refresh token for Claude. An agent that signed in by itself
-  has its only sign-in there. Do not mount the volume elsewhere, share it, or put it in an unencrypted backup.
-- **One volume per agent.** It is never a share, and no wake spec can name it.
+  has its only sign-in there. Do not mount the volumes elsewhere, share them, or put them in an unencrypted backup.
+- **Each agent has its own.** They are never shares, and no wake spec can name them.
 - **Labels:** `dev.workfort.local=1`, `dev.workfort.agent=<agent ID>` and `dev.workfort.runner-data=1`. Flow does not
-  remove the volume. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
-- **Owner:** the image's user. If the image starts as root, Flow leaves the owner as the image has it, because the
-  runner then changes to a user of its own.
+  remove the volumes. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
+- **The agent's user** is the image's user. If the image starts as root, as Adjutant's `v0.110.0` does, it is
+  `1000:1000`, the user that such an image runs its tools as. Flow then also gives the key files below `/run/workfort` and
+  the sign-in volumes to `1000:1000`, for workers and provider tests as well, and nothing to root. If the image's user is a
+  name and not a number, Flow leaves the owner of `/state` as the image has it.
 - **Sign-in providers** mount their volume and the agent's session volumes inside `/state`, as for workers.
 - **Changing accounts.** `adjutant-acp` cleans up its copies itself. `adjutant-native` does not, so when an agent moves to
   a ChatGPT account or an API key, Flow removes `/state/claude/.credentials.json` and

@@ -2,6 +2,8 @@
 package docker
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"maps"
 	"slices"
@@ -13,11 +15,12 @@ import (
 )
 
 const (
-	testRunnerData = "workfort-agent-onboarding-runner"
-	claudeCopy     = "claude/.credentials.json"
-	agyCopy        = "gemini/antigravity-cli/antigravity-oauth-token"
-	claudeMarker   = ".workfort-keeper-copy-claude"
-	agyMarker      = ".workfort-keeper-copy-antigravity"
+	testRunnerData  = "workfort-agent-onboarding-runner"
+	testRunnerState = "workfort-agent-onboarding-runner-private"
+	claudeCopy      = "claude/.credentials.json"
+	agyCopy         = "gemini/antigravity-cli/antigravity-oauth-token"
+	claudeMarker    = ".workfort-keeper-copy-claude"
+	agyMarker       = ".workfort-keeper-copy-antigravity"
 )
 
 func TestRunnerDataVolume(t *testing.T) {
@@ -35,6 +38,12 @@ func TestRunnerDataVolume(t *testing.T) {
 	if want := map[string]string{labelLocal: "1", labelAgent: "onboarding", labelRunnerData: "1"}; !maps.Equal(f.volumes[testRunnerData], want) {
 		t.Errorf("labels = %v", f.volumes[testRunnerData])
 	}
+	if !maps.Equal(f.volumes[testRunnerState], f.volumes[testRunnerData]) {
+		t.Errorf("labels of the state volume = %v", f.volumes[testRunnerState])
+	}
+	if !slices.Contains(archiveDirs(c.archive), "var/lib/adjutant/state/ 0700 999:999") {
+		t.Errorf("owned = %v", archiveDirs(c.archive))
+	}
 	want := []string{"state/ 0711 1000:1001", "state/claude/ 0700 1000:1001", "state/gemini/ 0700 1000:1001", "state/copilot/ 0700 1000:1001"}
 	got := slices.DeleteFunc(archiveDirs(c.archive), func(dir string) bool { return !strings.HasPrefix(dir, "state/") })
 	if !slices.Equal(got, want) {
@@ -44,9 +53,11 @@ func TestRunnerDataVolume(t *testing.T) {
 	// Recreated, the agent finds its data again.
 	f.set(func() {
 		f.putFile(testRunnerData, "sharkfin-watch.state")
+		f.putFile(testRunnerState, "cron.json")
 		delete(f.containers, "workfort-agent-onboarding")
 	})
-	if c = create(); !slices.Contains(mountsOf(c), testRunnerData+":/state") || !f.files[testRunnerData]["sharkfin-watch.state"] {
+	if c = create(); !slices.Contains(mountsOf(c), testRunnerData+":/state") || !f.files[testRunnerData]["sharkfin-watch.state"] ||
+		!slices.Contains(mountsOf(c), testRunnerState+":/var/lib/adjutant/state") || !f.files[testRunnerState]["cron.json"] {
 		t.Errorf("mounts %v, files %v", mountsOf(c), f.files)
 	}
 
@@ -57,18 +68,74 @@ func TestRunnerDataVolume(t *testing.T) {
 	}
 }
 
-// The agent in an image that starts as root runs as a user that Flow does not
-// know. Its folders keep the owner that they have in the image.
+// Nothing is given to root when the image starts as root: tools' files are
+// theirs, and the runner's state is the runner's.
 func TestRunnerDataVolume_RootImage(t *testing.T) {
+	for _, user := range []string{"", "0", "0:0", "root"} {
+		f, sock := newFakeEngine(t)
+		f.imageUser = user
+		d := newTestDriver(t, sock, func(c *Config) { c.Minters = []KeyMinter{newFakeMinter("hive")} })
+		spec := testAgentSpec()
+		spec.AgentProvider, spec.AgentProviderID = "claude", "ap_1"
+		spec.SignIn = &domain.WorkerSignIn{Volume: testSignInVolume, Mount: "/state/claude", IsolatedSubfolders: []string{"projects"}}
+		if _, err := d.CreateAgent(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		archive := f.containers["workfort-agent-onboarding"].archive
+		dirs := archiveDirs(archive)
+		for _, want := range []string{
+			"var/lib/adjutant/state/ 0700 999:999", "state/ 0711 1000:1000", "state/claude/ 0700 1000:1000", "state/gemini/ 0700 1000:1000",
+			"state/copilot/ 0700 1000:1000", "state/claude/projects/ 0700 1000:1000", "run/workfort/keys/ 0700 1000:1000",
+		} {
+			if !slices.Contains(dirs, want) {
+				t.Errorf("user %q: no %q in %v", user, want, dirs)
+			}
+		}
+		files := 0
+		for tr := tar.NewReader(bytes.NewReader(archive)); ; {
+			hdr, err := tr.Next()
+			if err != nil {
+				break
+			}
+			if hdr.Uid == 0 || hdr.Gid == 0 {
+				t.Errorf("user %q: root owns %s", user, hdr.Name)
+			}
+			if hdr.Typeflag == tar.TypeReg {
+				files++
+				if hdr.Uid != 1000 || hdr.Gid != 1000 || hdr.Mode != 0o400 {
+					t.Errorf("user %q: %s is %d:%d %o", user, hdr.Name, hdr.Uid, hdr.Gid, hdr.Mode)
+				}
+			}
+		}
+		if files == 0 {
+			t.Errorf("user %q: no key files", user)
+		}
+	}
+}
+
+// Flow cannot resolve a user's name. The folders at /state keep the image's owner.
+func TestRunnerDataVolume_NamedUser(t *testing.T) {
 	f, sock := newFakeEngine(t)
-	f.imageUser = "0"
+	f.imageUser = "agent"
 	d := newTestDriver(t, sock, nil)
 	if _, err := d.CreateAgent(t.Context(), testAgentSpec()); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range archiveDirs(f.containers["workfort-agent-onboarding"].archive) {
-		if strings.HasPrefix(dir, "state/") {
-			t.Errorf("changed the owner of %s", dir)
+	dirs := archiveDirs(f.containers["workfort-agent-onboarding"].archive)
+	if !slices.Contains(dirs, "var/lib/adjutant/state/ 0700 999:999") || slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(d, "state/") }) {
+		t.Errorf("owned = %v", dirs)
+	}
+}
+
+// An agent's name may end in "-runner". Its volumes are not another agent's.
+func TestRunnerVolumeNamesDoNotClash(t *testing.T) {
+	_, sock := newFakeEngine(t)
+	d := newTestDriver(t, sock, nil)
+	for _, id := range []string{"onboarding", "onboarding-runner"} {
+		spec := testAgentSpec()
+		spec.AgentID, spec.StateVolume = id, agentContainerName(id)+"-state"
+		if _, err := d.CreateAgent(t.Context(), spec); err != nil {
+			t.Errorf("%s: %v", id, err)
 		}
 	}
 }
