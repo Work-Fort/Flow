@@ -204,6 +204,8 @@ type networkingConfig struct {
 
 type createContainerBody struct {
 	Image            string            `json:"Image"`
+	User             string            `json:"User,omitempty"`
+	Entrypoint       []string          `json:"Entrypoint,omitempty"`
 	Cmd              []string          `json:"Cmd,omitempty"`
 	Env              []string          `json:"Env"`
 	Labels           map[string]string `json:"Labels"`

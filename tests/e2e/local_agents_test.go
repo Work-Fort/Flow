@@ -3,6 +3,7 @@ package e2e_test
 
 import (
 	"archive/tar"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +29,22 @@ type agentEngine struct {
 	volumes    map[string]map[string]string
 	next       int
 	tokens     map[string]*time.Time // as in localEngine
+	// data are the files at /state of a container without other mounts in it,
+	// by volume and path.
+	data map[string]map[string]bool
+}
+
+// state returns the files at /state in c.
+func (e *agentEngine) state(c *agentContainer) map[string]bool {
+	for _, m := range c.Host.Mounts {
+		if m.Target == "/state" {
+			if e.data[m.Source] == nil {
+				e.data[m.Source] = map[string]bool{}
+			}
+			return e.data[m.Source]
+		}
+	}
+	return map[string]bool{}
 }
 
 type agentContainer struct {
@@ -34,7 +52,10 @@ type agentContainer struct {
 	Image  string
 	Env    []string
 	Labels map[string]string
-	Host   struct {
+
+	Entrypoint, Cmd []string
+
+	Host struct {
 		Mounts        []engineMount
 		RestartPolicy struct{ Name string }
 	} `json:"HostConfig"`
@@ -55,7 +76,7 @@ func startAgentEngine(t *testing.T) (*agentEngine, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &agentEngine{containers: map[string]*agentContainer{}, volumes: map[string]map[string]string{}}
+	e := &agentEngine{containers: map[string]*agentContainer{}, volumes: map[string]map[string]string{}, data: map[string]map[string]bool{}}
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: e}}
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -156,6 +177,10 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodHead {
+			if e.state(c)[r.URL.Query().Get("path")] {
+				w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString([]byte(`{"size":1}`)))
+				return
+			}
 			replyTokenStat(w, r, c.Host.Mounts, e.tokens)
 			return
 		}
@@ -166,6 +191,9 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if data, _ := io.ReadAll(tr); h.Typeflag == tar.TypeReg {
 				c.files["/"+h.Name] = string(data)
+				if strings.HasPrefix(h.Name, "state/") {
+					e.state(c)["/"+h.Name] = true
+				}
 			}
 		}
 		reply(http.StatusOK, map[string]any{})
@@ -179,9 +207,15 @@ func (e *agentEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		c.running = true
 		c.starts++
+		if c.running = !slices.Equal(c.Entrypoint, []string{"rm"}); !c.running {
+			for _, file := range c.Cmd {
+				delete(e.state(c), file)
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 2 && parts[1] == "wait":
+		reply(http.StatusOK, map[string]int{"StatusCode": 0})
 	case len(parts) == 1 && r.Method == http.MethodDelete:
 		delete(e.containers, parts[0])
 		w.WriteHeader(http.StatusNoContent)
@@ -261,10 +295,13 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	keyCalls := peer.keyCalls
 	peer.mu.Unlock()
 	for spec, want := range map[string]string{
-		`{"runs_as":"hive"}`:            "runs_as",
-		`{"state_drive":"hive-data"}`:   "hive-data",
-		`{"secrets_drive":"hive-data"}`: "hive-data",
-		`{"shares":["hive-data"]}`:      "hive-data",
+		`{"runs_as":"hive"}`:                                   "runs_as",
+		`{"state_drive":"hive-data"}`:                          "hive-data",
+		`{"secrets_drive":"hive-data"}`:                        "hive-data",
+		`{"shares":["hive-data"]}`:                             "hive-data",
+		`{"shares":["workfort-agent-other-runner"]}`:           "workfort-agent-other-runner",
+		`{"state_drive":"workfort-agent-other-runner"}`:        "workfort-agent-other-runner",
+		`{"secrets_drive":"workfort-agent-onboarding-runner"}`: "workfort-agent-onboarding-runner",
 	} {
 		if out := start(http.StatusUnprocessableEntity, "onboarding", `{"agent_id":"onboarding","wake_spec":`+spec+`}`); out.Status != "not_wakeable" || !strings.Contains(out.Error, want) {
 			t.Errorf("%s: %+v", spec, out)
@@ -299,7 +336,7 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	for _, m := range c.Host.Mounts {
 		mounts[m.Target] = m.Source
 	}
-	if mounts["/workspace"] != "workfort-agent-onboarding-state" {
+	if mounts["/workspace"] != "workfort-agent-onboarding-state" || mounts["/state"] != "workfort-agent-onboarding-runner" {
 		t.Errorf("mounts = %v", mounts)
 	}
 	if c.files["/run/workfort/keys/hive"] != "peer-worker-key" || c.files["/run/workfort/model/credentials"] != `{"model":"key"}` {
@@ -334,6 +371,19 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	if c.starts != 2 {
 		t.Errorf("starts = %d", c.starts)
 	}
+	// Removed and created again, the agent has the same runner data.
+	engine.mu.Lock()
+	engine.state(c)["/state/sharkfin-watch.state"] = true
+	delete(engine.containers, "workfort-agent-onboarding")
+	engine.mu.Unlock()
+	if out := start(http.StatusOK, "onboarding", `{"agent_id":"onboarding","wake_spec":{}}`); out.Status != "started" || out.ContainerID == c.ID {
+		t.Fatalf("recreate: %+v", out)
+	}
+	engine.mu.Lock()
+	if again := engine.containers["workfort-agent-onboarding"]; !engine.state(again)["/state/sharkfin-watch.state"] {
+		t.Errorf("runner data lost: mounts %v", again.Host.Mounts)
+	}
+	engine.mu.Unlock()
 	var stopped runtimeAgentAnswer
 	expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/nobody/stop", json.RawMessage(`{"agent_id":"nobody"}`), &stopped)
 

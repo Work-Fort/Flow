@@ -76,20 +76,29 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 
 	waitCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	exitCode, err = d.waitExit(waitCtx, id)
+	switch {
+	case err != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+		return 0, fmt.Errorf("%w: still running after %s", domain.ErrProviderTestTimeout, limit)
+	case err != nil:
+		return 0, fmt.Errorf("provider test: %w", err)
+	}
+	return exitCode, nil
+}
+
+// waitExit waits until a container has exited and returns its exit code.
+func (d *Driver) waitExit(ctx context.Context, containerID string) (int, error) {
 	var exit struct {
 		StatusCode *int `json:"StatusCode"`
 		Error      struct {
 			Message string `json:"Message"`
 		} `json:"Error"`
 	}
-	err = d.engine.post(waitCtx, "/containers/"+id+"/wait", nil, nil, &exit)
-	switch {
-	case err != nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
-		return 0, fmt.Errorf("%w: still running after %s", domain.ErrProviderTestTimeout, limit)
-	case err != nil:
-		return 0, fmt.Errorf("wait for provider test container: %w", err)
-	case exit.StatusCode == nil || exit.Error.Message != "":
-		return 0, errors.New("the engine did not report an exit code for the provider test container")
+	if err := d.engine.post(ctx, "/containers/"+containerID+"/wait", nil, nil, &exit); err != nil {
+		return 0, fmt.Errorf("wait for container: %w", err)
+	}
+	if exit.StatusCode == nil || exit.Error.Message != "" {
+		return 0, errors.New("the engine did not report the container's exit code")
 	}
 	return *exit.StatusCode, nil
 }

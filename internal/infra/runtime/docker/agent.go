@@ -132,15 +132,21 @@ type agentVolume struct {
 	labels    map[string]string
 	// owner is the label, with its value, that an existing volume must have.
 	owner string
+	// builtIn is a volume that Flow names itself, not the wake spec.
+	builtIn bool
 }
 
-// agentVolumes lists the volumes that spec names.
+// agentVolumes lists the volumes that spec names, and the runner's.
 func agentVolumes(spec domain.AgentContainerSpec) []agentVolume {
 	own := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
 	vols := []agentVolume{{use: "state volume", name: spec.StateVolume, labels: own, owner: labelAgent}}
 	if spec.SecretsVolume != "" {
 		vols = append(vols, agentVolume{use: "secrets volume", name: spec.SecretsVolume, labels: own, owner: labelAgent})
 	}
+	vols = append(vols, agentVolume{
+		use: "runner data volume", name: runnerDataVolume(spec.AgentID), owner: labelAgent, builtIn: true,
+		labels: map[string]string{labelLocal: "1", labelAgent: spec.AgentID, labelRunnerData: "1"},
+	})
 	for _, s := range spec.Shares {
 		vols = append(vols, agentVolume{use: "share", name: s, labels: map[string]string{labelLocal: "1", labelShare: "1"}, owner: labelShare})
 	}
@@ -151,6 +157,9 @@ func agentVolumes(spec domain.AgentContainerSpec) []agentVolume {
 // Creating such a volume before its owner does would hand the owner a volume
 // that the agent can read and write.
 func (d *Driver) checkAgentVolumeName(agentID string, v agentVolume) error {
+	if v.builtIn {
+		return nil
+	}
 	own := agentContainerName(agentID)
 	if v.owner == labelAgent && (v.name == own+"-state" || v.name == own+"-secrets") {
 		return nil
@@ -161,7 +170,7 @@ func (d *Driver) checkAgentVolumeName(agentID string, v agentVolume) error {
 	return nil
 }
 
-// prepareAgentVolumes creates the volumes that spec names. The names come from
+// prepareAgentVolumes creates the agent's volumes. Most names come from
 // a wake spec, which may be another agent's work, and the engine returns an
 // existing volume as it is, so only volumes whose labels show that they are the
 // agent's own, or shares, are accepted.
@@ -242,7 +251,8 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	}
 
 	labels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
-	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount}}
+	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount},
+		{Type: "volume", Source: runnerDataVolume(spec.AgentID), Target: runnerDataMount}}
 	if d.cfg.ToolsVolume != "" {
 		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
 	}
@@ -252,7 +262,7 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	for _, s := range spec.Shares {
 		mounts = append(mounts, mount{Type: "volume", Source: s, Target: path.Join(agentSharesRoot, s)})
 	}
-	var ownedDirs []string
+	ownedDirs := runnerDataDirs(uid)
 	if si := spec.SignIn; si != nil {
 		if err = d.createVolume(ctx, si.Volume, signInVolumeLabels(spec.AgentProviderID)); err != nil {
 			return "", fmt.Errorf("sign-in volume: %w", err)
@@ -264,7 +274,8 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 				return "", fmt.Errorf("session volume: %w", err)
 			}
 		}
-		mounts, ownedDirs = append(mounts, siMounts...), dirs
+		// After the runner's, which some of them are inside.
+		mounts, ownedDirs = append(mounts, siMounts...), append(ownedDirs, dirs...)
 	}
 
 	if spec.Account != nil {
@@ -284,6 +295,10 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	if err = d.checkSignedIn(ctx, id, spec.Account); err != nil {
 		return "", err
 	}
+	marker, err := d.settleSignInCopies(ctx, id, spec)
+	if err != nil {
+		return "", err
+	}
 
 	secrets := slices.Clone(keys)
 	if keys == nil {
@@ -301,6 +316,7 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	if err = d.startContainer(ctx, id, secrets, ownedDirs, uid, gid); err != nil {
 		return "", d.accountError(spec.Account, err)
 	}
+	d.markSignInCopy(ctx, id, spec.AgentID, marker, uid, gid)
 	return id, nil
 }
 

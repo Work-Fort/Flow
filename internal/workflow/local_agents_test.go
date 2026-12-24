@@ -155,6 +155,8 @@ func TestStartAgent_CreatesFromSpec(t *testing.T) {
 			"HIVE_URL": "http://evil", "COMBINE_URL": "http://evil", "ADJUTANT_NATIVE_BASE_URL": "http://evil",
 			"ADJUTANT_NATIVE_API_KEY_FILE": "/tmp/x", "HIVE_TOKEN_FILE": "/tmp/x", "GIT_CONFIG_COUNT": "1",
 			"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_PROXY_FILE": "/tmp/x", "FLOW_WORK_ITEM_ID": "wi_x",
+			"ADJUTANT_STATE_DIR": "/mnt/shares/team", "ADJUTANT_CLAUDE_CONFIG_DIR": "/mnt/shares/team", "ADJUTANT_GEMINI_DIR": "/mnt/shares/team",
+			"ADJUTANT_COPILOT_CONFIG_DIR": "/mnt/shares/team",
 		},
 	}
 	res, err := svc.StartAgent(ctx, "onboarding", spec)
@@ -188,7 +190,8 @@ func TestStartAgent_CreatesFromSpec(t *testing.T) {
 			t.Errorf("env %s = %q, want %q", k, got, want)
 		}
 	}
-	for _, k := range []string{"COMBINE_URL", "ADJUTANT_NATIVE_BASE_URL", "HIVE_TOKEN_FILE", "GIT_CONFIG_COUNT", "ADJUTANT_PROXY_FILE", "FLOW_WORK_ITEM_ID", "ADJUTANT_ACP_MODE"} {
+	for _, k := range []string{"COMBINE_URL", "ADJUTANT_NATIVE_BASE_URL", "HIVE_TOKEN_FILE", "GIT_CONFIG_COUNT", "ADJUTANT_PROXY_FILE", "FLOW_WORK_ITEM_ID", "ADJUTANT_ACP_MODE",
+		"ADJUTANT_STATE_DIR", "ADJUTANT_CLAUDE_CONFIG_DIR", "ADJUTANT_GEMINI_DIR", "ADJUTANT_COPILOT_CONFIG_DIR"} {
 		if v, ok := cs.Env[k]; ok {
 			t.Errorf("env %s = %q is set", k, v)
 		}
