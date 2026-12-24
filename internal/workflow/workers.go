@@ -168,6 +168,10 @@ type runtimeInstanceConfig struct {
 	// the worker VM and the item's Nexus jobs; a work item's remote_devices
 	// field wins. An owner of "requester" is the item's requester.
 	RemoteDevices []domain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
+	// JobProfiles lists the Nexus build profiles the instance's workers may run
+	// jobs with; the first is the default. It is parsed in worker_jobs.go, so
+	// that a mistake in it doesn't turn workers off.
+	JobProfiles json.RawMessage `json:"job_profiles,omitempty"`
 	// MemoryReview sets up the memory_review rule action (memory_review.go). It
 	// is parsed there, so that a mistake in it doesn't turn workers off.
 	MemoryReview json.RawMessage `json:"memory_review,omitempty"`

@@ -91,6 +91,10 @@ func (f *fakeNexus) OpenArtifact(_ context.Context, id, name string) (io.ReadClo
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
+func (f *fakeNexus) StepLog(_ context.Context, id, step string, tail int) (*domain.NexusStepLog, error) {
+	return &domain.NexusStepLog{Text: fmt.Sprintf("%s %s %d", id, step, tail)}, nil
+}
+
 func (f *fakeNexus) ReplayWebhook(_ context.Context, sub, after string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

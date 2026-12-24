@@ -520,6 +520,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerPreferenceRoutes(api, cfg.Store, authz)
 	registerPrincipalRoutes(api, svc, authz)
 	registerWorkerRoutes(api, svc, authz)
+	registerWorkerJobRoutes(api, svc, authz)
 	registerAgentProviderRoutes(api, svc, authz)
 	registerAgentNetworkRoutes(api, svc, authz)
 	registerWorkerResourceRoutes(api, cfg.Store, svc, authz)

@@ -55,6 +55,9 @@ func Routes(api huma.API, mux *http.ServeMux) {
 	untyped := op("untyped-op")
 	huma.Register(api, untyped, func(context.Context, *plain) (*plain, error) { return nil, nil })
 	huma.Register(api, op("no-body"), func(context.Context, *none) (*none, error) { return nil, nil })
+	huma.Register(api, op("sample-stream"), func(context.Context, *none) (*huma.StreamResponse, error) { return nil, nil })
+	huma.Register(api, op("unlisted-stream"), func(context.Context, *none) (*huma.StreamResponse, error) { return nil, nil })
+	huma.Register(api, op("sample-not-a-stream"), func(context.Context, *none) (*plain, error) { return nil, nil })
 	mux.HandleFunc("POST /plain", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("POST /typed", func(w http.ResponseWriter, _ *http.Request) {
 		b, _ := decode(nil)

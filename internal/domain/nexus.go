@@ -229,6 +229,16 @@ type NexusJob struct {
 	// empty for other jobs and refused ones.
 	Owner     string `json:"owner,omitempty"`
 	OwnerKind string `json:"owner_kind,omitempty"`
+	// WorkerRun: the item's own worker asked for the job (flow jobs run). Such
+	// a job never moves the item, changes its fields or posts to chat.
+	WorkerRun bool `json:"worker_run,omitempty"`
+	// Profile is the Nexus profile a worker's job runs with.
+	Profile string `json:"profile,omitempty"`
+	// IdempotencyKey is the caller's key of the request for a worker's job,
+	// unique per item unless empty. RequestHash tells whether a request that
+	// repeats the key asks for the same job. Neither changes.
+	IdempotencyKey string `json:"-"`
+	RequestHash    string `json:"-"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`
@@ -262,8 +272,18 @@ type NexusStore interface {
 	// GetNexusJob returns ErrNotFound when there is no such job.
 	GetNexusJob(ctx context.Context, jobID string) (*NexusJob, error)
 	UpdateNexusJob(ctx context.Context, j *NexusJob) error
-	// ListNexusJobsByWorkItem returns the item's jobs, oldest first.
+	// ListNexusJobsByWorkItem returns the jobs of the item's transitions,
+	// oldest first, without those its worker asked for.
 	ListNexusJobsByWorkItem(ctx context.Context, workItemID string) ([]*NexusJob, error)
+	// ListWorkerNexusJobs returns the jobs the item's worker asked for
+	// (WorkerRun), oldest first.
+	ListWorkerNexusJobs(ctx context.Context, workItemID string) ([]*NexusJob, error)
+	// GetWorkerNexusJobByKey returns the worker job of the item that was asked
+	// for with this idempotency key, or ErrNotFound.
+	GetWorkerNexusJobByKey(ctx context.Context, workItemID, key string) (*NexusJob, error)
+	// NextNexusJobSeq returns the number after the item's highest one, over
+	// the jobs of both kinds.
+	NextNexusJobSeq(ctx context.Context, workItemID string) (int, error)
 	// ListUnsettledNexusJobs returns the jobs that are not settled.
 	ListUnsettledNexusJobs(ctx context.Context) ([]*NexusJob, error)
 	// CountNexusJobs counts every job Flow submitted.
@@ -303,6 +323,13 @@ type NexusJobStatus struct {
 	RemoteDevices []RemoteDeviceLease
 }
 
+// NexusStepLog is a job step's log, or the end of it.
+type NexusStepLog struct {
+	Text string `json:"text"`
+	// Truncated: the step logged more than Text.
+	Truncated bool `json:"truncated"`
+}
+
 // NexusJobs is the part of the Nexus job API Flow uses.
 type NexusJobs interface {
 	// SubmitJob queues the job document spec. A job with the same ID
@@ -312,6 +339,9 @@ type NexusJobs interface {
 	GetJob(ctx context.Context, jobID string) (*NexusJobStatus, error)
 	// OpenArtifact streams one artifact of a build job.
 	OpenArtifact(ctx context.Context, jobID, name string) (io.ReadCloser, error)
+	// StepLog reads the last tail lines (0: the whole log up to Nexus's cap)
+	// of a job step's log. step is a step's name, its number from 1, or "last".
+	StepLog(ctx context.Context, jobID, step string, tail int) (*NexusStepLog, error)
 	// ReplayWebhook asks Nexus to send again every kept event of the
 	// subscription after the webhook-id after ("" for all of them), and
 	// returns how many it queued.

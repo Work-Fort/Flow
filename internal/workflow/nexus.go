@@ -74,6 +74,9 @@ type nexusState struct {
 	// loops end with it.
 	baseCtx context.Context
 
+	// workerJobs wakes the requests that wait for a worker's job.
+	workerJobs jobSignal
+
 	mu       sync.Mutex
 	rowLocks map[string]*sync.Mutex
 	settling map[string]*settleRun
@@ -292,9 +295,10 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: %w", err))
 		return
 	}
-	seq := 1
-	for _, j := range existing {
-		seq = max(seq, j.Seq+1)
+	seq, err := s.store.NextNexusJobSeq(ctx, item.ID)
+	if err != nil {
+		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: %w", err))
+		return
 	}
 	policy, policyErr := nexusArtifactPolicy(inst, cfg)
 	rcfg, _ := runtimeConfig(inst)
@@ -521,6 +525,9 @@ func (s *Service) updateNexusJob(ctx context.Context, jobID string, change func(
 	if err := s.store.UpdateNexusJob(ctx, j); err != nil {
 		return nil, err
 	}
+	if j.WorkerRun && s.nexus != nil {
+		s.nexus.workerJobs.changed()
+	}
 	return j, nil
 }
 
@@ -652,6 +659,12 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 	}
 	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev, s.nexus.webBase) })
 	if err != nil {
+		return err
+	}
+	if updated.WorkerRun {
+		if domain.NexusJobTerminal(updated.State) && !updated.Settled {
+			_, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Settled = true })
+		}
 		return err
 	}
 	if updated.Settled {
@@ -815,6 +828,13 @@ func (s *Service) runSettle(ctx context.Context, jobID string, retry bool) error
 func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 	j, err := s.store.GetNexusJob(ctx, jobID)
 	if err != nil || j.Settled {
+		return err
+	}
+	if j.WorkerRun {
+		// The worker reads the outcome itself.
+		if domain.NexusJobTerminal(j.State) {
+			_, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Settled = true })
+		}
 		return err
 	}
 	item, err := s.store.GetWorkItem(ctx, j.WorkItemID)
