@@ -251,6 +251,7 @@ type runtimeAgentAnswer struct {
 	AgentID     string `json:"agent_id"`
 	ContainerID string `json:"container_id"`
 	Error       string `json:"error"`
+	WasRunning  *bool  `json:"was_running"`
 }
 
 // TestLocalAgents_StartAndStop starts a persistent agent through the runtime
@@ -368,10 +369,10 @@ func TestLocalAgents_StartAndStop(t *testing.T) {
 	}
 
 	// Stop keeps the container; stopping again is fine; the next start reuses it.
-	for range 2 {
+	for _, wasRunning := range []bool{true, false} {
 		var stopped runtimeAgentAnswer
 		expect(t, human, http.StatusOK, "POST", "/v1/runtime/agents/onboarding/stop", json.RawMessage(`{"agent_id":"onboarding"}`), &stopped)
-		if stopped.Status != "stopped" {
+		if stopped.Status != "stopped" || stopped.WasRunning == nil || *stopped.WasRunning != wasRunning {
 			t.Fatalf("stop: %+v", stopped)
 		}
 	}

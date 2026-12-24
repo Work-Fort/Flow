@@ -173,11 +173,11 @@ func checkRunsAs(agentID string, ws *domain.AgentWakeSpec) error {
 }
 
 // StopAgent stops agentID's persistent container and keeps it. Stopping an
-// agent that is stopped or has no container succeeds.
-func (s *Service) StopAgent(ctx context.Context, agentID string) error {
+// agent that is stopped or has no container succeeds; wasRunning is then false.
+func (s *Service) StopAgent(ctx context.Context, agentID string) (wasRunning bool, err error) {
 	rt := s.agentRuntime()
 	if rt == nil {
-		return ErrNoAgentRuntime
+		return false, ErrNoAgentRuntime
 	}
 	return rt.StopAgent(ctx, agentID)
 }
@@ -241,10 +241,11 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	if err := sizing.Validate(); err != nil {
 		return domain.AgentContainerSpec{}, err
 	}
-	network, err := s.withNetwork(ctx, domain.WorkerSpec{Env: env, Secrets: files})
+	settings, err := s.store.GetAgentNetwork(ctx)
 	if err != nil {
 		return domain.AgentContainerSpec{}, err
 	}
+	network := deliverNetwork(domain.WorkerSpec{Env: env, Secrets: files}, settings)
 	shares := make([]string, 0, len(ws.Shares))
 	for _, sh := range ws.Shares {
 		if sh = strings.TrimSpace(sh); sh != "" {
@@ -258,6 +259,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 		Secrets:         network.Secrets,
 		HostGateway:     provider != nil || account != nil,
 		NetworkID:       d.NetworkID,
+		NetworkSettings: settings.Fingerprint(),
 		StateVolume:     cmp.Or(strings.TrimSpace(ws.StateDrive), agentContainerPrefix+agentID+"-state"),
 		SecretsVolume:   strings.TrimSpace(ws.SecretsDrive),
 		SecretsReadOnly: ws.SecretsDriveReadOnly,

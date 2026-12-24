@@ -61,6 +61,11 @@ func (s *Service) withNetwork(ctx context.Context, spec domain.WorkerSpec) (doma
 	if err != nil {
 		return spec, err
 	}
+	return deliverNetwork(spec, n), nil
+}
+
+// deliverNetwork is withNetwork with the settings n.
+func deliverNetwork(spec domain.WorkerSpec, n domain.AgentNetwork) domain.WorkerSpec {
 	spec.Env, spec.Secrets = maps.Clone(spec.Env), slices.Clone(spec.Secrets)
 	deliver := func(name, path, data string) {
 		// A worker does not start when one of these names a missing file.
@@ -72,7 +77,7 @@ func (s *Service) withNetwork(ctx context.Context, spec domain.WorkerSpec) (doma
 	}
 	deliver(proxyFileVar, proxyFilePath, proxyFile(n, spec.Env))
 	deliver(extraCAVar, extraCAPath, n.CABundle)
-	return spec, nil
+	return spec
 }
 
 // proxyFile returns the content of a worker's proxy file, or "" without a proxy.

@@ -60,12 +60,13 @@ func (r *fakeAgentRuntime) CreateAgent(_ context.Context, spec domain.AgentConta
 	return domain.WakeAgentResult{Status: domain.WakeStatusWaking, AgentID: spec.AgentID, NexusVMID: "c-" + spec.AgentID}, nil
 }
 
-func (r *fakeAgentRuntime) StopAgent(_ context.Context, agentID string) error {
+func (r *fakeAgentRuntime) StopAgent(_ context.Context, agentID string) (bool, error) {
 	r.stopped = append(r.stopped, agentID)
-	if _, ok := r.running[agentID]; ok {
+	was, ok := r.running[agentID]
+	if ok {
 		r.running[agentID] = false
 	}
-	return nil
+	return was, nil
 }
 
 func openAgentStore(t *testing.T) domain.Store {
@@ -113,7 +114,7 @@ func TestStartAgent_NotLocal(t *testing.T) {
 	if _, err := svc.StartAgent(context.Background(), "a", nil); !errors.Is(err, ErrNoAgentRuntime) {
 		t.Fatalf("start: %v", err)
 	}
-	if err := svc.StopAgent(context.Background(), "a"); !errors.Is(err, ErrNoAgentRuntime) {
+	if _, err := svc.StopAgent(context.Background(), "a"); !errors.Is(err, ErrNoAgentRuntime) {
 		t.Fatalf("stop: %v", err)
 	}
 	if New(openAgentStore(t), nil).RunsAgents() {
@@ -376,7 +377,7 @@ func TestLocalAgentWaker(t *testing.T) {
 func TestStopAgent(t *testing.T) {
 	svc, rt := newAgentService(t)
 	rt.running["a1"] = true
-	if err := svc.StopAgent(context.Background(), "a1"); err != nil || rt.running["a1"] || len(rt.stopped) != 1 {
+	if was, err := svc.StopAgent(context.Background(), "a1"); err != nil || !was || rt.running["a1"] || len(rt.stopped) != 1 {
 		t.Fatalf("err %v running %v", err, rt.running)
 	}
 }

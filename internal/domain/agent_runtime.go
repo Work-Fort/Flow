@@ -43,6 +43,9 @@ type AgentContainerSpec struct {
 	// HostGateway makes the host reachable as host.docker.internal.
 	HostGateway bool
 	NetworkID   string
+	// NetworkSettings are the company network settings among Secrets, without
+	// user names and passwords. A container with others is outdated.
+	NetworkSettings string
 	// AgentProvider, AgentProviderID and AgentProviderGeneration say which
 	// provider the agent uses, if any.
 	AgentProvider           string
@@ -86,7 +89,8 @@ type AgentRuntime interface {
 	CreateAgent(ctx context.Context, spec AgentContainerSpec) (WakeAgentResult, error)
 	// StopAgent stops the agent's container and keeps it. An agent without a
 	// container, or with a stopped one, is not an error.
-	StopAgent(ctx context.Context, agentID string) error
+	// wasRunning says whether it was running when the stop was requested.
+	StopAgent(ctx context.Context, agentID string) (wasRunning bool, err error)
 }
 
 // AgentWakeSpecSource reads an agent's wake spec; nil without an error when

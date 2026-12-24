@@ -41,6 +41,8 @@ type (
 		ContainerID       string `json:"container_id,omitempty"`
 		RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
 		Error             string `json:"error,omitempty"`
+		// A pointer, so that false is written and a start leaves it out.
+		WasRunning *bool `json:"was_running,omitempty" doc:"Set by stop only: whether the container was running when the stop was requested"`
 	}
 	runtimeAgentOutput struct {
 		Status     int
@@ -152,7 +154,7 @@ func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *Auth
 
 	huma.Register(api, op("stop-runtime-agent", "/v1/runtime/agents/{id}/stop", "Stop a persistent agent's container",
 		"Stops the agent's container and keeps it, with its keys and volumes, for the next start. Body: {agent_id}. "+
-			"Idempotent: 200 stopped, also when the container is stopped or missing."),
+			"Idempotent: 200 stopped, also when the container is stopped or missing; was_running says whether it was running."),
 		func(ctx context.Context, in *runtimeAgentInput) (*runtimeAgentOutput, error) {
 			if err := guard(ctx); err != nil {
 				return nil, err
@@ -161,9 +163,10 @@ func registerRuntimeAgentRoutes(api huma.API, svc *workflow.Service, authz *Auth
 			if err := decodeRuntimeAgentBody(in.ID, in.RawBody, &b); err != nil {
 				return nil, err
 			}
-			if err := svc.StopAgent(ctx, in.ID); err != nil {
+			wasRunning, err := svc.StopAgent(ctx, in.ID)
+			if err != nil {
 				return nil, mapErr(err)
 			}
-			return &runtimeAgentOutput{Status: http.StatusOK, Body: runtimeAgentResponse{Status: runtimeAgentStopped, AgentID: in.ID}}, nil
+			return &runtimeAgentOutput{Status: http.StatusOK, Body: runtimeAgentResponse{Status: runtimeAgentStopped, AgentID: in.ID, WasRunning: &wasRunning}}, nil
 		})
 }

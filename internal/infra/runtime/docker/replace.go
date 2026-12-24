@@ -61,16 +61,17 @@ func (d *Driver) AgentContainerState(ctx context.Context, agentID string) (domai
 
 // agentFingerprint identifies what spec's container is created from: the
 // request to the engine (image, env, mounts, limits, account), the image that
-// its name stands for now, and the provider's generation, which changes with its
-// key. Of the secret files only the paths count, never the contents.
+// its name stands for now, the provider's generation, which changes with its key,
+// and the network settings without passwords. Of the secret files only the paths count, never the contents.
 func (d *Driver) agentFingerprint(spec domain.AgentContainerSpec, imageID string) (string, error) {
 	in := struct {
 		Body               createContainerBody
 		ImageID            string
 		ProviderID         string
 		ProviderGeneration int64
+		Network            string
 		SecretPaths        []string
-	}{Body: d.agentBody(spec), ImageID: imageID, ProviderID: spec.AgentProviderID, ProviderGeneration: spec.AgentProviderGeneration}
+	}{Network: spec.NetworkSettings, Body: d.agentBody(spec), ImageID: imageID, ProviderID: spec.AgentProviderID, ProviderGeneration: spec.AgentProviderGeneration}
 	for _, f := range spec.Secrets {
 		in.SecretPaths = append(in.SecretPaths, f.Path)
 	}

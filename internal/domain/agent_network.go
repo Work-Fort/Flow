@@ -119,6 +119,17 @@ func RedactProxy(proxy Secret) (string, bool) {
 	return u.String(), had
 }
 
+// Fingerprint describes the settings without the proxies' user names and
+// passwords; it only says whether there are any. It is "" if nothing is set.
+func (n AgentNetwork) Fingerprint() string {
+	if n.IsZero() {
+		return ""
+	}
+	httpProxy, httpCreds := RedactProxy(n.HTTPProxy)
+	httpsProxy, httpsCreds := RedactProxy(n.HTTPSProxy)
+	return fmt.Sprintf("%q %t %q %t %q %q", httpProxy, httpCreds, httpsProxy, httpsCreds, n.NoProxy, n.CABundle)
+}
+
 // NoProxyList returns the comma-separated hosts to reach without the proxy:
 // those in NoProxy, this machine, and the hosts of serviceURLs.
 func (n AgentNetwork) NoProxyList(serviceURLs ...string) string {

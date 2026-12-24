@@ -370,16 +370,16 @@ func (d *Driver) agentBody(spec domain.AgentContainerSpec) createContainerBody {
 
 // StopAgent implements domain.AgentRuntime. The container, its keys and its
 // volumes stay, so that the next start needs no new ones if nothing changed.
-func (d *Driver) StopAgent(ctx context.Context, agentID string) error {
+func (d *Driver) StopAgent(ctx context.Context, agentID string) (wasRunning bool, err error) {
 	if !workItemIDRe.MatchString(agentID) {
-		return nil // no container can have this name
+		return false, nil // no container can have this name
 	}
 	c, err := d.findAgentContainer(ctx, agentID)
 	if err != nil || c == nil {
-		return err
+		return false, err
 	}
 	if err := d.stopContainer(ctx, c.ID, domain.WorkerStopGrace); err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return fmt.Errorf("stop agent container %s: %w", c.ID, err)
+		return false, fmt.Errorf("stop agent container %s: %w", c.ID, err)
 	}
-	return nil
+	return c.State.Running, nil
 }

@@ -31,6 +31,7 @@ func TestReplaceStaleAgent(t *testing.T) {
 		"restart policy": {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.RestartPolicy = "no" }, true},
 		"provider":       {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.AgentProviderID = "ap_2" }, true},
 		"provider key":   {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.AgentProviderGeneration++ }, true},
+		"network":        {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.NetworkSettings = "proxy" }, true},
 		"subscription": {func(_ *fakeEngine, s *domain.AgentContainerSpec) {
 			s.Secrets, s.SignIn = nil, &domain.WorkerSignIn{Volume: "workfort-signin-ap_1", Mount: "/home/agent/.claude"}
 		}, true},
@@ -64,7 +65,7 @@ func TestReplaceStaleAgent(t *testing.T) {
 			if c := start(domain.WakeStatusAlreadyRunning); c != first || m.minted != 1 {
 				t.Fatal("a running agent was replaced")
 			}
-			if err := d.StopAgent(t.Context(), "onboarding"); err != nil {
+			if _, err := d.StopAgent(t.Context(), "onboarding"); err != nil {
 				t.Fatal(err)
 			}
 			c := start(domain.WakeStatusWaking)
@@ -80,7 +81,7 @@ func TestReplaceStaleAgent(t *testing.T) {
 				t.Errorf("files %v, containers %v", f.files, f.containers)
 			}
 			// From now on it is up to date.
-			if err := d.StopAgent(t.Context(), "onboarding"); err != nil {
+			if _, err := d.StopAgent(t.Context(), "onboarding"); err != nil {
 				t.Fatal(err)
 			}
 			if start(domain.WakeStatusWaking) != c {
@@ -100,7 +101,7 @@ func TestReplaceStaleAgentFails(t *testing.T) {
 	if _, err := d.CreateAgent(t.Context(), spec); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.StopAgent(t.Context(), "onboarding"); err != nil {
+	if _, err := d.StopAgent(t.Context(), "onboarding"); err != nil {
 		t.Fatal(err)
 	}
 	first := f.containers[testAgentContainer]
@@ -148,7 +149,7 @@ func TestReplaceStaleAgentAccounts(t *testing.T) {
 		_, err := x.d.CreateAgentWithAccount(t.Context(), testAgentSpec(), func(context.Context) ([]domain.AgentContainerSpec, error) { return specs, nil })
 		c := x.f.containers[testAgentContainer]
 		if err == nil {
-			if serr := x.d.StopAgent(t.Context(), "onboarding"); serr != nil {
+			if _, serr := x.d.StopAgent(t.Context(), "onboarding"); serr != nil {
 				t.Fatal(serr)
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +107,34 @@ func TestStartAgent_StoppedWithoutHive(t *testing.T) {
 	start("old")
 	if len(rt.created) != 3 || rt.created[2].AgentProvider != "work" {
 		t.Errorf("created %+v", rt.created)
+	}
+}
+
+// Changed network settings make a container outdated; the runtime learns that
+// without the proxy's password.
+func TestStartAgent_NetworkSettings(t *testing.T) {
+	svc, rt := newAgentService(t)
+	addTestProvider(t, svc, domain.AgentProviderAnthropic, "work")
+	settings := func(n domain.AgentNetwork) string {
+		t.Helper()
+		if _, err := svc.store.PutAgentNetwork(t.Context(), n); err != nil {
+			t.Fatal(err)
+		}
+		rt.running["a1"] = false
+		if _, err := svc.StartAgent(t.Context(), "a1", &domain.AgentWakeSpec{}); err != nil {
+			t.Fatal(err)
+		}
+		return rt.created[len(rt.created)-1].NetworkSettings
+	}
+	seen := map[string]bool{}
+	for _, n := range []domain.AgentNetwork{
+		{}, {HTTPProxy: "http://proxy:1"}, {HTTPSProxy: "http://proxy:1"}, {HTTPProxy: "http://proxy:2"},
+		{HTTPProxy: "http://jane:s3cret@proxy:1"}, {HTTPProxy: "http://proxy:1", NoProxy: "intranet"}, {CABundle: "pem"},
+	} {
+		got := settings(n)
+		if seen[got] || strings.Contains(got, "s3cret") || strings.Contains(got, "jane") {
+			t.Errorf("%d: settings %q", len(seen), got)
+		}
+		seen[got] = true
 	}
 }
