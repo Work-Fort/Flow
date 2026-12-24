@@ -591,7 +591,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
-	mux.Handle("POST /v1/webhooks/sharkfin", withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
+	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,
 	})))
@@ -651,9 +651,10 @@ func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBase
 		log.Warn("sharkfin register failed", "err", err)
 	}
 	if webhookBaseURL != "" {
-		callbackURL := strings.TrimRight(webhookBaseURL, "/") + "/v1/webhooks/sharkfin"
+		callbackURL := strings.TrimRight(webhookBaseURL, "/") + sharkfininfra.WebhookPath
 		// Registered once: a webhook kept from an earlier start is reused,
-		// so answers and messages are not delivered twice.
+		// so answers and messages are not delivered twice. Those of an
+		// earlier address are removed.
 		if id, created, err := a.EnsureWebhook(ctx, callbackURL); err != nil {
 			log.Warn("sharkfin register webhook failed", "err", err)
 		} else if created {

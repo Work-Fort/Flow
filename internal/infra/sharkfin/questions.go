@@ -179,8 +179,9 @@ func (c *restClient) resolve(ref string) (string, error) {
 // EnsureWebhook registers callbackURL unless an active webhook of this
 // identity already has it, so restarts don't register it again. A kept
 // webhook in the legacy format is switched to proto; if that fails it is kept
-// as it is, since Flow reads both formats. It returns the webhook's ID and
-// whether it registered one.
+// as it is, since Flow reads both formats. This identity's other webhooks to
+// WebhookPath, left from an earlier address, are then removed. It returns the
+// webhook's ID and whether it registered one.
 func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string, bool, error) {
 	whs, err := a.ListWebhooks(ctx)
 	if err != nil {
@@ -195,11 +196,39 @@ func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string
 					log.Info("sharkfin webhook switched to the proto format", "id", wh.ID)
 				}
 			}
+			a.removeStaleWebhooks(ctx, whs, wh.ID)
 			return wh.ID, false, nil
 		}
 	}
 	id, err := a.RegisterWebhook(ctx, callbackURL)
-	return id, err == nil, err
+	if err != nil {
+		return "", false, err
+	}
+	a.removeStaleWebhooks(ctx, whs, id)
+	return id, true, nil
+}
+
+// removeStaleWebhooks deletes the webhooks of whs to WebhookPath, on any host,
+// except keepID. Deliveries to an address Flow no longer answers on keep
+// failing and degrade Sharkfin's notifications. A webhook that can't be deleted
+// is only logged: the next start tries again.
+func (a *Adapter) removeStaleWebhooks(ctx context.Context, whs []Webhook, keepID string) {
+	if keepID == "" {
+		return // Unknown which one is current.
+	}
+	for _, wh := range whs {
+		u, err := url.Parse(wh.URL)
+		if err != nil || u.Path != WebhookPath || wh.ID == "" || wh.ID == keepID {
+			continue
+		}
+		// Without user info and query, which may hold credentials.
+		addr := u.Scheme + "://" + u.Host + u.Path
+		if err := a.DeleteWebhook(ctx, wh.ID); err != nil {
+			log.Warn("old sharkfin webhook not removed", "id", wh.ID, "url", addr, "err", err)
+			continue
+		}
+		log.Info("old sharkfin webhook removed", "id", wh.ID, "url", addr)
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

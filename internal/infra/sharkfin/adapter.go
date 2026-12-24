@@ -135,6 +135,9 @@ func (a *Adapter) Register(ctx context.Context) error {
 	return nil
 }
 
+// WebhookPath is the path of Flow's receiver for Sharkfin webhooks.
+const WebhookPath = "/v1/webhooks/sharkfin"
+
 // Webhook formats of Sharkfin. With proto, the events that have a Proto type
 // arrive as Standard Webhooks and the others stay in Sharkfin's own JSON.
 const (
@@ -176,6 +179,16 @@ type Webhook struct {
 func (a *Adapter) SetWebhookFormat(ctx context.Context, id, format string) error {
 	if err := a.client.do(ctx, http.MethodPatch, "/api/v1/webhooks/"+url.PathEscape(id), map[string]string{"format": format}, nil); err != nil {
 		return fmt.Errorf("sharkfin set format of webhook %s: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteWebhook removes a webhook of this identity. One that is already gone is
+// no error.
+func (a *Adapter) DeleteWebhook(ctx context.Context, id string) error {
+	err := a.client.do(ctx, http.MethodDelete, "/api/v1/webhooks/"+url.PathEscape(id), nil, nil)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return fmt.Errorf("sharkfin delete webhook %s: %w", id, err)
 	}
 	return nil
 }
