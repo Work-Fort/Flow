@@ -258,8 +258,13 @@ type InstanceCreate struct {
 // InstancePatch is the body of [APIClient.UpdateInstance]. Empty fields
 // are left unchanged; a non-nil IntegrationConfigs replaces the configs (an
 // empty one clears them). UIConfig: nil leaves it, JSON null clears it.
-// An instance's template, project and team can't be changed.
+// An instance's template can't be changed.
 type InstancePatch struct {
+	// TeamID and ProjectID (ID or key) move the instance: nil leaves them, an
+	// empty ProjectID takes the instance out of its project. Flow refuses the
+	// move (409) while open items are in milestones of the old team or project.
+	TeamID             *string                   `json:"team_id,omitempty"`
+	ProjectID          *string                   `json:"project_id,omitempty"`
 	Name               string                    `json:"name,omitempty"`
 	Key                string                    `json:"key,omitempty"`
 	Status             string                    `json:"status,omitempty"`

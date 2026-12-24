@@ -9,6 +9,10 @@ import (
 // forUpdate locks the selected rows until the transaction ends.
 const forUpdate = " FOR UPDATE"
 
+// forShare keeps the selected rows from being changed until the transaction
+// ends, without blocking other readers that do the same.
+const forShare = " FOR SHARE"
+
 // lockMilestoneScope serialises the transactions that move the milestones of
 // one scope: it takes a transaction-scoped advisory lock on the scope before
 // any row lock, so concurrent creates, activations, completions, reorders and

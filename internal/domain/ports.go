@@ -32,6 +32,10 @@ type InstanceStore interface {
 	GetInstanceByKey(ctx context.Context, key string) (*WorkflowInstance, error)
 	ListInstances(ctx context.Context, teamID string) ([]*WorkflowInstance, error)
 	ListInstancesByProject(ctx context.Context, projectID string) ([]*WorkflowInstance, error)
+	// UpdateInstance changes an instance's team and project only through
+	// i.Move. It checks and moves in one transaction: *MoveBlockedError while
+	// open items are in milestones that the moved instance's items may not be
+	// in, ErrStaleWrite when the instance is no longer where Move says.
 	UpdateInstance(ctx context.Context, i *WorkflowInstance) error
 }
 

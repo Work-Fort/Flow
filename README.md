@@ -1299,6 +1299,7 @@ daemon start.
 | `list_templates` | List available workflow templates |
 | `get_template` | Get template details |
 | `create_instance` | Start a workflow from a template |
+| `update_instance` | Move an instance to another team or project |
 | `list_instances` | List active workflow instances |
 | `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for |
 | `update_work_item` | Change a work item's title, description, priority or fields, and add or remove dependencies (`depends_on`, `remove_depends_on`) |
@@ -1667,6 +1668,17 @@ flow instances create --template flow-sdlc --project flow --team core --name "Fl
 flow items create flow-queue --title "Fix race"
 flow items transition <item-id> --transition review
 ```
+
+### Moving an instance
+
+`flow instances update <instance> --team <team-id> --project <project>` (`team_id` and `project_id` in
+`PATCH /v1/instances/{id}` and MCP `update_instance`) moves an instance with its items to another team, project or
+both; an empty project takes it out of its project. IDs, integration configs, rules and links stay. It needs
+`instance:write` on the old and the new project. While open items are in milestones of the old team or project, Flow
+refuses the move with 409 and lists them; finished items stay in their milestones. The audit log records it as
+`instance_moved`. Shares and drives that the old project owns are no longer available to the instance's workers:
+`flow worker-resources check` lists what they would be refused. `flow config apply` doesn't move instances: move the
+instance first, then change the files.
 
 `github.com/Work-Fort/Flow/pkg/client` is the Go client for the REST API, for
 other programs to import; the `flow` CLI and MCP bridge use it:
