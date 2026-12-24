@@ -58,12 +58,12 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 // attachment_ids.
 func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCard bool) {
 	req = &sharkfinv1.AskQuestionRequest{
-		Question: q.Question, Multi: q.Multi, Other: q.AllowOther, For: q.For,
+		Question: validText(q.Question), Multi: q.Multi, Other: q.AllowOther, For: q.For,
 		AttachmentIds: slices.Clone(q.AttachmentIDs), Media: q.MediaID,
 	}
 	inCard = q.MediaID != ""
 	for _, o := range q.Options {
-		opt := &sharkfinv1.QuestionOption{Id: o.ID, Label: o.Label}
+		opt := &sharkfinv1.QuestionOption{Id: o.ID, Label: validText(o.Label)}
 		if o.AttachmentID != "" {
 			inCard = true
 			if o.Video {
@@ -86,11 +86,7 @@ func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCa
 // URL), which is then fetched.
 func (a *Adapter) DownloadAttachment(ctx context.Context, id string) (*domain.ChatAttachmentFile, error) {
 	c := a.client
-	req := struct {
-		IDs         []string `json:"ids"`
-		Disposition string   `json:"disposition"`
-		Proxy       bool     `json:"proxy"`
-	}{IDs: []string{id}, Disposition: "attachment", Proxy: true}
+	req := &sharkfinv1.CreateAttachmentUrlsRequest{Ids: []string{id}, Disposition: "attachment", Proxy: true}
 	var out struct {
 		URLs map[string]struct {
 			URL          string `json:"url"`
@@ -261,13 +257,10 @@ func (a *Adapter) ResolveA2UI(ctx context.Context, r domain.ChatQuestionResoluti
 	default:
 		return fmt.Errorf("%w: sharkfin a2ui-resolve: no question message", domain.ErrValidation)
 	}
-	body := struct {
-		Summary    string   `json:"summary"`
-		ResolvedBy string   `json:"resolved_by,omitempty"`
-		Silent     bool     `json:"silent"`
-		Choices    []string `json:"choices,omitempty"`
-		Source     string   `json:"source,omitempty"`
-	}{Summary: r.Summary, ResolvedBy: r.ResolvedBy, Silent: r.Silent, Choices: r.Choices, Source: r.Source}
+	// silent is always sent: without it Sharkfin posts no reply.
+	body := &sharkfinv1.ResolveQuestionRequest{
+		Summary: validText(r.Summary), ResolvedBy: r.ResolvedBy, Silent: &r.Silent, Choices: r.Choices, Source: r.Source,
+	}
 	err := a.client.do(ctx, http.MethodPost, path, body, nil)
 	if errors.Is(err, domain.ErrInvalidState) {
 		return nil

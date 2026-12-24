@@ -13,6 +13,9 @@
 //
 // and check that the diff only removes lines.
 //
+// In the packages of typedRequests (calls to Sharkfin) every request body
+// already has a type, so a new one without it always fails: it can't be listed.
+//
 // A route that answers with text or a file has no JSON to type. It goes in
 // nonJSONRoutes in the test, never in untyped.txt.
 package protocheck

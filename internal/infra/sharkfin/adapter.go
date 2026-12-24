@@ -12,9 +12,12 @@ import (
 	"net/url"
 
 	"github.com/charmbracelet/log"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
 )
 
 // Adapter implements domain.ChatProvider using the Sharkfin REST API.
@@ -35,7 +38,7 @@ type Adapter struct {
 func (a *Adapter) OnPostFailed(fn func()) { a.onPostFailed = fn }
 
 // post sends a message, notice or question.
-func (a *Adapter) post(ctx context.Context, path string, body, out any) error {
+func (a *Adapter) post(ctx context.Context, path string, body proto.Message, out any) error {
 	err := a.client.do(ctx, http.MethodPost, path, body, out)
 	if err != nil {
 		a.postFailed()
@@ -86,13 +89,19 @@ func NewWithConfig(cfg Config) *Adapter { return &Adapter{client: newRESTClient(
 // metadata is attached as a JSON sidecar on the message. If metadata
 // is nil or empty, no metadata is attached.
 func (a *Adapter) PostMessage(ctx context.Context, channel, content string, metadata json.RawMessage) (int64, error) {
-	body := map[string]any{"body": content}
+	body := &sharkfinv1.SendMessageRequest{Body: validText(content)}
 	if len(metadata) > 0 {
 		var m map[string]any
 		if err := json.Unmarshal(metadata, &m); err != nil {
 			return 0, errors.New("sharkfin post message: metadata is not a JSON object")
 		}
-		body["metadata"] = m
+		if m != nil {
+			s, err := structpb.NewStruct(m)
+			if err != nil {
+				return 0, fmt.Errorf("sharkfin post message: metadata: %w", err)
+			}
+			body.Metadata = s
+		}
 	}
 	var out struct {
 		ID int64 `json:"id"`
@@ -110,7 +119,9 @@ func messagesPath(channel string) string {
 // CreateChannel creates a channel in Sharkfin. It returns ErrAlreadyExists
 // when Sharkfin answers 409.
 func (a *Adapter) CreateChannel(ctx context.Context, name string, public bool) error {
-	if err := a.client.do(ctx, http.MethodPost, "/api/v1/channels", map[string]any{"name": name, "public": public}, nil); err != nil {
+	// public is always sent: without it Sharkfin picks its own default.
+	body := &sharkfinv1.CreateChannelRequest{Name: name, Public: &public}
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/channels", body, nil); err != nil {
 		if errors.Is(err, domain.ErrInvalidState) {
 			err = fmt.Errorf("%w: %w", domain.ErrAlreadyExists, err)
 		}
@@ -152,11 +163,11 @@ func (a *Adapter) RegisterWebhook(ctx context.Context, callbackURL string) (stri
 	var out struct {
 		ID string `json:"id"`
 	}
-	body := map[string]string{"url": callbackURL, "format": webhookFormatProto}
+	body := &sharkfinv1.RegisterWebhookRequest{Url: callbackURL, Format: proto.String(webhookFormatProto)}
 	err := a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", body, &out)
 	if errors.Is(err, domain.ErrValidation) {
 		log.Warn("sharkfin refused the webhook with a format; registering it without", "format", webhookFormatProto, "err", err)
-		delete(body, "format")
+		body.Format = nil
 		err = a.client.do(ctx, http.MethodPost, "/api/v1/webhooks", body, &out)
 	}
 	if err != nil {
@@ -177,7 +188,7 @@ type Webhook struct {
 // SetWebhookFormat changes the format of a webhook, which keeps its ID and
 // secret.
 func (a *Adapter) SetWebhookFormat(ctx context.Context, id, format string) error {
-	if err := a.client.do(ctx, http.MethodPatch, "/api/v1/webhooks/"+url.PathEscape(id), map[string]string{"format": format}, nil); err != nil {
+	if err := a.client.do(ctx, http.MethodPatch, "/api/v1/webhooks/"+url.PathEscape(id), &sharkfinv1.UpdateWebhookRequest{Format: format}, nil); err != nil {
 		return fmt.Errorf("sharkfin set format of webhook %s: %w", id, err)
 	}
 	return nil
