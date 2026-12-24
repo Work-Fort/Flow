@@ -3,6 +3,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -82,7 +83,8 @@ type FakeHive struct {
 	// Hive.
 	principals []HivePrincipal
 	// teams is the team directory; nil answers 404.
-	teams []HiveTeam
+	teams  []HiveTeam
+	memory map[string]int // agent ID -> documents
 	// modelIssues is the body of GET /v1/model-issues, and modelIssuesCode its
 	// status; 0 answers 404 like an older Hive.
 	modelIssues     any
@@ -161,6 +163,17 @@ func (h *FakeHive) SetPrincipals(p ...HivePrincipal) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.principals = p
+}
+
+// SetMemory sets how many memory documents an agent has. One that is not set
+// has one document.
+func (h *FakeHive) SetMemory(agentID string, documents int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.memory == nil {
+		h.memory = map[string]int{}
+	}
+	h.memory[agentID] = documents
 }
 
 // NewFakeHive returns an empty FakeHive. Use AddAgent / AddRole to seed.
@@ -247,6 +260,21 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"teams": list, "team_count": len(list)})
+	})
+
+	mux.HandleFunc("GET /v1/memory/review", func(w http.ResponseWriter, r *http.Request) {
+		level, owner := r.URL.Query().Get("level"), r.URL.Query().Get("owner")
+		h.mu.RLock()
+		n, ok := h.memory[owner]
+		h.mu.RUnlock()
+		if !ok {
+			n = 1
+		}
+		docs := []map[string]any{}
+		for i := range n {
+			docs = append(docs, map[string]any{"id": fmt.Sprintf("doc_%s_%d", owner, i), "level": level, "owner_id": owner})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"level": level, "owner_id": owner, "documents": docs, "unreadable": 0})
 	})
 
 	mux.HandleFunc("POST /v1/agents/claim", func(w http.ResponseWriter, r *http.Request) {

@@ -38,9 +38,11 @@ func TestMemoryReview(t *testing.T) {
 		return harness.HivePrincipal{Kind: "agent", Principal: name, Username: name, IsLead: lead}
 	}
 	aLead, aDev, bLead, bDev := agent("a-lead", true), agent("a-dev", false), agent("b-lead", true), agent("b-dev", false)
-	hive.SetPrincipals(aLead, aDev, bLead, bDev)
+	old, gone := agent("a-old", false), agent("a-gone", false) // no memory; no principal
+	hive.SetPrincipals(aLead, aDev, bLead, bDev, old)
+	hive.SetMemory("a-old", 0)
 	hive.SetTeams(
-		harness.HiveTeam{ID: "tm_a", Slug: "a", Members: []harness.HivePrincipal{aLead, aDev}, Projects: []harness.HiveProject{{ID: "prj_a", Name: "a"}}},
+		harness.HiveTeam{ID: "tm_a", Slug: "a", Members: []harness.HivePrincipal{aLead, aDev, old, gone}, Projects: []harness.HiveProject{{ID: "prj_a", Name: "a"}}},
 		harness.HiveTeam{ID: "tm_b", Slug: "b", Members: []harness.HivePrincipal{bLead, bDev}, Projects: []harness.HiveProject{{ID: "prj_b", Name: "b"}}})
 	hiveURL, stopHive := hive.Start()
 	t.Cleanup(stopHive)

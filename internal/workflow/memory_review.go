@@ -31,7 +31,9 @@ import (
 // done), once when an item takes too long, and a summary when the
 // organization's item is done. The review itself is the agents' work in Hive.
 //
-// Who reviews what comes from Hive's directory when the run starts. Items that
+// Who reviews what comes from Hive's directory when the run starts. An agent
+// without memory gets no item, and that of a one-shot worker goes to its Lead,
+// so that nobody waits for a review that no one does. Items that
 // became ready without a post, because the chat failed or Flow stopped, are
 // posted by the stale sweep.
 
@@ -190,13 +192,50 @@ type reviewItem struct {
 	blockers []string
 }
 
+// reviewFacts is what a plan needs to know about the agents besides Hive's
+// directory.
+type reviewFacts struct {
+	// workers are the names one-shot workers run as (WorkerNames). They have no
+	// session that could take a review.
+	workers []string
+	// empty holds the principals of the agents without any memory.
+	empty map[string]bool
+}
+
+func (f reviewFacts) isWorker(p domain.Principal) bool {
+	return slices.ContainsFunc(f.workers, func(n string) bool { return strings.EqualFold(n, p.Username) || n == p.Principal })
+}
+
+// reviewAgents returns the agents of t that Hive's principal directory has and
+// that are enabled. A member it lacks is no agent any more.
+func reviewAgents(t domain.DirectoryTeam, people map[string]domain.Principal) []domain.Principal {
+	var out []domain.Principal
+	for _, m := range t.Members {
+		p, ok := people[m.Principal]
+		if m.Kind != "agent" || !ok || !p.Enabled || p.Principal == "" {
+			continue
+		}
+		p.Username = cmp.Or(p.Username, m.Username, p.Principal)
+		out = append(out, p)
+	}
+	return out
+}
+
+func principalsByID(principals []domain.Principal) map[string]domain.Principal {
+	out := make(map[string]domain.Principal, len(principals))
+	for _, p := range principals {
+		out[p.Principal] = p
+	}
+	return out
+}
+
 // planMemoryReview builds the items of a run, each after its blockers, and
-// returns warnings about teams without a clear owner.
-func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal) ([]reviewItem, []string, error) {
-	people := map[string]domain.Principal{}
+// returns warnings about teams without a clear owner. An agent without memory
+// has no item, and a worker's item goes to its Lead.
+func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal, facts reviewFacts) ([]reviewItem, []string, error) {
+	people := principalsByID(principals)
 	var summary domain.Principal
 	for _, p := range principals {
-		people[p.Principal] = p
 		if p.Kind == "agent" && (strings.EqualFold(p.Username, cfg.SummaryOwner) || p.Principal == cfg.SummaryOwner) {
 			summary = p
 		}
@@ -216,24 +255,16 @@ func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.Directo
 	var agentItems, teamItems, projectItems []reviewItem
 	var orgBlockers, warnings []string
 	agentItem := map[string]string{} // principal -> item ID
+	found := false
 	for _, t := range teams {
-		var agents, leads []domain.Principal
-		for _, m := range t.Members {
-			p, ok := people[m.Principal]
-			if !ok {
-				p = domain.Principal{Kind: m.Kind, Principal: m.Principal, Enabled: true}
-			}
-			p.Username = cmp.Or(p.Username, m.Username, p.Principal)
-			if m.Kind != "agent" || !p.Enabled || p.Principal == "" {
-				continue
-			}
-			agents = append(agents, p)
-			if p.IsLead {
-				leads = append(leads, p)
-			}
-		}
+		agents := reviewAgents(t, people)
+		found = found || len(agents) > 0
+		leads := slices.DeleteFunc(slices.Clone(agents), func(p domain.Principal) bool { return !p.IsLead })
 		var ids []string
 		for _, a := range agents {
+			if facts.empty[a.Principal] {
+				continue
+			}
 			id, ok := agentItem[a.Principal]
 			if !ok {
 				id = reviewItemID(run, domain.MemoryReviewAgent, a.Principal, a.Principal)
@@ -242,7 +273,11 @@ func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.Directo
 				if above.Principal == a.Principal {
 					above = summary
 				}
-				agentItems = append(agentItems, reviewItem{id: id, level: domain.MemoryReviewAgent, ownerID: a.Principal, owner: a.Username, assignee: a, above: above.Username})
+				assignee := a
+				if facts.isWorker(a) {
+					assignee, above = above, summary
+				}
+				agentItems = append(agentItems, reviewItem{id: id, level: domain.MemoryReviewAgent, ownerID: a.Principal, owner: a.Username, assignee: assignee, above: above.Username})
 			}
 			ids = append(ids, id)
 		}
@@ -266,7 +301,7 @@ func planMemoryReview(run string, cfg memoryReviewConfig, teams []domain.Directo
 			orgBlockers = append(orgBlockers, teamItem)
 		}
 	}
-	if len(agentItems) == 0 {
+	if !found {
 		return nil, nil, fmt.Errorf("%w: memory_review: the scope has no agents", domain.ErrValidation)
 	}
 	org := reviewItem{id: reviewItemID(run, domain.MemoryReviewOrg, "", ""), level: domain.MemoryReviewOrg, owner: cmp.Or(cfg.Scope.Org, "the organization"),
@@ -400,6 +435,56 @@ func (s *Service) WithTeamDirectory(d domain.TeamDirectory) *Service {
 // TeamDirectory returns Hive's team directory, or nil when none is configured.
 func (s *Service) TeamDirectory() domain.TeamDirectory { return s.teamDirectory }
 
+// WithAgentMemory sets where memory reviews see which agents have no memory.
+// Without it every agent gets a review. Returns s for chaining.
+func (s *Service) WithAgentMemory(m domain.AgentMemorySource) *Service {
+	s.agentMemory = m
+	return s
+}
+
+// agentsWithoutMemory returns the principals of the agents in cfg's scope that
+// have no memory document at all. An agent whose memory Flow can't see is not
+// among them; the warning names those that Hive refused to show.
+func (s *Service) agentsWithoutMemory(ctx context.Context, cfg memoryReviewConfig, teams []domain.DirectoryTeam, principals []domain.Principal) (map[string]bool, []string, error) {
+	if s.agentMemory == nil {
+		return nil, nil, nil
+	}
+	teams, err := reviewScope(cfg, teams)
+	if err != nil {
+		return nil, nil, err
+	}
+	people := principalsByID(principals)
+	empty, seen := map[string]bool{}, map[string]bool{}
+	var names, unknown []string
+	var cause error
+	for _, t := range teams {
+		for _, a := range reviewAgents(t, people) {
+			if seen[a.Principal] {
+				continue
+			}
+			seen[a.Principal] = true
+			readable, unreadable, err := s.agentMemory.AgentMemory(ctx, a.Principal)
+			switch {
+			case errors.Is(err, domain.ErrPermissionDenied), errors.Is(err, domain.ErrNotFound):
+				unknown, cause = append(unknown, mdCode(a.Username, 100)), err
+			case err != nil:
+				return nil, nil, err
+			case readable == 0 && unreadable == 0:
+				empty[a.Principal] = true
+				names = append(names, a.Username)
+			}
+		}
+	}
+	if len(names) > 0 {
+		log.Info("memory review: agents without memory are skipped", "agents", names)
+	}
+	if len(unknown) == 0 {
+		return empty, nil, nil
+	}
+	return empty, []string{fmt.Sprintf("Hive did not show Flow the memory of %s, so they have a review even if there is nothing in it; Flow needs %s in Hive: %s",
+		reviewNames(unknown), mdCode("memory:read", 20), mdCode(cause.Error(), 300))}, nil
+}
+
 // ruleMemoryReview creates the items of a memory review and posts the ones that
 // are ready. A retry finds what an earlier attempt created and posted.
 func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowInstance, j *ruleJob, st *ruleRunState) (string, bool, error) {
@@ -432,11 +517,20 @@ func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowIns
 	if err != nil {
 		return fail("Hive's teams could not be read", err)
 	}
+	workers, err := s.WorkerNames(ctx)
+	if err != nil {
+		return fail("the names of Flow's workers could not be read", err)
+	}
+	empty, unseen, err := s.agentsWithoutMemory(ctx, cfg, teams, principals)
+	if err != nil {
+		return fail("the agents' memory could not be read", err)
+	}
 	run := j.origin.RunID
-	plan, warnings, err := planMemoryReview(run, cfg, teams, principals)
+	plan, warnings, err := planMemoryReview(run, cfg, teams, principals, reviewFacts{workers: workers, empty: empty})
 	if err != nil {
 		return fail("the memory review could not be planned", err)
 	}
+	warnings = append(unseen, warnings...)
 
 	account, _ := j.scope["account"].(string)
 	items := make([]*domain.WorkItem, len(plan))
@@ -547,6 +641,9 @@ func reviewDescription(cfg memoryReviewConfig, p reviewItem) string {
 	switch p.level {
 	case domain.MemoryReviewAgent:
 		task = "Review your own memory: remove duplicates and stale notes, resolve contradictions in favour of the newer rule, and propose what belongs to the team."
+		if p.assignee.Principal != p.ownerID {
+			task = fmt.Sprintf("Review the memory of %s, whose one-shot workers can't do it themselves: remove duplicates and stale notes, resolve contradictions in favour of the newer rule, and propose what belongs to the team.", mdCode(p.owner, 100))
+		}
 	case domain.MemoryReviewTeam:
 		task = "Review the team's memory together with its agents' memory. A rule that two or more agents hold moves up to the team, and the copies are removed. Answer the agents' proposals."
 	case domain.MemoryReviewProject:
