@@ -1289,7 +1289,9 @@ or the step a hand-in leads to (Local Review). The wake's `context` has `event` 
 `flow instances update <instance> --lead <agent>`, `lead` in REST and MCP `create_instance`, or `lead:` in a config
 file; changing it takes `instance:write`. An instance with such steps and no lead has a warning in
 `flow instances get`, and Flow logs it once. Nobody is woken for their own actions, by outside accounts, or while
-switched off in Hive; people and an instance's `worker_identity` are not woken for assignments.
+switched off in Hive; people and an instance's `worker_identity` are not woken for assignments. A `review` wake that
+still waits in Flow is dropped once its item has left the step. A runner that took the wake may hold it behind the
+agent's current turn, so the prompt also names the step and says to skip the review if the item is no longer there.
 
 **Sleeping agents.** When a wake is queued and the agent has no open wake stream, Flow asks Hive (the container engine
 in local mode) to start it, once for the wakes waiting; the agent's runner then replays them. A held agent, missing

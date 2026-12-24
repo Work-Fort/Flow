@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -57,7 +58,7 @@ func newSchedulesEnv(t *testing.T) *schedulesEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pol.Close)
-	svc := schedules.New(schedules.Config{Store: store})
+	svc := schedules.New(schedules.Config{Store: store, Items: scheduleWorkItems{Store: store}})
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	registerScheduleRoutes(api, mux, svc, NewAuthzService(store, pol), 50*time.Millisecond)
@@ -333,4 +334,26 @@ func TestWakeStream(t *testing.T) {
 		t.Fatalf("mention wake %v", w)
 	}
 	e.stream("", "/v1/wakes/stream", "", 400)
+}
+
+// A review that is over does not reach the agent when its stream opens.
+func TestWakeStream_DropsReviewThatIsOver(t *testing.T) {
+	e := newSchedulesEnv(t)
+	ctx := context.Background()
+	wctx, err := structpb.NewStruct(map[string]any{"event": domain.WorkWakeReview, "work_item_id": "wi_gone", "step_id": "stp_review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.EnqueueWorkWake(ctx, &flowv1.AgentWake{AgentId: "agent-a", Prompt: "review", Context: wctx}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := e.svc.EnqueueWake(ctx, &flowv1.AgentWake{AgentId: "agent-a", Prompt: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := e.stream("agent-a", "/v1/agents/me/wakes/stream", "", 200)
+	if _, w := s.next(t); w.GetWakeId() != other.WakeID {
+		t.Fatalf("first wake = %v, want %s", w, other.WakeID)
+	}
+	s.none(t)
 }

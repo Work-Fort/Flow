@@ -21,6 +21,12 @@ const (
 	WakeReasonWork = "work"
 )
 
+// Events of a WakeReasonWork wake, in its context's "event".
+const (
+	WorkWakeAssigned = "assigned"
+	WorkWakeReview   = "review"
+)
+
 // DefaultWakeTTL is how long an unacknowledged wake waits for its agent.
 const DefaultWakeTTL = 24 * time.Hour
 

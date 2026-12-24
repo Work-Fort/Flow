@@ -20,8 +20,8 @@ import (
 
 // Events of a WorkWake.
 const (
-	WorkWakeAssigned = "assigned"
-	WorkWakeReview   = "review"
+	WorkWakeAssigned = domain.WorkWakeAssigned
+	WorkWakeReview   = domain.WorkWakeReview
 )
 
 // WorkWake is work waiting for an agent.
@@ -115,8 +115,10 @@ func (s *Service) wakeLead(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 	}
 	s.workWake(ctx, WorkWake{
 		AgentID: lead, Event: WorkWakeReview, WorkItemID: item.ID, InstanceID: inst.ID, StepID: stepID,
-		Name:   "review: " + item.ID,
-		Prompt: fmt.Sprintf("Flow work item %s is at %q and waits for your review.", itemLabel(item), name),
+		Name: "review: " + item.ID,
+		// The agent may read this long after its runner took the wake.
+		Prompt: fmt.Sprintf("Flow work item %s is at %q and waits for your review. Skip this if the item is no longer at step %s (check with: flow items get %s).",
+			itemLabel(item), name, stepID, item.ID),
 	})
 }
 
