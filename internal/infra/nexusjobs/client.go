@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -253,6 +254,39 @@ func (c *Client) OpenArtifact(ctx context.Context, jobID, name string) (io.ReadC
 		return nil, statusError(resp, "get artifact")
 	}
 	return resp.Body, nil
+}
+
+// maxStepLog bounds what is read of one step log.
+const maxStepLog = 8 << 20
+
+// StepLog implements domain.NexusJobs.
+func (c *Client) StepLog(ctx context.Context, jobID, step string, tail int) (*domain.NexusStepLog, error) {
+	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+	defer cancel()
+	path := "/v1/jobs/" + url.PathEscape(jobID) + "/steps/" + url.PathEscape(step) + "/log"
+	if tail > 0 {
+		path += "?tail=" + strconv.Itoa(tail)
+	}
+	resp, err := c.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("nexus get step log: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError(resp, "get step log")
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxStepLog+1))
+	if err != nil {
+		return nil, fmt.Errorf("nexus get step log: %w", err)
+	}
+	cut := len(b) > maxStepLog
+	if cut {
+		b = b[:maxStepLog]
+	}
+	return &domain.NexusStepLog{
+		Text:      strings.ToValidUTF8(string(b), "\uFFFD"),
+		Truncated: cut || resp.Header.Get("X-Output-Truncated") == "true",
+	}, nil
 }
 
 // ReplayWebhook implements domain.NexusJobs. It asks BaseURL first, then the

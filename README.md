@@ -1201,6 +1201,53 @@ subscriptions and asks Nexus once, for each of them, to replay the events after 
 `--nexus-urls` or `--nexus-config-dir` until one has the subscription, always with the key of the job API, so that key
 must be valid on each node. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
 
+#### Jobs of workers
+
+A worker runs its builds and tests as Nexus build jobs through Flow (`flow jobs run`), so its VM can stay small. Flow
+submits them with its own Nexus key (`--nexus-jobs-url`); the worker needs no Nexus account.
+
+```sh
+flow jobs run 'go vet ./...' 'go test ./...'   # one job; waits, prints the end of the log, fails when the job does
+flow jobs run --large --env GOFLAGS=-race 'go test ./...'
+flow jobs run --profile web --detach 'pnpm install' 'pnpm test'; flow jobs wait <job-id>
+flow jobs list | get <job-id> | logs <job-id> | artifacts <job-id> -o DIR
+```
+
+- **Whose jobs:** only the item's current worker can run them: it signs in as one of the instance's `worker_identity`
+  names, and its `FLOW_SPAWN_ATTEMPT_ID` must be the item's latest. It also needs `work_item:write`. Whoever may read
+  the item may read its jobs, logs and artifacts.
+- **What is built:** one pushed commit. HEAD must be the tip of the branch in Combine, or the call is refused.
+  Uncommitted changes are never in a job; the command warns about them.
+- **Commands** run in order in one shell, from the root of the checkout, and the job stops at the first that fails.
+  Commands whose outputs are compared belong in one job.
+- **Environment:** the job gets nothing of the worker's, only what the profile sets and `--env` gives. Nexus stores
+  commands and variables with the job and shows them, so **they must not hold secrets**.
+- These jobs never move the item, change its fields or post to chat. They share the item's job numbers
+  (`flow-<item>-<n>`) and are audited like other jobs, with `worker_run: true`.
+- REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50), `/log`
+  and `/artifact?name=` below it. MCP: `run_worker_job`, `list_worker_jobs`, `get_worker_job`, `get_worker_job_log`.
+
+The instance's `runtime` config lists the Nexus build profiles its workers may use. The first is the default. An entry
+is a name, or an object that also names the profile that is its larger size (`--large`). Without `job_profiles`, workers
+can run no jobs.
+
+```json
+{"worker_identity": ["app-dev"], "job_profiles": [{"name": "app-test", "large": "app-test-xl"}, "app-web"]}
+```
+
+The profile, in Nexus, names the build image and its size, and must take the call's script. Flow sends the script as
+standard base64 in the parameters `script1` to `script16`, 200 characters each (about 2400 bytes in all; put longer
+ones in a script in the repository). So the profile declares all sixteen, each with the pattern
+`^[A-Za-z0-9+/=]{0,200}$` and the default `""`, and one of its steps joins, decodes and runs them:
+
+```json
+["sh", "-c", "printf %s \"$1\" | base64 -d > /tmp/flow-job.sh && exec sh /tmp/flow-job.sh", "flow-job",
+ "{script1}{script2}{script3}{script4}{script5}{script6}{script7}{script8}{script9}{script10}{script11}{script12}{script13}{script14}{script15}{script16}"]
+```
+
+Commands run with `sh`, unless that step runs the script with another shell. The log of a job that has printed nothing
+yet is 404; it then follows a pool job by a few seconds.
+
 ### Schedules and agent wakes
 
 Flow runs the heartbeats of all agents centrally. A schedule wakes one agent (canonical Hive agent ID) on a 5-field

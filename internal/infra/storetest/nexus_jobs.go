@@ -132,4 +132,26 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 	}
 
+	// Jobs of the item's worker share the numbering but not the list.
+	if n, err := s.NextNexusJobSeq(ctx, "wi_none"); err != nil || n != 1 {
+		t.Fatalf("first number = %d, %v", n, err)
+	}
+	seq, err := s.NextNexusJobSeq(ctx, "wi_1")
+	must(err)
+	if seq != 4 {
+		t.Fatalf("next number = %d, want 4", seq)
+	}
+	hooks, err := s.ListNexusJobsByWorkItem(ctx, "wi_1")
+	must(err)
+	must(s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-4", WorkItemID: "wi_1", InstanceID: "ins", Seq: seq,
+		WaitStepID: "stp_build", State: domain.NexusJobSubmitting, WorkerRun: true}))
+	if after, err := s.ListNexusJobsByWorkItem(ctx, "wi_1"); err != nil || len(after) != len(hooks) {
+		t.Fatalf("transition jobs = %d, %v, want %d", len(after), err, len(hooks))
+	}
+	if runs, err := s.ListWorkerNexusJobs(ctx, "wi_1"); err != nil || len(runs) != 1 || runs[0].JobID != "flow-wi_1-4" || !runs[0].WorkerRun {
+		t.Fatalf("worker jobs = %+v, %v", runs, err)
+	}
+	if n, err := s.NextNexusJobSeq(ctx, "wi_1"); err != nil || n != 5 {
+		t.Fatalf("number after a worker job = %d, %v", n, err)
+	}
 }

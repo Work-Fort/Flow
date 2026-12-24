@@ -920,6 +920,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	registerMilestoneTools(s, deps)
 	registerCommentTools(s, deps)
 	registerHoldTools(s, deps)
+	registerWorkerJobTools(s, deps)
 	registerWorkerResourceTools(s, deps)
 	registerPreferenceTools(s, deps)
 }

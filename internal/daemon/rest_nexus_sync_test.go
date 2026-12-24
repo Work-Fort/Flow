@@ -31,6 +31,9 @@ func (slowNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, e
 	return nil, domain.ErrNotFound
 }
 
+func (slowNexus) StepLog(context.Context, string, string, int) (*domain.NexusStepLog, error) {
+	return nil, domain.ErrNotFound
+}
 func (slowNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
 
 // TestNexusSync_OutlivesServerTimeouts syncs an item whose Nexus sync takes

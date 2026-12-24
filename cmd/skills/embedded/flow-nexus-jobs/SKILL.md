@@ -10,7 +10,8 @@ A work item can run a Nexus job: Flow submits the job when the item takes a tran
 ## Plain job run or worker item?
 
 - **Plain job run (this guide):** a Nexus profile already does the whole task and only its parameters change, such as a build, a render or a conversion. No agent runs.
-- **Worker item:** somebody has to decide, write or review something, and the result is a commit. Use an instance with a `runtime` config, see `flow skills show flow-sdlc`. A worker that needs a job creates an item in a job instance.
+- **Worker item:** somebody has to decide, write or review something, and the result is a commit. Use an instance with a `runtime` config, see `flow skills show flow-sdlc`. A worker that needs a job of another kind creates an item in a job instance.
+- **A worker's own builds and tests:** `flow jobs run`, see `flow skills show flow-sdlc`.
 
 ## What you need
 

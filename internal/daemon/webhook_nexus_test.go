@@ -33,6 +33,9 @@ func (idleNexus) GetJob(context.Context, string) (*domain.NexusJobStatus, error)
 func (idleNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return nil, domain.ErrNotFound
 }
+func (idleNexus) StepLog(context.Context, string, string, int) (*domain.NexusStepLog, error) {
+	return nil, domain.ErrNotFound
+}
 func (idleNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
 
 func nexusWebhookServer(t *testing.T, configured bool) (*httptest.Server, domain.Store, *stdwebhook.Verifier) {

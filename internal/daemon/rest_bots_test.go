@@ -289,7 +289,11 @@ func (*minimalBotStore) ListNexusJobsByWorkItem(context.Context, string) ([]*dom
 func (*minimalBotStore) ListUnsettledNexusJobs(context.Context) ([]*domain.NexusJob, error) {
 	return nil, nil
 }
-func (*minimalBotStore) CountNexusJobs(context.Context) (int, error) { return 0, nil }
+func (*minimalBotStore) ListWorkerNexusJobs(context.Context, string) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*minimalBotStore) NextNexusJobSeq(context.Context, string) (int, error) { return 1, nil }
+func (*minimalBotStore) CountNexusJobs(context.Context) (int, error)          { return 0, nil }
 func (*minimalBotStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {
 	return nil
 }

@@ -434,7 +434,11 @@ func (*fakeStore) ListNexusJobsByWorkItem(context.Context, string) ([]*domain.Ne
 func (*fakeStore) ListUnsettledNexusJobs(context.Context) ([]*domain.NexusJob, error) {
 	return nil, nil
 }
-func (*fakeStore) CountNexusJobs(context.Context) (int, error) { return 0, nil }
+func (*fakeStore) ListWorkerNexusJobs(context.Context, string) ([]*domain.NexusJob, error) {
+	return nil, nil
+}
+func (*fakeStore) NextNexusJobSeq(context.Context, string) (int, error) { return 1, nil }
+func (*fakeStore) CountNexusJobs(context.Context) (int, error)          { return 0, nil }
 func (*fakeStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {
 	return nil
 }

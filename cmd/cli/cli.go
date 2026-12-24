@@ -38,6 +38,7 @@ func Commands() []*cobra.Command {
 		newNetworkCmd(),
 		newWorkerResourcesCmd(),
 		newHoldsCmd(),
+		newJobsCmd(),
 		newMeCmd(),
 		newConfigCmd(),
 	}

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
+)
+
+// mcpJobMaxWait keeps a waiting tool call well below the server's write
+// timeout, which MCP calls cannot extend.
+const mcpJobMaxWait = 10 * time.Second
+
+// registerWorkerJobTools registers the MCP form of /v1/items/{id}/jobs.
+func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
+	mayRead := func(ctx context.Context, itemID string) error {
+		return deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveWorkItemProject(ctx, itemID))
+	}
+	s.AddTool(
+		mcp.NewTool("run_worker_job",
+			mcp.WithDescription("Run commands (builds, tests) as one Nexus job on a pushed commit. Only for the work item's own current worker. Returns the job without waiting for it; follow it with get_worker_job."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("The caller's own work item (FLOW_WORK_ITEM_ID)")),
+			mcp.WithArray("commands", mcp.Required(), mcp.WithStringItems(), mcp.Description("Shell commands, run in order in one job from the root of the checkout; it stops at the first that fails")),
+			mcp.WithString("commit", mcp.Required(), mcp.Description("Full SHA of HEAD. It must be the tip of the branch in Combine: push first")),
+			mcp.WithString("branch", mcp.Description("The pushed branch (default: the item's combine_branch)")),
+			mcp.WithObject("env", mcp.Description("Variables for the job, strings only. Not for secrets: Nexus shows them with the job")),
+			mcp.WithString("profile", mcp.Description("One of the instance's job_profiles (default: the first)")),
+			mcp.WithBoolean("large", mcp.Description("Use the profile's larger size")),
+			mcp.WithString("spawn_attempt_id", mcp.Description("The worker's FLOW_SPAWN_ATTEMPT_ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, policy.CapWorkItemTransition, deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			var env map[string]string
+			if v, ok := req.GetArguments()["env"]; ok {
+				raw, err := json.Marshal(v)
+				if err == nil {
+					err = json.Unmarshal(raw, &env)
+				}
+				if err != nil {
+					return mcp.NewToolResultError("env must be an object of strings"), nil
+				}
+			}
+			commands, err := req.RequireStringSlice("commands")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			j, err := deps.Svc.RunWorkerJob(ctx, workflow.WorkerJobRequest{
+				WorkItemID: id, CallerIDs: callerIDs(ctx), SpawnAttemptID: req.GetString("spawn_attempt_id", ""),
+				Commit: req.GetString("commit", ""), Branch: req.GetString("branch", ""), Commands: commands, Env: env,
+				Profile: req.GetString("profile", ""), Large: req.GetBool("large", false),
+			})
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(workerJobToResponse(j))
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("list_worker_jobs",
+			mcp.WithDescription("List the Nexus jobs a work item's workers ran, oldest first."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := mayRead(ctx, id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			jobs, err := deps.Svc.ListWorkerJobs(ctx, id)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(workerJobsToResponse(jobs))
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("get_worker_job",
+			mcp.WithDescription("Get a job of a work item's worker: state, error and artifacts. To wait minutes for a job, use flow jobs wait instead."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
+			mcp.WithNumber("wait_seconds", mcp.Description("Answer when the job has ended, or after this many seconds (at most 10)")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := mayRead(ctx, id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			wait := min(max(req.GetInt("wait_seconds", 0), 0), int(mcpJobMaxWait/time.Second))
+			j, err := deps.Svc.GetWorkerJob(ctx, id, req.GetString("job_id", ""), time.Duration(wait)*time.Second)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(workerJobToResponse(j))
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("get_worker_job_log",
+			mcp.WithDescription("Read the end of the log of a job of a work item's worker, also while it runs. Returns {text, truncated}."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
+			mcp.WithString("step", mcp.Description("Step name or number from 1 (default: the running or latest step)")),
+			mcp.WithNumber("tail", mcp.Description("Number of lines (default 200)")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := mayRead(ctx, id); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			tail := req.GetInt("tail", 200)
+			if tail < 1 {
+				return mcp.NewToolResultError("tail must be at least 1"), nil
+			}
+			l, err := deps.Svc.WorkerJobLog(ctx, id, req.GetString("job_id", ""), req.GetString("step", ""), tail)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonResult(l)
+		},
+	)
+}

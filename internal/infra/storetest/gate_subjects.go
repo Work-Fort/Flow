@@ -176,6 +176,9 @@ func (n *sinkNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus
 func (n *sinkNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return nil, domain.ErrNotFound
 }
+func (*sinkNexus) StepLog(context.Context, string, string, int) (*domain.NexusStepLog, error) {
+	return nil, domain.ErrNotFound
+}
 func (n *sinkNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
 
 type gateEnv struct {
