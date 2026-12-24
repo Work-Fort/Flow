@@ -44,7 +44,8 @@ Flow can run one ephemeral worker per work item. `--worker-runtime` (`FLOW_WORKE
 
 With `local`, each worker gets a container `workfort-adjutant-<work item>`, a workspace volume
 `workfort-ws-<work item>`, and its own service keys. Flow mints the keys at spawn, copies them to
-`/run/workfort/keys/<service>` (mode `0400`) before the container starts, and revokes them at teardown.
+`/run/workfort/keys/<service>` before the container starts, and revokes them at teardown. The files have mode `0400`, or
+`0444` if the image starts as root (see [Runner data](#runner-data)).
 
 | Setting | Purpose |
 |---------|---------|
@@ -549,7 +550,7 @@ Responses, logs and audit events never contain the key.
 - **Deleting** is refused for the default while there are others, and while an instance or open work item names the
   provider. Renaming is refused while one uses the old name.
 - **Delivery.** The worker gets its own provider's key and certificates as files in `/run/workfort/provider` (mode
-  `0400`). Its environment only holds the paths.
+  `0400`, or `0444` if the image [starts as root](#runner-data)). Its environment only holds the paths.
 - **Models on this machine.** Enter `localhost` as usual. The worker reaches the host as `host.docker.internal`,
   which Flow adds to the container. Podman needs version 4.7 or later for this.
 - **Storage.** Keys are stored in plaintext, because workers need them. The file mode and backup advice in the next
@@ -843,9 +844,14 @@ was created by an older Flow gets the volumes, empty, when its container is crea
 - **Labels:** `dev.workfort.local=1`, `dev.workfort.agent=<agent ID>` and `dev.workfort.runner-data=1`. Flow does not
   remove the volumes. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
 - **The agent's user** is the image's user. If the image starts as root, as Adjutant's `v0.110.0` does, it is
-  `1000:1000`, the user that such an image runs its tools as. Flow then also gives the key files below `/run/workfort` and
-  the sign-in volumes to `1000:1000`, for workers and provider tests as well, and nothing to root. If the image's user is a
-  name and not a number, Flow leaves the owner of `/state` as the image has it.
+  `1000:1000`, the user that such an image runs its tools as. Flow then also gives the sign-in volumes to `1000:1000`, for
+  workers and provider tests as well. If the image's user is a name and not a number, Flow leaves the owner of `/state` as
+  the image has it.
+- **Secrets below `/run/workfort`** (service keys, provider, network and model files) belong to the image's user, with
+  mode `0400` in `0700` folders. If the image starts as root, they belong to `0:0` instead, with mode `0444` in `0755`
+  folders, for workers and provider tests as well: the runner (`999`) and the tools (`1000`) can both read them, and
+  neither can change them. Every process in such a container can read them. Containers that exist keep the owners and modes
+  they were created with.
 - **Sign-in providers** mount their volume and the agent's session volumes inside `/state`, as for workers.
 - **Changing accounts.** `adjutant-acp` cleans up its copies itself. `adjutant-native` does not, so when an agent moves to
   a ChatGPT account or an API key, Flow removes `/state/claude/.credentials.json` and

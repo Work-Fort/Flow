@@ -137,7 +137,7 @@ func (d *Driver) CreateSignInVolume(ctx context.Context, providerID string, si d
 }
 
 func (d *Driver) ownSignInVolume(ctx context.Context, si domain.WorkerSignIn) error {
-	uid, gid, err := d.imageUser(ctx, d.cfg.Image)
+	user, err := d.imageUser(ctx, d.cfg.Image)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (d *Driver) ownSignInVolume(ctx context.Context, si domain.WorkerSignIn) er
 	if err != nil {
 		return fmt.Errorf("create container to prepare sign-in volume: %w", err)
 	}
-	if err := d.copyArchive(ctx, id, nil, []string{si.Mount}, uid, gid); err != nil {
+	if err := d.copyArchive(ctx, id, nil, []string{si.Mount}, user); err != nil {
 		return fmt.Errorf("prepare sign-in volume: %w", err)
 	}
 	return nil

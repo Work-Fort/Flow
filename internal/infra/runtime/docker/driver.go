@@ -141,7 +141,7 @@ func New(cfg Config) (*Driver, error) {
 		}
 		seen[m.Service()] = true
 	}
-	// Parent directories of secrets become 0700 and worker-owned, which must
+	// Parent directories of secrets get a new owner and mode, which must
 	// not happen to directories the image relies on.
 	if err := checkSecretPath(cfg.ModelCredentialsPath); err != nil {
 		return nil, fmt.Errorf("model credentials: %w", err)
@@ -360,7 +360,7 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 			return "", fmt.Errorf("read model credentials: %w", err)
 		}
 	}
-	uid, gid, err := d.imageUser(ctx, image)
+	user, err := d.imageUser(ctx, image)
 	if err != nil {
 		return "", err
 	}
@@ -407,19 +407,19 @@ func (d *Driver) launch(ctx context.Context, spec domain.WorkerSpec, image strin
 	if modelCredentials != nil {
 		secrets = append(secrets, secretFile{path: d.cfg.ModelCredentialsPath, data: modelCredentials})
 	}
-	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), ownedDirs, uid, gid); err != nil {
+	if err = d.startContainer(ctx, id, append(secrets, specSecrets(spec)...), ownedDirs, user); err != nil {
 		return "", d.accountError(spec.Account, err)
 	}
 	return id, nil
 }
 
 // copyArchive copies secrets into a created container and gives the volumes
-// mounted at ownedDirs to uid:gid.
-func (d *Driver) copyArchive(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, uid, gid int) error {
+// mounted at ownedDirs to user. See secretArchive for the owners and modes.
+func (d *Driver) copyArchive(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, user imageUser) error {
 	if len(secrets) == 0 && len(ownedDirs) == 0 {
 		return nil
 	}
-	archive, err := secretArchive(secrets, ownedDirs, uid, gid)
+	archive, err := secretArchive(secrets, ownedDirs, user)
 	if err != nil {
 		return fmt.Errorf("build secret archive: %w", err)
 	}
@@ -431,8 +431,8 @@ func (d *Driver) copyArchive(ctx context.Context, id string, secrets []secretFil
 
 // startContainer copies secrets into a created container, gives it the volumes
 // at ownedDirs, and starts it.
-func (d *Driver) startContainer(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, uid, gid int) error {
-	if err := d.copyArchive(ctx, id, secrets, ownedDirs, uid, gid); err != nil {
+func (d *Driver) startContainer(ctx context.Context, id string, secrets []secretFile, ownedDirs []string, user imageUser) error {
+	if err := d.copyArchive(ctx, id, secrets, ownedDirs, user); err != nil {
 		return err
 	}
 	if err := d.engine.post(ctx, "/containers/"+id+"/start", nil, nil, nil); err != nil {
@@ -560,51 +560,60 @@ func (d *Driver) checkCapacity(ctx context.Context, workItemID string) error {
 
 // The users of an agent image that starts as root (see Adjutant's
 // docs/deployment.md). The runner needs root only to become a user of its own:
-// tools run as toolUID, which must own every file that they read. The runner
-// does so too, until it runs as runnerUID.
+// tools run as toolUID, and so does the runner until it runs as runnerUID. The
+// two share no group. Both read the secrets, see secretArchive.
 const (
 	toolUID, toolGID     = 1000, 1000
 	runnerUID, runnerGID = 999, 999
 )
 
-// imageUser returns the numeric user that the files for the image's tools and
-// agent must belong to: the user the image runs as, or toolUID if that is root.
-func (d *Driver) imageUser(ctx context.Context, image string) (uid, gid int, err error) {
+// imageUser is the numeric user that the files for an image's tools and agent
+// must belong to: the user the image runs as, or toolUID if that is root.
+type imageUser struct {
+	uid, gid int
+	// startsAsRoot is set when the image runs as root, so that its runner and
+	// its tools may be different users.
+	startsAsRoot bool
+}
+
+// imageUser asks the engine for the user of an image.
+func (d *Driver) imageUser(ctx context.Context, image string) (imageUser, error) {
 	var info struct {
 		Config struct {
 			User string `json:"User"`
 		} `json:"Config"`
 	}
 	if err := d.engine.get(ctx, "/images/"+image+"/json", nil, &info); err != nil {
-		return 0, 0, fmt.Errorf("inspect worker image %s: %w", image, err)
+		return imageUser{}, fmt.Errorf("inspect worker image %s: %w", image, err)
 	}
-	uid, gid, ok := parseImageUser(info.Config.User)
+	user, ok := parseImageUser(info.Config.User)
 	if !ok {
 		log.Warn("worker image user is not numeric; its secret files will belong to root", "image", image, "user", info.Config.User)
 	}
-	return uid, gid, nil
+	return user, nil
 }
 
 // parseImageUser parses an image's "uid" or "uid:gid" user. Root, which is also
 // what an unset user means, gives toolUID:toolGID. Any other name is 0; ok is
 // false when a name had to be dropped.
-func parseImageUser(user string) (uid, gid int, ok bool) {
+func parseImageUser(user string) (parsed imageUser, ok bool) {
+	root := imageUser{uid: toolUID, gid: toolGID, startsAsRoot: true}
 	u, g, hasGroup := strings.Cut(strings.TrimSpace(user), ":")
 	if u == "" || u == "root" {
-		return toolUID, toolGID, true
+		return root, true
 	}
 	id, err := strconv.ParseUint(u, 10, 31)
 	if err != nil {
-		return 0, 0, false
+		return imageUser{}, false
 	}
 	if id == 0 {
-		return toolUID, toolGID, true
+		return root, true
 	}
 	if !hasGroup {
-		return int(id), 0, true
+		return imageUser{uid: int(id)}, true
 	}
 	group, err := strconv.ParseUint(g, 10, 31)
-	return int(id), int(group), err == nil
+	return imageUser{uid: int(id), gid: int(group)}, err == nil
 }
 
 // TeardownWorker removes a work item's container and workspace volume and
