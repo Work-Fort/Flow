@@ -830,9 +830,10 @@ Until an Adjutant release switches to its own user, the second volume stays empt
 the runner copies what it needs from `/state` once; files that are already in the new folder win. An agent whose container
 was created by an older Flow gets the volumes, empty, when its container is created again.
 
-- **Treat both volumes as secrets.** On an Antigravity or Claude account from Hive, the one at `/state` holds a copy of the account's
-  sign-in: the complete one for Antigravity, one without the refresh token for Claude. An agent that signed in by itself
-  has its only sign-in there. Do not mount the volumes elsewhere, share them, or put them in an unencrypted backup.
+- **Treat both volumes as secrets.** On an Antigravity or Claude account from Hive, the one at `/state` holds a copy of
+  the account's sign-in: the complete one for Antigravity, one without the refresh token for Claude. An agent that signed
+  in by itself has its only sign-in there. Do not mount the volumes elsewhere, share them, or put them in an unencrypted
+  backup.
 - **Each agent has its own.** They are never shares, and no wake spec can name them.
 - **Labels:** `dev.workfort.local=1`, `dev.workfort.agent=<agent ID>` and `dev.workfort.runner-data=1`. Flow does not
   remove the volumes. To find them all: `docker volume ls --filter label=dev.workfort.runner-data=1`.
