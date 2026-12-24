@@ -406,9 +406,14 @@ func (s *Service) signInWaitOver(ctx context.Context, q *domain.QueuedSpawn, cfg
 	return false
 }
 
-// agentChoices is workerChoices for a persistent agent.
-func (s *Service) agentChoices(ctx context.Context, agentID string, ws *domain.AgentWakeSpec) ([]domain.AgentContainerSpec, error) {
+// agentChoices is workerChoices for a persistent agent. If the agent has a
+// container that is only stopped, Flow's own provider does not stand in for
+// accounts that Hive could not be asked for: that would replace the container.
+func (s *Service) agentChoices(ctx context.Context, agentID string, ws *domain.AgentWakeSpec, stopped bool) ([]domain.AgentContainerSpec, error) {
 	accounts, err := s.hiveAccounts(ctx, agentID, "")
+	if stopped && err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, &accountsUnknownError{err}
+	}
 	if err != nil || len(accounts.usable) == 0 {
 		reason := withoutAccounts(agentID, err)
 		p, err := s.defaultAgentProvider(ctx)

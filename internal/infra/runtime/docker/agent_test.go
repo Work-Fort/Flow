@@ -62,7 +62,7 @@ func TestCreateAgent(t *testing.T) {
 	if c == nil || c.status != "running" {
 		t.Fatalf("container = %+v", c)
 	}
-	if want := map[string]string{labelLocal: "1", labelAgent: "onboarding"}; !mapsEqual(c.body.Labels, want) {
+	if want := map[string]string{labelLocal: "1", labelAgent: "onboarding", labelFingerprint: c.body.Labels[labelFingerprint]}; !mapsEqual(c.body.Labels, want) || len(want[labelFingerprint]) != 64 {
 		t.Errorf("labels = %v", c.body.Labels)
 	}
 	checkLimitedRights(t, c)

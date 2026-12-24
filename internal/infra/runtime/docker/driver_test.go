@@ -79,6 +79,10 @@ type fakeEngine struct {
 	// is the exit code of a container that runs rm.
 	files  map[string]map[string]bool
 	rmExit int
+	// imageID is what testImage stands for. layer is the tar of /state of
+	// containers without a volume there.
+	imageID string
+	layer   []byte
 }
 
 // volumeFile returns the volume that c has at file, and file's path in it.
@@ -228,7 +232,7 @@ func (f *fakeEngine) handler() http.Handler {
 			notFound(w)
 			return
 		}
-		reply(w, 200, map[string]any{"Config": map[string]string{"User": f.imageUser}})
+		reply(w, 200, map[string]any{"Id": f.imageID, "Config": map[string]string{"User": f.imageUser}})
 	})
 	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
 		var b createVolumeBody
@@ -309,7 +313,11 @@ func (f *fakeEngine) handler() http.Handler {
 		reply(w, 201, map[string]string{"Id": c.id})
 	})
 	mux.HandleFunc("GET /containers/{ref}/json", withContainer(func(w http.ResponseWriter, _ *http.Request, _ string, c *fakeContainer) {
-		reply(w, 200, map[string]any{"Id": c.id, "Config": map[string]any{"Labels": c.body.Labels}, "State": map[string]any{
+		mounts := []map[string]string{}
+		for _, m := range c.body.HostConfig.Mounts {
+			mounts = append(mounts, map[string]string{"Type": m.Type, "Name": m.Source, "Destination": m.Target})
+		}
+		reply(w, 200, map[string]any{"Id": c.id, "Mounts": mounts, "Config": map[string]any{"Labels": c.body.Labels}, "State": map[string]any{
 			"Status": c.status, "Running": c.status == "running", "ExitCode": 3,
 			"StartedAt": "2026-12-15T01:02:03.5Z", "FinishedAt": "0001-01-01T00:00:00Z",
 		}})
@@ -332,6 +340,13 @@ func (f *fakeEngine) handler() http.Handler {
 				f.putFile(vol, rel)
 			}
 		}
+	}))
+	mux.HandleFunc("GET /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, _ *fakeContainer) {
+		if f.layer == nil || r.URL.Query().Get("path") != runnerDataMount {
+			notFound(w)
+			return
+		}
+		_, _ = w.Write(f.layer)
 	}))
 	mux.HandleFunc("HEAD /containers/{ref}/archive", withContainer(func(w http.ResponseWriter, r *http.Request, _ string, c *fakeContainer) {
 		if vol, rel := c.volumeFile(r.URL.Query().Get("path")); f.files[vol][rel] {
@@ -374,7 +389,11 @@ func (f *fakeEngine) handler() http.Handler {
 		f.logs = append(f.logs, f.stopLog...)
 		w.WriteHeader(204)
 	}))
-	mux.HandleFunc("DELETE /containers/{ref}", withContainer(func(w http.ResponseWriter, _ *http.Request, name string, _ *fakeContainer) {
+	mux.HandleFunc("DELETE /containers/{ref}", withContainer(func(w http.ResponseWriter, r *http.Request, name string, c *fakeContainer) {
+		if c.status == "running" && r.URL.Query().Get("force") != "1" {
+			reply(w, 409, map[string]string{"message": "container is running"})
+			return
+		}
 		delete(f.containers, name)
 		w.WriteHeader(204)
 	}))

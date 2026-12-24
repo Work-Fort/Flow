@@ -31,6 +31,10 @@ type agentContainer struct {
 	Config struct {
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
+	Mounts []struct {
+		Name        string `json:"Name"`
+		Destination string `json:"Destination"`
+	} `json:"Mounts"`
 }
 
 func (c agentContainer) worker() bool {

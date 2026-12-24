@@ -709,8 +709,9 @@ looks in the other folder. The daemon refuses to start when both name the same f
 - **File access.** The folders and tokens must be readable for the worker image's user, also with rootless Podman's user
   mapping. On hosts with SELinux, the folder needs a label that containers share: mount it into the keeper with `:z`, not
   `:Z`. Flow does not change owners, modes or labels.
-- **Persistent agents** keep the account they were created with. If its sign-in is rejected later, the engine restarts
-  the container according to its restart policy.
+- **Persistent agents** keep their account while they run. If its sign-in is rejected, the engine restarts the container
+  according to its restart policy. After a stop, the next start [chooses again](#persistent-agents): if that gives another
+  account, the container is replaced.
 
 #### Company proxy and certificates
 
@@ -832,9 +833,19 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
     `ADJUTANT_*_BIN`, `ADJUTANT_STATE_DIR`, `ADJUTANT_CLAUDE_CONFIG_DIR`, `ADJUTANT_GEMINI_DIR`,
     `ADJUTANT_COPILOT_CONFIG_DIR`, `ADJUTANT_AGENT_NAME`, `GIT_CONFIG_*`, `GIT_SSH*`, `GIT_SSL_*` and
     similar. The daemon's own worker env can still set them.
-- **Stopping and restarting.** A stopped container keeps its keys and volumes, and the next wake starts it as it was.
-  Remove it with the engine to have the next wake create it again from the current wake spec. The volumes stay, so the
-  agent keeps its workspace and its runner data.
+- **Stopping and restarting.** A stopped container keeps its keys and volumes, and the next start uses it again if it is
+  up to date.
+- **Outdated containers are replaced.** The label `dev.workfort.agent-fingerprint` is a hash of what a container was
+  created from: the image and its ID, the account or the provider with its generation, the wake spec and Flow's own
+  worker settings. It covers no contents of secret files, so a new company proxy or certificate alone does not count as a
+  change. If a start finds the container stopped and the fingerprint different or missing, Flow removes the container and
+  creates it again with new keys. The volumes stay, so the agent keeps its workspace and its runner data.
+  - A running container is never replaced. The answer is `already_running`; stop the agent and start it again.
+  - Before it removes anything, Flow checks the wake spec, the volumes, that the new image is on the host, and that the
+    account is signed in. If a check fails, the old container stays, stopped, and the answer says why. If the new container
+    fails after that, the next start with a wake spec creates it.
+  - Without a wake spec, or while Hive cannot be asked for it or for the accounts, the container starts as it is.
+  - Containers without Flow's labels are never removed.
 
 ##### Runner data
 
@@ -848,8 +859,9 @@ the data outlives the container, for example when the agent moves to a new image
 | `workfort-agent-<agent ID>-runner-private` | `/var/lib/adjutant/state` | `999:999`, `0700` | the runner's data once the runner has a user of its own (`999`), out of reach of the agent's tools |
 
 Until an Adjutant release switches to its own user, the second volume stays empty. On the first start after the switch,
-the runner copies what it needs from `/state` once; files that are already in the new folder win. An agent whose container
-was created by an older Flow gets the volumes, empty, when its container is created again.
+the runner copies what it needs from `/state` once; files that are already in the new folder win. If an older Flow created
+the agent's container without these volumes, Flow copies `/state` to the first one before it replaces the container, except
+for copies of an account's sign-in. If you remove such a container yourself, the volumes start empty.
 
 - **Treat both volumes as secrets.** On an Antigravity or Claude account from Hive, the one at `/state` holds a copy of
   the account's sign-in: the complete one for Antigravity, one without the refresh token for Claude. An agent that signed

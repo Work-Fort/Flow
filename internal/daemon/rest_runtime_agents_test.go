@@ -37,6 +37,17 @@ type agentRuntimeLauncher struct {
 	result  *domain.WakeAgentResult // answer of CreateAgent, if set
 }
 
+func (l *agentRuntimeLauncher) AgentContainerState(_ context.Context, agentID string) (domain.AgentContainerState, error) {
+	running, ok := l.running[agentID]
+	switch {
+	case !ok:
+		return domain.AgentContainerNone, nil
+	case running:
+		return domain.AgentContainerRunning, nil
+	}
+	return domain.AgentContainerStopped, nil
+}
+
 func (l *agentRuntimeLauncher) WakeAgent(_ context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	running, ok := l.running[req.AgentID]
 	switch {

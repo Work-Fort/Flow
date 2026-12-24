@@ -87,15 +87,22 @@ func (d *Driver) checkAgentSpec(spec domain.AgentContainerSpec) error {
 // CreateAgent implements domain.AgentRuntime. It creates workfort-agent-<id>
 // with the agent's volumes and freshly minted keys, labelled
 // dev.workfort.agent=<id> and never dev.workfort.wi, and starts it. An existing
-// container of the agent is started instead. Anything the call created, other
-// than volumes, is rolled back on failure. The worker cap does not apply.
+// container of the agent is started instead, unless it is stopped and was
+// created from something else: then it is replaced. Anything the call created,
+// other than volumes, is rolled back on failure. The worker cap does not apply.
 func (d *Driver) CreateAgent(ctx context.Context, spec domain.AgentContainerSpec) (domain.WakeAgentResult, error) {
-	return d.createAgent(ctx, spec, func(ctx context.Context) (string, error) { return d.launchAgent(ctx, spec, nil) })
+	choose := func(context.Context) ([]domain.AgentContainerSpec, error) {
+		return []domain.AgentContainerSpec{spec}, nil
+	}
+	return d.createAgent(ctx, spec, choose, func(ctx context.Context, _ agentChooser) (string, error) { return d.launchAgent(ctx, spec, nil) })
 }
 
-// createAgent starts the existing container of spec's agent, or else prepares
-// its volumes and calls launch.
-func (d *Driver) createAgent(ctx context.Context, spec domain.AgentContainerSpec, launch func(context.Context) (string, error)) (domain.WakeAgentResult, error) {
+// createAgent starts the existing container of spec's agent if it is running or
+// up to date, or else prepares the agent's volumes, removes the outdated
+// container and calls launch. choose is what launch gets, or what it answered if
+// it was needed to look at the existing container. That is before any key is
+// minted, but the agent still has the existing container's.
+func (d *Driver) createAgent(ctx context.Context, spec domain.AgentContainerSpec, choose agentChooser, launch func(context.Context, agentChooser) (string, error)) (domain.WakeAgentResult, error) {
 	if err := d.checkAgentSpec(spec); err != nil {
 		return domain.WakeAgentResult{}, err
 	}
@@ -106,8 +113,26 @@ func (d *Driver) createAgent(ctx context.Context, spec domain.AgentContainerSpec
 	case <-ctx.Done():
 		return domain.WakeAgentResult{}, ctx.Err()
 	}
-	if res, err := d.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: spec.AgentID}); err != nil || res.Status != domain.WakeStatusNotWakeable {
-		return res, err
+	old, err := d.findAgentContainer(ctx, spec.AgentID)
+	if err != nil {
+		return domain.WakeAgentResult{}, err
+	}
+	var next []domain.AgentContainerSpec
+	if old != nil {
+		current := old.State.Running || !old.flowAgent(spec.AgentID)
+		if !current {
+			specs, err := choose(ctx)
+			if err != nil {
+				return domain.WakeAgentResult{}, err
+			}
+			if next, current, err = d.nextAgentSpecs(ctx, old, spec, specs); err != nil {
+				return domain.WakeAgentResult{}, err
+			}
+		}
+		if current {
+			return d.WakeAgent(ctx, domain.WakeAgentRequest{AgentID: spec.AgentID})
+		}
+		choose = func(context.Context) ([]domain.AgentContainerSpec, error) { return next, nil }
 	}
 	if spec.RootSize != "" || spec.IdleTimeoutSec > 0 || spec.MaxDurationSec > 0 {
 		log.Warn("local agent runtime does not enforce root_size, max_idle_minutes or max_duration_minutes", "agent", spec.AgentID)
@@ -115,11 +140,19 @@ func (d *Driver) createAgent(ctx context.Context, spec domain.AgentContainerSpec
 	if err := d.prepareAgentVolumes(ctx, spec); err != nil {
 		return domain.WakeAgentResult{}, err
 	}
+	if old != nil {
+		if err := d.removeStaleAgent(ctx, old, next[0]); err != nil {
+			return domain.WakeAgentResult{}, err
+		}
+	}
 	// Best effort, as for workers: a service may not know the identity yet.
 	if err := d.revokeKeysOf(ctx, spec.AgentID); err != nil {
 		log.Debug("revoke stale agent keys before create", "agent", spec.AgentID, "err", err)
 	}
-	id, err := launch(ctx)
+	id, err := launch(ctx, choose)
+	if err != nil && old != nil {
+		err = fmt.Errorf("the outdated container of agent %s was removed, but the new one did not start; the next start creates it again: %w", spec.AgentID, err)
+	}
 	if err != nil {
 		return domain.WakeAgentResult{}, err
 	}
@@ -245,30 +278,20 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 			return "", fmt.Errorf("read model credentials: %w", err)
 		}
 	}
-	user, err := d.imageUser(ctx, spec.Image)
+	imageID, user, err := d.inspectImage(ctx, spec.Image)
 	if err != nil {
 		return "", err
 	}
-
-	labels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
-	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount},
-		{Type: "volume", Source: runnerDataVolume(spec.AgentID), Target: runnerDataMount},
-		{Type: "volume", Source: runnerStateVolume(spec.AgentID), Target: runnerStateMount}}
-	if d.cfg.ToolsVolume != "" {
-		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
-	}
-	if spec.SecretsVolume != "" {
-		mounts = append(mounts, mount{Type: "volume", Source: spec.SecretsVolume, Target: agentSecretsMount, ReadOnly: spec.SecretsReadOnly})
-	}
-	for _, s := range spec.Shares {
-		mounts = append(mounts, mount{Type: "volume", Source: s, Target: path.Join(agentSharesRoot, s)})
+	fingerprint, err := d.agentFingerprint(spec, imageID)
+	if err != nil {
+		return "", err
 	}
 	ownedDirs := runnerDataDirs(user.uid)
 	if si := spec.SignIn; si != nil {
 		if err = d.createVolume(ctx, si.Volume, signInVolumeLabels(spec.AgentProviderID)); err != nil {
 			return "", fmt.Errorf("sign-in volume: %w", err)
 		}
-		siMounts, isolated, dirs := signInMounts(si, agentSessionPrefix(spec.AgentID))
+		_, isolated, dirs := signInMounts(si, agentSessionPrefix(spec.AgentID))
 		sessionLabels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID, labelSession: "1"}
 		for _, v := range isolated {
 			if err = d.createVolume(ctx, v, sessionLabels); err != nil {
@@ -276,17 +299,10 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 			}
 		}
 		// After the runner's, which some of them are inside.
-		mounts, ownedDirs = append(mounts, siMounts...), append(ownedDirs, dirs...)
+		ownedDirs = append(ownedDirs, dirs...)
 	}
-
-	if spec.Account != nil {
-		mounts = append(mounts, d.accountMount(spec.Account))
-		labels[labelCandidate] = spec.Account.CandidateID
-	}
-
-	base := domain.WorkerSpec{HostGateway: spec.HostGateway, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
-	body := d.baseBody(base, spec.Image, d.workerEnv(spec.Env), mounts, labels)
-	body.HostConfig.RestartPolicy = &restartPolicy{Name: spec.RestartPolicy}
+	body := d.agentBody(spec)
+	body.Labels[labelFingerprint] = fingerprint
 
 	undo = append(undo, func(ctx context.Context) error { return d.forceRemove(ctx, name) })
 	id, err := d.createContainer(ctx, name, body)
@@ -321,8 +337,39 @@ func (d *Driver) launchAgent(ctx context.Context, spec domain.AgentContainerSpec
 	return id, nil
 }
 
+// agentBody is the engine's request for the agent's container, without its
+// fingerprint. It must follow from spec and the driver's settings alone.
+func (d *Driver) agentBody(spec domain.AgentContainerSpec) createContainerBody {
+	labels := map[string]string{labelLocal: "1", labelAgent: spec.AgentID}
+	mounts := []mount{{Type: "volume", Source: spec.StateVolume, Target: workspaceMount},
+		{Type: "volume", Source: runnerDataVolume(spec.AgentID), Target: runnerDataMount},
+		{Type: "volume", Source: runnerStateVolume(spec.AgentID), Target: runnerStateMount}}
+	if d.cfg.ToolsVolume != "" {
+		mounts = append(mounts, mount{Type: "volume", Source: d.cfg.ToolsVolume, Target: d.cfg.ToolsMount, ReadOnly: true})
+	}
+	if spec.SecretsVolume != "" {
+		mounts = append(mounts, mount{Type: "volume", Source: spec.SecretsVolume, Target: agentSecretsMount, ReadOnly: spec.SecretsReadOnly})
+	}
+	for _, s := range spec.Shares {
+		mounts = append(mounts, mount{Type: "volume", Source: s, Target: path.Join(agentSharesRoot, s)})
+	}
+	if spec.SignIn != nil {
+		// After the runner's, which some of them are inside.
+		signIn, _, _ := signInMounts(spec.SignIn, agentSessionPrefix(spec.AgentID))
+		mounts = append(mounts, signIn...)
+	}
+	if spec.Account != nil {
+		mounts = append(mounts, d.accountMount(spec.Account))
+		labels[labelCandidate] = spec.Account.CandidateID
+	}
+	base := domain.WorkerSpec{HostGateway: spec.HostGateway, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
+	body := d.baseBody(base, spec.Image, d.workerEnv(spec.Env), mounts, labels)
+	body.HostConfig.RestartPolicy = &restartPolicy{Name: spec.RestartPolicy}
+	return body
+}
+
 // StopAgent implements domain.AgentRuntime. The container, its keys and its
-// volumes stay, so the next wake starts it as it was.
+// volumes stay, so that the next start needs no new ones if nothing changed.
 func (d *Driver) StopAgent(ctx context.Context, agentID string) error {
 	if !workItemIDRe.MatchString(agentID) {
 		return nil // no container can have this name

@@ -22,6 +22,20 @@ type fakeAgentRuntime struct {
 	wakeErr   error
 }
 
+func (r *fakeAgentRuntime) AgentContainerState(_ context.Context, agentID string) (domain.AgentContainerState, error) {
+	if r.wakeErr != nil {
+		return "", r.wakeErr
+	}
+	running, ok := r.running[agentID]
+	switch {
+	case !ok:
+		return domain.AgentContainerNone, nil
+	case running:
+		return domain.AgentContainerRunning, nil
+	}
+	return domain.AgentContainerStopped, nil
+}
+
 func (r *fakeAgentRuntime) WakeAgent(_ context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	if r.wakeErr != nil {
 		return domain.WakeAgentResult{}, r.wakeErr
