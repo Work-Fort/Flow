@@ -11,8 +11,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -26,6 +31,68 @@ const offlineMentionEvent = "offline_mention"
 // maxErrorDetail bounds the error body quoted from a refused stream.
 const maxErrorDetail = 512
 
+// wakeParseWarnEvery is the shortest time between two warnings about wake
+// events that Flow can't parse.
+const wakeParseWarnEvery = 10 * time.Minute
+
+// wakeParseWarner logs wake events that Flow can't parse, at most once per
+// wakeParseWarnEvery so that a changed event format does not flood the log.
+type wakeParseWarner struct {
+	mu         sync.Mutex
+	last       time.Time
+	suppressed int
+}
+
+// warn never logs the event's data: it holds the message body.
+func (w *wakeParseWarner) warn(event string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := time.Now()
+	if !w.last.IsZero() && now.Sub(w.last) < wakeParseWarnEvery {
+		w.suppressed++
+		return
+	}
+	log.Warn("sharkfin wake stream: skipped an event that can't be parsed", "event", event, "err", err, "suppressed", w.suppressed)
+	w.last, w.suppressed = now, 0
+}
+
+// flexInt64 is an integer that Sharkfin sends as a JSON number or as a string
+// holding one (#workfort#2019).
+type flexInt64 int64
+
+func (n *flexInt64) UnmarshalJSON(b []byte) error {
+	raw := string(b)
+	if raw == "null" {
+		return nil
+	}
+	if len(raw) >= 2 && raw[0] == '"' {
+		raw = raw[1 : len(raw)-1]
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		// encoding/json adds the field's name to this error type.
+		return &json.UnmarshalTypeError{Value: "non-integer value", Type: reflect.TypeFor[int64]()}
+	}
+	*n = flexInt64(v)
+	return nil
+}
+
+// parseOfflineMention decodes the data of an offline_mention event.
+func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
+	// The outer fields take precedence over the embedded ones.
+	var wire struct {
+		domain.OfflineMentionEvent
+		Seq       flexInt64 `json:"seq"`
+		MessageID flexInt64 `json:"message_id"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return domain.OfflineMentionEvent{}, err
+	}
+	ev := wire.OfflineMentionEvent
+	ev.Seq, ev.MessageID = int64(wire.Seq), int64(wire.MessageID)
+	return ev, nil
+}
+
 // AddReaction adds emoji as a reaction to message seq of channel.
 func (a *Adapter) AddReaction(ctx context.Context, channel string, seq int64, emoji string) error {
 	path := "/api/v1/channels/" + url.PathEscape(channel) + "/messages/" + strconv.FormatInt(seq, 10) + "/reactions"
@@ -37,7 +104,7 @@ func (a *Adapter) AddReaction(ctx context.Context, channel string, seq int64, em
 
 // StreamWakeEvents follows Sharkfin's wake event stream and calls onEvent for
 // every offline_mention event, until ctx ends, the stream ends or onEvent
-// returns an error. It always returns a non-nil error; a refused stream (401
+// returns an error. An event that can't be parsed is logged and skipped. It always returns a non-nil error; a refused stream (401
 // or 403, e.g. a closed wake policy) wraps domain.ErrPermissionDenied.
 func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error {
 	c := &a.client
@@ -71,9 +138,10 @@ func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.Offl
 		if event != offlineMentionEvent {
 			return nil
 		}
-		var ev domain.OfflineMentionEvent
-		if err := json.Unmarshal(data, &ev); err != nil {
-			return nil //nolint:nilerr // a malformed frame must not end the stream
+		ev, err := parseOfflineMention(data)
+		if err != nil {
+			a.wakeParse.warn(event, err)
+			return nil // a malformed frame must not end the stream
 		}
 		if ev.Event == "" {
 			ev.Event = event

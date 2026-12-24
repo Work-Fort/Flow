@@ -26,6 +26,8 @@ type Adapter struct {
 	client restClient
 	// onPostFailed: see OnPostFailed.
 	onPostFailed func()
+	// wakeParse outlives a single stream, so reconnects don't reset its limit.
+	wakeParse wakeParseWarner
 }
 
 // OnPostFailed calls fn whenever a message, notice or question could not be
