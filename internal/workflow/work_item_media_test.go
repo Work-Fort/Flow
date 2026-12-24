@@ -253,6 +253,24 @@ func TestBodyMentions(t *testing.T) {
 	}
 }
 
+func TestBodyMentionsSkipsScopesAndCode(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{"uses @workfort/auth now", nil},
+		{"ask `@flow` or ``x @hive y``", nil},
+		{"see\n```sh\nnpm i @scope\n@flow\n```\nthen @combine", []string{"combine"}},
+		{"~~~\n@flow\n~~~", nil},
+		{"hi @flow, and @nexus/x", []string{"flow"}},
+		{"unclosed ` @flow", []string{"flow"}},
+	} {
+		if got := bodyMentions(tc.body); !slices.Equal(got, tc.want) {
+			t.Errorf("bodyMentions(%q) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
+}
+
 func TestGateCardClosedWhenDecidedInFlow(t *testing.T) {
 	ctx := context.Background()
 	f := newGateCardFixture(t)
