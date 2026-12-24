@@ -33,8 +33,9 @@ instances:
 Rules are set through `flow config apply` (`pkg/config`), or the REST API:
 `rules` and `accepts_items_from` on `POST /v1/instances` and
 `PATCH /v1/instances/{id}` (omitted: unchanged; a list, even empty, replaces
-them). `GET /v1/instances/{id}/rule-runs` lists the latest runs.
-Without `work_item:read`, their `event_id`, `error` and `item_ids` are left out.
+them). `GET /v1/instances/{id}/rule-runs` (`flow instances rule-runs list`)
+lists the latest runs. Without `work_item:read`, their `event_id`, `error`,
+`warnings` and `item_ids` are left out. See [Retry a run](#retry-a-run).
 
 ## Triggers
 
@@ -279,6 +280,9 @@ instead.
   found" or a refused transition are not retried). A failed run posts one
   notice to the instance's channel, mentioning its `notify_mentions`, and is
   audited as `rule_run_failed`; a successful one as `rule_run_succeeded`.
+  When a chat post failed, the reason has Sharkfin's HTTP status and error text.
+- **Warnings:** a `memory_review` whose ready posts partly fail still succeeds.
+  The run lists the posts that failed in `warnings`, and Flow posts one notice.
 - **No loops:** events caused by a rule's actions carry the run. A rule never
   fires on events its own chain caused, and chains stop at depth 3 (audited as
   `rule_skipped`).
@@ -288,6 +292,29 @@ instead.
   `transition`, `update_fields` and `link` on items of another instance, need
   that instance to list this one in `accepts_items_from`. Flow refuses rules
   whose targets don't when they are applied, and checks again when they run.
+
+## Retry a run
+
+```sh
+flow instances rule-runs list <instance>
+flow instances rule-runs retry <instance> <run-id>   # POST /v1/instances/{id}/rule-runs/{run_id}/retry
+```
+
+A run that failed, or succeeded with `warnings`, can be started again by hand,
+any number of times. It needs `instance:write` and is audited as
+`rule_run_retried`.
+
+- The run keeps its event, so items it already created are found again instead
+  of created twice. The source item and the rule are used as they are now: fix
+  the rule first, then retry.
+- Actions the run is finished with are left out, optional ones that failed
+  included. If one of them was changed in the rule, Flow refuses the retry.
+- A `memory_review` posts only the items that have no `memory_review_ready_at`.
+- Refused with 409: runs that are pending (also one cut off by a restart) or
+  succeeded without warnings, rules that are gone or disabled, instances that
+  are not active, and events whose source item is gone.
+- Runs from before this version have no saved event. Flow can retry those of
+  `schedule` and `allot.pool_reset`, from the first action, and refuses others.
 
 ## The release_hook preset
 

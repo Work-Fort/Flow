@@ -1008,6 +1008,10 @@ moment. Flow needs `team:read` in Hive for it. Each level is `blocked_by` the on
 - When the `org` item is done or skipped, Flow posts the summary: the added counts, and which reviews were skipped, are
   not finished or reported no counts.
 
+A ready post that fails doesn't stop the run: the others are still posted, the item keeps the reason in its field
+`memory_review_ready_error`, and the run succeeds with a warning per item, which Flow posts as one notice.
+`flow instances rule-runs retry <instance> <run-id>` posts the missing ones ([Retry a run](docs/rules.md#retry-a-run)).
+
 Timeouts, and ready items whose post failed, are checked by the stale sweep (`--stale-sweep-interval`). A name in `scope`
 or `summary_owner` that Hive doesn't know fails the run, which posts its failure notice.
 

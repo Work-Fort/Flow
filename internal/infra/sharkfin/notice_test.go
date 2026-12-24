@@ -12,6 +12,26 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
+// An error response keeps its status and text, without credentials.
+func TestAdapter_PostNoticeErrorText(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"$schema":"https://chat.internal.example/e.json","title":"Too Many Requests","status":429,"detail":"slow down"}`: "HTTP 429: slow down",
+		`{"error":"no key sfk_abcdef123456"}`: "HTTP 429: no key [REDACTED:sharkfin_key]",
+		" busy \n":                            "HTTP 429: busy",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(body))
+		}))
+		_, err := newTestAdapter(t, srv).PostNotice(context.Background(), domain.ChatNotice{Channel: "flow", Content: "x"})
+		srv.Close()
+		var ce *domain.ChatError
+		if !errors.As(err, &ce) || ce.Error() != want {
+			t.Errorf("%s: err = %v, want %q", body, err, want)
+		}
+	}
+}
+
 func TestAdapter_PostNotice(t *testing.T) {
 	var body map[string]any
 	status := http.StatusCreated

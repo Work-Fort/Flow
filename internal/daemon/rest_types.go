@@ -245,12 +245,15 @@ type PatchInstanceInput struct {
 
 // ruleRunResponse is one run of an instance rule.
 type ruleRunResponse struct {
+	ID        string    `json:"id"`
 	RuleKey   string    `json:"rule_key"`
 	EventID   string    `json:"event_id"`
 	Trigger   string    `json:"trigger"`
 	Status    string    `json:"status" enum:"pending,succeeded,failed"`
 	Attempts  int       `json:"attempts"`
 	Error     string    `json:"error,omitempty"`
+	Warnings  []string  `json:"warnings,omitempty" doc:"What went wrong in a run that succeeded all the same"`
+	Retries   int       `json:"retries,omitempty" doc:"How often the run was retried by hand"`
 	Depth     int       `json:"depth"`
 	ItemIDs   []string  `json:"item_ids,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -260,6 +263,11 @@ type ruleRunResponse struct {
 type ListRuleRunsInput struct {
 	ID    string `path:"id" doc:"Instance ID or key"`
 	Limit int    `query:"limit" minimum:"0" maximum:"500" doc:"Most recent runs to return (default 100)"`
+}
+
+type RetryRuleRunInput struct {
+	ID    string `path:"id" doc:"Instance ID or key"`
+	RunID string `path:"run_id" doc:"Rule run ID, as listed by list-rule-runs"`
 }
 
 type RuleRunListOutput struct {

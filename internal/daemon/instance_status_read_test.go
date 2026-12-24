@@ -49,6 +49,7 @@ func TestInstanceStatusNeedsWorkItemRead(t *testing.T) {
 		t.Fatalf("claim run: %v %v", ok, err)
 	}
 	run.Status, run.ItemIDs, run.Error = domain.RuleRunFailed, []string{"wi_s"}, "wi_s could not be moved"
+	run.Warnings = []string{"wi_s was not posted"}
 	if err := store.FinishRuleRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -124,10 +125,20 @@ func TestInstanceStatusNeedsWorkItemRead(t *testing.T) {
 		}
 		return out
 	}
-	if r := runs("both"); len(r) != 1 || len(r[0].ItemIDs) != 1 || r[0].EventID == "" || r[0].Error == "" {
+	if r := runs("both"); len(r) != 1 || len(r[0].ItemIDs) != 1 || r[0].EventID == "" || r[0].Error == "" || len(r[0].Warnings) != 1 {
 		t.Errorf("caller with both: %+v", r)
 	}
-	if r := runs("inst-only"); len(r) != 1 || r[0].RuleKey != "r" || len(r[0].ItemIDs) != 0 || r[0].EventID != "" || r[0].Error != "" {
+	retry := func(who, id string) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/instances/ins_s/rule-runs/"+id+"/retry", nil)
+		req.Header.Set("Authorization", "Bearer "+keys[who])
+		rr := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	if code := retry("both", run.ID); code != http.StatusForbidden {
+		t.Errorf("retry without instance:write = %d", code)
+	}
+	if r := runs("inst-only"); len(r) != 1 || r[0].RuleKey != "r" || len(r[0].ItemIDs) != 0 || r[0].EventID != "" || r[0].Error != "" || len(r[0].Warnings) != 0 {
 		t.Errorf("instance:read only: %+v", r)
 	}
 }

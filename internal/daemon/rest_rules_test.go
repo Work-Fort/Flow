@@ -71,6 +71,24 @@ func TestInstanceRulesREST(t *testing.T) {
 		t.Fatalf("infra items = %+v", items)
 	}
 
+	// Only a failed run, or one with warnings, can be retried.
+	f.want(f.do("writer", http.MethodPost, "/v1/instances/app/rule-runs/"+runs[0].ID+"/retry", nil, false), http.StatusConflict, "retry a good run")
+	f.want(f.do("writer", http.MethodPost, "/v1/instances/app/rule-runs/run_none/retry", nil, false), http.StatusNotFound, "retry an unknown run")
+	stored, err := f.store.GetRuleRunByID(context.Background(), instanceID(t, f, "app"), runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Status, stored.Error = domain.RuleRunFailed, "x"
+	if err := f.store.FinishRuleRun(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	rr = f.do("writer", http.MethodPost, "/v1/instances/app/rule-runs/"+runs[0].ID+"/retry", nil, false)
+	f.want(rr, http.StatusAccepted, "retry")
+	waitRules(t, f)
+	if again, err := f.store.GetRuleRunByID(context.Background(), stored.InstanceID, stored.ID); err != nil || again.Status != domain.RuleRunSucceeded || again.Retries != 1 {
+		t.Fatalf("retried run = %+v, %v", again, err)
+	}
+
 	// An empty list removes the rules.
 	rr = f.do("writer", http.MethodPatch, "/v1/instances/app", map[string]any{"rules": []any{}}, false)
 	f.want(rr, http.StatusOK, "clear rules")
