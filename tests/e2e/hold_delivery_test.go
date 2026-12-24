@@ -29,6 +29,7 @@ type holdNexus struct {
 	holds    []map[string]any
 	releases []map[string]any
 	block    chan struct{} // when set, hold calls wait on it
+	asked    chan struct{} // when set, gets a token when a hold call arrives
 	creating chan struct{} // when set, VM creates wait on it before they answer
 }
 
@@ -62,6 +63,9 @@ func (n *holdNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasSuffix(r.URL.Path, "/hold") {
 		n.vmNexus.ServeHTTP(w, r)
 		return
+	}
+	if n.asked != nil {
+		n.asked <- struct{}{}
 	}
 	if n.block != nil {
 		<-n.block
@@ -292,6 +296,57 @@ func TestHolds_PlacedBeforeVMExists(t *testing.T) {
 	}
 	expectStatus(t, env, "release", person, "POST", "/v1/holds/"+h.HoldID+"/release", map[string]any{"generation": h.Generation}, http.StatusOK)
 	eventually(t, "the Nexus release", func() bool { _, _, rel := nexus.snapshot(); return len(rel) == 1 })
+}
+
+// TestHolds_ReleasedWhileNexusAnswers: a hold released while Nexus still
+// answers its hold request is released in Nexus once the answer arrives.
+func TestHolds_ReleasedWhileNexusAnswers(t *testing.T) {
+	nexus := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}, block: make(chan struct{}), asked: make(chan struct{}, 10)}
+	srv := httptest.NewServer(nexus)
+	t.Cleanup(srv.Close)
+	answer := sync.OnceFunc(func() { close(nexus.block) })
+	t.Cleanup(answer) // or srv.Close would wait forever
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
+		harness.WithEnvExtraArgs("--worker-spawn-grace", "0s", "--github-events-interval", "0", "--hold-confirm-window", "1h"))
+	t.Cleanup(func() { env.Cleanup(t) })
+	person := env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")
+	c := harness.NewClient(env.Daemon.BaseURL(), person)
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "key": "app", "name": "App",
+		"integration_configs": []map[string]any{
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"flow-dev"}}},
+		},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "Hold me briefly"}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start")
+	nexus.workerVM(t)
+	h := decodeHold(t, expectStatus(t, env, "hold", person, "POST", "/v1/holds",
+		map[string]any{"target_kind": "worker", "target_id": "wkr_" + item.ID, "reason": "brief"}, http.StatusCreated))
+	select {
+	case <-nexus.asked:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Nexus was never asked to hold the VM")
+	}
+	expectStatus(t, env, "release", person, "POST", "/v1/holds/"+h.HoldID+"/release", map[string]any{"generation": h.Generation}, http.StatusOK)
+	if _, holds, rel := nexus.snapshot(); len(holds) != 0 || len(rel) != 0 {
+		t.Fatalf("before the answer: nexus holds = %v, releases = %v", holds, rel)
+	}
+
+	answer()
+	eventually(t, "the Nexus release", func() bool { _, _, rel := nexus.snapshot(); return len(rel) == 1 })
+	_, holds, rel := nexus.snapshot()
+	if len(holds) != 1 || holds[0]["hold_id"] != h.HoldID || rel[0]["resume"] == true || rel[0]["generation"] != float64(1) {
+		t.Fatalf("nexus holds = %v, releases = %v", holds, rel)
+	}
 }
 
 // TestHolds_PersistentRunner covers a persistent agent's runner: its

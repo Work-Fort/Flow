@@ -120,9 +120,7 @@ func (s *Service) ReleaseHold(ctx context.Context, id string, generation uint32,
 	s.holdReleased(h)
 	s.notifyHold(h)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := s.releaseNexusVM(ctx, h); err != nil {
+		if err := s.releaseNexusVM(context.Background(), h); err != nil {
 			log.Warn("hold: release nexus VM hold", "hold", h.ID, "err", err)
 		}
 	}()

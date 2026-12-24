@@ -2297,7 +2297,9 @@ Nexus VM hold webhooks (`vm.held`, `vm.paused`, `vm.released`) update the hold. 
 pause that wins before the runner confirmed leaves it `paused_unconfirmed`. A
 Nexus hold Flow hasn't seen opens a hold of origin `nexus` (actor: the Nexus
 principal). Releasing a hold releases the VM hold for that generation with no
-thaw: a paused VM is stopped, and its next start is a fresh launch. Releasing a
+thaw: a paused VM is stopped, and its next start is a fresh launch. A hold
+released while Nexus still answers its hold request is released in Nexus as soon
+as the answer arrives. Releasing a
 `nexus` hold releases it in Nexus, and the hold stays open until Nexus reports it
 released.
 
