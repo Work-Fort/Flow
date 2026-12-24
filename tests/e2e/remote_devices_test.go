@@ -15,7 +15,8 @@ import (
 )
 
 // deviceNexus is a fake Nexus that records the VM create bodies and answers
-// a VM create that asks for remote_devices with status, or with a lease.
+// a VM create that asks for remote_devices with status, or leases the VM a
+// device, which only the device list shows.
 type deviceNexus struct {
 	mu     sync.Mutex
 	status int // 0: lease the device
@@ -34,6 +35,10 @@ func (n *deviceNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && isDrive:
 		reply(map[string]string{"id": "id-" + ref, "name": ref})
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/remote-devices":
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"devices": []map[string]any{{"id": "rdev_1", "kind": "adb", "serial": "R5CT", "label": "Pixel 5",
+			"lease": map[string]any{"lease_id": "lse_e2e", "device_id": "rdev_1", "vm_id": "vm"}}}})
 	case r.Method == http.MethodGet, r.Method == http.MethodDelete:
 		http.Error(w, "not found", http.StatusNotFound)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/vms":
@@ -44,12 +49,7 @@ func (n *deviceNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "remote device refused", n.status)
 			return
 		}
-		answer := map[string]any{"id": "vm"}
-		if _, asked := b["remote_devices"]; asked {
-			answer["remote_devices"] = []map[string]any{{"id": "rdev_1", "kind": "adb", "serial": "R5CT", "label": "Pixel 5",
-				"lease": map[string]any{"lease_id": "lse_e2e"}}}
-		}
-		reply(answer)
+		reply(map[string]any{"id": "vm"})
 	default:
 		reply(map[string]string{"id": "x"})
 	}
