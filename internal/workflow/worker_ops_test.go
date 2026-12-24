@@ -457,6 +457,68 @@ func TestWorkerStop_SuppressesSilentDeathNotices(t *testing.T) {
 	}
 }
 
+func TestWorkerStop_ShowsWhoAndWhen(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := &livenessFixture{workerFixture: newWorkerFixtureOn(t, store, `{}`, `{"combine_repo":"flow"}`, false), l: newInspectingLauncher(), chat: &recordingChat{}}
+		f.svc = f.newService()
+		ctx := context.Background()
+		// views returns the worker as inspect and as list show it.
+		views := func() []WorkerInfo {
+			t.Helper()
+			info, err := f.svc.InspectItemWorker(ctx, "wi_wk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := f.svc.ListWorkers(ctx, ListWorkersFilter{InstanceID: "ins_wk"})
+			if err != nil || len(list) != 1 {
+				t.Fatalf("list = %+v, %v", list, err)
+			}
+			return append(list, *info)
+		}
+		wantNotStopped := func(when string) {
+			t.Helper()
+			for _, w := range views() {
+				b, err := json.Marshal(w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if w.OperatorStopped || strings.Contains(string(b), `"stopped_by"`) || strings.Contains(string(b), `"stopped_at"`) {
+					t.Fatalf("%s: %s", when, b)
+				}
+			}
+		}
+		stop := func(actor string) {
+			t.Helper()
+			if _, err := f.svc.StopItemWorker(ctx, "wi_wk", actor); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: "ins_wk", EventType: string(domain.AuditEventWorkerStopped)})
+			if err != nil || len(evs) == 0 {
+				t.Fatalf("events = %v, %v", evs, err)
+			}
+			at := evs[len(evs)-1].OccurredAt
+			for _, w := range views() {
+				if !w.OperatorStopped || w.StoppedBy != actor || w.StoppedAt == nil || !w.StoppedAt.Equal(at) {
+					t.Fatalf("stopped by %s at %s: %+v", actor, at, w)
+				}
+			}
+		}
+
+		f.transition(t, "trn_df_start")
+		wantNotStopped("running")
+		stop("alice")
+		time.Sleep(2 * time.Millisecond) // the stores order events by time
+		stop("voidable-lead")            // the latest stop counts
+		if _, err := f.svc.RestartItemWorker(ctx, "wi_wk", "alice"); err != nil {
+			t.Fatal(err)
+		}
+		wantNotStopped("started again")
+		f.l.kill("wi_wk", 3, "")
+		f.svc.SweepWorkerLiveness(ctx)
+		wantNotStopped("crashed")
+	})
+}
+
 func TestWorkerRestart_StartsNewGeneration(t *testing.T) {
 	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
 	ctx := context.Background()

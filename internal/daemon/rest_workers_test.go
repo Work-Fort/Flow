@@ -184,7 +184,7 @@ func TestWorkerRoutes_ControlNeedsInstanceWrite(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.State != "stopped" || !info.OperatorStopped {
+	if info.State != "stopped" || !info.OperatorStopped || info.StoppedBy != "bob" || info.StoppedAt == nil {
 		t.Fatalf("after stop: %+v", info)
 	}
 	if rec := e.do(t, "bob", http.MethodPost, "/v1/items/wi_nope/worker/stop"); rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {

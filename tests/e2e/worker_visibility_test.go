@@ -139,6 +139,8 @@ type workerView struct {
 	CrashLogAvailable bool   `json:"crash_log_available"`
 	CrashLogSavedAt   string `json:"crash_log_saved_at"`
 	OperatorStopped   bool   `json:"operator_stopped"`
+	StoppedBy         string `json:"stopped_by"`
+	StoppedAt         string `json:"stopped_at"`
 	SavedLog          *struct {
 		Available   bool   `json:"available"`
 		WorkerEnded string `json:"worker_ended"`
@@ -224,11 +226,17 @@ func TestWorkerVisibility_SilentDeathRestartStop(t *testing.T) {
 		t.Fatalf("restart: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker restarted", func() bool { return inspect().State == "running" })
+	if w := inspect(); w.StoppedBy != "" || w.StoppedAt != "" {
+		t.Fatalf("running worker stopped by %q at %q", w.StoppedBy, w.StoppedAt)
+	}
 	nexus.with(func() { nexus.logs, nexus.stopLog = "working\n", []string{"stopping\n", "summary\n"} })
 	if status, body, err := c.PostJSON("/v1/items/"+item.ID+"/worker/stop", nil, nil); err != nil || status != http.StatusOK {
 		t.Fatalf("stop: status=%d body=%s err=%v", status, body, err)
 	}
 	eventually(t, "worker stopped", func() bool { w := inspect(); return w.State == "stopped" && w.OperatorStopped })
+	if w := inspect(); w.StoppedBy != "dev" || w.StoppedAt == "" {
+		t.Fatalf("stopped by %q at %q", w.StoppedBy, w.StoppedAt)
+	}
 	// The stopped worker's log replaced the crash log, with what it printed while
 	// it was stopping, although Flow restarts before it removes the worker.
 	env.Daemon.Restart(t)

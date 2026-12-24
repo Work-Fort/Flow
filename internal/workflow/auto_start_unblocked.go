@@ -211,7 +211,7 @@ func (s *Service) hasWorker(ctx context.Context, cfg runtimeInstanceConfig, item
 	if h == nil {
 		h = &workerHistory{}
 	}
-	if h.stoppedSinceSpawn {
+	if h.stopped != nil {
 		return false, nil // a restart first removes what is left of it
 	}
 	if s.workers.inspector == nil {

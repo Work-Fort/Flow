@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -163,6 +164,48 @@ func TestCLI_ItemsWorker(t *testing.T) {
 	out, _, err = runCLI(t, srv.URL, tok, "items", "worker", "stop", "wi_1", "--json")
 	if err != nil || !strings.Contains(out, `"action": "stop"`) {
 		t.Fatalf("stop --json = %q, %v", out, err)
+	}
+}
+
+func TestCLI_WorkerStoppedBy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra      map[string]any
+		list       string
+		inspect    []string
+		notInspect string
+	}{
+		"named": {extra: map[string]any{"stopped_by": "voidable-lead", "stopped_at": "2026-12-15T10:25:00Z"},
+			list: "stopped by voidable-lead at 2026-12-15T10:25:00Z", inspect: []string{"STOPPED_BY", "voidable-lead", "STOPPED_AT", "2026-12-15T10:25:00Z"}},
+		"older daemon": {list: "stopped by operator", inspect: []string{"OPERATOR_STOPPED"}, notInspect: "STOPPED_BY"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			worker := map[string]any{"work_item_id": "wi_1", "state": "stopped", "operator_stopped": true}
+			maps.Copy(worker, tc.extra)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/workers" {
+					_ = json.NewEncoder(w).Encode([]any{worker})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(worker)
+			}))
+			t.Cleanup(srv.Close)
+			tok := filepath.Join(t.TempDir(), "tok")
+			if err := os.WriteFile(tok, []byte("t\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, _, err := runCLI(t, srv.URL, tok, "workers", "list"); err != nil || !strings.Contains(out, tc.list) {
+				t.Fatalf("list = %q, %v", out, err)
+			}
+			out, _, err := runCLI(t, srv.URL, tok, "items", "worker", "inspect", "wi_1")
+			if err != nil || tc.notInspect != "" && strings.Contains(out, tc.notInspect) {
+				t.Fatalf("inspect = %q, %v", out, err)
+			}
+			for _, want := range tc.inspect {
+				if !strings.Contains(out, want) {
+					t.Errorf("inspect output lacks %q:\n%s", want, out)
+				}
+			}
+		})
 	}
 }
 
