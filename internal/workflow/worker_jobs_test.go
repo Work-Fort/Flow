@@ -86,7 +86,7 @@ func TestWorkerJob_Submits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j.JobID != "flow-wi_abc123-1" || !j.WorkerRun || j.Commit != jobTip || j.State != "pending" {
+	if j.JobID != "flow-wi_abc123-1" || !j.WorkerRun || j.Commit != jobTip || j.State != "pending" || j.Profile != "app-test" {
 		t.Fatalf("job = %+v", j)
 	}
 	doc := f.nexus.submitted[0]
@@ -107,8 +107,8 @@ func TestWorkerJob_Submits(t *testing.T) {
 	} {
 		req := f.jobRequest()
 		change(&req)
-		if _, err := f.svc.RunWorkerJob(context.Background(), req); err != nil {
-			t.Fatal(err)
+		if j, err := f.svc.RunWorkerJob(context.Background(), req); err != nil || j.Profile != want {
+			t.Fatalf("job = %+v, %v", j, err)
 		}
 		last, _ := f.nexus.submitted[len(f.nexus.submitted)-1]["build"].(map[string]any)
 		if last["profile"] != want {
@@ -141,6 +141,7 @@ func TestWorkerJob_Refuses(t *testing.T) {
 		"too long a script":   {func(r *WorkerJobRequest) { r.Commands = []string{strings.Repeat("x", 2400)} }, domain.ErrValidation, "too long"},
 		"unknown work item":   {func(r *WorkerJobRequest) { r.WorkItemID = "wi_none" }, domain.ErrNotFound, ""},
 		"too many commands":   {func(r *WorkerJobRequest) { r.Commands = make([]string, 51) }, domain.ErrValidation, "at most 50"},
+		"too long a key":      {func(r *WorkerJobRequest) { r.IdempotencyKey = strings.Repeat("k", 201) }, domain.ErrValidation, "idempotency_key"},
 		"NUL in the variable": {func(r *WorkerJobRequest) { r.Env = map[string]string{"A": "x\x00"} }, domain.ErrValidation, "NUL"},
 	} {
 		req := f.jobRequest()
@@ -169,6 +170,94 @@ func TestWorkerJob_NexusRefuses(t *testing.T) {
 	}
 	if j := f.job(t, "flow-wi_abc123-1"); j.State != domain.NexusJobSubmitFailed || !j.Settled || !WorkerJobEnded(j) {
 		t.Fatalf("job = %+v", j)
+	}
+}
+
+// TestWorkerJob_IdempotencyKey: repeating a request never starts a second job.
+func TestWorkerJob_IdempotencyKey(t *testing.T) {
+	f, comb := newWorkerJobFixture(t)
+	ctx := context.Background()
+	req := f.jobRequest()
+	req.IdempotencyKey = "key-1"
+
+	// Nexus gives no answer at first; the repeat asks for the same job again.
+	f.nexus.submitErr = errors.New("timeout")
+	if _, err := f.svc.RunWorkerJob(ctx, req); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Fatalf("first try: %v", err)
+	}
+	f.nexus.submitErr = nil
+	first, err := f.svc.RunWorkerJob(ctx, req)
+	if err != nil || first.JobID != "flow-wi_abc123-1" || first.State != "pending" || first.Error != "" || first.Settled {
+		t.Fatalf("second try = %+v, %v", first, err)
+	}
+
+	// Nexus took the job, but Flow never heard so.
+	if _, err := f.svc.updateNexusJob(ctx, first.JobID, func(j *domain.NexusJob) {
+		j.State, j.Error, j.Settled = domain.NexusJobSubmitFailed, "timeout", true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := f.svc.RunWorkerJob(ctx, req); err != nil || j.JobID != first.JobID || WorkerJobEnded(j) {
+		t.Fatalf("repeat of a job that Nexus has = %+v, %v", j, err)
+	}
+
+	// Also after the branch has moved on.
+	comb.tips["app:feat/x"] = strings.Repeat("b", 40)
+	if j, err := f.svc.RunWorkerJob(ctx, req); err != nil || j.JobID != first.JobID {
+		t.Fatalf("repeat after a push = %+v, %v", j, err)
+	}
+	comb.tips["app:feat/x"] = jobTip
+
+	other := req
+	other.Commands = []string{"make"}
+	if _, err := f.svc.RunWorkerJob(ctx, other); !errors.Is(err, domain.ErrAlreadyExists) || !strings.Contains(err.Error(), first.JobID) {
+		t.Fatalf("another request with the key: %v", err)
+	}
+	stranger := req
+	stranger.CallerIDs = []string{"app-lead"}
+	if _, err := f.svc.RunWorkerJob(ctx, stranger); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("the key of another caller: %v", err)
+	}
+	if n := len(f.nexus.submitted); n != 1 {
+		t.Fatalf("%d jobs submitted, want 1", n)
+	}
+
+	// Without a key, or with another one, each call is a job.
+	for i, key := range []string{"", "", "key-2"} {
+		r := f.jobRequest()
+		r.IdempotencyKey = key
+		if j, err := f.svc.RunWorkerJob(ctx, r); err != nil || j.JobID != fmt.Sprintf("flow-wi_abc123-%d", i+2) {
+			t.Fatalf("key %q = %+v, %v", key, j, err)
+		}
+	}
+}
+
+// TestWorkerJob_ConcurrentRepeats: requests with one key at the same time make
+// one job.
+func TestWorkerJob_ConcurrentRepeats(t *testing.T) {
+	f, _ := newWorkerJobFixture(t)
+	req := f.jobRequest()
+	req.IdempotencyKey = "key-1"
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() {
+			j, err := f.svc.RunWorkerJob(context.Background(), req)
+			if err == nil && j.JobID != "flow-wi_abc123-1" {
+				err = fmt.Errorf("job %s", j.JobID)
+			}
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := len(f.nexus.submitted); n != 1 {
+		t.Errorf("%d jobs submitted, want 1", n)
+	}
+	if j := f.job(t, "flow-wi_abc123-1"); j.State != "pending" {
+		t.Errorf("job = %+v", j)
 	}
 }
 

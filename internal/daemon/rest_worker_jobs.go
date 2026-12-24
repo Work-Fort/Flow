@@ -8,8 +8,12 @@ import (
 	"strconv"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -22,63 +26,53 @@ const ArtifactSHA256Header = "X-Flow-Artifact-Sha256"
 // workerJobArtifactTimeout bounds the download of one artifact.
 const workerJobArtifactTimeout = 30 * time.Minute
 
-type runWorkerJobBody struct {
-	Commands       []string          `json:"commands" minItems:"1" maxItems:"50" doc:"Shell commands, run in order in one job from the root of the checkout. The job stops at the first that fails"`
-	Commit         string            `json:"commit" doc:"Full SHA of the commit to build. It must be the tip of the branch in Combine"`
-	Branch         string            `json:"branch,omitempty" doc:"The pushed branch (default: the item's combine_branch)"`
-	Env            map[string]string `json:"env,omitempty" doc:"The job's environment besides the profile's. Not for secrets: Nexus shows it with the job"`
-	Profile        string            `json:"profile,omitempty" doc:"One of the instance's job_profiles (default: the first)"`
-	Large          bool              `json:"large,omitempty" doc:"Use the profile's larger size"`
-	SpawnAttemptID string            `json:"spawn_attempt_id,omitempty" doc:"The worker's FLOW_SPAWN_ATTEMPT_ID, which shows that it is the item's current worker"`
-}
-
-// workerJobResponse is a worker's job as REST and MCP show it.
-type workerJobResponse struct {
-	JobID      string                 `json:"job_id"`
-	WorkItemID string                 `json:"work_item_id"`
-	State      string                 `json:"state" doc:"Nexus's job state, or submitting or submit_failed"`
-	Ended      bool                   `json:"ended" doc:"Nothing runs any more"`
-	Succeeded  bool                   `json:"succeeded" doc:"Every command succeeded"`
-	Error      string                 `json:"error,omitempty"`
-	Commit     string                 `json:"commit"`
-	WebURL     string                 `json:"web_url,omitempty" doc:"The job's page in Nexus"`
-	Artifacts  []domain.NexusArtifact `json:"artifacts"`
-	CreatedAt  time.Time              `json:"created_at"`
-	UpdatedAt  time.Time              `json:"updated_at"`
-}
-
-func workerJobToResponse(j *domain.NexusJob) workerJobResponse {
-	arts := j.Artifacts
-	if arts == nil {
-		arts = []domain.NexusArtifact{}
-	}
-	return workerJobResponse{
-		JobID: j.JobID, WorkItemID: j.WorkItemID, State: j.State,
+func workerJobToProto(j *domain.NexusJob) *flowv1.WorkerJob {
+	out := &flowv1.WorkerJob{
+		JobId: j.JobID, WorkItemId: j.WorkItemID, State: j.State,
 		Ended: workflow.WorkerJobEnded(j), Succeeded: j.State == domain.NexusJobDone,
-		Error: j.Error, Commit: j.Commit, WebURL: j.WebURL, Artifacts: arts,
-		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt,
+		Error: j.Error, Commit: j.Commit, WebUrl: j.WebURL, Profile: j.Profile, ArtifactsKnown: j.ArtifactsKnown,
+		CreatedAt: timestamppb.New(j.CreatedAt), UpdatedAt: timestamppb.New(j.UpdatedAt),
 	}
-}
-
-func workerJobsToResponse(jobs []*domain.NexusJob) []workerJobResponse {
-	out := make([]workerJobResponse, 0, len(jobs))
-	for _, j := range jobs {
-		out = append(out, workerJobToResponse(j))
+	for _, a := range j.Artifacts {
+		out.Artifacts = append(out.Artifacts, &flowv1.JobArtifact{Name: a.Name, Bytes: a.Bytes, Sha256: a.SHA256})
 	}
 	return out
 }
 
+func workerJobsToProto(jobs []*domain.NexusJob) *flowv1.ListWorkerJobsResponse {
+	out := &flowv1.ListWorkerJobsResponse{}
+	for _, j := range jobs {
+		out.Jobs = append(out.Jobs, workerJobToProto(j))
+	}
+	return out
+}
+
+// workerJobRequest is req as a call of the authenticated caller for itemID.
+func workerJobRequest(ctx context.Context, itemID string, req *flowv1.RunWorkerJobRequest) workflow.WorkerJobRequest {
+	return workflow.WorkerJobRequest{
+		WorkItemID: itemID, CallerIDs: callerIDs(ctx), SpawnAttemptID: req.GetSpawnAttemptId(),
+		Commit: req.GetCommit(), Branch: req.GetBranch(), Commands: req.GetCommands(), Env: req.GetEnv(),
+		Profile: req.GetProfile(), Large: req.GetLarge(), IdempotencyKey: req.GetIdempotencyKey(),
+	}
+}
+
 type runWorkerJobInput struct {
-	ID   string `path:"id" doc:"Work item ID"`
-	Body runWorkerJobBody
+	ID      string `path:"id" doc:"Work item ID"`
+	RawBody []byte `contentType:"application/json"`
 }
 
+// workerJobOutput is a workfort.flow.v1 message as ProtoJSON.
 type workerJobOutput struct {
-	Body workerJobResponse
+	ContentType string `header:"Content-Type"`
+	Body        []byte
 }
 
-type workerJobListOutput struct {
-	Body []workerJobResponse
+func newWorkerJobOutput(m proto.Message) (*workerJobOutput, error) {
+	body, err := wire.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return &workerJobOutput{ContentType: "application/json", Body: body}, nil
 }
 
 type getWorkerJobInput struct {
@@ -108,29 +102,40 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		return requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, itemID))
 	}
 
+	responses := func(status, message string) map[string]*huma.Response {
+		return map[string]*huma.Response{status: {
+			Description: "workfort.flow.v1." + message + " as ProtoJSON: empty and false fields are left out",
+			Content:     map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: huma.TypeObject}}},
+		}}
+	}
+
 	huma.Register(api, huma.Operation{
-		OperationID:   "run-worker-job",
-		Method:        http.MethodPost,
-		Path:          "/v1/items/{id}/jobs",
-		Summary:       "Run commands as a Nexus job on a pushed commit, as the item's own worker",
-		Description:   "Only for the item's current worker. Flow submits the job with its own Nexus key; the job gets nothing of the worker's environment.",
+		OperationID: "run-worker-job",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/jobs",
+		Summary:     "Run commands as a Nexus job on a pushed commit, as the item's own worker",
+		Description: "The body is a workfort.flow.v1.RunWorkerJobRequest as ProtoJSON. Only for the item's current worker. Flow submits the job with its own Nexus key; " +
+			"the job gets nothing of the worker's environment. A request that repeats an idempotency_key returns the first one's job, or 409 if it asks for something else.",
 		Tags:          []string{"Workers"},
 		DefaultStatus: http.StatusCreated,
-		Middlewares:   huma.Middlewares{withResponseController},
+		Responses:     responses("201", "WorkerJob"),
+		// The Proto decoder checks the body.
+		SkipValidateBody: true,
+		Middlewares:      huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *runWorkerJobInput) (*workerJobOutput, error) {
 		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		extendDeadlines(ctx, workflow.WorkerJobSubmitBudget)
-		b := input.Body
-		j, err := svc.RunWorkerJob(ctx, workflow.WorkerJobRequest{
-			WorkItemID: input.ID, CallerIDs: callerIDs(ctx), SpawnAttemptID: b.SpawnAttemptID,
-			Commit: b.Commit, Branch: b.Branch, Commands: b.Commands, Env: b.Env, Profile: b.Profile, Large: b.Large,
-		})
+		var req flowv1.RunWorkerJobRequest
+		if err := wire.Unmarshal(input.RawBody, &req); err != nil {
+			return nil, huma.Error400BadRequest("request body is not a RunWorkerJobRequest: " + err.Error())
+		}
+		j, err := svc.RunWorkerJob(ctx, workerJobRequest(ctx, input.ID, &req))
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &workerJobOutput{Body: workerJobToResponse(j)}, nil
+		return newWorkerJobOutput(workerJobToProto(j))
 	})
 
 	huma.Register(api, huma.Operation{
@@ -140,7 +145,8 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		Summary:     "List the Nexus jobs the item's workers ran, oldest first",
 		Description: "The states are the last ones Flow heard of; get a job for its current one.",
 		Tags:        []string{"Workers"},
-	}, func(ctx context.Context, input *WorkerItemInput) (*workerJobListOutput, error) {
+		Responses:   responses("200", "ListWorkerJobsResponse"),
+	}, func(ctx context.Context, input *WorkerItemInput) (*workerJobOutput, error) {
 		if err := mayRead(ctx, input.ID); err != nil {
 			return nil, err
 		}
@@ -148,7 +154,7 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &workerJobListOutput{Body: workerJobsToResponse(jobs)}, nil
+		return newWorkerJobOutput(workerJobsToProto(jobs))
 	})
 
 	huma.Register(api, huma.Operation{
@@ -157,6 +163,7 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		Path:        "/v1/items/{id}/jobs/{job_id}",
 		Summary:     "Get a job of the item's worker, optionally waiting for it to end",
 		Tags:        []string{"Workers"},
+		Responses:   responses("200", "WorkerJob"),
 		Middlewares: huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *getWorkerJobInput) (*workerJobOutput, error) {
 		if err := mayRead(ctx, input.ID); err != nil {
@@ -168,7 +175,7 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &workerJobOutput{Body: workerJobToResponse(j)}, nil
+		return newWorkerJobOutput(workerJobToProto(j))
 	})
 
 	huma.Register(api, huma.Operation{

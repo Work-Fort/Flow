@@ -3,8 +3,10 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +17,10 @@ import (
 	"strings"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
 
 	flowclient "github.com/Work-Fort/Flow/pkg/client"
 )
@@ -28,9 +33,11 @@ const (
 	// maxJobReadFailures is how many times in a row reading a job may fail
 	// before the wait ends.
 	maxJobReadFailures = 5
+	// maxJobSubmits is how many times a job is submitted before giving up.
+	maxJobSubmits = 3
 )
 
-// jobRetryDelay is the pause after a failed read of a job.
+// jobRetryDelay is the pause after a failed submit or read of a job.
 var jobRetryDelay = 5 * time.Second
 
 func newJobsCmd() *cobra.Command {
@@ -77,7 +84,7 @@ func (f *jobWaitFlags) bind(cmd *cobra.Command) {
 
 func newJobsRunCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 	var (
-		req    flowclient.RunWorkerJobRequest
+		req    flowv1.RunWorkerJobRequest
 		env    []string
 		detach bool
 		wait   jobWaitFlags
@@ -110,7 +117,7 @@ background, or use --detach and "flow jobs wait".`,
 				return err
 			}
 			req.Commands = args
-			req.SpawnAttemptID = os.Getenv("FLOW_SPAWN_ATTEMPT_ID")
+			req.SpawnAttemptId = os.Getenv("FLOW_SPAWN_ATTEMPT_ID")
 			for _, kv := range env {
 				k, v, ok := strings.Cut(kv, "=")
 				if !ok {
@@ -128,15 +135,16 @@ background, or use --detach and "flow jobs wait".`,
 			if err != nil {
 				return err
 			}
-			j, err := client.RunWorkerJob(c.Context(), id, req)
+			req.IdempotencyKey = rand.Text()
+			j, err := submitJob(c, client, id, &req)
 			if err != nil {
 				return err
 			}
 			if detach {
 				if opts.JSON {
-					return writeJSONValue(c.OutOrStdout(), j)
+					return writeProtoJSON(c.OutOrStdout(), j)
 				}
-				_, err = fmt.Fprintf(c.OutOrStdout(), "%s submitted (%s)\nWait for it with: flow jobs wait %s\n", j.JobID, j.State, j.JobID)
+				_, err = fmt.Fprintf(c.OutOrStdout(), "%s submitted (%s)\nWait for it with: flow jobs wait %s\n", j.JobId, j.State, j.JobId)
 				return err
 			}
 			return waitForJob(c, opts, client, id, j, wait)
@@ -150,6 +158,25 @@ background, or use --detach and "flow jobs wait".`,
 	cmd.Flags().BoolVar(&detach, "detach", false, "Print the job's ID and don't wait")
 	wait.bind(cmd)
 	return cmd
+}
+
+// submitJob submits a job, and again when it got no answer or a server error.
+// The request's idempotency key keeps that from starting a second job.
+func submitJob(c *cobra.Command, client *flowclient.APIClient, itemID string, req *flowv1.RunWorkerJobRequest) (*flowv1.WorkerJob, error) {
+	for try := 1; ; try++ {
+		j, err := client.RunWorkerJob(c.Context(), itemID, req)
+		var apiErr *flowclient.APIError
+		if err == nil || c.Context().Err() != nil || try == maxJobSubmits ||
+			(errors.As(err, &apiErr) && apiErr.StatusCode < http.StatusInternalServerError) {
+			return j, err
+		}
+		_, _ = fmt.Fprintf(c.ErrOrStderr(), "job not submitted, trying again: %v\n", err)
+		select {
+		case <-c.Context().Done():
+			return nil, c.Context().Err()
+		case <-time.After(jobRetryDelay):
+		}
+	}
 }
 
 func gitOutput(ctx context.Context, args ...string) (string, error) {
@@ -166,7 +193,7 @@ func gitOutput(ctx context.Context, args ...string) (string, error) {
 
 // fillFromGit sets the commit and branch that were not given, and warns about
 // changes that the job will not see.
-func fillFromGit(c *cobra.Command, req *flowclient.RunWorkerJobRequest) error {
+func fillFromGit(c *cobra.Command, req *flowv1.RunWorkerJobRequest) error {
 	rev := req.Commit
 	if rev == "" {
 		rev = "HEAD"
@@ -188,12 +215,12 @@ func fillFromGit(c *cobra.Command, req *flowclient.RunWorkerJobRequest) error {
 
 // waitForJob waits for j to end, prints the end of its log and the result, and
 // returns an error unless the job succeeded.
-func waitForJob(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient, itemID string, j *flowclient.WorkerJob, f jobWaitFlags) error {
+func waitForJob(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient, itemID string, j *flowv1.WorkerJob, f jobWaitFlags) error {
 	ctx, cancel := context.WithTimeout(c.Context(), f.timeout)
 	defer cancel()
 	progress := c.ErrOrStderr()
-	_, _ = fmt.Fprintf(progress, "%s: %s\n", j.JobID, j.State)
-	id, state, failures := j.JobID, j.State, 0
+	_, _ = fmt.Fprintf(progress, "%s: %s\n", j.JobId, j.State)
+	id, state, failures := j.JobId, j.State, 0
 	// Read once more also when it ended already: its artifacts may be new.
 	for first := true; first || !j.Ended; first = false {
 		next, err := client.GetWorkerJob(ctx, itemID, id, jobPollWait)
@@ -224,7 +251,7 @@ func waitForJob(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient
 		}
 	}
 	if opts.JSON {
-		if err := writeJSONValue(c.OutOrStdout(), j); err != nil {
+		if err := writeProtoJSON(c.OutOrStdout(), j); err != nil {
 			return err
 		}
 	} else {
@@ -240,14 +267,14 @@ func waitForJob(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient
 	return jobError(j)
 }
 
-func jobError(j *flowclient.WorkerJob) error {
+func jobError(j *flowv1.WorkerJob) error {
 	switch {
 	case j.Succeeded:
 		return nil
 	case j.Error != "":
-		return fmt.Errorf("job %s %s: %s", j.JobID, j.State, j.Error)
+		return fmt.Errorf("job %s %s: %s", j.JobId, j.State, j.Error)
 	default:
-		return fmt.Errorf("job %s %s", j.JobID, j.State)
+		return fmt.Errorf("job %s %s", j.JobId, j.State)
 	}
 }
 
@@ -261,14 +288,22 @@ func printJobLog(c *cobra.Command, client *flowclient.APIClient, itemID, jobID, 
 	return err
 }
 
-func printJob(w io.Writer, j *flowclient.WorkerJob) error {
+func writeProtoJSON(w io.Writer, m proto.Message) error {
+	raw, err := wire.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return writeJSONValue(w, json.RawMessage(raw))
+}
+
+func printJob(w io.Writer, j *flowv1.WorkerJob) error {
 	tw := newTabWriter(w)
-	_, _ = fmt.Fprintf(tw, "Job:\t%s\nState:\t%s\nCommit:\t%s\n", j.JobID, j.State, j.Commit)
+	_, _ = fmt.Fprintf(tw, "Job:\t%s\nState:\t%s\nProfile:\t%s\nCommit:\t%s\n", j.JobId, j.State, j.Profile, j.Commit)
 	if j.Error != "" {
 		_, _ = fmt.Fprintf(tw, "Error:\t%s\n", j.Error)
 	}
-	if j.WebURL != "" {
-		_, _ = fmt.Fprintf(tw, "Nexus:\t%s\n", j.WebURL)
+	if j.WebUrl != "" {
+		_, _ = fmt.Fprintf(tw, "Nexus:\t%s\n", j.WebUrl)
 	}
 	for _, a := range j.Artifacts {
 		_, _ = fmt.Fprintf(tw, "Artifact:\t%s (%d bytes)\n", a.Name, a.Bytes)
@@ -295,12 +330,12 @@ func newJobsListCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return err
 			}
 			if opts.JSON {
-				return writeJSONValue(c.OutOrStdout(), jobs)
+				return writeProtoJSON(c.OutOrStdout(), jobs)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "JOB\tSTATE\tCOMMIT\tCREATED\tERROR")
-			for _, j := range jobs {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%.12s\t%s\t%s\n", j.JobID, j.State, j.Commit, j.CreatedAt.UTC().Format(time.RFC3339), oneLine(j.Error, 80))
+			_, _ = fmt.Fprintln(tw, "JOB\tSTATE\tPROFILE\tCOMMIT\tCREATED\tERROR")
+			for _, j := range jobs.GetJobs() {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%.12s\t%s\t%s\n", j.JobId, j.State, j.Profile, j.Commit, j.CreatedAt.AsTime().Format(time.RFC3339), oneLine(j.Error, 80))
 			}
 			return tw.Flush()
 		},
@@ -326,7 +361,7 @@ func newJobsGetCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return err
 			}
 			if opts.JSON {
-				return writeJSONValue(c.OutOrStdout(), j)
+				return writeProtoJSON(c.OutOrStdout(), j)
 			}
 			return printJob(c.OutOrStdout(), j)
 		},
@@ -414,7 +449,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return err
 			}
 			for _, a := range arts {
-				path, err := downloadJobArtifact(c.Context(), client, id, j.JobID, dir, a)
+				path, err := downloadJobArtifact(c.Context(), client, id, j.JobId, dir, a)
 				if err != nil {
 					return err
 				}
@@ -423,7 +458,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				}
 			}
 			if opts.JSON {
-				return writeJSONValue(c.OutOrStdout(), arts)
+				return writeProtoJSON(c.OutOrStdout(), &flowv1.WorkerJob{JobId: j.JobId, Artifacts: arts})
 			}
 			return nil
 		},
@@ -435,22 +470,22 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 }
 
 // pickArtifacts returns j's artifacts, or those called names.
-func pickArtifacts(j *flowclient.WorkerJob, names []string) ([]flowclient.WorkerJobArtifact, error) {
+func pickArtifacts(j *flowv1.WorkerJob, names []string) ([]*flowv1.JobArtifact, error) {
 	if len(j.Artifacts) == 0 {
-		return nil, fmt.Errorf("job %s has no artifacts (%s)", j.JobID, j.State)
+		return nil, fmt.Errorf("job %s has no artifacts (%s)", j.JobId, j.State)
 	}
 	if len(names) == 0 {
 		return j.Artifacts, nil
 	}
-	byName := map[string]flowclient.WorkerJobArtifact{}
+	byName := map[string]*flowv1.JobArtifact{}
 	for _, a := range j.Artifacts {
 		byName[a.Name] = a
 	}
-	var out []flowclient.WorkerJobArtifact
+	var out []*flowv1.JobArtifact
 	for _, n := range names {
 		a, ok := byName[n]
 		if !ok {
-			return nil, fmt.Errorf("job %s has no artifact %q", j.JobID, n)
+			return nil, fmt.Errorf("job %s has no artifact %q", j.JobId, n)
 		}
 		out = append(out, a)
 	}
@@ -459,7 +494,7 @@ func pickArtifacts(j *flowclient.WorkerJob, names []string) ([]flowclient.Worker
 
 // downloadJobArtifact writes a below dir. The file only gets its name once its
 // checksum is right.
-func downloadJobArtifact(ctx context.Context, client *flowclient.APIClient, itemID, jobID, dir string, a flowclient.WorkerJobArtifact) (string, error) {
+func downloadJobArtifact(ctx context.Context, client *flowclient.APIClient, itemID, jobID, dir string, a *flowv1.JobArtifact) (string, error) {
 	rel := filepath.FromSlash(a.Name)
 	if !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
 		return "", fmt.Errorf("artifact %q would be written outside %s", a.Name, dir)
@@ -483,8 +518,8 @@ func downloadJobArtifact(ctx context.Context, client *flowclient.APIClient, item
 	if err = errors.Join(err, tmp.Chmod(0o644), tmp.Close()); err != nil {
 		return "", fmt.Errorf("download %s: %w", a.Name, err)
 	}
-	if sum := hex.EncodeToString(h.Sum(nil)); n != a.Bytes || !strings.EqualFold(sum, a.SHA256) {
-		return "", fmt.Errorf("download %s: got %d bytes with sha256 %s, want %d with %s", a.Name, n, sum, a.Bytes, a.SHA256)
+	if sum := hex.EncodeToString(h.Sum(nil)); n != a.Bytes || !strings.EqualFold(sum, a.Sha256) {
+		return "", fmt.Errorf("download %s: got %d bytes with sha256 %s, want %d with %s", a.Name, n, sum, a.Bytes, a.Sha256)
 	}
 	return path, os.Rename(tmp.Name(), path)
 }

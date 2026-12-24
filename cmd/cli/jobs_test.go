@@ -23,6 +23,8 @@ type jobsServer struct {
 	*httptest.Server
 	tok      string
 	posted   map[string]any
+	keys     []string // idempotency keys of the submits
+	refuse   []int    // statuses of the next submits
 	states   []string
 	artifact string
 	badSum   bool
@@ -37,18 +39,28 @@ func newJobsServer(t *testing.T, states ...string) *jobsServer {
 		if s.badSum {
 			sum[0]++
 		}
-		return fmt.Sprintf(`{"job_id":"flow-wi_1-1","state":%q,"ended":%t,"succeeded":%t,"commit":"abc","artifacts":[{"name":%q,"bytes":%d,"sha256":%q}]}`,
+		return fmt.Sprintf(`{"job_id":"flow-wi_1-1","state":%q,"ended":%t,"succeeded":%t,"commit":"abc","profile":"web-xl","artifacts":[{"name":%q,"bytes":"%d","sha256":%q}]}`,
 			state, state == "done" || state == "failed", state == "done", s.name, len(s.artifact), hex.EncodeToString(sum[:]))
 	}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/items/wi_1/jobs":
+			s.posted = nil
 			_ = json.NewDecoder(r.Body).Decode(&s.posted)
+			key, _ := s.posted["idempotency_key"].(string)
+			delete(s.posted, "idempotency_key")
+			s.keys = append(s.keys, key)
+			if len(s.refuse) > 0 {
+				w.WriteHeader(s.refuse[0])
+				s.refuse = s.refuse[1:]
+				_, _ = io.WriteString(w, `{"detail":"refused"}`)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, job("pending"))
 		case "GET /v1/items/wi_1/jobs":
-			_, _ = io.WriteString(w, "["+job("done")+"]")
+			_, _ = io.WriteString(w, `{"jobs":[`+job("done")+"]}")
 		case "GET /v1/items/wi_1/jobs/flow-wi_1-1":
 			state := s.states[0]
 			if len(s.states) > 1 {
@@ -116,6 +128,31 @@ func TestCLI_JobsRun(t *testing.T) {
 	}
 }
 
+// TestCLI_JobsRunRetries: a submit without an answer is repeated with the same
+// key, a refused one is not, and each run has its own key.
+func TestCLI_JobsRunRetries(t *testing.T) {
+	s := newJobsServer(t, "done")
+	jobsRepo(t)
+	run := func(refuse ...int) error {
+		s.keys, s.refuse = nil, refuse
+		_, _, err := runCLI(t, s.URL, s.tok, "jobs", "run", "--detach", "true")
+		return err
+	}
+	if err := run(502, 504); err != nil || len(s.keys) != 3 || s.keys[0] == "" || s.keys[0] != s.keys[1] || s.keys[0] != s.keys[2] {
+		t.Fatalf("keys = %q, %v", s.keys, err)
+	}
+	first := s.keys[0]
+	if err := run(); err != nil || len(s.keys) != 1 || s.keys[0] == first {
+		t.Fatalf("next run: keys = %q, %v", s.keys, err)
+	}
+	if err := run(409); err == nil || len(s.keys) != 1 {
+		t.Fatalf("refused: keys = %q, %v", s.keys, err)
+	}
+	if err := run(502, 502, 502); err == nil || len(s.keys) != 3 {
+		t.Fatalf("server errors: keys = %q, %v", s.keys, err)
+	}
+}
+
 func TestCLI_JobsRunFails(t *testing.T) {
 	s := newJobsServer(t, "failed")
 	jobsRepo(t)
@@ -148,7 +185,9 @@ func TestCLI_JobsRead(t *testing.T) {
 	for _, tc := range []struct{ args, prints string }{
 		{"jobs run --detach --commit HEAD x", "flow jobs wait flow-wi_1-1"},
 		{"jobs list", "flow-wi_1-1"},
-		{"jobs get flow-wi_1-1", "done"},
+		{"jobs list --json", `"bytes": "5"`},
+		{"jobs get flow-wi_1-1", "web-xl"},
+		{"jobs get flow-wi_1-1 --json", `"succeeded": true`},
 		{"jobs logs flow-wi_1-1 --step 2 --tail 7", "log step=2&tail=7"},
 		{"jobs artifacts flow-wi_1-1 -o " + dir, "saved"},
 	} {

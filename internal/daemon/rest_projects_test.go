@@ -502,6 +502,9 @@ func (*minimalFakeStore) ListUnsettledNexusJobs(context.Context) ([]*domain.Nexu
 func (*minimalFakeStore) ListWorkerNexusJobs(context.Context, string) ([]*domain.NexusJob, error) {
 	return nil, nil
 }
+func (*minimalFakeStore) GetWorkerNexusJobByKey(context.Context, string, string) (*domain.NexusJob, error) {
+	return nil, domain.ErrNotFound
+}
 func (*minimalFakeStore) NextNexusJobSeq(context.Context, string) (int, error) { return 1, nil }
 func (*minimalFakeStore) CountNexusJobs(context.Context) (int, error)          { return 0, nil }
 func (*minimalFakeStore) RecordNexusWebhookEvent(context.Context, string, string, string) error {

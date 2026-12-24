@@ -3,77 +3,72 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 )
-
-// RunWorkerJobRequest asks Flow to run commands as a Nexus job for the
-// caller's own work item.
-type RunWorkerJobRequest struct {
-	Commands       []string          `json:"commands"`
-	Commit         string            `json:"commit"`
-	Branch         string            `json:"branch,omitempty"`
-	Env            map[string]string `json:"env,omitempty"`
-	Profile        string            `json:"profile,omitempty"`
-	Large          bool              `json:"large,omitempty"`
-	SpawnAttemptID string            `json:"spawn_attempt_id,omitempty"`
-}
-
-// WorkerJobArtifact is a file a job left.
-type WorkerJobArtifact struct {
-	Name   string `json:"name"`
-	Bytes  int64  `json:"bytes"`
-	SHA256 string `json:"sha256"`
-}
-
-// WorkerJob is a Nexus job that an item's worker ran through Flow.
-type WorkerJob struct {
-	JobID      string              `json:"job_id"`
-	WorkItemID string              `json:"work_item_id"`
-	State      string              `json:"state"`
-	Ended      bool                `json:"ended"`
-	Succeeded  bool                `json:"succeeded"`
-	Error      string              `json:"error,omitempty"`
-	Commit     string              `json:"commit"`
-	WebURL     string              `json:"web_url,omitempty"`
-	Artifacts  []WorkerJobArtifact `json:"artifacts"`
-	CreatedAt  time.Time           `json:"created_at"`
-	UpdatedAt  time.Time           `json:"updated_at"`
-}
 
 func workerJobPath(itemID, jobID, suffix string) string {
 	return itemPath(itemID, "/jobs/"+url.PathEscape(jobID)+suffix)
 }
 
-// RunWorkerJob submits a job and returns without waiting for it.
-func (c *APIClient) RunWorkerJob(ctx context.Context, itemID string, req RunWorkerJobRequest) (*WorkerJob, error) {
-	var j WorkerJob
-	if _, err := c.DoJSON(ctx, http.MethodPost, itemPath(itemID, "/jobs"), req, &j); err != nil {
+// protoCall sends in, unless it is nil, and reads the answer into out, both as
+// ProtoJSON.
+func (c *APIClient) protoCall(ctx context.Context, method, path string, in, out proto.Message) error {
+	var body any
+	if in != nil {
+		raw, err := wire.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		body = json.RawMessage(raw)
+	}
+	raw, err := c.DoJSON(ctx, method, path, body, nil)
+	if err != nil {
+		return err
+	}
+	if err := wire.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("the answer is not a %s: %w", out.ProtoReflect().Descriptor().Name(), err)
+	}
+	return nil
+}
+
+// RunWorkerJob submits a job for the caller's own work item and returns without
+// waiting for it. With an idempotency key, the call can be repeated safely.
+func (c *APIClient) RunWorkerJob(ctx context.Context, itemID string, req *flowv1.RunWorkerJobRequest) (*flowv1.WorkerJob, error) {
+	var j flowv1.WorkerJob
+	if err := c.protoCall(ctx, http.MethodPost, itemPath(itemID, "/jobs"), req, &j); err != nil {
 		return nil, err
 	}
 	return &j, nil
 }
 
 // ListWorkerJobs returns the jobs the item's workers ran, oldest first.
-func (c *APIClient) ListWorkerJobs(ctx context.Context, itemID string) ([]WorkerJob, error) {
-	var jobs []WorkerJob
-	_, err := c.DoJSON(ctx, http.MethodGet, itemPath(itemID, "/jobs"), nil, &jobs)
-	return jobs, err
+func (c *APIClient) ListWorkerJobs(ctx context.Context, itemID string) (*flowv1.ListWorkerJobsResponse, error) {
+	var res flowv1.ListWorkerJobsResponse
+	if err := c.protoCall(ctx, http.MethodGet, itemPath(itemID, "/jobs"), nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 // GetWorkerJob returns a job, once it has ended or after wait (whole seconds,
 // at most 50).
-func (c *APIClient) GetWorkerJob(ctx context.Context, itemID, jobID string, wait time.Duration) (*WorkerJob, error) {
+func (c *APIClient) GetWorkerJob(ctx context.Context, itemID, jobID string, wait time.Duration) (*flowv1.WorkerJob, error) {
 	path := workerJobPath(itemID, jobID, "")
 	if s := int(wait / time.Second); s > 0 {
 		path += "?wait_seconds=" + strconv.Itoa(s)
 	}
-	var j WorkerJob
-	if _, err := c.DoJSON(ctx, http.MethodGet, path, nil, &j); err != nil {
+	var j flowv1.WorkerJob
+	if err := c.protoCall(ctx, http.MethodGet, path, nil, &j); err != nil {
 		return nil, err
 	}
 	return &j, nil

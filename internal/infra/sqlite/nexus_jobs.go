@@ -14,7 +14,8 @@ import (
 
 const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
 	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
-	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt, owner, owner_kind, worker_run`
+	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt, owner, owner_kind, worker_run,
+	profile, idempotency_key, request_hash`
 
 func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	if !j.ArtifactsKnown {
@@ -59,10 +60,11 @@ func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 		return fmt.Errorf("create nexus job: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
 		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
-		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.Owner, j.OwnerKind, j.WorkerRun)
+		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.Owner, j.OwnerKind, j.WorkerRun,
+		j.Profile, j.IdempotencyKey, j.RequestHash)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
 	}
@@ -107,7 +109,8 @@ func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	var spec, arts, policy, receipt string
 	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
 		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
-		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt, &j.Owner, &j.OwnerKind, &j.WorkerRun); err != nil {
+		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt, &j.Owner, &j.OwnerKind, &j.WorkerRun,
+		&j.Profile, &j.IdempotencyKey, &j.RequestHash); err != nil {
 		return nil, err
 	}
 	if spec != "" {
@@ -167,6 +170,17 @@ func (s *Store) ListNexusJobsByWorkItem(ctx context.Context, workItemID string) 
 
 func (s *Store) ListWorkerNexusJobs(ctx context.Context, workItemID string) ([]*domain.NexusJob, error) {
 	return s.listNexusJobs(ctx, `work_item_id = ? AND worker_run = TRUE`, workItemID)
+}
+
+func (s *Store) GetWorkerNexusJobByKey(ctx context.Context, workItemID, key string) (*domain.NexusJob, error) {
+	jobs, err := s.listNexusJobs(ctx, `work_item_id = ? AND idempotency_key = ? AND idempotency_key <> '' AND worker_run = TRUE`, workItemID, key)
+	if err != nil {
+		return nil, err
+	}
+	if len(jobs) == 0 {
+		return nil, fmt.Errorf("%w: work item %q has no job with this idempotency key", domain.ErrNotFound, workItemID)
+	}
+	return jobs[0], nil
 }
 
 func (s *Store) NextNexusJobSeq(ctx context.Context, workItemID string) (int, error) {

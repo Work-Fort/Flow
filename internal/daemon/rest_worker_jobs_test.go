@@ -135,6 +135,9 @@ func TestWorkerJobs_REST(t *testing.T) {
 	run := func(attempt string) string {
 		return fmt.Sprintf(`{"commands":["go test ./..."],"commit":%q,"spawn_attempt_id":%q}`, workerJobTip, attempt)
 	}
+	keyed := func(command string) string {
+		return fmt.Sprintf(`{"commands":[%q],"commit":%q,"spawn_attempt_id":"spa_1","idempotency_key":"k1"}`, command, workerJobTip)
+	}
 	const jobs, job = "/v1/items/wi_1/jobs", "/v1/items/wi_1/jobs/flow-wi_1-1"
 	for _, tc := range []struct {
 		user, method, path, body string
@@ -144,14 +147,21 @@ func TestWorkerJobs_REST(t *testing.T) {
 		{"lead", "POST", jobs, run("spa_1"), 403, "own worker"},
 		{"reader", "POST", jobs, run("spa_1"), 403, "lacks"},
 		{"alpha-dev", "POST", jobs, run("spa_0"), 403, "FLOW_SPAWN_ATTEMPT_ID"},
-		{"alpha-dev", "POST", jobs, `{"commands":[],"commit":"x"}`, 422, "commands"},
-		{"alpha-dev", "POST", jobs, run("spa_1"), 201, `"state":"pending"`},
+		{"alpha-dev", "POST", jobs, `{"commands":[],"commit":"x","spawn_attempt_id":"spa_1"}`, 400, "at least one command"},
+		{"alpha-dev", "POST", jobs, `{"commands":"make"}`, 400, "RunWorkerJobRequest"},
+		{"alpha-dev", "POST", jobs, keyed("make"), 201, `"profile":"go"`},
+		{"alpha-dev", "POST", jobs, keyed("make"), 201, `"job_id":"flow-wi_1-1"`},
+		{"alpha-dev", "POST", jobs, keyed("make all"), 409, "idempotency_key"},
+		{"reader", "GET", jobs, "", 200, `{"jobs":[{"job_id":"flow-wi_1-1"`},
+		{"alpha-dev", "POST", jobs, run("spa_1"), 201, `"job_id":"flow-wi_1-2"`},
 		{"reader", "GET", jobs, "", 200, `"job_id":"flow-wi_1-1"`},
 		{"mallory", "GET", jobs, "", 403, ""},
 		{"mallory", "GET", job, "", 403, ""},
 		{"mallory", "GET", job + "/log", "", 403, ""},
 		{"mallory", "GET", job + "/artifact?name=out/a+b.html", "", 403, ""},
-		{"reader", "GET", job + "?wait_seconds=5", "", 200, `"succeeded":true`},
+		{"reader", "GET", job + "?wait_seconds=5", "", 200, `"succeeded":true,`},
+		{"reader", "GET", job, "", 200, `"artifacts":[{"name":"out/a b.html","bytes":"4","sha256":"ff"}]`},
+		{"reader", "GET", job, "", 200, `"artifacts_known":true`},
 		{"reader", "GET", job + "?wait_seconds=51", "", 422, ""},
 		{"reader", "GET", "/v1/items/wi_1/jobs/flow-wi_1-9", "", 404, ""},
 		{"reader", "GET", job + "/log?tail=7", "", 200, "flow-wi_1-1 last 7"},
@@ -194,12 +204,18 @@ func TestWorkerJobs_MCP(t *testing.T) {
 	if out, failed := call("alpha-dev", "run_worker_job", run); failed || !strings.Contains(out, "flow-wi_1-1") {
 		t.Fatalf("run = %s", out)
 	}
+	run["idempotency_key"] = "k"
+	for range 2 {
+		if out, failed := call("alpha-dev", "run_worker_job", run); failed || !strings.Contains(out, "flow-wi_1-2") {
+			t.Fatalf("run with a key = %s", out)
+		}
+	}
 	run["env"] = map[string]any{"A": 1}
 	if out, failed := call("alpha-dev", "run_worker_job", run); !failed || !strings.Contains(out, "strings") {
 		t.Fatalf("run with a number in env = %s", out)
 	}
 	job := map[string]any{"id": "wi_1", "job_id": "flow-wi_1-1", "wait_seconds": 1, "tail": 3}
-	for name, want := range map[string]string{"get_worker_job": `"succeeded": true`, "list_worker_jobs": "flow-wi_1-1", "get_worker_job_log": "last 3"} {
+	for name, want := range map[string]string{"get_worker_job": `"succeeded":true`, "list_worker_jobs": "flow-wi_1-1", "get_worker_job_log": "last 3"} {
 		if out, failed := call("reader", name, job); failed || !strings.Contains(out, want) {
 			t.Errorf("%s = %s", name, out)
 		}

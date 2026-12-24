@@ -87,6 +87,10 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": st, "error": map[bool]string{true: "step_failed"}[st == "failed"],
 			"spec": map[string]any{"build": map[string]any{"profile": "go"}}, "run": run})
 	})
+	mux.HandleFunc("GET /v1/jobs/{id}/steps/{step}/log", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "log of %s, tail %s\n", r.PathValue("step"), r.URL.Query().Get("tail"))
+	})
 	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()

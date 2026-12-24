@@ -232,6 +232,13 @@ type NexusJob struct {
 	// WorkerRun: the item's own worker asked for the job (flow jobs run). Such
 	// a job never moves the item, changes its fields or posts to chat.
 	WorkerRun bool `json:"worker_run,omitempty"`
+	// Profile is the Nexus profile a worker's job runs with.
+	Profile string `json:"profile,omitempty"`
+	// IdempotencyKey is the caller's key of the request for a worker's job,
+	// unique per item unless empty. RequestHash tells whether a request that
+	// repeats the key asks for the same job. Neither changes.
+	IdempotencyKey string `json:"-"`
+	RequestHash    string `json:"-"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`
@@ -271,6 +278,9 @@ type NexusStore interface {
 	// ListWorkerNexusJobs returns the jobs the item's worker asked for
 	// (WorkerRun), oldest first.
 	ListWorkerNexusJobs(ctx context.Context, workItemID string) ([]*NexusJob, error)
+	// GetWorkerNexusJobByKey returns the worker job of the item that was asked
+	// for with this idempotency key, or ErrNotFound.
+	GetWorkerNexusJobByKey(ctx context.Context, workItemID, key string) (*NexusJob, error)
 	// NextNexusJobSeq returns the number after the item's highest one, over
 	// the jobs of both kinds.
 	NextNexusJobSeq(ctx context.Context, workItemID string) (int, error)

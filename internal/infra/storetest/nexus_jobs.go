@@ -144,12 +144,28 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	hooks, err := s.ListNexusJobsByWorkItem(ctx, "wi_1")
 	must(err)
 	must(s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-4", WorkItemID: "wi_1", InstanceID: "ins", Seq: seq,
-		WaitStepID: "stp_build", State: domain.NexusJobSubmitting, WorkerRun: true}))
+		WaitStepID: "stp_build", State: domain.NexusJobSubmitting, WorkerRun: true,
+		Profile: "go-xl", IdempotencyKey: "key-1", RequestHash: "h1"}))
 	if after, err := s.ListNexusJobsByWorkItem(ctx, "wi_1"); err != nil || len(after) != len(hooks) {
 		t.Fatalf("transition jobs = %d, %v, want %d", len(after), err, len(hooks))
 	}
 	if runs, err := s.ListWorkerNexusJobs(ctx, "wi_1"); err != nil || len(runs) != 1 || runs[0].JobID != "flow-wi_1-4" || !runs[0].WorkerRun {
 		t.Fatalf("worker jobs = %+v, %v", runs, err)
+	}
+	// An idempotency key belongs to one job of the item; no key is no key.
+	byKey, err := s.GetWorkerNexusJobByKey(ctx, "wi_1", "key-1")
+	must(err)
+	if byKey.JobID != "flow-wi_1-4" || byKey.Profile != "go-xl" || byKey.IdempotencyKey != "key-1" || byKey.RequestHash != "h1" {
+		t.Fatalf("job by key = %+v", byKey)
+	}
+	for _, q := range [][2]string{{"wi_1", "key-2"}, {"wi_1", ""}, {"wi_none", "key-1"}} {
+		if j, err := s.GetWorkerNexusJobByKey(ctx, q[0], q[1]); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("job by key %v = %+v, %v", q, j, err)
+		}
+	}
+	if err := s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-5", WorkItemID: "wi_1", InstanceID: "ins", Seq: 5,
+		WaitStepID: "stp_build", State: domain.NexusJobSubmitting, WorkerRun: true, IdempotencyKey: "key-1"}); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Fatalf("second job with the same key: %v", err)
 	}
 	if n, err := s.NextNexusJobSeq(ctx, "wi_1"); err != nil || n != 5 {
 		t.Fatalf("number after a worker job = %d, %v", n, err)

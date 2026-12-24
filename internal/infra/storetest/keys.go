@@ -335,6 +335,10 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // 057 rule run retry, 058 worker jobs), for tests that
 // rerun migrations from before them.
 var ForgetMilestones = []string{
+	`DROP INDEX idx_nexus_jobs_idempotency_key`,
+	`ALTER TABLE nexus_jobs DROP COLUMN request_hash`,
+	`ALTER TABLE nexus_jobs DROP COLUMN idempotency_key`,
+	`ALTER TABLE nexus_jobs DROP COLUMN profile`,
 	`ALTER TABLE nexus_jobs DROP COLUMN worker_run`,
 	`DROP INDEX idx_rule_runs_id`,
 	`ALTER TABLE rule_runs DROP COLUMN state_json`,

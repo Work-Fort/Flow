@@ -1224,8 +1224,16 @@ flow jobs list | get <job-id> | logs <job-id> | artifacts <job-id> -o DIR
   commands and variables with the job and shows them, so **they must not hold secrets**.
 - These jobs never move the item, change its fields or post to chat. They share the item's job numbers
   (`flow-<item>-<n>`) and are audited like other jobs, with `worker_run: true`.
+- **Repeating a request:** a request may carry an `idempotency_key` (at most 200 bytes). The same key with the same
+  request on the same item returns the first one's job instead of starting another, and asks Nexus again for a job that
+  it did not confirm. The same key with a different request is refused (409). `flow jobs run` makes a key for each run and
+  tries up to 3 times when it gets no answer or a server error.
+- A job shows the `profile` it runs with (the larger one with `--large`), and `artifacts_known` once Flow has read its
+  artifacts: until then an ended job may have some that are not listed.
 - REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50), `/log`
   and `/artifact?name=` below it. MCP: `run_worker_job`, `list_worker_jobs`, `get_worker_job`, `get_worker_job_log`.
+  Bodies are `workfort.flow.v1` messages as ProtoJSON (`RunWorkerJobRequest`, `WorkerJob`, `ListWorkerJobsResponse`), so
+  empty and `false` fields are left out; the log is text and an artifact is the file itself.
 
 The instance's `runtime` config lists the Nexus build profiles its workers may use. The first is the default. An entry
 is a name, or an object that also names the profile that is its larger size (`--large`). Without `job_profiles`, workers

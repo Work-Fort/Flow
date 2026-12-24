@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/Work-Fort/Flow/internal/policy"
-	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // mcpJobMaxWait keeps a waiting tool call well below the server's write
@@ -33,6 +33,7 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("profile", mcp.Description("One of the instance's job_profiles (default: the first)")),
 			mcp.WithBoolean("large", mcp.Description("Use the profile's larger size")),
 			mcp.WithString("spawn_attempt_id", mcp.Description("The worker's FLOW_SPAWN_ATTEMPT_ID")),
+			mcp.WithString("idempotency_key", mcp.Description("A key of your own for this job. Repeat the call with the same key and arguments when it got no answer: it returns the job instead of starting another")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
@@ -53,15 +54,15 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			j, err := deps.Svc.RunWorkerJob(ctx, workflow.WorkerJobRequest{
-				WorkItemID: id, CallerIDs: callerIDs(ctx), SpawnAttemptID: req.GetString("spawn_attempt_id", ""),
-				Commit: req.GetString("commit", ""), Branch: req.GetString("branch", ""), Commands: commands, Env: env,
+			j, err := deps.Svc.RunWorkerJob(ctx, workerJobRequest(ctx, id, &flowv1.RunWorkerJobRequest{
+				Commands: commands, Commit: req.GetString("commit", ""), Branch: req.GetString("branch", ""), Env: env,
 				Profile: req.GetString("profile", ""), Large: req.GetBool("large", false),
-			})
+				SpawnAttemptId: req.GetString("spawn_attempt_id", ""), IdempotencyKey: req.GetString("idempotency_key", ""),
+			}))
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			return jsonResult(workerJobToResponse(j))
+			return protoResult(workerJobToProto(j))
 		},
 	)
 	s.AddTool(
@@ -78,7 +79,7 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			return jsonResult(workerJobsToResponse(jobs))
+			return protoResult(workerJobsToProto(jobs))
 		},
 	)
 	s.AddTool(
@@ -98,7 +99,7 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			return jsonResult(workerJobToResponse(j))
+			return protoResult(workerJobToProto(j))
 		},
 	)
 	s.AddTool(

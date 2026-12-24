@@ -12,4 +12,7 @@
 //	go test ./internal/protocheck -update
 //
 // and check that the diff only removes lines.
+//
+// A route that answers with text or a file has no JSON to type. It goes in
+// nonJSONRoutes in the test, never in untyped.txt.
 package protocheck

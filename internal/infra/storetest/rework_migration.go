@@ -79,10 +79,11 @@ func RunReworkMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain
 		exec(`ALTER TABLE rule_runs DROP COLUMN warnings_json`)
 		exec(`ALTER TABLE rule_runs DROP COLUMN id`)
 		exec(`ALTER TABLE worker_teardowns DROP COLUMN save_work`) // 056
+		exec(`DROP INDEX idx_nexus_jobs_idempotency_key`)          // 058
 		for _, c := range []string{"steps DROP COLUMN approval_subject_json", "nexus_jobs DROP COLUMN commit_sha", "nexus_jobs DROP COLUMN sink_receipt",
 			"approvals DROP COLUMN approver_kind", "approvals DROP COLUMN approver_principal", "approvals DROP COLUMN subject_id", "approvals DROP COLUMN subject_digest", // 048
 			"nexus_jobs DROP COLUMN owner", "nexus_jobs DROP COLUMN owner_kind", "transition_history DROP COLUMN principal", "transition_history DROP COLUMN principal_kind", // 055
-			"nexus_jobs DROP COLUMN worker_run"} { // 058
+			"nexus_jobs DROP COLUMN worker_run", "nexus_jobs DROP COLUMN profile", "nexus_jobs DROP COLUMN idempotency_key", "nexus_jobs DROP COLUMN request_hash"} { // 058
 			exec(`ALTER TABLE ` + c)
 		}
 	}

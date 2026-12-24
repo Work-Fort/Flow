@@ -51,6 +51,16 @@ var notServices = []string{
 	"cmd/mcpbridge/", // forwards MCP to Flow
 }
 
+// nonJSONRoutes are the operations that answer with text or a file instead of
+// JSON, so there is nothing to type (Proto's docs/service-calls.md, "None: not
+// JSON"). Each must return a huma.StreamResponse; its request is still checked.
+var nonJSONRoutes = []string{
+	"get-worker-job-artifact", // the file
+	"get-worker-job-log",      // text/plain
+	"sample-stream",           // testdata/sample
+	"sample-not-a-stream",
+}
+
 const allowlistHead = `# Flow routes and service calls whose bodies have no Proto type yet.
 # See doc.go. Lines are only ever removed; a call that occurs twice in a
 # function is listed twice.
@@ -100,6 +110,8 @@ func TestScan(t *testing.T) {
 		"client internal/protocheck/testdata/sample.Client.Get struct",
 		"client internal/protocheck/testdata/sample.Client.Post map[string]string",
 		"route POST /plain",
+		"route sample-not-a-stream response",
+		"route unlisted-stream response",
 		"route untyped-op request",
 		"route untyped-op response",
 	}
@@ -279,7 +291,11 @@ func (s *scanner) route(in ast.Decl, call *ast.CallExpr) {
 		if !bodyTyped(sig.Params().At(1).Type(), s.pkg, reads) {
 			s.add(call, "route %s request", id)
 		}
-		if !bodyTyped(sig.Results().At(0).Type(), s.pkg, writes) {
+		out := sig.Results().At(0).Type()
+		if slices.Contains(nonJSONRoutes, id) && isStream(out) {
+			return
+		}
+		if !bodyTyped(out, s.pkg, writes) {
 			s.add(call, "route %s response", id)
 		}
 	case isFunc(o, humaPath, "Get", "Post", "Put", "Patch", "Delete", "Head", "AutoRegister"):
@@ -293,6 +309,12 @@ func (s *scanner) route(in ast.Decl, call *ast.CallExpr) {
 			s.add(call, "route %s", pattern)
 		}
 	}
+}
+
+// isStream reports whether the Huma output t is a huma.StreamResponse.
+func isStream(t types.Type) bool {
+	n, ok := types.Unalias(deref(t)).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == humaPath && n.Obj().Name() == "StreamResponse"
 }
 
 // bodyTyped reports whether the Huma input or output p has no body, or a

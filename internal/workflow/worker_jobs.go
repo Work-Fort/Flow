@@ -4,8 +4,10 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -46,6 +50,7 @@ const (
 	jobScriptParamSize = 200
 
 	maxWorkerJobCommands = 50
+	maxWorkerJobKey      = 200
 )
 
 // jobSignal wakes everyone who waits for a worker job to change.
@@ -203,6 +208,19 @@ type WorkerJobRequest struct {
 	// Large asks for its larger size.
 	Profile string
 	Large   bool
+	// IdempotencyKey, if any, makes a repeat of the same request return the
+	// first one's job instead of starting another.
+	IdempotencyKey string
+}
+
+// hash tells requests with the same idempotency key apart.
+func (r WorkerJobRequest) hash() (string, error) {
+	b, err := json.Marshal([]any{r.SpawnAttemptID, r.Commit, r.Branch, r.Commands, r.Env, r.Profile, r.Large})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // authorizeWorkerJob checks that the caller is the item's own current worker.
@@ -270,6 +288,23 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	if s.nexus == nil {
 		return nil, fmt.Errorf("%w: Nexus is not configured (--nexus-jobs-url)", domain.ErrRuntimeUnavailable)
 	}
+	if len(req.IdempotencyKey) > maxWorkerJobKey {
+		return nil, fmt.Errorf("%w: idempotency_key: at most %d bytes", domain.ErrValidation, maxWorkerJobKey)
+	}
+	hash, err := req.hash()
+	if err != nil {
+		return nil, err
+	}
+	// Before the other checks: the branch may have moved on since.
+	if j, err := s.repeatedWorkerJob(ctx, item.ID, req.IdempotencyKey, hash); err != nil {
+		return nil, err
+	} else if j != nil {
+		if j.State == domain.NexusJobSubmitting || j.State == domain.NexusJobSubmitFailed {
+			// Nexus may or may not have the job: the first try got no answer.
+			return s.submitWorkerJob(ctx, inst, j)
+		}
+		return j, nil
+	}
 	profiles, err := jobProfiles(cfg)
 	if err != nil {
 		return nil, err
@@ -297,54 +332,74 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 		return nil, err
 	}
 
-	job, err := s.createWorkerJob(ctx, item, func(jobID string) (json.RawMessage, error) {
-		doc := map[string]any{
-			"id":     jobID,
-			"labels": map[string]string{domain.NexusLabelItem: item.ID, domain.NexusLabelInstance: item.InstanceID},
-			"build":  map[string]any{"profile": profile, "repo": path.Base(repo), "ref": commit, "params": params},
-		}
-		if owner := strings.TrimSpace(nexusInstance(inst).Owner); owner != "" {
-			doc["owner"] = owner
-		}
-		return json.Marshal(doc)
-	}, commit)
+	job, err := s.createWorkerJob(ctx, domain.NexusJob{
+		WorkItemID: item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
+		Commit: commit, Profile: profile, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
+	}, &nexusv1.SubmitJobRequest{
+		Owner:  strings.TrimSpace(nexusInstance(inst).Owner),
+		Labels: map[string]string{domain.NexusLabelItem: item.ID, domain.NexusLabelInstance: item.InstanceID},
+		Build:  &nexusv1.JobBuild{Profile: profile, Repo: path.Base(repo), Ref: commit, Params: params},
+	})
 	if err != nil {
 		return nil, err
 	}
-	return s.submitWorkerJob(ctx, inst, job, profile)
+	return s.submitWorkerJob(ctx, inst, job)
 }
 
-// createWorkerJob records a job under the item's next free number.
-func (s *Service) createWorkerJob(ctx context.Context, item *domain.WorkItem, spec func(jobID string) (json.RawMessage, error), commit string) (*domain.NexusJob, error) {
+// repeatedWorkerJob returns the job that an earlier request with the same
+// idempotency key made, or nil if there is none. hash is the request's.
+func (s *Service) repeatedWorkerJob(ctx context.Context, workItemID, key, hash string) (*domain.NexusJob, error) {
+	if key == "" {
+		return nil, nil
+	}
+	j, err := s.store.GetWorkerNexusJobByKey(ctx, workItemID, key)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if j.RequestHash != hash {
+		return nil, fmt.Errorf("%w: job %s was asked for with the same idempotency_key and a different request", domain.ErrAlreadyExists, j.JobID)
+	}
+	return j, nil
+}
+
+// createWorkerJob records job, which spec asks Nexus for, under the item's next
+// free number. It returns the job of a request with the same idempotency key
+// if that came first.
+func (s *Service) createWorkerJob(ctx context.Context, job domain.NexusJob, spec *nexusv1.SubmitJobRequest) (*domain.NexusJob, error) {
 	var err error
 	for range 5 { // another job of the item may take the number first
-		var seq int
-		if seq, err = s.store.NextNexusJobSeq(ctx, item.ID); err != nil {
+		if job.Seq, err = s.store.NextNexusJobSeq(ctx, job.WorkItemID); err != nil {
 			return nil, err
 		}
-		job := &domain.NexusJob{
-			JobID: nexusJobID(item.ID, seq), WorkItemID: item.ID, InstanceID: item.InstanceID, Seq: seq,
-			WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true, Commit: commit, State: domain.NexusJobSubmitting,
-		}
-		if job.Spec, err = spec(job.JobID); err != nil {
+		job.JobID = nexusJobID(job.WorkItemID, job.Seq)
+		spec.Id = job.JobID
+		if job.Spec, err = wire.Marshal(spec); err != nil {
 			return nil, err
 		}
-		if err = s.store.CreateNexusJob(ctx, job); err == nil {
-			return job, nil
+		if err = s.store.CreateNexusJob(ctx, &job); err == nil {
+			return &job, nil
 		}
 		if !errors.Is(err, domain.ErrAlreadyExists) {
 			return nil, err
+		}
+		if j, kerr := s.repeatedWorkerJob(ctx, job.WorkItemID, job.IdempotencyKey, job.RequestHash); j != nil || kerr != nil {
+			return j, kerr
 		}
 	}
 	return nil, err
 }
 
-func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInstance, job *domain.NexusJob, profile string) (*domain.NexusJob, error) {
+// submitWorkerJob asks Nexus for the job. Nexus takes an ID only once, so
+// asking again never starts a second job.
+func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInstance, job *domain.NexusJob) (*domain.NexusJob, error) {
 	// A caller that goes away must not leave the record without its outcome.
 	ctx = context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
-	audit := map[string]any{"work_item_id": job.WorkItemID, "job_id": job.JobID, "worker_run": true, "profile": profile, "commit": job.Commit}
+	audit := map[string]any{"work_item_id": job.WorkItemID, "job_id": job.JobID, "worker_run": true, "profile": job.Profile, "commit": job.Commit}
 	st, err := s.nexus.client.SubmitJob(sctx, job.Spec)
 	if errors.Is(err, domain.ErrAlreadyExists) {
 		st, err = s.nexus.client.GetJob(sctx, job.JobID)
@@ -352,7 +407,9 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 	if err != nil {
 		msg := truncate(err.Error(), 600)
 		if _, uerr := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
-			j.State, j.Error, j.Settled = domain.NexusJobSubmitFailed, msg, true
+			if j.State == domain.NexusJobSubmitting || j.State == domain.NexusJobSubmitFailed { // else a repeat of the request got through
+				j.State, j.Error, j.Settled = domain.NexusJobSubmitFailed, msg, true
+			}
 		}); uerr != nil {
 			log.Warn("failed worker job not recorded", "job", job.JobID, "err", uerr)
 		}
@@ -363,7 +420,12 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 		}
 		return nil, fmt.Errorf("%w: job not submitted: %w", domain.ErrRuntimeUnavailable, err)
 	}
-	updated, err := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st, s.nexus.webBase) })
+	updated, err := s.updateNexusJob(ctx, job.JobID, func(j *domain.NexusJob) {
+		if j.State == domain.NexusJobSubmitFailed { // an earlier try
+			j.Error, j.Settled = "", false
+		}
+		applyNexusStatus(j, st, s.nexus.webBase)
+	})
 	if err != nil {
 		return nil, err
 	}
