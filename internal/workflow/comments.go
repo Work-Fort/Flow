@@ -210,12 +210,19 @@ func sameHandle(a, b string) bool {
 	return a != "" && a == b
 }
 
-// mentionPattern finds @handles in a comment body.
-var mentionPattern = regexp.MustCompile(`(?:^|[^\w@/.])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
+// mentionPattern finds @handles in a comment body. A letter, digit or mark
+// of any script, or an ellipsis (a shortened address), before the @ makes it
+// part of an email address.
+var mentionPattern = regexp.MustCompile(`(?:^|[^\p{L}\p{N}\p{M}_…@/.])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
+
+// domainPattern matches a token that ends like a domain name
+// (`users.noreply.invalid`), which is no handle.
+var domainPattern = regexp.MustCompile(`\.[A-Za-z]+$`)
 
 // bodyMentions returns the handles a body mentions, in order, once each.
 // Like Sharkfin's parser it skips npm scopes (`@workfort/auth`) and
-// anything inside inline code or fenced code blocks.
+// anything inside inline code or fenced code blocks. It also skips domains
+// and the parts of email addresses.
 func bodyMentions(body string) []string {
 	body = stripCode(body)
 	var out []string
@@ -224,7 +231,7 @@ func bodyMentions(body string) []string {
 			continue
 		}
 		h := strings.ToLower(strings.TrimRight(body[m[2]:m[3]], "._-"))
-		if h != "" && !slices.Contains(out, h) {
+		if h != "" && !domainPattern.MatchString(h) && !slices.Contains(out, h) {
 			out = append(out, h)
 		}
 	}
