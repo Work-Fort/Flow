@@ -626,9 +626,6 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := domain.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
-				if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
-				}
 				chosen = explicit
 			}
 			for i := range tmpl.Transitions {
@@ -659,6 +656,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 			if chosen != nil {
 				if err := refuseIceboxStart(tmpl, w, chosen.ToStepID); err != nil {
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+				}
+				if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				// Blocking hooks (publish_branch/open_pr) run before the

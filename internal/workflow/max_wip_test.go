@@ -219,3 +219,55 @@ func TestMaxWIP_UnblockedWaitsForRoom(t *testing.T) {
 		t.Errorf("wi_a at %s after room was made, want stp_df_in_progress", got)
 	}
 }
+
+// With a gate as the first step, a decision that would start the item at the
+// limit is recorded, and the item stays.
+func TestMaxWIP_GateAsFirstStep(t *testing.T) {
+	ctx := context.Background()
+	f := newRulesFixture(t)
+	const tpl = "tpl_gate_first"
+	if err := f.store.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: tpl, Name: "gate first", Version: 1,
+		Steps: []domain.Step{
+			{ID: "stp_g_ask", TemplateID: tpl, Key: "ask", Name: "Ask", Type: domain.StepTypeGate, Position: 0,
+				Approval: &domain.ApprovalConfig{Mode: domain.ApprovalModeAny, RequiredApprovers: 1, RejectionStepID: "stp_g_fix"}},
+			{ID: "stp_g_fix", TemplateID: tpl, Key: "fix", Name: "Fix", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_g_work", TemplateID: tpl, Key: "work", Name: "Work", Type: domain.StepTypeTask, Position: 2},
+			{ID: "stp_g_done", TemplateID: tpl, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 3},
+		},
+		Transitions: []domain.Transition{
+			{ID: "tr_g_go", TemplateID: tpl, Key: "go", Name: "Go", FromStepID: "stp_g_ask", ToStepID: "stp_g_work"},
+			{ID: "tr_g_fix", TemplateID: tpl, Key: "fix", Name: "Fix", FromStepID: "stp_g_ask", ToStepID: "stp_g_fix"},
+			{ID: "tr_g_fixed", TemplateID: tpl, Key: "fixed", Name: "Fixed", FromStepID: "stp_g_fix", ToStepID: "stp_g_done"},
+			{ID: "tr_g_end", TemplateID: tpl, Key: "end", Name: "End", FromStepID: "stp_g_work", ToStepID: "stp_g_done"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_g", TemplateID: tpl, TemplateVersion: 1, TeamID: "t", Name: "g", MaxWIP: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"wi_a", "wi_b", "wi_c", "wi_d"} {
+		if err := f.store.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins_g", Title: id, CurrentStepID: "stp_g_ask"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve := func(id, transition string) error {
+		_, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: id, AgentID: "lead", TransitionID: transition})
+		return err
+	}
+	if err := approve("wi_a", "tr_g_go"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStep(t, "wi_a", "stp_g_work")
+	_, rejected := f.svc.RejectItem(ctx, RejectRequest{WorkItemID: "wi_d", AgentID: "lead", Comment: "no"})
+	for id, err := range map[string]error{"wi_b": approve("wi_b", ""), "wi_c": approve("wi_c", "tr_g_go"), "wi_d": rejected} {
+		if !errors.Is(err, domain.ErrMaxWIP) || !IsRecordedButBlocked(err) {
+			t.Errorf("decision on %s at the limit: %v, want recorded but blocked by ErrMaxWIP", id, err)
+		}
+		f.wantStep(t, id, "stp_g_ask")
+	}
+	f.transition(t, "wi_a", "end")
+	if err := approve("wi_b", ""); err != nil {
+		t.Fatalf("approve again with room: %v", err)
+	}
+	f.wantStep(t, "wi_b", "stp_g_work")
+}
