@@ -201,9 +201,9 @@ func (r *milestoneReader) scope(ctx context.Context, scopeType domain.MilestoneS
 }
 
 // readsTeam reports whether the caller is a member of the Hive team with the
-// ID, or may read the work items of one of its projects. A project counts by
-// its ID in Hive's directory. The team_id of an instance does not count, because
-// whoever creates the instance chooses it freely.
+// ID, or may read the work items of one of its projects (see
+// directoryProject). The team_id of an instance does not count, because whoever
+// creates the instance chooses it freely.
 func (r *milestoneReader) readsTeam(ctx context.Context, teamID string) bool {
 	id, ok := flowauth.IdentityFromContext(ctx)
 	if !ok || teamID == "" {
@@ -215,8 +215,31 @@ func (r *milestoneReader) readsTeam(ctx context.Context, teamID string) bool {
 		return false
 	}
 	return isTeamMember(team, id) || slices.ContainsFunc(team.Projects, func(p domain.DirectoryProject) bool {
-		return r.authz.Authorize(ctx, policy.CapWorkItemRead, r.authz.ResolveProject(ctx, p.ID)) == nil
+		ref, ok := r.directoryProject(ctx, p)
+		return ok && r.authz.Authorize(ctx, policy.CapWorkItemRead, ref) == nil
 	})
+}
+
+// directoryProject returns the Flow project of a project in Hive's directory:
+// the one with its ID, else the one that has its name as key or name. Hive and
+// Flow give their projects IDs of their own, so mostly the name decides. A name
+// that Flow does not know still matches rules by name. It returns false if the
+// project has no name either, or the lookup fails.
+func (r *milestoneReader) directoryProject(ctx context.Context, p domain.DirectoryProject) (policy.ProjectRef, bool) {
+	if p.ID != "" {
+		found, err := r.store.GetProject(ctx, p.ID)
+		if err == nil {
+			return policy.RefOf(found), true
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return policy.ProjectRef{}, false
+		}
+	}
+	if p.Name == "" {
+		return policy.ProjectRef{}, false
+	}
+	ref, err := r.authz.ProjectFromRequest(ctx, p.Name)
+	return ref, err == nil
 }
 
 // isTeamMember reports whether id is a member of team, by its principal or its

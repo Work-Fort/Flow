@@ -53,12 +53,14 @@ func TestMilestones_TeamRead(t *testing.T) {
 		rule("planner", "*", "work_item:read"),
 		limited,
 	}}, nil)
+	// Hive gives its projects IDs of its own, so alpha counts by its name. The ID
+	// wins where it is Flow's, so tm_u has beta but not gamma. A project with
+	// neither counts for nobody.
 	setTeams := func() {
 		p.env.Hive.SetTeams(
-			harness.HiveTeam{ID: "tm_plan", Slug: "plan", Projects: []harness.HiveProject{{ID: p.project, Name: "alpha"}, {ID: alphaTwo, Name: "alpha-two"}},
+			harness.HiveTeam{ID: "tm_plan", Slug: "plan", Projects: []harness.HiveProject{{ID: "prj_0f939c19530cdd8d", Name: "alpha"}, {ID: alphaTwo, Name: "alpha-two"}},
 				Members: []harness.HivePrincipal{{Kind: "user", Principal: "id-member", Username: "someone"}, {Kind: "agent", Principal: "agt_1", Username: "plan-dev"}}},
-			// A project counts by its ID, not by its name.
-			harness.HiveTeam{ID: "tm_u", Slug: "u", Projects: []harness.HiveProject{{ID: beta, Name: "beta"}, {ID: "prj_00000000", Name: "alpha"}}},
+			harness.HiveTeam{ID: "tm_u", Slug: "u", Projects: []harness.HiveProject{{ID: beta, Name: "gamma"}, {}}},
 		)
 	}
 	setTeams()

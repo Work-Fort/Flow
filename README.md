@@ -2326,8 +2326,8 @@ or key, both exact. Without it the rule covers every instance, as before.
 team or org milestone needs `work_item:write` on `*`. Reading one needs less:
 
 - A team milestone: membership of the team in Hive's team directory, or `work_item:read` on one of the projects that
-  the directory lists for the team (matched by project ID). While Hive does not answer, only `work_item:read` on `*`
-  counts.
+  the directory lists for the team. A Hive project is the Flow project with the same ID or, if there is none, the one
+  whose key or name is the Hive project's name. While Hive does not answer, only `work_item:read` on `*` counts.
 - An org milestone: `work_item:read` on any project.
 
 The items of a milestone are always checked one by one, so each caller sees only those they may read.
