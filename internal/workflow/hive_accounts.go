@@ -409,6 +409,8 @@ func (s *Service) signInWaitOver(ctx context.Context, q *domain.QueuedSpawn, cfg
 // agentChoices is workerChoices for a persistent agent. If the agent has a
 // container that is only stopped, Flow's own provider does not stand in for
 // accounts that Hive could not be asked for: that would replace the container.
+// Unlike a worker, an agent does not wait for quota: if Allot allows no account,
+// Hive's order counts.
 func (s *Service) agentChoices(ctx context.Context, agentID string, ws *domain.AgentWakeSpec, stopped bool) ([]domain.AgentContainerSpec, error) {
 	accounts, err := s.hiveAccounts(ctx, agentID, "")
 	if stopped && err != nil && !errors.Is(err, domain.ErrNotFound) {
@@ -431,6 +433,13 @@ func (s *Service) agentChoices(ctx context.Context, agentID string, ws *domain.A
 		return nil, err
 	}
 	order, _, err := s.ranked(ctx, accounts, "", domain.PriorityNormal, agentID)
+	var budget *budgetWaitError
+	if errors.As(err, &budget) {
+		// Nothing would start the agent once there is quota again, and its runner
+		// waits for quota by itself.
+		log.Info("no account has quota left; the agent starts on Hive's first", "agent", agentID, "reason", budget)
+		order, err = accounts.usable, nil
+	}
 	if err != nil {
 		return nil, err
 	}

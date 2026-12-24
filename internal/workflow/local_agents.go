@@ -127,12 +127,8 @@ func (s *Service) createAgent(ctx context.Context, rt domain.AgentRuntime, agent
 			return s.agentChoices(ctx, agentID, ws, stopped)
 		})
 		var signIn *domain.AccountSignInError
-		var budget *budgetWaitError
-		switch {
-		case errors.As(err, &signIn):
+		if errors.As(err, &signIn) {
 			return res, accountSignInError{signIn}
-		case errors.As(err, &budget):
-			return domain.WakeAgentResult{Status: domain.WakeStatusNotWakeable, AgentID: agentID, Error: budget.Error()}, nil
 		}
 		return res, err
 	}

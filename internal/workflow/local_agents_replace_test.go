@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,57 @@ func TestStartAgent_StoppedWithoutHive(t *testing.T) {
 	start("old")
 	if len(rt.created) != 3 || rt.created[2].AgentProvider != "work" {
 		t.Errorf("created %+v", rt.created)
+	}
+}
+
+// noQuota is an Allot that allows no candidate.
+func noQuota(domain.QuotaSelectRequest) (string, error) {
+	return `{"allow":false,"reason":"all used up","ranked":[]}`, nil
+}
+
+// An agent starts without quota too, on the account that Hive names first.
+// Nothing would wake it again when the quota resets.
+func TestStartAgent_NoQuota(t *testing.T) {
+	for name, tc := range map[string]struct {
+		now  []string // Hive's candidates at the second start
+		want string
+		same bool // the runtime gets what the container was created from, so it keeps it
+	}{
+		"unchanged account": {[]string{chatGPT("a")}, "a", true},
+		"switched account":  {[]string{chatGPT("b")}, "b", false},
+		"several accounts":  {[]string{chatGPT("b"), chatGPT("a")}, "b", false},
+		"first signed out":  {[]string{chatGPT("out"), chatGPT("a")}, "a", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, rt := newAgentService(t)
+			agents := accountAgents{rt, &accountTokens{tokens: map[string]time.Time{"a": time.Now(), "b": time.Now()}, keys: map[string]bool{}}}
+			hive, allot := &fakeResolver{set: candidateSet(chatGPT("a"))}, &fakeSelector{answer: selectFirstOffered}
+			defaults := svc.workers.defaults
+			defaults.Routing = &RoutingDefaults{Resolver: hive, Selector: allot}
+			svc.WithWorkers(agents, defaults)
+			start := func() domain.AgentContainerSpec {
+				t.Helper()
+				if res, err := svc.StartAgent(t.Context(), "a1", &domain.AgentWakeSpec{}); err != nil || res.Status != domain.WakeStatusWaking || !rt.running["a1"] {
+					t.Fatalf("%+v, %v", res, err)
+				}
+				return rt.created[len(rt.created)-1]
+			}
+			first := start()
+			if _, err := svc.StopAgent(t.Context(), "a1"); err != nil {
+				t.Fatal(err)
+			}
+			hive.set, allot.answer = candidateSet(tc.now...), noQuota
+			second := start()
+			if len(allot.bodies) != 2 {
+				t.Errorf("Allot was asked %d times", len(allot.bodies))
+			}
+			if second.Account == nil || second.Account.CredentialRef != tc.want {
+				t.Errorf("account %+v, want %s", second.Account, tc.want)
+			}
+			if same := reflect.DeepEqual(first, second); same != tc.same {
+				t.Errorf("same container = %v, want %v:\n%+v\n%+v", same, tc.same, first, second)
+			}
+		})
 	}
 }
 

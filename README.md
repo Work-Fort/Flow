@@ -846,6 +846,8 @@ named `workfort-agent-<agent ID>` and labelled `dev.workfort.agent=<agent ID>`. 
     account is signed in. If a check fails, the old container stays, stopped, and the answer says why. If the new container
     fails after that, the next start with a wake spec creates it.
   - Without a wake spec, or while Hive cannot be asked for it or for the accounts, the container starts as it is.
+  - Used-up quota does not stop a start. If Allot allows none of the agent's accounts, Flow takes Hive's order, and the
+    agent waits for quota itself.
   - Containers without Flow's labels are never removed.
 
 ##### Runner data
