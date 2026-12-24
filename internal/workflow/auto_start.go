@@ -3,6 +3,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -214,6 +215,9 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		_, err := s.TransitionItem(ctx, TransitionRequest{
 			WorkItemID: w.ID, TransitionID: tr.ID, ActorAgentID: autoStartActor, Reason: autoStartReason,
 		})
+		if errors.Is(err, domain.ErrMaxWIP) {
+			return // the next item that finishes starts another check
+		}
 		payload := map[string]any{"work_item_id": w.ID, "transition_id": tr.ID, "max_parallel": max}
 		if err != nil {
 			payload["started"], payload["error"] = false, truncate(err.Error(), 400)

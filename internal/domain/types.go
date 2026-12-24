@@ -134,6 +134,10 @@ type WorkflowInstance struct {
 	// AcceptsItemsFrom lists the keys of the instances whose rules may
 	// create items in this one. On UpdateInstance, nil leaves it unchanged.
 	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty"`
+	// MaxWIP is how many items may be active (past the template's first step
+	// and not at a final one) at once; 0 is no limit. An item that would
+	// exceed it can't leave the first step (ErrMaxWIP).
+	MaxWIP int `json:"max_wip,omitempty"`
 	// Move changes TeamID and ProjectID on UpdateInstance, which ignores
 	// those two fields themselves, so that a writer holding a stale instance
 	// cannot revert a move. It is never stored or returned.

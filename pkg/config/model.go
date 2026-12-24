@@ -205,6 +205,9 @@ type Instance struct {
 	// AcceptsItemsFrom lists the keys of the instances whose rules may
 	// create items in this one.
 	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty" yaml:"accepts_items_from,omitempty"`
+	// MaxWIP is how many items may be active (past the first step and not at
+	// a final one) at once; 0 is no limit.
+	MaxWIP int `json:"max_wip,omitempty" yaml:"max_wip,omitempty"`
 }
 
 // Rule is an instance rule (see the rules engine design,

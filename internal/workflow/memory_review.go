@@ -549,7 +549,7 @@ func (s *Service) ruleMemoryReview(ctx context.Context, inst *domain.WorkflowIns
 			}
 			if err = s.store.CreateWorkItem(ctx, w); err == nil {
 				s.wakeAssignee(ctx, inst, w)
-				s.emitRuleEvent(ctx, inst, itemCreatedEvent(w))
+				s.emitItemCreated(ctx, inst, w)
 			}
 		}
 		if err != nil {

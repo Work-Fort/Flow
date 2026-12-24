@@ -41,6 +41,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockMaxWIP(ctx, tx, p.MaxWIP); err != nil {
+		return nil, err
+	}
 	if err := lockDependencies(ctx, tx, p.DependsOn, p.RemoveDependsOn); err != nil {
 		return nil, err
 	}
@@ -75,6 +78,9 @@ func (s *Store) PatchWorkItem(ctx context.Context, id string, p *domain.WorkItem
 		if cur == nil || cur.ID != *p.ExpectedSubjectID {
 			return nil, fmt.Errorf("%w: work_item %q entered its gate again", domain.ErrStaleWrite, id)
 		}
+	}
+	if err := checkMaxWIP(ctx, tx, p.MaxWIP); err != nil {
+		return nil, err
 	}
 	if err := p.Apply(&w); err != nil {
 		return nil, err

@@ -4,6 +4,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -93,6 +94,18 @@ func TestCLI_InstancesRulesFlags(t *testing.T) {
 		}
 		if body["lead"] != "app-lead" {
 			t.Errorf("%s --lead: lead = %v", verb, body["lead"])
+		}
+
+		if _, ok := body["max_wip"]; ok {
+			t.Errorf("%s without --max-wip sent %v", verb, body["max_wip"])
+		}
+		for _, n := range []string{"2", "0"} {
+			if err := run(nil, with("--max-wip", n)...); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(body["max_wip"]); got != n {
+				t.Errorf("%s --max-wip %s: max_wip = %s", verb, n, got)
+			}
 		}
 
 		before := requests

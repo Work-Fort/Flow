@@ -401,6 +401,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err := refuseIceboxStart(tmpl, w, tr.ToStepID); err != nil {
 		return nil, err
 	}
+	if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
+		return nil, err
+	}
 	if err := domain.EvaluateGuard(tr.Guard, guardCtx); err != nil {
 		return nil, err
 	}
@@ -623,6 +626,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				if err := domain.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
 					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				}
+				if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+				}
 				chosen = explicit
 			}
 			for i := range tmpl.Transitions {
@@ -680,6 +686,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					// Another decision moved the item first: this
 					// approval stays recorded and moves nothing.
 					chosen = nil
+				case errors.Is(err, domain.ErrMaxWIP):
+					return nil, recordedBut("approval recorded but auto-advance blocked", err)
 				case err != nil:
 					return nil, err
 				}
@@ -960,6 +968,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	// Route to rejection step if configured.
 	if currentStep.Approval != nil && currentStep.Approval.RejectionStepID != "" {
 		fromStepID := w.CurrentStepID
+		if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
+			return nil, recordedBut("rejection recorded but routing blocked", err)
+		}
 		if rejTr != nil {
 			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, rejTr.ID, hookOverrides{}); err != nil {
 				return nil, recordedBut("rejection recorded but routing blocked", err)
@@ -969,7 +980,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		if rejTr != nil {
 			moveCtx = withGateDecision(ctx, gateDecision{actor: rejecter, decision: domain.GateCardReject, transitionID: rejTr.ID})
 		}
-		if err := s.moveItem(moveCtx, tmpl, inst, w, currentStep.Approval.RejectionStepID); err != nil {
+		if err := s.moveItem(moveCtx, tmpl, inst, w, currentStep.Approval.RejectionStepID); errors.Is(err, domain.ErrMaxWIP) {
+			return nil, recordedBut("rejection recorded but routing blocked", err)
+		} else if err != nil {
 			return nil, err
 		}
 		if rejTr != nil {

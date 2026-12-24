@@ -530,7 +530,7 @@ func (b *builder) finish() (*Loaded, error) {
 	return &Loaded{Config: c, Sources: b.sources}, nil
 }
 
-// checkRules checks an instance's rules and accepts_items_from. A rule may
+// checkRules checks an instance's rules, accepts_items_from and max_wip. A rule may
 // create items in another declared instance only if that instance lists
 // this one in accepts_items_from; instances that are not declared are
 // checked by Flow when the plan is applied.
@@ -543,6 +543,9 @@ func (b *builder) checkRules(s Source, c *Config, in Instance) {
 			b.fail(s, KindInstance, in.Key, "accepts_items_from: %q is listed twice", k)
 		}
 		seen[k] = true
+	}
+	if err := domain.ValidateMaxWIP(in.MaxWIP); err != nil {
+		b.fail(s, KindInstance, in.Key, "%s", strings.TrimPrefix(err.Error(), domain.ErrValidation.Error()+": "))
 	}
 	if err := domain.ValidateRules(in.Rules); err != nil {
 		b.fail(s, KindInstance, in.Key, "rules: %s", strings.TrimPrefix(err.Error(), domain.ErrValidation.Error()+": "))

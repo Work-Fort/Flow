@@ -139,6 +139,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("lead", mcp.Description("Hive agent ID of the agent to wake when an item enters a gate or review step")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Instance name")),
 			mcp.WithString("key", mcp.Description("Stable instance key, unique among instances (derived from the name if omitted)")),
+			mcp.WithNumber("max_wip", mcp.Min(0), mcp.Description("How many items may be active (past the first step and not at a final one) at once; 0 or omitted is no limit")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := deps.Authz.Authorize(ctx, "instance:write", policy.ProjectRef{}); err != nil {
@@ -165,6 +166,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Lead:            strings.TrimSpace(req.GetString("lead", "")),
 				Name:            name,
 				Status:          domain.InstanceStatusActive,
+				MaxWIP:          req.GetInt("max_wip", 0),
 			}
 			if err := deps.Svc.CheckInstanceWorkerResources(ctx, inst, nil); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil

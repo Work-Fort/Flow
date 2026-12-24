@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	ErrNotFound             = errors.New("not found")
@@ -45,6 +48,10 @@ var (
 	// requested operation is incompatible with the resource's current
 	// state (e.g., trying to clone a drive whose source is attached).
 	ErrInvalidState = errors.New("invalid state")
+
+	// ErrMaxWIP means that an instance already has as many active items as its
+	// max_wip allows, so the item was not started. It is an ErrInvalidState.
+	ErrMaxWIP = fmt.Errorf("%w: max_wip reached", ErrInvalidState)
 
 	// ErrHookFailed means a blocking integration hook (publish_branch,
 	// open_pr, merge_pr) failed, so the transition was NOT committed and

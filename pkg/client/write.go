@@ -253,6 +253,7 @@ type InstanceCreate struct {
 	UIConfig           json.RawMessage          `json:"ui_config,omitempty"`
 	Rules              []Rule                   `json:"rules,omitempty"`
 	AcceptsItemsFrom   []string                 `json:"accepts_items_from,omitempty"`
+	MaxWIP             int                      `json:"max_wip,omitempty"`
 }
 
 // InstancePatch is the body of [APIClient.UpdateInstance]. Empty fields
@@ -276,6 +277,8 @@ type InstancePatch struct {
 	// one) replaces them.
 	Rules            *[]Rule   `json:"rules,omitempty"`
 	AcceptsItemsFrom *[]string `json:"accepts_items_from,omitempty"`
+	// MaxWIP: nil leaves it, 0 removes the limit.
+	MaxWIP *int `json:"max_wip,omitempty"`
 }
 
 // CreateInstance creates a workflow instance (needs instance:write).

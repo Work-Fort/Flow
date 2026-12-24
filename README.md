@@ -158,7 +158,8 @@ checks after an item is created, after its bucket, milestone, rank or assignee c
 item leaves a worker step, and once per instance when the daemon starts. A start that is refused or fails is audited
 once and the next item is tried. Each start is audited as `work_item_auto_started` and posted in the instance channel.
 The `idle_backlog` post is off while `auto_start` is `true`. Every backlog item will start then, so ideas that are not
-ready belong in the icebox.
+ready belong in the icebox. With [`max_wip`](docs/rules.md#one-item-at-a-time) on the instance, auto start (`true` or
+`"unblocked"`) also waits for room there, and checks again when an active item is done.
 
 #### Worker starts and restarts of Flow
 
@@ -974,6 +975,13 @@ Rules can set a `cooldown`. Dual-forge SDLC instances get presets for all
 three (`idle_backlog`, `unblocked`, `stale_gate`, `worker_exited`), which they
 can replace or turn off (`disabled: true`). See
 [docs/rules.md](docs/rules.md#wake-triggers).
+
+`max_wip` on an instance (`flow instances update <instance> --max-wip 1`)
+limits how many of its items may be past the first step and not yet done.
+Starting one more is refused with 409, also when two start at the same moment.
+With `wip` in the scope of `item.created` and `instance.idle`, two rules make a
+queue that starts its next item by itself. See
+[docs/rules.md](docs/rules.md#one-item-at-a-time).
 
 ### Memory reviews
 

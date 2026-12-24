@@ -8,3 +8,5 @@ import (
 )
 
 func TestConfigObjects(t *testing.T) { storetest.RunConfigObjects(t, openTestStore) }
+
+func TestMaxWIP(t *testing.T) { storetest.RunMaxWIP(t, openTestStore) }

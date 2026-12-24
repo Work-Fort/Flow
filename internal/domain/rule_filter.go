@@ -37,9 +37,9 @@ var RuleEventFields = []string{
 	"deploy_changes",
 }
 
-// Rule scope variables that are not maps: wip (instance.idle: the number of
-// active items) and ready (instance.idle: the top ready items, each a map
-// like item). They are 0 and [] for other triggers.
+// Rule scope variables that are not maps: wip (instance.idle and
+// item.created: the number of active items) and ready (instance.idle: the top
+// ready items, each a map like item). They are 0 and [] for other triggers.
 const (
 	RuleVarWIP   = "wip"
 	RuleVarReady = "ready"

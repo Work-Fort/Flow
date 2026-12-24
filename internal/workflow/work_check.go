@@ -117,6 +117,9 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 	// step is written, so fields written meanwhile (say, by open_pr) stay.
 	// What a gate approves is saved in the same transaction.
 	patch := &domain.WorkItemPatch{CurrentStepID: &toStepID, ExpectedStepID: &fromStepID, GateSubject: subject}
+	if startsActive(tmpl, item, toStepID) && inst.MaxWIP > 0 {
+		patch.MaxWIP = &domain.MaxWIPCheck{InstanceID: inst.ID, InactiveStepIDs: inactiveSteps(tmpl)}
+	}
 	decision := gateDecisionFrom(ctx)
 	if decision.subjectID != "" {
 		patch.ExpectedSubjectID = &decision.subjectID

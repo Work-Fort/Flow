@@ -56,7 +56,8 @@ type RuleRunState struct {
 	Fields json.RawMessage `json:"fields,omitempty"`
 	// ItemID is the event's source work item, if any.
 	ItemID string `json:"item_id,omitempty"`
-	// WIP and Ready are those of instance.idle.
+	// WIP (instance.idle, item.created) and Ready (instance.idle) are the
+	// event's wip and ready.
 	WIP   int             `json:"wip,omitempty"`
 	Ready json.RawMessage `json:"ready,omitempty"`
 	// Chain is RuleOrigin.Chain of the run.
