@@ -48,6 +48,14 @@ func skippedKeys(c *Config) []string {
 	return out
 }
 
+func unresolvedRefs(c *Config) []string {
+	var out []string
+	for _, u := range c.Unresolved {
+		out = append(out, string(u.Kind)+"/"+u.Key+" "+u.Field+"="+u.ID)
+	}
+	return out
+}
+
 func mustPlan(t *testing.T, desired, live *Config) *PlanResult {
 	t.Helper()
 	p, err := Plan(desired, live)
@@ -57,22 +65,24 @@ func mustPlan(t *testing.T, desired, live *Config) *PlanResult {
 	return p
 }
 
-func TestExport_SkipsWhatCannotBeExported(t *testing.T) {
+func TestExport_KeepsUnresolvedIDs(t *testing.T) {
 	res := mustExport(t, brokenFlow(), ExportOptions{})
 	if !res.Incomplete() {
 		t.Error("the export is not marked incomplete")
 	}
-	if got, want := skippedKeys(res.Config), []string{"instance/hidden-queue", "template/bad"}; !slices.Equal(got, want) {
-		t.Errorf("skipped = %v, want %v", got, want)
+	if len(res.Config.Skipped) != 0 {
+		t.Errorf("skipped = %v", res.Config.Skipped)
+	}
+	if got, want := unresolvedRefs(res.Config), []string{"instance/hidden-queue project=prj_hid", "template/bad steps.gate.approval.rejection_step=stp_a"}; !slices.Equal(got, want) {
+		t.Errorf("unresolved = %v, want %v", got, want)
 	}
 	warnings := strings.Join(res.Warnings, "\n")
-	for _, want := range []string{`template "bad"`, "rejection step stp_a is not a step", `instance "hidden-queue"`, "project not readable (needs project:read)"} {
+	for _, want := range []string{`template "bad"`, "stp_a is not a step", `instance "hidden-queue"`, "project not readable (needs project:read)"} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warnings lack %q:\n%s", want, warnings)
 		}
 	}
-	// The rest is there, also the instance of the skipped template.
-	if len(res.Config.Templates) != 1 || len(res.Config.Instances) != 3 || len(res.Config.Projects) != 1 || res.Config.Policy == nil {
+	if len(res.Config.Templates) != 2 || len(res.Config.Instances) != 4 || len(res.Config.Projects) != 1 || res.Config.Policy == nil {
 		t.Errorf("export = %+v", res.Config)
 	}
 
@@ -88,7 +98,7 @@ func TestExport_SkipsWhatCannotBeExported(t *testing.T) {
 		if p := mustPlan(t, desired, res.Config); !p.Empty() || len(p.NotCompared) != 0 {
 			t.Errorf("%s: plan of the export = %+v", format, p)
 		}
-		// Nor does it delete anything once everything can be exported.
+		// Nor does it change or delete anything once everything can be exported.
 		full := mustExport(t, fullView(), ExportOptions{})
 		if full.Incomplete() {
 			t.Fatalf("full export: %v", full.Warnings)
@@ -97,7 +107,7 @@ func TestExport_SkipsWhatCannotBeExported(t *testing.T) {
 		if !p.Empty() {
 			t.Errorf("%s: plan against the full configuration = %+v", format, p.Actions)
 		}
-		want := []ObjectRef{{KindVocabulary, "hidden-voc"}, {KindTemplate, "bad"}, {KindProject, "hidden"}, {KindInstance, "hidden-queue"}}
+		want := []ObjectRef{{KindVocabulary, "hidden-voc"}, {KindProject, "hidden"}}
 		if !slices.Equal(p.Kept, want) {
 			t.Errorf("%s: kept = %v, want %v", format, p.Kept, want)
 		}
@@ -108,24 +118,114 @@ func TestExport_PolicyRuleOfUnreadableProject(t *testing.T) {
 	f := liveFlow()
 	f.policy.Flow = append(f.policy.Flow, client.PolicyRule{ID: "polr_h", Project: "prj_hid", Principals: []string{"x"}, Capabilities: []string{"instance:read"}})
 
-	// A rule for a project that does not exist is kept as it is.
-	res := mustExport(t, f, ExportOptions{Policy: PolicyInclude})
-	if res.Incomplete() || res.Config.Policy == nil {
-		t.Fatalf("dangling rule: %v", res.Warnings)
-	}
-	full := res.Config
+	f.policy.Flow[1].Instances = append(f.policy.Flow[1].Instances, "ins_gone")
+	want := []string{"policy/policy rules.polr_c.instances=ins_gone", "policy/policy rules.polr_h.project=prj_hid"}
 
-	f.hidden = map[string]bool{"prj_hid": true}
-	res = mustExport(t, f, ExportOptions{Policy: PolicyInclude})
-	if res.Config.Policy != nil || !slices.Equal(skippedKeys(res.Config), []string{"policy/policy"}) {
-		t.Errorf("policy = %+v, skipped = %v", res.Config.Policy, res.Config.Skipped)
+	// The rule keeps the ID, whether the project is gone or not readable.
+	for _, hidden := range []bool{false, true} {
+		f.hidden = map[string]bool{"prj_hid": hidden}
+		res := mustExport(t, f, ExportOptions{Policy: PolicyInclude})
+		if got := unresolvedRefs(res.Config); !slices.Equal(got, want) || res.Config.Policy == nil || len(res.Config.Policy.Rules) != 4 {
+			t.Errorf("hidden=%v: unresolved = %v, policy = %+v", hidden, got, res.Config.Policy)
+		}
 	}
-	if p := mustPlan(t, res.Config, full); !p.Empty() {
-		t.Errorf("plan = %+v", p.Actions)
+	res := mustExport(t, f, ExportOptions{Policy: PolicyInclude})
+
+	reader := *f
+	reader.hidden = nil
+	reader.projects = append(slices.Clone(f.projects), client.Project{ID: "prj_hid", Key: "hidden", Name: "Hidden", ChannelName: "h"})
+	reader.instances = append(slices.Clone(f.instances), client.Instance{ID: "ins_gone", Key: "back", Name: "Back", TemplateID: "tpl_1", TeamID: "t"})
+	full := mustExport(t, &reader, ExportOptions{Policy: PolicyInclude}).Config
+	if len(full.Unresolved) != 0 {
+		t.Fatalf("unresolved = %v", full.Unresolved)
 	}
+	p := mustPlan(t, res.Config, full)
+	if kept := []ObjectRef{{KindProject, "hidden"}, {KindInstance, "back"}}; !p.Empty() || !slices.Equal(p.Kept, kept) {
+		t.Errorf("actions = %+v, kept = %v", p.Actions, p.Kept)
+	}
+	full.Projects, full.Instances = res.Config.Projects, res.Config.Instances
 	// Files that declare the policy can't be compared by this caller.
 	if p := mustPlan(t, full, res.Config); !p.Empty() || len(p.NotCompared) != 1 {
 		t.Errorf("plan = %+v", p)
+	}
+}
+
+// An object that can't be read is left out, and kept by a plan of the export.
+func TestExport_SkipsWhatCannotBeRead(t *testing.T) {
+	res := mustExport(t, unreadableTemplate{liveFlow()}, ExportOptions{})
+	if got := skippedKeys(res.Config); !res.Incomplete() || !slices.Equal(got, []string{"template/feature"}) {
+		t.Errorf("skipped = %v", got)
+	}
+	p := mustPlan(t, res.Config, mustExport(t, liveFlow(), ExportOptions{}).Config)
+	if !p.Empty() || !slices.Equal(p.Kept, []ObjectRef{{KindTemplate, "feature"}}) {
+		t.Errorf("actions = %+v, kept = %v", p.Actions, p.Kept)
+	}
+}
+
+type unreadableTemplate struct{ *fakeReader }
+
+func (unreadableTemplate) GetTemplate(context.Context, string) (*client.Template, error) {
+	return nil, &client.APIError{StatusCode: http.StatusForbidden}
+}
+
+// Every kind of reference is exported as its ID, loads only while it is listed
+// as unresolved, and is not written back by apply.
+func TestExport_EveryUnresolvedReference(t *testing.T) {
+	broken := liveFlow()
+	broken.projects[0].TemplateID, broken.projects[0].VocabularyID = "tpl_x", "voc_x"
+	broken.instances[1].TemplateID, broken.instances[1].ProjectID = "tpl_x", "prj_x"
+	tpl := &broken.templates[2]
+	tpl.Transitions[0].FromStepID, tpl.Transitions[1].ToStepID = "stp_x", "stp_y"
+	tpl.IntegrationHooks[0].TransitionID = "trn_x"
+	res := mustExport(t, broken, ExportOptions{})
+	want := []string{
+		"instance/features project=prj_x", "instance/features template=tpl_x",
+		"project/flow template=tpl_x", "project/flow vocabulary=voc_x",
+		"template/feature integration_hooks.on_transition/sharkfin/post.transition=trn_x",
+		"template/feature transitions.approve.from=stp_x", "template/feature transitions.submit.to=stp_y",
+	}
+	if got := unresolvedRefs(res.Config); !slices.Equal(got, want) {
+		t.Fatalf("unresolved = %q, want %q", got, want)
+	}
+
+	data, err := Marshal(res.Config, FormatYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := Parse("flow.yaml", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, live := range map[string]*fakeReader{"broken": broken, "repaired": liveFlow()} {
+		if name == "repaired" { // the project of the instance is set, too
+			live.instances[1].ProjectID = "prj_1"
+		}
+		if p := mustPlan(t, desired, mustExport(t, live, ExportOptions{}).Config); !p.Empty() {
+			t.Errorf("%s: actions = %+v", name, p.Actions)
+		}
+	}
+
+	unlisted := desired.Clone()
+	unlisted.Unresolved = nil
+	if data, err = Marshal(unlisted, FormatYAML); err != nil {
+		t.Fatal(err)
+	}
+	var loadErr *LoadError
+	if _, err := Parse("flow.yaml", data); !errors.As(err, &loadErr) || len(loadErr.Errors) != len(want) {
+		t.Errorf("without the unresolved list: %v", err)
+	}
+
+	// Another edit of the objects: only the instance's does not write the IDs.
+	desired.Projects[0].Name, desired.Templates[0].Name, desired.Instances[0].Name = "a", "b", "c"
+	f := newFakeFlow()
+	var refused *RefusedError
+	_, err = Apply(context.Background(), f, mustPlan(t, desired, res.Config), ApplyOptions{})
+	if !errors.As(err, &refused) || len(refused.Reasons) != 5 || strings.Contains(err.Error(), "features") || len(f.calls) != 0 {
+		t.Errorf("err = %v, calls = %v", err, f.calls)
+	}
+	// Nothing can be created with them.
+	if _, err = Apply(context.Background(), f, mustPlan(t, desired, &Config{}), ApplyOptions{}); !errors.As(err, &refused) || len(refused.Reasons) != 7 {
+		t.Errorf("create: err = %v", err)
 	}
 }
 
@@ -149,8 +249,9 @@ func (f failingProjects) GetProject(context.Context, string) (*client.Project, e
 	return nil, f.err
 }
 
-// Declared objects whose live state is unknown are neither created nor
-// updated, and apply refuses the plan before it writes anything.
+// Declared objects whose live state is not known in full are neither created
+// nor updated, and apply refuses the plan before it writes anything. A reference
+// that is known to be wrong can be corrected.
 func TestPlan_DeclaredButNotExportable(t *testing.T) {
 	desired := mustExport(t, fullView(), ExportOptions{Policy: PolicySkip}).Config
 	live := mustExport(t, brokenFlow(), ExportOptions{Policy: PolicySkip}).Config
@@ -160,21 +261,21 @@ func TestPlan_DeclaredButNotExportable(t *testing.T) {
 	}
 	live.Projects[0].Vocabulary = "sdlc"
 	p := mustPlan(t, desired, live)
-	if !p.Empty() {
-		t.Errorf("actions = %+v", p.Actions)
+	if len(p.Actions) != 1 || p.Actions[0].Key != "bad" || len(p.Actions[0].Changes) != 1 || len(p.Actions[0].Unresolved) != 0 {
+		t.Errorf("actions = %+v, want the correction of the template", p.Actions)
 	}
 	var got []string
 	for _, s := range p.NotCompared {
 		got = append(got, string(s.Kind)+"/"+s.Key)
 	}
-	if want := []string{"template/bad", "project/hidden", "instance/hidden-queue"}; !slices.Equal(got, want) {
+	if want := []string{"project/hidden", "instance/hidden-queue"}; !slices.Equal(got, want) {
 		t.Errorf("not compared = %v, want %v", got, want)
 	}
 	var out bytes.Buffer
 	if err := p.WriteText(&out, TextOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if s := out.String(); strings.Contains(s, "No changes") || !strings.Contains(s, `! not compared: template "bad"`) || !strings.Contains(s, "3 not compared") {
+	if s := out.String(); strings.Contains(s, "No changes") || !strings.Contains(s, `! not compared: instance "hidden-queue"`) || !strings.Contains(s, "2 not compared") {
 		t.Errorf("text:\n%s", s)
 	}
 	f := newFakeFlow()
@@ -186,9 +287,29 @@ func TestPlan_DeclaredButNotExportable(t *testing.T) {
 	}
 }
 
-func TestLoad_SkippedEntriesAreChecked(t *testing.T) {
-	_, err := Parse("x.yaml", []byte("skipped:\n  - {kind: widget, key: a}\n  - {kind: template}\n"))
-	if err == nil || !strings.Contains(err.Error(), `unknown kind "widget"`) || !strings.Contains(err.Error(), "key is required") {
-		t.Errorf("err = %v", err)
+// Declaring an instance of an unreadable project in a readable one leaves only
+// the instance out of the comparison, not the readable project.
+func TestPlan_UnreadableProjectDeclaredAsReadable(t *testing.T) {
+	live := mustExport(t, brokenFlow(), ExportOptions{Policy: PolicySkip}).Config
+	desired := live.Clone()
+	for i := range desired.Instances {
+		if desired.Instances[i].Key == "hidden-queue" {
+			desired.Instances[i].Project = "flow"
+		}
+	}
+	desired.Projects[0].Name = "Renamed"
+	p := mustPlan(t, desired, live)
+	if len(p.NotCompared) != 1 || p.NotCompared[0].Key != "hidden-queue" || len(p.Actions) != 1 || p.Actions[0].Kind != KindProject {
+		t.Errorf("not compared = %v, actions = %+v", p.NotCompared, p.Actions)
+	}
+}
+
+func TestLoad_SkippedAndUnresolvedEntriesAreChecked(t *testing.T) {
+	_, err := Parse("x.yaml", []byte("skipped:\n  - {kind: widget, key: a}\n  - {kind: template}\n"+
+		"unresolved:\n  - {kind: gadget, key: a, field: b, id: c}\n  - {kind: instance, key: a}\n"))
+	for _, want := range []string{`unknown kind "widget"`, "key is required", `unknown kind "gadget"`, "key, field and id are required"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want %q", err, want)
+		}
 	}
 }

@@ -145,10 +145,11 @@ func TestConfigAsCode_ExportPlanRoundTrip(t *testing.T) {
 	}
 }
 
-// TestConfigAsCode_ExportSkipsUnreadableProject exports as a caller who may
-// read an instance but not its project: the instance is left out with a
-// warning and exit status 1, and no plan of that export deletes it.
-func TestConfigAsCode_ExportSkipsUnreadableProject(t *testing.T) {
+// TestConfigAsCode_ExportKeepsUnreadableProjectID exports as a caller who may
+// read an instance but not its project: the instance is exported with the
+// project's ID and a warning, the exit status is 1 only with --strict, and no
+// plan of that export changes the instance or deletes the project.
+func TestConfigAsCode_ExportKeepsUnreadableProjectID(t *testing.T) {
 	env := harness.NewEnv(t, harness.WithEnvPolicyFile(writePolicy(t, `{
 		"flow": [
 			{"project": "*", "principals": ["lead", "limited"], "capabilities": ["project:write", "template:read", "template:write",
@@ -182,16 +183,28 @@ func TestConfigAsCode_ExportSkipsUnreadableProject(t *testing.T) {
 	}
 
 	partial, full := filepath.Join(dir, "partial.yaml"), filepath.Join(dir, "full.yaml")
-	out := run("limited", 1, "config", "export", "--skip-policy", "--out", partial)
-	if !strings.Contains(out, `instance "secret-queue": project not readable (needs project:read)`) || !strings.Contains(out, "incomplete") {
+	const warning = `instance "secret-queue": project: project not readable (needs project:read)`
+	if out := run("limited", 1, "config", "export", "--skip-policy", "--strict", "--out", partial); !strings.Contains(out, warning) || !strings.Contains(out, "incomplete") {
+		t.Errorf("strict export output:\n%s", out)
+	}
+	strict, err := os.ReadFile(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := run("limited", 0, "config", "export", "--skip-policy", "--out", partial); !strings.Contains(out, warning) {
 		t.Errorf("export output:\n%s", out)
 	}
 	data, err := os.ReadFile(partial)
-	if err != nil || !strings.Contains(string(data), "key: open-queue") {
-		t.Fatalf("the rest was not exported (%v):\n%s", err, data)
+	if err != nil || string(data) != string(strict) {
+		t.Fatalf("--strict changes the output (%v):\n%s\n%s", err, strict, data)
+	}
+	for _, want := range []string{"key: open-queue", "key: secret-queue", "project: prj_", "unresolved:"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("export lacks %q:\n%s", want, data)
+		}
 	}
 	run("limited", 0, "config", "plan", "-f", partial, "--detailed-exitcode")
-	if out := run("lead", 0, "config", "plan", "-f", partial, "--detailed-exitcode"); !strings.Contains(out, `= keep instance "secret-queue"`) {
+	if out := run("lead", 0, "config", "plan", "-f", partial, "--detailed-exitcode"); !strings.Contains(out, `= keep project "secret"`) {
 		t.Errorf("plan by a caller who may read everything:\n%s", out)
 	}
 

@@ -1749,13 +1749,20 @@ policy:
 [--allow-destructive] [--skip-policy]` are the CLI on top (see
 `flow config --help`).
 
-**What can't be exported** does not stop the rest. A template that refers to
-another template's step, an instance of a project the caller may not read
-(`project:read`), or a policy with a rule for the ID of such a project is left
-out: `export` warns, lists it under `skipped` in the output and exits 1. `plan`
-never deletes an object the files list as `skipped`, nor what it refers to. A
-declared object whose live state can't be exported is reported as not compared:
-`plan` exits 1 and `apply` refuses before writing anything.
+**A bad reference** does not stop the export. A reference that can't be resolved
+to a key (an instance or policy rule of a project that is gone or that the
+caller may not read, a template that refers to another template's step) is
+written as its raw ID and listed under `unresolved` in the output. An object
+that can't be read at all is left out and listed under `skipped`. `export` warns
+on stderr about both and exits 0, or 1 with `--strict`.
+
+Keep both lists in the files. A raw ID loads only while it is listed; `plan`
+then takes the reference from the live configuration instead of changing it, and
+never deletes what it refers to, nor a `skipped` object. To correct a reference,
+replace the ID with a key. `apply` refuses creates and updates that would write
+an unresolved ID. A declared object whose live state can't be read in full is
+reported as not compared: `plan` exits 1 and `apply` refuses before writing
+anything.
 
 `PATCH /v1/templates/{id}` refuses (422) rejection steps, transition ends and
 hook transitions that are not the template's own. A template stored with such

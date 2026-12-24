@@ -52,14 +52,16 @@ type ExportOptions struct {
 // ExportResult is an exported configuration.
 type ExportResult struct {
 	Config *Config
-	// Warnings say what was left out and why.
+	// Warnings say what was left out or not resolved, and why.
 	Warnings []string
 }
 
-// Incomplete reports whether objects had to be left out (Config.Skipped). A
-// policy left out by PolicyAuto because the caller may not read it does not
-// count.
-func (r *ExportResult) Incomplete() bool { return len(r.Config.Skipped) > 0 }
+// Incomplete reports whether objects had to be left out (Config.Skipped) or
+// references could not be resolved (Config.Unresolved). A policy left out by
+// PolicyAuto because the caller may not read it does not count.
+func (r *ExportResult) Incomplete() bool {
+	return len(r.Config.Skipped) > 0 || len(r.Config.Unresolved) > 0
+}
 
 func (r *ExportResult) skip(kind Kind, key string, err error) {
 	s := SkippedObject{Kind: kind, Key: key, Reason: err.Error()}
@@ -67,38 +69,46 @@ func (r *ExportResult) skip(kind Kind, key string, err error) {
 	r.Warnings = append(r.Warnings, "left out: "+s.String())
 }
 
-// errProjectNotReadable is why an object of a project that the caller may not
-// read is left out: its project can't be named by key.
-var errProjectNotReadable = errors.New("project not readable (needs project:read)")
+// unresolved records that the reference field of an object has the raw ID id.
+func (r *ExportResult) unresolved(kind Kind, key, field, id string, reason error) {
+	u := UnresolvedReference{Kind: kind, Key: key, Field: field, ID: id, Reason: reason.Error(), unreadable: errors.Is(reason, errNotReadable)}
+	r.Config.Unresolved = append(r.Config.Unresolved, u)
+	r.Warnings = append(r.Warnings, "kept the ID of an unresolved reference: "+u.String())
+}
 
-// projectLookup resolves project IDs to keys.
-type projectLookup struct {
-	r    Reader
+// errNotReadable is why a reference to an object that exists, but that the
+// caller may not read, can't be resolved.
+var errNotReadable = errors.New("not readable")
+
+// idLookup resolves the IDs of projects or instances to keys.
+type idLookup struct {
+	kind Kind
+	// get asks for one object.
+	get  func(ctx context.Context, id string) error
 	keys map[string]string
 	errs map[string]error
 }
 
-// key returns the key of the project id. ListProjects leaves out the projects
-// the caller may not read, so an unknown one is asked for: the error is
-// errProjectNotReadable or says that it does not exist. fatal is an error that
-// leaves this open.
-func (p *projectLookup) key(ctx context.Context, id string) (key string, err, fatal error) {
-	if k, ok := p.keys[id]; ok {
+// key returns the key of the object id. The lists leave out the objects the
+// caller may not read, so an unknown one is asked for: err wraps errNotReadable
+// or says that it does not exist. fatal is an error that leaves this open.
+func (l *idLookup) key(ctx context.Context, id string) (key string, err, fatal error) {
+	if k, ok := l.keys[id]; ok {
 		return k, nil, nil
 	}
-	if err, ok := p.errs[id]; ok {
+	if err, ok := l.errs[id]; ok {
 		return "", err, nil
 	}
-	_, gerr := p.r.GetProject(ctx, id)
+	gerr := l.get(ctx, id)
 	switch {
 	case client.IsForbidden(gerr):
-		err = fmt.Errorf("%w: %s", errProjectNotReadable, id)
+		err = fmt.Errorf("%s %w (needs %s:read): %s", l.kind, errNotReadable, l.kind, id)
 	case gerr == nil || isStatus(gerr, http.StatusNotFound):
-		err = fmt.Errorf("project %s not found", id)
+		err = fmt.Errorf("%s %s not found", l.kind, id)
 	default:
-		return "", nil, fmt.Errorf("config: get project %s: %w", id, gerr)
+		return "", nil, fmt.Errorf("config: get %s %s: %w", l.kind, id, gerr)
 	}
-	p.errs[id] = err
+	l.errs[id] = err
 	return "", err, nil
 }
 
@@ -120,10 +130,11 @@ func answered(err error) bool {
 // the result is normalized (see [Normalize]), so exporting the same state
 // twice gives the same output. Export only reads.
 //
-// An object that can't be exported (say, a template that refers to another
-// template's step, or an instance of a project the caller may not read) does
-// not stop the rest: it is left out, with a warning, and listed in
-// Config.Skipped. See [ExportResult.Incomplete].
+// A reference that can't be resolved (say, a template's to another template's
+// step, or an instance's to a project that is gone or that the caller may not
+// read) keeps its raw ID and is listed in Config.Unresolved. An object that
+// can't be read does not stop the rest either: it is left out and listed in
+// Config.Skipped. Both give a warning. See [ExportResult.Incomplete].
 func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, error) {
 	res := &ExportResult{Config: &Config{}}
 	c := res.Config
@@ -170,7 +181,9 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		if err != nil {
 			return nil, fmt.Errorf("config: get template %s: %w", sum.Key, err)
 		}
-		out, err := exportTemplate(t)
+		out, err := exportTemplate(t, func(field, id string, reason error) {
+			res.unresolved(KindTemplate, sum.Key, field, id, reason)
+		})
 		if err != nil {
 			res.skip(KindTemplate, sum.Key, err)
 			continue
@@ -194,14 +207,14 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		}
 		if p.TemplateID != "" {
 			if out.Template, err = lookupKey(tmplKeys, p.TemplateID, "template"); err != nil {
-				res.skip(KindProject, p.Key, err)
-				continue
+				out.Template = p.TemplateID
+				res.unresolved(KindProject, p.Key, "template", p.TemplateID, err)
 			}
 		}
 		if p.VocabularyID != "" {
 			if out.Vocabulary, err = lookupKey(vocabKeys, p.VocabularyID, "vocabulary"); err != nil {
-				res.skip(KindProject, p.Key, err)
-				continue
+				out.Vocabulary = p.VocabularyID
+				res.unresolved(KindProject, p.Key, "vocabulary", p.VocabularyID, err)
 			}
 		}
 		c.Projects = append(c.Projects, out)
@@ -211,7 +224,8 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 	if err != nil {
 		return nil, fmt.Errorf("config: list instances: %w", err)
 	}
-	lookup := &projectLookup{r: r, keys: projectKeys, errs: map[string]error{}}
+	projectLookup := &idLookup{kind: KindProject, keys: projectKeys, errs: map[string]error{},
+		get: func(ctx context.Context, id string) error { _, err := r.GetProject(ctx, id); return err }}
 	instanceKeys := map[string]string{}
 	for _, sum := range instances {
 		instanceKeys[sum.ID] = sum.Key
@@ -228,17 +242,17 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		}
 		out := Instance{Key: in.Key, Name: in.Name, TeamID: in.TeamID, Lead: in.Lead, Status: in.Status, UIConfig: in.UIConfig}
 		if out.Template, err = lookupKey(tmplKeys, in.TemplateID, "template"); err != nil {
-			res.skip(KindInstance, in.Key, err)
-			continue
+			out.Template = in.TemplateID
+			res.unresolved(KindInstance, in.Key, "template", in.TemplateID, err)
 		}
 		if in.ProjectID != "" {
-			key, err, fatal := lookup.key(ctx, in.ProjectID)
+			key, err, fatal := projectLookup.key(ctx, in.ProjectID)
 			if fatal != nil {
 				return nil, fatal
 			}
 			if err != nil {
-				res.skip(KindInstance, in.Key, err)
-				continue
+				key = in.ProjectID
+				res.unresolved(KindInstance, in.Key, "project", in.ProjectID, err)
 			}
 			out.Project = key
 		}
@@ -260,14 +274,10 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		case err != nil:
 			return nil, fmt.Errorf("config: get policy: %w", err)
 		default:
-			unreadable, err := unreadableRule(ctx, pol, lookup)
-			if err != nil {
+			instanceLookup := &idLookup{kind: KindInstance, keys: instanceKeys, errs: map[string]error{},
+				get: func(ctx context.Context, id string) error { _, err := r.GetInstance(ctx, id); return err }}
+			if c.Policy, err = exportPolicy(ctx, pol, projectLookup, instanceLookup, res); err != nil {
 				return nil, err
-			}
-			if unreadable != nil {
-				res.skip(KindPolicy, PolicyKey, unreadable)
-			} else {
-				c.Policy = exportPolicy(pol, projectKeys, instanceKeys)
 			}
 		}
 	}
@@ -285,10 +295,19 @@ func lookupKey(keys map[string]string, id, field string) (string, error) {
 	return "", fmt.Errorf("%s %s not found", field, id)
 }
 
-func exportTemplate(t *client.Template) (Template, error) {
+// exportTemplate converts a template. A reference to a step or transition that
+// the template does not have keeps its ID and is reported to unresolved.
+func exportTemplate(t *client.Template, unresolved func(field, id string, reason error)) (Template, error) {
 	out := Template{Key: t.Key, Name: t.Name, Description: t.Description, UIConfig: t.UIConfig}
 	fail := func(format string, args ...any) (Template, error) {
 		return Template{}, fmt.Errorf(format, args...)
+	}
+	resolve := func(keys map[string]string, what, field, id string) string {
+		if k, ok := keys[id]; ok {
+			return k
+		}
+		unresolved(field, id, fmt.Errorf("%s is not a %s of this template", id, what))
+		return id
 	}
 	stepKeys := map[string]string{}
 	for _, s := range t.Steps {
@@ -311,11 +330,7 @@ func exportTemplate(t *client.Template) (Template, error) {
 				ApproverRoleID: a.ApproverRoleID, NoSelfApproval: a.NoSelfApproval, Subject: a.Subject,
 			}
 			if a.RejectionStepID != "" {
-				k, ok := stepKeys[a.RejectionStepID]
-				if !ok {
-					return fail("step %q: rejection step %s is not a step of this template", s.Key, a.RejectionStepID)
-				}
-				st.Approval.RejectionStep = k
+				st.Approval.RejectionStep = resolve(stepKeys, "step", rejectionStepField(s.Key), a.RejectionStepID)
 			}
 		}
 		out.Steps = append(out.Steps, st)
@@ -326,11 +341,8 @@ func exportTemplate(t *client.Template) (Template, error) {
 			return fail("transition %s has no key", tr.ID)
 		}
 		trKeys[tr.ID] = tr.Key
-		from, okF := stepKeys[tr.FromStepID]
-		to, okT := stepKeys[tr.ToStepID]
-		if !okF || !okT {
-			return fail("transition %q: step %s or %s is not a step of this template", tr.Key, tr.FromStepID, tr.ToStepID)
-		}
+		from := resolve(stepKeys, "step", transitionField(tr.Key, "from"), tr.FromStepID)
+		to := resolve(stepKeys, "step", transitionField(tr.Key, "to"), tr.ToStepID)
 		out.Transitions = append(out.Transitions, Transition{
 			Key: tr.Key, Name: tr.Name, From: from, To: to, Guard: tr.Guard, RequiredRoleID: tr.RequiredRoleID,
 		})
@@ -338,57 +350,47 @@ func exportTemplate(t *client.Template) (Template, error) {
 	for _, h := range t.IntegrationHooks {
 		hook := IntegrationHook{Event: h.Event, AdapterType: h.AdapterType, Action: h.Action, Config: h.Config}
 		if h.TransitionID != "" {
-			k, ok := trKeys[h.TransitionID]
-			if !ok {
-				return fail("integration hook %s: transition %s is not a transition of this template", h.ID, h.TransitionID)
-			}
-			hook.Transition = k
+			hook.Transition = resolve(trKeys, "transition", hookTransitionField(hook), h.TransitionID)
 		}
 		out.IntegrationHooks = append(out.IntegrationHooks, hook)
 	}
 	return out, nil
 }
 
-// unreadableRule returns why the policy can't be exported, if one of its rules
-// is for the ID of a project the caller may not read. The whole policy is then
-// left out, not just the rule: a policy is applied as a whole, so a declared
-// policy without the rule would revoke what it grants. A rule for a project
-// that does not exist stays as it is.
-func unreadableRule(ctx context.Context, p *client.Policy, lookup *projectLookup) (reason, fatal error) {
-	for _, r := range p.Flow {
-		if !strings.HasPrefix(r.Project, "prj_") || strings.ContainsAny(r.Project, "*?[") {
-			continue
-		}
-		_, err, fatal := lookup.key(ctx, r.Project)
-		if fatal != nil {
-			return nil, fatal
-		}
-		if errors.Is(err, errProjectNotReadable) {
-			return fmt.Errorf("rule %q: %w", r.ID, err), nil
-		}
-	}
-	return nil, nil
-}
-
-// exportPolicy converts the live policy. A rule whose project is exactly a
-// project's ID names it by key instead; every other pattern is kept. So are
-// instances that do not exist; the others are named by key.
-func exportPolicy(p *client.Policy, projectKeys, instanceKeys map[string]string) *Policy {
+// exportPolicy converts the live policy. The projects and instances that its
+// rules name by ID are named by key instead. An ID that can't be resolved is
+// kept, so that the policy, which is applied as a whole, still has the rule; so
+// is every other pattern.
+func exportPolicy(ctx context.Context, p *client.Policy, projects, instances *idLookup, res *ExportResult) (*Policy, error) {
 	out := &Policy{Groups: p.Groups}
 	for _, r := range p.Flow {
-		rule := PolicyRule{ID: r.ID, Description: r.Description, Principals: r.Principals, Capabilities: r.Capabilities}
-		if k, ok := projectKeys[r.Project]; ok && strings.HasPrefix(r.Project, "prj_") {
-			rule.ProjectKey = k
-		} else {
-			rule.Project = r.Project
+		rule := PolicyRule{ID: r.ID, Description: r.Description, Project: r.Project, Principals: r.Principals, Capabilities: r.Capabilities}
+		if strings.HasPrefix(r.Project, "prj_") && !strings.ContainsAny(r.Project, "*?[") {
+			key, err, fatal := projects.key(ctx, r.Project)
+			switch {
+			case fatal != nil:
+				return nil, fatal
+			case err != nil:
+				res.unresolved(KindPolicy, PolicyKey, ruleProjectField(r.ID), r.Project, err)
+			default:
+				rule.Project, rule.ProjectKey = "", key
+			}
 		}
 		for _, inst := range r.Instances {
-			if k, ok := instanceKeys[inst]; ok {
-				inst = k
+			if strings.HasPrefix(inst, "ins_") {
+				key, err, fatal := instances.key(ctx, inst)
+				switch {
+				case fatal != nil:
+					return nil, fatal
+				case err != nil:
+					res.unresolved(KindPolicy, PolicyKey, ruleInstancesField(r.ID), inst, err)
+				default:
+					inst = key
+				}
 			}
 			rule.Instances = append(rule.Instances, inst)
 		}
 		out.Rules = append(out.Rules, rule)
 	}
-	return out
+	return out, nil
 }

@@ -102,6 +102,10 @@ func Normalize(c *Config) error {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
 	})
 	c.Skipped = emptyNil(c.Skipped)
+	slices.SortStableFunc(c.Unresolved, func(a, b UnresolvedReference) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key), cmp.Compare(a.Field, b.Field), cmp.Compare(a.ID, b.ID))
+	})
+	c.Unresolved = emptyNil(c.Unresolved)
 
 	if p := c.Policy; p != nil {
 		groups := make(map[string][]string, len(p.Groups))

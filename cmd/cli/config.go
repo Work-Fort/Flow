@@ -69,6 +69,7 @@ func newConfigExportCmd(opts *cliOptions) *cobra.Command {
 	var (
 		out, format         string
 		includePol, skipPol bool
+		strict              bool
 	)
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -80,10 +81,15 @@ changes. By default the policy is left out, with a warning, if the caller may
 not read it (policy:read); --include-policy makes that an error and
 --skip-policy never reads it. --json is the same as --format json.
 
-An object that can't be exported (a template that refers to another template's
-step, an instance of a project you may not read) is left out with a warning
-and listed under "skipped" in the output; the rest is written and the exit
-status is 1. "flow config plan" never proposes to delete a skipped object.`,
+A reference that can't be resolved to a key (an instance of a project that is
+gone or that you may not read, a template that refers to another template's
+step) is written as its raw ID, with a warning, and listed under "unresolved"
+in the output. An object that can't be read is left out, with a warning, and
+listed under "skipped". The rest is written either way. "flow config plan"
+neither changes an unresolved reference nor deletes a skipped object.
+
+Exit status: 0, also with such warnings, or 1 on errors. With --strict: 1 when
+anything was unresolved or skipped; the output is still written.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if opts.JSON && !c.Flags().Changed("format") {
@@ -121,8 +127,9 @@ status is 1. "flow config plan" never proposes to delete a skipped object.`,
 			if err != nil {
 				return err
 			}
-			if res.Incomplete() {
-				return &ExitCodeError{Code: 1, Msg: fmt.Sprintf("the export is incomplete: %d object(s) left out (see the warnings)", len(res.Config.Skipped))}
+			if strict && res.Incomplete() {
+				return &ExitCodeError{Code: 1, Msg: fmt.Sprintf("the export is incomplete: %d unresolved reference(s), %d object(s) left out (see the warnings)",
+					len(res.Config.Unresolved), len(res.Config.Skipped))}
 			}
 			return nil
 		},
@@ -131,6 +138,7 @@ status is 1. "flow config plan" never proposes to delete a skipped object.`,
 	cmd.Flags().StringVar(&format, "format", "yaml", "Output format: yaml or json")
 	cmd.Flags().BoolVar(&includePol, "include-policy", false, "Fail if the policy can't be read instead of leaving it out")
 	cmd.Flags().BoolVar(&skipPol, "skip-policy", false, "Don't read or export the policy")
+	cmd.Flags().BoolVar(&strict, "strict", false, "Exit 1 if a reference could not be resolved or an object was left out")
 	return cmd
 }
 
@@ -152,8 +160,9 @@ events, groups or rules) are marked. --json prints the plan as JSON.
 The policy is compared only when the files declare it; reading it needs
 policy:read. Read-only: nothing is written to Flow.
 
-A declared object whose live state can't be exported is listed as not
-compared. Objects under "skipped" in the files are never deleted.
+A declared object whose live state can't be read in full is listed as not
+compared. Objects under "skipped" in the files are never deleted, and
+references under "unresolved" are left as they are.
 
 Exit status: 0 on success (with or without changes), 1 on errors or when a
 declared object could not be compared. With
@@ -258,7 +267,8 @@ Refused before anything is written:
   - removing a step that holds work items, or deleting an instance that has
     work items (never allowed);
   - changing an instance's template, project or team;
-  - declared objects whose live state can't be exported.
+  - creates and updates that would write an unresolved ID;
+  - declared objects whose live state can't be read in full.
 
 Flow marks every object apply writes, and every declared object that already
 matches, as deployed from config files. Writes need policy:operate (or

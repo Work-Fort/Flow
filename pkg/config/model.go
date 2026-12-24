@@ -52,6 +52,11 @@ type Config struct {
 	// proposing to delete them. An object that is also declared is managed as
 	// usual.
 	Skipped []SkippedObject `json:"skipped,omitempty" yaml:"skipped,omitempty"`
+	// Unresolved lists the references that Export could not resolve to a key.
+	// Their fields hold the raw ID, which is only valid if it is listed here.
+	// Plan leaves such a reference as it is in the live configuration. An
+	// entry whose field no longer holds the ID is ignored.
+	Unresolved []UnresolvedReference `json:"unresolved,omitempty" yaml:"unresolved,omitempty"`
 }
 
 // SkippedObject is an object left out of an export, and why.

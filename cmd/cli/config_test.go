@@ -18,6 +18,12 @@ import (
 // records every request.
 func fakeConfigFlow(t *testing.T, policyStatus int) (*httptest.Server, *[]string) {
 	t.Helper()
+	return fakeConfigFlowWithProject(t, policyStatus, "")
+}
+
+// fakeConfigFlowWithProject is fakeConfigFlow with an instance of projectID.
+func fakeConfigFlowWithProject(t *testing.T, policyStatus int, projectID string) (*httptest.Server, *[]string) {
+	t.Helper()
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +52,7 @@ func fakeConfigFlow(t *testing.T, policyStatus int) (*httptest.Server, *[]string
 		case "/v1/instances":
 			write([]map[string]any{{"id": "ins_1", "key": "ar", "name": "AR", "template_id": "tpl_builtin_access_request", "team_id": "t", "status": "active"}})
 		case "/v1/instances/ins_1":
-			write(map[string]any{"id": "ins_1", "key": "ar", "name": "AR", "template_id": "tpl_builtin_access_request", "team_id": "t", "status": "active"})
+			write(map[string]any{"id": "ins_1", "key": "ar", "name": "AR", "template_id": "tpl_builtin_access_request", "team_id": "t", "status": "active", "project_id": projectID})
 		case "/v1/policy":
 			if policyStatus != http.StatusOK {
 				http.Error(w, `{"detail":"forbidden"}`, policyStatus)
@@ -177,6 +183,39 @@ func TestCLI_ConfigPolicyForbidden(t *testing.T) {
 	root.SetArgs([]string{"config", "export", "--include-policy", "--skip-policy"})
 	if err := root.Execute(); err == nil {
 		t.Fatal("mutually exclusive flags accepted")
+	}
+	assertReadOnly(t, *seen)
+}
+
+// An instance of a project that does not exist is exported with the project's
+// ID; only --strict makes that an exit status.
+func TestCLI_ConfigExportBadReference(t *testing.T) {
+	srv, seen := fakeConfigFlowWithProject(t, http.StatusOK, "prj_gone")
+	tokFile := filepath.Join(t.TempDir(), "token")
+	_ = os.WriteFile(tokFile, []byte("flk_tok"), 0o600)
+	for _, strict := range []bool{false, true} {
+		var out, errOut bytes.Buffer
+		root := newTestRoot(t, srv.URL, tokFile)
+		root.SetOut(&out)
+		root.SetErr(&errOut)
+		args := []string{"config", "export"}
+		if strict {
+			args = append(args, "--strict")
+		}
+		root.SetArgs(args)
+		err := root.Execute()
+		var exit *ExitCodeError
+		if strict != (errors.As(err, &exit) && exit.ExitCode() == 1) || (!strict && err != nil) {
+			t.Errorf("strict=%v: err = %v", strict, err)
+		}
+		if !strings.Contains(errOut.String(), `instance "ar": project: project prj_gone not found`) {
+			t.Errorf("strict=%v: stderr = %s", strict, errOut.String())
+		}
+		for _, want := range []string{"project: prj_gone", "unresolved:", "key: feature"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("strict=%v: export lacks %q:\n%s", strict, want, out.String())
+			}
+		}
 	}
 	assertReadOnly(t, *seen)
 }
