@@ -116,6 +116,21 @@ Each start is audited as `work_item_auto_started` with `"reason": "unblocked"` a
 instance channel. A start that is refused, for example because of a hold, is audited and posted once and not tried
 again: start the item by hand.
 
+**Items assigned to a person.** With any `auto_start`, an item whose assignee is a person (kind `user` in Hive's
+principal directory) waits for them:
+
+- Auto start passes it over, and it takes no `max_parallel` slot while it is in the first step.
+- When someone moves it into a worker step, the transition is made but no worker starts. A start that still waits in the
+  queue is dropped, except one that continues in a kept workspace. A worker that is already running is left alone.
+- Flow posts one notice in the item's notify channel and audits `worker_skipped_for_person`. It does so again only after
+  the assignee changed or a worker ran.
+- `flow items worker inspect` shows `waiting_for_person`, and `flow items worker restart` (and a `restart_worker` rule)
+  is refused.
+
+Assign an agent or clear the assignee to make the item eligible again. Auto start then checks it at once. An item that
+is already in a worker step gets its worker with `flow items worker restart`, or when it enters a worker step again. If
+Hive can't say what the assignee is, the worker starts and Flow logs a warning.
+
 **Sweep at daemon start** (`"unblocked"` only). So that no start is lost when Flow stops just as the last blocker is
 done, Flow searches each active instance once when it starts. It starts items in the first step and the backlog, and
 items in a worker step without a running or queued worker, that have at least one `blocked_by` link and whose blockers
@@ -139,7 +154,7 @@ to the other `runtime` keys:
 
 A ready item is in the first step and the backlog (never the icebox), not blocked by an open item, and not waiting on a
 human. Flow starts the top one (stack order) as `service-flow` with the reason `auto_start`, while a slot is free. It
-checks after an item is created, after its bucket, milestone or rank changes, after an item is unblocked, after an
+checks after an item is created, after its bucket, milestone, rank or assignee changes, after an item is unblocked, after an
 item leaves a worker step, and once per instance when the daemon starts. A start that is refused or fails is audited
 once and the next item is tried. Each start is audited as `work_item_auto_started` and posted in the instance channel.
 The `idle_backlog` post is off while `auto_start` is `true`. Every backlog item will start then, so ideas that are not

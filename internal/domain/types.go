@@ -348,6 +348,9 @@ const (
 	// item (runtime config auto_start), or a start that was refused or failed.
 	AuditEventWorkItemAutoStarted AuditEventType = "work_item_auto_started"
 	AuditEventWorkerSpawnFailed   AuditEventType = "worker_spawn_failed"
+	// AuditEventWorkerSkippedForPerson records that an item got no worker
+	// because a person is assigned to it. It is recorded once, not per check.
+	AuditEventWorkerSkippedForPerson AuditEventType = "worker_skipped_for_person"
 	// AuditEventWorkerSpawnQueued records a worker start that waits for a
 	// free VM slot. It is recorded once, not per attempt.
 	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"
