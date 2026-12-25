@@ -269,8 +269,25 @@ func checkSubjectDigest(cur *domain.GateSubject, digest string) error {
 	return fmt.Errorf("%w: the gate now holds another %s than the one you approved. Read GET /v1/items/%s/gate again", domain.ErrGateSubjectMismatch, cur.Kind, cur.WorkItemID)
 }
 
+// requiresSignature reports whether step is a gate that refuses decisions
+// without a signature.
+func requiresSignature(step *domain.Step) bool {
+	return step != nil && step.Type == domain.StepTypeGate && step.Approval != nil && step.Approval.RequireSignature
+}
+
+// checkSignature refuses a decision at step without a signature if the gate
+// requires one, and one that is incomplete. It never says that sig is valid.
+func checkSignature(step *domain.Step, sig *domain.ApprovalSignature) error {
+	if sig == nil && requiresSignature(step) {
+		return fmt.Errorf("%w: the gate %s takes only signed approvals and rejections, and Flow got none with this one", domain.ErrSignatureRequired, firstNonEmpty(step.Name, step.Key))
+	}
+	return sig.Validate()
+}
+
 // subjectApprovals keeps the approvals and rejections given for the current
 // visit's subject. At a gate without one it drops those given for a subject.
+// At a gate that requires signatures it drops those without one, given before
+// the gate required it.
 func (s *Service) subjectApprovals(ctx context.Context, step *domain.Step, w *domain.WorkItem, list []*domain.Approval) ([]*domain.Approval, error) {
 	want := ""
 	if stepSubject(step) != nil {
@@ -285,7 +302,7 @@ func (s *Service) subjectApprovals(ctx context.Context, step *domain.Step, w *do
 	}
 	kept := list[:0:0]
 	for _, a := range list {
-		if a.SubjectID == want {
+		if a.SubjectID == want && (a.Signature != nil || !requiresSignature(step)) {
 			kept = append(kept, a)
 		}
 	}

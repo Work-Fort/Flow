@@ -22,6 +22,17 @@ func TestGateSubjects(t *testing.T) {
 	})
 }
 
+func TestSignedDecisions(t *testing.T) {
+	storetest.RunSignedDecisions(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	})
+}
+
 func TestReleases(t *testing.T) {
 	storetest.RunReleases(t, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open("")

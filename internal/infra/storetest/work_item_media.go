@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func runWorkItemAttachments(t *testing.T, s domain.Store) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	a1 := &domain.WorkItemAttachment{ID: "att_1", WorkItemID: "wi_1", Filename: "cut.mp4", ContentType: "video/mp4",
 		SizeBytes: 1234, StorageKey: "wi_1/att_1", SharkfinAttachmentID: "att_sf", Source: domain.AttachmentSourceSharkfin,
-		CreatedBy: "kaz", CreatedAt: t0}
+		CreatedBy: "kaz", CreatedAt: t0, SHA256: strings.Repeat("a", 64)}
 	must(t, s.CreateWorkItemAttachment(ctx, a1))
 	if err := s.CreateWorkItemAttachment(ctx, &domain.WorkItemAttachment{ID: "att_1", WorkItemID: "wi_1", Filename: "x", StorageKey: "x"}); !errors.Is(err, domain.ErrAlreadyExists) {
 		t.Fatalf("duplicate attachment: %v", err)

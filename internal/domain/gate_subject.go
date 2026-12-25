@@ -82,9 +82,13 @@ func (c *GateSubjectConfig) Validate() error {
 	return nil
 }
 
-// ValidateGateSubjects checks the approval subjects of a template's steps.
+// ValidateGateSubjects checks the approval subjects of a template's steps, and
+// that only gates have the settings of a gate.
 func ValidateGateSubjects(steps []Step) error {
 	for _, st := range steps {
+		if a := st.Approval; a != nil && st.Type != StepTypeGate && (a.RequireSignature || a.AllowNonApproverClose) {
+			return fmt.Errorf("%w: step %q: only a gate step can have require_signature or allow_non_approver_close", ErrValidation, st.Key)
+		}
 		if st.Approval == nil || st.Approval.Subject == nil {
 			continue
 		}

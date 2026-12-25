@@ -13,7 +13,7 @@ import (
 )
 
 const workItemAttachmentColumns = `id, work_item_id, filename, content_type, size_bytes, storage_key,
-	sharkfin_attachment_id, source, created_by, created_at`
+	sharkfin_attachment_id, source, created_by, created_at, sha256`
 
 const workItemCommentColumns = `id, work_item_id, author_principal, author_display_name, body, attachment_ids,
 	kind, created_at, edited_at, deleted_at`
@@ -25,9 +25,9 @@ func (s *Store) CreateWorkItemAttachment(ctx context.Context, a *domain.WorkItem
 	}
 	a.CreatedAt = domain.NormalizeTimestamp(a.CreatedAt)
 	_, err := s.db.ExecContext(ctx, q(`INSERT INTO work_item_attachments (`+workItemAttachmentColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		a.ID, a.WorkItemID, a.Filename, a.ContentType, a.SizeBytes, a.StorageKey,
-		a.SharkfinAttachmentID, a.Source, a.CreatedBy, a.CreatedAt)
+		a.SharkfinAttachmentID, a.Source, a.CreatedBy, a.CreatedAt, a.SHA256)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: attachment %s", domain.ErrAlreadyExists, a.ID)
@@ -40,7 +40,7 @@ func (s *Store) CreateWorkItemAttachment(ctx context.Context, a *domain.WorkItem
 func scanWorkItemAttachment(row interface{ Scan(...any) error }) (*domain.WorkItemAttachment, error) {
 	var a domain.WorkItemAttachment
 	if err := row.Scan(&a.ID, &a.WorkItemID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey,
-		&a.SharkfinAttachmentID, &a.Source, &a.CreatedBy, &a.CreatedAt); err != nil {
+		&a.SharkfinAttachmentID, &a.Source, &a.CreatedBy, &a.CreatedAt, &a.SHA256); err != nil {
 		return nil, err
 	}
 	a.CreatedAt = a.CreatedAt.UTC()
@@ -79,16 +79,41 @@ func (s *Store) ListWorkItemAttachments(ctx context.Context, workItemID string) 
 	return out, rows.Err()
 }
 
-// DeleteWorkItemAttachment deletes an attachment.
+// DeleteWorkItemAttachment deletes an attachment that no gate subject names.
 func (s *Store) DeleteWorkItemAttachment(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, q(`DELETE FROM work_item_attachments WHERE id = ?`), id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	// Entering a gate locks the item too, so its subject is seen below.
+	if _, err := tx.ExecContext(ctx, q(`SELECT 1 FROM work_items WHERE id = (SELECT work_item_id FROM work_item_attachments WHERE id = ?) FOR UPDATE`), id); err != nil {
+		return fmt.Errorf("delete work item attachment: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, q(`DELETE FROM work_item_attachments WHERE id = ? AND NOT EXISTS (
+		SELECT 1 FROM gate_subjects g WHERE g.work_item_id = work_item_attachments.work_item_id AND (
+			g.ref = work_item_attachments.sha256 OR g.ref = 'sha256:' || work_item_attachments.sha256
+			OR (work_item_attachments.sha256 = '' AND length(g.ref) >= 64)))`), id)
 	if err != nil {
 		return fmt.Errorf("delete work item attachment: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
+	n, err := res.RowsAffected()
+	if err != nil {
 		return fmt.Errorf("delete work item attachment: %w", err)
-	} else if n == 0 {
-		return fmt.Errorf("%w: attachment %s", domain.ErrNotFound, id)
+	}
+	if n == 0 {
+		var found int
+		err := tx.QueryRowContext(ctx, q(`SELECT 1 FROM work_item_attachments WHERE id = ?`), id).Scan(&found)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: attachment %s", domain.ErrNotFound, id)
+		}
+		if err != nil {
+			return fmt.Errorf("delete work item attachment: %w", err)
+		}
+		return fmt.Errorf("%w: attachment %s", domain.ErrAttachmentInUse, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }

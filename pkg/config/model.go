@@ -158,6 +158,11 @@ type Approval struct {
 	NoSelfApproval bool   `json:"no_self_approval,omitempty" yaml:"no_self_approval,omitempty"`
 	// Subject ties approvals to one exact action.
 	Subject *client.ApprovalSubject `json:"subject,omitempty" yaml:"subject,omitempty"`
+	// RequireSignature refuses approvals and rejections without a signature.
+	RequireSignature bool `json:"require_signature,omitempty" yaml:"require_signature,omitempty"`
+	// AllowNonApproverClose lets callers without the approver role close items
+	// from the gate into a terminal step.
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty" yaml:"allow_non_approver_close,omitempty"`
 }
 
 // Transition is a transition of a template, identified by its key within the

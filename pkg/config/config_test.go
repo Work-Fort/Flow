@@ -106,6 +106,7 @@ func liveFlow() *fakeReader {
 				Steps: []client.Step{
 					{ID: "stp_b", Key: "review", Name: "Review", Type: "gate", Position: 1, Approval: &client.StepApproval{
 						Mode: "any", RequiredApprovers: 1, ApproverRoleID: "role-reviewer", RejectionStepID: "stp_a",
+						RequireSignature: true, AllowNonApproverClose: true,
 					}},
 					{ID: "stp_a", Key: "todo", Name: "To Do", Type: "task", Position: 0, TimedWake: &client.StepTimedWake{
 						AtField: "due_at", DefaultTimeUTC: "09:00", AgentID: "agent-x", Prompt: "Due: {{item.title}}",
@@ -171,6 +172,9 @@ func TestExport_ResolvesKeysAndExcludesBuiltins(t *testing.T) {
 	}
 	if tmpl.Steps[1].Approval.RejectionStep != "todo" {
 		t.Errorf("rejection step = %q, want todo", tmpl.Steps[1].Approval.RejectionStep)
+	}
+	if a := tmpl.Steps[1].Approval; !a.RequireSignature || !a.AllowNonApproverClose {
+		t.Errorf("approval = %+v, want both settings", a)
 	}
 	if tmpl.Transitions[0].Key != "approve" || tmpl.Transitions[0].From != "review" || tmpl.Transitions[0].To != "done" {
 		t.Errorf("transition = %+v", tmpl.Transitions[0])

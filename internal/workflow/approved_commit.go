@@ -259,6 +259,7 @@ type ApproveCommitRequest struct {
 //     approve the publish gate
 //   - domain.ErrInvalidState if the item's pull request is not open, or its
 //     head is not Commit
+//   - domain.ErrSignatureRequired if the publish gate requires signatures
 func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (*domain.WorkItem, error) {
 	commit := normalizeSHA(req.Commit)
 	if !fullSHA.MatchString(commit) {
@@ -276,6 +277,10 @@ func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (
 		return nil, err
 	}
 	for _, gate := range publishGates(tmpl) {
+		// A commit approval stands in for one at the gate, and has no signature.
+		if requiresSignature(&gate) {
+			return nil, fmt.Errorf("%w: the gate %s takes only signed approvals. Send the item back for rework and approve the new commit there", domain.ErrSignatureRequired, firstNonEmpty(gate.Name, gate.Key))
+		}
 		if gate.Approval != nil && gate.Approval.NoSelfApproval {
 			if err := refuseSelfApproval(w, append([]string{req.AgentID}, req.CallerIDs...)...); err != nil {
 				return nil, err

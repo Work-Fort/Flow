@@ -29,12 +29,17 @@ func (s *Service) authorizeClose(ctx context.Context, tmpl *domain.WorkflowTempl
 	if err := s.refuseItemWorker(inst, item, req.CallerIDs, req.ActorAgentID, "close it without publishing"); err != nil {
 		return err
 	}
+	tr := findTransition(tmpl, req.TransitionID)
+	ends := tr != nil && isTerminalStep(tmpl, tr.ToStepID)
 	caller := req.CallerIDs[0]
 	for _, st := range tmpl.Steps {
 		// Leaving a gate needs its approver role, also if the gate does not
-		// publish. For a publish gate this is the role of checkPublishRole.
+		// publish. For a publish gate this is the role of checkPublishRole. A
+		// gate may let others end the item, but never move it on to a step
+		// that work goes on from.
 		if st.ID == item.CurrentStepID && st.Type == domain.StepTypeGate &&
-			st.Approval != nil && st.Approval.ApproverRoleID != "" && s.identity != nil {
+			st.Approval != nil && st.Approval.ApproverRoleID != "" && s.identity != nil &&
+			(!st.Approval.AllowNonApproverClose || !ends) {
 			if err := s.checkActorHasRole(ctx, caller, st.Approval.ApproverRoleID); err != nil {
 				return err
 			}

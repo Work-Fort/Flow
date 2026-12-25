@@ -70,6 +70,11 @@ type StepApproval struct {
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
 	// Subject ties approvals to one exact action.
 	Subject *ApprovalSubject `json:"subject,omitempty"`
+	// RequireSignature refuses approvals and rejections without a signature.
+	RequireSignature bool `json:"require_signature,omitempty"`
+	// AllowNonApproverClose lets callers without the approver role close items
+	// from the gate into a terminal step.
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
 }
 
 // ApprovalSubject ties the approvals of a gate to one exact action, saved when

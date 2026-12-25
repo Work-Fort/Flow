@@ -77,6 +77,12 @@ type ApprovalConfig struct {
 	// Subject, when set, makes approvals be for one exact action that Flow
 	// saves when an item enters the gate.
 	Subject *GateSubjectConfig `json:"subject,omitempty"`
+	// RequireSignature refuses approvals and rejections without an
+	// ApprovalSignature. Flow only checks that there is one.
+	RequireSignature bool `json:"require_signature,omitempty"`
+	// AllowNonApproverClose lets callers without ApproverRoleID take a
+	// close_without_publishing transition from the gate to a terminal step.
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
 }
 
 type Transition struct {
@@ -289,6 +295,8 @@ type Approval struct {
 	// gate has one.
 	SubjectID     string `json:"subject_id,omitempty"`
 	SubjectDigest string `json:"subject_digest,omitempty"`
+	// Signature is what the approver's device signed, if it was sent.
+	Signature *ApprovalSignature `json:"signature,omitempty"`
 }
 
 // IdentityAgent is Flow's view of a Hive agent — the fields Flow needs.

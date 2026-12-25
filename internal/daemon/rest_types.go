@@ -47,6 +47,9 @@ type stepApprovalResponse struct {
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
 
 	Subject *domain.GateSubjectConfig `json:"subject,omitempty" doc:"Ties approvals to one exact action, saved when an item enters the gate"`
+
+	RequireSignature      bool `json:"require_signature,omitempty" doc:"Refuse approvals and rejections without a signature. Flow only checks that there is one, never that it is valid."`
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty" doc:"Let callers with work_item:transition but without approver_role_id take a close_without_publishing transition from the gate to a terminal step, with a reason"`
 }
 
 type transitionResponse struct {
@@ -164,6 +167,9 @@ type stepApprovalInput struct {
 	NoSelfApproval    bool   `json:"no_self_approval,omitempty"`
 
 	Subject *domain.GateSubjectConfig `json:"subject,omitempty" doc:"Ties approvals to one exact action, saved when an item enters the gate"`
+
+	RequireSignature      bool `json:"require_signature,omitempty" doc:"Refuse approvals and rejections without a signature. Flow only checks that there is one, never that it is valid."`
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty" doc:"Let callers with work_item:transition but without approver_role_id take a close_without_publishing transition from the gate to a terminal step, with a reason"`
 }
 
 type transitionInput struct {
@@ -435,6 +441,8 @@ type ApproveWorkItemInput struct {
 		TransitionID string `json:"transition_id,omitempty" doc:"Outgoing transition of the gate step the approval takes once the threshold is met (not the rejection branch); its guard must pass for the approver. Not with commit."`
 		// SubjectDigest is the digest of the subject the approver saw.
 		SubjectDigest string `json:"subject_digest,omitempty" doc:"subject.digest of GET /v1/items/{id}/gate, as the approver saw it. Required at a gate with an approval subject; another one is refused with 409."`
+		// Signature is a flowv1.ApprovalSignature.
+		Signature json.RawMessage `json:"signature,omitempty" doc:"The signature the approver's device made: key_id, algorithm, statement and signature (the last two base64). Stored and returned unchanged, never verified. Required at a gate with require_signature."`
 	}
 }
 
@@ -443,6 +451,8 @@ type RejectWorkItemInput struct {
 	Body struct {
 		AgentID string `json:"agent_id,omitempty" doc:"Only without authentication: the approver. An authenticated caller is always the approver; another name given here is recorded as on_behalf_of."`
 		Comment string `json:"comment,omitempty" doc:"Rejection comment"`
+		// Signature is a flowv1.ApprovalSignature.
+		Signature json.RawMessage `json:"signature,omitempty" doc:"The signature the approver's device made: key_id, algorithm, statement and signature (the last two base64). Stored and returned unchanged, never verified. Required at a gate with require_signature."`
 	}
 }
 
@@ -702,23 +712,10 @@ type ProjectWorkItemListOutput struct {
 
 // --- approvals ---
 
-type approvalResponse struct {
-	ID         string    `json:"id"`
-	WorkItemID string    `json:"work_item_id"`
-	StepID     string    `json:"step_id"`
-	AgentID    string    `json:"agent_id" doc:"Who decided: the authenticated caller"`
-	OnBehalfOf string    `json:"on_behalf_of,omitempty" doc:"Another approver the client named; not verified"`
-	Decision   string    `json:"decision"`
-	Comment    string    `json:"comment,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
-
-	ApproverKind      string `json:"approver_kind,omitempty" doc:"user, agent, service or external; empty when unknown"`
-	ApproverPrincipal string `json:"approver_principal,omitempty" doc:"OIDC subject of a person, principal ID of an agent"`
-	SubjectDigest     string `json:"subject_digest,omitempty" doc:"Digest of the approval subject decided on"`
-}
-
+// ApprovalListOutput is a JSON array of flowv1.WorkItemApproval as ProtoJSON.
 type ApprovalListOutput struct {
-	Body []approvalResponse
+	ContentType string `header:"Content-Type"`
+	Body        []byte
 }
 
 // --- gate cards ---

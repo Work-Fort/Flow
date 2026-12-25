@@ -321,9 +321,36 @@ The value is worked out after `when` passed, so filters see it as empty.
 | `link` | links `from` (default `source`) and `to` (default `created`) both ways, with `type` (default `related`; `blocks` and `blocked_by` write the inverse type back, and one that would close a cycle fails the run) |
 | `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
 | `memory_review` | `{}`: starts a [memory review](../README.md#memory-reviews) in the rule's own instance, as `memory_review` in its `runtime` config says |
+| `wake` | wakes the agent `agent_id` (a template, such as `{{item.fields.notify_agent_id}}`) with the fixed text `prompt`; see [Wake an agent](#wake-an-agent) |
 | `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count), `attachment_ids` (Sharkfin attachments; a value may render to several IDs separated by commas or spaces) and `item_attachment_ids` (the same for attachments of the source item; `latest_video` is its newest video). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
 
 Starting workers stays a property of steps (`restart_worker` only replaces the worker of an item already in a worker step); there are no HTTP actions.
+
+### Wake an agent
+
+`wake` queues a wake of one agent about the source item, for example when an item that another service created is done:
+
+```yaml
+- key: tell_requester
+  on: item.entered_step
+  when: >-
+    to_step in ["done", "rejected"] && transition != "withdraw" &&
+    has(item.fields.notify_agent_id) && item.fields.notify_agent_id != ""
+  do:
+    - wake:
+        agent_id: "{{item.fields.notify_agent_id}}"
+        prompt: "An item you asked for was decided. Read it with: flow items get <work_item_id of this wake>."
+```
+
+- `when` picks the outcomes: `to_step` and `transition` are keys of the template. Leave out the closes that need no wake,
+  such as withdrawn or cancelled items.
+- `prompt` is the operator's text and takes no `{{placeholders}}`, so nobody who may write items chooses what an agent is
+  told. The wake's context has `event`, `rule`, `instance_id`, `work_item_id` and `step_id`.
+- The rule acts for the instance. Whoever moves the item needs `work_item:transition`, not `agent:wake` or
+  `schedule:write`. Whoever may write the item's fields chooses the agent when `agent_id` comes from a field.
+- An event wakes the agent once, also when the run is retried. An agent that is switched off in Hive is not woken, and an
+  event caused by an [outside account](../README.md#sign-in-issuers-and-names) wakes nobody.
+- An `agent_id` that renders empty fails the run; guard it in `when` as above.
 
 ### Sharkfin attachments and outside accounts
 

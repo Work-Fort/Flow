@@ -415,6 +415,7 @@ func templatePatch(t *Template, live *client.Template) (client.TemplatePatch, er
 			in.Approval = &client.StepApprovalInput{
 				Mode: ap.Mode, RequiredApprovers: ap.RequiredApprovers,
 				ApproverRoleID: ap.ApproverRoleID, NoSelfApproval: ap.NoSelfApproval, Subject: ap.Subject,
+				RequireSignature: ap.RequireSignature, AllowNonApproverClose: ap.AllowNonApproverClose,
 			}
 			if ap.RejectionStep != "" {
 				id, ok := newStepIDs[ap.RejectionStep]

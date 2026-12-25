@@ -4,6 +4,8 @@ package workflow
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -123,11 +125,12 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 		CreatedBy: req.CreatedBy,
 	}
 	a.StorageKey = a.WorkItemID + "/" + a.ID
-	n, err := s.putMedia(ctx, a.StorageKey, br, req.Size, limit, ct)
+	sum := sha256.New()
+	n, err := s.putMedia(ctx, a.StorageKey, io.TeeReader(br, sum), req.Size, limit, ct)
 	if err != nil {
 		return nil, err
 	}
-	a.SizeBytes = n
+	a.SizeBytes, a.SHA256 = n, hex.EncodeToString(sum.Sum(nil))
 	if err := s.store.CreateWorkItemAttachment(ctx, a); err != nil {
 		_ = s.media.Store.Delete(context.WithoutCancel(ctx), a.StorageKey)
 		return nil, err
@@ -275,7 +278,9 @@ func (s *Service) GetAttachment(ctx context.Context, workItemID, attachmentID st
 	return a, nil
 }
 
-// DeleteAttachment deletes an attachment of a work item and its bytes.
+// DeleteAttachment deletes an attachment of a work item and its bytes. It
+// refuses with domain.ErrAttachmentInUse when a saved gate subject names the
+// attachment by its digest: what was approved, or waits for approval, stays.
 func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID string) error {
 	a, err := s.GetAttachment(ctx, workItemID, attachmentID)
 	if err != nil {

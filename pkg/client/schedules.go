@@ -149,6 +149,17 @@ type ApproveInput struct {
 	// SubjectDigest is the digest of the approval subject the approver saw;
 	// a gate that has one needs it.
 	SubjectDigest string `json:"subject_digest,omitempty"`
+	// Signature is what the approver's device signed; a gate may require it.
+	Signature *ApprovalSignature `json:"signature,omitempty"`
+}
+
+// ApprovalSignature is a signature over a decision. Flow stores and returns it
+// unchanged and never verifies it. All fields are set.
+type ApprovalSignature struct {
+	KeyID     string `json:"key_id"`
+	Algorithm string `json:"algorithm"`
+	Statement []byte `json:"statement"`
+	Signature []byte `json:"signature"`
 }
 
 // ApproveWorkItem approves a work item at a gate step and returns the item
