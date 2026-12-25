@@ -199,7 +199,7 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 }
 
 // Human-action outcome notices: they mention the requester (see
-// hookConfig.MentionField) so the agent or person who asked is woken.
+// hookConfig.MentionField) so the agent who asked is woken.
 const (
 	humanActionCompleteNotice = `{"mention_field":"requester","template":"Human action {{item.id}} completed: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`
 	humanActionDeclineNotice  = `{"mention_field":"requester","template":"Human action {{item.id}} declined: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`

@@ -148,6 +148,29 @@ func TestHumanAction_OutcomeNoticeMentionsRequester(t *testing.T) {
 	}
 }
 
+// A person is not pinged for being the requester; an agent still is.
+func TestHumanAction_OutcomeNoticeSkipsPeople(t *testing.T) {
+	for requester, want := range map[string][]string{"kaz": nil, "@Kaz": nil, "flow-dev": {"flow-dev"}} {
+		t.Run(requester, func(t *testing.T) {
+			s := openHumanStore(t)
+			svc, chat, w := humanActionItem(t, s, "", `{"requester":"`+requester+`","notify_channel":"ops"}`)
+			svc.WithPrincipals(testDirectory)
+			if _, err := svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: w.ID, TransitionID: "complete"}); err != nil {
+				t.Fatal(err)
+			}
+			if want == nil {
+				if len(chat.notices) != 0 || len(chat.msgs) != 1 || strings.Contains(chat.msgs[0], "@") {
+					t.Errorf("notices = %+v msgs = %v", chat.notices, chat.msgs)
+				}
+				return
+			}
+			if len(chat.notices) != 1 || !slices.Equal(chat.notices[0].Mentions, want) {
+				t.Errorf("notices = %+v", chat.notices)
+			}
+		})
+	}
+}
+
 func TestHumanAction_NoRequesterPostsPlainMessage(t *testing.T) {
 	s := openHumanStore(t)
 	svc, chat, w := humanActionItem(t, s, "", `{"notify_channel":"ops"}`)

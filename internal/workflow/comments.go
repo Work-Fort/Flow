@@ -35,8 +35,8 @@ type CreateCommentRequest struct {
 	// Kind defaults to domain.CommentKindComment.
 	Kind string
 	// NotifySharkfin posts a notice of the comment to the item's Sharkfin
-	// channel, pinging its requester, assignee and the handles the body
-	// mentions, so their agents wake.
+	// channel, pinging its assignee and the handles the body mentions, so
+	// their agents wake. Being the item's requester pings nobody.
 	NotifySharkfin bool
 }
 
@@ -221,10 +221,10 @@ var domainPattern = regexp.MustCompile(`\.[A-Za-z]+$`)
 
 // bodyMentions returns the handles a body mentions, in order, once each.
 // Like Sharkfin's parser it skips npm scopes (`@workfort/auth`) and
-// anything inside inline code or fenced code blocks. It also skips domains
-// and the parts of email addresses.
+// anything inside inline code or fenced code blocks. It also skips quoted
+// lines (`> ...`), domains and the parts of email addresses.
 func bodyMentions(body string) []string {
-	body = stripCode(body)
+	body = stripCodeAndQuotes(body)
 	var out []string
 	for _, m := range mentionPattern.FindAllStringSubmatchIndex(body, -1) {
 		if m[1] < len(body) && body[m[1]] == '/' {
@@ -238,9 +238,27 @@ func bodyMentions(body string) []string {
 	return out
 }
 
-// stripCode blanks out fenced code blocks and inline code spans, keeping
-// line breaks so the text around them still splits into words.
-func stripCode(body string) string {
+// defuseMentions puts a zero-width space after the @ of every handle in s that
+// is not in keep, so that no reader of the text takes it for a mention.
+func defuseMentions(s string, keep []string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range mentionPattern.FindAllStringSubmatchIndex(s, -1) {
+		if slices.Contains(keep, strings.ToLower(strings.TrimRight(s[m[2]:m[3]], "._-"))) {
+			continue
+		}
+		b.WriteString(s[last:m[2]])
+		b.WriteString("\u200b")
+		last = m[2]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripCodeAndQuotes blanks out fenced code blocks, inline code spans and
+// blockquote lines, keeping line breaks so the text around them still splits
+// into words.
+func stripCodeAndQuotes(body string) string {
 	lines := strings.Split(body, "\n")
 	fence := ""
 	for i, line := range lines {
@@ -248,6 +266,10 @@ func stripCode(body string) string {
 		if fence == "" {
 			if f := fenceMarker(t); f != "" && len(line)-len(t) <= 3 {
 				fence = f
+				lines[i] = ""
+				continue
+			}
+			if strings.HasPrefix(strings.TrimLeft(line, " \t"), ">") {
 				lines[i] = ""
 				continue
 			}
@@ -322,7 +344,8 @@ func stripInlineCode(line string) string {
 }
 
 // commentMentions are the handles a comment's notice pings: the item's
-// requester and assignee and the handles the body mentions, not the author.
+// assignee and the handles the body mentions, not the author. The item's
+// requester is pinged only when the body mentions them.
 func commentMentions(w *domain.WorkItem, c *domain.WorkItemComment) []string {
 	var out []string
 	add := func(h string) {
@@ -332,7 +355,6 @@ func commentMentions(w *domain.WorkItem, c *domain.WorkItemComment) []string {
 		}
 		out = append(out, h)
 	}
-	add(stringField(w.Fields, "requester"))
 	add(w.AssignedAgentID)
 	for _, h := range bodyMentions(c.Body) {
 		add(h)
@@ -359,7 +381,9 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 		text = fmt.Sprintf("📝 %s reviewed %s", mdCode(author, 100), itemLabel(w))
 	}
 	if excerpt := cleanText(c.Body, commentExcerpt); excerpt != "" {
-		text += ":\n> " + excerpt
+		// Quoted handles and ones the cut shortened stay in the excerpt, but
+		// only the handles this notice pings may look like mentions.
+		text += ":\n> " + defuseMentions(excerpt, n.Mentions)
 	}
 	if k := len(c.AttachmentIDs); k > 0 {
 		text += fmt.Sprintf("\n📎 %d attachment(s)", k)
