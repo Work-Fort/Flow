@@ -15,6 +15,12 @@ func TestConfigObjects(t *testing.T) {
 	})
 }
 
+func TestProtected(t *testing.T) {
+	storetest.RunProtected(t, func(t *testing.T) domain.Store {
+		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+	})
+}
+
 func TestMaxWIP(t *testing.T) {
 	storetest.RunMaxWIP(t, func(t *testing.T) domain.Store {
 		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))

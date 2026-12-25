@@ -66,7 +66,8 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	}
 	slices.Sort(privileged)
 	if want := []string{
-		CapAgentControlDelegate, "audit:read", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage, CapWorkerTraceRead,
+		CapAgentControlDelegate, "audit:read", "bot:manage", "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
+		CapRuntimeAgentsWrite, CapScheduleWrite, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
@@ -123,8 +124,8 @@ func (callerNames) OwnsGroup(string) bool       { return false }
 func TestSharedPolicy(t *testing.T) {
 	ordinary := []string{
 		"flow:project:read", "flow:project:write", "flow:instance:read", "flow:instance:write",
-		"flow:work_item:read", "flow:work_item:write", "flow:work_item:transition", "flow:forge:merge",
-		"flow:agent:read", "flow:agent:schedule", "flow:bot:manage", "flow:schedule:read", "flow:schedule:write",
+		"flow:work_item:read", "flow:work_item:write", "flow:work_item:transition",
+		"flow:agent:read", "flow:agent:schedule", "flow:schedule:read",
 		"flow:agent_control:read", "flow:agent_control:hold", "flow:agent_control:release",
 	}
 	for _, c := range []struct {

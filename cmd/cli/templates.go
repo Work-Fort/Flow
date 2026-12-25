@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -57,6 +58,7 @@ type templateItem struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Version     int       `json:"version"`
+	Protected   bool      `json:"protected,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -151,6 +153,9 @@ an instance and run a job.`,
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nVERSION\t%d\nSTEPS\t%d\nTRANSITIONS\t%d\n",
 				item.ID, item.Key, item.Name, item.Version, len(item.Steps), len(item.Transitions))
+			if item.Protected {
+				_, _ = fmt.Fprintln(tw, "PROTECTED\ttrue")
+			}
 			return tw.Flush()
 		},
 	}
@@ -158,6 +163,7 @@ an instance and run a job.`,
 
 func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 	var name, key, desc, uiInline, uiFile string
+	var protected bool
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create an empty workflow template",
@@ -169,6 +175,9 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 			}
 			if key != "" {
 				payload["key"] = key
+			}
+			if protected {
+				payload["protected"] = true
 			}
 			uiCfg, uiSet, err := readUIConfig(c, uiInline, uiFile)
 			if err != nil {
@@ -196,6 +205,7 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Template name (required)")
 	cmd.Flags().StringVar(&key, "key", "", "Stable template key (derived from the name if omitted)")
 	cmd.Flags().StringVar(&desc, "description", "", "Template description")
+	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("name")
 	return cmd
@@ -203,9 +213,10 @@ func newTemplatesCreateCmd(opts *cliOptions) *cobra.Command {
 
 func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 	var bodyInline, bodyFile, uiInline, uiFile string
+	var protected bool
 	cmd := &cobra.Command{
 		Use:   "update <template-id-or-key>",
-		Short: "Patch a workflow template using JSON payload (--body or --body-file -) and/or --ui-config",
+		Short: "Patch a workflow template using JSON payload (--body or --body-file -), --ui-config and/or --protected",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			body, set, err := readJSONInput(bodyInline, bodyFile, c.Flags().Changed("body"), c.Flags().Changed("body-file"), c.InOrStdin())
@@ -216,8 +227,9 @@ func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if (!set || len(body) == 0) && !uiSet {
-				return fmt.Errorf("specify --body, --body-file or --ui-config with a JSON patch")
+			markSet := c.Flags().Changed("protected")
+			if (!set || len(body) == 0) && !uiSet && !markSet {
+				return fmt.Errorf("specify --body, --body-file or --ui-config with a JSON patch, or --protected")
 			}
 			payload := map[string]json.RawMessage{}
 			if len(body) > 0 {
@@ -227,6 +239,9 @@ func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 			}
 			if uiSet {
 				payload["ui_config"] = uiCfg
+			}
+			if markSet {
+				payload["protected"] = json.RawMessage(strconv.FormatBool(protected))
 			}
 			client, err := opts.apiClient(c)
 			if err != nil {
@@ -246,6 +261,7 @@ func newTemplatesUpdateCmd(opts *cliOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&bodyInline, "body", "", "JSON patch payload")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to JSON patch file (or - for stdin)")
+	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd
 }

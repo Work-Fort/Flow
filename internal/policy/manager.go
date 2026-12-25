@@ -333,7 +333,15 @@ const (
 	// writeShared is a write of the shared policy API: it requires
 	// policy:operate and runs the tests in the document.
 	writeShared
+	// writeSharedWhole is writeShared that requires policy:super_admin.
+	writeSharedWhole
 )
+
+// superOnly reports whether the write requires policy:super_admin.
+func (k writeKind) superOnly() bool { return k == writeWhole || k == writeSharedWhole }
+
+// runsTests reports whether the tests in the document must pass.
+func (k writeKind) runsTests() bool { return k == writeShared || k == writeSharedWhole }
 
 // Replace swaps in a whole document (PUT and import). Requires
 // policy:super_admin. While the file is active, only a super admin may write,
@@ -362,7 +370,7 @@ func (m *Manager) Rollback(ctx context.Context, c Change, revision int64) (*doma
 }
 
 // Mutate edits a copy of the database policy. Requires policy:operate, and
-// callers without policy:super_admin are limited by ValidateDelegatedChange.
+// callers without policy:super_admin are limited by checkDelegated.
 func (m *Manager) Mutate(ctx context.Context, c Change, edit func(*Policy) error) (*domain.PolicyRevision, error) {
 	return saved(m.apply(ctx, c, writeEdit, func(before *Policy) (*proposal, error) {
 		next := before.Clone()
@@ -394,10 +402,10 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 		}
 		super = m.can(before, c.Caller, CapPolicySuperAdmin)
 		need := CapPolicyOperate
-		if kind == writeWhole {
+		if kind.superOnly() {
 			need = CapPolicySuperAdmin
 		}
-		if !super && (kind == writeWhole || !m.can(before, c.Caller, CapPolicyOperate)) {
+		if !super && (kind.superOnly() || !m.can(before, c.Caller, CapPolicyOperate)) {
 			return nil, nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
 		}
 	}
@@ -421,17 +429,13 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := m.review(ctx, before, pr, kind == writeShared)
+	report, err := m.review(ctx, before, pr, kind.runsTests())
 	if err != nil {
 		return nil, nil, err
 	}
 	next := pr.policy
 	if pr.ready && !super {
-		check := ValidateDelegatedChange(before, next, m.bootstrap)
-		if kind == writeShared {
-			check = m.checkDelegated(snap.Source, before, next)
-		}
-		if err := check; err != nil {
+		if err := m.checkDelegated(snap.Source, before, next, c.Caller); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -458,17 +462,14 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 	return rev, report, nil
 }
 
-// checkDelegated returns why a caller with only policy:operate may not replace
-// before, which came from source, with next through the shared policy API. It is
-// stricter than ValidateDelegatedChange, which /v1/policy uses alone.
-func (m *Manager) checkDelegated(source string, before, next *Policy) error {
+// checkDelegated returns why caller, who has only policy:operate, may not
+// replace before, which came from source, with next. Every way to change the
+// policy uses it.
+func (m *Manager) checkDelegated(source string, before, next *Policy, caller Caller) error {
 	if source == SourceFile {
 		return fmt.Errorf("%w: only %s may replace a policy that is served from --policy-file", domain.ErrPermissionDenied, CapPolicySuperAdmin)
 	}
-	if err := ValidateDelegatedChange(before, next, m.bootstrap); err != nil {
-		return err
-	}
-	if err := samePrivileged(before, next); err != nil {
+	if err := ValidateDelegatedChange(before, next, m.bootstrap, caller); err != nil {
 		return err
 	}
 	return sameOtherKeys(before, next)

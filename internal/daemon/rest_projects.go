@@ -203,6 +203,16 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindProject, input.ID, input.ID); err != nil {
 			return nil, err
 		}
+		// This takes the project's instances out of it.
+		instances, err := store.ListInstancesByProject(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		for _, inst := range instances {
+			if err := authz.GuardProtected(ctx, domain.ConfigKindInstance, inst.Key, inst.Protected, nil); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		}
 		if err := store.DeleteProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}

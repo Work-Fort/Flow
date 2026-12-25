@@ -50,9 +50,15 @@ type WorkflowTemplate struct {
 	IntegrationHooks []IntegrationHook `json:"integration_hooks"`
 	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
 	// stores and returns it verbatim and never interprets its contents.
-	UIConfig  json.RawMessage `json:"ui_config,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	UIConfig json.RawMessage `json:"ui_config,omitempty"`
+	// Protected lets only policy:super_admin change the template.
+	Protected bool `json:"protected,omitempty"`
+	// SetProtected changes Protected on UpdateTemplate, which ignores that
+	// field itself, so that a writer holding a stale template cannot clear the
+	// mark. It is never stored or returned.
+	SetProtected *bool     `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type Step struct {
@@ -144,6 +150,12 @@ type WorkflowInstance struct {
 	// and not at a final one) at once; 0 is no limit. An item that would
 	// exceed it can't leave the first step (ErrMaxWIP).
 	MaxWIP int `json:"max_wip,omitempty"`
+	// Protected lets only policy:super_admin change the instance. Its items
+	// move as usual.
+	Protected bool `json:"protected,omitempty"`
+	// SetProtected changes Protected on UpdateInstance (see
+	// WorkflowTemplate.SetProtected).
+	SetProtected *bool `json:"-"`
 	// Move changes TeamID and ProjectID on UpdateInstance, which ignores
 	// those two fields themselves, so that a writer holding a stale instance
 	// cannot revert a move. It is never stored or returned.

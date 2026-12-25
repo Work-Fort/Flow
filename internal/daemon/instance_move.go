@@ -78,6 +78,9 @@ func moveInstance(ctx context.Context, store domain.Store, svc *workflow.Service
 	if err := newConfigGuard(store, authz).edit(ctx, false, domain.ConfigKindInstance, inst.ID, inst.Key); err != nil {
 		return nil, err
 	}
+	if err := authz.GuardProtected(ctx, domain.ConfigKindInstance, inst.Key, inst.Protected, nil); err != nil {
+		return nil, mapDomainErr(err)
+	}
 	if err := planInstanceMove(ctx, store, authz, inst, teamID, projectID); err != nil {
 		return nil, err
 	}

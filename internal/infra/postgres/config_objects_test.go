@@ -9,4 +9,6 @@ import (
 
 func TestConfigObjects(t *testing.T) { storetest.RunConfigObjects(t, openTestStore) }
 
+func TestProtected(t *testing.T) { storetest.RunProtected(t, openTestStore) }
+
 func TestMaxWIP(t *testing.T) { storetest.RunMaxWIP(t, openTestStore) }

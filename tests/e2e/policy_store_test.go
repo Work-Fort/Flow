@@ -107,11 +107,13 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 		{"name": "k", "principal": "someone", "groups": []string{"admin"}},
 		{"name": "k", "principal": "someone", "groups": []string{"agent-operations"}},
 		{"name": "k", "principal": "ops"},
+		{"name": "k", "principal": "agent-1"},
+		{"name": "k", "principal": "agent-2", "groups": []string{"team"}},
 	} {
 		expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", key, nil)
 	}
 	expect(t, ops, http.StatusCreated, "POST", "/v1/keys",
-		map[string]any{"name": "k", "principal": "agent-2", "groups": []string{"team"}}, nil)
+		map[string]any{"name": "k", "principal": "agent-2"}, nil)
 
 	// Stale writes conflict.
 	expect(t, ops, http.StatusConflict, "DELETE", "/v1/policy/groups/team/members/agent-1?expected_revision=1", nil, nil)

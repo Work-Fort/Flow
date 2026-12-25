@@ -148,7 +148,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 			s, p := active()
 			protected := make([]string, 0)
-			for g := range policy.ProtectedGroups(p) {
+			for g := range policy.ProtectedGroups(p, mgr.BootstrapAdmins()) {
 				protected = append(protected, g)
 			}
 			sort.Strings(protected)
@@ -314,7 +314,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			_, p := active()
-			protected := policy.ProtectedGroups(p)
+			protected := policy.ProtectedGroups(p, mgr.BootstrapAdmins())
 			out := make([]policyGroupResponse, 0, len(p.Groups))
 			for name, members := range p.Groups {
 				out = append(out, policyGroupResponse{Name: name, Members: append([]string{}, members...), Protected: protected[name]})
@@ -368,10 +368,10 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			_, p := active()
-			principals, groups := policy.ProtectedPrincipals(p, mgr.BootstrapAdmins()), policy.ProtectedGroups(p)
+			protected := policy.ProtectedRules(p, mgr.BootstrapAdmins())
 			out := make([]policyRuleResponse, len(p.Flow))
 			for i, r := range p.Flow {
-				out[i] = policyRuleResponse{Rule: r, Protected: policy.Protected(r, principals, groups)}
+				out[i] = policyRuleResponse{Rule: r, Protected: protected[i]}
 			}
 			return &struct{ Body []policyRuleResponse }{Body: out}, nil
 		})

@@ -161,7 +161,7 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 		return nil, err
 	}
 	if pr.ready && current != nil && !m.can(current, caller, CapPolicySuperAdmin) && m.can(current, caller, CapPolicyOperate) {
-		if err := m.checkDelegated(snap.Source, before, pr.policy); err != nil {
+		if err := m.checkDelegated(snap.Source, before, pr.policy, caller); err != nil {
 			report.Valid = false
 			report.Issues = append(report.Issues, &policyv1.ValidationIssue{Severity: severityError, Code: "policy_admin_required", Message: err.Error()})
 		}
@@ -169,11 +169,12 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 	return report, nil
 }
 
-// RestoreRevision is Rollback for the same callers as SaveDraft, and with a
-// report. The revision is nil if the old content is not valid any more.
+// RestoreRevision is Rollback with a report, and runs the tests in the document.
+// Requires policy:super_admin, whatever the old revision would change. The
+// revision is nil if the old content is not valid any more.
 func (m *Manager) RestoreRevision(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	c.Source = RevisionRollback
-	return m.apply(ctx, c, writeShared, func(*Policy) (*proposal, error) {
+	return m.apply(ctx, c, writeSharedWhole, func(*Policy) (*proposal, error) {
 		rev, err := m.store.GetPolicyRevision(ctx, revision)
 		if err != nil {
 			return nil, err

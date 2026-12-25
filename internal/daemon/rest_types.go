@@ -24,6 +24,7 @@ type templateResponse struct {
 	Description string          `json:"description"`
 	Version     int             `json:"version"`
 	UIConfig    json.RawMessage `json:"ui_config"`
+	Protected   bool            `json:"protected,omitempty" doc:"Only policy:super_admin may change it"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
@@ -99,6 +100,7 @@ type templateDetailResponse struct {
 	Transitions      []transitionResponse `json:"transitions"`
 	IntegrationHooks []integrationHookIO  `json:"integration_hooks,omitempty"`
 	UIConfig         json.RawMessage      `json:"ui_config"`
+	Protected        bool                 `json:"protected,omitempty" doc:"Only policy:super_admin may change it"`
 	CreatedAt        time.Time            `json:"created_at"`
 	UpdatedAt        time.Time            `json:"updated_at"`
 }
@@ -118,6 +120,7 @@ type CreateTemplateInput struct {
 		Key         string          `json:"key,omitempty" doc:"Stable key, unique among templates: lowercase letters, digits, '-' and '_'. Derived from the name if omitted."`
 		Description string          `json:"description,omitempty" doc:"Template description"`
 		UIConfig    json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration (JSON object or null)"`
+		Protected   bool            `json:"protected,omitempty" doc:"Lets only policy:super_admin change it from then on; setting it needs that too"`
 	}
 }
 
@@ -143,7 +146,8 @@ type PatchTemplateInput struct {
 		IntegrationHooks []integrationHookIO `json:"integration_hooks,omitempty"`
 		// UIConfig: omitted leaves it unchanged, null clears it, an
 		// object replaces it.
-		UIConfig json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
+		UIConfig  json.RawMessage `json:"ui_config,omitempty" doc:"Opaque client-owned UI configuration: a JSON object, or null to clear. Omit to leave unchanged."`
+		Protected *bool           `json:"protected,omitempty" doc:"Lets only policy:super_admin change it while true; changing the mark needs that too. Omit to leave unchanged."`
 	}
 }
 
@@ -199,6 +203,7 @@ type instanceResponse struct {
 	Rules              []domain.InstanceRule `json:"rules,omitempty" doc:"Instance rules (the release_hook integration config runs as a built-in rule preset and is not listed)"`
 	AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 	MaxWIP             int                   `json:"max_wip" doc:"How many items may be active (past the first step and not at a final one) at once; 0 is no limit"`
+	Protected          bool                  `json:"protected,omitempty" doc:"Only policy:super_admin may change it"`
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
 	TagCounts          *[]domain.TagCount    `json:"tag_counts,omitempty" doc:"Tags in use on the instance's items, closed ones included, with how many items have each, the most used first (GET /v1/instances/{id} only; needs work_item:read)"`
@@ -231,6 +236,7 @@ type CreateInstanceInput struct {
 		Rules              []domain.InstanceRule `json:"rules,omitempty" doc:"Instance rules: when a trigger happens and the filter passes, run the actions"`
 		AcceptsItemsFrom   []string              `json:"accepts_items_from,omitempty" doc:"Keys of the instances whose rules may create items in this one"`
 		MaxWIP             int                   `json:"max_wip,omitempty" minimum:"0" maximum:"2147483647" doc:"How many items may be active (past the first step and not at a final one) at once; 0 is no limit. Starting one more is refused with 409."`
+		Protected          bool                  `json:"protected,omitempty" doc:"Lets only policy:super_admin change it from then on; setting it needs that too"`
 	}
 }
 
@@ -251,6 +257,7 @@ type PatchInstanceInput struct {
 		Rules            *[]domain.InstanceRule `json:"rules,omitempty" doc:"Replacement instance rules; omit to leave unchanged, [] removes them"`
 		AcceptsItemsFrom *[]string              `json:"accepts_items_from,omitempty" doc:"Replacement accepts_items_from; omit to leave unchanged"`
 		MaxWIP           *int                   `json:"max_wip,omitempty" minimum:"0" maximum:"2147483647" doc:"How many items may be active at once; 0 is no limit, omit to leave unchanged. Items already active stay."`
+		Protected        *bool                  `json:"protected,omitempty" doc:"Lets only policy:super_admin change it while true; changing the mark needs that too. Omit to leave unchanged."`
 	}
 }
 

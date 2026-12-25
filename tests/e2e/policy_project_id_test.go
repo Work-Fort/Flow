@@ -3,6 +3,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -141,11 +142,13 @@ func TestPolicyProjectID(t *testing.T) {
 
 	// A rule by ID covers keys for that project only, given by ID or name.
 	minter := harness.NewClient(env.Daemon.BaseURL(), token("minter"))
+	n := 0
 	for project, status := range map[string]int{
 		"alpha": http.StatusCreated, "beta": http.StatusForbidden, "": http.StatusForbidden, alpha: http.StatusCreated,
 		projects["beta"]: http.StatusForbidden, "prj_00000000": http.StatusForbidden,
 	} {
-		expect(t, minter, status, "POST", "/v1/keys", map[string]any{"name": "k", "principal": "agent-9", "project": project}, nil)
+		n++ // only a super admin may give one agent another key
+		expect(t, minter, status, "POST", "/v1/keys", map[string]any{"name": "k", "principal": fmt.Sprintf("agent-new-%d", n), "project": project}, nil)
 	}
 
 	var minted struct {

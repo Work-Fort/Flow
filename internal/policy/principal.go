@@ -124,7 +124,7 @@ func (p *Policy) warnLoaded(source string) {
 // nameProtected reports whether a caller called name is, or is matched by, one
 // of the protected principals.
 func nameProtected(principals map[string]bool, name string) bool {
-	if principals[name] {
+	if principals[name] || principals[wildcardPrincipal] {
 		return true
 	}
 	for p := range principals {
@@ -162,17 +162,24 @@ func IsProtectedPrincipal(p *Policy, bootstrapAdmins []string, name string) bool
 	return nameProtected(ProtectedPrincipals(p, bootstrapAdmins), name)
 }
 
-// MatchesPrefixRule reports whether a rule names subject through a prefix.
-func (p *Policy) MatchesPrefixRule(subject string) bool {
-	if p == nil || subject == "" {
+// Names reports whether a group of p has name as a member, or a rule matches a
+// caller with that name and these groups. Rules for everyone do not count.
+func (p *Policy) Names(name string, groups []string) bool {
+	if p == nil || name == "" {
 		return false
 	}
-	for _, r := range p.Flow {
-		for _, pr := range r.Principals {
-			if kind, prefix := classify(pr); kind == entryPrefix && strings.HasPrefix(subject, prefix) {
-				return true
-			}
+	for _, members := range p.Groups {
+		if slices.Contains(members, name) {
+			return true
 		}
 	}
-	return false
+	set := map[string]struct{}{}
+	for _, g := range groups {
+		set[strings.TrimSpace(g)] = struct{}{}
+	}
+	return slices.ContainsFunc(p.Flow, func(r Rule) bool {
+		return slices.ContainsFunc(r.Principals, func(entry string) bool {
+			return entry != wildcardPrincipal && matchesEntry(entry, name, name, set)
+		})
+	})
 }

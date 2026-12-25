@@ -137,7 +137,7 @@ func (f *fakeFlow) CreateTemplate(ctx context.Context, in client.TemplateCreate)
 	if err := f.record(ctx, "create template "+in.Key); err != nil {
 		return nil, err
 	}
-	f.templates = append(f.templates, client.Template{ID: f.id("tpl"), Key: in.Key, Name: in.Name, Description: in.Description, UIConfig: in.UIConfig})
+	f.templates = append(f.templates, client.Template{ID: f.id("tpl"), Key: in.Key, Name: in.Name, Description: in.Description, UIConfig: in.UIConfig, Protected: in.Protected})
 	return &f.templates[len(f.templates)-1], nil
 }
 
@@ -161,6 +161,9 @@ func (f *fakeFlow) UpdateTemplate(ctx context.Context, ref string, in client.Tem
 	}
 	if in.UIConfig != nil {
 		t.UIConfig = in.UIConfig
+	}
+	if in.Protected != nil {
+		t.Protected = *in.Protected
 	}
 	if in.Steps != nil {
 		keep := map[string]bool{}
@@ -327,7 +330,7 @@ func (f *fakeFlow) CreateInstance(ctx context.Context, in client.InstanceCreate)
 	}
 	f.instances = append(f.instances, client.Instance{ID: f.id("ins"), Key: in.Key, Name: in.Name, TemplateID: f.tplID(in.TemplateID),
 		TeamID: in.TeamID, Lead: in.Lead, ProjectID: prj, Status: "active", IntegrationConfigs: configsFrom(in.IntegrationConfigs), UIConfig: in.UIConfig,
-		Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom, MaxWIP: in.MaxWIP})
+		Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom, MaxWIP: in.MaxWIP, Protected: in.Protected})
 	return &f.instances[len(f.instances)-1], nil
 }
 
@@ -380,6 +383,9 @@ func (f *fakeFlow) UpdateInstance(ctx context.Context, ref string, in client.Ins
 	}
 	if in.MaxWIP != nil {
 		x.MaxWIP = *in.MaxWIP
+	}
+	if in.Protected != nil {
+		x.Protected = *in.Protected
 	}
 	if in.AcceptsItemsFrom != nil {
 		x.AcceptsItemsFrom = *in.AcceptsItemsFrom
@@ -569,6 +575,31 @@ func TestApply_UpdateKeepsStepIDs(t *testing.T) {
 	}
 	if p := planAgainst(t, f, desired); !p.Empty() {
 		t.Errorf("not converged: %+v", p.Actions)
+	}
+}
+
+// The protected mark is planned, applied and exported like any other field.
+func TestApply_Protected(t *testing.T) {
+	f := newFakeFlow()
+	for _, on := range []bool{true, false} {
+		desired := desiredFrom(t, func(c *Config) {
+			findTemplate(c, "feature").Protected = on
+			c.Instances[0].Protected = on
+			c.Instances = append(c.Instances, Instance{Key: "extra", Name: "Extra", Template: "feature", TeamID: "t", Protected: on})
+		})
+		plan := planAgainst(t, f, desired)
+		if len(plan.Actions) != 3 {
+			t.Fatalf("protected = %v: plan = %+v", on, plan.Actions)
+		}
+		if _, err := Apply(context.Background(), f, plan, ApplyOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if f.templates[f.tplIdx("feature")].Protected != on || f.instances[f.insIdx("extra")].Protected != on {
+			t.Errorf("protected = %v was not applied", on)
+		}
+		if p := planAgainst(t, f, desired); !p.Empty() {
+			t.Errorf("not converged: %+v", p.Actions)
+		}
 	}
 }
 

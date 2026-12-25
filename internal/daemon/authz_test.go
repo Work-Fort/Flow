@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -228,7 +229,7 @@ func TestPolicyProjectNamedLikeAnID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []struct{ user, project, name string }{
+	for i, c := range []struct{ user, project, name string }{
 		{"rule-a", "prj_aaaaaaaa", "flow"},
 		{"rule-a", "flow", "flow"},
 		{"rule-a", "prj_bbbbbbbb", ""},
@@ -236,7 +237,7 @@ func TestPolicyProjectNamedLikeAnID(t *testing.T) {
 		{"rule-b", "prj_aaaaaaaa", ""},
 	} {
 		audit := do(c.user, http.MethodGet, "/v1/audit?project_id="+c.project, nil)
-		mint := do(c.user, http.MethodPost, "/v1/keys", map[string]any{"name": "k", "principal": "agent-1", "project": " " + c.project})
+		mint := do(c.user, http.MethodPost, "/v1/keys", map[string]any{"name": "k", "principal": fmt.Sprintf("agent-%d", i), "project": " " + c.project})
 		if c.name == "" {
 			if audit.Code != http.StatusForbidden || mint.Code != http.StatusForbidden {
 				t.Errorf("%+v: audit = %d, mint = %d, want 403", c, audit.Code, mint.Code)

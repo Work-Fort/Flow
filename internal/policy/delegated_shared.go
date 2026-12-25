@@ -4,7 +4,6 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -57,7 +56,8 @@ func sharedOrStar(capability string) string {
 	return sharedName(capability)
 }
 
-// sameOtherKeys rejects a change of any top-level key but groups and rules.
+// sameOtherKeys rejects a change of any top-level key but groups and rules,
+// except for new tests beside all those there were.
 func sameOtherKeys(before, after *Policy) error {
 	was, err := otherKeys(before.source)
 	if err != nil {
@@ -67,14 +67,10 @@ func sameOtherKeys(before, after *Policy) error {
 	if err != nil {
 		return err
 	}
-	// A structured save writes tests anew, so compare what they say.
-	if !hasErrors(before.testIssues) {
-		a, errA := json.Marshal(slices.Concat([]AssertionTest{}, before.tests))
-		b, errB := json.Marshal(slices.Concat([]AssertionTest{}, after.tests))
-		if errA == nil && errB == nil && string(a) == string(b) {
-			delete(was, "tests")
-			delete(is, "tests")
-		}
+	// Compared by what they say: a structured save writes tests anew.
+	if !hasErrors(before.testIssues) && !hasErrors(after.testIssues) && keepsTests(before.tests, after.tests) {
+		delete(was, "tests")
+		delete(is, "tests")
 	}
 	for _, x := range []struct{ some, others map[string]string }{{is, was}, {was, is}} {
 		for _, key := range sortedKeys(x.some) {
@@ -84,6 +80,26 @@ func sameOtherKeys(before, after *Policy) error {
 		}
 	}
 	return nil
+}
+
+// keepsTests reports whether after has every test of before, in any order.
+func keepsTests(before, after []AssertionTest) bool {
+	left := map[string]int{}
+	key := func(t AssertionTest) string {
+		b, _ := json.Marshal(t)
+		return string(b)
+	}
+	for _, t := range after {
+		left[key(t)]++
+	}
+	for _, t := range before {
+		k := key(t)
+		if left[k] == 0 {
+			return false
+		}
+		left[k]--
+	}
+	return true
 }
 
 // otherKeys returns the values in source that are not groups or rules.
