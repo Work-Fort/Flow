@@ -206,7 +206,7 @@ func TestWorkItemMedia_CommentsWakeSharkfin(t *testing.T) {
 	}
 	_ = json.Unmarshal(body, &att)
 
-	// REST: the notice wakes the requester and the mentioned handles.
+	// REST: the notice wakes the mentioned handles, not the requester.
 	var c commentVM
 	if status, raw, err := lead.PostJSON("/v1/items/"+wi+"/comments", map[string]any{
 		"body": "Audio pops at 0:42 @kaz", "attachment_ids": []string{att.ID},
@@ -219,7 +219,7 @@ func TestWorkItemMedia_CommentsWakeSharkfin(t *testing.T) {
 	}
 	msgs := env.Sharkfin.Messages()
 	last := msgs[len(msgs)-1]
-	if last.Channel != "show" || !slices.Equal(last.Mentions, []string{"flow-lead", "kaz"}) || !strings.Contains(last.Body, wi) ||
+	if last.Channel != "show" || !slices.Equal(last.Mentions, []string{"kaz"}) || !strings.Contains(last.Body, wi) ||
 		!strings.Contains(last.Body, "Audio pops") || last.IdempotencyKey == "" {
 		t.Fatalf("notice = %+v", last)
 	}

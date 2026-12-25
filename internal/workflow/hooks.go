@@ -30,7 +30,8 @@ type hookConfig struct {
 	MergeMethod string `json:"merge_method"`
 	// MentionField, for chat post_message, names the item field holding the
 	// handle(s) to @mention (a string or a list), so the notice wakes them.
-	// "requester" falls back to the requested_by field.
+	// "requester" falls back to the requested_by field, and wakes agents
+	// only: a person is not pinged for being the requester.
 	MentionField string `json:"mention_field"`
 }
 
@@ -229,7 +230,15 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 		return
 	}
 	content := renderTemplate(cfg.Template, item)
-	if mentions := hookMentions(cfg.MentionField, item); len(mentions) > 0 {
+	mentions := hookMentions(cfg.MentionField, item)
+	if len(mentions) > 0 && strings.TrimSpace(cfg.MentionField) == "requester" {
+		dir := s.listPrincipals(ctx)
+		mentions = slices.DeleteFunc(mentions, func(h string) bool {
+			_, person := userSubject(dir, h)
+			return person
+		})
+	}
+	if len(mentions) > 0 {
 		if _, err := s.postNotice(ctx, inst, domain.ChatNotice{Channel: channel, Content: content, Mentions: mentions},
 			map[string]any{"work_item_id": item.ID, "hook_id": h.ID}); err != nil {
 			log.Warn("chat hook notice failed", "work_item", item.ID, "hook", h.ID, "err", err)

@@ -25,7 +25,9 @@ func newItemsCommentCmd(opts *cliOptions) *cobra.Command {
 		Short: "Comment on a work item (notifies its Sharkfin channel)",
 		Long: `Add a comment to a work item's discussion. Unless --no-notify is given, a
 compact notice goes to the item's linked Sharkfin channel, pinging its
-requester, assignee and the @handles in the body, so their agents wake.
+assignee and the @handles in the body, so their agents wake. The item's
+requester is pinged only when the body mentions them; @handles in quoted
+lines (> ...) and code ping nobody.
 
 The body is the second argument, --body, or --body-file (- reads stdin).`,
 		Example: `  flow items comment wi_123 "Cut looks good, @showrunner-lead please check audio"

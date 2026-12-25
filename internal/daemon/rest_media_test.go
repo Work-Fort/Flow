@@ -342,7 +342,7 @@ func TestMediaAPI_CommentsAndGateResolution(t *testing.T) {
 		t.Fatalf("notices = %+v", notices)
 	}
 	mentions, _ := json.Marshal(notices[0]["mentions"])
-	if string(mentions) != `["flow-lead","flow-dev","kaz"]` || !strings.Contains(notices[0]["body"].(string), "wi_m") {
+	if string(mentions) != `["flow-dev","kaz"]` || !strings.Contains(notices[0]["body"].(string), "wi_m") {
 		t.Fatalf("notice = %+v", notices[0])
 	}
 	var quiet commentResponse

@@ -1463,7 +1463,7 @@ daemon start.
 | `get_my_project` | The project the caller is claimed for, and its vocabulary; with `agent_id`, another agent's, if the caller has `project:read` on that project |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
 | `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window |
-| `comment_work_item` | Comment on a work item; by default a compact notice wakes its requester, assignee and the `@handles` in the body in Sharkfin |
+| `comment_work_item` | Comment on a work item; by default a compact notice wakes its assignee and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
 | `get_work_item_attachment` | An attachment's metadata with its signed `download_url` and `url`, relative to Flow's base URL |
 | `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
@@ -1726,9 +1726,10 @@ and `If-None-Match` (`304`), `X-Content-Type-Options: nosniff` and a sandboxing
 
 A comment with `notify_sharkfin` posts a compact notice to the item's linked
 Sharkfin channel (see Gate cards; else its notify channel): the `wi_*` ID, an
-excerpt and the attachment count, pinging the item's `requester`, its assignee
-and the `@handles` in the body (not the author), so their agents wake. The
-answer's `sharkfin_notice` says where it went or why not.
+excerpt and the attachment count, pinging the item's assignee and the
+`@handles` in the body (not the author), so their agents wake. `@handles` in
+quoted lines (`> ...`) or code ping nobody, and neither does being the item's
+`requester`. The answer's `sharkfin_notice` says where it went or why not.
 
 | Flag | |
 |---|---|
@@ -2095,7 +2096,8 @@ Steps: `open` (waiting, tone warning), `done` and `declined`; transitions
 Completing or declining posts the outcome (with `response`, when set) to the
 item's `notify_channel`, else `reply_channel`, else the instance's chat
 channel, and `@mentions` the requester (or `requested_by`) so the agent that
-asked is woken. Any chat `post_message` hook may do the same with
+asked is woken; a person Hive knows is not mentioned for being the requester.
+Any chat `post_message` hook may do the same with
 `"mention_field": "<field>"`; hook templates may use `{{item.id}}`,
 `{{item.title}}`, `{{item.priority}}` and `{{item.fields.<key>}}` (empty when
 missing), and `{{if item.fields.<key>}}...{{end}}`.

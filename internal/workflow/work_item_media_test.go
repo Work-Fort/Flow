@@ -170,7 +170,7 @@ func TestComments(t *testing.T) {
 	if c.Kind != domain.CommentKindComment || !slices.Equal(c.AttachmentIDs, []string{att.ID}) {
 		t.Fatalf("comment = %+v", c)
 	}
-	wantMentions := []string{"flow-lead", "flow-dev", "showrunner-lead"}
+	wantMentions := []string{"flow-dev", "showrunner-lead"}
 	if notice == nil || notice.Channel != "show" || !slices.Equal(notice.Mentions, wantMentions) || notice.Error != "" {
 		t.Fatalf("notice = %+v", notice)
 	}
@@ -231,6 +231,69 @@ func TestComments(t *testing.T) {
 	list, err := f.svc.ListComments(ctx, w.ID)
 	if err != nil || len(list) != 3 || list[0].ID != c.ID || list[0].DeletedAt == nil {
 		t.Fatalf("list = %v, %v", list, err)
+	}
+}
+
+// Being the requester pings nobody; quoted and cut-off handles neither ping
+// nor look like mentions in the notice.
+func TestCommentNoticeMentions(t *testing.T) {
+	pad := strings.Repeat("x", commentExcerpt-6)
+	for _, tc := range []struct {
+		name, kind, body string
+		want             []string
+		wantText         string // in the notice
+	}{
+		{"comment", "", "Rebase please", nil, "> Rebase please"},
+		{"review", domain.CommentKindReview, "Looks good", nil, "> Looks good"},
+		{"hand-in report", domain.CommentKindSystem, "## Hand-in report", nil, "> ## Hand-in report"},
+		{"explicit", "", "Please decide, @kazw", []string{"kazw"}, "decide, @kazw"},
+		{"quoted", "", "> @kazw wrote this\n\nDone, @flow-lead", []string{"flow-lead"}, "wrote this Done, @flow-lead"},
+		{"quoted and explicit", "", "> @kazw wrote this\n\n@kazw done", []string{"kazw"}, "@kazw done"},
+		{"cut handle", "", pad + " @kazw-agent", []string{"kazw-agent"}, "@\u200bkazw…"},
+		{"cut npm scope", "", pad + " @kazw/auth", nil, "@\u200bkazw…"},
+		{"cut inline code", "", pad[1:] + " `@kazw x`", nil, "`@\u200bkazw…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateCardFixture(t)
+			w := f.item(t, "wi_1", `{"requester":"kazw","on_behalf_of":"kazw"}`)
+			_, notice, err := f.svc.CreateComment(context.Background(), CreateCommentRequest{
+				WorkItemID: w.ID, AuthorPrincipal: "flow-dev", Body: tc.body, Kind: tc.kind, NotifySharkfin: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(notice.Mentions, tc.want) || len(f.chat.notices) != 1 || !slices.Equal(f.chat.notices[0].Mentions, tc.want) {
+				t.Fatalf("mentions = %v, notices = %+v", notice.Mentions, f.chat.notices)
+			}
+			text := f.chat.notices[0].Content
+			if !strings.Contains(text, tc.wantText) {
+				t.Errorf("notice %q lacks %q", text, tc.wantText)
+			}
+			for _, h := range bodyMentions(strings.ReplaceAll(text, "\n> ", "\n")) {
+				if !slices.Contains(tc.want, h) {
+					t.Errorf("stray @%s in notice %q", h, text)
+				}
+			}
+		})
+	}
+}
+
+func TestBodyMentionsSkipsQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{"> @kazw said so", nil},
+		{">@kazw", nil},
+		{"  > > @kazw", nil},
+		{"- item\n    > @kazw", nil},
+		{"> @kazw\n\n@flow please", []string{"flow"}},
+		{"> ```\n@flow", []string{"flow"}},
+		{"a > b @flow", []string{"flow"}},
+	} {
+		if got := bodyMentions(tc.body); !slices.Equal(got, tc.want) {
+			t.Errorf("bodyMentions(%q) = %v, want %v", tc.body, got, tc.want)
+		}
 	}
 }
 
