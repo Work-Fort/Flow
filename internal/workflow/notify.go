@@ -71,9 +71,24 @@ func mentionPrefix(handles []string) string {
 	return b.String()
 }
 
-// postNotice delivers n, prefixed with its mentions, and records handles the
-// chat service could not resolve. ref identifies the cause in the audit log.
+// postNotice delivers a status notice: n.Mentions are the configured handles,
+// which it filters with noticeTags. ref identifies the cause in the audit log;
+// its work_item_id names the item the notice is about.
 func (s *Service) postNotice(ctx context.Context, inst *domain.WorkflowInstance, n domain.ChatNotice, ref map[string]any) (*domain.ChatNoticeResult, error) {
+	var item *domain.WorkItem
+	if id, _ := ref["work_item_id"].(string); id != "" {
+		var err error
+		if item, err = s.store.GetWorkItem(ctx, id); err != nil {
+			log.Warn("chat notice: work item not read; not tagging its requester or assignee", "work_item", id, "err", err)
+		}
+	}
+	n.Mentions = s.noticeTags(ctx, domain.NoticeStatus, item, n.Mentions)
+	return s.sendNotice(ctx, inst, n, ref)
+}
+
+// sendNotice delivers n, prefixed with its mentions, and records handles the
+// chat service could not resolve. ref identifies the cause in the audit log.
+func (s *Service) sendNotice(ctx context.Context, inst *domain.WorkflowInstance, n domain.ChatNotice, ref map[string]any) (*domain.ChatNoticeResult, error) {
 	n.Content = mentionPrefix(n.Mentions) + n.Content
 	ctx, cancel := context.WithTimeout(ctx, workerNoticeTimeout)
 	defer cancel()

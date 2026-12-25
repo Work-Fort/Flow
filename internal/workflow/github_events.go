@@ -303,7 +303,7 @@ func (s *Service) deliverGitHubNotice(ctx context.Context, inst *domain.Workflow
 		if n.wake && len(t.Mentions) == 0 {
 			log.Warn("github notice pings nobody: notify_mentions is empty", "instance", inst.ID, "channel", t.Channel, "event", ev.ID)
 		}
-		res, err := s.postNotice(ctx, inst, domain.ChatNotice{
+		res, err := s.sendNotice(ctx, inst, domain.ChatNotice{
 			Channel: t.Channel, Content: n.text, Mentions: t.Mentions,
 			IdempotencyKey: noticeKey(n.key, t.Channel),
 		}, map[string]any{"event_id": ev.ID})
@@ -343,13 +343,15 @@ func (s *Service) noticeTargets(ctx context.Context, inst *domain.WorkflowInstan
 		if i == len(out) {
 			out = append(out, githubEventDeliver{Channel: channel, Mentions: []string{}})
 		}
+		var configured []string
 		if n.wake {
-			all := make([]any, 0)
-			for _, h := range append(out[i].Mentions, notifyMentions(inst, it)...) {
-				all = append(all, h)
-			}
-			out[i].Mentions = toHandles(all)
+			configured = notifyMentions(inst, it)
 		}
+		all := make([]any, 0)
+		for _, h := range append(out[i].Mentions, s.noticeTags(ctx, domain.NoticeStatus, it, configured)...) {
+			all = append(all, h)
+		}
+		out[i].Mentions = toHandles(all)
 	}
 	return out
 }

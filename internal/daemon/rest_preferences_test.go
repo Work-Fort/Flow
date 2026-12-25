@@ -23,6 +23,7 @@ func TestMyPreferences(t *testing.T) {
 	e := newActionEnv(t, nil)
 	const path = "/v1/me/preferences"
 	const unset, day = `{"preferences":{}}`, `{"preferences":{"badge_due_within":"86400s"}}`
+	const tags = `{"preferences":{"notice_mentions":{"comments":false,"reviews":true,"status":false,"gate_cards":true}}}`
 	upper := flowauth.Identity{Subject: "sub-ann", Username: "Ann", AuthMethod: "key"}
 	for _, c := range []struct {
 		who          *flowauth.Identity
@@ -46,6 +47,17 @@ func TestMyPreferences(t *testing.T) {
 		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"0s"}}`, 200, `{"preferences":{"badge_due_within":"0s"}}`},
 		{&annIdentity, "PATCH", `{"clear_badge_due_within":true}`, 200, unset},
 		{&annIdentity, "GET", "", 200, unset},
+		// Each kind of notice is on, off or not set, and keeps its value.
+		{&annIdentity, "PATCH", `{"preferences":{"notice_mentions":{"comments":true,"status":false}}}`, 200, `{"preferences":{"notice_mentions":{"comments":true,"status":false}}}`},
+		{&annIdentity, "PATCH", `{"preferences":{"notice_mentions":{"comments":false,"reviews":true,"gate_cards":true}}}`, 200, tags},
+		{&upper, "PATCH", `{"preferences":{"notice_mentions":{}}}`, 200, tags},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"5s","notice_mentions":{"status":true}},"clear_notice_mentions":true}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"-1s","notice_mentions":{"status":true}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"notice_mentions":{"comments":"on"}}}`, 400, ""},
+		{&annIdentity, "GET", "", 200, tags},
+		{&leadIdentity, "GET", "", 200, unset},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"86400s"},"clear_notice_mentions":true}`, 200, day},
+		{&annIdentity, "PATCH", `{"clear_badge_due_within":true}`, 200, unset},
 	} {
 		status, body := e.do(c.who, c.method, path, c.body)
 		if status != c.status || c.want != "" && !sameJSON(body, c.want) {

@@ -31,7 +31,8 @@ type hookConfig struct {
 	// MentionField, for chat post_message, names the item field holding the
 	// handle(s) to @mention (a string or a list), so the notice wakes them.
 	// "requester" falls back to the requested_by field, and wakes agents
-	// only: a person is not pinged for being the requester.
+	// only: a person is pinged for being the requester only if their
+	// preferences ask for it.
 	MentionField string `json:"mention_field"`
 }
 
@@ -233,13 +234,11 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	mentions := hookMentions(cfg.MentionField, item)
 	if len(mentions) > 0 && strings.TrimSpace(cfg.MentionField) == "requester" {
 		dir := s.listPrincipals(ctx)
-		mentions = slices.DeleteFunc(mentions, func(h string) bool {
-			_, person := userSubject(dir, h)
-			return person
-		})
+		mentions = slices.DeleteFunc(mentions, func(h string) bool { return directoryPerson(dir, h) != nil })
 	}
+	mentions = s.noticeTags(ctx, domain.NoticeStatus, item, mentions)
 	if len(mentions) > 0 {
-		if _, err := s.postNotice(ctx, inst, domain.ChatNotice{Channel: channel, Content: content, Mentions: mentions},
+		if _, err := s.sendNotice(ctx, inst, domain.ChatNotice{Channel: channel, Content: content, Mentions: mentions},
 			map[string]any{"work_item_id": item.ID, "hook_id": h.ID}); err != nil {
 			log.Warn("chat hook notice failed", "work_item", item.ID, "hook", h.ID, "err", err)
 		}

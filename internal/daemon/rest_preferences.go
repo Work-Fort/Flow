@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -57,24 +56,47 @@ func preferencesToProto(p *domain.UserPreferences) *flowv1.UserPreferences {
 	if p.BadgeDueWithin != nil {
 		out.BadgeDueWithin = durationpb.New(*p.BadgeDueWithin)
 	}
+	if m := p.NoticeMentions; m != (domain.NoticeMentions{}) {
+		out.NoticeMentions = &flowv1.NoticeMentions{
+			Comments: m.Comments, Reviews: m.Reviews, Status: m.Status, GateCards: m.GateCards,
+		}
+	}
 	return out
 }
 
-// updatePreferences applies req to the preferences of who.
+// updatePreferences applies req to the preferences of who. It checks all of req
+// before it stores anything.
 func updatePreferences(ctx context.Context, store domain.UserPreferenceStore, who string, req *flowv1.UpdateMyPreferencesRequest) error {
-	within := req.GetPreferences().GetBadgeDueWithin()
-	switch {
-	case within != nil && req.GetClearBadgeDueWithin():
+	within, mentions := req.GetPreferences().GetBadgeDueWithin(), req.GetPreferences().GetNoticeMentions()
+	if within != nil && req.GetClearBadgeDueWithin() {
 		return fmt.Errorf("%w: give either preferences.badge_due_within or clear_badge_due_within", domain.ErrValidation)
+	}
+	if mentions != nil && req.GetClearNoticeMentions() {
+		return fmt.Errorf("%w: give either preferences.notice_mentions or clear_notice_mentions", domain.ErrValidation)
+	}
+	// AsDuration caps what a time.Duration can't hold.
+	d := within.AsDuration()
+	if within != nil && (within.CheckValid() != nil || d < 0 || d == math.MaxInt64) {
+		return fmt.Errorf("%w: badge_due_within must be zero or more, and less than 292 years", domain.ErrValidation)
+	}
+
+	var err error
+	switch {
 	case within != nil:
-		// AsDuration caps what a time.Duration can't hold.
-		d := within.AsDuration()
-		if within.CheckValid() != nil || d < 0 || d == math.MaxInt64 {
-			return fmt.Errorf("%w: badge_due_within must be zero or more, and less than 292 years", domain.ErrValidation)
-		}
-		return store.SetBadgeDueWithin(ctx, who, &d)
+		err = store.SetBadgeDueWithin(ctx, who, &d)
 	case req.GetClearBadgeDueWithin():
-		return store.SetBadgeDueWithin(ctx, who, (*time.Duration)(nil))
+		err = store.SetBadgeDueWithin(ctx, who, nil)
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case mentions != nil:
+		return store.SetNoticeMentions(ctx, who, domain.NoticeMentions{
+			Comments: mentions.Comments, Reviews: mentions.Reviews, Status: mentions.Status, GateCards: mentions.GateCards,
+		})
+	case req.GetClearNoticeMentions():
+		return store.ClearNoticeMentions(ctx, who)
 	}
 	return nil
 }
@@ -125,7 +147,9 @@ func registerPreferenceRoutes(api huma.API, store domain.Store, authz *AuthzServ
 		Summary:     "Change the caller's preferences",
 		Description: "The body is a workfort.flow.v1.UpdateMyPreferencesRequest as ProtoJSON. A preference left out is not changed. " +
 			`badge_due_within (such as "86400s") limits the action badge to items due within that time, overdue ones and items without due_at included; ` +
-			"clear_badge_due_within: true turns the limit off.",
+			"clear_badge_due_within: true turns the limit off. " +
+			"notice_mentions (comments, reviews, status, gate_cards) says which of Flow's chat notices tag the caller: true also for items they requested or are assigned to, " +
+			"false never, not set only where an operator configured it; clear_notice_mentions: true removes all of them. A comment that names the caller always tags them.",
 		Tags:      []string{"Preferences"},
 		Responses: responses("UpdateMyPreferencesResponse"),
 		// The Proto decoder checks the body.
@@ -156,7 +180,7 @@ func registerPreferenceRoutes(api huma.API, store domain.Store, authz *AuthzServ
 func registerPreferenceTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("get_my_preferences",
-			mcp.WithDescription("The caller's preferences, as GET /v1/me/preferences returns them. badge_due_within limits the action badge to items due within that time; without it the badge counts every item needing the caller's action."),
+			mcp.WithDescription("The caller's preferences, as GET /v1/me/preferences returns them. badge_due_within limits the action badge to items due within that time; without it the badge counts every item needing the caller's action. notice_mentions says which kinds of chat notice tag the caller."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			who := preferencePrincipal(ctx)

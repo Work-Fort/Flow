@@ -497,7 +497,7 @@ func (s *Service) postRuleNotice(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	n := &githubNotice{key: key, wake: true, text: text}
 	for _, t := range s.noticeTargets(ctx, inst, n) {
-		if _, err := s.postNotice(ctx, inst, domain.ChatNotice{
+		if _, err := s.sendNotice(ctx, inst, domain.ChatNotice{
 			Channel: t.Channel, Content: n.text, Mentions: t.Mentions, IdempotencyKey: noticeKey(n.key, t.Channel),
 		}, map[string]any{"rule": j.rule.Key, "event_id": j.run.EventID}); err != nil {
 			log.Error("rule notice not posted", "instance", inst.ID, "channel", t.Channel, "rule", j.rule.Key, "event", j.run.EventID, "err", err)

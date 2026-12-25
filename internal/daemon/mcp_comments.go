@@ -15,7 +15,7 @@ import (
 func registerCommentTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("comment_work_item",
-			mcp.WithDescription("Comment on a work item. By default a compact notice goes to the item's Sharkfin channel, pinging its assignee and the @handles in the body (not those in quoted lines or code)."),
+			mcp.WithDescription("Comment on a work item. By default a compact notice goes to the item's Sharkfin channel, pinging an assigned agent, the @handles in the body (not those in quoted lines or code) and people whose preferences ask for it."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("body", mcp.Required(), mcp.Description("Markdown text")),
 			mcp.WithString("kind", mcp.Description("comment (default) or review")),

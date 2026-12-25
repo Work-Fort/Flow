@@ -86,6 +86,31 @@ func TestHandInNotice_ChannelMentionsAndText(t *testing.T) {
 }
 
 // The notice needs neither a worker launcher nor a chat provider to be set up.
+// A hand-in counts as a review notice in a person's preferences.
+func TestHandInNotice_Preferences(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		prefs domain.NoticeMentions
+		want  []string
+	}{
+		{"default", domain.NoticeMentions{}, []string{"flow-dev"}},
+		{"on", domain.NoticeMentions{Reviews: choice(true)}, []string{"flow-dev", "kaz"}},
+		{"another kind", domain.NoticeMentions{Comments: choice(true), Status: choice(true)}, []string{"flow-dev"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, chat := newHandInFixture(t, `{"notify_mentions":["flow-dev"]}`, `{"combine_branch":"feat/x","requester":"kaz"}`)
+			f.svc.WithPrincipals(testDirectory)
+			if err := f.store.SetNoticeMentions(context.Background(), "kaz", tc.prefs); err != nil {
+				t.Fatal(err)
+			}
+			f.mustHandIn(t, TransitionRequest{})
+			if len(chat.notices) != 1 || !slices.Equal(chat.notices[0].Mentions, tc.want) {
+				t.Errorf("notices = %+v, want mentions %v", chat.notices, tc.want)
+			}
+		})
+	}
+}
+
 func TestHandInNotice_OptionalParts(t *testing.T) {
 	f, chat := newHandInFixture(t, `{"notify_mentions":"lead"}`, `{"combine_branch":"feat/x"}`)
 	f.svc.WithWorkers(nil, WorkerDefaults{})

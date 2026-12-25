@@ -204,7 +204,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 // postgres selects $n placeholders; reopen opens it again, migrating.
 func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t *testing.T) domain.Store) {
 	ctx := context.Background()
-	for _, q := range append(slices.Clone(ForgetMilestones[:71]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
+	for _, q := range append(slices.Clone(ForgetMilestones[:75]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

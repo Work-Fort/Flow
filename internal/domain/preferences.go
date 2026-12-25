@@ -13,6 +13,42 @@ type UserPreferences struct {
 	// BadgeDueWithin limits the action badge to items due within this window
 	// from now. Nil counts every item.
 	BadgeDueWithin *time.Duration
+	// NoticeMentions are the kinds of chat notice that may tag the user.
+	NoticeMentions NoticeMentions
+}
+
+// NoticeKind is a kind of chat notice a person can choose to be tagged by.
+type NoticeKind string
+
+// The kinds of chat notice. NoticeStatus is every notice that is none of the
+// others: step changes, workers, CI, releases and rules.
+const (
+	NoticeComments  NoticeKind = "comments"
+	NoticeReviews   NoticeKind = "reviews"
+	NoticeStatus    NoticeKind = "status"
+	NoticeGateCards NoticeKind = "gate_cards"
+)
+
+// NoticeMentions says for each kind of chat notice whether it tags a person:
+// true also for items they requested or are assigned to, false never, and nil
+// (not set) only where an operator configured the mention.
+type NoticeMentions struct {
+	Comments, Reviews, Status, GateCards *bool
+}
+
+// Of returns the choice for kind, nil when it is not set.
+func (m NoticeMentions) Of(kind NoticeKind) *bool {
+	switch kind {
+	case NoticeComments:
+		return m.Comments
+	case NoticeReviews:
+		return m.Reviews
+	case NoticeStatus:
+		return m.Status
+	case NoticeGateCards:
+		return m.GateCards
+	}
+	return nil
 }
 
 // PreferencePrincipal is the name preferences are stored under: names are
