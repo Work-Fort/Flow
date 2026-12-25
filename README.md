@@ -2626,6 +2626,10 @@ of `*`, including in group members, is rejected when a policy is written. Polici
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs
 `policy:super_admin`.
 
+Grant `*` and privileged capabilities to policy groups or named principals, not to `team:<slug>`: team leads choose the
+members of a team in Hive. `flow policy check`, the `warnings` of a policy change and the shared policy API (code
+`privileged_team_grant`) name every rule that does. It is only a warning, so `policy:super_admin` can still save it.
+
 A rule for `*` also reaches outside testers. `flow policy check`, the log and the `warnings` of a policy change
 name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-policy.hujson) is a starting point for
 testers, with [tests](docs/examples/tester-policy-tests.hujson) that they get nothing outside the feedback project.

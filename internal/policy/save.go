@@ -104,6 +104,10 @@ func (m *Manager) addWarnings(ctx context.Context, pr *proposal) error {
 		if i < len(pr.ruleAt) {
 			i = pr.ruleAt[i]
 		}
+		if w := privilegedTeamGrant(r); w != "" {
+			path := fmt.Sprintf("rules[%d].grants", i)
+			pr.issues.warnf("privileged_team_grant", path, "%s: the rule %s", path, w)
+		}
 		for j, entry := range r.Principals {
 			path := fmt.Sprintf("rules[%d].principals[%d]", i, j)
 			if kind, name := classify(entry); kind == entryGroup {

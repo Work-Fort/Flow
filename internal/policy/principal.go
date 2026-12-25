@@ -86,16 +86,58 @@ func (p *Policy) WildcardWarnings() []string {
 		if !slices.ContainsFunc(r.Principals, func(pr string) bool { return strings.TrimSpace(pr) == wildcardPrincipal }) {
 			continue
 		}
-		name := fmt.Sprintf("flow[%d]", i)
-		if r.ID != "" {
-			name += fmt.Sprintf(" (%s)", r.ID)
-		}
 		where := fmt.Sprintf("project %q", r.Project)
 		if r.limited() {
 			where += fmt.Sprintf(" (instances %s)", strings.Join(r.Instances, ", "))
 		}
 		out = append(out, fmt.Sprintf("%s grants %s on %s to \"*\": everyone who can sign in, including outside testers",
-			name, strings.Join(r.Capabilities, ", "), where))
+			ruleName(i, r), strings.Join(r.Capabilities, ", "), where))
+	}
+	return out
+}
+
+// ruleName names rule i of a policy in a message.
+func ruleName(i int, r Rule) string {
+	name := fmt.Sprintf("flow[%d]", i)
+	if r.ID != "" {
+		name += fmt.Sprintf(" (%s)", r.ID)
+	}
+	return name
+}
+
+// privilegedTeamGrant says what r gives to a team that a delegated admin could
+// not, or "" if there is nothing. Whoever manages the team in Hive decides who
+// gets it.
+func privilegedTeamGrant(r Rule) string {
+	var teams, caps []string
+	for _, entry := range r.Principals {
+		if isTeam(entry) {
+			teams = append(teams, entry)
+		}
+	}
+	for _, c := range r.Capabilities {
+		if protectedCapability(c) {
+			caps = append(caps, c)
+		}
+	}
+	if len(teams) == 0 || len(caps) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("grants %s on project %q to %s: team leads choose the members of a team in Hive, so grant protected permissions to a policy group or to named principals instead",
+		strings.Join(caps, ", "), r.Project, strings.Join(teams, ", "))
+}
+
+// PrivilegedTeamWarnings describes every rule that grants "*" or a privileged
+// capability to a team.
+func (p *Policy) PrivilegedTeamWarnings() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for i, r := range p.Flow {
+		if w := privilegedTeamGrant(r); w != "" {
+			out = append(out, ruleName(i, r)+" "+w)
+		}
 	}
 	return out
 }

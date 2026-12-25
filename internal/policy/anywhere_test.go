@@ -44,3 +44,26 @@ func TestWildcardWarnings(t *testing.T) {
 		t.Fatalf("warnings = %q", got)
 	}
 }
+
+func TestPrivilegedTeamWarnings(t *testing.T) {
+	p := &Policy{Flow: []Rule{
+		{Project: "*", Principals: []string{"team:flow"}, Capabilities: []string{CapWorkItemRead, CapWorkItemWrite}},
+		{Project: "*", Principals: []string{"kaz", "group:g", "*"}, Capabilities: []string{"*", "audit:read"}},
+		{ID: "mixed", Project: "app", Principals: []string{"kaz", "team:flow", "team:ops"}, Capabilities: []string{CapWorkItemRead, "audit:read", "forge:merge"}},
+		{Project: "*", Principals: []string{"team:flow"}, Capabilities: []string{"*"}},
+	}}
+	got := p.PrivilegedTeamWarnings()
+	if len(got) != 2 || !strings.HasPrefix(got[0], `flow[2] (mixed) grants audit:read, forge:merge on project "app" to team:flow, team:ops: `) ||
+		!strings.HasPrefix(got[1], `flow[3] grants * on project "*" to team:flow: `) {
+		t.Fatalf("warnings = %q", got)
+	}
+	for _, c := range sharedCapabilities {
+		p := &Policy{Flow: []Rule{{Project: "*", Principals: []string{"team:flow"}, Capabilities: []string{c.capability}}}}
+		if got := p.PrivilegedTeamWarnings(); (len(got) == 1) != c.privileged {
+			t.Errorf("%s: warnings = %q", c.capability, got)
+		}
+	}
+	if got := (*Policy)(nil).PrivilegedTeamWarnings(); got != nil {
+		t.Errorf("nil policy: warnings = %q", got)
+	}
+}
