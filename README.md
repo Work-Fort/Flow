@@ -1382,8 +1382,8 @@ least 1 minute, and have no webhook target and no `work_item_id`; no instance it
 caller has `policy:super_admin`. A change is checked against the schedule before and after it. The items get the same
 `requester` as items that the caller creates directly.
 
-Outside accounts (see
-[Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or create wakes.
+Outside accounts (see [Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or
+create wakes.
 
 ### Instance events
 
@@ -2650,9 +2650,9 @@ capability on those projects and never a privileged one. To give a privileged ca
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
 `runtime:agents:write`, `webhook:receive:sharkfin` and `webhook:receive:combine`. Earlier versions also gave
-`audit:read`, `worker_trace:read`,
-`agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and `agent:schedule` with `*` on one project, so
-before upgrading, check the rules that this lists, and name what their principals still need:
+`audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
+`agent:schedule` with `*` on one project, so before upgrading, check the rules that this lists, and name what their
+principals still need:
 
 ```sh
 flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'
