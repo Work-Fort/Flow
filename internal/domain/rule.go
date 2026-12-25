@@ -2,6 +2,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -350,6 +351,51 @@ func (a *RuleAction) Kind() string {
 		return ""
 	}
 	return kinds[0]
+}
+
+// HasWake reports whether the rule wakes an agent.
+func (r *InstanceRule) HasWake() bool {
+	return slices.ContainsFunc(r.Do, func(a RuleAction) bool { return a.Wake != nil })
+}
+
+// ChangedWakeRules returns the keys of the rules in next that wake an agent
+// and are new or differ from the rule with their key in prev. Every part of
+// such a rule counts, as each can decide whether, when or whom it wakes. Only
+// turning a rule off, removing it or reordering the rules doesn't count.
+func ChangedWakeRules(prev, next []InstanceRule) []string {
+	var out []string
+	for i := range next {
+		r := &next[i]
+		if !r.HasWake() {
+			continue
+		}
+		if !slices.ContainsFunc(prev, func(p InstanceRule) bool {
+			if p.Key != r.Key || p.Disabled && !r.Disabled {
+				return false
+			}
+			p.Disabled = r.Disabled
+			return ruleContent(p) == ruleContent(*r)
+		}) {
+			out = append(out, r.Key)
+		}
+	}
+	return out
+}
+
+// ruleContent is the stored form of r, in which an unset and an empty value
+// that mean the same are equal.
+func ruleContent(r InstanceRule) string {
+	r.Do = slices.Clone(r.Do)
+	for i, a := range r.Do {
+		// flow config leaves the default priority out.
+		if a.CreateItem != nil && a.CreateItem.Priority == string(PriorityNormal) {
+			c := *a.CreateItem
+			c.Priority = ""
+			r.Do[i].CreateItem = &c
+		}
+	}
+	b, _ := json.Marshal(r) // plain strings, numbers and maps: never fails
+	return string(b)
 }
 
 // CreateTargets returns the keys of the other instances the rules create

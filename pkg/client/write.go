@@ -294,7 +294,8 @@ type InstancePatch struct {
 	Protected *bool `json:"protected,omitempty"`
 }
 
-// CreateInstance creates a workflow instance (needs instance:write).
+// CreateInstance creates a workflow instance (needs instance:write, and
+// schedule:write for rules with a wake action).
 func (c *APIClient) CreateInstance(ctx context.Context, in InstanceCreate) (*Instance, error) {
 	var out Instance
 	if _, err := c.DoJSON(ctx, http.MethodPost, "/v1/instances", in, &out); err != nil {
