@@ -1372,8 +1372,18 @@ such targets are refused. Other flags: `--schedule-tick-interval` (default 2s, n
 
 Callers manage their own schedules and wakes without a capability, as long as the schedule names no project or
 instance and has no webhook target. Anything else takes `schedule:read` or `schedule:write` (or `agent:schedule`) on
-the schedule's project, `*` for wakes and streams of other agents. Outside accounts (see
-[Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or create wakes.
+the schedule's project, `*` for wakes and streams of other agents. Schedules that create work items or are bound to one
+also take `work_item:write` on the project of the target instance or item.
+
+Without `schedule:write`, callers can also create, change and delete their own schedules that create work items
+(`work_item`), with `work_item:write` on the target instance's project and `instance:write` on it and on the projects of
+the schedule's `instance_id` and `project_id`. The schedule must run on `cron_expr`, `run_at` or an `interval` of at
+least 1 minute, and have no webhook target and no `work_item_id`; no instance it names may be protected, unless the
+caller has `policy:super_admin`. A change is checked against the schedule before and after it. The items get the same
+`requester` as items that the caller creates directly.
+
+Outside accounts (see [Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or
+create wakes.
 
 ### Instance events
 
@@ -2638,10 +2648,11 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `runtime:agents:write`,
-`webhook:receive:sharkfin` and `webhook:receive:combine`. Earlier versions also gave `audit:read`, `worker_trace:read`,
-`agent_control:delegate`, `bot:manage`, `forge:merge` and `schedule:write` with `*` on one project, so before upgrading,
-check the rules that this lists, and name what their principals still need:
+`worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
+`runtime:agents:write`, `webhook:receive:sharkfin` and `webhook:receive:combine`. Earlier versions also gave
+`audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
+`agent:schedule` with `*` on one project, so before upgrading, check the rules that this lists, and name what their
+principals still need:
 
 ```sh
 flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'

@@ -130,7 +130,7 @@ func TestDelegatedAdmin_DirectRoutes(t *testing.T) {
 	}
 	for _, capability := range []string{
 		"*", "policy:super_admin", "policy:operate", "policy:read", "provider:manage", "agent_control:delegate", "audit:read", "worker_trace:read",
-		"bot:manage", "forge:merge", "webhook:receive:sharkfin", "webhook:receive:combine", "schedule:write", "runtime:agents:write",
+		"bot:manage", "forge:merge", "webhook:receive:sharkfin", "webhook:receive:combine", "schedule:write", "agent:schedule", "runtime:agents:write",
 	} {
 		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", rule("eve", capability), nil)
 		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-team", map[string]any{"capabilities": []string{capability}}, nil)

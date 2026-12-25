@@ -26,6 +26,12 @@ import (
 // capAgentSchedule also grants managing other agents' schedules and wakes.
 const capAgentSchedule = "agent:schedule"
 
+const capInstanceWrite = "instance:write"
+
+// minOwnItemInterval is the shortest interval of a work-item schedule that its
+// own agent manages without schedule:write, so that it cannot flood an instance.
+const minOwnItemInterval = time.Minute
+
 // DefaultWakeKeepAlive is how often an idle wake stream sends a comment.
 const DefaultWakeKeepAlive = 25 * time.Second
 
@@ -158,6 +164,8 @@ func (b *scheduleBody) apply(s *domain.Schedule) error {
 	}
 	if b.WorkItem != nil {
 		wi := *b.WorkItem
+		// Trimmed before canWrite, which must see the instance that is stored.
+		wi.InstanceID = strings.TrimSpace(wi.InstanceID)
 		s.WorkItem = &wi
 	}
 	set(&s.WorkItemID, b.WorkItemID)
@@ -318,30 +326,139 @@ func (a *scheduleAPI) canRead(ctx context.Context, s *domain.Schedule) error {
 // Schedules that create work items, or are bound to one, take both
 // schedule:write and work_item:write on the project of the target instance
 // (or of the bound item), plus schedule:write on the schedule's own project
-// when it names one.
+// when it names one. A caller without these may still manage its own schedules
+// that create work items: see canWriteOwnItems.
 func (a *scheduleAPI) canWrite(ctx context.Context, s *domain.Schedule) error {
+	_, err := a.writeAccess(ctx, s)
+	return err
+}
+
+// writeAccess is canWrite. ownItems reports that only canWriteOwnItems let the
+// caller through.
+func (a *scheduleAPI) writeAccess(ctx context.Context, s *domain.Schedule) (ownItems bool, err error) {
 	if !a.authz.PolicyActive() {
-		return nil
+		return false, nil
 	}
 	if s.WorkItem != nil || s.WorkItemID != "" {
-		target := a.itemTarget(ctx, s)
-		if err := a.allowedOther(ctx, policy.CapScheduleWrite, target); err != nil {
-			return err
+		err := a.canWriteItems(ctx, s)
+		if !errors.Is(err, domain.ErrPermissionDenied) || s.WorkItem == nil || s.WorkItemID != "" || !isSelf(ctx, s.AgentID) {
+			return false, err
 		}
-		if err := a.authz.Authorize(ctx, "work_item:write", target); err != nil {
-			return err
-		}
-		if s.ProjectID == "" && s.InstanceID == "" {
-			return nil
-		}
-		// The schedule's own project too, so work_item.instance_id cannot
-		// carry a schedule into a project the caller may not schedule in.
-		return a.allowedOther(ctx, policy.CapScheduleWrite, a.scheduleProject(ctx, s))
+		return true, a.canWriteOwnItems(ctx, s)
 	}
 	if isSelf(ctx, s.AgentID) && s.ProjectID == "" && s.InstanceID == "" && !schedules.IsWebhookTarget(s.Target) {
+		return false, nil
+	}
+	return false, a.allowedOther(ctx, policy.CapScheduleWrite, a.scheduleProject(ctx, s))
+}
+
+// prepareWrite checks that the caller may store s. Without schedule:write, the
+// items of s get the requester that they would get if the caller created them
+// directly, so that nobody approves their own item at a gate that refuses it.
+func (a *scheduleAPI) prepareWrite(ctx context.Context, s *domain.Schedule) error {
+	ownItems, err := a.writeAccess(ctx, s)
+	if err != nil || !ownItems {
+		return err
+	}
+	inst, err := a.authz.store.GetInstance(ctx, schedules.EffectiveInstanceID(s))
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil // refused by the schedule's validation
+	}
+	if err != nil {
+		return err
+	}
+	tmpl, err := a.authz.store.GetTemplate(ctx, inst.TemplateID)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(s.WorkItem.Fields)
+	if err != nil {
+		return fmt.Errorf("%w: work_item.fields: %v", domain.ErrValidation, err)
+	}
+	wi := *s.WorkItem
+	wi.Fields = objectOf(enrichRequesterField(ctx, inst, tmpl, raw))
+	s.WorkItem = &wi
+	return nil
+}
+
+// canWriteItems is canWrite with schedule:write, for schedules that create
+// work items or are bound to one.
+func (a *scheduleAPI) canWriteItems(ctx context.Context, s *domain.Schedule) error {
+	target := a.itemTarget(ctx, s)
+	if err := a.allowedOther(ctx, policy.CapScheduleWrite, target); err != nil {
+		return err
+	}
+	if err := a.authz.Authorize(ctx, policy.CapWorkItemWrite, target); err != nil {
+		return err
+	}
+	if s.ProjectID == "" && s.InstanceID == "" {
 		return nil
 	}
+	// The schedule's own project too, so work_item.instance_id cannot
+	// carry a schedule into a project the caller may not schedule in.
 	return a.allowedOther(ctx, policy.CapScheduleWrite, a.scheduleProject(ctx, s))
+}
+
+// canWriteOwnItems is canWrite without schedule:write, for a schedule of the
+// caller that creates work items. It takes work_item:write on the project of
+// the target instance, and instance:write there and on every project that the
+// schedule names. Webhook targets, protected instances (without
+// policy:super_admin) and intervals under minOwnItemInterval are refused.
+func (a *scheduleAPI) canWriteOwnItems(ctx context.Context, s *domain.Schedule) error {
+	if schedules.IsWebhookTarget(s.Target) {
+		return fmt.Errorf("%w: a schedule with a webhook target requires %s", domain.ErrPermissionDenied, policy.CapScheduleWrite)
+	}
+	if s.Interval != 0 && s.Interval < minOwnItemInterval {
+		return fmt.Errorf("%w: a schedule that creates work items more often than every %s requires %s",
+			domain.ErrPermissionDenied, minOwnItemInterval, policy.CapScheduleWrite)
+	}
+	target := a.itemTarget(ctx, s)
+	if err := a.authz.Authorize(ctx, policy.CapWorkItemWrite, target); err != nil {
+		return err
+	}
+	if err := a.authz.Authorize(ctx, capInstanceWrite, target); err != nil {
+		return err
+	}
+	if s.ProjectID != "" {
+		if err := a.authz.Authorize(ctx, capInstanceWrite, a.scheduleProject(ctx, s)); err != nil {
+			return err
+		}
+	}
+	if s.InstanceID != "" {
+		if err := a.authz.Authorize(ctx, capInstanceWrite, a.authz.ResolveInstanceProject(ctx, s.InstanceID)); err != nil {
+			return err
+		}
+	}
+	for _, id := range []string{schedules.EffectiveInstanceID(s), s.InstanceID} {
+		if err := a.guardProtectedInstance(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// guardProtectedInstance refuses a protected instance to callers without
+// policy:super_admin. A missing instance is left to the schedule's validation.
+func (a *scheduleAPI) guardProtectedInstance(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	inst, err := a.authz.store.GetInstance(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !inst.Protected {
+		return nil
+	}
+	err = a.authz.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{})
+	if errors.Is(err, domain.ErrPermissionDenied) {
+		return fmt.Errorf("%w: instance %q is protected; scheduling work items for it requires %s or %s",
+			domain.ErrPermissionDenied, id, policy.CapScheduleWrite, policy.CapPolicySuperAdmin)
+	}
+	return err
 }
 
 // externalScheduleRefused answers an outside caller who creates or changes a
@@ -403,7 +520,7 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		if s.AgentID == "" && !schedules.IsWebhookTarget(s.Target) {
 			s.AgentID = callerName(ctx)
 		}
-		if err := a.canWrite(ctx, s); err != nil {
+		if err := a.prepareWrite(ctx, s); err != nil {
 			return nil, humaAuthzErr(err)
 		}
 		if err := a.svc.Create(ctx, s); err != nil {
@@ -468,7 +585,7 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		if err := in.Body.apply(&s); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if err := a.canWrite(ctx, &s); err != nil {
+		if err := a.prepareWrite(ctx, &s); err != nil {
 			return nil, humaAuthzErr(err)
 		}
 		if err := a.svc.Update(ctx, before, &s); err != nil {

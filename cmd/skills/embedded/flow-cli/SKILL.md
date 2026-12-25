@@ -233,6 +233,14 @@ flow schedules update <id> [--every 30m | --cron "..." | --at ...] [--prompt ...
 flow schedules delete <id>
 ```
 
+To create a work item on every run (here: none while the last one is open):
+
+```sh
+flow schedules create --cron "0 9 * * 1-5" --work-item-title "Triage {{date}}" --work-item-instance <instance> --skip-if-open
+```
+
+For your own schedule this needs `work_item:write` and `instance:write` on the instance's project, an interval of at least 1 minute, no webhook target and no protected instance. Anything else, and schedules of other agents, needs `schedule:write`.
+
 ## Company Proxy and Certificates (local mode)
 
 For local workers started from then on and Flow's next GitHub request, without a restart. Same capabilities as agent providers. Give proxy addresses as a file or on stdin (`-`), never as an argument: they may contain a password, which must be URL-encoded.

@@ -266,6 +266,7 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		"merge":          give("flow:forge:merge"),
 		"bots":           give("flow:bot:manage"),
 		"schedules":      give("flow:schedule:write"),
+		"agent leases":   give("flow:agent:schedule"),
 		"agents":         give("flow:runtime_agents:write"),
 		"sharkfin":       give("flow:webhook_receive:sharkfin"),
 		"combine":        give("flow:webhook_receive:combine"),

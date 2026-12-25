@@ -131,3 +131,51 @@ func TestSchedules_WorkItemsAndTimedWakes(t *testing.T) {
 		t.Fatalf("bound schedule after the item closed %+v", got)
 	}
 }
+
+// Callers with instance:write and work_item:write manage their own schedules
+// that create work items, without schedule:write.
+func TestSchedules_OwnWorkItems(t *testing.T) {
+	as := protectedEnv(t)
+	boss, dev := as("boss"), as("dev")
+	var tpl, inst, prot, sc struct {
+		ID string `json:"id"`
+	}
+	expect(t, dev, http.StatusCreated, "POST", "/v1/templates", map[string]any{"name": "own"}, &tpl)
+	expect(t, dev, http.StatusOK, "PATCH", "/v1/templates/"+tpl.ID, map[string]any{
+		"steps": []map[string]any{{"id": "stp_own", "key": "todo", "name": "Todo", "type": "task", "position": 0}},
+	}, nil)
+	expect(t, dev, http.StatusCreated, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "own"}, &inst)
+	expect(t, boss, http.StatusCreated, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "prot", "protected": true}, &prot)
+	expect(t, boss, http.StatusCreated, "POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"eve"}, "capabilities": []string{"work_item:write"}}, nil)
+
+	body := func(extra map[string]any) map[string]any {
+		b := map[string]any{"interval": "1m", "work_item": map[string]any{"instance_id": inst.ID, "title": "Triage {{date}}", "skip_if_open": true}}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+	expect(t, as("eve"), http.StatusForbidden, "POST", "/v1/schedules", body(nil), nil)
+	expect(t, dev, http.StatusCreated, "POST", "/v1/schedules", body(nil), &sc)
+	path := "/v1/schedules/" + sc.ID
+	for _, extra := range []map[string]any{
+		{"agent_id": "ops"},
+		{"target": "https://hooks.example/x"},
+		{"work_item_id": "wi_00000000"},
+		{"interval": "30s"},
+		{"instance_id": prot.ID},
+		{"work_item": map[string]any{"instance_id": prot.ID, "title": "x"}},
+	} {
+		expect(t, dev, http.StatusForbidden, "POST", "/v1/schedules", body(extra), nil)
+		expect(t, dev, http.StatusForbidden, "PATCH", path, extra, nil)
+	}
+
+	// It runs, and the item is there.
+	expect(t, dev, http.StatusOK, "PATCH", path, map[string]any{"run_at": time.Now().UTC().Format(time.RFC3339)}, nil)
+	eventually(t, "the scheduled item", func() bool {
+		var items []scheduledItemView
+		expect(t, dev, http.StatusOK, "GET", "/v1/instances/"+inst.ID+"/items", nil, &items)
+		return len(items) == 1 && strings.HasPrefix(items[0].Title, "Triage 2")
+	})
+	expect(t, dev, http.StatusNoContent, "DELETE", path, nil, nil)
+}
