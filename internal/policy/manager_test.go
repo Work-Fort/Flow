@@ -119,6 +119,10 @@ func TestManagerCutoverAndTiers(t *testing.T) {
 	if _, err := m.Rollback(ctx, as("ops-bot"), 1); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Fatalf("operator rollback: %v", err)
 	}
+	// Nor with the shared API, although this only takes back their own change.
+	if _, _, err := m.RestoreRevision(ctx, as("ops-bot"), 1); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("operator restore: %v", err)
+	}
 	rolled, err := m.Rollback(ctx, as("alice"), 1)
 	if err != nil || rolled.Revision != 3 {
 		t.Fatalf("rollback: %+v %v", rolled, err)

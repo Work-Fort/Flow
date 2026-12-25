@@ -2662,7 +2662,8 @@ identities one by one, so add the new ones there if such an identity delivers we
 ### Shared policy API
 
 Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share, under `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving and rolling back need `policy:operate`.
+`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving needs `policy:operate`,
+and rolling back `policy:super_admin`.
 A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, within the same limits
 as in `/v1/policy`, and add tests. Changing or removing a test or another key is refused with `403`. Nor may they replace
 a policy that is still served from `--policy-file`.
@@ -2675,7 +2676,7 @@ a policy that is still served from `--policy-file`.
 | `GET /v1/policy/shared/revisions/{revision}` | One revision. If it is not valid any more, only its source |
 | `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
 | `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
-| `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
+| `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes. Only for `policy:super_admin`, whatever the revision would change |
 | `POST /v1/policy/shared/eval` | Who may do what, and why (see below) |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,

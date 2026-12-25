@@ -159,7 +159,8 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	doc := c.current().GetPolicy()
 	valid := structuredDraft(doc)
 
-	// Only policy:operate and policy:super_admin replace and roll back.
+	// Only policy:operate and policy:super_admin replace, and only the latter
+	// rolls back.
 	for _, user := range []string{"reader", "scoped", "nobody"} {
 		c.send(http.StatusForbidden, user, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: valid}, nil)
 		c.send(http.StatusForbidden, user, "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
@@ -232,8 +233,8 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	}
 }
 
-// policy:operate saves and rolls back what touches nothing protected and gives
-// no administrative permission. validate says what it may not change.
+// policy:operate saves what touches nothing protected and gives no
+// administrative permission, and never rolls back. validate says what it may not change.
 func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 	c := newSharedPolicyClient(t)
 	report := func(user string, change func(p *policyv1.Policy)) *policyv1.ValidationReport {
@@ -330,20 +331,19 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 	next.Rules = append(next.Rules, &policyv1.Rule{Principals: []string{"eve"}, Grants: []*policyv1.Grant{{Permission: "flow:project:read"}}})
 	c.send(http.StatusUnprocessableEntity, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next)}, nil)
 
-	// So is a rollback, unless it would change something protected.
-	var back policyv1.RollbackPolicyResponse
-	c.send(http.StatusOK, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, &back)
-	if r := back.GetRevision(); !back.GetSaved() || r.GetRolledBackFrom() != 1 || r.GetCreatedBy() != "ops" {
-		t.Errorf("a delegated rollback = %v", &back)
+	// A rollback is not, even one that only takes back that ordinary rule.
+	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	if rev := c.current().GetRevision().GetRevision(); rev != 2 {
+		t.Errorf("a refused rollback was saved as revision %d", rev)
 	}
+	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	promoted := c.current().GetPolicy()
 	give("flow:policy:super_admin")(promoted)
 	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(promoted)}, nil)
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 4}, nil)
-	// A rollback may not bring back another key either, nor who holds what through
-	// a group.
+	// Nor may they change who holds what through a group.
 	grouped := strings.NewReplacer(`"limit": 1`, `"limit": 3`, `["reader"]`, `["reader", "group:team"]`).Replace(savedPolicyDoc)
 	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(grouped)}, nil)
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)

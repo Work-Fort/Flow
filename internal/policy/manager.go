@@ -333,7 +333,15 @@ const (
 	// writeShared is a write of the shared policy API: it requires
 	// policy:operate and runs the tests in the document.
 	writeShared
+	// writeSharedWhole is writeShared that requires policy:super_admin.
+	writeSharedWhole
 )
+
+// superOnly reports whether the write requires policy:super_admin.
+func (k writeKind) superOnly() bool { return k == writeWhole || k == writeSharedWhole }
+
+// runsTests reports whether the tests in the document must pass.
+func (k writeKind) runsTests() bool { return k == writeShared || k == writeSharedWhole }
 
 // Replace swaps in a whole document (PUT and import). Requires
 // policy:super_admin. While the file is active, only a super admin may write,
@@ -394,10 +402,10 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 		}
 		super = m.can(before, c.Caller, CapPolicySuperAdmin)
 		need := CapPolicyOperate
-		if kind == writeWhole {
+		if kind.superOnly() {
 			need = CapPolicySuperAdmin
 		}
-		if !super && (kind == writeWhole || !m.can(before, c.Caller, CapPolicyOperate)) {
+		if !super && (kind.superOnly() || !m.can(before, c.Caller, CapPolicyOperate)) {
 			return nil, nil, fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, c.Caller.Name, need)
 		}
 	}
@@ -421,7 +429,7 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 	if err != nil {
 		return nil, nil, err
 	}
-	report, err := m.review(ctx, before, pr, kind == writeShared)
+	report, err := m.review(ctx, before, pr, kind.runsTests())
 	if err != nil {
 		return nil, nil, err
 	}
