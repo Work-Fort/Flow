@@ -24,8 +24,9 @@ type handInNotices struct {
 }
 
 // announceHandIn tells the project channel that item is ready for review,
-// pinging the configured handles and the people who asked for it (noticeTags). h is the committed hand-in, whoever made it.
-// It posts in the background: chat can neither delay nor fail the transition.
+// pinging the configured handles and the people who asked for it (noticeTags).
+// h is the committed hand-in, whoever made it. It posts in the background: chat
+// can neither delay nor fail the transition.
 func (s *Service) announceHandIn(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, h *domain.TransitionHistory) {
 	if s.chat == nil {
 		log.Info("hand-in notice not posted (no chat provider)", "work_item", item.ID)
