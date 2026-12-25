@@ -603,6 +603,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceRules(ctx, &check); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if err := checkWakeRules(ctx, authz, inst, nil); err != nil {
+			return nil, err
+		}
 		if err := svc.CheckInstanceRuntimeConfig(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -668,7 +671,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Method:      http.MethodPatch,
 		Path:        "/v1/instances/{id}",
 		Summary:     "Update a workflow instance",
-		Description: "A new team_id or project_id moves the instance with its items; a new project needs instance:write there too. Refused with 409, listing the items, while open items are in milestones of the old team or project.",
+		Description: "A new team_id or project_id moves the instance with its items; a new project needs instance:write there too. Refused with 409, listing the items, while open items are in milestones of the old team or project. Adding or changing a rule with a wake action needs schedule:write too.",
 		Tags:        []string{"Instances"},
 	}, func(ctx context.Context, input *PatchInstanceInput) (*InstanceOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
@@ -733,6 +736,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			if err := svc.CheckInstanceRules(ctx, existing); err != nil {
 				return nil, mapDomainErr(err)
 			}
+		}
+		if err := checkWakeRules(ctx, authz, existing, &stored); err != nil {
+			return nil, err
 		}
 		if input.Body.Rules == nil {
 			existing.Rules = nil // unchanged

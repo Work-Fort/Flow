@@ -157,3 +157,51 @@ func TestValidateWakeRules(t *testing.T) {
 		}
 	}
 }
+
+func TestChangedWakeRules(t *testing.T) {
+	wake := func(edit func(*InstanceRule)) []InstanceRule {
+		r := InstanceRule{Key: "tell", On: TriggerItemEnteredStep, When: `to_step == "done"`, Cooldown: "1h", Do: []RuleAction{
+			{CreateItem: &RuleCreateItem{Title: "Follow up", Priority: "normal"}},
+			{Wake: &RuleWake{AgentID: "a", Prompt: "p"}},
+		}}
+		if edit != nil {
+			edit(&r)
+		}
+		return []InstanceRule{r}
+	}
+	off := func(r *InstanceRule) { r.Disabled = true }
+	post := InstanceRule{Key: "post", On: TriggerItemCreated, Do: []RuleAction{{Post: &RulePost{Text: "x"}}}}
+	for _, tc := range []struct {
+		name       string
+		prev, next []InstanceRule
+		changed    bool
+	}{
+		{"new", nil, wake(nil), true},
+		{"new but off", nil, wake(off), true},
+		{"unchanged", wake(nil), wake(nil), false},
+		{"other rules changed and reordered", wake(nil), append([]InstanceRule{post}, wake(nil)...), false},
+		{"empty vars", wake(nil), wake(func(r *InstanceRule) { r.Vars = map[string]string{} }), false},
+		{"default priority left out", wake(nil), wake(func(r *InstanceRule) { r.Do[0].CreateItem.Priority = "" }), false},
+		{"removed", wake(nil), []InstanceRule{post}, false},
+		{"wake action removed", wake(nil), wake(func(r *InstanceRule) { r.Do = r.Do[:1] }), false},
+		{"turned off", wake(nil), wake(off), false},
+		{"still off", wake(off), wake(off), false},
+		{"turned on", wake(off), wake(nil), true},
+		{"turned off and changed", wake(nil), wake(func(r *InstanceRule) { off(r); r.When = "" }), true},
+		{"wake action added", wake(func(r *InstanceRule) { r.Do = r.Do[:1] }), wake(nil), true},
+		{"key", wake(nil), wake(func(r *InstanceRule) { r.Key = "tell2" }), true},
+		{"agent_id", wake(nil), wake(func(r *InstanceRule) { r.Do[1].Wake.AgentID = "b" }), true},
+		{"prompt", wake(nil), wake(func(r *InstanceRule) { r.Do[1].Wake.Prompt = "q" }), true},
+		{"on", wake(nil), wake(func(r *InstanceRule) { r.On = TriggerItemLeftStep }), true},
+		{"schedule", wake(nil), wake(func(r *InstanceRule) { r.Schedule = "0 * * * *" }), true},
+		{"when", wake(nil), wake(func(r *InstanceRule) { r.When = "" }), true},
+		{"after", wake(nil), wake(func(r *InstanceRule) { r.After = "2h" }), true},
+		{"cooldown", wake(nil), wake(func(r *InstanceRule) { r.Cooldown = "" }), true},
+		{"vars", wake(nil), wake(func(r *InstanceRule) { r.Vars = map[string]string{"a": "b"} }), true},
+		{"other action", wake(nil), wake(func(r *InstanceRule) { r.Do[0].CreateItem.Title = "x" }), true},
+	} {
+		if got := ChangedWakeRules(tc.prev, tc.next); (len(got) > 0) != tc.changed {
+			t.Errorf("%s: changed = %v, want %v", tc.name, got, tc.changed)
+		}
+	}
+}
