@@ -1483,8 +1483,8 @@ daemon start.
 | `list_my_work_items` | The caller's assigned items; with `agent_id`, another agent's, limited to projects where the caller has `work_item:read` |
 | `get_my_project` | The project the caller is claimed for, and its vocabulary; with `agent_id`, another agent's, if the caller has `project:read` on that project |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
-| `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window |
-| `comment_work_item` | Comment on a work item; by default a compact notice wakes its assignee and the `@handles` in the body in Sharkfin |
+| `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window and which notices tag them |
+| `comment_work_item` | Comment on a work item; by default a compact notice wakes an assigned agent and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
 | `get_work_item_attachment` | An attachment's metadata with its signed `download_url` and `url`, relative to Flow's base URL |
 | `create_hold`, `get_hold`, `active_hold`, `release_hold` | The hold API below (`POST /v1/holds` and friends), with the same permissions |
@@ -1778,10 +1778,11 @@ and `If-None-Match` (`304`), `X-Content-Type-Options: nosniff` and a sandboxing
 
 A comment with `notify_sharkfin` posts a compact notice to the item's linked
 Sharkfin channel (see Gate cards; else its notify channel): the `wi_*` ID, an
-excerpt and the attachment count, pinging the item's assignee and the
-`@handles` in the body (not the author), so their agents wake. `@handles` in
+excerpt and the attachment count, pinging an assigned agent and the
+`@handles` in the body (not the author), so that agents wake. `@handles` in
 quoted lines (`> ...`) or code ping nobody, and neither does being the item's
-`requester`. The answer's `sharkfin_notice` says where it went or why not.
+`requester`, or a person assigned to it, unless that person's
+[preferences](#preferences) ask for it. The answer's `sharkfin_notice` says where it went or why not.
 
 | Flag | |
 |---|---|
@@ -2097,6 +2098,8 @@ bodies are the `workfort.flow.v1` types `GetMyPreferencesResponse`,
 flow me preferences                            # show them
 flow me preferences --badge-due-within 24h     # PATCH {"preferences":{"badge_due_within":"86400s"}}
 flow me preferences --clear-badge-due-within   # PATCH {"clear_badge_due_within":true}
+flow me preferences --notice-mentions comments=on,status=off   # PATCH {"preferences":{"notice_mentions":{"comments":true,"status":false}}}
+flow me preferences --clear-notice-mentions                    # PATCH {"clear_notice_mentions":true}
 ```
 
 `badge_due_within` limits the action badge to items due within that time from
@@ -2107,6 +2110,29 @@ is 0, and the badge is `due_soon_count` instead of `total_count`. Lists such as
 `?needs_my_action=true` still return every item. The window is off by default. A
 preference left out of a `PATCH` is not changed; setting and clearing the window
 in one request returns 422.
+
+`notice_mentions` says which of Flow's Sharkfin notices tag (`@mention`) the
+caller, for each kind:
+
+| Kind | Notices |
+|---|---|
+| `comments` | Comments on an item |
+| `reviews` | Review comments, and items handed in for review |
+| `status` | Every other notice: step changes, workers, CI, releases, rules |
+| `gate_cards` | Cards that ask for a gate's decision |
+
+- **Not set** (the default): a notice tags the person only where an operator
+  configured it to, such as in `notify_mentions`. Being an item's requester or
+  assignee tags nobody.
+- **On** (`true`): notices about items the person requested or is assigned to tag
+  them too.
+- **Off** (`false`): notices never tag them, also not through `notify_mentions`, a
+  hook's `mention_field` or a rule's `mentions`.
+
+A comment that names a person (`@kaz`) always tags them, and a gate card always
+tags the people it names as responders, because it waits for them. The
+preferences count only for people in Hive's principal directory: agents are
+mentioned, and so woken, as before.
 
 `GET /v1/boards` lists the active workflow instances whose work items the
 caller may read (`work_item:read`), sorted by project and name, with their
@@ -2155,7 +2181,8 @@ Steps: `open` (waiting, tone warning), `done` and `declined`; transitions
 Completing or declining posts the outcome (with `response`, when set) to the
 item's `notify_channel`, else `reply_channel`, else the instance's chat
 channel, and `@mentions` the requester (or `requested_by`) so the agent that
-asked is woken; a person Hive knows is not mentioned for being the requester.
+asked is woken; a person Hive knows is mentioned for being the requester only if
+their [preferences](#preferences) say so.
 Any chat `post_message` hook may do the same with
 `"mention_field": "<field>"`; hook templates may use `{{item.id}}`,
 `{{item.title}}`, `{{item.priority}}` and `{{item.fields.<key>}}` (empty when

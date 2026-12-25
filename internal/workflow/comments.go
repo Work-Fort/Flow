@@ -35,8 +35,9 @@ type CreateCommentRequest struct {
 	// Kind defaults to domain.CommentKindComment.
 	Kind string
 	// NotifySharkfin posts a notice of the comment to the item's Sharkfin
-	// channel, pinging its assignee and the handles the body mentions, so
-	// their agents wake. Being the item's requester pings nobody.
+	// channel, pinging an assigned agent and the handles the body mentions, so
+	// that agents wake. A person is not pinged for being the item's requester
+	// or assignee unless their preferences ask for it.
 	NotifySharkfin bool
 }
 
@@ -343,20 +344,37 @@ func stripInlineCode(line string) string {
 	return b.String()
 }
 
-// commentMentions are the handles a comment's notice pings: the item's
-// assignee and the handles the body mentions, not the author. The item's
-// requester is pinged only when the body mentions them.
-func commentMentions(w *domain.WorkItem, c *domain.WorkItemComment) []string {
+// commentKind is the kind of notice a comment's notice is.
+func commentKind(c *domain.WorkItemComment) domain.NoticeKind {
+	if c.Kind == domain.CommentKindReview {
+		return domain.NoticeReviews
+	}
+	return domain.NoticeComments
+}
+
+// commentMentions are the handles a comment's notice pings, never the author:
+// the item's assignee if it is an agent, the handles the body mentions, and
+// the requester and assignee if they are people who asked for it (see
+// noticeTags).
+func (s *Service) commentMentions(ctx context.Context, w *domain.WorkItem, c *domain.WorkItemComment) []string {
+	dir := s.listPrincipals(ctx)
+	author := directoryPerson(dir, c.AuthorPrincipal)
 	var out []string
 	add := func(h string) {
 		h = normalizeHandle(h)
-		if h == "" || sameHandle(h, c.AuthorPrincipal) || slices.Contains(out, h) || len(out) >= maxCommentMentions {
+		if h == "" || sameHandle(h, c.AuthorPrincipal) || author != nil && sameHandle(h, personHandle(author)) ||
+			slices.Contains(out, h) || len(out) >= maxCommentMentions {
 			return
 		}
 		out = append(out, h)
 	}
-	add(w.AssignedAgentID)
+	if directoryPerson(dir, w.AssignedAgentID) == nil {
+		add(w.AssignedAgentID)
+	}
 	for _, h := range bodyMentions(c.Body) {
+		add(h)
+	}
+	for _, h := range s.noticeTags(ctx, commentKind(c), w, nil) {
 		add(h)
 	}
 	return out
@@ -365,7 +383,7 @@ func commentMentions(w *domain.WorkItem, c *domain.WorkItemComment) []string {
 // notifyComment posts the notice of a new comment to the item's channel.
 func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *domain.WorkItemComment) *CommentNotice {
 	inst, _ := s.store.GetInstance(ctx, w.InstanceID)
-	n := &CommentNotice{Channel: s.commentChannel(ctx, inst, w), Mentions: commentMentions(w, c)}
+	n := &CommentNotice{Channel: s.commentChannel(ctx, inst, w), Mentions: s.commentMentions(ctx, w, c)}
 	if s.chat == nil || n.Channel == "" {
 		n.Error = "no chat provider or channel"
 		log.Info("comment notice not posted (no chat provider or channel)", "work_item", w.ID, "comment", c.ID)
@@ -388,7 +406,7 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 	if k := len(c.AttachmentIDs); k > 0 {
 		text += fmt.Sprintf("\n📎 %d attachment(s)", k)
 	}
-	res, err := s.postNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
+	res, err := s.sendNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
 		Channel: n.Channel, Content: text, Mentions: n.Mentions, IdempotencyKey: noticeKey("comment:"+c.ID, n.Channel),
 	}, map[string]any{"work_item_id": w.ID, "comment_id": c.ID})
 	if err != nil {

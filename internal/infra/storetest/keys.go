@@ -328,8 +328,16 @@ var forgetProtected = []string{
 	`ALTER TABLE workflow_templates DROP COLUMN protected`,
 }
 
-// forgetSince063 lists the statements that undo migrations 064 and 063.
-var forgetSince063 = append(slices.Clone(forgetProtected), forgetSignedDecisions...)
+// forgetSince063 lists the statements that undo migrations 065, 064 and 063.
+var forgetSince063 = slices.Concat(forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
+
+// forgetNoticeMentions lists the statements that undo migration 065.
+var forgetNoticeMentions = []string{
+	`ALTER TABLE user_preferences DROP COLUMN mention_comments`,
+	`ALTER TABLE user_preferences DROP COLUMN mention_reviews`,
+	`ALTER TABLE user_preferences DROP COLUMN mention_status`,
+	`ALTER TABLE user_preferences DROP COLUMN mention_gate_cards`,
+}
 
 // forgetSignedDecisions lists the statements that undo migration 063.
 var forgetSignedDecisions = []string{
@@ -352,7 +360,7 @@ var forgetSignedDecisions = []string{
 // 054 work item tags, 055 build owner, 056 teardown save_work,
 // 057 rule run retry, 058 worker jobs, 059 gate subject actions, 060 instance
 // max_wip, 061 worker runs, 062 readmitted candidates, 063 signed decisions,
-// 064 protected marks), for tests that rerun
+// 064 protected marks, 065 notice mentions), for tests that rerun
 // migrations from before them.
 var ForgetMilestones = append(slices.Clone(forgetSince063),
 	`ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`,

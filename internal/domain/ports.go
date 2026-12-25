@@ -368,6 +368,10 @@ type UserPreferenceStore interface {
 	GetUserPreferences(ctx context.Context, principal string) (*UserPreferences, error)
 	// SetBadgeDueWithin stores the user's badge window; nil removes it.
 	SetBadgeDueWithin(ctx context.Context, principal string, d *time.Duration) error
+	// SetNoticeMentions stores the choices set in m and keeps the others.
+	SetNoticeMentions(ctx context.Context, principal string, m NoticeMentions) error
+	// ClearNoticeMentions removes every choice of the user.
+	ClearNoticeMentions(ctx context.Context, principal string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.

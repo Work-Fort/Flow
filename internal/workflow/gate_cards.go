@@ -186,8 +186,12 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		o.AttachmentID, optionVideo[i] = copies[0].id, copies[0].video
 	}
 
+	question := s.gateCardTags(ctx, w, card) + card.Question
+	if len(question) > maxGateCardQuestion { // also the chat service's limit
+		question = card.Question
+	}
 	q := domain.ChatQuestion{
-		Channel: card.Channel, Question: card.Question, AllowOther: card.AllowOther,
+		Channel: card.Channel, Question: question, AllowOther: card.AllowOther,
 		For: card.AllowedResponders,
 	}
 	for _, a := range attachments {
@@ -218,6 +222,15 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		}),
 	})
 	return card, nil
+}
+
+// gateCardTags is the start of a card's question that mentions the people who
+// asked to be tagged by the cards of their items. Those named as responders are
+// left out: the chat service tags them, because the card waits for them.
+func (s *Service) gateCardTags(ctx context.Context, w *domain.WorkItem, card *domain.GateCard) string {
+	return mentionPrefix(slices.DeleteFunc(s.noticeTags(ctx, domain.NoticeGateCards, w, nil), func(h string) bool {
+		return slices.Contains(card.AllowedResponders, normalizeHandle(h))
+	}))
 }
 
 func cmpOr(vals ...string) string { return firstNonEmpty(vals...) }

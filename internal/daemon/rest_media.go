@@ -342,7 +342,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Method:        http.MethodPost,
 		Path:          "/v1/items/{id}/comments",
 		Summary:       "Comment on a work item",
-		Description:   "With notify_sharkfin (default true) a compact notice goes to the item's linked Sharkfin channel, pinging its assignee and the @handles in the body (not those in quoted lines or code), so their agents wake.",
+		Description:   "With notify_sharkfin (default true) a compact notice goes to the item's linked Sharkfin channel, pinging an assigned agent, the @handles in the body (not those in quoted lines or code) and people whose preferences ask for it, so that agents wake.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Comments"},
 	}, func(ctx context.Context, input *CreateCommentInput) (*CommentOutput, error) {

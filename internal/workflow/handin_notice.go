@@ -24,8 +24,9 @@ type handInNotices struct {
 }
 
 // announceHandIn tells the project channel that item is ready for review,
-// pinging the configured handles. h is the committed hand-in, whoever made it.
-// It posts in the background: chat can neither delay nor fail the transition.
+// pinging the configured handles and the people who asked for it (noticeTags).
+// h is the committed hand-in, whoever made it. It posts in the background: chat
+// can neither delay nor fail the transition.
 func (s *Service) announceHandIn(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, h *domain.TransitionHistory) {
 	if s.chat == nil {
 		log.Info("hand-in notice not posted (no chat provider)", "work_item", item.ID)
@@ -60,7 +61,7 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 	// The key is per hand-in: a retry whose first post did arrive is dropped,
 	// while handing in again after rework is announced again.
 	notice := domain.ChatNotice{
-		Channel: channel, Content: text, Mentions: notifyMentions(inst, item),
+		Channel: channel, Content: text, Mentions: s.noticeTags(ctx, domain.NoticeReviews, item, notifyMentions(inst, item)),
 		IdempotencyKey: noticeKey("hand-in:"+h.ID, channel),
 	}
 
@@ -70,7 +71,7 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 		if i > 0 {
 			time.Sleep(s.handIns.retryDelays[i-1])
 		}
-		if _, err = s.postNotice(ctx, inst, notice, map[string]any{"work_item_id": item.ID}); err == nil {
+		if _, err = s.sendNotice(ctx, inst, notice, map[string]any{"work_item_id": item.ID}); err == nil {
 			return
 		}
 	}
