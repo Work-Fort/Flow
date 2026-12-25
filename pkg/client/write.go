@@ -85,6 +85,8 @@ type TemplateCreate struct {
 	Key         string          `json:"key,omitempty"`
 	Description string          `json:"description,omitempty"`
 	UIConfig    json.RawMessage `json:"ui_config,omitempty"`
+	// Protected needs policy:super_admin.
+	Protected bool `json:"protected,omitempty"`
 }
 
 // StepApprovalInput is the approval configuration of a gate [StepInput].
@@ -148,6 +150,8 @@ type TemplatePatch struct {
 	Transitions      *[]TransitionInput      `json:"transitions,omitempty"`
 	IntegrationHooks *[]IntegrationHookInput `json:"integration_hooks,omitempty"`
 	UIConfig         json.RawMessage         `json:"ui_config,omitempty"`
+	// Protected: nil leaves the mark; changing it needs policy:super_admin.
+	Protected *bool `json:"protected,omitempty"`
 }
 
 // CreateTemplate creates a template without steps (needs template:write).
@@ -259,6 +263,8 @@ type InstanceCreate struct {
 	Rules              []Rule                   `json:"rules,omitempty"`
 	AcceptsItemsFrom   []string                 `json:"accepts_items_from,omitempty"`
 	MaxWIP             int                      `json:"max_wip,omitempty"`
+	// Protected needs policy:super_admin.
+	Protected bool `json:"protected,omitempty"`
 }
 
 // InstancePatch is the body of [APIClient.UpdateInstance]. Empty fields
@@ -284,6 +290,8 @@ type InstancePatch struct {
 	AcceptsItemsFrom *[]string `json:"accepts_items_from,omitempty"`
 	// MaxWIP: nil leaves it, 0 removes the limit.
 	MaxWIP *int `json:"max_wip,omitempty"`
+	// Protected: nil leaves the mark; changing it needs policy:super_admin.
+	Protected *bool `json:"protected,omitempty"`
 }
 
 // CreateInstance creates a workflow instance (needs instance:write).

@@ -11,6 +11,50 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
+// RunProtected checks that the protected mark of templates and instances
+// round-trips, and that only SetProtected changes it.
+func RunProtected(t *testing.T, open func(t *testing.T) domain.Store) {
+	ctx := context.Background()
+	s := open(t)
+	on, off := true, false
+	want := func(when string, tpl, inst bool) {
+		t.Helper()
+		gotT, err := s.GetTemplate(ctx, "tpl_p")
+		must(t, err)
+		listT, err := s.ListTemplates(ctx)
+		must(t, err)
+		gotI, err := s.GetInstance(ctx, "ins_p")
+		must(t, err)
+		listI, err := s.ListInstances(ctx, "t")
+		must(t, err)
+		if gotT.Protected != tpl || gotI.Protected != inst || len(listI) != 1 || listI[0].Protected != inst {
+			t.Errorf("%s: template %v, instance %v, listed %v; want %v, %v", when, gotT.Protected, gotI.Protected, listI, tpl, inst)
+		}
+		for _, x := range listT {
+			if x.Protected != (x.ID == "tpl_p" && tpl) {
+				t.Errorf("%s: template %s is listed as protected = %v", when, x.ID, x.Protected)
+			}
+		}
+	}
+	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_p", Name: "p", Version: 1, Protected: true}))
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_p", TemplateID: "tpl_p", TemplateVersion: 1, TeamID: "t", Name: "p", Protected: true}))
+	want("created", true, true)
+
+	// A stale writer does not clear the mark.
+	tpl := &domain.WorkflowTemplate{ID: "tpl_p", Name: "p2", Version: 1}
+	inst := &domain.WorkflowInstance{ID: "ins_p", Name: "p2", Status: domain.InstanceStatusActive}
+	must(t, s.UpdateTemplate(ctx, tpl))
+	must(t, s.UpdateInstance(ctx, inst))
+	want("updated", true, true)
+	tpl.SetProtected, inst.SetProtected = &off, &off
+	must(t, s.UpdateTemplate(ctx, tpl))
+	must(t, s.UpdateInstance(ctx, inst))
+	want("cleared", false, false)
+	inst.SetProtected = &on
+	must(t, s.UpdateInstance(ctx, inst))
+	want("set", false, true)
+}
+
 // RunMaxWIP checks that an instance's max_wip round-trips and that concurrent
 // starts never exceed it.
 func RunMaxWIP(t *testing.T, open func(t *testing.T) domain.Store) {

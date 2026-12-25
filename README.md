@@ -559,7 +559,7 @@ flow providers delete work
 
 The same is available under `/v1/agent-providers`, with `PUT /v1/agent-providers/default` for the default. Reading
 needs `provider:read` and changing needs `provider:manage`. The `*` capability includes both. The seed's `admin`
-role and the workers do not get `provider:manage`, and `policy:operate` cannot grant it to everyone or to a prefix.
+role and the workers do not get `provider:manage`, and `policy:operate` cannot grant it to anyone.
 Responses, logs and audit events never contain the key.
 
 | Field | Rule |
@@ -1985,7 +1985,8 @@ records nothing.
 object as deployed from config files (declared objects that already match are
 marked through `POST /v1/config/deployed`). Updating or deleting a marked
 project, vocabulary, template or instance by hand (REST, UI, CLI, MCP) needs
-`policy:operate` or `policy:super_admin`, or returns 403. Such edits persist
+`policy:operate` or `policy:super_admin`, or returns 403 (`policy:super_admin`
+if it is `protected`, for apply too). Such edits persist
 and show as drift in the next plan. With no policy active, everyone may edit.
 The policy is applied as one `PUT /v1/policy` revision (`policy:super_admin`).
 
@@ -2503,9 +2504,7 @@ database, and the flag can then be removed.
   check, and the `metadata` of `/ui/health` has `policy_required` and
   `policy_active`, with `status` `degraded` while none is active.
 - `policy:read`: read the policy, its history, and dry-run checks.
-- `policy:operate`: delegated changes to unprotected groups and rules. It cannot
-  touch `admin`, any group granted `*`, `policy:super_admin` or
-  `policy:operate`, super-admin principals, or the rules that grant or name them.
+- `policy:operate`: delegated changes to unprotected groups and rules (see below).
 - `policy:super_admin`: any change, including import, replace and rollback.
   `*` includes it.
 
@@ -2514,6 +2513,33 @@ flow policy import permissions.hujson      # live cutover
 flow policy groups add-member <group> <principal>
 flow policy eval work_item:write --username <name> --project <project>
 flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
+```
+
+**What a delegated admin may not change.** These limits on `policy:operate` without `policy:super_admin` are the same
+on every route, in MCP and in the CLI. Flow refuses with `403`:
+
+- a rule that grants a [privileged capability](#what--gives-and-privileged-capabilities) or `*`, and any other change of
+  who holds one, such as a new member of a group that has it;
+- a rule or group that applies to an admin, delegated or super, before or after the change: by name, group, prefix or
+  `*`. The admins are the bootstrap admins, everyone the policy gives `*`, `policy:super_admin` or `policy:operate`, and
+  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because Flow does not know who
+  is in it;
+- a change or removal of a policy test. Adding tests is allowed.
+
+**API keys.** Creating a key (`POST /v1/keys`, `bot:manage`) for an existing identity needs `policy:super_admin`. Other
+callers may only create the first key of a new identity without rights: no key (revoked ones count), no audit event, not
+in Hive's directory, not a configured service, and neither it nor the key's groups named in the policy. Rules for `*` do
+not count. While Hive cannot be reached, they cannot create keys.
+
+**Protected templates and instances.** `protected: true` on a template or instance lets only `policy:super_admin` change
+or delete it: its gates, transitions, configs and rules, moves, and `flow config apply` too. Setting and clearing the
+mark needs `policy:super_admin` as well. Use it for gates that release code or grant access. Work items move as before.
+An instance follows its template, so protect both. A project with a protected instance can only be deleted by a super
+admin.
+
+```sh
+flow templates update <template> --protected
+flow instances update <instance> --protected          # --protected=false clears it
 ```
 
 A rule's `project` is one of:
@@ -2579,12 +2605,16 @@ is an error. `flow policy check` runs without a server and cannot look anything 
 `project` is always the name there. `check` warns about a test that has only one of the two while the policy has rules
 of the other form.
 
-**What `*` gives:** in a rule for all projects (`"project": "*"`) the capability `*` gives everything, privileged
+#### What `*` gives, and privileged capabilities
+
+In a rule for all projects (`"project": "*"`) the capability `*` gives everything, privileged
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read` and `agent_control:delegate`. Earlier versions also gave the last three with `*` on one
-project, so before upgrading, check the rules that this lists:
+`worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `runtime:agents:write`,
+`webhook:receive:sharkfin` and `webhook:receive:combine`. Earlier versions also gave `audit:read`, `worker_trace:read`,
+`agent_control:delegate`, `bot:manage`, `forge:merge` and `schedule:write` with `*` on one project, so before upgrading,
+check the rules that this lists, and name what their principals still need:
 
 ```sh
 flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'
@@ -2594,7 +2624,7 @@ A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or 
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs
-`policy:operate`.
+`policy:super_admin`.
 
 A rule for `*` also reaches outside testers. `flow policy check`, the log and the `warnings` of a policy change
 name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-policy.hujson) is a starting point for
@@ -2633,10 +2663,9 @@ identities one by one, so add the new ones there if such an identity delivers we
 
 Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share, under `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
 `/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving and rolling back need `policy:operate`.
-A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, not the tests or other
-keys. As in `/v1/policy`, protected groups and rules are off limits; here so is any change of who holds a permission that
-the capabilities list marks privileged. Such a save is refused with `403`. Nor may they replace a policy that is
-still served from `--policy-file`.
+A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, within the same limits
+as in `/v1/policy`, and add tests. Changing or removing a test or another key is refused with `403`. Nor may they replace
+a policy that is still served from `--policy-file`.
 
 | Route | Returns |
 | --- | --- |

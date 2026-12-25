@@ -121,7 +121,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 	return templateDetailResponse{
 		ID: t.ID, Key: t.Key, Name: t.Name, Description: t.Description, Version: t.Version,
 		Steps: steps, Transitions: transitions, IntegrationHooks: hooks,
-		UIConfig:  t.UIConfig,
+		UIConfig: t.UIConfig, Protected: t.Protected,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -130,6 +130,7 @@ func templateHeaderToResponse(t *domain.WorkflowTemplate) templateResponse {
 	return templateResponse{
 		ID: t.ID, Key: t.Key, Name: t.Name, Description: t.Description, Version: t.Version,
 		UIConfig:  t.UIConfig,
+		Protected: t.Protected,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -149,6 +150,7 @@ func instanceToResponse(i *domain.WorkflowInstance) instanceResponse {
 		Rules:              i.Rules,
 		AcceptsItemsFrom:   i.AcceptsItemsFrom,
 		MaxWIP:             i.MaxWIP,
+		Protected:          i.Protected,
 		CreatedAt:          i.CreatedAt, UpdatedAt: i.UpdatedAt,
 	}
 }
@@ -292,6 +294,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := guard.create(ctx, input.ConfigApply, domain.ConfigKindTemplate); err != nil {
 			return nil, err
 		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindTemplate, input.Body.Name, false, &input.Body.Protected); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
 		if err != nil {
 			return nil, err
@@ -306,6 +311,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 			Description: input.Body.Description,
 			Version:     1,
 			UIConfig:    uiCfg,
+			Protected:   input.Body.Protected,
 		}
 		if err := store.CreateTemplate(ctx, t); err != nil {
 			return nil, mapDomainErr(err)
@@ -360,6 +366,10 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindTemplate, existing.ID, existing.Key); err != nil {
 			return nil, err
 		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindTemplate, existing.Key, existing.Protected, input.Body.Protected); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		existing.SetProtected = input.Body.Protected
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
 		}
@@ -471,6 +481,13 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindTemplate, input.ID, input.ID); err != nil {
 			return nil, err
 		}
+		existing, err := store.GetTemplate(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindTemplate, existing.Key, existing.Protected, nil); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		if err := store.DeleteTemplate(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -548,6 +565,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := guard.create(ctx, input.ConfigApply, domain.ConfigKindInstance); err != nil {
 			return nil, err
 		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindInstance, input.Body.Name, false, &input.Body.Protected); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		uiCfg, err := parseUIConfig(input.Body.UIConfig)
 		if err != nil {
 			return nil, err
@@ -573,6 +593,7 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Rules:              input.Body.Rules,
 			AcceptsItemsFrom:   input.Body.AcceptsItemsFrom,
 			MaxWIP:             input.Body.MaxWIP,
+			Protected:          input.Body.Protected,
 		}
 		// The rules are checked with the key the instance will get.
 		check := *inst
@@ -665,6 +686,10 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID, existing.Key); err != nil {
 			return nil, err
 		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindInstance, existing.Key, existing.Protected, input.Body.Protected); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		existing.SetProtected = input.Body.Protected
 		stored := *existing
 		if err := planInstanceMove(ctx, store, authz, existing, input.Body.TeamID, input.Body.ProjectID); err != nil {
 			return nil, err
@@ -837,6 +862,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if err := guard.edit(ctx, input.ConfigApply, domain.ConfigKindInstance, existing.ID, existing.Key); err != nil {
 			return nil, err
+		}
+		if err := authz.GuardProtected(ctx, domain.ConfigKindInstance, existing.Key, existing.Protected, nil); err != nil {
+			return nil, mapDomainErr(err)
 		}
 		if err := store.DeleteInstance(ctx, existing.ID); err != nil {
 			return nil, mapDomainErr(err)

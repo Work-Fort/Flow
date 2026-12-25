@@ -64,4 +64,11 @@ func TestCLI_ItemsUpdateAndUIConfigFlags(t *testing.T) {
 
 	run("instances", "update", "ins_1", "--ui-config", `{"k":"w"}`)
 	check("PATCH /v1/instances/ins_1", map[string]any{"ui_config": map[string]any{"k": "w"}})
+
+	run("templates", "create", "--name", "t", "--protected")
+	check("POST /v1/templates", map[string]any{"name": "t", "description": "", "protected": true})
+	run("templates", "update", "tpl_1", "--protected=false")
+	check("PATCH /v1/templates/tpl_1", map[string]any{"protected": false})
+	run("instances", "update", "ins_1", "--protected")
+	check("PATCH /v1/instances/ins_1", map[string]any{"protected": true})
 }

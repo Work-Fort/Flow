@@ -27,7 +27,8 @@ type sharedCapability struct {
 	category    string
 	label       string
 	description string
-	// privileged capabilities are never given by "*" in a rule for some projects.
+	// privileged capabilities are never given by "*" in a rule for some projects,
+	// and only policy:super_admin may change who holds them.
 	privileged bool
 	// byProject is set if a rule for some projects can give the capability. The
 	// checks of the others name no project, so only a rule for "*" gives them.
@@ -52,22 +53,22 @@ var sharedCapabilities = []sharedCapability{
 	{CapWorkItemRead, "Work items", "Read work items", "See work items with their comments, history and milestones.", false, true, true},
 	{CapWorkItemWrite, "Work items", "Create and comment on work items", "Create work items and comment on them, with attachments. Also gives \"Move and change work items\", except in a rule for some workflows.", false, true, true},
 	{CapWorkItemTransition, "Work items", "Move and change work items", "Move, approve, reject, assign and edit existing work items.", false, true, true},
-	{"forge:merge", "Work items", "Merge pull requests", "Move a work item through a step that merges its pull request. Needs the permission to change work items too.", false, true, false},
+	{"forge:merge", "Work items", "Merge pull requests", "Move a work item through a step that merges its pull request. Needs the permission to change work items too.", true, true, false},
 
 	{"agent:read", "Agents", "Read agents", "See agents and what they work on. With this on any project, also see the list of people and agents.", false, true, false},
 	{"agent:schedule", "Agents", "Schedule agents", "Claim and release agents, and act on their schedules and wakes.", false, true, false},
-	{"bot:manage", "Agents", "Manage bots and API keys", "Set up the bot of a project, and create API keys. Listing and revoking API keys needs this for all projects.", false, true, false},
+	{"bot:manage", "Agents", "Manage bots and API keys", "Set up the bot of a project, and create API keys. Listing and revoking API keys needs this for all projects.", true, true, false},
 	{CapScheduleRead, "Agents", "Read other agents' schedules", "See the schedules and wakes of other agents. Everyone sees their own without it.", false, true, false},
-	{CapScheduleWrite, "Agents", "Change other agents' schedules", "Create, change and delete schedules and wakes of other agents.", false, true, false},
-	{CapRuntimeAgentsWrite, "Agents", "Start and stop agents", "Start and stop the containers of persistent agents on a local install.", false, false, false},
+	{CapScheduleWrite, "Agents", "Change other agents' schedules", "Create, change and delete schedules and wakes of other agents.", true, true, false},
+	{CapRuntimeAgentsWrite, "Agents", "Start and stop agents", "Start and stop the containers of persistent agents on a local install.", true, false, false},
 
 	{CapAgentControlRead, "Holds", "Read holds", "See which workers and agents are on hold, and why.", false, true, false},
 	{CapAgentControlHold, "Holds", "Put on hold", "Put workers and agents on hold. Only people can use it.", false, true, false},
 	{CapAgentControlRelease, "Holds", "Release holds", "Let held workers and agents go on. Only people can use it.", false, true, false},
 	{CapAgentControlDelegate, "Holds", "Hold and release for a person", "Lets a service hold and release on behalf of a person that it names, who must be allowed to do it.", true, true, false},
 
-	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", false, false, false},
-	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", false, false, false},
+	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", true, false, false},
+	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", true, false, false},
 	{CapWebhookReceive, "Integrations", "Send webhooks (deprecated)", "Gives nothing any more. Give the permission for Sharkfin events or for Combine events instead.", false, false, false},
 	{CapProviderRead, "Integrations", "Read agent providers", "See the agent providers and network settings of a local install, without their secrets.", false, false, false},
 	{CapProviderManage, "Integrations", "Manage agent providers", "Change the agent providers and network settings of a local install, and their secrets.", true, false, false},
@@ -76,7 +77,7 @@ var sharedCapabilities = []sharedCapability{
 	{CapWorkerTraceRead, "Audit", "Read worker traces", "Read the recorded sessions of workers, with secrets removed. Every read is recorded.", true, true, false},
 
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
-	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Change groups and rules that give no administrative permission. Also see the permission policy.", true, false, false},
+	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Change groups and rules that give no privileged permission and apply to no admin. Also see the permission policy.", true, false, false},
 	{CapPolicySuperAdmin, "Permissions", "Administer permissions", "Make any change to the permission policy, such as replacing it or rolling it back.", true, false, false},
 }
 

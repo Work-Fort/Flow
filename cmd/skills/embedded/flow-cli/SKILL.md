@@ -61,7 +61,7 @@ flow items attach <item-id> ./shot.png  # attach a file to the item
 flow items attachments <item-id>       # the item's attachments and their IDs
 flow items attachment get <item-id> <att-id>  # download one under its own filename (never over an existing file); -o <path> picks the file or directory, -o - prints it
 flow policy show                       # policy:read
-flow policy groups add-member <group> <principal>   # policy:operate
+flow policy groups add-member <group> <principal>   # policy:operate; groups with an admin or a privileged permission need policy:super_admin
 flow policy rules list
 flow policy eval work_item:read --username <name> --project <id-or-name>  # same answer as a real request; unknown project = error
 flow policy check permissions.hujson tests.hujson  # offline
@@ -110,6 +110,7 @@ flow instances update <instance> --rules-file rules.json   # replaces all rules;
 flow instances get <instance> --json                       # shows the current rules
 flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
 flow instances update <instance> --max-wip 1               # at most 1 item past the first step and not done; 0 removes the limit
+flow instances update <instance> --protected               # only policy:super_admin may change it from then on, and set or clear this; also on templates
 flow instances update <instance> --team <team-id> --project <project>   # moves the board with its items; --project '' clears the project
 ```
 

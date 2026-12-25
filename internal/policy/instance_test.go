@@ -126,7 +126,7 @@ func TestDelegatedChangeOfInstances(t *testing.T) {
 			Flow:   []Rule{instanceRule(instances, CapWorkItemRead)},
 		}
 	}
-	if err := ValidateDelegatedChange(doc([]string{"ins_a"}), doc(nil), nil); !errors.Is(err, domain.ErrPermissionDenied) {
+	if err := ValidateDelegatedChange(doc([]string{"ins_a"}), doc(nil), nil, Caller{}); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Errorf("limit of a protected rule removed: %v", err)
 	}
 }

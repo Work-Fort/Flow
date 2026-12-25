@@ -29,6 +29,7 @@ type instanceItem struct {
 	CreatedAt          time.Time             `json:"created_at"`
 	UpdatedAt          time.Time             `json:"updated_at"`
 	MaxWIP             int                   `json:"max_wip,omitempty"`
+	Protected          bool                  `json:"protected,omitempty"`
 	TagCounts          []domain.TagCount     `json:"tag_counts,omitempty"`
 	Warnings           []string              `json:"warnings,omitempty"`
 }
@@ -120,6 +121,9 @@ func newInstancesGetCmd(opts *cliOptions) *cobra.Command {
 			if inst.MaxWIP > 0 {
 				_, _ = fmt.Fprintf(tw, "MAX_WIP\t%d\n", inst.MaxWIP)
 			}
+			if inst.Protected {
+				_, _ = fmt.Fprintln(tw, "PROTECTED\ttrue")
+			}
 			if len(inst.TagCounts) > 0 {
 				tags := make([]string, len(inst.TagCounts))
 				for i, t := range inst.TagCounts {
@@ -190,9 +194,15 @@ func oneStdin(c *cobra.Command, flags ...string) error {
 	return nil
 }
 
+// addProtectedFlag registers --protected on cmd.
+func addProtectedFlag(cmd *cobra.Command, protected *bool) {
+	cmd.Flags().BoolVar(protected, "protected", false, "Let only policy:super_admin change it (setting or clearing this needs that too)")
+}
+
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
 	var templateID, teamID, lead, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	var maxWIP int
+	var protected bool
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workflow instance",
@@ -231,6 +241,9 @@ the rule's actions.
 			}
 			if c.Flags().Changed("max-wip") {
 				payload["max_wip"] = maxWIP
+			}
+			if c.Flags().Changed("protected") {
+				payload["protected"] = protected
 			}
 			cfgsRaw, set, err := readJSONInput(cfgInline, cfgFile, c.Flags().Changed("configs"), c.Flags().Changed("configs-file"), c.InOrStdin())
 			if err != nil {
@@ -283,6 +296,7 @@ the rule's actions.
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
 	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules")
 	cmd.Flags().IntVar(&maxWIP, "max-wip", 0, "How many items may be active (past the first step and not at a final one) at once (0 is no limit)")
+	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("template")
 	_ = cmd.MarkFlagRequired("team")
@@ -293,6 +307,7 @@ the rule's actions.
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
 	var teamID, projectID, name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
 	var maxWIP int
+	var protected bool
 	cmd := &cobra.Command{
 		Use:   "update <instance-id-or-key>",
 		Short: "Update a workflow instance",
@@ -342,6 +357,9 @@ project.
 			}
 			if c.Flags().Changed("max-wip") {
 				payload["max_wip"] = maxWIP
+			}
+			if c.Flags().Changed("protected") {
+				payload["protected"] = protected
 			}
 			cfgsRaw, set, err := readJSONInput(cfgInline, cfgFile, c.Flags().Changed("configs"), c.Flags().Changed("configs-file"), c.InOrStdin())
 			if err != nil {
@@ -394,6 +412,7 @@ project.
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
 	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules; replaces all rules ([] removes them)")
 	cmd.Flags().IntVar(&maxWIP, "max-wip", 0, "How many items may be active (past the first step and not at a final one) at once (0 is no limit)")
+	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd
 }

@@ -240,7 +240,7 @@ func Export(ctx context.Context, r Reader, opts ExportOptions) (*ExportResult, e
 		if err != nil {
 			return nil, fmt.Errorf("config: get instance %s: %w", sum.Key, err)
 		}
-		out := Instance{Key: in.Key, Name: in.Name, TeamID: in.TeamID, Lead: in.Lead, Status: in.Status, UIConfig: in.UIConfig, MaxWIP: in.MaxWIP}
+		out := Instance{Key: in.Key, Name: in.Name, TeamID: in.TeamID, Lead: in.Lead, Status: in.Status, UIConfig: in.UIConfig, MaxWIP: in.MaxWIP, Protected: in.Protected}
 		if out.Template, err = lookupKey(tmplKeys, in.TemplateID, "template"); err != nil {
 			out.Template = in.TemplateID
 			res.unresolved(KindInstance, in.Key, "template", in.TemplateID, err)
@@ -298,7 +298,7 @@ func lookupKey(keys map[string]string, id, field string) (string, error) {
 // exportTemplate converts a template. A reference to a step or transition that
 // the template does not have keeps its ID and is reported to unresolved.
 func exportTemplate(t *client.Template, unresolved func(field, id string, reason error)) (Template, error) {
-	out := Template{Key: t.Key, Name: t.Name, Description: t.Description, UIConfig: t.UIConfig}
+	out := Template{Key: t.Key, Name: t.Name, Description: t.Description, UIConfig: t.UIConfig, Protected: t.Protected}
 	fail := func(format string, args ...any) (Template, error) {
 		return Template{}, fmt.Errorf(format, args...)
 	}

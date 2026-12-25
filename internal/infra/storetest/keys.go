@@ -322,6 +322,15 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 	}
 }
 
+// forgetProtected lists the statements that undo migration 064.
+var forgetProtected = []string{
+	`ALTER TABLE workflow_instances DROP COLUMN protected`,
+	`ALTER TABLE workflow_templates DROP COLUMN protected`,
+}
+
+// forgetSince063 lists the statements that undo migrations 064 and 063.
+var forgetSince063 = append(slices.Clone(forgetProtected), forgetSignedDecisions...)
+
 // forgetSignedDecisions lists the statements that undo migration 063.
 var forgetSignedDecisions = []string{
 	`ALTER TABLE work_item_attachments DROP COLUMN sha256`,
@@ -342,9 +351,10 @@ var forgetSignedDecisions = []string{
 // 051 pending agent wakes, 052 user preferences, 053 policy documents,
 // 054 work item tags, 055 build owner, 056 teardown save_work,
 // 057 rule run retry, 058 worker jobs, 059 gate subject actions, 060 instance
-// max_wip, 061 worker runs, 062 readmitted candidates, 063 signed decisions), for tests that rerun
+// max_wip, 061 worker runs, 062 readmitted candidates, 063 signed decisions,
+// 064 protected marks), for tests that rerun
 // migrations from before them.
-var ForgetMilestones = append(slices.Clone(forgetSignedDecisions),
+var ForgetMilestones = append(slices.Clone(forgetSince063),
 	`ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`,
 	`DROP TABLE worker_runs`,
 	`ALTER TABLE workflow_instances DROP COLUMN max_wip`,

@@ -46,8 +46,8 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		return err
 	}
 	_, err = tx.ExecContext(ctx,
-		"INSERT INTO workflow_templates (id, name, description, version, ui_config, created_at, updated_at, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		t.ID, t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.Key)
+		"INSERT INTO workflow_templates (id, name, description, version, ui_config, created_at, updated_at, key, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		t.ID, t.Name, t.Description, t.Version, nullableJSON(t.UIConfig), t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.Key, t.Protected)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: template %q (key %q)", domain.ErrAlreadyExists, t.Name, t.Key)
@@ -128,8 +128,8 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	var t domain.WorkflowTemplate
 	var uiCfg sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, name, description, version, ui_config, created_at, updated_at, key FROM workflow_templates WHERE id = ?", id,
-	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key)
+		"SELECT id, name, description, version, ui_config, created_at, updated_at, key, protected FROM workflow_templates WHERE id = ?", id,
+	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key, &t.Protected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: template %q", domain.ErrNotFound, id)
 	}
@@ -311,7 +311,7 @@ func (s *Store) GetTemplateByKey(ctx context.Context, key string) (*domain.Workf
 
 func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, error) {
 	rows, err := s.db.QueryContext(ctx,
-		"SELECT id, name, description, version, ui_config, created_at, updated_at, key FROM workflow_templates ORDER BY name")
+		"SELECT id, name, description, version, ui_config, created_at, updated_at, key, protected FROM workflow_templates ORDER BY name")
 	if err != nil {
 		return nil, fmt.Errorf("list templates: %w", err)
 	}
@@ -321,7 +321,7 @@ func (s *Store) ListTemplates(ctx context.Context) ([]*domain.WorkflowTemplate, 
 	for rows.Next() {
 		var t domain.WorkflowTemplate
 		var uiCfg sql.NullString
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key, &t.Protected); err != nil {
 			return nil, fmt.Errorf("scan template: %w", err)
 		}
 		t.UIConfig = rawJSON(uiCfg)
@@ -354,6 +354,12 @@ func (s *Store) UpdateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return fmt.Errorf("%w: template %q", domain.ErrNotFound, t.ID)
+	}
+
+	if t.SetProtected != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE workflow_templates SET protected = ? WHERE id = ?", *t.SetProtected, t.ID); err != nil {
+			return fmt.Errorf("update template protected: %w", err)
+		}
 	}
 
 	// Hooks and role mappings are replaced; steps and transitions are

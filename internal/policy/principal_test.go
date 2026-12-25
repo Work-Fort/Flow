@@ -93,7 +93,7 @@ func TestDelegatedPrefixLimits(t *testing.T) {
 	} {
 		after := base()
 		c.edit(after)
-		err := ValidateDelegatedChange(base(), after, testBootstrap)
+		err := ValidateDelegatedChange(base(), after, testBootstrap, Caller{})
 		if c.ok && err != nil || !c.ok && !errors.Is(err, domain.ErrPermissionDenied) {
 			t.Errorf("%s: err = %v, want ok=%v", name, err, c.ok)
 		}

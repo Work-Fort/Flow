@@ -362,7 +362,7 @@ func applyTemplate(ctx context.Context, w Writer, a Action) (string, error) {
 			return "", fmt.Errorf("ui_config: %w", err)
 		}
 		if live, err = w.CreateTemplate(ctx, client.TemplateCreate{
-			Name: t.Name, Key: t.Key, Description: t.Description, UIConfig: ui,
+			Name: t.Name, Key: t.Key, Description: t.Description, UIConfig: ui, Protected: t.Protected,
 		}); err != nil {
 			return "", err
 		}
@@ -471,7 +471,7 @@ func templatePatch(t *Template, live *client.Template) (client.TemplatePatch, er
 	}
 	return client.TemplatePatch{
 		Name: t.Name, Description: t.Description, ClearDescription: t.Description == "",
-		Steps: &steps, Transitions: &transitions, IntegrationHooks: &hooks, UIConfig: ui,
+		Steps: &steps, Transitions: &transitions, IntegrationHooks: &hooks, UIConfig: ui, Protected: &t.Protected,
 	}, nil
 }
 
@@ -535,7 +535,7 @@ func applyInstance(ctx context.Context, w Writer, a Action) (string, error) {
 		out, err := w.CreateInstance(ctx, client.InstanceCreate{
 			TemplateID: in.Template, TeamID: in.TeamID, Lead: in.Lead, ProjectID: in.Project,
 			Name: in.Name, Key: in.Key, IntegrationConfigs: cfgs, UIConfig: ui,
-			Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom, MaxWIP: in.MaxWIP,
+			Rules: in.Rules, AcceptsItemsFrom: in.AcceptsItemsFrom, MaxWIP: in.MaxWIP, Protected: in.Protected,
 		})
 		if err != nil {
 			return "", err
@@ -554,7 +554,7 @@ func applyInstance(ctx context.Context, w Writer, a Action) (string, error) {
 	accepts := append([]string{}, in.AcceptsItemsFrom...)
 	out, err := w.UpdateInstance(ctx, a.Key, client.InstancePatch{
 		Name: in.Name, Status: status, IntegrationConfigs: &cfgs, UIConfig: ui,
-		Rules: &rules, AcceptsItemsFrom: &accepts, Lead: &in.Lead, MaxWIP: &in.MaxWIP,
+		Rules: &rules, AcceptsItemsFrom: &accepts, Lead: &in.Lead, MaxWIP: &in.MaxWIP, Protected: &in.Protected,
 	})
 	if err != nil {
 		return "", err

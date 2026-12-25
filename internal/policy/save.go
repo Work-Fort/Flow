@@ -161,7 +161,7 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 		return nil, err
 	}
 	if pr.ready && current != nil && !m.can(current, caller, CapPolicySuperAdmin) && m.can(current, caller, CapPolicyOperate) {
-		if err := m.checkDelegated(snap.Source, before, pr.policy); err != nil {
+		if err := m.checkDelegated(snap.Source, before, pr.policy, caller); err != nil {
 			report.Valid = false
 			report.Issues = append(report.Issues, &policyv1.ValidationIssue{Severity: severityError, Code: "policy_admin_required", Message: err.Error()})
 		}

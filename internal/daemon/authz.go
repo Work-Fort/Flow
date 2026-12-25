@@ -29,6 +29,10 @@ type AuthzService struct {
 	required bool
 	// teams is Hive's team directory, or nil.
 	teams domain.TeamDirectory
+	// principals is Hive's principal directory, or nil, and services are the
+	// configured service principals: names that GuardKeyIdentity knows.
+	principals domain.PrincipalDirectory
+	services   []string
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
@@ -48,6 +52,14 @@ func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzSer
 // reading team milestones. Returns a for chaining.
 func (a *AuthzService) WithTeamDirectory(d domain.TeamDirectory) *AuthzService {
 	a.teams = d
+	return a
+}
+
+// WithKnownPrincipals sets Hive's principal directory (nil without Hive) and
+// the configured service principals, for GuardKeyIdentity. Returns a for
+// chaining.
+func (a *AuthzService) WithKnownPrincipals(dir domain.PrincipalDirectory, services []string) *AuthzService {
+	a.principals, a.services = dir, services
 	return a
 }
 
@@ -216,10 +228,9 @@ func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capabili
 		pol.Can(id.Subject, id.Username, id.Groups, capability, target, caller)
 }
 
-// GuardKeyIdentity stops a caller without policy:super_admin from minting a
-// key that would act as an administrator, which would bypass the two tiers. A
-// name that gains rights through a prefix rule also needs policy:operate: such
-// a key creates a new principal with those rights, as adding a rule would.
+// GuardKeyIdentity limits for whom a caller without policy:super_admin may
+// create a key: only for a new identity that has no rights yet. A key for any
+// other would let its holder act as that person or agent.
 func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, project policy.ProjectRef, groups []string) error {
 	pol := a.current()
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
@@ -230,17 +241,74 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 	}
 	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
 		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)
-	protected := policy.ProtectedGroups(pol)
+	protected := policy.ProtectedGroups(pol, a.bootstrap)
 	for _, g := range groups {
 		privileged = privileged || protected[strings.TrimSpace(g)]
 	}
 	if privileged {
 		return fmt.Errorf("%w: a key for a protected principal or group requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
-	if pol.MatchesPrefixRule(principal) && a.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{}) != nil {
-		return fmt.Errorf("%w: a key for a name matched by a prefix rule requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
+	if pol.Names(principal, groups) {
+		return fmt.Errorf("%w: a key for a principal or group that the policy gives rights requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	}
+	exists, err := a.identityExists(ctx, principal)
+	if err != nil {
+		return fmt.Errorf("check whether %q exists: %w", principal, err)
+	}
+	if exists {
+		return fmt.Errorf("%w: a key for an existing identity requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
 	return nil
+}
+
+// identityExists reports whether Flow or Hive knows a person, agent or service
+// called name: it had a key, acted before, or is in Hive's directory. Like
+// sign-in, it ignores case. An unreachable Hive is an error.
+func (a *AuthzService) identityExists(ctx context.Context, name string) (bool, error) {
+	if strings.HasPrefix(name, "bot_") || strings.HasPrefix(name, "system:") || containsFold(a.services, name) {
+		return true, nil
+	}
+	if a.store != nil {
+		// Revoked and expired keys count: the identity is not new.
+		keys, err := a.store.ListAPIKeys(ctx)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(keys, func(k *domain.APIKey) bool { return strings.EqualFold(k.Principal, name) }) {
+			return true, nil
+		}
+		events, err := a.store.ListAuditEventsByAgent(ctx, name)
+		if err != nil || len(events) > 0 {
+			return len(events) > 0, err
+		}
+	}
+	if a.principals == nil {
+		return false, nil
+	}
+	list, err := a.principals.ListPrincipals(ctx)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil // a Hive without a directory
+	}
+	return slices.ContainsFunc(list, func(p domain.Principal) bool {
+		return strings.EqualFold(p.Principal, name) || strings.EqualFold(p.Username, name)
+	}), err
+}
+
+// GuardProtected refuses a change of a template or instance that is marked
+// protected, and any change of the mark, to callers without policy:super_admin.
+// mark is the requested value of the mark, or nil to leave it.
+func (a *AuthzService) GuardProtected(ctx context.Context, kind domain.ConfigKind, ref string, protected bool, mark *bool) error {
+	if a == nil || !protected && (mark == nil || !*mark) {
+		return nil
+	}
+	err := a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{})
+	if errors.Is(err, domain.ErrPermissionDenied) {
+		if !protected {
+			return fmt.Errorf("%w: marking %s %q as protected requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicySuperAdmin)
+		}
+		return fmt.Errorf("%w: %s %q is protected; changing it requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicySuperAdmin)
+	}
+	return err
 }
 
 // AuthorizeHTTP enforces capability for raw net/http handlers (webhooks, MCP),

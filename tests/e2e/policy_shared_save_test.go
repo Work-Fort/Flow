@@ -261,6 +261,19 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		"new holder":     func(p *policyv1.Policy) { p.Rules[2].Principals = append(p.Rules[2].Principals, "dev") },
 		"removed holder": func(p *policyv1.Policy) { p.Rules = slices.Delete(p.Rules, 2, 3) },
 		"tests":          func(p *policyv1.Policy) { p.Tests = nil },
+		"changed test":   func(p *policyv1.Policy) { p.Tests[0].Deny = []string{"flow:project:write"} },
+		"merge":          give("flow:forge:merge"),
+		"bots":           give("flow:bot:manage"),
+		"schedules":      give("flow:schedule:write"),
+		"agents":         give("flow:runtime_agents:write"),
+		"sharkfin":       give("flow:webhook_receive:sharkfin"),
+		"combine":        give("flow:webhook_receive:combine"),
+		"for everyone": func(p *policyv1.Policy) {
+			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"*"}, Grants: []*policyv1.Grant{{Permission: "flow:template:read"}}})
+		},
+		"own subject": func(p *policyv1.Policy) {
+			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"id-ops"}, Grants: []*policyv1.Grant{{Permission: "flow:template:read"}}})
+		},
 	} {
 		r := report("ops", change)
 		if r.GetValid() || !slices.ContainsFunc(r.GetIssues(), func(i *policyv1.ValidationIssue) bool { return i.GetCode() == "policy_admin_required" }) {
@@ -287,6 +300,13 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 			t.Errorf("another key = %v", &checked)
 		}
 		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(doc)}, nil)
+	}
+
+	// They may add a test.
+	if r := report("ops", func(p *policyv1.Policy) {
+		p.Tests = append(p.Tests, &policyv1.AssertionTest{Name: "new", Principal: "dev", Deny: []string{"flow:audit:read"}})
+	}); !r.GetValid() {
+		t.Errorf("a new test = %v", r)
 	}
 
 	// An ordinary change is saved, with the status codes that everyone gets.
