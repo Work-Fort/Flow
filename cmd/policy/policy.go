@@ -31,7 +31,7 @@ func NewCmd() *cobra.Command {
 			}
 			fmt.Printf("policy OK: %s (%d groups, %d flow rules)\n", args[0], len(pol.Groups), len(pol.Flow))
 
-			for _, w := range pol.WildcardWarnings() {
+			for _, w := range append(pol.WildcardWarnings(), pol.PrivilegedTeamWarnings()...) {
 				fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s\n", w)
 			}
 

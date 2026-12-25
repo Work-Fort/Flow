@@ -421,3 +421,81 @@ func TestSharedPolicyRevisionsAndRollback(t *testing.T) {
 	// The older route does not run them.
 	expect(t, c.as("alice"), http.StatusOK, "POST", "/v1/policy/rollback", map[string]any{"revision": 4}, nil)
 }
+
+// A team rule with a protected permission is saved with a warning, on every
+// route, and a delegated admin still may not save it.
+func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
+	c := newSharedPolicyClient(t)
+	const code = "privileged_team_grant"
+	paths := func(r *policyv1.ValidationReport) []string {
+		var out []string
+		for _, i := range r.GetIssues() {
+			if i.GetCode() == code {
+				if i.GetSeverity() != "warning" || !strings.Contains(i.GetMessage(), "team:flow") {
+					t.Errorf("issue = %v", i)
+				}
+				out = append(out, i.GetPath())
+			}
+		}
+		return out
+	}
+	base := c.current().GetPolicy()
+	at := fmt.Sprintf("rules[%d].grants", len(base.GetRules()))
+	scoped := func(permission, project string) *policyv1.Grant {
+		return &policyv1.Grant{Permission: permission, Scope: map[string]string{"project": project}}
+	}
+	for _, x := range []struct {
+		name   string
+		grants []*policyv1.Grant
+		want   []string
+	}{
+		{"routine", []*policyv1.Grant{{Permission: "flow:work_item:read"}, {Permission: "flow:work_item:write"}}, nil},
+		{"audit", []*policyv1.Grant{{Permission: "flow:work_item:read"}, {Permission: "flow:audit:read"}}, []string{at}},
+		{"merge in one project", []*policyv1.Grant{scoped("flow:forge:merge", "alpha")}, []string{at}},
+		// Saved as two rules, which come from the same one of the draft.
+		{"split", []*policyv1.Grant{scoped("flow:work_item:read", "alpha"), scoped("flow:audit:read", "beta")}, []string{at}},
+		{"star", []*policyv1.Grant{{Permission: "*"}}, []string{at}},
+	} {
+		doc := proto.CloneOf(base)
+		doc.Rules = append(doc.Rules, &policyv1.Rule{Id: "r-team", Principals: []string{"team:flow"}, Grants: x.grants})
+		draft := structuredDraft(doc)
+		var checked policyv1.ValidatePolicyResponse
+		c.send(http.StatusOK, "alice", "POST", "/validate", &policyv1.ValidatePolicyRequest{Draft: draft}, &checked)
+		if got := paths(checked.GetReport()); !checked.GetReport().GetValid() || !slices.Equal(got, x.want) {
+			t.Errorf("%s: validate = %v", x.name, &checked)
+		}
+		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, nil)
+		var saved policyv1.ReplacePolicyResponse
+		c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, &saved)
+		if got := paths(saved.GetReport()); !saved.GetSaved() || !saved.GetReport().GetValid() || !slices.Equal(got, x.want) {
+			t.Errorf("%s: save = %v", x.name, &saved)
+		}
+	}
+
+	// A HuJSON draft, and the older route.
+	source := `{"flow": [{"project": "*", "principals": ["kaz"], "capabilities": ["*"]}, {"project": "*", "principals": ["team:flow"], "capabilities": ["audit:read"]}]}`
+	var checked policyv1.ValidatePolicyResponse
+	c.send(http.StatusOK, "alice", "POST", "/validate", &policyv1.ValidatePolicyRequest{Draft: hujsonDraft(source)}, &checked)
+	if got := paths(checked.GetReport()); !checked.GetReport().GetValid() || !slices.Equal(got, []string{"rules[1].grants"}) {
+		t.Errorf("hujson = %v", &checked)
+	}
+	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	for _, x := range []struct {
+		capability string
+		want       int
+	}{{"work_item:read", 0}, {"forge:merge", 1}, {"*", 2}} {
+		body := map[string]any{"project": "*", "principals": []string{"team:flow"}, "capabilities": []string{x.capability}}
+		expect(t, c.as("ops"), http.StatusForbidden, "POST", "/v1/policy/rules", body, nil)
+		var out struct {
+			Revision struct {
+				Warnings []string `json:"warnings"`
+			} `json:"revision"`
+		}
+		expect(t, c.as("alice"), http.StatusCreated, "POST", "/v1/policy/rules", body, &out)
+		// The rules of earlier rounds are still there.
+		warnings := out.Revision.Warnings
+		if len(warnings) != x.want || x.want > 0 && !strings.Contains(warnings[x.want-1], "grants "+x.capability+" on project") {
+			t.Errorf("%s: warnings = %q", x.capability, warnings)
+		}
+	}
+}

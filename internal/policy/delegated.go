@@ -23,8 +23,10 @@ var adminCapabilities = []string{"*", CapPolicySuperAdmin, CapPolicyOperate}
 // grantsPrivileged reports whether r names "*" or a capability that the
 // capabilities list marks privileged.
 func grantsPrivileged(r Rule) bool {
-	return slices.ContainsFunc(r.Capabilities, func(c string) bool { return c == "*" || sharedByCapability[c].privileged })
+	return slices.ContainsFunc(r.Capabilities, protectedCapability)
 }
+
+func protectedCapability(c string) bool { return c == "*" || sharedByCapability[c].privileged }
 
 // groupsGranted returns the groups that a rule accepted by match names.
 func groupsGranted(p *Policy, match func(Rule) bool) map[string]bool {

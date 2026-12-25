@@ -264,10 +264,11 @@ func (m *Manager) unknownTargets(ctx context.Context, p *Policy) ([]string, erro
 }
 
 // Warnings describes the rules of p that a person should look at: those for
-// projects or instances that do not exist, and those that grant to everyone.
+// projects or instances that do not exist, those that grant to everyone, and
+// those that grant a protected capability to a team.
 func (m *Manager) Warnings(ctx context.Context, p *Policy) ([]string, error) {
 	unknown, err := m.unknownTargets(ctx, p)
-	return append(unknown, p.WildcardWarnings()...), err
+	return slices.Concat(unknown, p.WildcardWarnings(), p.PrivilegedTeamWarnings()), err
 }
 
 func (m *Manager) logUnknownProjects(ctx context.Context, p *Policy, source string) {

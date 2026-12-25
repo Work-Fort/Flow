@@ -34,7 +34,7 @@ type policyRevisionResponse struct {
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
 	// Warnings is set on writes only.
-	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project or instance they name exists, and rules that grant to everyone (*)"`
+	Warnings []string `json:"warnings,omitempty" doc:"On writes: rules that grant nothing because no project or instance they name exists, rules that grant to everyone (*), and rules that grant * or a privileged capability to a team"`
 }
 
 type policyRevisionDetail struct {
