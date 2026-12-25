@@ -983,7 +983,7 @@ these actions*. Triggers are upstream events (`upstream.release.ready`,
 `upstream.pull_request.*`, `upstream.ci.*`, ...), Flow events
 (`item.created`, `item.entered_step`, `gate.approved`, ...) and cron
 schedules; filters are CEL; actions are `create_item`, `transition`,
-`update_fields`, `post`, `link`, `gate_card`, `restart_worker` and `memory_review`. A rule runs at most once per event, and
+`update_fields`, `post`, `link`, `gate_card`, `restart_worker`, `wake` and `memory_review`. A rule runs at most once per event, and
 creates items in another instance only if that instance lists it in
 `accepts_items_from`. See [docs/rules.md](docs/rules.md).
 
@@ -1350,6 +1350,7 @@ it again by itself, also after a restart, until the agent starts, is held or can
 | `POST /v1/schedules` | Create (201). `agent_id` defaults to the caller. |
 | `GET /v1/schedules` | List; filters `agent_id`, `project_id`, `instance_id`, `name`, `enabled`. |
 | `GET`, `PATCH`, `DELETE /v1/schedules/{id}` | `PATCH` works out `next_run_at` again; giving any of `cron_expr`, `interval` and `run_at` replaces the timing. `DELETE` answers 204. |
+| `GET /v1/instances/{id}/events` | Hints about an instance's items as server-sent events; see [Instance events](#instance-events). |
 | `GET /v1/agents/me/wakes/stream` | The caller's wakes as server-sent events (also `/v1/agents/{agent_id}/wakes/stream` and `/v1/wakes/stream?agent_id=`). |
 | `POST /v1/wakes/{wake_id}/ack` | Acknowledge a wake (204, idempotent). |
 | `POST /v1/wakes` | Wake an agent now. |
@@ -1373,6 +1374,26 @@ Callers manage their own schedules and wakes without a capability, as long as th
 instance and has no webhook target. Anything else takes `schedule:read` or `schedule:write` (or `agent:schedule`) on
 the schedule's project, `*` for wakes and streams of other agents. Outside accounts (see
 [Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or create wakes.
+
+### Instance events
+
+`GET /v1/instances/{id}/events` (`work_item:read` on the instance) streams server-sent events about the instance's
+items, so that a service that waits for a decision needs no polling:
+
+```
+: connected
+
+event: gate.approved
+data: {"item_id":"wi_1a2b3c4d","event":"gate.approved"}
+```
+
+- `event` is `gate.approved` or `gate.rejected` for each recorded decision, and `item.entered_step` for each step
+  change, also when the item was closed. The body is Proto's `workfort.flow.v1.InstanceItemEvent`.
+- Events are hints: they carry no state, are not stored and are not replayed. Act on what `GET /v1/items/{id}` and
+  `GET /v1/items/{id}/approvals` answer. After every connect, once `: connected` arrived, read the open items again.
+- Flow ends the stream when the client falls behind, loses `work_item:read` or Flow stops. Connect again.
+- Each Flow process streams the changes made through itself. With several behind one address, also read the items now
+  and then.
 
 ### Guard expressions
 
@@ -1596,6 +1617,37 @@ The web UI shows the subject on the item page and in the action drawer, and send
 its digest with the approval. If the subject changed since it was shown, the UI
 loads the new one and asks again; it never approves the new one by itself.
 
+#### Signed decisions
+
+`POST /v1/items/{id}/approve` and `/reject` take an optional `signature`, Proto's `workfort.flow.v1.ApprovalSignature`:
+
+```json
+{"signature": {"key_id": "key-1", "algorithm": "...", "statement": "<base64>", "signature": "<base64>"}}
+```
+
+`statement` holds the exact bytes that were signed. All four parts are needed (400 otherwise). Flow stores them with the
+decision, and `GET /v1/items/{id}/approvals` returns them unchanged. **Flow never verifies a signature and never says
+that one is valid.** Whoever acts on the decision must verify it, and that its statement is about this item and subject.
+
+With `require_signature: true` in a gate step's `approval`, the gate refuses approvals and rejections without a
+signature (422), whoever sends them and from wherever: also `flow approve` and `flow reject`, MCP and gate cards, which
+cannot carry one. Posting a gate card there is refused, and so is approving a commit (`--commit`) of an item whose
+publish gate has the setting. `GET /v1/items/{id}/gate` has `require_signature: true`; it says nothing about
+`can_approve`. Unsigned decisions given before the setting was turned on no longer count.
+
+If a signature proves invalid after the item left the gate, move the item back into the gate with a transition from the
+later step. Like every entry it saves a new subject, and no earlier decision counts for it.
+
+#### Approving an uploaded file
+
+Create the item, upload the file, then move the item into the gate, with the file's SHA-256 as the subject's `ref` (for
+example `"subject": {"kind": "document", "ref": "{{field.sha256}}"}`). From then on the attachment with that digest
+cannot be deleted (409), also after the decision. Attachments are never replaced: a new upload is another attachment.
+Flow does not check that an attachment with the digest exists; the approver's client compares the file it shows. An
+attachment stored before Flow recorded digests stays as soon as the item has a subject with a SHA-256.
+
+#### Releasing a web app bundle
+
 A web app bundle release, checked with Combine (`--combine-url`). `flow skills show flow-web-bundles` has the whole
 workflow to copy: template, instance, rules, approving and rollback.
 
@@ -1710,7 +1762,7 @@ existing directory; `-o -` writes to standard output.
 | `GET /v1/items/{id}/attachments` | `work_item:read` | A bare array, oldest first, of metadata with signed `url` (inline), `download_url` and `url_expires_at`; `size_bytes` is a number. A later release will answer `workfort.flow.v1.ListWorkItemAttachmentsResponse` instead: `{"attachments": [...]}` (`{}` when there are none), with `size_bytes` as a string. Clients should read both forms now. |
 | `GET .../attachments/{att_id}` | `work_item:read` | One attachment, with signed URLs; `size_bytes` is a number. |
 | `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
-| `DELETE .../attachments/{att_id}` | `work_item:write` | Deletes the attachment and its bytes. |
+| `DELETE .../attachments/{att_id}` | `work_item:write` | Deletes the attachment and its bytes. 409 once a gate subject of the item names its SHA-256 (see [Approving an uploaded file](#approving-an-uploaded-file)). |
 | `GET`/`POST /v1/items/{id}/comments` | `work_item:read`/`:write` | List (oldest first) or add (`body`, `attachment_ids`, `kind` `comment` or `review`, `notify_sharkfin` default true). |
 | `PATCH`/`DELETE /v1/items/{id}/comments/{cmt_id}` | `work_item:write` | Edit (the author only) or delete (the author, or `project:write` on the item's project). A deleted comment keeps its place, without body. |
 
@@ -1756,6 +1808,12 @@ from the item's worker; without it nobody can close its items this way (403).
 With `--worker-runtime=local` it is not needed: local workers always sign in
 under `local-worker-...` names, which Flow refuses by themselves. At the gate
 and at GitHub PR Open, the caller needs the role that approving the gate needs.
+With `allow_non_approver_close: true` in a gate step's `approval` (off by default),
+callers without that role may close items from that gate too, with
+`work_item:transition` and a reason, but only into a terminal step: for example
+the service that created an item withdraws it. It lets nobody approve or reject.
+Other templates mark such a transition with a hook: adapter `flow`, action
+`close_without_publishing`.
 An open PR must be closed first with `flow items close-pr`. Existing databases
 get the transitions from a migration.
 

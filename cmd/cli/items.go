@@ -201,6 +201,9 @@ func newItemsGateCmd(opts *cliOptions) *cobra.Command {
 			}
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintf(tw, "CAN APPROVE\t%t\nCAN REJECT\t%t\n", gate.GetCanApprove(), gate.GetCanReject())
+			if gate.GetRequireSignature() {
+				_, _ = fmt.Fprintf(tw, "SIGNATURE\trequired: this gate refuses decisions made with this CLI\n")
+			}
 			if s := gate.GetSubject(); s != nil {
 				_, _ = fmt.Fprintf(tw, "KIND\t%s\nREF\t%s\n", s.GetKind(), s.GetRef())
 				for _, d := range s.GetDetails() {

@@ -129,6 +129,7 @@ func (s *Service) moveItem(ctx context.Context, tmpl *domain.WorkflowTemplate, i
 		return err
 	}
 	*item = *moved
+	s.hints.send(ItemHint{InstanceID: item.InstanceID, WorkItemID: item.ID, Event: domain.TriggerItemEnteredStep})
 	if subject != nil {
 		s.recordAudit(ctx, inst, domain.AuditEvent{
 			Type: domain.AuditEventGateSubjectFrozen, AgentID: decision.actor, WorkflowID: item.InstanceID,

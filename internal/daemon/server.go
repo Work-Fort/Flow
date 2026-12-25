@@ -257,7 +257,7 @@ func withWebhookAuthz(authz *AuthzService, capability string, next http.Handler)
 	})
 }
 
-func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, error) {
+func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, *workflow.ItemHints, error) {
 	mux := http.NewServeMux()
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
@@ -282,14 +282,14 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.Hive.BaseURL != "" {
 		adapter, err := hiveinfra.NewWithConfig(cfg.Hive)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init hive identity: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("init hive identity: %w", err)
 		}
 		identityProvider = adapter
 		hiveAgentClient = adapter
 		agentSwitches = adapter
 		dir, err := hiveinfra.NewDirectory(cfg.Hive)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("init hive principal directory: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("init hive principal directory: %w", err)
 		}
 		principals = dir
 		log.Info("hive identity enabled", "mtls", cfg.Hive.ClientCert != "",
@@ -378,7 +378,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		err := svc.ImportWorkerResources(importCtx)
 		cancel()
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 	}
 
@@ -405,7 +405,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	pending, err := newPendingWakes(cfg, svc, chatAdapter)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	if pending != nil {
 		cfg.AgentWaker = pending
@@ -567,6 +567,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if cfg.Store != nil {
 		svc.WithWorkWakes(workWakes{scheduleSvc}.wake)
+		svc.WithRuleWakes(workWakes{scheduleSvc}.wakeForRule)
 	}
 	if cfg.Drains != nil {
 		// In this order: work wakes start agents.
@@ -577,6 +578,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
+	if cfg.Store != nil {
+		registerInstanceEventRoute(mux, cfg.Store, svc, authz, cfg.WakeKeepAlive)
+	}
 	switch {
 	case cfg.BackgroundCtx == nil || cfg.Store == nil:
 	case cfg.ScheduleTickInterval < 0:
@@ -624,7 +628,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	})
 	mux.Handle("/mcp", mcpHandler)
 
-	return mux, sch, authz, scheduleSvc, nil
+	return mux, sch, authz, scheduleSvc, svc.ItemHints(), nil
 }
 
 // nexusService is svc when Nexus is configured, else nil (the receiver then
@@ -729,7 +733,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		cfg.reserved = newReservedNames(cfg.ServicePrincipals)
 		cfg.OIDCValidator = &signInGuard{next: cfg.OIDCValidator, names: cfg.reserved, external: cfg.ExternalNamespaces}
 	}
-	mux, sch, authz, scheduleSvc, err := buildMux(cfg)
+	mux, sch, authz, scheduleSvc, hints, err := buildMux(cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -756,8 +760,9 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-	// Shutdown waits for open requests; end the wake streams.
+	// Shutdown waits for open requests; end the event streams.
 	mainSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
+	mainSrv.RegisterOnShutdown(hints.Close)
 	if notifyHub != nil {
 		mainSrv.RegisterOnShutdown(notifyHub.Close)
 	}
@@ -783,6 +788,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		IdleTimeout:  60 * time.Second,
 	}
 	mtlsSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
+	mtlsSrv.RegisterOnShutdown(hints.Close)
 	if notifyHub != nil {
 		mtlsSrv.RegisterOnShutdown(notifyHub.Close)
 	}

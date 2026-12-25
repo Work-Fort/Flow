@@ -126,7 +126,7 @@ func TestExternalCallersCannotCopySharkfinAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux, _, _, _, err := buildMux(ServerConfig{
+	mux, _, _, _, _, err := buildMux(ServerConfig{
 		Store: e.store, Health: NewHealthService(),
 		Policy:   mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["work_item:write", "work_item:read"]}]}`),
 		Sharkfin: sharkfininfra.Config{BaseURL: newTestServer(t, e.sf), APIKey: "sfk_test"},
@@ -333,7 +333,7 @@ func TestExternalCallersCannotChangeSchedules(t *testing.T) {
 	if err := e.store.CreateSchedule(context.Background(), &domain.Schedule{ID: "sch_old", Name: "old", AgentID: "x-tester", Interval: 3600e9}); err != nil {
 		t.Fatal(err)
 	}
-	mux, _, _, _, err := buildMux(ServerConfig{Store: e.store, Health: NewHealthService(),
+	mux, _, _, _, _, err := buildMux(ServerConfig{Store: e.store, Health: NewHealthService(),
 		Policy: mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["schedule:write", "schedule:read"]}]}`)})
 	if err != nil {
 		t.Fatal(err)

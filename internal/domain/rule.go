@@ -64,6 +64,8 @@ type RuleAction struct {
 	RestartWorker *RuleRestartWorker `json:"restart_worker,omitempty" yaml:"restart_worker,omitempty"`
 	// MemoryReview starts a memory review in the rule's instance.
 	MemoryReview *RuleMemoryReview `json:"memory_review,omitempty" yaml:"memory_review,omitempty"`
+	// Wake wakes an agent.
+	Wake *RuleWake `json:"wake,omitempty" yaml:"wake,omitempty"`
 	// Optional actions don't fail the run when they fail.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty"`
 }
@@ -157,6 +159,19 @@ type RuleRestartWorker struct{}
 // RuleMemoryReview creates the work items of a memory review, bottom level
 // first, as memory_review in the instance's runtime config says.
 type RuleMemoryReview struct{}
+
+// RuleWake wakes an agent about the source item, once per event. The rule acts
+// for the instance, so whoever caused the event needs no permission to wake
+// agents.
+type RuleWake struct {
+	// AgentID is the agent to wake, as a template such as
+	// "{{item.fields.notify_agent_id}}".
+	AgentID string `json:"agent_id" yaml:"agent_id"`
+	// Prompt is the text of the turn the wake starts. It is fixed, not a
+	// template, so that nobody who may write items chooses what an agent is
+	// told. The wake's context names the item.
+	Prompt string `json:"prompt" yaml:"prompt"`
+}
 
 // RuleGateCardOption is one option of a RuleGateCard.
 type RuleGateCardOption struct {
@@ -327,6 +342,9 @@ func (a *RuleAction) Kind() string {
 	}
 	if a.MemoryReview != nil {
 		kinds = append(kinds, "memory_review")
+	}
+	if a.Wake != nil {
+		kinds = append(kinds, "wake")
 	}
 	if len(kinds) != 1 {
 		return ""
@@ -535,7 +553,7 @@ func validItemRef(ref string, withLinked, createdOK bool) error {
 func validateAction(a *RuleAction, created bool) error {
 	kind := a.Kind()
 	if kind == "" {
-		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card, restart_worker, memory_review", ErrValidation)
+		return fmt.Errorf("%w: an action has exactly one of create_item, transition, update_fields, post, link, gate_card, restart_worker, memory_review, wake", ErrValidation)
 	}
 	switch kind {
 	case "create_item":
@@ -611,6 +629,17 @@ func validateAction(a *RuleAction, created bool) error {
 		}
 	case "gate_card":
 		return validateRuleGateCard(a.GateCard)
+	case "wake":
+		if strings.TrimSpace(a.Wake.AgentID) == "" || strings.TrimSpace(a.Wake.Prompt) == "" {
+			return fmt.Errorf("%w: wake needs agent_id and prompt", ErrValidation)
+		}
+		if len(a.Wake.Prompt) > MaxRuleTemplate {
+			return fmt.Errorf("%w: wake.prompt is longer than %d characters", ErrValidation, MaxRuleTemplate)
+		}
+		if strings.Contains(a.Wake.Prompt, "{{") {
+			return fmt.Errorf("%w: wake.prompt is fixed text and takes no {{placeholders}}; the wake's context names the item", ErrValidation)
+		}
+		return checkTemplate("wake.agent_id", a.Wake.AgentID)
 	}
 	return nil
 }

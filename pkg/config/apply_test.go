@@ -182,7 +182,8 @@ func (f *fakeFlow) UpdateTemplate(ctx context.Context, ref string, in client.Tem
 			st := client.Step{ID: s.ID, TemplateID: t.ID, Key: s.Key, Name: s.Name, Type: s.Type, Position: s.Position}
 			if a := s.Approval; a != nil {
 				st.Approval = &client.StepApproval{Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,
-					ApproverRoleID: a.ApproverRoleID, RejectionStepID: a.RejectionStepID, NoSelfApproval: a.NoSelfApproval}
+					ApproverRoleID: a.ApproverRoleID, RejectionStepID: a.RejectionStepID, NoSelfApproval: a.NoSelfApproval,
+					RequireSignature: a.RequireSignature, AllowNonApproverClose: a.AllowNonApproverClose}
 			}
 			st.TimedWake = s.TimedWake
 			t.Steps = append(t.Steps, st)

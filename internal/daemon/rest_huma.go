@@ -32,7 +32,8 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrNeedsTypeTag):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
-		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale):
+		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale),
+		errors.Is(err, domain.ErrAttachmentInUse):
 		return huma.NewError(http.StatusConflict, err.Error())
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
@@ -43,7 +44,7 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, workflow.ErrAttachmentTooLarge):
 		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
-	case errors.Is(err, domain.ErrHandInRefused), errors.Is(err, domain.ErrGateSubjectRefused):
+	case errors.Is(err, domain.ErrHandInRefused), errors.Is(err, domain.ErrGateSubjectRefused), errors.Is(err, domain.ErrSignatureRequired):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
@@ -95,6 +96,8 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				RejectionStepID:   s.Approval.RejectionStepID,
 				NoSelfApproval:    s.Approval.NoSelfApproval,
 				Subject:           s.Approval.Subject,
+
+				RequireSignature: s.Approval.RequireSignature, AllowNonApproverClose: s.Approval.AllowNonApproverClose,
 			}
 		}
 		sr.TimedWake = s.TimedWake
@@ -250,14 +253,6 @@ func historyToResponse(h *domain.TransitionHistory) historyResponse {
 	}
 }
 
-func approvalToResponse(a *domain.Approval) approvalResponse {
-	return approvalResponse{
-		ID: a.ID, WorkItemID: a.WorkItemID, StepID: a.StepID, AgentID: a.AgentID, OnBehalfOf: a.OnBehalfOf,
-		Decision: string(a.Decision), Comment: a.Comment, Timestamp: a.Timestamp,
-		ApproverKind: a.ApproverKind, ApproverPrincipal: a.ApproverPrincipal, SubjectDigest: a.SubjectDigest,
-	}
-}
-
 // --- template routes ---
 
 func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzService) {
@@ -404,6 +399,8 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 						RejectionStepID:   s.Approval.RejectionStepID,
 						NoSelfApproval:    s.Approval.NoSelfApproval,
 						Subject:           s.Approval.Subject,
+
+						RequireSignature: s.Approval.RequireSignature, AllowNonApproverClose: s.Approval.AllowNonApproverClose,
 					}
 				}
 				existing.Steps[i] = step
@@ -1457,6 +1454,13 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if input.Body.Commit != nil && input.Body.TransitionID != "" {
 			return nil, huma.Error422UnprocessableEntity("transition_id cannot be combined with commit")
 		}
+		signature, err := signatureFromJSON(input.Body.Signature)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if input.Body.Commit != nil && signature != nil {
+			return nil, huma.Error422UnprocessableEntity("signature cannot be combined with commit")
+		}
 		if input.Body.Commit != nil {
 			updated, err := svc.ApproveCommit(ctx, workflow.ApproveCommitRequest{
 				WorkItemID: input.ID,
@@ -1472,7 +1476,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
-		req.SubjectDigest = input.Body.SubjectDigest
+		req.SubjectDigest, req.Signature = input.Body.SubjectDigest, signature
 		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1490,8 +1494,12 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
+		signature, err := signatureFromJSON(input.Body.Signature)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
 		req := rejectRequest(ctx, svc, input.ID, input.Body.AgentID)
-		req.Comment = input.Body.Comment
+		req.Comment, req.Signature = input.Body.Comment, signature
 		updated, err := svc.RejectItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1560,7 +1568,13 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/approvals",
 		Summary:     "List approvals for a work item",
+		Description: "Every approval and rejection, oldest first, with the signature sent with it. Flow does not verify signatures.",
 		Tags:        []string{"Approvals"},
+		Responses: map[string]*huma.Response{"200": {
+			Description: "Array of workfort.flow.v1.WorkItemApproval as ProtoJSON",
+			Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{
+				Type: huma.TypeArray, Items: &huma.Schema{Type: huma.TypeObject}}}},
+		}},
 	}, func(ctx context.Context, input *IDPathInput) (*ApprovalListOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
@@ -1569,11 +1583,11 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		resp := make([]approvalResponse, len(approvals))
-		for i, a := range approvals {
-			resp[i] = approvalToResponse(a)
+		body, err := approvalsJSON(approvals)
+		if err != nil {
+			return nil, err
 		}
-		return &ApprovalListOutput{Body: resp}, nil
+		return &ApprovalListOutput{ContentType: "application/json", Body: body}, nil
 	})
 }
 

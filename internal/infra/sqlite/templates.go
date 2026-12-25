@@ -76,10 +76,11 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO steps (id, template_id, key, name, type, position,
-			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			step.ID, step.TemplateID, step.Key, step.Name, string(step.Type), step.Position,
-			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval))
+			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval),
+			step.Approval != nil && step.Approval.RequireSignature, step.Approval != nil && step.Approval.AllowNonApproverClose)
 		if err != nil {
 			return fmt.Errorf("insert step %q: %w", step.Key, err)
 		}
@@ -140,7 +141,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	// Steps
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, template_id, key, name, type, position,
-		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close
 		FROM steps WHERE template_id = ? ORDER BY position`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list steps: %w", err)
@@ -154,8 +155,9 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 		var approvalRejectionStepID sql.NullString
 		var approvalNoSelfApproval bool
 		var timedWake, subject string
+		var requireSignature, nonApproverClose bool
 		if err := rows.Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
-			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID, &approvalNoSelfApproval, &timedWake, &subject); err != nil {
+			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID, &approvalNoSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose); err != nil {
 			return nil, fmt.Errorf("scan step: %w", err)
 		}
 		if step.TimedWake, err = timedWakeFromText(timedWake); err != nil {
@@ -168,6 +170,8 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 				ApproverRoleID:    approvalApproverRoleID.String,
 				RejectionStepID:   approvalRejectionStepID.String,
 				NoSelfApproval:    approvalNoSelfApproval,
+
+				RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose,
 			}
 			if step.Approval.Subject, err = gateSubjectConfigFromText(subject); err != nil {
 				return nil, fmt.Errorf("step %q: %w", step.ID, err)
@@ -248,12 +252,13 @@ func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
 	var approvalRequired sql.NullInt64
 	var noSelfApproval bool
 	var timedWake, subject string
+	var requireSignature, nonApproverClose bool
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, template_id, key, name, type, position,
-		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close
 		FROM steps WHERE id = ?`, id,
 	).Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
-		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval, &timedWake, &subject)
+		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: step %q", domain.ErrNotFound, id)
 	}
@@ -270,6 +275,8 @@ func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
 			ApproverRoleID:    approverRoleID.String,
 			RejectionStepID:   rejectionStepID.String,
 			NoSelfApproval:    noSelfApproval,
+
+			RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose,
 		}
 		if step.Approval.Subject, err = gateSubjectConfigFromText(subject); err != nil {
 			return nil, fmt.Errorf("step %q: %w", step.ID, err)

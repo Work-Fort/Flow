@@ -83,6 +83,9 @@ type GateDecisions struct {
 	CanReject  bool
 	// Subject is what an approval is for, if the gate has a subject.
 	Subject *domain.GateSubject
+	// RequireSignature: the gate refuses decisions without a signature. It does
+	// not depend on what the caller may decide.
+	RequireSignature bool
 }
 
 // GateDecisions reports whether ApproveItem would accept approve, and
@@ -99,6 +102,7 @@ func (s *Service) GateDecisions(ctx context.Context, itemID string, approve Appr
 	if err != nil || step == nil || step.Type != domain.StepTypeGate {
 		return d, err
 	}
+	d.RequireSignature = requiresSignature(step)
 	subject, err := s.currentSubject(ctx, step, w)
 	if err == nil {
 		_, err = s.checkApproval(ctx, tmpl, step, w, approve)

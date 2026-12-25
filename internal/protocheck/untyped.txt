@@ -128,7 +128,6 @@ route link-milestone response
 route list-agent-providers response
 route list-agents response
 route list-api-keys response
-route list-approvals response
 route list-audit-filtered response
 route list-boards response
 route list-gate-cards response

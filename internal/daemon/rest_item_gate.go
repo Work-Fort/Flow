@@ -90,7 +90,7 @@ func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzServ
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		gate := &flowv1.ItemGate{Subject: gateSubjectToProto(may.Subject)}
+		gate := &flowv1.ItemGate{Subject: gateSubjectToProto(may.Subject), RequireSignature: may.RequireSignature}
 		// Approving and rejecting need work_item:transition first.
 		if requireAuthz(ctx, authz, policy.CapWorkItemTransition, project) == nil {
 			gate.CanApprove, gate.CanReject = may.CanApprove, may.CanReject

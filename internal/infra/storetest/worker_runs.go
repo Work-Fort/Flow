@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -156,7 +157,7 @@ func RunWorkerRunMigration(t *testing.T, db *sql.DB, open func(t *testing.T) dom
 			t.Fatal(err)
 		}
 	}
-	for _, q := range []string{`DROP TABLE worker_runs`, `ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`, `DELETE FROM goose_db_version WHERE version_id >= 61`} {
+	for _, q := range append(slices.Clone(forgetSignedDecisions), `DROP TABLE worker_runs`, `ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`, `DELETE FROM goose_db_version WHERE version_id >= 61`) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

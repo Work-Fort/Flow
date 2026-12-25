@@ -45,7 +45,7 @@ func TestWorkerResourceRoutes(t *testing.T) {
 	pol := mustPolicy(t, `{"flow": [
 		{"project": "*", "principals": ["admin"], "capabilities": ["policy:operate", "instance:read", "instance:write"]},
 		{"project": "a", "principals": ["lead"], "capabilities": ["instance:read", "instance:write"]}]}`)
-	mux, _, _, _, err := buildMux(ServerConfig{Store: store, Health: NewHealthService(), Policy: pol,
+	mux, _, _, _, _, err := buildMux(ServerConfig{Store: store, Health: NewHealthService(), Policy: pol,
 		Workers: driveLauncher{stub.New()}, WorkerDefaults: workflow.WorkerDefaults{}})
 	if err != nil {
 		t.Fatal(err)

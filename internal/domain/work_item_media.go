@@ -3,6 +3,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -15,6 +16,10 @@ const (
 	// AttachmentSourceNexus is an artifact of a Nexus job.
 	AttachmentSourceNexus = "nexus"
 )
+
+// ErrAttachmentInUse means an attachment cannot be deleted, because a saved
+// approval subject names it.
+var ErrAttachmentInUse = errors.New("attachment is what a gate approval is for")
 
 // Kinds of a work item comment.
 const (
@@ -32,6 +37,9 @@ type WorkItemAttachment struct {
 	ContentType string
 	SizeBytes   int64
 	StorageKey  string
+	// SHA256 is the lowercase hex digest of the bytes; empty for attachments
+	// stored before Flow recorded it.
+	SHA256 string
 	// SharkfinAttachmentID is the Sharkfin attachment it was copied from.
 	SharkfinAttachmentID string
 	Source               string
@@ -63,7 +71,10 @@ type WorkItemMediaStore interface {
 	GetWorkItemAttachment(ctx context.Context, id string) (*WorkItemAttachment, error)
 	// ListWorkItemAttachments returns an item's attachments, oldest first.
 	ListWorkItemAttachments(ctx context.Context, workItemID string) ([]*WorkItemAttachment, error)
-	// DeleteWorkItemAttachment returns ErrNotFound when there is none.
+	// DeleteWorkItemAttachment returns ErrNotFound when there is none, and
+	// ErrAttachmentInUse when the ref of a gate subject of its item is the
+	// attachment's SHA-256 digest. An attachment without a recorded digest is
+	// kept as long as its item has a subject whose ref is such a digest.
 	DeleteWorkItemAttachment(ctx context.Context, id string) error
 
 	// CreateWorkItemComment stores c.

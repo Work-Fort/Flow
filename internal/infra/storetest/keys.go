@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -321,6 +322,14 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 	}
 }
 
+// forgetSignedDecisions lists the statements that undo migration 063.
+var forgetSignedDecisions = []string{
+	`ALTER TABLE work_item_attachments DROP COLUMN sha256`,
+	`ALTER TABLE steps DROP COLUMN approval_allow_non_approver_close`,
+	`ALTER TABLE steps DROP COLUMN approval_require_signature`,
+	`ALTER TABLE approvals DROP COLUMN signature_json`,
+}
+
 // ForgetMilestones lists the statements that undo migrations 027
 // (milestones and icebox) and later ones (028 config deployments, 029
 // excluded routing candidates, 030 scheduled items and timed wakes, 031
@@ -333,9 +342,9 @@ func RunKeyBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Sto
 // 051 pending agent wakes, 052 user preferences, 053 policy documents,
 // 054 work item tags, 055 build owner, 056 teardown save_work,
 // 057 rule run retry, 058 worker jobs, 059 gate subject actions, 060 instance
-// max_wip, 061 worker runs, 062 readmitted candidates), for tests that rerun
+// max_wip, 061 worker runs, 062 readmitted candidates, 063 signed decisions), for tests that rerun
 // migrations from before them.
-var ForgetMilestones = []string{
+var ForgetMilestones = append(slices.Clone(forgetSignedDecisions),
 	`ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`,
 	`DROP TABLE worker_runs`,
 	`ALTER TABLE workflow_instances DROP COLUMN max_wip`,
@@ -415,7 +424,7 @@ var ForgetMilestones = []string{
 	`ALTER TABLE work_items DROP COLUMN bucket`,
 	`ALTER TABLE work_items DROP COLUMN milestone_id`,
 	`DROP TABLE milestones`,
-}
+)
 
 // ForgetObjectKeys lists the statements that undo migration 024 (object
 // keys), for tests that rerun migrations from before it.

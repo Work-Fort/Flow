@@ -66,6 +66,10 @@ type Service struct {
 	agentWakes AgentWakes
 	// holds: see hold_delivery.go.
 	holds holdState
+	// hints: see item_hints.go.
+	hints ItemHints
+	// ruleWakes: see WithRuleWakes.
+	ruleWakes func(context.Context, RuleWake) error
 }
 
 // lockItemAdvance serializes, within this daemon, the auto-advance decisions
@@ -201,6 +205,9 @@ type ApproveRequest struct {
 	// SubjectDigest is the digest of the subject the approver saw. A gate
 	// with an approval subject needs it to match the saved one.
 	SubjectDigest string
+	// Signature is what the approver's device signed. It is stored as it is
+	// and never verified; a gate may refuse decisions without one.
+	Signature *domain.ApprovalSignature
 	// Approver is the caller as a principal, recorded with the approval.
 	Approver Approver
 }
@@ -216,6 +223,8 @@ type RejectRequest struct {
 	AuthMethod string
 	Groups     []string
 	Approver   Approver
+	// Signature is as in ApproveRequest.
+	Signature *domain.ApprovalSignature
 }
 
 // transitionActor is who req is made by: the authenticated caller, or else the
@@ -487,6 +496,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 // Returns the updated work item. Errors:
 //   - domain.ErrNotFound if the work item does not exist
 //   - domain.ErrNotAtGateStep if the item is not currently at a gate step
+//   - domain.ErrSignatureRequired if the gate requires a signature and req has none
 func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.WorkItem, error) {
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
@@ -499,6 +509,10 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	}
 	if currentStep == nil || currentStep.Type != domain.StepTypeGate {
 		return nil, domain.ErrNotAtGateStep
+	}
+
+	if err := checkSignature(currentStep, req.Signature); err != nil {
+		return nil, err
 	}
 
 	approver := firstNonEmpty(req.CallerID, req.AgentID)
@@ -544,6 +558,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 		ApproverKind:      req.Approver.Kind,
 		ApproverPrincipal: req.Approver.Principal,
+		Signature:         req.Signature,
 	}
 	if subject != nil {
 		a.SubjectID, a.SubjectDigest = subject.ID, subject.Digest
@@ -551,6 +566,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err
 	}
+	s.hintDecision(inst, a)
 	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
 	// Concurrent approvals of the item take turns deciding the auto-advance,
@@ -910,6 +926,7 @@ func (s *Service) CheckRequesterKept(ctx context.Context, id string, patch *doma
 // work item. Errors:
 //   - domain.ErrNotFound if the work item does not exist
 //   - domain.ErrNotAtGateStep if the item is not currently at a gate step
+//   - domain.ErrSignatureRequired if the gate requires a signature and req has none
 func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.WorkItem, error) {
 	// A rejection waits for an approval that is moving the item, so that it
 	// never sends back an item whose release is just going live.
@@ -932,6 +949,10 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		return nil, domain.ErrNotAtGateStep
 	}
 
+	if err := checkSignature(currentStep, req.Signature); err != nil {
+		return nil, err
+	}
+
 	rejecter := firstNonEmpty(req.CallerID, req.AgentID)
 
 	rejTr, err := s.checkRejection(ctx, tmpl, currentStep, w, req)
@@ -950,6 +971,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 
 		ApproverKind:      req.Approver.Kind,
 		ApproverPrincipal: req.Approver.Principal,
+		Signature:         req.Signature,
 	}
 	// An item without a saved subject can still be rejected: that is how it
 	// gets one.
@@ -963,6 +985,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 	if err := s.store.RecordApproval(ctx, a); err != nil {
 		return nil, err
 	}
+	s.hintDecision(inst, a)
 	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
 	// Route to rejection step if configured.

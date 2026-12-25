@@ -539,6 +539,8 @@ func (s *Service) runRuleAction(ctx context.Context, inst *domain.WorkflowInstan
 		return s.ruleRestartWorker(ctx, inst, st)
 	case a.MemoryReview != nil:
 		return s.ruleMemoryReview(ctx, inst, j, st)
+	case a.Wake != nil:
+		return s.ruleWake(ctx, inst, j, st, i, a.Wake)
 	}
 	return "the action has no kind", false, fmt.Errorf("%w: action %d has no kind", domain.ErrValidation, i)
 }

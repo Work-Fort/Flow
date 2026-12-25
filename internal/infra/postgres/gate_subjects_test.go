@@ -14,6 +14,10 @@ func TestGateSubjects(t *testing.T) {
 	storetest.RunGateSubjects(t, openTestStore)
 }
 
+func TestSignedDecisions(t *testing.T) {
+	storetest.RunSignedDecisions(t, openTestStore)
+}
+
 func TestReleases(t *testing.T) {
 	storetest.RunReleases(t, openTestStore)
 }

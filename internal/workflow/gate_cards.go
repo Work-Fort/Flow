@@ -96,6 +96,9 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if stepSubject(step) != nil {
 		return nil, fmt.Errorf("%w: this gate approves one exact action, which a chat card cannot show or name. Approve it in Flow", domain.ErrInvalidState)
 	}
+	if requiresSignature(step) {
+		return nil, fmt.Errorf("%w: this gate takes only signed approvals and rejections, which a chat card cannot give", domain.ErrInvalidState)
+	}
 	asker, ok := s.chat.(domain.ChatQuestions)
 	if s.chat == nil || !ok {
 		return nil, fmt.Errorf("%w: no chat provider that posts question cards is configured", domain.ErrInvalidState)

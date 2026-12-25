@@ -164,7 +164,7 @@ flow items transition <item-id> --transition trn_df_review_close --reason "Super
 - At `github_pr_open` Flow reads the live PR first. If it is open, run `flow items close-pr` and try again. If it is merged, run `flow items sync` instead. If GitHub cannot be read, nothing moves.
 - There is no such transition from `in_progress`: hand the item in first, with `--override-work-check` if it has no commits, or no new ones since it was sent back.
 
-Other templates mark such a transition with an integration hook on it: adapter `flow`, action `close_without_publishing`. Approving or rejecting a gate, and a PR merge, never take a marked transition. It is the only kind that can leave a gate without a decision.
+Other templates mark such a transition with an integration hook on it: adapter `flow`, action `close_without_publishing`. Approving or rejecting a gate, and a PR merge, never take a marked transition. It is the only kind that can leave a gate without a decision. With `allow_non_approver_close: true` in the gate step's `approval`, callers without its approver role may take one that ends at a terminal step.
 
 ## Sending an item back with its PR open
 

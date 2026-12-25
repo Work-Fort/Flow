@@ -48,6 +48,9 @@ type ApprovalFile struct {
 	RejectionStep     string `json:"rejection_step"`
 	// Subject ties approvals to one exact action.
 	Subject *domain.GateSubjectConfig `json:"subject,omitempty"`
+	// RequireSignature and AllowNonApproverClose: see domain.ApprovalConfig.
+	RequireSignature      bool `json:"require_signature,omitempty"`
+	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
 }
 
 type TransitionFile struct {
@@ -156,6 +159,8 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 				ApproverRoleID:    resolveRole(sf.Approval.ApproverRole),
 				RejectionStepID:   rejectionStepID,
 				Subject:           sf.Approval.Subject,
+
+				RequireSignature: sf.Approval.RequireSignature, AllowNonApproverClose: sf.Approval.AllowNonApproverClose,
 			}
 		}
 		steps = append(steps, step)
