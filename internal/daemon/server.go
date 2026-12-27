@@ -606,6 +606,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
 	}
 
+	registerFlowPartRoutes(mux, cfg.Store, authz, NewFlowPart(cfg.Store, svc, authz))
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
 	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
@@ -686,6 +687,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		OIDCIssuer:              cfg.OIDCIssuer,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,
