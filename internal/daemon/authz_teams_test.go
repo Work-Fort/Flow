@@ -52,3 +52,26 @@ func TestAuthorizeByTeam(t *testing.T) {
 		t.Error("a removed member kept the right")
 	}
 }
+
+// A caller gets nothing from a team member of the other kind with their name.
+func TestTeamRulesKeepTheKind(t *testing.T) {
+	dir := &teamList{teams: []domain.DirectoryTeam{{ID: "team-1", Slug: "ops", Members: []domain.DirectoryMember{
+		{Kind: "user", Principal: "sub-1", Username: "ann"}, {Kind: "agent", Principal: "lead-1"}}}}}
+	pol := staticPolicy{&policy.Policy{Flow: []policy.Rule{{Project: "*", Principals: []string{"team:ops"}, Capabilities: []string{policy.CapWorkItemRead}}}}}
+	a := NewAuthzService(nil, pol).WithTeamDirectory(dir)
+	for _, tc := range []struct {
+		name string
+		id   flowauth.Identity
+		want bool
+	}{
+		{"person", flowauth.Identity{Subject: "sub-1", Username: "ann", AuthMethod: "oidc"}, true},
+		{"person called like the agent", flowauth.Identity{Subject: "sub-2", Username: "lead-1", AuthMethod: "oidc"}, false},
+		{"agent's certificate", flowauth.Identity{Subject: "lead-1", Username: "lead-1", AuthMethod: "mtls"}, true},
+		{"agent's key", flowauth.Identity{Subject: "lead-1", Username: "lead-1", AuthMethod: "key", AgentKey: true}, true},
+		{"agent called like the person", flowauth.Identity{Subject: "ann", Username: "ann", AuthMethod: "mtls"}, false},
+	} {
+		if got := a.Authorize(flowauth.ContextWithIdentity(t.Context(), tc.id), policy.CapWorkItemRead, policy.ProjectRef{}) == nil; got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

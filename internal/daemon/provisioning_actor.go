@@ -43,7 +43,7 @@ func (a *AuthzService) provisioningActor(ctx context.Context, issuer, subject, t
 	none := flowauth.Identity{}
 	// The policy names people of the main issuer. The same subject from another
 	// one is somebody else.
-	if a == nil || issuer == "" || subject == "" || teamID == "" || issuer != a.issuer || a.isExternalName(subject) {
+	if a == nil || issuer == "" || issuer == flowauth.AgentIssuer || subject == "" || teamID == "" || issuer != a.issuer || a.isExternalName(subject) {
 		return none, delegationDenied()
 	}
 	team, err := a.directoryTeam(ctx, teamID)

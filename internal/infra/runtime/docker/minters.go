@@ -62,6 +62,8 @@ func (m *FlowKeyMinter) Mint(ctx context.Context, principal, _ string) (string, 
 	}
 	if err := m.store.CreateAPIKey(ctx, &domain.APIKey{
 		ID: id, Name: principal, Principal: principal, Groups: m.groups, KeyHash: hash, CreatedAt: time.Now().UTC(),
+		// Besides workers, only agents of Hive get keys, by their ID.
+		Agent: !strings.HasPrefix(principal, domain.LocalWorkerPrincipalPrefix),
 	}); err != nil {
 		return "", err
 	}

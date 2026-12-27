@@ -79,6 +79,14 @@ var (
 	// this merge, whatever the caller's rights.
 	ErrMergePolicyDenied = errors.New("the merge policy doesn't allow this")
 
+	// ErrMissingRight means that the caller may not merge or publish. They lack
+	// the right, or Flow can't say who they are to the service that acts.
+	ErrMissingRight = errors.New("you may not do this here")
+
+	// ErrCredentialRestricted means that the caller's credential is limited in
+	// a way that forbids the action, or that would be lost in another service.
+	ErrCredentialRestricted = errors.New("this credential is restricted")
+
 	// ErrPullRequestChanged means the forge refused a merge because the pull
 	// request got new commits while it was being merged.
 	ErrPullRequestChanged = errors.New("pull request changed during the merge")

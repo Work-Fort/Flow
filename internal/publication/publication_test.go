@@ -4,8 +4,10 @@ package publication_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
@@ -36,7 +38,7 @@ const (
 )
 
 var (
-	lead   = workflow.ActionActor{Issuer: "https://id.example.test", Subject: "lead-1"}
+	lead   = workflow.ActionActor{Issuer: "urn:workfort:hive:agents", Subject: "lead-1"}
 	person = workflow.ActionActor{Issuer: "https://id.example.test", Subject: "person-1", Person: true}
 	change = publication.Change{WorkItemID: "wi-1", HeadSHA: sha1, HeadBranch: "wi-1-change", Title: "Fix the parser", Body: "Handles an empty list."}
 )
@@ -167,7 +169,7 @@ func TestLeadPublishesAsLead(t *testing.T) {
 	}
 	push, pr := e.c.pushes[0], e.c.prs[0]
 	c := push.Context
-	if c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.TeamId != "team-a" || c.PolicyRevision != 1 ||
+	if c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.TeamId != "team-a" || c.PolicyRevision != 1 ||
 		c.Target.RepoId != "gh-901" || c.Target.BaseRef != "wi-1-change" || c.Target.ExpectedHeadSha != sha1 || push.RepoId != "102" ||
 		push.PublishGrantId != "grant-1" || push.ExpectedGrantRevision != 2 || push.CreateDefaultBranch {
 		t.Errorf("push = %v", push)
@@ -182,6 +184,61 @@ func TestLeadPublishesAsLead(t *testing.T) {
 	e.must(err)
 	if len(e.c.pushes) != 1 || len(e.c.prs) != 1 {
 		t.Errorf("published twice")
+	}
+}
+
+// Approvals of agents that an older Flow stored have the issuer of a token.
+func TestOldAgentApprovalIsNotSent(t *testing.T) {
+	e := newEnv(t, byLead, upstream, true)
+	p, err := e.svc.Approve(t.Context(), lead, change)
+	e.must(err)
+	_, version, err := e.store.GetItemPublication(t.Context(), "wi-1")
+	e.must(err)
+	p.Approval.ApprovedByIssuer = "https://id.example.test"
+	e.must(e.store.PutItemPublication(t.Context(), p, version))
+	if p, err = e.svc.Publish(t.Context(), "wi-1"); err != nil || p.State != waiting || p.Approval != nil || len(e.c.pushes) != 0 {
+		t.Fatalf("publication = %v, %v; pushes = %v", p, err, e.c.pushes)
+	}
+	if p = e.publish(lead, change); p.State != prOpen {
+		t.Errorf("approved again: %v", p)
+	}
+}
+
+// Vectors agent-credential-restrictions-refused and agent-identity-not-inferred,
+// for publications.
+func TestPublicationNeedsAVerifiedActor(t *testing.T) {
+	e := newEnv(t, byLead, upstream, true)
+	restricted := lead
+	restricted.Check = func(context.Context, *domain.WorkflowInstance) error { return domain.ErrCredentialRestricted }
+	for _, tc := range []struct {
+		actor workflow.ActionActor
+		want  error
+	}{
+		{restricted, domain.ErrCredentialRestricted},
+		{workflow.ActionActor{Subject: "lead-1"}, domain.ErrMissingRight},
+		{workflow.ActionActor{Issuer: person.Issuer, Subject: "lead-1"}, domain.ErrMissingRight},
+		{workflow.ActionActor{Issuer: lead.Issuer, Subject: "lead-1", Person: true}, domain.ErrMissingRight},
+	} {
+		if _, err := e.svc.Approve(t.Context(), tc.actor, change); !errors.Is(err, tc.want) {
+			t.Errorf("approve as %s %s: %v", tc.actor.Issuer, tc.actor.Subject, err)
+		}
+	}
+	e.publish(lead, change)
+	if err := e.svc.UpdateText(t.Context(), restricted, "wi-1", "Title", "Body"); !errors.Is(err, domain.ErrCredentialRestricted) || len(e.c.texts) != 0 {
+		t.Errorf("text: %v, %v", err, e.c.texts)
+	}
+}
+
+// Vector agent-issuer-no-fallback, for publications.
+func TestRefusedAgentIsNotSentAsSomebodyElse(t *testing.T) {
+	e := newEnv(t, byLead, upstream, true)
+	e.c.onPush = func() error {
+		return provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_DELEGATION_DENIED, "unknown issuer")
+	}
+	p := e.publish(lead, change)
+	e.svc.RunOnce(t.Context())
+	if p.State != waiting || !strings.Contains(p.Detail, "unknown issuer") || len(e.c.pushes) != 1 || len(e.c.prs) != 0 {
+		t.Fatalf("publication = %v, pushes = %v", p, e.c.pushes)
 	}
 }
 
@@ -251,7 +308,7 @@ func TestUpdateText(t *testing.T) {
 		t.Errorf("keys = %q", keys)
 	}
 	r := e.c.texts[1]
-	if c := r.Context; c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.Target.RepoId != "gh-900" ||
+	if c := r.Context; c.ActorIssuer != lead.Issuer || c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.Target.RepoId != "gh-900" ||
 		c.Target.GetPrNumber() != 42 || c.Target.ExpectedHeadSha != sha1 || r.PublishGrantId != "grant-1" || r.ExpectedGrantRevision != 2 ||
 		r.Content.Title != "Better title" || r.Content.ContentSha256 != publication.ContentSHA256("Better title", "Body") {
 		t.Errorf("request = %v", r)

@@ -67,8 +67,11 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 	if ov.caller == nil {
 		return fmt.Errorf("%w: only a person or a Lead may approve a publication", domain.ErrPermissionDenied)
 	}
+	if err := ov.caller.Verify(ctx, inst); err != nil {
+		return err
+	}
 	if !ov.caller.Person {
-		if err := s.checkLeadPublishes(ctx, h.TransitionID, item, ov.actor); err != nil {
+		if err := s.checkLeadPublishes(ctx, h.TransitionID, item, ov.caller.Subject); err != nil {
 			return err
 		}
 	}
@@ -147,12 +150,19 @@ func (s *Service) updatePublished(ctx context.Context, tmpl *domain.WorkflowTemp
 	if req.Actor == nil {
 		return fmt.Errorf("%w: only a person or a Lead may change what is published", domain.ErrPermissionDenied)
 	}
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return err
+	}
+	if err := req.Actor.Verify(ctx, inst); err != nil {
+		return err
+	}
 	if !req.Actor.Person {
 		i := slices.IndexFunc(tmpl.Transitions, func(tr domain.Transition) bool { return transitionHasAction(tmpl, tr.ID, "open_pr") })
 		if i < 0 {
 			return fmt.Errorf("%w: the template has no step that publishes", domain.ErrPermissionDenied)
 		}
-		if err := s.checkLeadPublishes(ctx, tmpl.Transitions[i].ID, item, req.ActorAgentID); err != nil {
+		if err := s.checkLeadPublishes(ctx, tmpl.Transitions[i].ID, item, req.Actor.Subject); err != nil {
 			return err
 		}
 	}
@@ -161,7 +171,7 @@ func (s *Service) updatePublished(ctx context.Context, tmpl *domain.WorkflowTemp
 
 // checkLeadPublishes requires that an agent is the Lead of the instance, or has
 // the role that the template asks for at the publish step. If it asks for none,
-// no other agent may publish.
+// no other agent may publish. actorID is the agent's verified Hive ID.
 func (s *Service) checkLeadPublishes(ctx context.Context, transitionID string, item *domain.WorkItem, actorID string) error {
 	inst, err := s.store.GetInstance(ctx, item.InstanceID)
 	if err != nil {

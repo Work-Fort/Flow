@@ -4,11 +4,15 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/charmbracelet/log"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
@@ -20,18 +24,97 @@ import (
 )
 
 // actionActor names the caller for the merge policy and for Combine, or returns
-// nil if they have no issuer. direct is false on ways that agents use (MCP):
-// nobody counts as a person there.
-func actionActor(ctx context.Context, direct bool) *workflow.ActionActor {
+// nil if nobody is signed in. Only the credential counts: a person is their
+// token, and an agent the client certificate or the key that is made for it. A
+// caller who is neither has no issuer, and is refused when another service would
+// act for them. direct is false on ways that agents use (MCP): nobody counts as
+// a person there.
+func actionActor(ctx context.Context, authz *AuthzService, direct bool) *workflow.ActionActor {
 	id, ok := flowauth.IdentityFromContext(ctx)
-	if !ok || id.External || id.Issuer == "" || id.Subject == "" {
+	if !ok {
 		return nil
 	}
-	_, err := signedInPerson(ctx)
-	if err == nil && !direct {
-		return nil
+	if _, err := signedInPerson(ctx); err == nil && direct {
+		return &workflow.ActionActor{Issuer: id.Issuer, Subject: id.Subject, Person: true, Check: func(context.Context, *domain.WorkflowInstance) error {
+			return checkCredentialScope(id)
+		}}
 	}
-	return &workflow.ActionActor{Issuer: id.Issuer, Subject: id.Subject, Person: err == nil}
+	if !hasAgentCredential(id) {
+		return &workflow.ActionActor{Subject: id.Subject, Check: func(context.Context, *domain.WorkflowInstance) error {
+			return fmt.Errorf("%w: only a person who is signed in directly, or an agent with its certificate or a key made for it, may do this. If this is an agent's key, create a new one for its Hive agent ID", domain.ErrMissingRight)
+		}}
+	}
+	return &workflow.ActionActor{Issuer: flowauth.AgentIssuer, Subject: id.Subject, Check: func(ctx context.Context, inst *domain.WorkflowInstance) error {
+		return authz.checkAgentActs(ctx, id, inst)
+	}}
+}
+
+// hasAgentCredential reports whether id's credential can stand for the agent
+// whose ID is id.Subject. Hive decides whether there is such an agent.
+func hasAgentCredential(id flowauth.Identity) bool {
+	return !id.External && id.Subject != "" && (id.AuthMethod == "mtls" || id.AuthMethod == "key" && id.AgentKey)
+}
+
+func checkCredentialScope(id flowauth.Identity) error {
+	if id.RestrictedScope != "" {
+		return fmt.Errorf("%w: it doesn't allow this action", domain.ErrCredentialRestricted)
+	}
+	return nil
+}
+
+// checkAgentActs checks that id is an agent of Hive and that its credential
+// allows an action in inst. Combine isn't told of a key's restrictions, so what
+// can't be checked here is refused.
+func (a *AuthzService) checkAgentActs(ctx context.Context, id flowauth.Identity, inst *domain.WorkflowInstance) error {
+	agent, err := a.isHiveAgent(ctx, id.Subject)
+	if err != nil {
+		return fmt.Errorf("check the agent in hive: %w", err)
+	}
+	if !agent {
+		return fmt.Errorf("%w: Hive has no agent with the ID of this credential", domain.ErrMissingRight)
+	}
+	if err := checkCredentialScope(id); err != nil {
+		return err
+	}
+	if id.Project != "" {
+		// A key has its project's name. One that no project has can't be checked.
+		if p := a.ResolveProjectByName(ctx, id.Project); p.ID == "" || p.ID != inst.ProjectID {
+			return fmt.Errorf("%w: this key is only for another project", domain.ErrCredentialRestricted)
+		}
+	}
+	return nil
+}
+
+// isHiveAgent reports whether Hive has an enabled agent with exactly this ID. A
+// username is no ID.
+func (a *AuthzService) isHiveAgent(ctx context.Context, agentID string) (bool, error) {
+	if a == nil || a.principals == nil || agentID == "" {
+		return false, nil
+	}
+	list, err := a.principals.ListPrincipals(ctx)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil // a Hive without a directory
+	}
+	return slices.ContainsFunc(list, func(p domain.Principal) bool {
+		return p.Kind == "agent" && p.Principal == agentID && p.Enabled
+	}), err
+}
+
+// keyForAgent reports whether a new key for principal is an agent's: Hive has
+// that agent, and no person has the name. Without an answer the key is no
+// agent's, which only takes rights away.
+func (a *AuthzService) keyForAgent(ctx context.Context, principal string) bool {
+	agent, err := a.isHiveAgent(ctx, principal)
+	if err != nil {
+		log.Warn("new key isn't marked as an agent's: hive's directory can't be read, so it can't merge or publish through Combine", "principal", principal, "err", err)
+	}
+	if err != nil || !agent {
+		return false
+	}
+	list, err := a.principals.ListPrincipals(ctx)
+	return err == nil && !slices.ContainsFunc(list, func(p domain.Principal) bool {
+		return p.Kind != "agent" && (strings.EqualFold(p.Principal, principal) || strings.EqualFold(p.Username, principal))
+	})
 }
 
 const codeInvalidContext = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_INVALID_CONTEXT

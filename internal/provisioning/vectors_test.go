@@ -13,10 +13,21 @@ import (
 	"testing"
 )
 
+const noProjectLeads = "Flow doesn't assign project Leads yet (Proto v0.104.0)"
+
 // notTested are the contract vectors that name Flow and that no test of Flow
 // covers, with the reason. An entry goes away with its test.
 var notTested = map[string]string{
 	"enroll-old-host-denied": "the contract has no way for Flow to learn that a certificate was replaced or revoked before it expires",
+
+	"lead-assigned-with-agent":           noProjectLeads,
+	"lead-older-hive-blocked-in-preview": noProjectLeads,
+	"lead-older-hive-ignores-assignment": noProjectLeads,
+	"lead-assignment-needs-own-right":    noProjectLeads,
+	"lead-replay-restores-nothing":       noProjectLeads,
+	"lead-of-sibling-project-denied":     noProjectLeads,
+	"lead-cleanup-same-run":              noProjectLeads,
+	"lead-cleanup-kept-after-edit":       noProjectLeads,
 }
 
 // TestContractVectorsAreAccountedFor checks that every vector for Flow in

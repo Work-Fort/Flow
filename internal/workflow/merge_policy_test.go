@@ -36,7 +36,7 @@ func (f *fakeActions) Merge(_ context.Context, r *combinev1.WorkflowMergeRequest
 
 var (
 	personActor = &ActionActor{Issuer: "https://id.example.test", Subject: "person-1", Person: true}
-	leadActor   = &ActionActor{Issuer: "https://id.example.test", Subject: "lead-1"}
+	leadActor   = &ActionActor{Issuer: "urn:workfort:hive:agents", Subject: "lead-1"}
 )
 
 func managedPolicy() *flowv1.PublicationPolicy {
@@ -85,13 +85,59 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 				if err != nil || len(f.forge.merged) != 0 || len(a.merges) != 1 {
 					t.Fatalf("err = %v, merged %v %v", err, f.forge.merged, a.merges)
 				}
-				if c := a.merges[0].Context; c.ActorSubject != tc.actor.Subject || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
+				if c := a.merges[0].Context; c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != tc.actor.Subject || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
 					t.Errorf("merged as %v", c)
 				}
 				return
 			}
 			if !errors.Is(err, domain.ErrMergePolicyDenied) || len(f.forge.merged) != 0 || len(a.merges) != 0 {
 				t.Fatalf("err = %v, merged %v %v", err, f.forge.merged, a.merges)
+			}
+			if w := f.item(t); w.CurrentStepID != "stp_df_github_pr_open" {
+				t.Errorf("moved to %s", w.CurrentStepID)
+			}
+		})
+	}
+}
+
+// Vectors agent-credential-restrictions-refused, agent-identity-not-inferred and
+// agent-issuer-no-fallback, for the merge itself.
+func TestMergeNeedsAVerifiedActor(t *testing.T) {
+	refuse := func(err error) func(context.Context, *domain.WorkflowInstance) error {
+		return func(context.Context, *domain.WorkflowInstance) error { return err }
+	}
+	old := provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_DELEGATION_DENIED, "unknown issuer")
+	for _, tc := range []struct {
+		name    string
+		actor   ActionActor
+		combine error
+		want    error
+		calls   int
+	}{
+		{"restricted key", ActionActor{Issuer: leadActor.Issuer, Subject: "lead-1", Check: refuse(domain.ErrCredentialRestricted)}, nil, domain.ErrCredentialRestricted, 0},
+		{"unknown caller", ActionActor{Subject: "lead-1"}, nil, domain.ErrMissingRight, 0},
+		{"agent with a token's issuer", ActionActor{Issuer: personActor.Issuer, Subject: "lead-1"}, nil, domain.ErrMissingRight, 0},
+		{"person with the agents' issuer", ActionActor{Issuer: leadActor.Issuer, Subject: "lead-1", Person: true}, nil, domain.ErrMissingRight, 0},
+		{"older Combine", *leadActor, old, old, 1},
+		{"Combine without the route", *leadActor, domain.ErrActionsUnsupported, domain.ErrActionsUnsupported, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newCommitFixture(t), &fakeActions{err: tc.combine}
+			f.svc.WithWorkflowActions(a)
+			id := f.item(t).InstanceID
+			if _, err := f.store.SetMergePolicy(t.Context(), id, 0, commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.SetPublicationPolicy(t.Context(), id, 0, managedPolicy()); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.mergeAs(&tc.actor, nil); !errors.Is(err, tc.want) || len(a.merges) != tc.calls || len(f.forge.merged) != 0 {
+				t.Fatalf("err = %v, merges %v %v", err, a.merges, f.forge.merged)
+			}
+			for _, m := range a.merges {
+				if m.Context.ActorIssuer != leadActor.Issuer || m.Context.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
+					t.Errorf("sent as %v", m.Context)
+				}
 			}
 			if w := f.item(t); w.CurrentStepID != "stp_df_github_pr_open" {
 				t.Errorf("moved to %s", w.CurrentStepID)

@@ -72,6 +72,17 @@ func TestFlowKeyMinter(t *testing.T) {
 		t.Fatalf("stored key = %+v, %v", rec, err)
 	}
 
+	if rec.Agent {
+		t.Error("a worker's key passes as an agent's")
+	}
+	agentKey, err := m.Mint(ctx, "agt-1", runtimeACP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := store.GetAPIKeyByHash(ctx, flowauth.HashKey(agentKey)); err != nil || !rec.Agent {
+		t.Errorf("an agent's key = %+v, %v", rec, err)
+	}
+
 	// A new minter, as after a restart, finds the key by its principal.
 	m, _ = NewFlowKeyMinter(store, []string{"agent-operations"})
 	for range 2 {
