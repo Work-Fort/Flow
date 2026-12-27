@@ -17,7 +17,9 @@ type callingKey struct{}
 type fakeExternal struct{ writable map[string]bool }
 
 func (fakeExternal) Calling(ctx context.Context) bool { return ctx.Value(callingKey{}) != nil }
-func (fakeExternal) OwnsName(name string) bool        { return strings.HasPrefix(name, "t-") }
+func (fakeExternal) OwnsName(_ context.Context, name string) bool {
+	return strings.HasPrefix(name, "t-")
+}
 func (f fakeExternal) CanWrite(_ context.Context, inst *domain.WorkflowInstance) (bool, error) {
 	return f.writable[inst.ID], nil
 }

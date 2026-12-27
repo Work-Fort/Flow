@@ -28,7 +28,7 @@ func TestResolveExtraIssuers(t *testing.T) {
 	if err := v.ReadInConfig(); err != nil {
 		t.Fatal(err)
 	}
-	want := flowauth.Namespace{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}
+	want := flowauth.Namespace{SubjectPrefix: "tester:", GroupsPrefix: "tester:"}
 	for name, raw := range map[string]any{
 		"json": `[{"issuer":"https://testers.example","client_id":"flow"}]`,
 		"yaml": v.Get(extraIssuersKey),

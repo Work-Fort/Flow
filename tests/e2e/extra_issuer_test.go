@@ -44,8 +44,9 @@ func expectStatus(t *testing.T, env *harness.Env, who, token, method, path strin
 	return raw
 }
 
-// TestExtraIssuer signs people of a second issuer in, whose tokens claim
-// internal names, and checks that only rules for their prefixed names apply.
+// TestExtraIssuer signs people of a second issuer with a username prefix in,
+// whose tokens claim internal names, and checks that only rules for their
+// prefixed names apply.
 func TestExtraIssuer(t *testing.T) {
 	testers := harness.StartJWKSStub()
 	t.Cleanup(testers.Stop)
@@ -62,7 +63,7 @@ func TestExtraIssuer(t *testing.T) {
 			]
 		}`)),
 		harness.WithEnvExtraArgs("--bootstrap-admin", "root,t-rooty,tester:rooty-sub,t-keyed",
-			"--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+			"--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers","username_prefix":"t-"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
 	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "flow-dev", Username: "flow-dev"})
@@ -157,6 +158,63 @@ func TestExtraIssuer(t *testing.T) {
 	expectStatus(t, env, "internal user", keys, "POST", "/v1/wakes", map[string]any{"prompt": "hi"}, http.StatusCreated)
 }
 
+// TestExtraIssuer_PlainUsernames: by default testers keep their usernames. These
+// never match the policy, and nobody can sign in under someone else's.
+func TestExtraIssuer_PlainUsernames(t *testing.T) {
+	testers := harness.StartJWKSStub()
+	t.Cleanup(testers.Stop)
+	env := harness.NewEnv(t,
+		harness.WithEnvPolicyFile(writePolicy(t, `{
+			"groups": {"admin": ["kazw", "kevin", "ghost"]},
+			"flow": [
+				{"project": "*", "principals": ["group:admin", "kevin", "ghost"], "capabilities": ["*"]},
+				{"project": "*", "principals": ["tester:s9", "group:tester:crew"], "capabilities": ["project:read"]}
+			]
+		}`)),
+		harness.WithEnvExtraArgs("--bootstrap-admin", "kevin,ghost",
+			"--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+	)
+	t.Cleanup(func() { env.Cleanup(t) })
+	env.Hive.SetPrincipals(
+		harness.HivePrincipal{Kind: "user", Principal: "sub-kaz", Username: "kazw"},
+		harness.HivePrincipal{Kind: "user", Principal: "tester:s1", Username: "kevin"},
+	)
+	tester := func(sub, name string, groups ...string) string {
+		return testers.SignClaims(map[string]any{"sub": sub, "aud": "flow-testers", "preferred_username": name, "type": "agent", "external": false, "groups": groups})
+	}
+	kaz := env.JWKS.SignJWT("sub-kaz", "kazw", "Kaz", "user")
+	var prj struct {
+		ID string `json:"id"`
+	}
+	raw := expectStatus(t, env, "internal admin", kaz, "POST", "/v1/projects", map[string]any{"name": "internal", "channel_name": "#internal"}, http.StatusCreated)
+	if err := json.Unmarshal(raw, &prj); err != nil || prj.ID == "" {
+		t.Fatalf("create project: %s %v", raw, err)
+	}
+
+	// "ghost" is in the policy, but Hive doesn't know who that is.
+	for who, token := range map[string]string{"kevin": tester("s1", "kevin", "admin"), "ghost": tester("s2", "ghost")} {
+		expectStatus(t, env, who, token, "GET", "/v1/projects/"+prj.ID, nil, http.StatusForbidden)
+		expectStatus(t, env, who, token, "GET", "/v1/policy", nil, http.StatusForbidden)
+		expectStatus(t, env, who, token, "POST", "/v1/keys", map[string]any{"name": "k", "principal": "kazw"}, http.StatusForbidden)
+	}
+	for who, token := range map[string]string{"rule for the subject": tester("s9", "zoe"), "rule for the group": tester("s1", "kevin", "crew")} {
+		expectStatus(t, env, who, token, "GET", "/v1/projects/"+prj.ID, nil, http.StatusOK)
+		expectStatus(t, env, who, token, "GET", "/v1/policy", nil, http.StatusForbidden)
+	}
+	for who, token := range map[string]string{
+		"tester as an internal person": tester("s2", "KazW"),
+		"tester as another tester":     tester("s2", "kevin"),
+		"internal person as a tester":  env.JWKS.SignJWT("sub-x", "kevin", "X", "user"),
+	} {
+		raw := expectStatus(t, env, who, token, "GET", "/v1/projects", nil, http.StatusForbidden)
+		if !strings.Contains(string(raw), "belongs to another person") {
+			t.Errorf("%s: unclear error %s", who, raw)
+		}
+	}
+	expectStatus(t, env, "key under a tester's username", kaz, "POST", "/v1/keys", map[string]any{"name": "k", "principal": "kevin"}, http.StatusForbidden)
+	expectStatus(t, env, "key of a tester", mintKey(t, env, kaz, "tester:s1"), "GET", "/v1/projects/"+prj.ID, nil, http.StatusForbidden)
+}
+
 // mintKey creates an API key for principal and returns it.
 func mintKey(t *testing.T, env *harness.Env, admin, principal string) string {
 	t.Helper()
@@ -181,7 +239,7 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 			{"project": "*", "principals": ["lead"], "capabilities": ["*"]},
 			{"project": "*", "principals": ["dana", "t-bob"], "capabilities": ["work_item:read", "work_item:write"]}
 		]}`)),
-		harness.WithEnvExtraArgs("--bootstrap-admin", "t-bob", "--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+		harness.WithEnvExtraArgs("--bootstrap-admin", "t-bob", "--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers","username_prefix":"t-"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
 	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))
@@ -224,7 +282,7 @@ func TestExtraIssuer_RuleAttachments(t *testing.T) {
 			{"project": "*", "principals": ["lead"], "capabilities": ["*"]},
 			{"project": "feedback", "principals": ["t-bob"], "capabilities": ["work_item:read", "work_item:write"]}
 		]}`)),
-		harness.WithEnvExtraArgs("--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers"}]`, testers.Issuer())),
+		harness.WithEnvExtraArgs("--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers","username_prefix":"t-"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
 	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))

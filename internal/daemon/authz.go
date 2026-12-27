@@ -86,6 +86,30 @@ func ownedName(external []flowauth.Namespace, name string) bool {
 	return slices.ContainsFunc(external, func(n flowauth.Namespace) bool { return n.OwnsName(name) })
 }
 
+// ownUsername reports whether an external caller's username is marked as such by
+// its prefix, or is the subject itself, as for an API key. Any other one may
+// equal an internal name.
+func ownUsername(external []flowauth.Namespace, subject, username string) bool {
+	return username == subject && ownedName(external, username) ||
+		slices.ContainsFunc(external, func(n flowauth.Namespace) bool { return n.OwnsUsername(subject, username) })
+}
+
+// policyUsername is the username by which the policy may match id: none for an
+// external caller whose username could be an internal one. Every check of a
+// caller against the policy uses it.
+func (a *AuthzService) policyUsername(id flowauth.Identity) string {
+	if id.External && !ownUsername(a.external, id.Subject, id.Username) {
+		return ""
+	}
+	return id.Username
+}
+
+// unprefixedUsernames reports whether an additional issuer gives its people
+// usernames that look like internal ones.
+func (a *AuthzService) unprefixedUsernames() bool {
+	return slices.ContainsFunc(a.external, func(n flowauth.Namespace) bool { return n.UsernamePrefix == "" })
+}
+
 // isBootstrapAdmin reports whether id is a bootstrap admin, which an external
 // caller never is.
 func (a *AuthzService) isBootstrapAdmin(id flowauth.Identity) bool {
@@ -194,7 +218,7 @@ func (a *AuthzService) authorizeAnywhere(ctx context.Context, capability string,
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
 	if !a.isBootstrapAdmin(id) &&
-		!a.policyFor(ctx, pol, id).CanAnywhere(id.Subject, id.Username, id.Groups, capability, a.resolveCallerProject(ctx, id)) {
+		!a.policyFor(ctx, pol, id).CanAnywhere(id.Subject, a.policyUsername(id), id.Groups, capability, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: principal %s lacks %s on every project", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
 	return nil
@@ -205,48 +229,78 @@ func (a *AuthzService) authorizeAnywhere(ctx context.Context, capability string,
 // would for them. The handle is compared exactly as a username. Hive's
 // directory adds a person's subject, so that rules naming it apply. Groups of
 // their sign-in token are unknown here: only groups of the policy count.
+//
+// A handle that several enabled principals have is refused. While an additional
+// issuer has usernames without a prefix, a handle that the directory does not
+// show to be internal counts as external, so rules by username don't match it.
 func (a *AuthzService) AuthorizeGateResponder(ctx context.Context, dir domain.PrincipalDirectory, handle, instanceID string) error {
 	if !a.PolicyActive() {
 		return nil
 	}
-	id := flowauth.Identity{Username: handle, External: a.isExternalName(handle)}
-	if dir != nil {
-		if list, err := dir.ListPrincipals(ctx); err != nil {
-			log.Warn("gate card responder checked without hive's directory", "responder", handle, "err", err)
-		} else {
-			id.Subject = directorySubject(list, handle)
-		}
+	who := a.handleOwner(ctx, dir, handle)
+	if who.ambiguous {
+		return fmt.Errorf("%w: several people or agents are called %q", domain.ErrPermissionDenied, handle)
 	}
+	id := flowauth.Identity{Username: handle, Subject: who.subject, External: who.external}
 	return a.Authorize(flowauth.ContextWithIdentity(ctx, id), policy.CapWorkItemTransition, a.ResolveInstanceProject(ctx, instanceID))
 }
 
-// directorySubject is the subject of the one enabled person whose username is
-// exactly username, or "".
-func directorySubject(list []domain.Principal, username string) string {
-	subject := ""
+// handleOwner is what Hive's directory tells about a chat handle.
+type handleOwner struct {
+	subject   string // of the one enabled person with exactly this username
+	external  bool
+	ambiguous bool // several enabled principals have it, ignoring case
+}
+
+func (a *AuthzService) handleOwner(ctx context.Context, dir domain.PrincipalDirectory, handle string) handleOwner {
+	out := handleOwner{external: a.isExternalName(handle)}
+	var list []domain.Principal
+	if dir != nil {
+		var err error
+		if list, err = dir.ListPrincipals(ctx); err != nil {
+			log.Warn("gate card responder checked without hive's directory", "responder", handle, "err", err)
+			list = nil
+		}
+	}
+	enabled := map[string]bool{}
+	internal := false
 	for _, p := range list {
-		if p.Username != username || !p.Enabled || !strings.EqualFold(p.Kind, "user") {
+		if !strings.EqualFold(p.Username, handle) && !strings.EqualFold(p.Principal, handle) {
 			continue
 		}
-		if subject != "" {
-			return ""
+		if a.isExternalName(p.Principal) {
+			out.external = true
+		} else {
+			internal = true
 		}
-		subject = p.Principal
+		if !p.Enabled {
+			continue
+		}
+		enabled[p.Principal] = true
+		if p.Username == handle && strings.EqualFold(p.Kind, "user") {
+			out.subject = p.Principal
+		}
 	}
-	return subject
+	out.external = out.external || !internal && a.unprefixedUsernames()
+	out.ambiguous = len(enabled) > 1
+	return out
 }
 
 // allows decides a request under pol. Authorize and the policy dry-run share it.
 func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capability string, target, caller policy.ProjectRef) bool {
 	return a.isBootstrapAdmin(id) ||
-		pol.Can(id.Subject, id.Username, id.Groups, capability, target, caller)
+		pol.Can(id.Subject, a.policyUsername(id), id.Groups, capability, target, caller)
 }
 
 // GuardKeyIdentity limits for whom a caller without policy:super_admin may
 // create a key: only for a new identity that has no rights yet. A key for any
-// other would let its holder act as that person or agent.
+// other would let its holder act as that person or agent. Nobody may create one
+// under the bare username of an external person: it would count as internal.
 func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, project policy.ProjectRef, groups []string) error {
 	pol := a.current()
+	if pol != nil && a.isExternalUsername(ctx, principal) {
+		return fmt.Errorf("%w: %q is the username of a person of an additional sign-in issuer; use their subject, with its prefix", domain.ErrPermissionDenied, principal)
+	}
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
 		return nil
 	}
@@ -277,6 +331,21 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 		return fmt.Errorf("%w: a key for an existing identity requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
 	}
 	return nil
+}
+
+// isExternalUsername reports whether name, which has no external prefix, is the
+// username of an external person in Hive's directory.
+func (a *AuthzService) isExternalUsername(ctx context.Context, name string) bool {
+	if a.principals == nil || !a.unprefixedUsernames() || a.isExternalName(name) {
+		return false
+	}
+	list, err := a.principals.ListPrincipals(ctx)
+	if err != nil {
+		log.Warn("new key isn't checked against external usernames: hive's directory can't be read", "principal", name, "err", err)
+	}
+	return slices.ContainsFunc(list, func(p domain.Principal) bool {
+		return strings.EqualFold(p.Username, name) && a.isExternalName(p.Principal)
+	})
 }
 
 // identityExists reports whether Flow or Hive knows a person, agent or service
@@ -353,7 +422,7 @@ func (a *AuthzService) resolveCallerProject(ctx context.Context, id flowauth.Ide
 	if a.store == nil {
 		return policy.ProjectRef{}
 	}
-	for _, candidate := range []string{id.CanonicalName(), id.Subject} {
+	for _, candidate := range []string{a.policyUsername(id), id.Subject} {
 		if candidate == "" {
 			continue
 		}
@@ -497,7 +566,7 @@ func (a *AuthzService) instanceMatcher(ctx context.Context, capability string) f
 			project = a.ResolveProject(ctx, inst.ProjectID)
 			projects[inst.ProjectID] = project
 		}
-		return pol.Can(id.Subject, id.Username, id.Groups, capability, project.In(inst), caller)
+		return pol.Can(id.Subject, a.policyUsername(id), id.Groups, capability, project.In(inst), caller)
 	}
 }
 

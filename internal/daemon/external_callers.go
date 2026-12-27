@@ -55,7 +55,14 @@ type externalCallers struct{ authz *AuthzService }
 
 func (externalCallers) Calling(ctx context.Context) bool { return externalCaller(ctx) }
 
-func (e externalCallers) OwnsName(name string) bool { return e.authz.isExternalName(name) }
+// OwnsName also counts a name that Hive's directory does not show to be
+// internal, while usernames of an additional issuer have no prefix.
+func (e externalCallers) OwnsName(ctx context.Context, name string) bool {
+	if e.authz.isExternalName(name) || !e.authz.unprefixedUsernames() {
+		return e.authz.isExternalName(name)
+	}
+	return e.authz.handleOwner(ctx, e.authz.principals, name).external
+}
 
 // CanWrite errs on the side of true when the policy or project is unknown.
 func (e externalCallers) CanWrite(ctx context.Context, inst *domain.WorkflowInstance) (bool, error) {

@@ -223,9 +223,6 @@ func (a *AuthzService) delegatedPerson(ctx context.Context, issuer, subject stri
 		if !known && !a.current().NamesExactly(id.Subject) {
 			return none, errHoldForbidden
 		}
-		if !strings.HasPrefix(id.Username, ns.UsernamePrefix) {
-			id.Username = "" // not a name that this person can have here
-		}
 	} else if !known || a.isExternalName(id.Username) {
 		return none, errHoldForbidden
 	}
@@ -239,6 +236,9 @@ func (a *AuthzService) delegatedPerson(ctx context.Context, issuer, subject stri
 				return none, errHoldForbidden
 			}
 		}
+	}
+	if external && (ns.UsernamePrefix == "" || !strings.HasPrefix(id.Username, ns.UsernamePrefix)) {
+		id.Username = "" // could be an internal name, so rules must not match it
 	}
 	return id, nil
 }

@@ -149,6 +149,8 @@ type teamHive struct {
 	mu    sync.Mutex
 	down  bool
 	teams map[string][]map[string]string // members by slug
+	// people is the principal directory; set it before the first request.
+	people []domain.Principal
 }
 
 func newTeamHive(t *testing.T) *teamHive {
@@ -169,7 +171,9 @@ func newTeamHive(t *testing.T) *teamHive {
 		_ = json.NewEncoder(w).Encode(map[string]any{"team_count": len(teams), "teams": teams})
 	})
 	mux.HandleFunc("GET /v1/directory/principals", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"etag":"e","principals":[]}`))
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"etag": "e", "principals": append([]domain.Principal{}, h.people...)})
 	})
 	h.url = serveWithoutKeepAlive(t, mux).URL
 	return h
@@ -193,7 +197,8 @@ type crossTeamServer struct {
 	handler http.Handler
 }
 
-func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive) *crossTeamServer {
+// Testers have usernames without a prefix. edit changes the policy first.
+func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive, edit ...func(*policy.Policy)) *crossTeamServer {
 	t.Helper()
 	ctx := t.Context()
 	store := hiveTestStore(t)
@@ -225,7 +230,11 @@ func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive) *cr
 	}
 	mgr, err := policy.NewManager(ctx, store, nil, nil)
 	must(err)
-	_, err = mgr.Replace(ctx, policy.Change{Caller: policy.Caller{Name: "cli", Offline: true}, Source: policy.RevisionImport}, &policy.Policy{Flow: rules})
+	pol := &policy.Policy{Flow: rules}
+	for _, e := range edit {
+		e(pol)
+	}
+	_, err = mgr.Replace(ctx, policy.Change{Caller: policy.Caller{Name: "cli", Offline: true}, Source: policy.RevisionImport}, pol)
 	must(err)
 
 	provider := func(cfg flowauth.OIDCConfig) *flowauth.OIDCProvider {
@@ -234,7 +243,7 @@ func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive) *cr
 		t.Cleanup(p.Close)
 		return p
 	}
-	ns := flowauth.Namespace{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}
+	ns := flowauth.Namespace{SubjectPrefix: "tester:", GroupsPrefix: "tester:"}
 	validator, err := flowauth.NewMultiIssuer(
 		provider(flowauth.OIDCConfig{Issuer: main.url, ClientID: "flow"}),
 		provider(flowauth.OIDCConfig{Issuer: tester.url, ClientID: "flow-testers", Namespace: &ns}),
@@ -387,7 +396,7 @@ func TestHTTP_CrossTeamWorkItemAuthz(t *testing.T) {
 	t.Run("issuers", func(t *testing.T) {
 		// Even a directory that lists the tester as a member gives them nothing.
 		hive.set(false, map[string][]map[string]string{
-			"team-a": {teamUser("sub-a", "ann"), teamUser("tester:sub-a", "t-ann")}, "team-b": bobsTeam})
+			"team-a": {teamUser("sub-a", "ann"), teamUser("tester:sub-a", "ann")}, "team-b": bobsTeam})
 		s := newCrossTeamServer(t, main, tester, hive)
 
 		for name, token := range map[string]string{
