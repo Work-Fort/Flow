@@ -28,6 +28,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/publication"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
@@ -365,11 +366,18 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
+	var actions domain.WorkflowActions
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
 		if f, ok := cfg.Forges.Get("combine"); ok {
 			if r, ok := f.(domain.GateSubjectResolver); ok {
 				svc = svc.WithGateSubjectResolver(combineinfra.BundleReleaseKind, r)
+			}
+			if ad, ok := f.(interface {
+				WorkflowActions() domain.WorkflowActions
+			}); ok {
+				actions = ad.WorkflowActions()
+				svc = svc.WithWorkflowActions(actions)
 			}
 		}
 	}
@@ -445,6 +453,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
 	svc = svc.WithMedia(cfg.Media)
+	pub := publication.New(cfg.Store, actions, svc.TeamDirectory())
 
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
@@ -452,6 +461,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
 		go svc.RunAutoStart(cfg.BackgroundCtx)
+		go pub.Run(cfg.BackgroundCtx, publicationInterval)
 	}
 	if cfg.Drains != nil {
 		cfg.Drains.Add(svc.WaitRules)
@@ -616,6 +626,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
+	registerPublicationRoutes(mux, cfg.Store, authz, pub)
 	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,

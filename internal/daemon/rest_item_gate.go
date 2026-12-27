@@ -26,6 +26,7 @@ func approveRequest(ctx context.Context, svc *workflow.Service, itemID, named st
 		AuthMethod: callerAuthMethod(ctx),
 		Groups:     callerGroups(ctx),
 		Approver:   approverOf(ctx, svc),
+		Actor:      actionActor(ctx, true),
 	}
 }
 

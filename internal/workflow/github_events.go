@@ -243,6 +243,10 @@ func newGitHubEventRecord(repo string, ev *domain.UpstreamEvent, silent bool) gi
 // handleGitHubEvent applies one event and records it. A returned error means
 // the event must be retried. Silent events are only recorded.
 func (s *Service) handleGitHubEvent(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent, silent bool) error {
+	// Also for silent events: it only records what is true, and twice is harmless.
+	if err := s.followPublication(ctx, ev); err != nil {
+		return err
+	}
 	rec := newGitHubEventRecord(repo, ev, silent)
 	// Silent events (backfill, history read before priming) never reach
 	// routing or rules, so old releases never fire rules (such as the

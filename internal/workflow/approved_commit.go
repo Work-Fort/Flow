@@ -12,6 +12,8 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -51,6 +53,11 @@ func mergeHookError(item *domain.WorkItem) string {
 // and Combine's upstream PR API, the pull request is read and merged through
 // Combine; otherwise through adapterName.
 func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem, ov hookOverrides) error {
+	policy, err := s.checkMergePolicy(ctx, inst.ID, ov.caller)
+	if err != nil {
+		return err
+	}
+	asPerson := policy.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY
 	notConfigured := fmt.Errorf("pull request merger %q not configured", adapterName)
 	forge, hasForge := s.forges.Get(adapterName)
 	var access upstreamPRs
@@ -65,7 +72,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 			return notConfigured
 		}
 		var ok bool
-		if merger, ok = forge.(domain.PullRequestMerger); !ok {
+		if merger, ok = forge.(domain.PullRequestMerger); !ok && !asPerson {
 			return notConfigured
 		}
 		access = upstreamPRs{github: forge}
@@ -126,7 +133,14 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s refused: could not record who merges it, so nothing was merged: %w", ref, err)
 	}
 	var res *domain.MergePullRequestResult
-	if access.viaCombine() {
+	if asPerson {
+		combineRepo := firstNonEmpty(access.combineRepo, stringField(item.Fields, "combine_repo"), instanceConfig(inst, "combine").Repo)
+		if adapterName == "combine" {
+			combineRepo = repo
+		}
+		res, err = s.mergeAsPerson(ctx, personMerge{inst: inst, itemID: item.ID, actor: ov.caller, adapter: adapterName, combineRepo: combineRepo,
+			number: num, base: live.TargetBranch, head: approved, method: method, title: title})
+	} else if access.viaCombine() {
 		res, err = access.combine.MergeUpstreamPullRequest(ctx, domain.MergeUpstreamPullRequestInput{
 			Repo:        access.combineRepo,
 			Number:      num,
@@ -178,7 +192,10 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		"merge_sha":    res.SHA,
 		"method":       method,
 	}
-	if access.viaCombine() {
+	if asPerson {
+		payload["via"] = "combine"
+		payload["already_merged"] = res.AlreadyMerged
+	} else if access.viaCombine() {
 		payload["via"] = "combine"
 		payload["already_merged"] = res.AlreadyMerged
 		payload["base_synced"] = res.BaseSynced

@@ -17,6 +17,7 @@ import (
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
 	domain.ProvisionedStore
+	domain.PublicationStore
 	domain.PendingWakeStore
 	domain.UserPreferenceStore
 	domain.PolicyStore        // unused

@@ -299,6 +299,7 @@ type Store interface {
 	HoldStore
 	ProvisioningStore
 	ProvisionedStore
+	PublicationStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

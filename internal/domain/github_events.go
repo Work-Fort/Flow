@@ -34,6 +34,13 @@ type UpstreamEvent struct {
 	RunID        int64
 	RunAttempt   int64
 	Tag          string
+	// Source is the forge ("github") and UpstreamRepoID the immutable ID of
+	// UpstreamRepo there. With Number they identify a pull request. Empty from a
+	// Combine that doesn't send them yet.
+	Source         string
+	UpstreamRepoID string
+	// MergeSHA is the commit on the target branch of a merged pull request.
+	MergeSHA string
 }
 
 // UpstreamEventPage is one page of the feed, oldest event first.

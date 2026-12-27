@@ -329,7 +329,7 @@ var forgetProtected = []string{
 }
 
 // forgetSince063 lists the statements that undo migration 063 and all later ones.
-var forgetSince063 = slices.Concat(forget069, forget068, forget066, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
+var forgetSince063 = slices.Concat(forget069, forget068, forget067, forget066, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
 
 // forgetNoticeMentions lists the statements that undo migration 065.
 var forgetNoticeMentions = []string{
