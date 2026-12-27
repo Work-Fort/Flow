@@ -596,6 +596,8 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		subject: subject, subjectID: a.SubjectID, explicit: explicit}); err != nil {
 		return nil, err
 	}
+	// The item may have moved: a caller that hangs up must not lose the record.
+	ctx = context.WithoutCancel(ctx)
 
 	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
 		s.recordAudit(ctx, inst, domain.AuditEvent{
