@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -18,8 +17,6 @@ import (
 
 // maxCombineWebhookBody bounds a Combine webhook body.
 const maxCombineWebhookBody = 8 << 20
-
-var workItemRefPattern = regexp.MustCompile(`\bwi_[0-9a-fA-F]{4,}\b`)
 
 type combinePushPayload struct {
 	Repository struct {
@@ -196,7 +193,10 @@ func syncCombinePRLink(ctx context.Context, items domain.WorkItemStore, body com
 		return
 	}
 	extID := body.Repository.Name + "#" + strconv.FormatInt(body.PullRequest.Number, 10)
-	wi := findLinkedOrReferencedItem(ctx, items, "combine", "pull_request", extID, body.PullRequest.Title+"\n"+body.PullRequest.Body)
+	wi := findLinkedOrReferencedItem(ctx, items, forgeRef{
+		adapter: "combine", serviceType: "pull_request", repo: body.Repository.Name, extID: extID,
+		sourceBranch: body.PullRequest.SourceBranch,
+	}, body.PullRequest.Title+"\n"+body.PullRequest.Body)
 	if wi == nil {
 		return
 	}
@@ -211,20 +211,25 @@ func syncCombinePRLink(ctx context.Context, items domain.WorkItemStore, body com
 		ExternalID:  extID,
 		URL:         prURL,
 	})
+	// An item linked to several pull requests keeps the fields of the one for
+	// its own branch.
 	fields := decodeJSONMap(wi.Fields)
-	fields["combine_repo"] = body.Repository.Name
-	fields["combine_pr_number"] = body.PullRequest.Number
-	fields["combine_pr_state"] = state
-	if body.PullRequest.SourceBranch != "" {
-		fields["combine_branch"] = body.PullRequest.SourceBranch
+	if have := fieldInt64(fields, "combine_pr_number"); have != 0 && have != body.PullRequest.Number &&
+		branchConflicts(fields, body.PullRequest.SourceBranch) {
+		return
+	}
+	set := map[string]any{
+		"combine_pr_number": body.PullRequest.Number,
+		"combine_pr_state":  state,
 	}
 	if prURL != "" {
-		fields["combine_pr_url"] = prURL
+		set["combine_pr_url"] = prURL
 	}
-	if raw, err := json.Marshal(fields); err == nil {
-		wi.Fields = raw
-		_ = items.UpdateWorkItem(ctx, wi)
+	identity := map[string]any{"combine_repo": body.Repository.Name}
+	if body.PullRequest.SourceBranch != "" {
+		identity["combine_branch"] = body.PullRequest.SourceBranch
 	}
+	patchWebhookFields(ctx, items, wi, set, identity)
 }
 
 func syncCombineIssueLink(ctx context.Context, items domain.WorkItemStore, body combineIssuePayload, state string) {
@@ -232,7 +237,9 @@ func syncCombineIssueLink(ctx context.Context, items domain.WorkItemStore, body 
 		return
 	}
 	extID := body.Repository.Name + "#" + strconv.FormatInt(body.Issue.Number, 10)
-	wi := findLinkedOrReferencedItem(ctx, items, "combine", "issue", extID, body.Issue.Title+"\n"+body.Issue.Body)
+	wi := findLinkedOrReferencedItem(ctx, items, forgeRef{
+		adapter: "combine", serviceType: "issue", repo: body.Repository.Name, extID: extID,
+	}, body.Issue.Title+"\n"+body.Issue.Body)
 	if wi == nil {
 		return
 	}
@@ -247,29 +254,14 @@ func syncCombineIssueLink(ctx context.Context, items domain.WorkItemStore, body 
 		ExternalID:  extID,
 		URL:         issueURL,
 	})
-	fields := decodeJSONMap(wi.Fields)
-	fields["combine_repo"] = body.Repository.Name
-	fields["combine_issue_number"] = body.Issue.Number
-	fields["combine_issue_state"] = state
+	set := map[string]any{
+		"combine_issue_number": body.Issue.Number,
+		"combine_issue_state":  state,
+	}
 	if issueURL != "" {
-		fields["combine_issue_url"] = issueURL
+		set["combine_issue_url"] = issueURL
 	}
-	if raw, err := json.Marshal(fields); err == nil {
-		wi.Fields = raw
-		_ = items.UpdateWorkItem(ctx, wi)
-	}
-}
-
-func findLinkedOrReferencedItem(ctx context.Context, items domain.WorkItemStore, adapter, serviceType, extID, text string) *domain.WorkItem {
-	if wi, err := items.FindWorkItemByExternalLink(ctx, adapter, serviceType, extID); err == nil && wi != nil {
-		return wi
-	}
-	if ref := workItemRefPattern.FindString(text); ref != "" {
-		if wi, err := items.GetWorkItem(ctx, ref); err == nil && wi != nil {
-			return wi
-		}
-	}
-	return nil
+	patchWebhookFields(ctx, items, wi, set, map[string]any{"combine_repo": body.Repository.Name})
 }
 
 func decodeJSONMap(raw json.RawMessage) map[string]any {
