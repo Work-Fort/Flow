@@ -131,7 +131,7 @@ func NewCmd() *cobra.Command {
 	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
 	flags.String("oidc-agent-claim", "type", "Claim in --oidc-issuer tokens that marks the caller as an agent or service (value agent, service or bot); without it nobody can sign in under an agent's or service's name")
 	flags.String("oidc-extra-issuers", "", "JSON list of additional trusted issuers for outside people, kept apart from internal users by name prefixes (config file: a YAML list); needs an authorization policy")
-	flags.String("service-principals", "", "Comma-separated service names no person may sign in with (agents are read from Hive's directory)")
+	flags.String("service-principals", "", "Comma-separated service names no person may sign in with (agents are read from Hive's directory); only these services can hold or release for a person")
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
 
 	// Policy flags
@@ -456,6 +456,8 @@ func run() error {
 	}
 	var oidcValidator flowauth.Validator
 	var externalNamespaces []flowauth.Namespace
+	externalIssuers := map[string]flowauth.Namespace{}
+	mainIssuer := ""
 	if oidcCfg.Issuer != "" {
 		oidcCfg.Loops = loops
 		prov, err := flowauth.NewOIDCProvider(rootCtx, oidcCfg)
@@ -463,7 +465,7 @@ func run() error {
 			return fmt.Errorf("init oidc provider: %w", err)
 		}
 		defer prov.Close()
-		oidcValidator = prov
+		oidcValidator, mainIssuer = prov, prov.Issuer()
 		if len(extraIssuers) > 0 {
 			providers := []*flowauth.OIDCProvider{prov}
 			for _, cfg := range extraIssuers {
@@ -474,6 +476,7 @@ func run() error {
 				defer extra.Close()
 				providers = append(providers, extra)
 				externalNamespaces = append(externalNamespaces, *cfg.Namespace)
+				externalIssuers[extra.Issuer()] = *cfg.Namespace
 				log.Info("additional sign-in issuer trusted", "issuer", cfg.Issuer, "subject_prefix", cfg.Namespace.SubjectPrefix,
 					"username_prefix", cfg.Namespace.UsernamePrefix, "groups_prefix", cfg.Namespace.GroupsPrefix)
 			}
@@ -529,8 +532,9 @@ func run() error {
 
 		CombineAPI: combineAPI(localSettings),
 
-		OIDCIssuer:         oidcCfg.Issuer,
+		OIDCIssuer:         mainIssuer,
 		ExternalNamespaces: externalNamespaces,
+		ExternalIssuers:    externalIssuers,
 		ServicePrincipals:  splitList(viper.GetString("service-principals")),
 
 		MTLSConfig:    mtlsCfg,

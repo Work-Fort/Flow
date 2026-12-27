@@ -210,7 +210,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				Username       string   `json:"username,omitempty"`
 				Groups         []string `json:"groups,omitempty"`
 				Capability     string   `json:"capability" minLength:"1"`
-				TargetProject  string   `json:"target_project,omitempty" doc:"Project ID or name; an unknown project is an error"`
+				TargetProject  string   `json:"target_project,omitempty" doc:"Project ID or name, or agent:<Hive agent ID> for a persistent agent; an unknown project is an error"`
 				TargetInstance string   `json:"target_instance,omitempty" doc:"Instance ID or key; its project is the target. An unknown instance is an error"`
 				CallerProject  string   `json:"caller_project,omitempty" doc:"ID or name of the caller's own project"`
 			}
@@ -222,11 +222,15 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			if _, ok := policy.KnownCapabilities[b.Capability]; !ok {
 				return nil, huma.NewError(http.StatusBadRequest, "unknown capability "+b.Capability)
 			}
-			target, err := authz.FindProject(ctx, b.TargetProject)
-			if err != nil {
-				return nil, mapDomainErr(err)
+			target, isAgent := policy.AgentRef(b.TargetProject)
+			if !isAgent {
+				var err error
+				if target, err = authz.FindProject(ctx, b.TargetProject); err != nil {
+					return nil, mapDomainErr(err)
+				}
 			}
 			if b.TargetInstance != "" {
+				var err error
 				if target, err = authz.findInstance(ctx, b.TargetInstance, target); err != nil {
 					return nil, mapDomainErr(err)
 				}

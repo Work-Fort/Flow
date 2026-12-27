@@ -36,7 +36,6 @@ func newHoldTestWith(t *testing.T, dir domain.PrincipalDirectory) (*HoldControl,
 	pol, err := policy.Parse([]byte(`{
 		"flow": [
 			{"project": "*", "principals": ["alice", "adjutant", "agent-x", "mallory-svc", "flow-worker", "flow-router"], "capabilities": ["agent_control:hold", "agent_control:release", "agent_control:read"]},
-			{"project": "*", "principals": ["adjutant"], "capabilities": ["agent_control:delegate"]},
 			{"project": "*", "principals": ["bob"], "capabilities": ["agent_control:read"]},
 		]
 	}`))
@@ -203,38 +202,6 @@ func TestHolds_KeyCallerBeforeAgentsLoad(t *testing.T) {
 				t.Errorf("OIDC Release = %v", err)
 			}
 		})
-	}
-}
-
-func TestHolds_Delegate(t *testing.T) {
-	hc, _ := newHoldTest(t)
-	svc := as("adjutant", viaKey)
-	// A delegate must name a person.
-	if _, _, err := hc.Create(svc, &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-x"}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("delegate without actor = %v", err)
-	}
-	// The actor's own permission is checked.
-	if _, _, err := hc.Create(svc, &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-x", Actor: &commonv1.ActorRef{Username: "bob", Kind: "user"}}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("delegate for bob = %v, want permission denied", err)
-	}
-	// An agent or service is never the actor.
-	if _, _, err := hc.Create(svc, &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-y", Actor: &commonv1.ActorRef{Username: "mallory-svc"}}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("delegate for a service = %v, want permission denied", err)
-	}
-	// Without agent_control:delegate a service cannot name anyone.
-	if _, _, err := hc.Create(as("mallory-svc", viaKey), &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-x", Actor: &commonv1.ActorRef{Username: "alice"}}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("service without delegate = %v, want permission denied", err)
-	}
-	h, created, err := hc.Create(svc, &flowv1.CreateHoldRequest{TargetKind: "agent", TargetId: "agent-x", Actor: &commonv1.ActorRef{Username: "alice", Kind: "user"}})
-	if err != nil || !created {
-		t.Fatalf("delegate for alice = %v, %v", h, err)
-	}
-	if h.GetActor().GetUsername() != "alice" || h.GetActor().GetKind() != "user" || h.GetDelegate().GetUsername() != "adjutant" || h.GetDelegate().GetKind() != "service" {
-		t.Errorf("recorded actor %v, delegate %v", h.GetActor(), h.GetDelegate())
-	}
-	rel, err := hc.Release(svc, h.GetHoldId(), &flowv1.ReleaseHoldRequest{Generation: 1, Actor: &commonv1.ActorRef{Username: "alice"}})
-	if err != nil || rel.GetReleasedBy().GetUsername() != "alice" || rel.GetReleasedDelegate().GetUsername() != "adjutant" {
-		t.Fatalf("delegated Release = %v, %v", rel, err)
 	}
 }
 

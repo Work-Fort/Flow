@@ -2,6 +2,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,7 +142,7 @@ func holdAudit(ty domain.AuditEventType, h *domain.Hold, actor, delegate domain.
 	if h.TargetKind == domain.HoldTargetWorker {
 		p["work_item_id"] = strings.TrimPrefix(h.TargetID, "wkr_")
 	}
-	return domain.AuditEvent{Type: ty, AgentID: h.TargetID, AgentName: actor.Username, Payload: mustMarshalJSON(p)}
+	return domain.AuditEvent{Type: ty, AgentID: h.TargetID, AgentName: cmp.Or(actor.Username, actor.ID), Payload: mustMarshalJSON(p)}
 }
 
 // recordHoldAudit files a worker's hold events under its work item's instance.

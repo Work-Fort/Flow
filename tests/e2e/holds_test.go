@@ -118,12 +118,9 @@ func TestHolds_REST(t *testing.T) {
 		t.Errorf("next hold = %+v, want generation 2", next)
 	}
 
-	// A delegate service acts for a person; both are recorded.
-	d := decodeHold(t, expectStatus(t, env, "delegate creates", adjutant, "POST", "/v1/holds",
-		map[string]any{"target_kind": "agent", "target_id": "flow-dev", "actor": map[string]any{"username": "alice", "kind": "user"}}, http.StatusCreated))
-	if d.Actor.Username != "alice" || d.Delegate.Username != "adjutant" {
-		t.Errorf("delegated hold = %+v", d)
-	}
-	expectStatus(t, env, "delegate for bob", adjutant, "POST", "/v1/holds",
-		map[string]any{"target_kind": "agent", "target_id": "other", "actor": map[string]any{"username": "bob"}}, http.StatusForbidden)
+	// Nobody holds for a person here, not even with the older permission.
+	expectStatus(t, env, "legacy delegate creates", adjutant, "POST", "/v1/holds",
+		map[string]any{"target_kind": "agent", "target_id": "flow-dev", "actor": map[string]any{"username": "alice", "kind": "user"}}, http.StatusForbidden)
+	expectStatus(t, env, "legacy delegate releases", adjutant, "POST", "/v1/holds/"+next.HoldID+"/release",
+		map[string]any{"generation": 2, "actor": map[string]any{"username": "alice", "kind": "user"}}, http.StatusForbidden)
 }

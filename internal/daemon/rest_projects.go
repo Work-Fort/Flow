@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
@@ -317,6 +318,10 @@ func registerProjectRoutes(api huma.API, store domain.Store, botKeysDir string, 
 
 // checkProjectName refuses a name that a policy rule would read as an ID.
 func checkProjectName(name string) error {
+	if strings.HasPrefix(name, policy.AgentTargetPrefix) {
+		return huma.NewError(http.StatusUnprocessableEntity,
+			fmt.Sprintf("project names must not start with %q: policy rules read that as an agent", policy.AgentTargetPrefix))
+	}
 	if domain.LooksLikeProjectID(name) {
 		return huma.NewError(http.StatusUnprocessableEntity,
 			fmt.Sprintf("project name %q looks like a project ID; names must not start with %q", name, domain.ProjectIDPrefix))

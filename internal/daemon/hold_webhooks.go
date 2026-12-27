@@ -3,7 +3,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
@@ -34,10 +33,7 @@ func (p *holdEventPublisher) HoldStateChanged(ctx context.Context, previous stri
 		log.Warn("hold webhook: encode", "hold", h.ID, "err", err)
 		return
 	}
-	target := policy.ProjectRef{}
-	if h.TargetKind == domain.HoldTargetWorker && p.authz != nil {
-		target = p.authz.ResolveWorkItemProject(ctx, strings.TrimPrefix(h.TargetID, "wkr_"))
-	}
+	target := p.authz.holdTarget(ctx, h.TargetKind, h.TargetID)
 	ev := webhookout.Event{
 		Type: "hold." + h.State, OrderKey: "hold:" + h.ID, Body: body,
 		Allowed: func(sub domain.WebhookSubscriber) bool {
