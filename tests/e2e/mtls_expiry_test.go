@@ -211,8 +211,21 @@ func TestDaemon_MTLSCertificateExpiry(t *testing.T) {
 	if resp, _, err := do(newClient(leaf, true), http.MethodGet, templates, nil); err == nil {
 		_ = resp.Body.Close()
 		t.Errorf("a new connection with the expired certificate: %d", resp.StatusCode)
-	} else if !strings.Contains(err.Error(), "expired certificate") {
-		t.Errorf("a new connection failed for another reason: %v", err)
+	}
+	// In TLS 1.3 the refusal arrives after the client's handshake, so it races
+	// with the first request and the HTTP client may report another error. A
+	// connection that only reads always gets the alert.
+	refused, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", strings.TrimPrefix(env.Daemon.MTLSBaseURL(), "https://"), tlsConfig(leaf, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refused.Close()
+	if refused.ConnectionState().DidResume {
+		t.Error("the expired session was resumed")
+	}
+	_ = refused.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := refused.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "expired certificate") {
+		t.Errorf("the expired certificate wasn't refused as expired: %v", err)
 	}
 	resp, _, err := do(newClient(clientCert("renewed", time.Now().Add(time.Hour)), true), http.MethodGet, templates, nil)
 	if err != nil {
