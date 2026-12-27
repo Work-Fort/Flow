@@ -18,6 +18,7 @@ import (
 type fakeStore struct {
 	domain.ProvisionedStore
 	domain.PublicationStore
+	domain.CeremonyStore
 	domain.PendingWakeStore
 	domain.UserPreferenceStore
 	domain.PolicyStore        // unused

@@ -19,11 +19,14 @@ type PylonService struct {
 	WSPaths   []string `json:"ws_paths"`
 }
 
+// CeremonyOrigin is the one ceremony origin that the Pylon stub has.
+var CeremonyOrigin = map[string]any{"id": "keys", "origin": "https://keys.fort.example", "rp_id": "keys.fort.example", "revision": "7"}
+
 // StartPylonStub serves GET /api/services with the provided service list.
 // The list is captured at start time; tests that need to vary the
 // registry must restart the stub.
 func StartPylonStub(services []PylonService) (addr string, stop func()) {
-	body, _ := json.Marshal(map[string]any{"services": services})
+	body, _ := json.Marshal(map[string]any{"services": services, "ceremony_origins": []any{CeremonyOrigin}})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {

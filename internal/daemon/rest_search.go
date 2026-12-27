@@ -138,6 +138,7 @@ type actionSummaryBody struct {
 	ApprovalCount int  `json:"approval_count" doc:"Open items waiting for the caller's approval"`
 	TotalCount    int  `json:"total_count" doc:"Open items needing the caller's action (each counted once)"`
 	DueSoonCount  *int `json:"due_soon_count,omitempty" doc:"The items of total_count that have no due_at or are due within the caller's badge_due_within; only while they set one"`
+	CeremonyCount *int `json:"ceremony_count,omitempty" doc:"Pending hardware-key ceremonies that wait for the caller. Not part of the other counts"`
 }
 
 func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
@@ -192,6 +193,13 @@ func registerWorkItemSearchRoutes(api huma.API, store domain.Store, svc *workflo
 		if err != nil {
 			return nil, mapSearchErr(err)
 		}
+		waiting := 0
+		if person, err := signedInPerson(ctx); err == nil {
+			if waiting, err = store.CountCeremoniesFor(ctx, person.Issuer, person.Subject, time.Now()); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		}
+		sum.CeremonyCount = proto.Int32(int32(waiting))
 		body, err := wire.Marshal(sum)
 		if err != nil {
 			return nil, err

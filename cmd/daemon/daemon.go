@@ -55,6 +55,10 @@ func NewCmd() *cobra.Command {
 	flags.String("db", "", "Database file path or DSN (empty = default location)")
 	flags.String("service-token-file", "", "Path to file containing outbound service token (or set FLOW_SERVICE_TOKEN)")
 	flags.String("pylon-url", "", "Pylon service registry URL")
+	flags.String("pylon-client-cert", "", "Path to TLS client certificate PEM for reading Pylon's ceremony origins over mTLS (default: the service token)")
+	flags.String("pylon-client-key", "", "Path to TLS client private key PEM for Pylon mTLS")
+	flags.String("pylon-ca-cert", "", "Path to PEM CA bundle for verifying Pylon")
+	flags.String("fort-id", "", "ID of this fort in hardware-key ceremonies; without it and --pylon-url no ceremony can start")
 	flags.String("sharkfin-url", "", "Sharkfin base URL for chat notices (overrides Pylon discovery of Sharkfin and, with all other --sharkfin-* flags, a local-mode seed)")
 	flags.String("sharkfin-token-file", "", "Path to file containing the Sharkfin API key (or set FLOW_SHARKFIN_TOKEN; default: the service token unless Sharkfin mTLS is configured)")
 	flags.String("sharkfin-client-cert", "", "Path to TLS client certificate PEM for Sharkfin mTLS")
@@ -185,6 +189,7 @@ func NewCmd() *cobra.Command {
 	bindKeys := []string{
 		"bind", "port", "db", "service-token-file",
 		"webhook-base-url", "health-check-interval", "metrics-listen",
+		"pylon-client-cert", "pylon-client-key", "pylon-ca-cert", "fort-id",
 		"sharkfin-url", "sharkfin-token-file", "sharkfin-client-cert", "sharkfin-client-key", "sharkfin-ca-cert",
 		"worker-liveness-interval", "worker-spawn-grace", "worker-stop-grace", "hold-confirm-window", "hold-stop-poll",
 		"nexus-url", "nexus-urls", "nexus-token-file", "nexus-config-dir",
@@ -376,6 +381,10 @@ func run() error {
 	port := viper.GetInt("port")
 	db := viper.GetString("db")
 	pylonURL := viper.GetString("pylon.url")
+	pylonCfg := svcclient.Config{Name: "pylon", ClientCert: viperTrimmed("pylon-client-cert"), ClientKey: viperTrimmed("pylon-client-key"), CACert: viperTrimmed("pylon-ca-cert")}
+	if (pylonCfg.ClientCert == "") != (pylonCfg.ClientKey == "") {
+		return errors.New("--pylon-client-cert and --pylon-client-key must be set together")
+	}
 	hiveSvcName := viper.GetString("pylon.services.hive")
 	sharkfinSvcName := viper.GetString("pylon.services.sharkfin")
 	webhookBaseURL := viper.GetString("webhook-base-url")
@@ -538,6 +547,8 @@ func run() error {
 		RequirePolicy: viper.GetBool("require-policy"),
 		ServiceToken:  serviceToken,
 		PylonURL:      pylonURL,
+		Pylon:         pylonCfg,
+		FortID:        viperTrimmed("fort-id"),
 		PylonServices: flowDaemon.PylonServices{
 			Hive:     hiveSvcName,
 			Sharkfin: sharkfinSvcName,

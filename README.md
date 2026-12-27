@@ -1896,6 +1896,59 @@ With a policy, everything on GitHub goes through Combine as whoever acts, the Le
 
 A connection with a client certificate, notification streams included, ends when the certificate expires.
 
+## Hardware-key ceremonies
+
+A person confirms one exact action with a hardware key, on an origin of its own, and a delivery service then carries it
+out at one recipient. Flow keeps the request, its state and the audit trail; it never sees the ceremony, and refuses any
+body with a key that it doesn't know. The routes under `/v1/ceremonies`, the states and the error codes are described in
+`workfort.flow.v1/ceremony.proto`.
+
+Flow needs `--fort-id`, `--pylon-url` (read live for every create, claim and `READY` receipt, over mTLS with
+`--pylon-client-cert`, `--pylon-client-key` and `--pylon-ca-cert`), Hive's directory of people and `--oidc-issuer`.
+Without them, or while one can't be reached, it answers 503 and nothing changes.
+
+**What is allowed** is in a registry in the database. No API changes it, only the command below on Flow's host, and a
+running daemon uses the new one at once. An action that isn't in it is refused.
+
+```sh
+flow admin ceremonies import --db <path or DSN> registry.hujson
+flow admin ceremonies show --db <path or DSN>
+```
+
+```json
+{
+  "recipients": [{"target_node_id": "node-1", "recipient_id": "rcp-1", "key_fingerprint": "sha256:…", "delivery_service_id": "service-delivery"}],
+  "actions": [{"action": "install-credentials", "target_node_id": "node-1", "recipient_id": "rcp-1",
+               "ceremony_origin_ids": ["keys"], "operators": [{"issuer": "https://id.example.com", "subject": "248289761001"}]}]
+}
+```
+
+**Who may call** is in the policy. Without an active policy nobody may, and `--bootstrap-admin` gives none of these:
+
+| Capability | Allows |
+|---|---|
+| `ceremony:request` | Asking for a ceremony. |
+| `ceremony:link` | Linking one to a gate of the project or workflow. |
+| `ceremony:read` | Reading all of them. The requester, the operator and the bound delivery service read theirs without it. |
+| `ceremony:deliver` | Claiming the ceremonies that are bound to the caller, and reporting on them. For a service with its certificate or key. `*` never includes it. |
+
+**A gate that waits for a ceremony** has the subject kind `hardware_key_ceremony`. All params are required:
+
+```json
+"subject": {"kind": "hardware_key_ceremony", "params": {
+  "action": "install-credentials", "target_node_id": "node-1", "recipient_id": "rcp-1",
+  "source_revision_digest": "{{field.source_digest}}", "ceremony_origin_id": "keys", "delivery_service_id": "service-delivery",
+  "operator_issuer": "https://id.example.com", "operator_subject": "248289761001"}}
+```
+
+Entering the gate saves these values with a new `gate_revision`, which `GET /v1/items/{id}/gate` shows in the details:
+it is the `linked_gate_revision` of the request. The item leaves the gate when it has its approvals and a ceremony for
+that revision is `READY`, in either order; neither is enough alone. With `required_approvers: 0` the ceremony is enough.
+If the gate has several ways out, an approver has to approve again after the ceremony. After `UNKNOWN_OUTCOME` the gate
+stays closed: compare the recipient with the request, then start a new ceremony if one is needed.
+
+A request lives for 10 minutes unless `ttl` says otherwise, and at most 30.
+
 ## Adopting external pull requests
 
 A pull request Flow did not open, such as one from Dependabot or an outside
@@ -2270,6 +2323,7 @@ are strings, `count` is a number):
 | `{"id":"42","channel":"wi_…","title","body","urgency":"active","route":"/flow/work-items/wi_…?project_id=…","sent_at","metadata":{"work_item_id","project_id","instance_id","action","step_id"}}` | A `Notification`: an item was created, moved or (re)assigned at a step that is not terminal, and is assigned to the caller (`action` `assigned`), or waits at a gate for the approver role the caller holds and they may still decide (`approval`: `work_item:write`, not decided yet, not refused by `no_self_approval`). A gate with neither (like the dual-forge publish gate) notifies nobody. |
 | `{"type":"dismiss","channel":"wi_…","up_to_id":"42"}` | A `NotificationDismissed` (only with `dismiss=true`): the item's notifications up to `up_to_id` are done, because it moved to another step (terminal or not), was reassigned away from the caller, or the caller approved or rejected it. |
 | `{"type":"badge","count":N}` | A `workfort.flow.v1.NotificationBadge`: after the replay, and whenever it changed: the caller's `due_soon_count` of `GET /v1/me/action-summary` when it is set, else `total_count`. With a due window (`badge_due_within`) it also changes when the window or an item's `due_at` does, and as time passes and an item enters the window. |
+| `{"type":"ceremony_status","request_id":"cer_…","state":"CEREMONY_STATE_READY"}` | A `workfort.flow.v1.CeremonyStatusChanged`: a [hardware-key ceremony](#hardware-key-ceremonies) that the caller may read is new or changed its state. It proves nothing and is not replayed: read the ceremony. |
 | `{"type":"ping"}` | A `workfort.flow.v1.NotificationKeepalive`: every `ping_interval`; answer `{"type":"pong"}` (any message counts). Silence for `pong_timeout` closes the stream. |
 
 `channel` is the work item ID, `id` a monotonic number. On connect Flow
@@ -2707,7 +2761,8 @@ capabilities included. In a rule for anything else (a name, a pattern, an ID or 
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
-`runtime:agents:write`, `webhook:receive:sharkfin` and `webhook:receive:combine`. Earlier versions also gave
+`runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
+[`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
 `agent:schedule` with `*` on one project, so before upgrading, check the rules that this lists, and name what their
 principals still need:

@@ -537,7 +537,6 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	}
 
 	approver := firstNonEmpty(req.CallerID, req.AgentID)
-	actor := domain.GuardActor{AgentID: approver, Groups: req.Groups}
 	subject, err := s.currentSubject(ctx, currentStep, w)
 	if err != nil {
 		return nil, err
@@ -590,14 +589,59 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	s.hintDecision(inst, a)
 	defer s.emitGateRuleEvent(ctx, inst, tmpl, a)
 
+	if err := s.advanceApproved(ctx, gateAdvance{tmpl: tmpl, inst: inst, step: currentStep, itemID: w.ID, req: req,
+		subject: subject, subjectID: a.SubjectID, explicit: explicit}); err != nil {
+		return nil, err
+	}
+
+	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
+		s.recordAudit(ctx, inst, domain.AuditEvent{
+			Type:       domain.AuditEventAccessRequestApproved,
+			AgentID:    approver,
+			WorkflowID: w.InstanceID,
+			Payload: mustMarshalJSON(auditActor(map[string]any{
+				"work_item_id": w.ID,
+				"approver":     approver,
+				"requester":    stringField(w.Fields, "requester"),
+				"target_repo":  stringField(w.Fields, "target_repo"),
+				"scope":        stringField(w.Fields, "scope"),
+				"comment":      req.Comment,
+			}, approver, req.AgentID)),
+		})
+	}
+
+	return s.store.GetWorkItem(ctx, w.ID)
+}
+
+// gateAdvance is an item at a gate that may have all it needs to go on.
+type gateAdvance struct {
+	tmpl   *domain.WorkflowTemplate
+	inst   *domain.WorkflowInstance
+	step   *domain.Step
+	itemID string
+	// req is the approval that may open the gate.
+	req       ApproveRequest
+	subject   *domain.GateSubject
+	subjectID string
+	explicit  *domain.Transition
+}
+
+// advanceApproved moves an item out of its gate if its approvals, and the
+// ceremony that the gate may wait for, allow it.
+func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
+	tmpl, inst, currentStep, req, subject, explicit := g.tmpl, g.inst, g.step, g.req, g.subject, g.explicit
+	approver := firstNonEmpty(req.CallerID, req.AgentID)
+	actor := domain.GuardActor{AgentID: approver, Groups: req.Groups}
+
 	// Concurrent approvals of the item take turns deciding the auto-advance,
 	// and each reads the item again: one that finds it gone from the gate
 	// (another approval moved it) is stored but moves nothing. Across
 	// daemons the step move's compare-and-swap below does the same.
-	unlock := s.lockItemAdvance(w.ID)
+	unlock := s.lockItemAdvance(g.itemID)
 	defer unlock()
-	if w, err = s.store.GetWorkItem(ctx, w.ID); err != nil {
-		return nil, err
+	w, err := s.store.GetWorkItem(ctx, g.itemID)
+	if err != nil {
+		return err
 	}
 
 	// Auto-advance when approval threshold is met.
@@ -605,7 +649,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	if currentStep.Approval != nil && w.CurrentStepID == currentStep.ID {
 		approvals, err := s.stepApprovals(ctx, tmpl, w)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		approvedCount, rejectionCount := 0, 0
 		for _, ap := range approvals {
@@ -630,9 +674,15 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			// subject, which this one must not carry out.
 			cur, err := s.currentSubject(ctx, currentStep, w)
 			if err != nil {
-				return nil, recordedBut("approval recorded but auto-advance blocked", err)
+				return recordedBut("approval recorded but auto-advance blocked", err)
 			}
 			shouldAdvance = cur.ID == subject.ID
+		}
+		if shouldAdvance && subject != nil && subject.Kind == domain.GateKindCeremony {
+			// Approvals never stand in for the ceremony.
+			if shouldAdvance, err = s.store.CeremonyGateReady(ctx, w.ID, currentStep.ID, subject.Action[domain.CeremonyGateRevision]); err != nil {
+				return recordedBut("approval recorded but auto-advance blocked", err)
+			}
 		}
 
 		if shouldAdvance {
@@ -661,7 +711,7 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 			var chosen *domain.Transition
 			if explicit != nil {
 				if err := domain.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				chosen = explicit
 			}
@@ -693,10 +743,10 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 
 			if chosen != nil {
 				if err := refuseIceboxStart(tmpl, w, chosen.ToStepID); err != nil {
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, chosen.ToStepID); err != nil {
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				// Blocking hooks (publish_branch/open_pr) run before the
 				// step change commits. On failure the approval stays
@@ -704,12 +754,12 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// retries the auto-advance.
 				ov := hookOverrides{actor: approver, principal: req.Approver, caller: req.Actor, firstCommit: req.FirstCommit}
 				if req.FirstCommit != "" && !transitionHasAction(tmpl, chosen.ID, "publish_branch") {
-					return nil, recordedBut("approval recorded but auto-advance blocked", fmt.Errorf("%w: first_commit is only for a step that publishes", domain.ErrValidation))
+					return recordedBut("approval recorded but auto-advance blocked", fmt.Errorf("%w: first_commit is only for a step that publishes", domain.ErrValidation))
 				}
 				if transitionHasAction(tmpl, chosen.ID, domain.HookActionPromoteRelease) {
 					// Refuse what would stop the move before the release is live.
 					if err := CheckTimedWake(tmpl, w, chosen.ToStepID); err != nil {
-						return nil, recordedBut("approval recorded but auto-advance blocked", err)
+						return recordedBut("approval recorded but auto-advance blocked", err)
 					}
 					// A caller that hangs up must not leave a release without
 					// its record.
@@ -717,9 +767,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					ov.release = &approvedRelease{subject: subject, approvals: approvals}
 				}
 				if err := s.runPreCommitHooks(ctx, tmpl, inst, w, chosen.ID, ov); err != nil {
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
-				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID, subjectID: a.SubjectID})
+				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID, subjectID: g.subjectID})
 				err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID)
 				switch {
 				case errors.Is(err, domain.ErrStaleWrite):
@@ -727,9 +777,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					// approval stays recorded and moves nothing.
 					chosen = nil
 				case errors.Is(err, domain.ErrMaxWIP):
-					return nil, recordedBut("approval recorded but auto-advance blocked", err)
+					return recordedBut("approval recorded but auto-advance blocked", err)
 				case err != nil:
-					return nil, err
+					return err
 				}
 			}
 			if chosen != nil {
@@ -747,30 +797,13 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 					Principal:     req.Approver.Principal,
 				}
 				if err := s.store.RecordTransition(ctx, h); err != nil {
-					return nil, err
+					return err
 				}
 				s.fireTransitionHooks(ctx, tmpl, inst, w, h)
 			}
 		}
 	}
-
-	if inst.TemplateID == BuiltinAccessRequestTemplateID || boolField(w.Fields, "access_request") {
-		s.recordAudit(ctx, inst, domain.AuditEvent{
-			Type:       domain.AuditEventAccessRequestApproved,
-			AgentID:    approver,
-			WorkflowID: w.InstanceID,
-			Payload: mustMarshalJSON(auditActor(map[string]any{
-				"work_item_id": w.ID,
-				"approver":     approver,
-				"requester":    stringField(w.Fields, "requester"),
-				"target_repo":  stringField(w.Fields, "target_repo"),
-				"scope":        stringField(w.Fields, "scope"),
-				"comment":      req.Comment,
-			}, approver, req.AgentID)),
-		})
-	}
-
-	return s.store.GetWorkItem(ctx, w.ID)
+	return nil
 }
 
 // recordedButError is returned when an approval or rejection was recorded

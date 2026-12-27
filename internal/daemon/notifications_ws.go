@@ -62,10 +62,12 @@ type notificationAPI struct {
 	minInterval time.Duration
 	// mayReadRun decides who gets the progress of a run. Nil sends none.
 	mayReadRun func(ctx context.Context, who provisioning.Person, run *domain.ProvisioningRun) bool
+	// mayReadCeremony decides who is told of a ceremony. Nil tells nobody.
+	mayReadCeremony func(ctx context.Context, r *flowv1.CeremonyRequest) bool
 }
 
-func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub, mayReadRun func(context.Context, provisioning.Person, *domain.ProvisioningRun) bool) {
-	a := &notificationAPI{mayReadRun: mayReadRun, store: store, svc: svc, authz: authz, hub: hub, minInterval: notifyMinInterval}
+func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub, mayReadRun func(context.Context, provisioning.Person, *domain.ProvisioningRun) bool, mayReadCeremony func(context.Context, *flowv1.CeremonyRequest) bool) {
+	a := &notificationAPI{mayReadRun: mayReadRun, mayReadCeremony: mayReadCeremony, store: store, svc: svc, authz: authz, hub: hub, minInterval: notifyMinInterval}
 	mux.HandleFunc("GET "+NotificationPath, a.subscribe)
 }
 
@@ -284,6 +286,12 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 					}
 					continue
 				}
+				if n.Kind == notifications.KindCeremony {
+					if err := s.sendCeremony(ctx, n.Ceremony); err != nil {
+						return err
+					}
+					continue
+				}
 				if n.ID <= last {
 					continue
 				}
@@ -369,6 +377,19 @@ func (s *notifyStream) sendProgress(ctx context.Context, p *domain.ProvisioningP
 		return nil
 	}
 	return s.write(ctx, p.Frame)
+}
+
+// sendCeremony tells the subscriber that a ceremony changed, if they may read it
+// at this moment. The frame only wakes them: they read the ceremony itself.
+func (s *notifyStream) sendCeremony(ctx context.Context, r *flowv1.CeremonyRequest) error {
+	if r == nil || s.api.mayReadCeremony == nil || !s.api.mayReadCeremony(ctx, r) {
+		return nil
+	}
+	frame, err := wire.Marshal(&flowv1.CeremonyStatusChanged{Type: notifications.KindCeremony, RequestId: r.GetBinding().GetRequestId(), State: r.GetState()})
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, frame)
 }
 
 func (s *notifyStream) write(ctx context.Context, frame []byte) error {

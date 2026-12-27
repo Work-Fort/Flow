@@ -57,6 +57,11 @@ var sharedCapabilities = []sharedCapability{
 	{CapWorkItemTransition, "Work items", "Move and change work items", "Move, approve, reject, assign and edit existing work items.", false, true, true},
 	{"forge:merge", "Work items", "Merge pull requests", "Move a work item through a step that merges its pull request. Needs the permission to change work items too.", true, true, false},
 
+	{CapCeremonyRequest, "Ceremonies", "Ask for hardware-key ceremonies", "Ask a person to confirm an action with their hardware key. Only actions that are registered can be asked for.", true, false, false},
+	{CapCeremonyLink, "Ceremonies", "Link ceremonies to gates", "Let a hardware-key ceremony open the gate of a work item that waits for it.", true, true, true},
+	{CapCeremonyRead, "Ceremonies", "Read all ceremonies", "See every hardware-key ceremony. Everyone sees the ones they take part in without it.", true, false, false},
+	{CapCeremonyDeliver, "Ceremonies", "Deliver ceremonies", "Lets a delivery service carry out the ceremonies that are bound to it, and report on them. Never given by a rule for everything.", true, false, false},
+
 	{"agent:read", "Agents", "Read agents", "See agents and what they work on. With this on any project, also see the list of people and agents.", false, true, false},
 	{"agent:schedule", "Agents", "Schedule agents", "Claim and release agents, and act on their schedules and wakes.", true, true, false},
 	{"bot:manage", "Agents", "Manage bots and API keys", "Set up the bot of a project, and create API keys. Listing and revoking API keys needs this for all projects.", true, true, false},

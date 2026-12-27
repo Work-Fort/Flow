@@ -25,6 +25,10 @@ var KnownCapabilities = map[string]struct{}{
 	"project:write":         {},
 	CapProjectProvision:     {},
 	CapProvisioningDelegate: {},
+	CapCeremonyRequest:      {},
+	CapCeremonyLink:         {},
+	CapCeremonyRead:         {},
+	CapCeremonyDeliver:      {},
 	"template:read":         {},
 	"template:write":        {},
 	CapInstanceRead:         {},
@@ -98,6 +102,26 @@ const (
 	// a person that it names. Only a rule that names it gives it: "*" doesn't.
 	CapProvisioningDelegate = "provisioning:delegate"
 )
+
+// Capabilities for hardware-key ceremonies (/v1/ceremonies). Without an active
+// policy nobody has them, and a bootstrap admin has them only from the policy.
+const (
+	// CapCeremonyRequest allows asking for a ceremony. Which actions there are, and
+	// for whom, is in the ceremony registry.
+	CapCeremonyRequest = "ceremony:request"
+	// CapCeremonyLink allows linking a ceremony to a gate.
+	CapCeremonyLink = "ceremony:link"
+	// CapCeremonyRead allows reading every ceremony, not just one's own.
+	CapCeremonyRead = "ceremony:read"
+	// CapCeremonyDeliver lets a delivery service claim the ceremonies bound to it
+	// and report on them. Only a rule that names it gives it: "*" doesn't.
+	CapCeremonyDeliver = "ceremony:deliver"
+)
+
+// onlyNamed reports whether "*" and bootstrap admins never include capability.
+func onlyNamed(capability string) bool {
+	return capability == CapProvisioningDelegate || capability == CapCeremonyDeliver
+}
 
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
@@ -570,7 +594,7 @@ func (r Rule) gives(want string) bool {
 		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
 	}
 	for _, c := range r.Capabilities {
-		if c == want || c == "*" && want != CapProvisioningDelegate && (r.everyProject() || !sharedByCapability[want].privileged) {
+		if c == want || c == "*" && !onlyNamed(want) && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {

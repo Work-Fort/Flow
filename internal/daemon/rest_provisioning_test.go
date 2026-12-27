@@ -78,7 +78,7 @@ func newSetupEnv(t *testing.T, older bool) *setupEnv {
 	e.engine = newProvisioningEngine(ServerConfig{Store: store}, svcclient.Config{BaseURL: hive.URL, Token: "flow-token"}, e.authz, e.part, hub)
 	mux := http.NewServeMux()
 	registerProvisioningRoutes(mux, e.engine)
-	registerNotificationRoutes(mux, store, workflow.New(store, nil), e.authz, hub, e.engine.MayRead)
+	registerNotificationRoutes(mux, store, workflow.New(store, nil), e.authz, hub, e.engine.MayRead, mayReadCeremony(e.authz))
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := flowauth.Identity{Issuer: testIssuer, Subject: r.Header.Get("X-Test-User"), AuthMethod: r.Header.Get("X-Test-Auth")}
 		if id.AuthMethod == "" {

@@ -45,6 +45,39 @@ func (s *storeWithSink) ImportLocalSeed(ctx context.Context, seed *domain.LocalS
 	return nil
 }
 
+// The changes of ceremonies are audited in their own transaction. Like an import,
+// they are already committed when the sink fails.
+
+func (s *storeWithSink) CreateCeremony(ctx context.Context, rec *domain.CeremonyRecord, check func(*domain.CeremonyFacts) error) error {
+	err := s.Store.CreateCeremony(ctx, rec, check)
+	if err == nil {
+		s.appendCommitted(ctx, rec.Audit)
+	}
+	return err
+}
+
+func (s *storeWithSink) UpdateCeremony(ctx context.Context, id, receiptKey string, decide func(*domain.CeremonyRecord, *domain.CeremonyFacts) error) (*domain.CeremonyRecord, bool, error) {
+	rec, changed, err := s.Store.UpdateCeremony(ctx, id, receiptKey, decide)
+	if changed {
+		s.appendCommitted(ctx, rec.Audit)
+	}
+	return rec, changed, err
+}
+
+func (s *storeWithSink) SetCeremonyRegistry(ctx context.Context, r *domain.CeremonyRegistry, audit *domain.AuditEvent) error {
+	err := s.Store.SetCeremonyRegistry(ctx, r, audit)
+	if err == nil {
+		s.appendCommitted(ctx, audit)
+	}
+	return err
+}
+
+func (s *storeWithSink) appendCommitted(ctx context.Context, e *domain.AuditEvent) {
+	if err := s.sink.Append(ctx, e); err != nil {
+		log.Error("append a ceremony event to the audit sink", "type", e.Type, "err", err)
+	}
+}
+
 func (s *storeWithSink) Close() error {
 	return errors.Join(s.sink.Close(), s.Store.Close())
 }

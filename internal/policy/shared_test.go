@@ -66,17 +66,18 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	}
 	slices.Sort(privileged)
 	if want := []string{
-		"agent:schedule", CapAgentControlDelegate, "audit:read", "bot:manage", "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
+		"agent:schedule", CapAgentControlDelegate, "audit:read", "bot:manage",
+		CapCeremonyDeliver, CapCeremonyLink, CapCeremonyRead, CapCeremonyRequest, "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
 		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
-	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition}; !slices.Equal(byInstance, want) {
+	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink}; !slices.Equal(byInstance, want) {
 		t.Errorf("by instance = %q, want %q", byInstance, want)
 	}
 	slices.Sort(global)
 	if want := []string{
-		CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProjectProvision, CapProviderManage, CapProviderRead, CapProvisioningDelegate, CapRuntimeAgentsWrite,
+		CapCeremonyDeliver, CapCeremonyRead, CapCeremonyRequest, CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProjectProvision, CapProviderManage, CapProviderRead, CapProvisioningDelegate, CapRuntimeAgentsWrite,
 		"template:read", "template:write", "vocabulary:read", CapVocabularyWrite,
 		CapWebhookReceive, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin,
 	}; !slices.Equal(global, want) {
@@ -97,7 +98,7 @@ func TestStarAndPrivilegedCapabilities(t *testing.T) {
 		p := &Policy{Flow: []Rule{{Project: c.project, Principals: []string{"bob"}, Capabilities: []string{"*"}}}}
 		for capability := range KnownCapabilities {
 			// Acting for someone else has to be named, whatever the project.
-			want := (c.privileged || !sharedByCapability[capability].privileged) && capability != CapProvisioningDelegate
+			want := (c.privileged || !sharedByCapability[capability].privileged) && !onlyNamed(capability)
 			if got := p.Can("bob", "", nil, capability, flow, flow); got != want {
 				t.Errorf("%q: Can(%s) = %v, want %v", c.project, capability, got, want)
 			}
