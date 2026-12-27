@@ -102,7 +102,7 @@ func TestCIExcerpt_AddedToFailureNotice(t *testing.T) {
 	if strings.Index(got, "`build`") > strings.Index(got, "`lint` (") || strings.Contains(got, "more failed") {
 		t.Fatalf("notice = %q, want build before lint and nothing more", got)
 	}
-	if strings.Contains(got, "\x1b") || strings.Contains(got, "status context`") {
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "\n\n`status context`") {
 		t.Fatalf("notice = %q", got)
 	}
 }

@@ -71,15 +71,6 @@ func evaluateChecks(checks []domain.CommitCheck, nonBlocking []string) checkRepo
 	return r
 }
 
-// readChecks reads and evaluates the checks of a commit.
-func readChecks(ctx context.Context, forge domain.GitForge, repo, sha string, nonBlocking []string) (checkReport, error) {
-	reader, ok := forge.(domain.CheckReader)
-	if !ok {
-		return checkReport{}, fmt.Errorf("%w: %s cannot list checks", domain.ErrInvalidState, forge.Name())
-	}
-	return readChecksFrom(ctx, reader, repo, sha, nonBlocking)
-}
-
 // readChecksFrom reads and evaluates the checks of a commit with reader, which
 // may be nil if no forge can list them.
 func readChecksFrom(ctx context.Context, reader domain.CheckReader, repo, sha string, nonBlocking []string) (checkReport, error) {
@@ -262,9 +253,15 @@ func (s *Service) auditChecksOverride(ctx context.Context, inst *domain.Workflow
 
 // checksErrorIsFinal reports whether reading the checks again soon is pointless.
 func checksErrorIsFinal(err error) bool {
+	var both *checksUnreadableError
+	if errors.As(err, &both) {
+		// Either one may answer later.
+		return checksErrorIsFinal(both.combine) && checksErrorIsFinal(both.github)
+	}
 	if strings.Contains(strings.ToLower(err.Error()), "rate limit") {
 		return false // GitHub reports these as 403
 	}
 	return errors.Is(err, domain.ErrPermissionDenied) || errors.Is(err, domain.ErrNotFound) ||
-		errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrInvalidState)
+		errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrInvalidState) ||
+		errors.Is(err, domain.ErrUpstreamPermission)
 }
