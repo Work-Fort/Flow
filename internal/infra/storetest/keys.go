@@ -328,9 +328,8 @@ var forgetProtected = []string{
 	`ALTER TABLE workflow_templates DROP COLUMN protected`,
 }
 
-// forgetSince063 lists the statements that undo migrations 068, 065, 064 and
-// 063.
-var forgetSince063 = slices.Concat(forget068, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
+// forgetSince063 lists the statements that undo migration 063 and all later ones.
+var forgetSince063 = slices.Concat(forget068, forget066, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
 
 // forgetNoticeMentions lists the statements that undo migration 065.
 var forgetNoticeMentions = []string{
