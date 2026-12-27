@@ -516,6 +516,7 @@ func run() error {
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
 
+		OIDCIssuer:         oidcCfg.Issuer,
 		ExternalNamespaces: externalNamespaces,
 		ServicePrincipals:  splitList(viper.GetString("service-principals")),
 

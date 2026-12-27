@@ -50,6 +50,9 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
+	// OIDCIssuer is the main issuer, whose names the policy uses. Empty without
+	// JWT sign-in: Flow then acts for nobody (AuthorizeProvisioningActor).
+	OIDCIssuer string
 	// ExternalNamespaces are those of the additional issuers OIDCValidator
 	// trusts.
 	ExternalNamespaces []flowauth.Namespace
@@ -494,6 +497,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		})
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
+	authz.WithMainIssuer(cfg.OIDCIssuer)
 	authz.WithRequirePolicy(cfg.RequirePolicy)
 	authz.WithTeamDirectory(svc.TeamDirectory())
 	authz.WithKnownPrincipals(principals, cfg.ServicePrincipals)
