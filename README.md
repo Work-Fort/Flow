@@ -1842,6 +1842,31 @@ API, falling back to GitHub's. The acting caller is sent as `on_behalf_of` and
 commit, comment or review text. Audit events of these calls carry
 `"via": "combine"`.
 
+## Project setup and publishing
+
+A signed-in person can have Flow set up a project: `POST /v1/project-plans` previews it, and
+`POST /v1/project-provisionings` starts the plan once. The run creates the Hive project, its agents, the Combine
+repository (new or imported), the Sharkfin channel, and Flow's project and board, in that order. It goes on after a
+restart, repeats a lost request with the same key, and waits when a person has to confirm something. Cancelling removes
+what is unused, last first, and reports what stays. The progress is in the run and on the
+[notification stream](#notification-stream). The routes and messages are `workfort.flow.v1/project_provisioning.proto`.
+
+Only the policy itself gives the two capabilities for this, never `*` or `--bootstrap-admin`: `project:provision` for
+the person, and `provisioning:delegate` for the service that calls Flow's own `/v1/provisioning/...` routes.
+Flow calls the other services as itself, with the person named in each request. It needs `--combine-url` and the
+Hive and Sharkfin URLs; services found only through Pylon are not used.
+
+Two policies of an instance decide what leaves the fort:
+
+- `GET`/`PUT /v1/instances/{id}/publication-policy`: where changes go, with which of Combine's grants, and whether a
+  person approves each change or the Lead may. `POST .../revoke` ends it, and Flow repeats that until Combine confirms.
+- `GET`/`PUT /v1/instances/{id}/merge-policy`: who may merge at most. It gives nobody the right to merge.
+
+As soon as an instance has one of them, `publish_branch` and `open_pr` hooks publish through the publication policy:
+only the commit that was handed in, with the item's `pr_title` (required) and `pr_body`. With only a merge policy,
+publishing is off. An agent may publish if it is the instance's `lead` or has the role of the gate, and the policy lets
+Leads approve. Instances without either policy work as before.
+
 ## Adopting external pull requests
 
 A pull request Flow did not open, such as one from Dependabot or an outside

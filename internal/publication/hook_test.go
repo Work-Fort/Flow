@@ -52,7 +52,7 @@ func gateEnv(t *testing.T, mode flowv1.PublicationApprovalMode, role string) (*e
 		},
 		Transitions:      []domain.Transition{{ID: "go", TemplateID: "tpl-gate", Key: "go", Name: "Go", FromStepID: "gate", ToStepID: "open"}},
 		IntegrationHooks: []domain.IntegrationHook{hook("h1", "publish_branch"), hook("h2", "open_pr")}}))
-	e.must(e.store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins-2", TemplateID: "tpl-gate", TemplateVersion: 1, TeamID: "team-a", Name: "g",
+	e.must(e.store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins-2", TemplateID: "tpl-gate", TemplateVersion: 1, TeamID: "team-a", Name: "g", Lead: "agt-lead",
 		IntegrationConfigs: []domain.IntegrationConfig{
 			{ID: "ic2", InstanceID: "ins-2", AdapterType: "combine", Config: json.RawMessage(`{"repo":"orbit"}`)},
 			{ID: "ic3", InstanceID: "ins-2", AdapterType: "github", Config: json.RawMessage(`{"repo":"org/orbit"}`)}}}))
@@ -140,6 +140,7 @@ func TestGateForAgents(t *testing.T) {
 		{"lead without it", "role-lead", "lead", byHuman, false},
 		{"another agent", "role-lead", "dev", byLead, false},
 		{"a gate for everybody", "", "lead", byLead, false},
+		{"the instance's Lead at a gate for everybody", "", "agt-lead", byLead, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, svc, _ := gateEnv(t, tc.mode, tc.role)

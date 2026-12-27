@@ -2,6 +2,7 @@
 package provisioning
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
 	"github.com/charmbracelet/log"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -209,6 +211,7 @@ type outcome struct {
 	resources []*commonv1.ProvisionedResource
 	projectID string
 	outside   []*commonv1.RetainedResource
+	grant     *combinev1.ForgeGrant
 	// operation is an import that goes on.
 	operation *combinev1.ImportOperation
 }
@@ -293,11 +296,15 @@ func (e *Engine) applyOutcome(rec *record, s *flowv1.ProjectProvisioningStep, pr
 		priv.Outside = append(priv.Outside, protoJSON[*commonv1.RetainedResource]{o})
 	}
 	if op := out.operation; op != nil {
+		out.grant = op.GetForgeGrant()
 		e.applyImport(s, priv, op)
 	} else {
 		s.Resources = out.resources
 		setStep(s, stepSucceeded, nil, now)
 		priv.Tries, priv.NextAt = 0, time.Time{}
+	}
+	if g := out.grant; g.GetGrantId() != "" && g.GetGrantId() == rec.Choices.m.GetRepository().GetForgeGrantId() && g.GetRevision() > 0 {
+		priv.Grant = &grantRecord{ID: g.GetGrantId(), Revision: g.GetRevision(), Upstream: cmp.Or(g.GetTarget().GetUpstreamName(), g.GetTarget().GetName())}
 	}
 	if out.projectID != "" {
 		rec.Run.m.ProjectId = out.projectID
@@ -452,11 +459,45 @@ func (e *Engine) request(rec *record, r *domain.ProvisioningRun, id string) (req
 			Instance: &flowv1.CreateWorkflowInstanceRequest{TemplateId: c.GetBoard().GetTemplateId(), TeamId: c.GetTeamId(), ProjectId: rec.resourceOf(compFlowProject).GetId(), Name: c.GetBoard().GetName()},
 		}
 		if repo != nil {
-			b.PublicationPolicy = &flowv1.PublicationPolicy{ApprovalMode: repo.GetPublicationApprovalMode(), Target: repo.GetPublicationTarget(), PublishGrantId: repo.GetForgeGrantId()}
+			_, made := rec.step(compRepository)
+			if err := boardRepository(b, repo, rec.resourceOf(compRepository).GetName(), made.Grant); err != nil {
+				return nil, "", err
+			}
+		}
+		if agents := c.GetAgents(); len(agents) > 0 {
+			b.Instance.Lead = agents[0].GetAgentId()
 		}
 		return b, "", nil
 	}
 	return nil, "", errors.New("unknown step " + id)
+}
+
+// boardRepository connects the board to its repository. It can publish only with
+// the grant that Combine bound to the repository: without one, publishing is off.
+func boardRepository(b *flowv1.ProvisionWorkflowInstanceRequest, repo *flowv1.RepositoryChoice, name string, grant *grantRecord) error {
+	target := repo.GetPublicationTarget()
+	b.PublicationPolicy = &flowv1.PublicationPolicy{ApprovalMode: repo.GetPublicationApprovalMode(), Target: target}
+	if target != nil && grant != nil {
+		b.PublicationPolicy.PublishGrantId, b.PublicationPolicy.PublishGrantRevision = grant.ID, grant.Revision
+	}
+	add := func(adapter string, config map[string]any) error {
+		cfg, err := structpb.NewStruct(config)
+		b.Instance.IntegrationConfigs = append(b.Instance.IntegrationConfigs, &flowv1.IntegrationConfig{AdapterType: adapter, Config: cfg})
+		return err
+	}
+	base := target.GetUpstreamBaseRef()
+	combine := map[string]any{"repo": name}
+	if base != "" {
+		combine["default_base"] = base
+	}
+	if err := add("combine", combine); err != nil {
+		return err
+	}
+	if target.GetProvider() != "github" || grant == nil || grant.Upstream == "" {
+		return nil
+	}
+	// The events tell what became of the pull requests.
+	return add("github", map[string]any{"repo": grant.Upstream, "default_base": base, "events": true})
 }
 
 func repoRequest(repo *flowv1.RepositoryChoice, c *flowv1.ProjectChoices, run *flowv1.ProjectProvisioningRun, priv *stepRecord, ec *commonv1.DelegatedExecutionContext) (proto.Message, string, error) {
@@ -538,7 +579,7 @@ func (e *Engine) send(ctx context.Context, rec *record, r *domain.ProvisioningRu
 		}
 		out, err := resource(ServiceCombine, "repository", resp.GetRepo().GetId(), resp.GetRepo().GetName(), resp.GetRevision())
 		if err == nil {
-			out.outside = resp.GetRetained()
+			out.outside, out.grant = resp.GetRetained(), resp.GetForgeGrant()
 		}
 		return out, err
 	case *combinev1.StartImportRequest:

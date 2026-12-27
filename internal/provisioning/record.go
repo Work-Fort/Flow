@@ -65,8 +65,19 @@ type stepRecord struct {
 	Cleaned bool `json:"cleaned,omitempty"`
 	// Removed is set if cleanup removed the resource.
 	Removed bool `json:"removed,omitempty"`
+	// Grant is what the board needs of the forge grant, once Combine bound it to
+	// the repository.
+	Grant *grantRecord `json:"grant,omitempty"`
 	// Outside is what the step made on another forge.
 	Outside []protoJSON[*commonv1.RetainedResource] `json:"outside,omitempty"`
+}
+
+// grantRecord is a bound forge grant. It is not a credential.
+type grantRecord struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	// Upstream is the OWNER/REPO that pull requests go to.
+	Upstream string `json:"upstream,omitempty"`
 }
 
 type requestRecord struct {

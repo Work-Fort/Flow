@@ -116,8 +116,9 @@ func published(p *flowv1.WorkItemPublication, head, branch string) bool {
 		p.GetPublishedSha() == head && p.GetApproval().GetHeadBranch() == branch
 }
 
-// checkLeadPublishes requires that an agent has the role that the template asks
-// for at the publish step. If it asks for none, no agent may publish.
+// checkLeadPublishes requires that an agent is the Lead of the instance, or has
+// the role that the template asks for at the publish step. If it asks for none,
+// no other agent may publish.
 func (s *Service) checkLeadPublishes(ctx context.Context, transitionID string, item *domain.WorkItem, actorID string) error {
 	inst, err := s.store.GetInstance(ctx, item.InstanceID)
 	if err != nil {
@@ -126,6 +127,9 @@ func (s *Service) checkLeadPublishes(ctx context.Context, transitionID string, i
 	tmpl, err := s.store.GetTemplate(ctx, inst.TemplateID)
 	if err != nil {
 		return err
+	}
+	if inst.Lead != "" && actorID != "" && s.NormalizeAssignee(ctx, inst.Lead) == s.NormalizeAssignee(ctx, actorID) {
+		return nil
 	}
 	role := ""
 	if tr := findTransition(tmpl, transitionID); tr != nil {

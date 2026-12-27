@@ -130,6 +130,9 @@ func (f *fake) Call(_ context.Context, _, path string, req, resp proto.Message) 
 		}
 		r := resp.(*combinev1.ProvisionRepoResponse)
 		r.Repo, r.Revision = &combinev1.Repo{Id: f.create(q.GetIdempotencyKey(), "101"), Name: q.GetRepo().GetName()}, 1
+		if id := q.GetForgeGrantId(); id != "" {
+			r.ForgeGrant = &combinev1.ForgeGrant{GrantId: id, Revision: 2, Target: &combinev1.ForgeGrantTarget{Provider: "github", Name: "acme/orbit"}}
+		}
 	case *combinev1.StartImportRequest:
 		f.create(q.GetIdempotencyKey(), "op")
 		resp.(*combinev1.StartImportResponse).Operation = proto.Clone(f.imports).(*combinev1.ImportOperation)
@@ -352,6 +355,33 @@ func TestRunSetsUpEverythingInOrder(t *testing.T) {
 	}
 	if last := r.events[len(r.events)-1]; last.GetEventVersion() != run.GetEventVersion() || last.GetType() != "project_provisioning" {
 		t.Errorf("last event = %v, run has version %d", last, run.GetEventVersion())
+	}
+}
+
+// The board gets the repository, its Lead, and the grant as Combine bound it.
+func TestBoardGetsTheBoundGrant(t *testing.T) {
+	r := newRig(t)
+	c := choices()
+	c.Repository.ForgeGrantId = "grant-1"
+	c.Repository.PublicationTarget = &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-900", UpstreamBaseRef: "main"}
+	wantState(t, r.advance(r.start(c)), "SUCCEEDED")
+	b := r.f.called("flow:board")[0].req.(*flowv1.ProvisionWorkflowInstanceRequest)
+	if p := b.GetPublicationPolicy(); p.GetPublishGrantId() != "grant-1" || p.GetPublishGrantRevision() != 2 || p.GetTarget().GetUpstreamRepoId() != "gh-900" {
+		t.Errorf("policy = %v", p)
+	}
+	ics := b.GetInstance().GetIntegrationConfigs()
+	if len(ics) != 2 || ics[0].GetAdapterType() != "combine" || ics[0].GetConfig().AsMap()["repo"] != "orbit" || ics[1].GetConfig().AsMap()["repo"] != "acme/orbit" {
+		t.Errorf("configs = %v", ics)
+	}
+	if b.GetInstance().GetLead() != "agt-lead" {
+		t.Errorf("lead = %q", b.GetInstance().GetLead())
+	}
+
+	r = newRig(t)
+	wantState(t, r.advance(r.start(choices())), "SUCCEEDED")
+	b = r.f.called("flow:board")[0].req.(*flowv1.ProvisionWorkflowInstanceRequest)
+	if p := b.GetPublicationPolicy(); p == nil || p.GetPublishGrantId() != "" || p.GetTarget() != nil {
+		t.Errorf("policy without a target = %v", p)
 	}
 }
 
