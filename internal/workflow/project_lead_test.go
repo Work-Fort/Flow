@@ -118,3 +118,24 @@ func TestPersonNeedsNoAssignment(t *testing.T) {
 		t.Errorf("err = %v, %v", err, a.merges)
 	}
 }
+
+// The Hive project that a Flow project was set up for counts, not one that has
+// the ID of the Flow project.
+func TestLeadOfAProvisionedProject(t *testing.T) {
+	f, _, dir := leadFixture(t, "lead-1")
+	p := &domain.Project{ID: "prj_flow", Name: "nova", ChannelName: "#nova", VocabularyID: "voc"}
+	if _, _, err := f.store.ProvisionResource(t.Context(), &domain.ProvisionInput{
+		Key:         domain.ProvisioningKey{Caller: "flow", ActorIssuer: "i", ActorSubject: "person-1", TeamID: "team_1", Operation: "project", Key: "k"},
+		RequestHash: "h", RunID: "run-1", HiveProjectID: "prj_hive", Project: p, Respond: func() (string, error) { return "{}", nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir.teams[0].Projects = []domain.DirectoryProject{{ID: "prj_hive", LeadAgentIDs: []string{"lead-1"}}, {ID: "prj_flow", LeadAgentIDs: []string{"other"}}}
+	inst := &domain.WorkflowInstance{ID: "ins", ProjectID: "prj_flow"}
+	if err := CheckProjectLead(t.Context(), f.store, dir, inst, "lead-1"); err != nil {
+		t.Error(err)
+	}
+	if err := CheckProjectLead(t.Context(), f.store, dir, inst, "other"); !errors.Is(err, domain.ErrNotProjectLead) {
+		t.Errorf("err = %v", err)
+	}
+}
