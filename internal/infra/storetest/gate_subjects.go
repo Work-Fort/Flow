@@ -799,7 +799,7 @@ func RunGateSubjectBackfill(t *testing.T, db *sql.DB, open func(t *testing.T) do
 	e.enter("wi_3", "release", map[string]string{"nul": "a\x00b"})
 	for _, q := range append(slices.Clone(forgetSince063), `DROP INDEX idx_gate_subjects_kind`, `DROP TABLE gate_subject_actions`,
 		`ALTER TABLE workflow_instances DROP COLUMN max_wip`, `DROP TABLE worker_runs`, `ALTER TABLE worker_spawn_queue DROP COLUMN readmitted_candidates`, `DELETE FROM goose_db_version WHERE version_id >= 59`) {
-		if _, err := db.Exec(q); err != nil {
+		if _, err := db.Exec(UndoSQL(db, q)); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}

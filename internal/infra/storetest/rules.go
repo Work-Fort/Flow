@@ -205,7 +205,7 @@ func RunRuleRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 func RunRuleRunMigration(t *testing.T, db *sql.DB, postgres bool, reopen func(t *testing.T) domain.Store) {
 	ctx := context.Background()
 	for _, q := range append(slices.Clone(ForgetMilestones[:len(forgetSince063)+65]), `DELETE FROM goose_db_version WHERE version_id >= 31`) {
-		if _, err := db.Exec(q); err != nil {
+		if _, err := db.Exec(UndoSQL(db, q)); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}

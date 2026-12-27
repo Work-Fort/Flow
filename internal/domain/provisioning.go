@@ -70,3 +70,10 @@ type ProvisioningStore interface {
 	// returns ErrProvisioningRunChanged if r.Version is not current.
 	UpdateProvisioningRun(ctx context.Context, r *ProvisioningRun) error
 }
+
+// ProvisioningProgress is a change of a run, for those who may read it.
+type ProvisioningProgress struct {
+	Run *ProvisioningRun
+	// Frame is a workfort.flow.v1.ProjectProvisioningProgressEvent as ProtoJSON.
+	Frame []byte
+}

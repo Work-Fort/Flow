@@ -541,7 +541,7 @@ func RunMilestoneMigration(t *testing.T, s domain.Store, db *sql.DB, reopen func
 			CreatedAt: base.Add(time.Duration(i) * time.Hour), Rank: 99}))
 	}
 	for _, q := range append(slices.Clone(ForgetMilestones), `DELETE FROM goose_db_version WHERE version_id >= 27`) {
-		if _, err := db.Exec(q); err != nil {
+		if _, err := db.Exec(UndoSQL(db, q)); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}

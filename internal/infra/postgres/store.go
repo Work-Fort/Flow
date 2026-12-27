@@ -36,7 +36,7 @@ func (gooseLogger) Fatalf(format string, v ...any) {
 
 // Store implements domain.Store using PostgreSQL.
 type Store struct {
-	sqlquery.Provisioning
+	sqlquery.ProvisioningRuns
 	db *sql.DB
 }
 
@@ -67,7 +67,7 @@ func Open(dsn string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db, Provisioning: sqlquery.Provisioning{DB: db, Postgres: true, IsUnique: isUniqueViolation}}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, Postgres: true, IsUnique: isUniqueViolation}}, nil
 }
 
 // Ping verifies that the PostgreSQL connection is alive.

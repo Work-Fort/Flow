@@ -13,8 +13,8 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// Provisioning implements domain.ProvisioningStore for both backends.
-type Provisioning struct {
+// ProvisioningRuns implements domain.ProvisioningStore for both backends.
+type ProvisioningRuns struct {
 	DB *sql.DB
 	// Postgres selects numbered placeholders.
 	Postgres bool
@@ -22,7 +22,7 @@ type Provisioning struct {
 	IsUnique func(error) bool
 }
 
-func (p Provisioning) q(query string) string {
+func (p ProvisioningRuns) q(query string) string {
 	if !p.Postgres {
 		return query
 	}
@@ -39,7 +39,7 @@ func (p Provisioning) q(query string) string {
 	return b.String()
 }
 
-func (p Provisioning) CreateProvisioningPlan(ctx context.Context, pl *domain.ProvisioningPlan) error {
+func (p ProvisioningRuns) CreateProvisioningPlan(ctx context.Context, pl *domain.ProvisioningPlan) error {
 	_, err := p.DB.ExecContext(ctx, p.q(`INSERT INTO provisioning_plans
 		(id, actor_issuer, actor_subject, team_id, choices_hash, audience_hash, expires_at, plan) VALUES (?,?,?,?,?,?,?,?)`),
 		pl.ID, pl.ActorIssuer, pl.ActorSubject, pl.TeamID, pl.ChoicesHash, pl.AudienceHash, pl.ExpiresAt.UnixMilli(), pl.Plan)
@@ -49,7 +49,7 @@ func (p Provisioning) CreateProvisioningPlan(ctx context.Context, pl *domain.Pro
 	return nil
 }
 
-func (p Provisioning) GetProvisioningPlan(ctx context.Context, id string) (*domain.ProvisioningPlan, error) {
+func (p ProvisioningRuns) GetProvisioningPlan(ctx context.Context, id string) (*domain.ProvisioningPlan, error) {
 	pl := domain.ProvisioningPlan{ID: id}
 	var expires int64
 	err := p.DB.QueryRowContext(ctx, p.q(`SELECT actor_issuer, actor_subject, team_id, choices_hash, audience_hash, expires_at, run_id, plan
@@ -65,7 +65,7 @@ func (p Provisioning) GetProvisioningPlan(ctx context.Context, id string) (*doma
 	return &pl, nil
 }
 
-func (p Provisioning) StartProvisioningRun(ctx context.Context, r *domain.ProvisioningRun) error {
+func (p ProvisioningRuns) StartProvisioningRun(ctx context.Context, r *domain.ProvisioningRun) error {
 	tx, err := p.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -110,16 +110,16 @@ func scanProvisioningRun(row interface{ Scan(...any) error }) (*domain.Provision
 	return &r, nil
 }
 
-func (p Provisioning) GetProvisioningRun(ctx context.Context, id string) (*domain.ProvisioningRun, error) {
+func (p ProvisioningRuns) GetProvisioningRun(ctx context.Context, id string) (*domain.ProvisioningRun, error) {
 	return scanProvisioningRun(p.DB.QueryRowContext(ctx, p.q(`SELECT `+provisioningRunCols+` FROM provisioning_runs WHERE id = ?`), id))
 }
 
-func (p Provisioning) FindProvisioningRun(ctx context.Context, issuer, subject, clientRequestID string) (*domain.ProvisioningRun, error) {
+func (p ProvisioningRuns) FindProvisioningRun(ctx context.Context, issuer, subject, clientRequestID string) (*domain.ProvisioningRun, error) {
 	return scanProvisioningRun(p.DB.QueryRowContext(ctx, p.q(`SELECT `+provisioningRunCols+` FROM provisioning_runs
 		WHERE actor_issuer = ? AND actor_subject = ? AND client_request_id = ?`), issuer, subject, clientRequestID))
 }
 
-func (p Provisioning) ListProvisioningRuns(ctx context.Context, q domain.ProvisioningRunQuery) ([]*domain.ProvisioningRun, error) {
+func (p ProvisioningRuns) ListProvisioningRuns(ctx context.Context, q domain.ProvisioningRunQuery) ([]*domain.ProvisioningRun, error) {
 	query := `SELECT ` + provisioningRunCols + ` FROM provisioning_runs WHERE actor_issuer = ? AND actor_subject = ?`
 	args := []any{q.ActorIssuer, q.ActorSubject}
 	if q.OpenOnly {
@@ -147,7 +147,7 @@ func (p Provisioning) ListProvisioningRuns(ctx context.Context, q domain.Provisi
 	return out, rows.Err()
 }
 
-func (p Provisioning) ListOpenProvisioningRuns(ctx context.Context) ([]string, error) {
+func (p ProvisioningRuns) ListOpenProvisioningRuns(ctx context.Context) ([]string, error) {
 	rows, err := p.DB.QueryContext(ctx, p.q(`SELECT id FROM provisioning_runs WHERE final = ? ORDER BY created_at, id`), false)
 	if err != nil {
 		return nil, fmt.Errorf("list open provisioning runs: %w", err)
@@ -164,7 +164,7 @@ func (p Provisioning) ListOpenProvisioningRuns(ctx context.Context) ([]string, e
 	return out, rows.Err()
 }
 
-func (p Provisioning) UpdateProvisioningRun(ctx context.Context, r *domain.ProvisioningRun) error {
+func (p ProvisioningRuns) UpdateProvisioningRun(ctx context.Context, r *domain.ProvisioningRun) error {
 	res, err := p.DB.ExecContext(ctx, p.q(`UPDATE provisioning_runs SET record = ?, final = ?, version = version + 1 WHERE id = ? AND version = ?`),
 		r.Record, r.Final, r.ID, r.Version)
 	if err != nil {

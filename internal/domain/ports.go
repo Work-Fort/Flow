@@ -298,6 +298,7 @@ type Store interface {
 	ConfigDeploymentStore
 	HoldStore
 	ProvisioningStore
+	ProvisionedStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

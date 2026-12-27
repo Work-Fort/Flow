@@ -13,6 +13,18 @@ import (
 )
 
 func (s *Store) CreateInstance(ctx context.Context, i *domain.WorkflowInstance) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertInstance(ctx, tx, i); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertInstance(ctx context.Context, tx *sql.Tx, i *domain.WorkflowInstance) error {
 	if err := domain.ValidateMaxWIP(i.MaxWIP); err != nil {
 		return err
 	}
@@ -27,11 +39,7 @@ func (s *Store) CreateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 		i.Status = domain.InstanceStatusActive
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
+	var err error
 
 	if i.Key, err = pickKey(ctx, tx, "workflow_instances", i.Key, i.Name, "instance", i.ID); err != nil {
 		return err
@@ -62,7 +70,7 @@ func (s *Store) CreateInstance(ctx context.Context, i *domain.WorkflowInstance) 
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) GetInstance(ctx context.Context, id string) (*domain.WorkflowInstance, error) {

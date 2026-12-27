@@ -14,6 +14,18 @@ import (
 const projectCols = "id, name, description, template_id, channel_name, vocabulary_id, retention_days, created_at, updated_at, key"
 
 func (s *Store) CreateProject(ctx context.Context, p *domain.Project) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertProject(ctx, tx, p); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertProject(ctx context.Context, tx *sql.Tx, p *domain.Project) error {
 	now := time.Now().UTC()
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = now
@@ -21,11 +33,7 @@ func (s *Store) CreateProject(ctx context.Context, p *domain.Project) error {
 	if p.UpdatedAt.IsZero() {
 		p.UpdatedAt = now
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
+	var err error
 	if p.Key, err = pickKey(ctx, tx, "projects", p.Key, p.Name, "project", p.ID); err != nil {
 		return err
 	}
@@ -39,7 +47,7 @@ func (s *Store) CreateProject(ctx context.Context, p *domain.Project) error {
 		}
 		return fmt.Errorf("insert project: %w", err)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (*domain.Project, error) {

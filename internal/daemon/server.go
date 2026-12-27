@@ -50,6 +50,9 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
+	// OIDCIssuer is the main issuer, whose names the policy uses. Empty without
+	// JWT sign-in: Flow then acts for nobody (AuthorizeProvisioningActor).
+	OIDCIssuer string
 	// ExternalNamespaces are those of the additional issuers OIDCValidator
 	// trusts.
 	ExternalNamespaces []flowauth.Namespace
@@ -76,6 +79,9 @@ type ServerConfig struct {
 	// agent pool and agent switches) instead of discovering it through
 	// Pylon. A broken Hive config fails server construction.
 	Hive svcclient.Config
+	// CombineAPI addresses Combine for setting up projects. Empty: plans show it
+	// as unavailable.
+	CombineAPI svcclient.Config
 	// DefaultNotifyChannel, when set, gets the notices for which no channel is
 	// configured, instead of one named after the repository or project.
 	DefaultNotifyChannel string
@@ -494,6 +500,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		})
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
+	authz.WithMainIssuer(cfg.OIDCIssuer)
 	authz.WithRequirePolicy(cfg.RequirePolicy)
 	authz.WithTeamDirectory(svc.TeamDirectory())
 	authz.WithKnownPrincipals(principals, cfg.ServicePrincipals)
@@ -599,9 +606,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz, pendingWakeCount(cfg.Store))
 	}
 	if notifyHub != nil {
-		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
+		part := NewFlowPart(cfg.Store, svc, authz)
+		registerFlowPartRoutes(mux, cfg.Store, authz, part)
+		engine := newProvisioningEngine(cfg, hiveReadConfig(cfg, pylonHiveURL), authz, part, notifyHub)
+		registerProvisioningRoutes(mux, engine)
+		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead)
+		if cfg.BackgroundCtx != nil {
+			go engine.Run(cfg.BackgroundCtx)
+		}
 	}
-
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
 	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
@@ -682,6 +695,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		OIDCIssuer:              cfg.OIDCIssuer,
+		CombineAPI:              cfg.CombineAPI,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,

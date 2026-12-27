@@ -25,7 +25,7 @@ func TestMigration024_KeyBackfill(t *testing.T) {
 		qs := append(slices.Clone(storetest.ForgetMilestones), `DROP TABLE nexus_jobs`, `DROP TABLE nexus_webhook_events`, `DROP TABLE agent_wakes`, `DROP TABLE schedules`)
 		qs = append(qs, storetest.ForgetObjectKeys...)
 		for _, q := range append(qs, `DELETE FROM goose_db_version WHERE version_id >= 24`) {
-			if _, err := db.Exec(q); err != nil {
+			if _, err := db.Exec(storetest.UndoSQL(db, q)); err != nil {
 				t.Fatalf("%s: %v", q, err)
 			}
 		}

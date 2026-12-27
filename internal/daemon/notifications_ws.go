@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -59,10 +60,12 @@ type notificationAPI struct {
 	// minInterval is the least ping_interval and pong_timeout accepted
 	// (tests lower it).
 	minInterval time.Duration
+	// mayReadRun decides who gets the progress of a run. Nil sends none.
+	mayReadRun func(ctx context.Context, who provisioning.Person, run *domain.ProvisioningRun) bool
 }
 
-func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub) {
-	a := &notificationAPI{store: store, svc: svc, authz: authz, hub: hub, minInterval: notifyMinInterval}
+func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub, mayReadRun func(context.Context, provisioning.Person, *domain.ProvisioningRun) bool) {
+	a := &notificationAPI{mayReadRun: mayReadRun, store: store, svc: svc, authz: authz, hub: hub, minInterval: notifyMinInterval}
 	mux.HandleFunc("GET "+NotificationPath, a.subscribe)
 }
 
@@ -164,6 +167,9 @@ func (a *notificationAPI) subscribe(w http.ResponseWriter, r *http.Request) {
 		caller: actionCallerOf(ctx, a.svc),
 		badge:  -1,
 	}
+	if person, err := signedInPerson(ctx); err == nil {
+		s.person = personOf(person)
+	}
 	err = s.run(ctx, cancel)
 	switch {
 	case err == nil, errors.Is(err, context.Canceled):
@@ -189,6 +195,8 @@ type notifyStream struct {
 	conn   *websocket.Conn
 	params subscribeParams
 	caller workflow.ActionCaller
+	// person is empty unless a person signed in directly.
+	person provisioning.Person
 	// badge is the last badge count sent (-1: none yet).
 	badge int32
 	// windowed is set while the subscriber has a due window; dueSoon then
@@ -270,6 +278,12 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 					sent = sent || s.refreshes(n)
 					continue
 				}
+				if n.Kind == notifications.KindProvisioning {
+					if err := s.sendProgress(ctx, n.Provisioning); err != nil {
+						return err
+					}
+					continue
+				}
 				if n.ID <= last {
 					continue
 				}
@@ -346,6 +360,15 @@ func (s *notifyStream) deliver(ctx context.Context, f *notifyFilter, n *domain.N
 		return false, err
 	}
 	return true, s.write(ctx, frame)
+}
+
+// sendProgress sends the progress of a run if the subscriber may read it at this
+// moment.
+func (s *notifyStream) sendProgress(ctx context.Context, p *domain.ProvisioningProgress) error {
+	if p == nil || s.person.Subject == "" || s.api.mayReadRun == nil || !s.api.mayReadRun(ctx, s.person, p.Run) {
+		return nil
+	}
+	return s.write(ctx, p.Frame)
 }
 
 func (s *notifyStream) write(ctx context.Context, frame []byte) error {

@@ -29,6 +29,7 @@ import (
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/metrics"
 	"github.com/Work-Fort/Flow/internal/notifications"
@@ -304,25 +305,35 @@ func workerResources() (domain.WorkerResourceProjects, error) {
 	return r, nil
 }
 
+// combineConnection returns how Combine is reached: the --combine-* flags or,
+// without --combine-url, the seed.
+func combineConnection(stored *domain.LocalSettings) combineinfra.Config {
+	if rootURL, key, ok := seededConnection(stored, "combine"); ok {
+		return combineinfra.Config{BaseURL: rootURL, Token: key}
+	}
+	return combineinfra.Config{
+		BaseURL:    viperTrimmed("combine-url"),
+		Token:      strings.TrimSpace(viper.GetString("combine-token")),
+		TokenFile:  strings.TrimSpace(viper.GetString("combine-token-file")),
+		ClientCert: strings.TrimSpace(viper.GetString("combine-client-cert")),
+		ClientKey:  strings.TrimSpace(viper.GetString("combine-client-key")),
+		CACert:     strings.TrimSpace(viper.GetString("combine-ca-cert")),
+	}
+}
+
+// combineAPI is combineConnection for the calls that set up projects.
+func combineAPI(stored *domain.LocalSettings) svcclient.Config {
+	c := combineConnection(stored)
+	return svcclient.Config{BaseURL: c.BaseURL, Token: c.Token, TokenFile: c.TokenFile, ClientCert: c.ClientCert, ClientKey: c.ClientKey, CACert: c.CACert}
+}
+
 // buildForgeRegistry connects Combine from the --combine-* flags or, without
 // --combine-url, from the seed, and GitHub from its flags. In local mode GitHub is
 // reached with the network settings in store; Combine never is.
 func buildForgeRegistry(store domain.AgentNetworkStore, stored *domain.LocalSettings) (*domain.ForgeRegistry, error) {
 	reg := domain.NewForgeRegistry()
 
-	var combineCfg combineinfra.Config
-	if rootURL, key, ok := seededConnection(stored, "combine"); ok {
-		combineCfg = combineinfra.Config{BaseURL: rootURL, Token: key}
-	} else {
-		combineCfg = combineinfra.Config{
-			BaseURL:    viperTrimmed("combine-url"),
-			Token:      strings.TrimSpace(viper.GetString("combine-token")),
-			TokenFile:  strings.TrimSpace(viper.GetString("combine-token-file")),
-			ClientCert: strings.TrimSpace(viper.GetString("combine-client-cert")),
-			ClientKey:  strings.TrimSpace(viper.GetString("combine-client-key")),
-			CACert:     strings.TrimSpace(viper.GetString("combine-ca-cert")),
-		}
-	}
+	combineCfg := combineConnection(stored)
 	if combineCfg.BaseURL != "" {
 		ad, err := combineinfra.New(combineCfg)
 		if err != nil {
@@ -516,6 +527,9 @@ func run() error {
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
 
+		CombineAPI: combineAPI(localSettings),
+
+		OIDCIssuer:         oidcCfg.Issuer,
 		ExternalNamespaces: externalNamespaces,
 		ServicePrincipals:  splitList(viper.GetString("service-principals")),
 

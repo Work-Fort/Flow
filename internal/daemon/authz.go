@@ -33,6 +33,9 @@ type AuthzService struct {
 	// configured service principals: names that GuardKeyIdentity knows.
 	principals domain.PrincipalDirectory
 	services   []string
+	// issuer is the main OIDC issuer, whose subjects and usernames the policy
+	// names, or empty.
+	issuer string
 }
 
 // NewAuthzService creates an AuthzService backed by store and pol.
