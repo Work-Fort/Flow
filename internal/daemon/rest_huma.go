@@ -47,6 +47,10 @@ func mapDomainErr(err error) error {
 		return forbidden("credential_restricted", err)
 	case errors.Is(err, domain.ErrMissingRight):
 		return forbidden("missing_right", err)
+	case errors.Is(err, domain.ErrNotProjectLead):
+		return forbidden("not_project_lead", err)
+	case errors.Is(err, domain.ErrLeadUnknown):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusServiceUnavailable, Title: http.StatusText(http.StatusServiceUnavailable), Detail: err.Error()}, Code: "project_lead_unknown"}
 	case errors.Is(err, domain.ErrNeedsTypeTag):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),

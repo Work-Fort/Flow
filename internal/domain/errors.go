@@ -87,6 +87,14 @@ var (
 	// a way that forbids the action, or that would be lost in another service.
 	ErrCredentialRestricted = errors.New("this credential is restricted")
 
+	// ErrNotProjectLead means that an agent acts as a Lead of a project that Hive
+	// doesn't list it for now.
+	ErrNotProjectLead = errors.New("the agent is not a Lead of this project")
+
+	// ErrLeadUnknown means that Hive couldn't say now who leads a project, so
+	// nothing was done. It can be tried again.
+	ErrLeadUnknown = errors.New("the project Leads can't be checked now")
+
 	// ErrPullRequestChanged means the forge refused a merge because the pull
 	// request got new commits while it was being merged.
 	ErrPullRequestChanged = errors.New("pull request changed during the merge")

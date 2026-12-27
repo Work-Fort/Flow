@@ -146,6 +146,9 @@ func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Cha
 	if err := checkPolicies(a, domain.PublicationPush)(policy, merge); err != nil {
 		return nil, err
 	}
+	if err := s.checkApprover(ctx, item.InstanceID, a); err != nil {
+		return nil, err
+	}
 	ops, err := s.store.ListUnsettledPublicationOperations(ctx)
 	if err != nil {
 		return nil, err
@@ -183,6 +186,20 @@ func (s *Service) verify(ctx context.Context, actor workflow.ActionActor, item *
 		return err
 	}
 	return actor.Verify(ctx, inst)
+}
+
+// checkApprover requires that the agent that approved a is a Lead of the project
+// of the instance now, right before something is done in its name: it may have
+// been removed since the approval. A person needs no assignment.
+func (s *Service) checkApprover(ctx context.Context, instanceID string, a *flowv1.PublicationApproval) error {
+	if a.GetApprovedByKind() == commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN {
+		return nil
+	}
+	inst, err := s.store.GetInstance(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	return workflow.CheckProjectLead(ctx, s.store, s.teams, inst, a.GetApprovedBySubject())
 }
 
 // Publish does what is left for the approved change: the push, then the pull
@@ -322,6 +339,9 @@ func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, wo
 	if err != nil {
 		return err
 	}
+	if err := s.checkApprover(ctx, item.InstanceID, a); err != nil {
+		return err
+	}
 	ctx = context.WithoutCancel(ctx)
 	res, err := s.actions.UpdateUpstreamPullRequest(ctx, req.(*combinev1.UpdateUpstreamPullRequestRequest))
 	if err != nil {
@@ -377,6 +397,9 @@ func (s *Service) start(ctx context.Context, p *flowv1.WorkItemPublication, kind
 	op := domain.PublicationOperation{ActionID: action, WorkItemID: item.ID, InstanceID: item.InstanceID, Kind: kind}
 	req, err := s.request(ctx, p, item, kind, action)
 	if err == nil {
+		err = s.checkApprover(ctx, item.InstanceID, p.GetApproval())
+	}
+	if err == nil {
 		var body []byte
 		if body, err = wire.Marshal(req); err != nil {
 			return nil, err
@@ -391,7 +414,7 @@ func (s *Service) start(ctx context.Context, p *flowv1.WorkItemPublication, kind
 		}
 		err = berr
 	}
-	if provisioning.CodeOf(err) == 0 && !errors.Is(err, domain.ErrActionsUnsupported) {
+	if errors.Is(err, domain.ErrLeadUnknown) || provisioning.CodeOf(err) == 0 && !errors.Is(err, domain.ErrActionsUnsupported) {
 		return nil, err // nothing was sent: it can be tried again
 	}
 	op.State, op.Detail = domain.PublicationFailed, safeDetail(err)
@@ -530,7 +553,7 @@ func apply(p *flowv1.WorkItemPublication, op *domain.PublicationOperation, pr *c
 
 // reconcile finds out what became of op. It asks for the operation if its ID is
 // known. Otherwise it sends the same request with the same key, but only while
-// the policies still allow it.
+// the policies still allow it and an agent that approved is still a Lead.
 func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation) (*flowv1.WorkItemPublication, error) {
 	p, _, err := s.store.GetItemPublication(ctx, op.WorkItemID)
 	if err != nil || op.State == domain.PublicationSucceeded || op.State == domain.PublicationFailed {
@@ -562,6 +585,11 @@ func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation
 	}
 	if checkPolicies(p.GetApproval(), op.Kind)(policy, merge) != nil {
 		return p, nil
+	}
+	if err := s.checkApprover(ctx, op.InstanceID, p.GetApproval()); errors.Is(err, domain.ErrNotProjectLead) {
+		return p, nil
+	} else if err != nil {
+		return nil, err
 	}
 	return s.send(ctx, op)
 }

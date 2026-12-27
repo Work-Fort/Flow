@@ -166,7 +166,7 @@ func settle(c *flowv1.ComponentPlan) {
 	if c.Availability == flowv1.ComponentAvailability_COMPONENT_AVAILABILITY_UNSPECIFIED {
 		c.Availability = available
 	}
-	if len(c.GetBlockedReasons()) > 0 || len(c.GetConflicts()) > 0 {
+	if c.Availability != unsupported && (len(c.GetBlockedReasons()) > 0 || len(c.GetConflicts()) > 0) {
 		c.Availability = blocked
 	}
 }
@@ -258,6 +258,16 @@ func (e *Engine) channelPreview(ctx context.Context, p *preview, comp *flowv1.Co
 	checkAudience(comp, scope)
 }
 
+func hivePreview(who Person, c *flowv1.ProjectChoices) *hivev1.PreviewProjectProvisioningRequest {
+	req := &hivev1.PreviewProjectProvisioningRequest{
+		Context: previewContext(who, c.GetTeamId()), ProjectName: c.GetSlug(), SharkfinHandle: c.GetChannel().GetHandle(), RequestedAudience: scopeTeam,
+	}
+	for _, a := range c.GetAgents() {
+		req.Agents = append(req.Agents, &hivev1.PlannedAgent{AgentId: a.GetAgentId(), Name: a.GetName(), RoleId: a.GetRoleId(), IsProjectLead: a.GetIsProjectLead()})
+	}
+	return req
+}
+
 // preview asks every service about c for who. Nothing is created.
 func (e *Engine) preview(ctx context.Context, who Person, c *flowv1.ProjectChoices) *preview {
 	p := &preview{asked: true, blocked: checkChoices(c)}
@@ -269,12 +279,7 @@ func (e *Engine) preview(ctx context.Context, who Person, c *flowv1.ProjectChoic
 	ids := agentIDs(c)
 
 	project := add(compProject, ServiceHive, "project", c.GetSlug())
-	req := &hivev1.PreviewProjectProvisioningRequest{
-		Context: previewContext(who, c.GetTeamId()), ProjectName: c.GetSlug(), SharkfinHandle: c.GetChannel().GetHandle(), RequestedAudience: scopeTeam,
-	}
-	for _, a := range c.GetAgents() {
-		req.Agents = append(req.Agents, &hivev1.PlannedAgent{AgentId: a.GetAgentId(), Name: a.GetName(), RoleId: a.GetRoleId()})
-	}
+	req := hivePreview(who, c)
 	var hive hivev1.PreviewProjectProvisioningResponse
 	hiveOK := e.asks(ctx, p, project, "/v1/provisioning/preview", req, &hive)
 	if hiveOK {
@@ -303,6 +308,10 @@ func (e *Engine) preview(ctx context.Context, who Person, c *flowv1.ProjectChoic
 			if len(agent.GetBlockedReasons()) == 0 {
 				agent.BlockedReasons = append(agent.BlockedReasons, reason("not_ready", "agents", "Hive says that this agent can't be set up."))
 			}
+		}
+		if a.GetIsProjectLead() && !hive.GetProjectLeadAssignmentSupported() {
+			agent.Availability = unsupported
+			agent.BlockedReasons = append(agent.BlockedReasons, reason("project_lead_unsupported", "agents.is_project_lead", leadsUnsupported))
 		}
 	}
 	if r := c.GetRepository(); r != nil {

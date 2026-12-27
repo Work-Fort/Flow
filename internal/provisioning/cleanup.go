@@ -88,6 +88,8 @@ func (e *Engine) reconcile(ctx context.Context, r *domain.ProvisioningRun, rec *
 			Context: e.execContext(r, id), IdempotencyKey: r.ID + ":cancel:" + was.Key, OperationId: was.Operation,
 		}, &resp)
 		out, callErr = importOutcome(resp.GetOperation(), callErr)
+	} else if rec.assignsLead(id) && e.checkLeadSupport(ctx, r, rec) != nil {
+		callErr = ErrNoAnswer // this Hive can't be asked again, and that says nothing about the first try
 	} else {
 		out, callErr = e.send(ctx, rec, r, id)
 	}

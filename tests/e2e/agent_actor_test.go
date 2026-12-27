@@ -121,7 +121,6 @@ func TestAgentActsThroughCombine(t *testing.T) {
 	lead2 := harness.HivePrincipal{Kind: "agent", Principal: "lead-2"}
 	person2 := harness.HivePrincipal{Kind: "user", Principal: "usr-2", Username: "lead-2"}
 	env.Hive.SetPrincipals(lead1, lead2, person2)
-	env.Hive.SetTeams(harness.HiveTeam{ID: "team-a", Slug: "eng", Members: []harness.HivePrincipal{lead1, lead2, person2}})
 
 	person := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-1", "ann", "Ann", "user"))
 	pool := x509.NewCertPool()
@@ -143,6 +142,8 @@ func TestAgentActsThroughCombine(t *testing.T) {
 		return made.ID
 	}
 	orbit := project("orbit")
+	env.Hive.SetTeams(harness.HiveTeam{ID: "team-a", Slug: "eng", Members: []harness.HivePrincipal{lead1, lead2, person2},
+		Projects: []harness.HiveProject{{ID: orbit, Name: "orbit", LeadAgentIDs: []string{"lead-1"}}}})
 	project("other")
 	key := func(principal, project string) *harness.Client {
 		var out struct {

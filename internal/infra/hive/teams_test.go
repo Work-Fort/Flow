@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -49,6 +50,56 @@ func TestTeamClient(t *testing.T) {
 	code = http.StatusForbidden
 	if _, err := c.ListTeams(ctx); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Errorf("403: %v", err)
+	}
+}
+
+// Vectors lead-removed-changes-etag and lead-directory-unavailable: every read
+// asks Hive, and only a 304 to that very request brings the last answer back.
+func TestTeamClientRevalidates(t *testing.T) {
+	code, etag, lead := http.StatusOK, `"dir-1"`, `"lead-1"`
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Header.Get("If-None-Match"))
+		if code == http.StatusOK && etag != "" && r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(`{"team_count":1,"teams":[{"id":"tm_1","slug":"a","projects":[{"id":"prj_1","name":"orbit","lead_agent_ids":[` + lead + `]}]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewTeamClient(svcclient.Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(want ...string) {
+		t.Helper()
+		got, err := c.ListTeams(t.Context())
+		if err != nil || len(got) != 1 || !slices.Equal(got[0].Projects[0].LeadAgentIDs, want) {
+			t.Fatalf("teams = %+v, %v, want the Leads %v", got, err, want)
+		}
+		clear(got[0].Projects[0].LeadAgentIDs) // the caller's copy
+	}
+	read("lead-1")
+	read("lead-1")
+	etag, lead = `"dir-2"`, ""
+	read()
+	code = http.StatusServiceUnavailable
+	if got, err := c.ListTeams(t.Context()); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("without Hive: %v, %v", got, err)
+	}
+	code, etag = http.StatusOK, ""
+	read()
+	read()
+	if want := []string{"", `"dir-1"`, `"dir-1"`, `"dir-2"`, `"dir-2"`, ""}; !slices.Equal(asked, want) {
+		t.Errorf("asked with %q, want %q", asked, want)
+	}
+	code = http.StatusNotModified
+	if got, err := c.ListTeams(t.Context()); err == nil {
+		t.Errorf("a 304 to an unconditional request counts: %v", got)
 	}
 }
 
