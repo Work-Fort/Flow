@@ -225,7 +225,7 @@ func TestSearchWorkItems_NeedsMyAction(t *testing.T) {
 	}
 
 	status, body := e.do(&annIdentity, http.MethodGet, "/v1/me/action-summary", "")
-	if status != http.StatusOK || !sameJSON(body, `{"assigned_count":2,"approval_count":2,"total_count":3}`) {
+	if status != http.StatusOK || !sameJSON(body, `{"assigned_count":2,"approval_count":2,"total_count":3,"ceremony_count":0}`) {
 		t.Errorf("summary = %d %s", status, body)
 	}
 	if status, _ := e.do(nil, http.MethodGet, "/v1/me/action-summary", ""); status != http.StatusForbidden {
@@ -461,7 +461,7 @@ func TestSearchWorkItems_CallerPrincipalAliases(t *testing.T) {
 		}
 	}
 	status, resp = e.do(&agent, http.MethodGet, "/v1/me/action-summary", "")
-	if status != http.StatusOK || !sameJSON(resp, `{"assigned_count":1,"approval_count":0,"total_count":1}`) {
+	if status != http.StatusOK || !sameJSON(resp, `{"assigned_count":1,"approval_count":0,"total_count":1,"ceremony_count":0}`) {
 		t.Errorf("summary = %d %s", status, resp)
 	}
 }

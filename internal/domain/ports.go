@@ -300,6 +300,7 @@ type Store interface {
 	ProvisioningStore
 	ProvisionedStore
 	PublicationStore
+	CeremonyStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

@@ -97,7 +97,7 @@ func TestActionSummary_DueSoon(t *testing.T) {
 			t.Fatal(err)
 		}
 		status, body := e.do(&annIdentity, http.MethodGet, "/v1/me/action-summary", "")
-		if want := `{"assigned_count":2,"approval_count":2,"total_count":3` + c.want + `}`; status != http.StatusOK || !sameJSON(body, want) {
+		if want := `{"assigned_count":2,"approval_count":2,"total_count":3` + c.want + `,"ceremony_count":0}`; status != http.StatusOK || !sameJSON(body, want) {
 			t.Errorf("%s: %d %s, want %s", c.name, status, body, want)
 		}
 		if _, total := e.search(annIdentity, "needs_my_action=true"); total != 3 {
@@ -110,7 +110,7 @@ func TestActionSummary_DueSoon(t *testing.T) {
 		t.Fatal(err)
 	}
 	if status, body := e.do(&nobody, http.MethodGet, "/v1/me/action-summary", ""); status != http.StatusOK ||
-		!sameJSON(body, `{"assigned_count":0,"approval_count":0,"total_count":0,"due_soon_count":0}`) {
+		!sameJSON(body, `{"assigned_count":0,"approval_count":0,"total_count":0,"due_soon_count":0,"ceremony_count":0}`) {
 		t.Errorf("empty summary = %d %s", status, body)
 	}
 }

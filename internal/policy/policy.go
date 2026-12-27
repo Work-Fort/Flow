@@ -25,6 +25,10 @@ var KnownCapabilities = map[string]struct{}{
 	"project:write":         {},
 	CapProjectProvision:     {},
 	CapProvisioningDelegate: {},
+	CapCeremonyRequest:      {},
+	CapCeremonyLink:         {},
+	CapCeremonyRead:         {},
+	CapCeremonyDeliver:      {},
 	"template:read":         {},
 	"template:write":        {},
 	CapInstanceRead:         {},
@@ -101,6 +105,21 @@ const (
 	CapProvisioningDelegate = "provisioning:delegate"
 )
 
+// Capabilities for hardware-key ceremonies (/v1/ceremonies). Without an active
+// policy nobody has them, and a bootstrap admin has them only from the policy.
+const (
+	// CapCeremonyRequest allows asking for a ceremony. Which actions there are, and
+	// for whom, is in the ceremony registry.
+	CapCeremonyRequest = "ceremony:request"
+	// CapCeremonyLink allows linking a ceremony to a gate.
+	CapCeremonyLink = "ceremony:link"
+	// CapCeremonyRead allows reading every ceremony, not just one's own.
+	CapCeremonyRead = "ceremony:read"
+	// CapCeremonyDeliver lets a delivery service claim the ceremonies bound to it
+	// and report on them. Only a rule that names it gives it: "*" doesn't.
+	CapCeremonyDeliver = "ceremony:deliver"
+)
+
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
 	// CapWebhookReceive is deprecated and gives nothing: no route accepts it. It
@@ -164,7 +183,8 @@ func delegatesHolds(capability string) bool {
 // mustBeNamed reports whether only a rule that names capability gives it:
 // neither "*" nor being a bootstrap admin does.
 func mustBeNamed(capability string) bool {
-	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || delegatesHolds(capability)
+	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
+		delegatesHolds(capability)
 }
 
 // AgentTargetPrefix starts the project value of a rule for one persistent

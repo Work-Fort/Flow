@@ -27,6 +27,7 @@ type Store struct {
 	sqlquery.ProvisioningRuns
 	db *sql.DB
 	*sqlquery.Publications
+	sqlquery.Ceremonies
 }
 
 // Open creates a new SQLite store, running migrations.
@@ -48,7 +49,7 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false)}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false), Ceremonies: newCeremonies(db)}, nil
 }
 
 // migrate brings db up to the latest migration and backfills keys. It uses
@@ -157,7 +158,7 @@ func openMemory() (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("restore sqlite template: %w", err)
 	}
-	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false)}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false), Ceremonies: newCeremonies(db)}, nil
 }
 
 // Ping verifies that the SQLite connection is alive.

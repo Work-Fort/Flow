@@ -66,17 +66,18 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	}
 	slices.Sort(privileged)
 	if want := []string{
-		"agent:schedule", CapAgentControlDelegate, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, "audit:read", "bot:manage", "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
+		"agent:schedule", CapAgentControlDelegate, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, "audit:read", "bot:manage",
+		CapCeremonyDeliver, CapCeremonyLink, CapCeremonyRead, CapCeremonyRequest, "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
 		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
-	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition}; !slices.Equal(byInstance, want) {
+	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink}; !slices.Equal(byInstance, want) {
 		t.Errorf("by instance = %q, want %q", byInstance, want)
 	}
 	slices.Sort(global)
 	if want := []string{
-		CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProjectProvision, CapProviderManage, CapProviderRead, CapProvisioningDelegate, CapRuntimeAgentsWrite,
+		CapCeremonyDeliver, CapCeremonyRead, CapCeremonyRequest, CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProjectProvision, CapProviderManage, CapProviderRead, CapProvisioningDelegate, CapRuntimeAgentsWrite,
 		"template:read", "template:write", "vocabulary:read", CapVocabularyWrite,
 		CapWebhookReceive, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin,
 	}; !slices.Equal(global, want) {

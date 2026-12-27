@@ -20,6 +20,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
+	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
 	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
@@ -74,6 +75,10 @@ type ServerConfig struct {
 	RequirePolicy bool
 	ServiceToken  string
 	PylonURL      string
+	// Pylon has the credentials for reading the ceremony origins at PylonURL.
+	Pylon svcclient.Config
+	// FortID names this fort in hardware-key ceremonies. Without it none starts.
+	FortID        string
 	PylonServices PylonServices
 	// Sharkfin, when its BaseURL is set, addresses Sharkfin directly
 	// instead of discovering it through Pylon.
@@ -369,6 +374,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
+	svc = svc.WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
 	var actions domain.WorkflowActions
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
@@ -620,12 +626,19 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if err == nil {
 		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz, pendingWakeCount(cfg.Store))
 	}
+	if cfg.Store != nil {
+		ceremonies := newCeremonyService(cfg, svc, principals, notifyHub)
+		registerCeremonyRoutes(mux, authz, ceremonies)
+		if cfg.BackgroundCtx != nil {
+			go ceremonies.Run(cfg.BackgroundCtx)
+		}
+	}
 	if notifyHub != nil {
 		part := NewFlowPart(cfg.Store, svc, authz)
 		registerFlowPartRoutes(mux, cfg.Store, authz, part)
 		engine := newProvisioningEngine(cfg, hiveReadConfig(cfg, pylonHiveURL), authz, part, notifyHub)
 		registerProvisioningRoutes(mux, engine)
-		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead)
+		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead, mayReadCeremony(authz))
 		if cfg.BackgroundCtx != nil {
 			go engine.Run(cfg.BackgroundCtx)
 		}

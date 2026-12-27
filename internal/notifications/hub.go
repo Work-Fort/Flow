@@ -25,6 +25,10 @@ const KindRefresh = "refresh"
 // stored.
 const KindProvisioning = "project_provisioning"
 
+// KindCeremony marks a hardware-key ceremony that is new or changed its state. It
+// is never stored.
+const KindCeremony = "ceremony_status"
+
 // Hub fans new notification rows out to subscribers. It is safe for
 // concurrent use; the zero value is not: use NewHub.
 type Hub struct {

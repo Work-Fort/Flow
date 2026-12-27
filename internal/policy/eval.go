@@ -37,7 +37,11 @@ const (
 )
 
 // needsPolicy are the capabilities that nobody has while no policy is active.
-var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin}
+var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin,
+	CapCeremonyRequest, CapCeremonyLink, CapCeremonyRead, CapCeremonyDeliver}
+
+// ceremonyCapabilities are never given to bootstrap admins by themselves.
+var ceremonyCapabilities = []string{CapCeremonyRequest, CapCeremonyLink, CapCeremonyRead, CapCeremonyDeliver}
 
 // isTeam reports whether a principal entry names a Hive team.
 func isTeam(entry string) bool { return strings.HasPrefix(entry, teamPrefix) }
@@ -255,7 +259,7 @@ func (e *Evaluator) decide(a *asked, capability string, hits []hit) (d *policyv1
 		if d.DeniedReason = deniedNoPolicy; !slices.Contains(needsPolicy, capability) {
 			builtin(sourceNoPolicy, wildcardPrincipal)
 		}
-	} else if !mustBeNamed(capability) { // only the policy gives the others
+	} else if !mustBeNamed(capability) && !slices.Contains(ceremonyCapabilities, capability) { // only the policy gives the others
 		for _, admin := range e.Bootstrap {
 			if slices.ContainsFunc(a.credentials, func(c Credential) bool {
 				return !c.External && IsBootstrapAdmin([]string{admin}, c.Subject, c.Username)
