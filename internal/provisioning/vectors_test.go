@@ -16,14 +16,7 @@ import (
 // notTested are the contract vectors that name Flow and that no test of Flow
 // covers, with the reason. An entry goes away with its test.
 var notTested = map[string]string{
-	"import-private-normal-checks":           "Combine reads the source; Flow only passes the import_ref on",
-	"grant-new-repository":                   "Combine binds the grant; the engine has no step that creates an upstream repository",
-	"channel-members-preview":                "Sharkfin counts the members; Flow has no test of a members channel yet",
-	"team-created-first":                     "Hive creates the team; Flow only takes an existing team_id",
-	"enroll-shared-certificate-unavailable":  "enrollment is between Hive and Nexus; Flow has no test of its report yet",
-	"enroll-cancel-revokes-first":            "Hive revokes; Flow has no test of a running agent cleanup yet",
-	"enroll-old-host-denied":                 "Hive and the services refuse the certificate",
-	"enroll-expired-certificate-old-session": "certificate sessions are not part of the engine",
+	"enroll-old-host-denied": "the contract has no way for Flow to learn that a certificate was replaced or revoked before it expires",
 }
 
 // TestContractVectorsAreAccountedFor checks that every vector for Flow in

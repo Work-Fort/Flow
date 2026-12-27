@@ -121,6 +121,34 @@ func TestGatePublishesTheReviewedCommit(t *testing.T) {
 	}
 }
 
+// Vector first-push, through the gate: only the named commit starts the default
+// branch, and it has no pull request.
+func TestGatePublishesTheFirstCommit(t *testing.T) {
+	e, svc, _ := gateEnv(t, byHuman, "")
+	e.allowGate(byHuman)
+	first := func(commit string) (*domain.WorkItem, error) {
+		return svc.ApproveItem(t.Context(), workflow.ApproveRequest{WorkItemID: "wi-2", AgentID: "person-1", Actor: &person, FirstCommit: commit})
+	}
+	if _, err := first(sha2); err == nil || len(e.c.pushes) != 0 {
+		t.Fatalf("another commit: err = %v, pushes = %v", err, e.c.pushes)
+	}
+	item, err := first(sha1)
+	if err != nil || item.CurrentStepID != "open" {
+		t.Fatalf("item = %+v, %v", item, err)
+	}
+	if len(e.c.pushes) != 1 || len(e.c.prs) != 0 {
+		t.Fatalf("pushes = %v, pull requests = %v", e.c.pushes, e.c.prs)
+	}
+	if p := e.c.pushes[0]; !p.CreateDefaultBranch || p.SourceBranch != "wi-2-change" || p.Context.Target.BaseRef != "main" || p.Context.Target.ExpectedHeadSha != sha1 {
+		t.Errorf("push = %v", p)
+	}
+	var fields map[string]any
+	e.must(json.Unmarshal(item.Fields, &fields))
+	if fields["combine_branch"] != "wi-2-change" || fields["upstream_branch"] != "main" || fields["published_commit"] != sha1 || fields["github_pr_number"] != nil {
+		t.Errorf("fields = %v", fields)
+	}
+}
+
 func TestGateNeedsAPublicTitle(t *testing.T) {
 	e, svc, _ := gateEnv(t, byHuman, "")
 	e.allowGate(byHuman)

@@ -223,7 +223,7 @@ func (e *Engine) execContext(r *domain.ProvisioningRun, step string) *commonv1.D
 // runStep sends one request for a step. That it is sent is recorded first, so
 // that a crash leaves a step to reconcile with the same key.
 func (e *Engine) runStep(ctx context.Context, r *domain.ProvisioningRun, id string) error {
-	mismatch := false
+	mismatch, failed := false, false
 	rec, err := e.update(ctx, r.ID, func(_ *domain.ProvisioningRun, rec *record) error {
 		s, priv := rec.step(id)
 		if rec.Run.m.GetState() == runCancelRequested || !slices.Contains([]commonv1.ProvisioningStepState{stepPending, stepRunning, stepUnknown}, s.GetState()) {
@@ -235,6 +235,12 @@ func (e *Engine) runStep(ctx context.Context, r *domain.ProvisioningRun, id stri
 		}
 		if priv.Operation == "" {
 			req, _, err := e.request(rec, r, id)
+			if refused := (*Error)(nil); errors.As(err, &refused) {
+				e.failStep(s, priv, refused)
+				rec.settleRun()
+				failed = true
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -252,7 +258,7 @@ func (e *Engine) runStep(ctx context.Context, r *domain.ProvisioningRun, id stri
 	if errors.Is(err, errStepMoved) {
 		return nil
 	}
-	if err != nil {
+	if err != nil || failed {
 		return err
 	}
 	var out *outcome
@@ -304,7 +310,9 @@ func (e *Engine) applyOutcome(rec *record, s *flowv1.ProjectProvisioningStep, pr
 		priv.Tries, priv.NextAt = 0, time.Time{}
 	}
 	if g := out.grant; g.GetGrantId() != "" && g.GetGrantId() == rec.Choices.m.GetRepository().GetForgeGrantId() && g.GetRevision() > 0 {
-		priv.Grant = &grantRecord{ID: g.GetGrantId(), Revision: g.GetRevision(), Upstream: cmp.Or(g.GetTarget().GetUpstreamName(), g.GetTarget().GetName())}
+		priv.Grant = &grantRecord{ID: g.GetGrantId(), Revision: g.GetRevision(), Upstream: cmp.Or(g.GetTarget().GetUpstreamName(), g.GetTarget().GetName()),
+			Provider: g.GetTarget().GetProvider(), RepoID: g.GetTarget().GetForgeRepoId(), AccountID: g.GetAccountId(), AccountLogin: g.GetAccountLogin(),
+			Visibility: visibilities[g.GetTarget().GetVisibility()]}
 	}
 	if out.projectID != "" {
 		rec.Run.m.ProjectId = out.projectID
@@ -475,7 +483,10 @@ func (e *Engine) request(rec *record, r *domain.ProvisioningRun, id string) (req
 // boardRepository connects the board to its repository. It can publish only with
 // the grant that Combine bound to the repository: without one, publishing is off.
 func boardRepository(b *flowv1.ProvisionWorkflowInstanceRequest, repo *flowv1.RepositoryChoice, name string, grant *grantRecord) error {
-	target := repo.GetPublicationTarget()
+	target, err := boardTarget(repo, grant)
+	if err != nil {
+		return err
+	}
 	b.PublicationPolicy = &flowv1.PublicationPolicy{ApprovalMode: repo.GetPublicationApprovalMode(), Target: target}
 	if target != nil && grant != nil {
 		b.PublicationPolicy.PublishGrantId, b.PublicationPolicy.PublishGrantRevision = grant.ID, grant.Revision
@@ -498,6 +509,28 @@ func boardRepository(b *flowv1.ProvisionWorkflowInstanceRequest, repo *flowv1.Re
 	}
 	// The events tell what became of the pull requests.
 	return add("github", map[string]any{"repo": grant.Upstream, "default_base": base, "events": true})
+}
+
+var visibilities = map[combinev1.RepoVisibility]string{
+	combinev1.RepoVisibility_REPO_VISIBILITY_PRIVATE:  "private",
+	combinev1.RepoVisibility_REPO_VISIBILITY_INTERNAL: "internal",
+	combinev1.RepoVisibility_REPO_VISIBILITY_PUBLIC:   "public",
+}
+
+// boardTarget is where the board may publish. A repository that the run created
+// on the forge got its ID only then: Combine says it with the bound grant.
+func boardTarget(repo *flowv1.RepositoryChoice, grant *grantRecord) (*flowv1.PublicationTarget, error) {
+	t := repo.GetPublicationTarget()
+	if t == nil || repo.GetEmpty().GetUpstream() == "" {
+		return t, nil
+	}
+	if grant == nil || grant.RepoID == "" {
+		return nil, Errorf(codeInvalid, "Combine doesn't say which repository it created on the forge, so the board can't publish to it")
+	}
+	t = proto.CloneOf(t)
+	t.Provider, t.UpstreamRepoId, t.UpstreamName = grant.Provider, grant.RepoID, repo.GetEmpty().GetUpstream()
+	t.PublishingAccountId, t.PublishingAccountLogin, t.Visibility = grant.AccountID, grant.AccountLogin, grant.Visibility
+	return t, nil
 }
 
 func repoRequest(repo *flowv1.RepositoryChoice, c *flowv1.ProjectChoices, run *flowv1.ProjectProvisioningRun, priv *stepRecord, ec *commonv1.DelegatedExecutionContext) (proto.Message, string, error) {

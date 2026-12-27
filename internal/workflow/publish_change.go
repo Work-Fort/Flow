@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
@@ -31,6 +32,8 @@ type PublicationChange struct {
 type ChangePublisher interface {
 	Approve(ctx context.Context, actor ActionActor, c PublicationChange) (*flowv1.WorkItemPublication, error)
 	Publish(ctx context.Context, workItemID string) (*flowv1.WorkItemPublication, error)
+	// UpdateText changes the title and body of the open pull request.
+	UpdateText(ctx context.Context, actor ActionActor, workItemID, title, body string) error
 }
 
 // WithChangePublisher sets what publishes for instances with a publication or
@@ -69,13 +72,24 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 			return err
 		}
 	}
-	repo, branch := handInRepo(inst, cfg, item), trimBranch(firstNonEmpty(stringField(item.Fields, "combine_branch"), stringField(item.Fields, "branch")))
+	repo, branch := handInRepo(inst, cfg, item), HandedInBranch(item)
 	if repo == "" || branch == "" {
 		return fmt.Errorf("publish: missing repo (%q) or branch (%q)", repo, branch)
 	}
 	head, err := s.reviewedCommit(ctx, inst, cfg, item, repo, branch)
 	if err != nil {
 		return err
+	}
+	target := branch // of the push
+	if ov.firstCommit != "" {
+		if normalizeSHA(ov.firstCommit) != head {
+			return fmt.Errorf("%w: first_commit is %s, but the reviewed commit is %s", domain.ErrInvalidState, cleanSHA(ov.firstCommit), head)
+		}
+		policy, err := s.store.GetPublicationPolicy(ctx, inst.ID)
+		if err != nil {
+			return err
+		}
+		target = policy.GetTarget().GetUpstreamBaseRef()
 	}
 
 	p, _, err := s.store.GetItemPublication(ctx, item.ID)
@@ -87,13 +101,13 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 			return err
 		}
 	}
-	if !published(p, head, branch) {
+	if !published(p, head, target) {
 		// Unlike publicPRText, nothing internal stands in for a missing text.
 		title := stringField(item.Fields, fieldPRTitle)
 		if title == "" {
 			return fmt.Errorf("%w: set %s, the public title of the pull request, before publishing", domain.ErrInvalidState, fieldPRTitle)
 		}
-		change := PublicationChange{WorkItemID: item.ID, HeadSHA: head, HeadBranch: branch, Title: title, Body: firstNonEmpty(stringField(item.Fields, fieldPRBody), title)}
+		change := PublicationChange{WorkItemID: item.ID, HeadSHA: head, HeadBranch: target, Title: title, Body: firstNonEmpty(stringField(item.Fields, fieldPRBody), title), CreateDefaultBranch: ov.firstCommit != ""}
 		if _, err := s.changes.Approve(ctx, *ov.caller, change); err != nil {
 			return fmt.Errorf("approve the publication: %w", err)
 		}
@@ -101,19 +115,48 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 			return fmt.Errorf("publish %s: %w", branch, err)
 		}
 	}
-	if err := s.savePublished(ctx, inst, item, p, repo); err != nil {
+	if err := s.savePublished(ctx, inst, item, p, repo, branch); err != nil {
 		return err
 	}
-	if !published(p, head, branch) {
+	if !published(p, head, target) {
 		return fmt.Errorf("publish %s: not finished: %s", branch, firstNonEmpty(p.GetDetail(), "try again"))
 	}
 	return nil
 }
 
-// published reports whether head is pushed and has an open pull request.
+// HandedInBranch is the branch in Combine that an item was handed in with.
+func HandedInBranch(item *domain.WorkItem) string {
+	return trimBranch(firstNonEmpty(stringField(item.Fields, "combine_branch"), stringField(item.Fields, "branch")))
+}
+
+// published reports whether head is pushed to branch and has an open pull
+// request, which the first commit of a default branch never has.
 func published(p *flowv1.WorkItemPublication, head, branch string) bool {
-	return p.GetState() == flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN && p.PrNumber != nil &&
-		p.GetPublishedSha() == head && p.GetApproval().GetHeadBranch() == branch
+	if p.GetPublishedSha() != head || p.GetApproval().GetHeadBranch() != branch {
+		return false
+	}
+	return p.GetApproval().GetCreateDefaultBranch() || p.GetState() == flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN && p.PrNumber != nil
+}
+
+// updatePublished changes the text of a published pull request as actor, under
+// the publication policy.
+func (s *Service) updatePublished(ctx context.Context, tmpl *domain.WorkflowTemplate, item *domain.WorkItem, req UpdatePullRequestRequest, title, body string) error {
+	if s.changes == nil {
+		return errors.New("this workflow publishes under a publication policy, but Combine's workflow actions are not configured")
+	}
+	if req.Actor == nil {
+		return fmt.Errorf("%w: only a person or a Lead may change what is published", domain.ErrPermissionDenied)
+	}
+	if !req.Actor.Person {
+		i := slices.IndexFunc(tmpl.Transitions, func(tr domain.Transition) bool { return transitionHasAction(tmpl, tr.ID, "open_pr") })
+		if i < 0 {
+			return fmt.Errorf("%w: the template has no step that publishes", domain.ErrPermissionDenied)
+		}
+		if err := s.checkLeadPublishes(ctx, tmpl.Transitions[i].ID, item, req.ActorAgentID); err != nil {
+			return err
+		}
+	}
+	return s.changes.UpdateText(ctx, *req.Actor, item.ID, title, body)
 }
 
 // checkLeadPublishes requires that an agent is the Lead of the instance, or has
@@ -173,16 +216,16 @@ func (s *Service) reviewedCommit(ctx context.Context, inst *domain.WorkflowInsta
 }
 
 // savePublished records on the item what of p is already outside.
-func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, p *flowv1.WorkItemPublication, repo string) error {
+func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, p *flowv1.WorkItemPublication, repo, branch string) error {
 	head := p.GetPublishedSha()
 	if head == "" {
 		return nil
 	}
-	branch := p.GetApproval().GetHeadBranch()
+	upstreamBranch := p.GetApproval().GetHeadBranch()
 	fields := decodeFieldsMap(item.Fields)
 	first := fields["published_commit"] != head
 	fields["combine_repo"], fields["combine_branch"] = repo, branch
-	fields["upstream_branch"], fields["published_commit"] = branch, head
+	fields["upstream_branch"], fields["published_commit"] = upstreamBranch, head
 	upstream := firstNonEmpty(stringField(item.Fields, "github_repo"), instanceConfig(inst, "github").Repo)
 	opened := false
 	if p.PrNumber != nil {
@@ -208,7 +251,7 @@ func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstan
 	}
 	if first {
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventForgeBranchPublished, WorkflowID: item.InstanceID,
-			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "repo": repo, "branch": branch, "upstream_branch": branch, "commit": head})})
+			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "repo": repo, "branch": branch, "upstream_branch": upstreamBranch, "commit": head})})
 	}
 	if opened {
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventForgePROpened, WorkflowID: item.InstanceID,

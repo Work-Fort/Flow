@@ -2,10 +2,12 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // MiddlewareOptions configures authentication dispatch for an HTTP listener.
@@ -18,7 +20,7 @@ type MiddlewareOptions struct {
 
 // NewMiddleware creates HTTP authentication middleware with strict scheme
 // dispatch. When MTLSOnly is true, every request must carry a verified client
-// certificate. Otherwise, every request must carry Authorization: Bearer
+// certificate, and ends with that certificate at the latest. Otherwise, every request must carry Authorization: Bearer
 // <token>; `flk_` tokens dispatch only to KeyValidator, and all other Bearer
 // tokens dispatch only to JWTValidator.
 func NewMiddleware(opts MiddlewareOptions) func(http.Handler) http.Handler {
@@ -30,7 +32,19 @@ func NewMiddleware(opts MiddlewareOptions) func(http.Handler) http.Handler {
 					writeAuthError(w, http.StatusUnauthorized, err.Error())
 					return
 				}
-				next.ServeHTTP(w, r.WithContext(ContextWithIdentity(r.Context(), id)))
+				ctx := ContextWithIdentity(r.Context(), id)
+				// The handshake checked the certificate, but a connection and a
+				// stream can outlive it.
+				if end := r.TLS.VerifiedChains[0][0].NotAfter; !end.IsZero() {
+					if !time.Now().Before(end) {
+						writeAuthError(w, http.StatusUnauthorized, "client certificate expired")
+						return
+					}
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, end)
+					defer cancel()
+				}
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 

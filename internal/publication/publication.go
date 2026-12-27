@@ -211,7 +211,8 @@ func actionID(p *flowv1.WorkItemPublication, kind string) (string, error) {
 }
 
 // request builds the exact request of an operation.
-func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, instanceID, kind, action string) (proto.Message, error) {
+func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, item *domain.WorkItem, kind, action string) (proto.Message, error) {
+	instanceID := item.InstanceID
 	inst, err := s.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return nil, err
@@ -242,13 +243,86 @@ func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, in
 	}
 	if kind == domain.PublicationPush {
 		wctx.Target = &commonv1.WorkflowActionTarget{Provider: t.GetProvider(), RepoId: headRepo, BaseRef: a.GetHeadBranch(), ExpectedHeadSha: a.GetHeadSha()}
-		return &combinev1.PublishForkBranchRequest{Context: wctx, IdempotencyKey: action, RepoId: repo, SourceBranch: a.GetHeadBranch(),
+		return &combinev1.PublishForkBranchRequest{Context: wctx, IdempotencyKey: action, RepoId: repo, SourceBranch: sourceBranch(item, a),
 			PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(), CreateDefaultBranch: a.GetCreateDefaultBranch()}, nil
 	}
 	wctx.Target = &commonv1.WorkflowActionTarget{Provider: t.GetProvider(), RepoId: t.GetUpstreamRepoId(), BaseRef: a.GetBaseRef(), ExpectedHeadSha: a.GetHeadSha()}
+	if kind == domain.PublicationText {
+		wctx.Target.PrNumber = p.PrNumber
+		return &combinev1.UpdateUpstreamPullRequestRequest{Context: wctx, IdempotencyKey: action, RepoId: repo,
+			PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(),
+			Content: &combinev1.UpstreamPullRequestContent{Title: a.GetPrTitle(), Body: a.GetPrBody(), ContentSha256: a.GetContentSha256()}}, nil
+	}
 	return &combinev1.CreateUpstreamPullRequestRequest{Context: wctx, IdempotencyKey: action, RepoId: repo, HeadRepoId: headRepo, HeadBranch: a.GetHeadBranch(),
 		PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(),
 		Content: &combinev1.UpstreamPullRequestContent{Title: a.GetPrTitle(), Body: a.GetPrBody(), ContentSha256: a.GetContentSha256()}}, nil
+}
+
+// sourceBranch is the branch in Combine that has the approved commit: the one that
+// is pushed, or the item's own when its commit starts the default branch.
+func sourceBranch(item *domain.WorkItem, a *flowv1.PublicationApproval) string {
+	if a.GetCreateDefaultBranch() {
+		if b := workflow.HandedInBranch(item); b != "" {
+			return b
+		}
+	}
+	return a.GetHeadBranch()
+}
+
+// UpdateText changes the title and body of the open pull request of an item, as
+// actor. It needs what an approval needs. A lost answer is an error: trying again
+// sends the same request with the same key.
+func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, workItemID, title, body string) error {
+	if actor.Issuer == "" || actor.Subject == "" || title == "" {
+		return provisioning.Errorf(codeInvalid, "a change of the text needs who makes it and a title")
+	}
+	item, err := s.store.GetWorkItem(ctx, workItemID)
+	if err != nil {
+		return err
+	}
+	p, version, err := s.store.GetItemPublication(ctx, item.ID)
+	if err != nil {
+		return err
+	}
+	if p.GetState() != flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN || p.PrNumber == nil || p.GetApproval() == nil {
+		return fmt.Errorf("%w: the item has no open pull request", domain.ErrInvalidState)
+	}
+	policy, err := s.store.GetPublicationPolicy(ctx, item.InstanceID)
+	if err != nil {
+		return err
+	}
+	if t := policy.GetTarget(); p.GetProvider() != t.GetProvider() || p.GetUpstreamRepoId() != t.GetUpstreamRepoId() {
+		return provisioning.Errorf(codeStale, "the pull request of this item is in another repository")
+	}
+	a := p.GetApproval()
+	a.PrTitle, a.PrBody, a.ContentSha256, a.PolicyRevision = title, body, ContentSHA256(title, body), policy.GetRevision()
+	a.ApprovedByIssuer, a.ApprovedBySubject, a.ApprovedByKind = actor.Issuer, actor.Subject, commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT
+	if actor.Person {
+		a.ApprovedByKind = commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
+	}
+	// The version tells a retry from going back to an earlier text.
+	a.ApprovedAt = nil
+	action, err := actionID(p, fmt.Sprintf("%s@%d", domain.PublicationText, version))
+	if err != nil {
+		return err
+	}
+	req, err := s.request(ctx, p, item, domain.PublicationText, action)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	res, err := s.actions.UpdateUpstreamPullRequest(ctx, req.(*combinev1.UpdateUpstreamPullRequestRequest))
+	if err != nil {
+		return err
+	}
+	if st := res.GetOperation().GetState(); st != commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED {
+		if e := provisioning.FromProto(res.GetOperation().GetError()); e != nil {
+			return e
+		}
+		return fmt.Errorf("%w: combine reports %s", domain.ErrOutcomeUnknown, st)
+	}
+	a.ApprovedAt = timestamppb.Now()
+	return s.store.PutItemPublication(ctx, p, version)
 }
 
 // combineTarget returns the Hive team of inst and the ID of its Combine repository.
@@ -289,7 +363,7 @@ func (s *Service) start(ctx context.Context, p *flowv1.WorkItemPublication, kind
 		return nil, err
 	}
 	op := domain.PublicationOperation{ActionID: action, WorkItemID: item.ID, InstanceID: item.InstanceID, Kind: kind}
-	req, err := s.request(ctx, p, item.InstanceID, kind, action)
+	req, err := s.request(ctx, p, item, kind, action)
 	if err == nil {
 		var body []byte
 		if body, err = wire.Marshal(req); err != nil {

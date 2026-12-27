@@ -77,6 +77,12 @@ func (w WorkflowActions) CreateUpstreamPullRequest(ctx context.Context, req *com
 	return resp, w.post(ctx, "upstream-pull-requests", req, resp)
 }
 
+// UpdateUpstreamPullRequest implements domain.WorkflowActions.
+func (w WorkflowActions) UpdateUpstreamPullRequest(ctx context.Context, req *combinev1.UpdateUpstreamPullRequestRequest) (*combinev1.UpdateUpstreamPullRequestResponse, error) {
+	resp := &combinev1.UpdateUpstreamPullRequestResponse{}
+	return resp, w.post(ctx, "upstream-pull-requests/update", req, resp)
+}
+
 // Merge implements domain.WorkflowActions.
 func (w WorkflowActions) Merge(ctx context.Context, req *combinev1.WorkflowMergeRequest) (*combinev1.WorkflowMergeResponse, error) {
 	resp := &combinev1.WorkflowMergeResponse{}

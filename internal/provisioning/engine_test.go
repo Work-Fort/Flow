@@ -55,7 +55,9 @@ type fake struct {
 	// before runs before a call, without the lock. An error is the answer.
 	before func(path string, req proto.Message) error
 	// lose drops the answer of the next create with this path.
-	lose    string
+	lose string
+	// edit changes an answer before it is given.
+	edit    func(path string, req, resp proto.Message)
 	imports *combinev1.ImportOperation
 	enabled []string
 }
@@ -157,6 +159,9 @@ func (f *fake) Call(_ context.Context, _, path string, req, resp proto.Message) 
 	case *hivev1.ConditionalDeleteProjectRequest, *combinev1.ConditionalDeleteRepoRequest, *sharkfinv1.ConditionalArchiveChannelRequest:
 	default:
 		return fmt.Errorf("unexpected call %s", path)
+	}
+	if f.edit != nil {
+		f.edit(path, req, resp)
 	}
 	if f.lose != "" && strings.HasSuffix(path, f.lose) {
 		f.lose = ""

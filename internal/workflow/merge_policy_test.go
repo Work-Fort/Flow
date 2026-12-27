@@ -39,6 +39,11 @@ var (
 	leadActor   = &ActionActor{Issuer: "https://id.example.test", Subject: "lead-1"}
 )
 
+func managedPolicy() *flowv1.PublicationPolicy {
+	return &flowv1.PublicationPolicy{PublishGrantId: "grant-1", PublishGrantRevision: 2,
+		Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-950", UpstreamBaseRef: "main"}}
+}
+
 func (f *commitFixture) mergeAs(actor *ActionActor, authorize func(context.Context, string) error) error {
 	_, err := f.svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: "wi_pr", TransitionID: "trn_df_merge",
 		ActorAgentID: "person-1", Actor: actor, Authorize: authorize})
@@ -59,6 +64,7 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 		{"lead with LEAD_APPROVES", lead, leadActor, true},
 		{"lead with HUMAN_ONLY", human, leadActor, false},
 		{"rule or job with HUMAN_ONLY", human, nil, false},
+		{"rule or job with LEAD_APPROVES", lead, nil, false},
 		{"person without an issuer", human, &ActionActor{Subject: "person-1", Person: true}, false},
 		{"person with UPSTREAM_ONLY", upstream, personActor, false},
 		{"unknown policy", 99, personActor, false},
@@ -67,13 +73,20 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := newCommitFixture(t), &fakeActions{}
 			f.svc.WithWorkflowActions(a)
-			if _, err := f.store.SetMergePolicy(t.Context(), f.item(t).InstanceID, 0, tc.policy); err != nil {
+			id := f.item(t).InstanceID
+			if _, err := f.store.SetMergePolicy(t.Context(), id, 0, tc.policy); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.SetPublicationPolicy(t.Context(), id, 0, managedPolicy()); err != nil {
 				t.Fatal(err)
 			}
 			err := f.mergeAs(tc.actor, allow)
 			if tc.allowed {
-				if err != nil || len(f.forge.merged) != 1 {
-					t.Fatalf("err = %v, merged %v", err, f.forge.merged)
+				if err != nil || len(f.forge.merged) != 0 || len(a.merges) != 1 {
+					t.Fatalf("err = %v, merged %v %v", err, f.forge.merged, a.merges)
+				}
+				if c := a.merges[0].Context; c.ActorSubject != tc.actor.Subject || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
+					t.Errorf("merged as %v", c)
 				}
 				return
 			}
@@ -133,8 +146,7 @@ func TestPersonMergesThroughCombine(t *testing.T) {
 	if err := f.mergeAs(personActor, nil); provisioning.CodeOf(err) != commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING || len(a.merges) != 0 {
 		t.Fatalf("without a grant: %v", err)
 	}
-	if _, err := f.store.SetPublicationPolicy(t.Context(), id, 0, &flowv1.PublicationPolicy{PublishGrantId: "grant-1", PublishGrantRevision: 2,
-		Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-950", UpstreamBaseRef: "main"}}); err != nil {
+	if _, err := f.store.SetPublicationPolicy(t.Context(), id, 0, managedPolicy()); err != nil {
 		t.Fatal(err)
 	}
 	a.err = provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_HEAD_CHANGED, "moved")
@@ -212,5 +224,18 @@ func TestFollowPublication(t *testing.T) {
 		if _, w := send(again, "gh-900"); w != v {
 			t.Errorf("%s changed a merged publication", again)
 		}
+	}
+}
+
+// Without a way through Combine, GitHub isn't used directly instead.
+func TestManagedPullRequestTextGoesThroughCombine(t *testing.T) {
+	f := newCommitFixture(t)
+	if _, err := f.store.SetPublicationPolicy(t.Context(), f.item(t).InstanceID, 0, managedPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	setPRFields(t, f.store, map[string]string{"pr_title": "Another title"})
+	_, err := f.svc.UpdatePullRequest(t.Context(), UpdatePullRequestRequest{WorkItemID: "wi_pr", ActorAgentID: "lead", Actor: leadActor})
+	if err == nil || f.forge.updates != 0 {
+		t.Fatalf("err = %v, %d updates on GitHub", err, f.forge.updates)
 	}
 }

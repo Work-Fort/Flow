@@ -1867,6 +1867,18 @@ only the commit that was handed in, with the item's `pr_title` (required) and `p
 publishing is off. An agent may publish if it is the instance's `lead` or has the role of the gate, and the policy lets
 Leads approve. Instances without either policy work as before.
 
+With a policy, everything on GitHub goes through Combine as whoever acts, the Lead included:
+
+- `trn_df_merge` merges as the caller, if the merge policy lets them. Rules, jobs, and callers without an identity from
+  the sign-in service (an API key or a client certificate) can't publish or merge.
+- `update-pr` sends only `pr_title` and `pr_body`.
+- A new, empty repository on GitHub gets its default branch from one approved commit:
+  `flow approve <item-id> --first-commit <sha>` at the publish gate (REST: `first_commit`). It must be the commit that
+  was handed in, and is never forced. There is no pull request for it, so close the item from GitHub PR Open with
+  `trn_df_pr_close`.
+
+A connection with a client certificate, notification streams included, ends when the certificate expires.
+
 ## Adopting external pull requests
 
 A pull request Flow did not open, such as one from Dependabot or an outside

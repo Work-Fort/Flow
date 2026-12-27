@@ -92,6 +92,10 @@ func checkChoices(c *flowv1.ProjectChoices) []*commonv1.BlockedReason {
 			if r.GetForgeGrantId() == "" {
 				add("repository.forge_grant_id", "Publishing needs a grant.")
 			}
+			created := r.GetEmpty().GetUpstream() != ""
+			if t.GetProvider() == "" || t.GetUpstreamBaseRef() == "" || created == (t.GetUpstreamRepoId() != "") || created && t.GetForkRepoId() != "" {
+				add("repository.publication_target", "The target needs the forge, the branch and the ID of the repository. A repository that this setup creates has no ID yet, and no fork.")
+			}
 			if t.GetForkRepoId() != "" && r.GetMergePolicy() != commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY {
 				add("repository.merge_policy", "With a fork, only the maintainers of the upstream merge.")
 			}

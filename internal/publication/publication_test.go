@@ -46,9 +46,11 @@ type fakeCombine struct {
 	domain.WorkflowActions
 	pushes  []*combinev1.PublishForkBranchRequest
 	prs     []*combinev1.CreateUpstreamPullRequestRequest
+	texts   []*combinev1.UpdateUpstreamPullRequestRequest
 	revokes []*combinev1.RevokeForgePublicationRequest
 	onPush  func() error
 	onPR    func() error
+	onText  func() error
 	revoke  func() (commonv1.ProvisioningStepState, error)
 }
 
@@ -75,6 +77,16 @@ func (f *fakeCombine) CreateUpstreamPullRequest(_ context.Context, r *combinev1.
 	}
 	return &combinev1.CreateUpstreamPullRequestResponse{Operation: &combinev1.ForgeOperation{OperationId: "op-pr", State: succeeded},
 		PullRequest: &combinev1.UpstreamPullRequestRef{Provider: "github", UpstreamRepoId: "gh-900", PrNumber: 42}}, nil
+}
+
+func (f *fakeCombine) UpdateUpstreamPullRequest(_ context.Context, r *combinev1.UpdateUpstreamPullRequestRequest) (*combinev1.UpdateUpstreamPullRequestResponse, error) {
+	f.texts = append(f.texts, r)
+	if f.onText != nil {
+		if err := f.onText(); err != nil {
+			return nil, err
+		}
+	}
+	return &combinev1.UpdateUpstreamPullRequestResponse{Operation: &combinev1.ForgeOperation{OperationId: "op-text", State: succeeded}}, nil
 }
 
 func (f *fakeCombine) RevokePublication(_ context.Context, r *combinev1.RevokeForgePublicationRequest) (*combinev1.RevokeForgePublicationResponse, error) {
@@ -213,6 +225,46 @@ func TestFirstPush(t *testing.T) {
 	p := e.publish(lead, first)
 	if len(e.c.pushes) != 1 || !e.c.pushes[0].CreateDefaultBranch || e.c.pushes[0].Context.Target.RepoId != "gh-900" || len(e.c.prs) != 0 || p.PublishedSha != sha1 {
 		t.Fatalf("pushes = %v, publication = %v", e.c.pushes, p)
+	}
+}
+
+func TestUpdateText(t *testing.T) {
+	e := newEnv(t, byLead, upstream, true)
+	update := func(title string) error { return e.svc.UpdateText(t.Context(), lead, "wi-1", title, "Body") }
+	if err := update("Too early"); err == nil || len(e.c.texts) != 0 {
+		t.Fatalf("without a pull request: %v", err)
+	}
+	e.publish(lead, change)
+	e.c.onText = func() error { return provisioning.ErrNoAnswer }
+	if err := update("Better title"); err == nil {
+		t.Fatal("a lost answer counts as done")
+	}
+	e.c.onText = nil
+	for _, title := range []string{"Better title", "Other title", "Better title"} {
+		e.must(update(title))
+	}
+	var keys []string
+	for _, r := range e.c.texts {
+		keys = append(keys, r.IdempotencyKey)
+	}
+	if len(keys) != 4 || keys[0] != keys[1] || keys[1] == keys[2] || keys[3] == keys[1] || keys[3] == keys[2] {
+		t.Errorf("keys = %q", keys)
+	}
+	r := e.c.texts[1]
+	if c := r.Context; c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.Target.RepoId != "gh-900" ||
+		c.Target.GetPrNumber() != 42 || c.Target.ExpectedHeadSha != sha1 || r.PublishGrantId != "grant-1" || r.ExpectedGrantRevision != 2 ||
+		r.Content.Title != "Better title" || r.Content.ContentSha256 != publication.ContentSHA256("Better title", "Body") {
+		t.Errorf("request = %v", r)
+	}
+	p, _, err := e.store.GetItemPublication(t.Context(), "wi-1")
+	if err != nil || p.State != prOpen || p.Approval.PrTitle != "Better title" || p.PublishedSha != sha1 {
+		t.Errorf("publication = %v, %v", p, err)
+	}
+
+	// An agent needs the standing consent for this too.
+	e.setPolicy(1, byHuman, "grant-1", true)
+	if err := update("Without consent"); provisioning.CodeOf(err) != consentMissing || len(e.c.texts) != 4 {
+		t.Errorf("without consent: %v", err)
 	}
 }
 

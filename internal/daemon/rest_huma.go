@@ -1448,6 +1448,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			WorkItemID:   input.ID,
 			ActorAgentID: resolveActorFromContext(ctx, ""),
 			DryRun:       input.Body.DryRun,
+			Actor:        actionActor(ctx, true),
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1502,6 +1503,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if input.Body.Commit != nil && input.Body.FirstCommit != "" {
+			return nil, huma.Error422UnprocessableEntity("first_commit cannot be combined with commit")
+		}
 		if input.Body.Commit != nil && signature != nil {
 			return nil, huma.Error422UnprocessableEntity("signature cannot be combined with commit")
 		}
@@ -1520,7 +1524,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
-		req.SubjectDigest, req.Signature = input.Body.SubjectDigest, signature
+		req.SubjectDigest, req.Signature, req.FirstCommit = input.Body.SubjectDigest, signature, input.Body.FirstCommit
 		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)

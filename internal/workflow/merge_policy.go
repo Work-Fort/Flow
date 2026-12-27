@@ -27,7 +27,14 @@ type ActionActor struct {
 	Person bool
 }
 
-// WithWorkflowActions sets Combine's calls for merges on behalf of a person.
+func (a *ActionActor) kind() commonv1.ActingPrincipalKind {
+	if a.Person {
+		return commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
+	}
+	return commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT
+}
+
+// WithWorkflowActions sets Combine's calls for merges as the one who acts.
 // Returns s for chaining.
 func (s *Service) WithWorkflowActions(a domain.WorkflowActions) *Service {
 	s.actions = a
@@ -76,8 +83,8 @@ func (s *Service) checkBranchPush(ctx context.Context, inst *domain.WorkflowInst
 	return err
 }
 
-// personMerge is a merge that a person started, with MERGE_POLICY_HUMAN_ONLY.
-type personMerge struct {
+// actorMerge is a merge in an instance with a merge policy.
+type actorMerge struct {
 	inst        *domain.WorkflowInstance
 	itemID      string
 	actor       *ActionActor
@@ -90,10 +97,15 @@ type personMerge struct {
 	title       string
 }
 
-// mergeAsPerson merges through Combine, which checks its own policy for the
-// repository, the person's rights and the exact head once more. A retry has the
-// same key, so a merge whose answer was lost isn't done twice.
-func (s *Service) mergeAsPerson(ctx context.Context, m personMerge) (*domain.MergePullRequestResult, error) {
+// mergeAsActor merges through Combine for whoever acts now. Combine checks its
+// own policy for the repository, the actor's rights and the exact head once more.
+// Flow's own rights are never used in their place, so a merge without a known
+// actor is refused. A retry has the same key, so a merge whose answer was lost
+// isn't done twice.
+func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.MergePullRequestResult, error) {
+	if m.actor == nil || m.actor.Issuer == "" || m.actor.Subject == "" {
+		return nil, fmt.Errorf("%w: Combine has to know who merges, and this caller has no identity with an issuer. Sign in with a token", domain.ErrMergePolicyDenied)
+	}
 	if s.actions == nil {
 		return nil, fmt.Errorf("%w: no Combine adapter is configured", domain.ErrActionsUnsupported)
 	}
@@ -122,7 +134,7 @@ func (s *Service) mergeAsPerson(ctx context.Context, m personMerge) (*domain.Mer
 		req.ForgeGrantId, req.ExpectedGrantRevision = pub.GetPublishGrantId(), pub.GetPublishGrantRevision()
 	}
 	req.Context = &commonv1.WorkflowActionContext{
-		ActorIssuer: m.actor.Issuer, ActorSubject: m.actor.Subject, ActorKind: commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN,
+		ActorIssuer: m.actor.Issuer, ActorSubject: m.actor.Subject, ActorKind: m.actor.kind(),
 		TeamId: team, InstanceId: m.inst.ID, WorkItemId: m.itemID, Target: target,
 		// The revision of Combine's policy for the repository, not of Flow's.
 		PolicyRevision: repo.GetMergePolicyRevision(),

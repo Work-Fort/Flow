@@ -12,8 +12,6 @@ import (
 
 	"github.com/charmbracelet/log"
 
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -57,7 +55,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	if err != nil {
 		return err
 	}
-	asPerson := policy.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY
+	asActor := policy != nil
 	notConfigured := fmt.Errorf("pull request merger %q not configured", adapterName)
 	forge, hasForge := s.forges.Get(adapterName)
 	var access upstreamPRs
@@ -72,7 +70,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 			return notConfigured
 		}
 		var ok bool
-		if merger, ok = forge.(domain.PullRequestMerger); !ok && !asPerson {
+		if merger, ok = forge.(domain.PullRequestMerger); !ok && !asActor {
 			return notConfigured
 		}
 		access = upstreamPRs{github: forge}
@@ -133,12 +131,12 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		return fmt.Errorf("%s refused: could not record who merges it, so nothing was merged: %w", ref, err)
 	}
 	var res *domain.MergePullRequestResult
-	if asPerson {
+	if asActor {
 		combineRepo := firstNonEmpty(access.combineRepo, stringField(item.Fields, "combine_repo"), instanceConfig(inst, "combine").Repo)
 		if adapterName == "combine" {
 			combineRepo = repo
 		}
-		res, err = s.mergeAsPerson(ctx, personMerge{inst: inst, itemID: item.ID, actor: ov.caller, adapter: adapterName, combineRepo: combineRepo,
+		res, err = s.mergeAsActor(ctx, actorMerge{inst: inst, itemID: item.ID, actor: ov.caller, adapter: adapterName, combineRepo: combineRepo,
 			number: num, base: live.TargetBranch, head: approved, method: method, title: title})
 	} else if access.viaCombine() {
 		res, err = access.combine.MergeUpstreamPullRequest(ctx, domain.MergeUpstreamPullRequestInput{
@@ -192,7 +190,7 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 		"merge_sha":    res.SHA,
 		"method":       method,
 	}
-	if asPerson {
+	if asActor {
 		payload["via"] = "combine"
 		payload["already_merged"] = res.AlreadyMerged
 	} else if access.viaCombine() {

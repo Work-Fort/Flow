@@ -22,6 +22,7 @@ var (
 type WorkflowActions interface {
 	PublishForkBranch(ctx context.Context, req *combinev1.PublishForkBranchRequest) (*combinev1.PublishForkBranchResponse, error)
 	CreateUpstreamPullRequest(ctx context.Context, req *combinev1.CreateUpstreamPullRequestRequest) (*combinev1.CreateUpstreamPullRequestResponse, error)
+	UpdateUpstreamPullRequest(ctx context.Context, req *combinev1.UpdateUpstreamPullRequestRequest) (*combinev1.UpdateUpstreamPullRequestResponse, error)
 	Merge(ctx context.Context, req *combinev1.WorkflowMergeRequest) (*combinev1.WorkflowMergeResponse, error)
 	RevokePublication(ctx context.Context, req *combinev1.RevokeForgePublicationRequest) (*combinev1.RevokeForgePublicationResponse, error)
 	Operation(ctx context.Context, req *combinev1.GetForgeOperationRequest) (*combinev1.GetForgeOperationResponse, error)

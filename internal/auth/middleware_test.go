@@ -3,10 +3,13 @@ package auth
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 type stubValidator struct {
@@ -114,5 +117,28 @@ func TestMiddleware_RefsScope(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("scope %q %s %s = %d, want %d", tc.scope, tc.method, tc.path, rec.Code, tc.want)
 		}
+	}
+}
+
+// Vector enroll-expired-certificate-old-session, on Flow's side: a connection
+// that outlives its client certificate gets nothing more, and a stream ends.
+func TestMiddleware_CertificateExpiresDuringASession(t *testing.T) {
+	served := 0
+	h := NewMiddleware(MiddlewareOptions{MTLSOnly: true, MTLSSANSuffix: ".agents.example.internal"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served++
+		select { // a stream
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the stream outlived the certificate")
+		}
+	}))
+	leaf := &x509.Certificate{DNSNames: []string{"agt-1.agents.example.internal"}, NotAfter: time.Now().Add(100 * time.Millisecond)}
+	req := httptest.NewRequest(http.MethodGet, "/v1/notifications", nil)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if served != 1 || rec.Code != http.StatusUnauthorized {
+		t.Errorf("served %d, then %d", served, rec.Code)
 	}
 }

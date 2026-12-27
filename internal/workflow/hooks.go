@@ -104,6 +104,8 @@ type hookOverrides struct {
 	principal Approver
 	// caller is who takes the transition now, nil for an internal caller.
 	caller *ActionActor
+	// firstCommit: see ApproveRequest.FirstCommit.
+	firstCommit string
 	// release is what the approval that takes the transition is for. Only
 	// ApproveItem sets it, so promote_release fails on any other move.
 	release *approvedRelease
@@ -289,6 +291,8 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 			return fmt.Errorf("read the publication policy: %w", err)
 		} else if managed {
 			return s.publishReviewed(ctx, inst, cfg, h, item, ov)
+		} else if ov.firstCommit != "" {
+			return fmt.Errorf("%w: first_commit needs a publication policy", domain.ErrInvalidState)
 		}
 	}
 

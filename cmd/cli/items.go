@@ -969,7 +969,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 	if !approve {
 		verb = "reject"
 	}
-	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition, subjectDigest string
+	var agentID, comment, commentFile, commit, fieldsPatch, fieldsPatchFile, transition, subjectDigest, firstCommit string
 	cmd := &cobra.Command{
 		Use:   verb + " <item-id>",
 		Short: fmt.Sprintf("%s a work item at its current gate step", stringsTitle(verb)),
@@ -993,6 +993,12 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 				}
 				if subjectDigest != "" {
 					payload["subject_digest"] = subjectDigest
+				}
+				if c.Flags().Changed("first-commit") {
+					if firstCommit == "" {
+						return errors.New("--first-commit is empty")
+					}
+					payload["first_commit"] = firstCommit
 				}
 			}
 			if agentID != "" {
@@ -1034,6 +1040,7 @@ func newGateDecisionCmd(opts *cliOptions, approve, withCommit bool) *cobra.Comma
 		cmd.Flags().StringVar(&fieldsPatch, "fields-patch", "", `JSON object merged onto the item's fields with the approval, before it advances (null deletes a key), e.g. '{"publish_at":"2026-12-20"}'`)
 		cmd.Flags().StringVar(&fieldsPatchFile, "fields-patch-file", "", "Read --fields-patch from file (or - for stdin)")
 		cmd.Flags().StringVar(&subjectDigest, "subject-digest", "", "Digest of the exact action you approve, from `flow items gate <item-id>`; needed at a gate that has one")
+		cmd.Flags().StringVar(&firstCommit, "first-commit", "", "At a gate that publishes: this full SHA, the reviewed commit, may start the default branch of a new, empty upstream repository")
 		cmd.Flags().StringVar(&transition, "transition", "", "Approval transition (ID or key) out of the gate to take once the threshold is met; its guard must pass for you")
 	}
 	if withCommit {

@@ -15,6 +15,9 @@ const (
 	PublicationPush        = "push"
 	PublicationPullRequest = "pull_request"
 	PublicationMerge       = "merge"
+	// PublicationText changes the text of a pull request. It has no stored
+	// operation: whoever asked for it asks again.
+	PublicationText = "text"
 )
 
 // States of a PublicationOperation.

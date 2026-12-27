@@ -189,6 +189,13 @@ func (e *Engine) cleanStep(ctx context.Context, r *domain.ProvisioningRun, rec *
 		case err == nil:
 			if again = priv.Tries+1 < maxTries; !again {
 				keep(keptUnrevoked, "It is switched off, and its certificate could not be confirmed as revoked.")
+				// Its drives, which have the credential, stay with it.
+				if s, _ := rec.step(prefixRuntime + strings.TrimPrefix(id, prefixAgent)); s != nil {
+					for _, d := range s.GetResources() {
+						kept = append(kept, &commonv1.RetainedResource{Service: d.GetService(), Kind: d.GetKind(), Id: d.GetId(), Name: d.GetName(), Url: d.GetUrl(),
+							Reason: keptUnrevoked, Detail: "It stays until the certificate of its agent is revoked.", CreateRevision: d.GetCreateRevision()})
+					}
+				}
 			}
 		case errors.Is(err, ErrUnsupported):
 			keep(keptUnsupported, "The service is too old to remove it safely.")

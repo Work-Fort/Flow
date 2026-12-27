@@ -219,6 +219,9 @@ type ApproveRequest struct {
 	Approver Approver
 	// Actor is as in TransitionRequest.
 	Actor *ActionActor
+	// FirstCommit, when set, is the full SHA that the approver allows to become
+	// the first commit of the default branch of a new, empty upstream repository.
+	FirstCommit string
 }
 
 // RejectRequest holds all parameters for a rejection decision.
@@ -696,7 +699,10 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				ov := hookOverrides{actor: approver, principal: req.Approver, caller: req.Actor}
+				ov := hookOverrides{actor: approver, principal: req.Approver, caller: req.Actor, firstCommit: req.FirstCommit}
+				if req.FirstCommit != "" && !transitionHasAction(tmpl, chosen.ID, "publish_branch") {
+					return nil, recordedBut("approval recorded but auto-advance blocked", fmt.Errorf("%w: first_commit is only for a step that publishes", domain.ErrValidation))
+				}
 				if transitionHasAction(tmpl, chosen.ID, domain.HookActionPromoteRelease) {
 					// Refuse what would stop the move before the release is live.
 					if err := CheckTimedWake(tmpl, w, chosen.ToStepID); err != nil {

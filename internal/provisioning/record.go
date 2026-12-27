@@ -78,6 +78,12 @@ type grantRecord struct {
 	Revision int64  `json:"revision"`
 	// Upstream is the OWNER/REPO that pull requests go to.
 	Upstream string `json:"upstream,omitempty"`
+	// What Combine verified about the repository that the grant is bound to.
+	Provider     string `json:"provider,omitempty"`
+	RepoID       string `json:"repo_id,omitempty"`
+	Visibility   string `json:"visibility,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	AccountLogin string `json:"account_login,omitempty"`
 }
 
 type requestRecord struct {
@@ -161,6 +167,7 @@ const (
 	codePlanExpired  = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_PLAN_EXPIRED
 	codePlanConsumed = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_PLAN_CONSUMED
 	codeConfirm      = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONFIRMATION_REQUIRED
+	codeInvalid      = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_INVALID_CONTEXT
 	codeAudience     = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_AUDIENCE_UNSUPPORTED
 	codeUnavailable  = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_UNAVAILABLE
 	codeLimit        = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_LIMIT_EXCEEDED

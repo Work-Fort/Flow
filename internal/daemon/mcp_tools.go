@@ -621,6 +621,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				WorkItemID:   id,
 				ActorAgentID: resolveActorFromContext(ctx, ""),
 				DryRun:       req.GetBool("dry_run", false),
+				Actor:        actionActor(ctx, false),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
