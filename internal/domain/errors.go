@@ -75,6 +75,10 @@ var (
 	// not pass or has yet to be created, so Flow did not ask the forge to merge it.
 	ErrChecksNotPassed = errors.New("checks have not passed")
 
+	// ErrMergePolicyDenied means that the instance's merge policy doesn't allow
+	// this merge, whatever the caller's rights.
+	ErrMergePolicyDenied = errors.New("the merge policy doesn't allow this")
+
 	// ErrPullRequestChanged means the forge refused a merge because the pull
 	// request got new commits while it was being merged.
 	ErrPullRequestChanged = errors.New("pull request changed during the merge")

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/charmbracelet/log"
 
@@ -114,8 +113,6 @@ func (m *Manager) addWarnings(ctx context.Context, pr *proposal) error {
 				if _, ok := pr.policy.Groups[name]; !ok {
 					pr.issues.warnf("unknown_group", path, "%s: the policy has no group %q, so only people whose sign-in gives them that group match", path, name)
 				}
-			} else if strings.HasPrefix(entry, "team:") {
-				pr.issues.warnf("unknown_team", path, "%s: Flow does not know the members of teams yet, so %q matches nobody", path, entry)
 			}
 		}
 	}

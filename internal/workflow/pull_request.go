@@ -41,6 +41,8 @@ type UpdatePullRequestRequest struct {
 	ActorAgentID string
 	// DryRun reports the change without sending it to the forge.
 	DryRun bool
+	// Actor is as in TransitionRequest. It is needed with a publication policy.
+	Actor *ActionActor
 }
 
 // ClosePullRequestRequest holds the parameters for ClosePullRequest.
@@ -102,11 +104,28 @@ func (s *Service) UpdatePullRequest(ctx context.Context, req UpdatePullRequestRe
 		Old: PullRequestText{Title: l.pr.Title, Body: l.pr.Body},
 		New: PullRequestText{Title: title, Body: body},
 	}
+	managed, err := s.hasPublicationPolicy(ctx, l.inst.ID)
+	if err != nil {
+		return nil, err
+	}
+	if managed {
+		// Nothing internal stands in for a missing text.
+		if res.New.Title = stringField(l.item.Fields, fieldPRTitle); res.New.Title == "" {
+			return nil, fmt.Errorf("%w: set %s, the public title of the pull request", domain.ErrInvalidState, fieldPRTitle)
+		}
+		res.New.Body = firstNonEmpty(stringField(l.item.Fields, fieldPRBody), res.New.Title)
+	}
 	res.Changed = res.Old != res.New
 
 	var callErr error
 	if res.Changed && !req.DryRun {
-		if l.prs.github == nil {
+		if managed {
+			_, tmpl, _, err := s.loadCurrentContext(ctx, l.item)
+			if err != nil {
+				return nil, err
+			}
+			callErr = s.updatePublished(ctx, tmpl, l.item, req, res.New.Title, res.New.Body)
+		} else if l.prs.github == nil {
 			callErr = fmt.Errorf("%w: github adapter not configured", domain.ErrRuntimeUnavailable)
 		} else {
 			_, callErr = l.prs.github.UpdatePullRequest(ctx, domain.UpdatePullRequestInput{
@@ -210,6 +229,13 @@ func (s *Service) loadLinkedOpenPR(ctx context.Context, workItemID, actorID stri
 	prs, err := s.upstreamPRAccess(inst, w)
 	if err != nil {
 		return nil, err
+	}
+	if !prs.viaCombine() {
+		if managed, err := s.hasPublicationPolicy(ctx, inst.ID); err != nil {
+			return nil, err
+		} else if managed {
+			return nil, fmt.Errorf("%w: with a publication policy, pull requests are only reached through Combine, which is not configured for this instance", domain.ErrRuntimeUnavailable)
+		}
 	}
 	repo, num, err := s.linkedPullRequest(ctx, w.ID, "github")
 	if err != nil {

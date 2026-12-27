@@ -22,6 +22,12 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
+// codedProblem is a problem with a code for programs (workfort.common.v1.Problem).
+type codedProblem struct {
+	huma.ErrorModel
+	Code string `json:"code,omitempty"`
+}
+
 // mapDomainErr converts a domain error to a Huma error with the appropriate
 // HTTP status code. Returns nil if err is nil.
 func mapDomainErr(err error) error {
@@ -29,6 +35,9 @@ func mapDomainErr(err error) error {
 		return nil
 	}
 	switch {
+	// Before ErrHookFailed: a merge hook refuses with it too.
+	case errors.Is(err, domain.ErrMergePolicyDenied):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: "merge_policy_denied"}
 	case errors.Is(err, domain.ErrNeedsTypeTag):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
@@ -1361,6 +1370,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			CallerIDs:         callerIDs(ctx),
 			CallerGroups:      callerGroups(ctx),
 			Caller:            approverOf(ctx, svc),
+			Actor:             actionActor(ctx, true),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
 			},
@@ -1438,6 +1448,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			WorkItemID:   input.ID,
 			ActorAgentID: resolveActorFromContext(ctx, ""),
 			DryRun:       input.Body.DryRun,
+			Actor:        actionActor(ctx, true),
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1492,6 +1503,9 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
+		if input.Body.Commit != nil && input.Body.FirstCommit != "" {
+			return nil, huma.Error422UnprocessableEntity("first_commit cannot be combined with commit")
+		}
 		if input.Body.Commit != nil && signature != nil {
 			return nil, huma.Error422UnprocessableEntity("signature cannot be combined with commit")
 		}
@@ -1510,7 +1524,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
-		req.SubjectDigest, req.Signature = input.Body.SubjectDigest, signature
+		req.SubjectDigest, req.Signature, req.FirstCommit = input.Body.SubjectDigest, signature, input.Body.FirstCommit
 		updated, err := svc.ApproveItem(ctx, req)
 		if err != nil {
 			return nil, mapDomainErr(err)

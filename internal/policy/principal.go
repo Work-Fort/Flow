@@ -221,7 +221,7 @@ func (p *Policy) Names(name string, groups []string) bool {
 	}
 	return slices.ContainsFunc(p.Flow, func(r Rule) bool {
 		return slices.ContainsFunc(r.Principals, func(entry string) bool {
-			return entry != wildcardPrincipal && matchesEntry(entry, name, name, set)
+			return entry != wildcardPrincipal && p.matchesEntry(entry, name, name, set)
 		})
 	})
 }

@@ -450,6 +450,8 @@ type ApproveWorkItemInput struct {
 		SubjectDigest string `json:"subject_digest,omitempty" doc:"subject.digest of GET /v1/items/{id}/gate, as the approver saw it. Required at a gate with an approval subject; another one is refused with 409."`
 		// Signature is a flowv1.ApprovalSignature.
 		Signature json.RawMessage `json:"signature,omitempty" doc:"The signature the approver's device made: key_id, algorithm, statement and signature (the last two base64). Stored and returned unchanged, never verified. Required at a gate with require_signature."`
+		// FirstCommit: see workflow.ApproveRequest.
+		FirstCommit string `json:"first_commit,omitempty" doc:"At a gate that publishes: the full SHA of the reviewed commit, which may then become the first commit of the default branch of a new, empty upstream repository. No pull request is opened. Refused for a fork, and once the repository has a branch. Not with commit."`
 	}
 }
 

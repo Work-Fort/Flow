@@ -42,6 +42,8 @@ type sharedCapability struct {
 var sharedCapabilities = []sharedCapability{
 	{"project:read", "Projects", "Read projects", "See projects and their settings.", false, true, false},
 	{"project:write", "Projects", "Change projects", "Create, change and delete projects. Creating one needs this for all projects.", false, true, false},
+	{CapProjectProvision, "Projects", "Set up projects", "Set up a new or imported project with its repository, channel, board and agents.", false, false, false},
+	{CapProvisioningDelegate, "Projects", "Set up projects for a person", "Lets a service create Flow's part of a project for a person that it names, who must be allowed to do it. Never given by a rule for everything.", true, false, false},
 
 	{"template:read", "Workflows", "Read workflow templates", "See the templates that workflows are made from.", false, false, false},
 	{"template:write", "Workflows", "Change workflow templates", "Create, change and delete workflow templates.", false, false, false},

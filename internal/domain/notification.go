@@ -61,6 +61,9 @@ type Notification struct {
 	// DismissedAt is set on a notification once dismissed for all of its
 	// recipients, so that fresh subscribers do not see it.
 	DismissedAt *time.Time
+	// Provisioning is the progress of a run that sets up a project. It is never
+	// stored: a client that misses one reads the run.
+	Provisioning *ProvisioningProgress
 }
 
 // NotificationDismissFilter selects the active notifications of a work item

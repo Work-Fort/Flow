@@ -1842,6 +1842,43 @@ API, falling back to GitHub's. The acting caller is sent as `on_behalf_of` and
 commit, comment or review text. Audit events of these calls carry
 `"via": "combine"`.
 
+## Project setup and publishing
+
+A signed-in person can have Flow set up a project: `POST /v1/project-plans` previews it, and
+`POST /v1/project-provisionings` starts the plan once. The run creates the Hive project, its agents, the Combine
+repository (new or imported), the Sharkfin channel, and Flow's project and board, in that order. It goes on after a
+restart, repeats a lost request with the same key, and waits when a person has to confirm something. Cancelling removes
+what is unused, last first, and reports what stays. The progress is in the run and on the
+[notification stream](#notification-stream). The routes and messages are `workfort.flow.v1/project_provisioning.proto`.
+
+Only the policy itself gives the two capabilities for this, never `*` or `--bootstrap-admin`: `project:provision` for
+the person, and `provisioning:delegate` for the service that calls Flow's own `/v1/provisioning/...` routes.
+Flow calls the other services as itself, with the person named in each request. It needs `--combine-url` and the
+Hive and Sharkfin URLs; services found only through Pylon are not used.
+
+Two policies of an instance decide what leaves the fort:
+
+- `GET`/`PUT /v1/instances/{id}/publication-policy`: where changes go, with which of Combine's grants, and whether a
+  person approves each change or the Lead may. `POST .../revoke` ends it, and Flow repeats that until Combine confirms.
+- `GET`/`PUT /v1/instances/{id}/merge-policy`: who may merge at most. It gives nobody the right to merge.
+
+As soon as an instance has one of them, `publish_branch` and `open_pr` hooks publish through the publication policy:
+only the commit that was handed in, with the item's `pr_title` (required) and `pr_body`. With only a merge policy,
+publishing is off. An agent may publish if it is the instance's `lead` or has the role of the gate, and the policy lets
+Leads approve. Instances without either policy work as before.
+
+With a policy, everything on GitHub goes through Combine as whoever acts, the Lead included:
+
+- `trn_df_merge` merges as the caller, if the merge policy lets them. Rules, jobs, and callers without an identity from
+  the sign-in service (an API key or a client certificate) can't publish or merge.
+- `update-pr` sends only `pr_title` and `pr_body`.
+- A new, empty repository on GitHub gets its default branch from one approved commit:
+  `flow approve <item-id> --first-commit <sha>` at the publish gate (REST: `first_commit`). It must be the commit that
+  was handed in, and is never forced. There is no pull request for it, so close the item from GitHub PR Open with
+  `trn_df_pr_close`.
+
+A connection with a client certificate, notification streams included, ends when the certificate expires.
+
 ## Adopting external pull requests
 
 A pull request Flow did not open, such as one from Dependabot or an outside
@@ -2559,8 +2596,8 @@ on every route, in MCP and in the CLI. Flow refuses with `403`:
   who holds one, such as a new member of a group that has it;
 - a rule or group that applies to an admin, delegated or super, before or after the change: by name, group, prefix or
   `*`. The admins are the bootstrap admins, everyone the policy gives `*`, `policy:super_admin` or `policy:operate`, and
-  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because Flow does not know who
-  is in it;
+  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because who is in it
+  changes in Hive;
 - a change or removal of a policy test. Adding tests is allowed.
 
 **API keys.** Creating a key (`POST /v1/keys`, `bot:manage`) for an existing identity needs `policy:super_admin`. Other
@@ -2658,7 +2695,11 @@ principals still need:
 flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'
 ```
 
-A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or a prefix such as `local-worker-*`.
+A rule's principal is a subject or username, `group:<name>`, `team:<slug>`, `*` (everyone), or a prefix such as
+`local-worker-*`. `team:<slug>` is a Hive team: Flow reads its members from Hive's directory (`team:read`) and keeps them
+for 15 seconds. While Hive does not answer, or if two teams have the slug, the rule matches nobody. A group of a sign-in
+token, and a person of an additional issuer, never counts as a team or member. Changing the policy itself still needs
+`policy:super_admin` or `policy:operate` from another kind of principal.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs

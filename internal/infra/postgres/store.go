@@ -16,6 +16,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 //go:embed migrations/*.sql
@@ -35,7 +36,9 @@ func (gooseLogger) Fatalf(format string, v ...any) {
 
 // Store implements domain.Store using PostgreSQL.
 type Store struct {
+	sqlquery.ProvisioningRuns
 	db *sql.DB
+	*sqlquery.Publications
 }
 
 // Open creates a new PostgreSQL store, running migrations.
@@ -65,7 +68,7 @@ func Open(dsn string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, Postgres: true, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, true)}, nil
 }
 
 // Ping verifies that the PostgreSQL connection is alive.

@@ -13,6 +13,7 @@ import (
 	sqlitedrv "modernc.org/sqlite"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 //go:embed migrations/*.sql
@@ -23,7 +24,9 @@ const connParams = "?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=
 
 // Store implements domain.Store using SQLite.
 type Store struct {
+	sqlquery.ProvisioningRuns
 	db *sql.DB
+	*sqlquery.Publications
 }
 
 // Open creates a new SQLite store, running migrations.
@@ -45,7 +48,7 @@ func Open(dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false)}, nil
 }
 
 // migrate brings db up to the latest migration and backfills keys. It uses
@@ -154,7 +157,7 @@ func openMemory() (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("restore sqlite template: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, false)}, nil
 }
 
 // Ping verifies that the SQLite connection is alive.

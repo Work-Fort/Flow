@@ -53,6 +53,9 @@ type eventPayload struct {
 	RunID             int64  `json:"run_id"`
 	RunAttempt        int64  `json:"run_attempt"`
 	Tag               string `json:"tag"`
+	Source            string `json:"source"`
+	UpstreamRepoID    string `json:"upstream_repo_id"`
+	MergeSHA          string `json:"merge_sha"`
 }
 
 // ListUpstreamEvents reads one page of a repository's upstream event feed.
@@ -144,6 +147,7 @@ func decodeUpstreamEvent(raw json.RawMessage) (domain.UpstreamEvent, error) {
 		URL: m.GetUrl(), Title: m.GetTitle(), CommitSHA: m.GetCommitSha(), Branch: m.GetBranch(), HeadRepo: m.GetHeadRepo(),
 		TargetBranch: m.GetTargetBranch(),
 		Number:       int64(m.GetNumber()), RunAttempt: int64(m.GetRunAttempt()), Tag: m.GetTag(),
+		Source: m.GetSource(), UpstreamRepoID: m.GetUpstreamRepoId(), MergeSHA: m.GetMergeSha(),
 	}
 	if s := strings.TrimSpace(m.GetRunId()); s != "" {
 		id, err := strconv.ParseInt(s, 10, 64)
@@ -169,6 +173,7 @@ func decodeLegacyUpstreamEvent(raw json.RawMessage) (domain.UpstreamEvent, error
 		URL: p.URL, Title: p.Title, CommitSHA: p.CommitSHA, Branch: p.Branch, HeadRepo: p.HeadRepo,
 		TargetBranch: p.TargetBranch,
 		Number:       p.Number, RunID: p.RunID, RunAttempt: p.RunAttempt, Tag: p.Tag,
+		Source: p.Source, UpstreamRepoID: p.UpstreamRepoID, MergeSHA: p.MergeSHA,
 	}, nil
 }
 

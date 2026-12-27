@@ -70,6 +70,10 @@ type Service struct {
 	hints ItemHints
 	// ruleWakes: see WithRuleWakes.
 	ruleWakes func(context.Context, RuleWake) error
+	// actions: see WithWorkflowActions.
+	actions domain.WorkflowActions
+	// changes: see WithChangePublisher.
+	changes ChangePublisher
 }
 
 // lockItemAdvance serializes, within this daemon, the auto-advance decisions
@@ -178,6 +182,9 @@ type TransitionRequest struct {
 	// Caller is the authenticated caller as a principal, recorded with the
 	// transition. Internal callers leave it empty.
 	Caller Approver
+	// Actor is the authenticated caller for the merge policy and for other
+	// services. Without it nothing that needs a person is done.
+	Actor *ActionActor
 }
 
 // ApproveRequest holds all parameters for an approval decision.
@@ -210,6 +217,11 @@ type ApproveRequest struct {
 	Signature *domain.ApprovalSignature
 	// Approver is the caller as a principal, recorded with the approval.
 	Approver Approver
+	// Actor is as in TransitionRequest.
+	Actor *ActionActor
+	// FirstCommit, when set, is the full SHA that the approver allows to become
+	// the first commit of the default branch of a new, empty upstream repository.
+	FirstCommit string
 }
 
 // RejectRequest holds all parameters for a rejection decision.
@@ -334,6 +346,12 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 	}
 
+	if transitionHasAction(tmpl, tr.ID, "merge_pr") {
+		if _, err := s.checkMergePolicy(ctx, inst.ID, req.Actor); err != nil {
+			return nil, err
+		}
+	}
+
 	if transitionHasAction(tmpl, tr.ID, actionRequireReason) && strings.TrimSpace(req.Reason) == "" {
 		return nil, fmt.Errorf("%w: the transition %s requires a reason", domain.ErrValidation, cmp.Or(tr.Key, tr.ID))
 	}
@@ -435,7 +453,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 			return nil, err
 		}
 	}
-	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor, principal: req.Caller}); err != nil {
+	if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{skipWorkCheck: overridden, checks: checks, actor: actor, principal: req.Caller, caller: req.Actor}); err != nil {
 		return nil, err
 	}
 
@@ -681,7 +699,10 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 				// step change commits. On failure the approval stays
 				// recorded and the item stays at the gate; approving again
 				// retries the auto-advance.
-				ov := hookOverrides{actor: approver, principal: req.Approver}
+				ov := hookOverrides{actor: approver, principal: req.Approver, caller: req.Actor, firstCommit: req.FirstCommit}
+				if req.FirstCommit != "" && !transitionHasAction(tmpl, chosen.ID, "publish_branch") {
+					return nil, recordedBut("approval recorded but auto-advance blocked", fmt.Errorf("%w: first_commit is only for a step that publishes", domain.ErrValidation))
+				}
 				if transitionHasAction(tmpl, chosen.ID, domain.HookActionPromoteRelease) {
 					// Refuse what would stop the move before the release is live.
 					if err := CheckTimedWake(tmpl, w, chosen.ToStepID); err != nil {

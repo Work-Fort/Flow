@@ -21,14 +21,16 @@ import (
 
 // KnownCapabilities lists all valid Flow capability strings (excluding "*").
 var KnownCapabilities = map[string]struct{}{
-	"project:read":   {},
-	"project:write":  {},
-	"template:read":  {},
-	"template:write": {},
-	CapInstanceRead:  {},
-	"instance:write": {},
-	CapWorkItemRead:  {},
-	CapWorkItemWrite: {},
+	"project:read":          {},
+	"project:write":         {},
+	CapProjectProvision:     {},
+	CapProvisioningDelegate: {},
+	"template:read":         {},
+	"template:write":        {},
+	CapInstanceRead:         {},
+	"instance:write":        {},
+	CapWorkItemRead:         {},
+	CapWorkItemWrite:        {},
 	// Moving and changing existing work items. See Rule.gives: work_item:write
 	// includes it, except in a rule for some instances.
 	CapWorkItemTransition: {},
@@ -87,6 +89,15 @@ const (
 
 // CapVocabularyWrite allows creating, changing and deleting vocabularies.
 const CapVocabularyWrite = "vocabulary:write"
+
+// Capabilities for setting up projects across the services.
+const (
+	// CapProjectProvision allows a person to plan and run the setup of a project.
+	CapProjectProvision = "project:provision"
+	// CapProvisioningDelegate lets a service set up Flow's part of a project for
+	// a person that it names. Only a rule that names it gives it: "*" doesn't.
+	CapProvisioningDelegate = "provisioning:delegate"
+)
 
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
@@ -151,6 +162,10 @@ type Policy struct {
 	source     []byte
 	tests      []AssertionTest
 	testIssues issueList
+
+	// teams are the members of Hive's teams, by slug, or nil if they are not
+	// known. They are never part of the document.
+	teams map[string][]TeamMember
 }
 
 // setSource makes source, a document that Parse accepts, the one of p.
@@ -414,7 +429,7 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 	}
 
 	for _, rule := range p.Flow {
-		if rule.covers(capability, target, caller) && matchesPrincipal(rule.Principals, subject, username, groupSet) {
+		if rule.covers(capability, target, caller) && p.matchesPrincipal(rule.Principals, subject, username, groupSet) {
 			return true
 		}
 	}
@@ -476,7 +491,7 @@ func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, cap
 			r.Project = "*"
 		}
 		r.Instances = nil
-		one := Policy{Groups: p.Groups, Flow: []Rule{r}}
+		one := Policy{Groups: p.Groups, Flow: []Rule{r}, teams: p.teams}
 		if one.Can(subject, username, tokenGroups, capability, target, caller) {
 			return true
 		}
@@ -505,7 +520,7 @@ func (p *Policy) InstanceRules() *Policy {
 	if p == nil {
 		return nil
 	}
-	out := &Policy{Groups: p.Groups}
+	out := &Policy{Groups: p.Groups, teams: p.teams}
 	for _, r := range p.Flow {
 		if r.limited() {
 			out.Flow = append(out.Flow, r)
@@ -519,7 +534,7 @@ func (p *Policy) WithoutInstanceRules() *Policy {
 	if p == nil {
 		return nil
 	}
-	return &Policy{Groups: p.Groups, Flow: slices.DeleteFunc(slices.Clone(p.Flow), Rule.limited)}
+	return &Policy{Groups: p.Groups, Flow: slices.DeleteFunc(slices.Clone(p.Flow), Rule.limited), teams: p.teams}
 }
 
 // everyProject reports whether r is for all projects, and for operations that
@@ -553,7 +568,7 @@ func (r Rule) gives(want string) bool {
 		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
 	}
 	for _, c := range r.Capabilities {
-		if c == want || c == "*" && (r.everyProject() || !sharedByCapability[want].privileged) {
+		if c == want || c == "*" && want != CapProvisioningDelegate && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {
@@ -574,12 +589,15 @@ func (r Rule) gives(want string) bool {
 	return false
 }
 
-func matchesPrincipal(principals []string, subject, username string, groupSet map[string]struct{}) bool {
-	return slices.ContainsFunc(principals, func(entry string) bool { return matchesEntry(entry, subject, username, groupSet) })
+func (p *Policy) matchesPrincipal(principals []string, subject, username string, groupSet map[string]struct{}) bool {
+	return slices.ContainsFunc(principals, func(entry string) bool { return p.matchesEntry(entry, subject, username, groupSet) })
 }
 
 // matchesEntry is matchesPrincipal for one entry.
-func matchesEntry(entry, subject, username string, groupSet map[string]struct{}) bool {
+func (p *Policy) matchesEntry(entry, subject, username string, groupSet map[string]struct{}) bool {
+	if isTeam(entry) { // before the names: nobody can be called like a team
+		return p.inTeam(entry, subject, username)
+	}
 	switch kind, name := classify(entry); kind {
 	case entryAny:
 		return true

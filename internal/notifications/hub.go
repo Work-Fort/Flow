@@ -21,6 +21,10 @@ const subscriptionBuffer = 256
 // empty when an item's due time did, which matters to users with a due window.
 const KindRefresh = "refresh"
 
+// KindProvisioning marks progress of a run that sets up a project. It is never
+// stored.
+const KindProvisioning = "project_provisioning"
+
 // Hub fans new notification rows out to subscribers. It is safe for
 // concurrent use; the zero value is not: use NewHub.
 type Hub struct {

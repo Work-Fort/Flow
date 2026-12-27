@@ -453,6 +453,7 @@ func (p *OIDCProvider) Validate(ctx context.Context, rawJWT string) (Identity, e
 	groups := extractStringSlice(claims[p.cfg.GroupsClaim])
 
 	id := Identity{
+		Issuer:     tok.Issuer,
 		Subject:    tok.Subject,
 		Username:   username,
 		Name:       firstNonEmpty(name, username),

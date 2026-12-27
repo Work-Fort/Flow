@@ -218,7 +218,7 @@ func (e *policyEval) evaluator(ctx context.Context, snap policy.Snapshot, q *pol
 			return nil, err
 		}
 	}
-	return policy.NewEvaluator(pol, opts), nil
+	return policy.NewEvaluator(e.authz.withTeams(ctx, pol), opts), nil
 }
 
 // callerProjects is AuthzService.resolveCallerProject for many callers, with

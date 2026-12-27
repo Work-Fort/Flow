@@ -28,6 +28,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/publication"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
@@ -50,6 +51,9 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
+	// OIDCIssuer is the main issuer, whose names the policy uses. Empty without
+	// JWT sign-in: Flow then acts for nobody (AuthorizeProvisioningActor).
+	OIDCIssuer string
 	// ExternalNamespaces are those of the additional issuers OIDCValidator
 	// trusts.
 	ExternalNamespaces []flowauth.Namespace
@@ -76,6 +80,9 @@ type ServerConfig struct {
 	// agent pool and agent switches) instead of discovering it through
 	// Pylon. A broken Hive config fails server construction.
 	Hive svcclient.Config
+	// CombineAPI addresses Combine for setting up projects. Empty: plans show it
+	// as unavailable.
+	CombineAPI svcclient.Config
 	// DefaultNotifyChannel, when set, gets the notices for which no channel is
 	// configured, instead of one named after the repository or project.
 	DefaultNotifyChannel string
@@ -359,11 +366,18 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if chatAdapter != nil {
 		svc = svc.WithChat(chatAdapter)
 	}
+	var actions domain.WorkflowActions
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
 		if f, ok := cfg.Forges.Get("combine"); ok {
 			if r, ok := f.(domain.GateSubjectResolver); ok {
 				svc = svc.WithGateSubjectResolver(combineinfra.BundleReleaseKind, r)
+			}
+			if ad, ok := f.(interface {
+				WorkflowActions() domain.WorkflowActions
+			}); ok {
+				actions = ad.WorkflowActions()
+				svc = svc.WithWorkflowActions(actions)
 			}
 		}
 	}
@@ -439,6 +453,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
 	}
 	svc = svc.WithMedia(cfg.Media)
+	pub := publication.New(cfg.Store, actions, svc.TeamDirectory())
+	svc = svc.WithChangePublisher(pub)
 
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
@@ -446,6 +462,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
 		go svc.RunAutoStart(cfg.BackgroundCtx)
+		go pub.Run(cfg.BackgroundCtx, publicationInterval)
 	}
 	if cfg.Drains != nil {
 		cfg.Drains.Add(svc.WaitRules)
@@ -494,6 +511,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		})
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
+	authz.WithMainIssuer(cfg.OIDCIssuer)
 	authz.WithRequirePolicy(cfg.RequirePolicy)
 	authz.WithTeamDirectory(svc.TeamDirectory())
 	authz.WithKnownPrincipals(principals, cfg.ServicePrincipals)
@@ -599,10 +617,17 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz, pendingWakeCount(cfg.Store))
 	}
 	if notifyHub != nil {
-		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub)
+		part := NewFlowPart(cfg.Store, svc, authz)
+		registerFlowPartRoutes(mux, cfg.Store, authz, part)
+		engine := newProvisioningEngine(cfg, hiveReadConfig(cfg, pylonHiveURL), authz, part, notifyHub)
+		registerProvisioningRoutes(mux, engine)
+		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead)
+		if cfg.BackgroundCtx != nil {
+			go engine.Run(cfg.BackgroundCtx)
+		}
 	}
-
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
+	registerPublicationRoutes(mux, cfg.Store, authz, pub)
 	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,
@@ -682,6 +707,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		OIDCIssuer:              cfg.OIDCIssuer,
+		CombineAPI:              cfg.CombineAPI,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,

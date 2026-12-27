@@ -138,7 +138,7 @@ func (a admins) inGroup(group string, policies ...*Policy) bool {
 }
 
 // matchedBy reports whether r applies to an admin, with the groups of any of
-// the policies. Flow does not know who is in a team, so an admin may be.
+// the policies. Who is in a team changes in Hive, so an admin may be.
 func (a admins) matchedBy(r Rule, policies ...*Policy) bool {
 	return slices.ContainsFunc(r.Principals, func(entry string) bool {
 		switch kind, name := classify(entry); {

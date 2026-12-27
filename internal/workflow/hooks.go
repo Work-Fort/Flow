@@ -102,6 +102,10 @@ type hookOverrides struct {
 	actor string
 	// principal is the authenticated caller, recorded as who merged by merge_pr.
 	principal Approver
+	// caller is who takes the transition now, nil for an internal caller.
+	caller *ActionActor
+	// firstCommit: see ApproveRequest.FirstCommit.
+	firstCommit string
 	// release is what the approval that takes the transition is for. Only
 	// ApproveItem sets it, so promote_release fails on any other move.
 	release *approvedRelease
@@ -282,6 +286,16 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		adapterName = strings.TrimSpace(cfg.Adapter)
 	}
 
+	if h.Action == "publish_branch" || h.Action == "open_pr" {
+		if managed, err := s.hasPublicationPolicy(ctx, inst.ID); err != nil {
+			return fmt.Errorf("read the publication policy: %w", err)
+		} else if managed {
+			return s.publishReviewed(ctx, inst, cfg, h, item, ov)
+		} else if ov.firstCommit != "" {
+			return fmt.Errorf("%w: first_commit needs a publication policy", domain.ErrInvalidState)
+		}
+	}
+
 	switch h.Action {
 	case "publish_branch":
 		if adapterName == "git-forge" {
@@ -297,6 +311,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		upstreamBranch := firstNonEmpty(stringField(item.Fields, "upstream_branch"), branch)
 		if repo == "" || branch == "" {
 			return fmt.Errorf("publish_branch missing repo (%q) or branch (%q)", repo, branch)
+		}
+		if err := s.checkBranchPush(ctx, inst, item, upstreamBranch, ov.caller); err != nil {
+			return err
 		}
 		// After a rework with the pull request open, the published branch may
 		// replace only the head Flow knows (also after a rebase), or must
