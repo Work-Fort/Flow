@@ -15,6 +15,9 @@ import (
 	"github.com/Work-Fort/Flow/internal/provisioning"
 )
 
+// delegationContract names the delegated routes in the service manifest.
+const delegationContract = "workfort.common.v1.delegation"
+
 // delegatedRequest is a request of the routes below.
 type delegatedRequest interface {
 	proto.Message

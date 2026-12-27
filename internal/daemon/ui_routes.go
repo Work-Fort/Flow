@@ -73,6 +73,9 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		m.Capabilities = []string{sharedPolicyContract}
 		m.CapabilityBasePaths = map[string]string{sharedPolicyContract: sharedPolicyBasePath}
 	}
+	if authz != nil {
+		m.Capabilities = append(m.Capabilities, delegationContract)
+	}
 	encode := func() []byte {
 		body, err := wire.Marshal(m)
 		if err != nil {
