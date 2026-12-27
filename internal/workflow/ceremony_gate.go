@@ -59,3 +59,11 @@ func (s *Service) AdvanceCeremonyGate(ctx context.Context, workItemID, stepID st
 	}
 	return s.advanceApproved(ctx, gateAdvance{tmpl: tmpl, inst: inst, step: step, itemID: w.ID, req: req, subject: subject, subjectID: subject.ID})
 }
+
+// waitsForCeremony reports whether the step is a gate that only a READY ceremony
+// opens.
+func waitsForCeremony(tmpl *domain.WorkflowTemplate, stepID string) bool {
+	st := findStep(tmpl, stepID)
+	return st != nil && st.Type == domain.StepTypeGate && st.Approval != nil && st.Approval.Subject != nil &&
+		st.Approval.Subject.Kind == domain.GateKindCeremony
+}

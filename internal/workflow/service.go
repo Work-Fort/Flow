@@ -363,6 +363,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	// ApproveItem/RejectItem to satisfy the approval threshold first. Closing
 	// without publishing is the exception, with its own checks.
 	if closesWithoutPublishing(tmpl, tr.ID) {
+		if waitsForCeremony(tmpl, w.CurrentStepID) && !isTerminalStep(tmpl, tr.ToStepID) {
+			return nil, domain.ErrGateRequiresApproval
+		}
 		if err := s.authorizeClose(ctx, tmpl, inst, w, req); err != nil {
 			return nil, err
 		}
@@ -1170,6 +1173,10 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 			if tr, err = s.reworkMergeTransition(ctx, tmpl, w, ghCfg.CloseTransitionKey); err != nil {
 				return nil, false, err
 			}
+		}
+		if tr != nil && waitsForCeremony(tmpl, w.CurrentStepID) {
+			log.Warn("github pr merged, but the item waits for a hardware-key ceremony", "work_item", w.ID)
+			tr = nil
 		}
 		if tr != nil {
 			if err := s.runPreCommitHooks(ctx, tmpl, inst, w, tr.ID, hookOverrides{}); err != nil {
