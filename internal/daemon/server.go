@@ -454,6 +454,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	svc = svc.WithMedia(cfg.Media)
 	pub := publication.New(cfg.Store, actions, svc.TeamDirectory())
+	svc = svc.WithChangePublisher(pub)
 
 	if cfg.BackgroundCtx != nil {
 		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)

@@ -55,18 +55,8 @@ func New(store domain.Store, actions domain.WorkflowActions, teams domain.TeamDi
 	return &Service{store: store, actions: actions, teams: teams, kick: make(chan struct{}, 1)}
 }
 
-// Change is what somebody reviewed and wants to publish. Title and Body leave the
-// fort as they are: they never have internal links, logs or task context.
-type Change struct {
-	WorkItemID string
-	HeadSHA    string
-	HeadBranch string
-	Title      string
-	Body       string
-	// CreateDefaultBranch lets exactly HeadSHA become the first commit of the
-	// default branch of a new, empty repository.
-	CreateDefaultBranch bool
-}
+// Change is what somebody reviewed and wants to publish.
+type Change = workflow.PublicationChange
 
 var fullSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 

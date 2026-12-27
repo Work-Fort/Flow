@@ -72,6 +72,8 @@ type Service struct {
 	ruleWakes func(context.Context, RuleWake) error
 	// actions: see WithWorkflowActions.
 	actions domain.WorkflowActions
+	// changes: see WithChangePublisher.
+	changes ChangePublisher
 }
 
 // lockItemAdvance serializes, within this daemon, the auto-advance decisions

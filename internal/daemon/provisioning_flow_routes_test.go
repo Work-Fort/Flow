@@ -217,7 +217,8 @@ func TestProvisioningConcurrentReplay(t *testing.T) {
 }
 
 // TestProvisioningDelegation covers the vectors preview-context-on-mutation,
-// delegation-* and team-missing-in-directory.
+// delegation-caller-not-allowed, delegation-issuer-mismatch,
+// delegation-cross-team-project and team-missing-in-directory.
 func TestProvisioningDelegation(t *testing.T) {
 	onBothStores(t, func(t *testing.T, store domain.Store) {
 		f := newFlowPartFixture(t, store)
@@ -305,7 +306,7 @@ func TestProvisioningCleanup(t *testing.T) {
 }
 
 // TestProvisioningUseIsLasting checks that a change or a use keeps a resource,
-// also when it was undone.
+// also when it was undone (vector cleanup-emptied-is-still-used).
 func TestProvisioningUseIsLasting(t *testing.T) {
 	ctx := context.Background()
 	item := func(board string) *domain.WorkItem {

@@ -87,6 +87,7 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 	}
 }
 
+// Vector merge-policy-is-no-grant, on Flow's side.
 func TestMergePolicyIsNoGrant(t *testing.T) {
 	f := newCommitFixture(t)
 	if _, err := f.store.SetMergePolicy(t.Context(), f.item(t).InstanceID, 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY); err != nil {
@@ -100,6 +101,24 @@ func TestMergePolicyIsNoGrant(t *testing.T) {
 	})
 	if !errors.Is(err, domain.ErrPermissionDenied) || len(f.forge.merged) != 0 {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Vectors merge-policy-stale-revision and merge-grant-no-way-around-human-only,
+// on Flow's side: the policy of this moment counts, and a Lead with forge:merge
+// doesn't pass it.
+func TestMergePolicyChanges(t *testing.T) {
+	f, a := newCommitFixture(t), &fakeActions{}
+	f.svc.WithWorkflowActions(a)
+	id := f.item(t).InstanceID
+	for i, p := range []commonv1.MergePolicy{commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY} {
+		if _, err := f.store.SetMergePolicy(t.Context(), id, int64(i), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := f.mergeAs(leadActor, func(context.Context, string) error { return nil })
+	if !errors.Is(err, domain.ErrMergePolicyDenied) || len(f.forge.merged) != 0 || len(a.merges) != 0 {
+		t.Fatalf("err = %v, merged = %v, %v", err, f.forge.merged, a.merges)
 	}
 }
 
