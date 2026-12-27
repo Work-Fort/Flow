@@ -220,10 +220,15 @@ func TestWhoMayWithManyPrincipals(t *testing.T) {
 	for g := range 200 {
 		p.Flow = append(p.Flow, Rule{Project: "*", Principals: []string{fmt.Sprintf("group:team-%d", g)}, Capabilities: []string{CapWorkItemRead}})
 	}
+	// The race detector on a shared CI runner has taken more than 5 seconds.
+	budget := 5 * time.Second
+	if raceEnabled {
+		budget = 15 * time.Second
+	}
 	start := time.Now()
 	got := NewEvaluator(p, EvalOptions{People: people}).WhoMay(CapWorkItemRead, "")
-	if took := time.Since(start); len(got) != n || took > 5*time.Second {
-		t.Errorf("%d principals in %s", len(got), took)
+	if took := time.Since(start); len(got) != n || took > budget {
+		t.Errorf("%d principals in %s, want %d within %s", len(got), took, n, budget)
 	} else {
 		t.Logf("%d principals in %s", n, took)
 	}
