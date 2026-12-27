@@ -523,6 +523,11 @@ worker inspect <item>` shows them at the end (JSON `runs`, also in `GET /v1/item
 - `timeout` is a limit of Nexus, or Adjutant's own if the saved log ends with its timeout message. Adjutant has no exit
   code for it.
 - `MODEL` is only known if Flow chose it, by routing or by an agent provider.
+- JSON also has each run's `id`, and the `project_id` and `team_id` of the instance when the worker started. A later move
+  of the instance does not change them, and runs from before this was recorded don't have them.
+- The ID is allocated before the worker starts, and the worker gets it as `FLOW_WORKER_RUN_ID`. It stays the same while
+  Flow tries to deliver the same start, also after a restart of Flow. Rework, `flow items worker restart` and a start after a
+  crash each get a new one. The `worker_spawned` audit event has it as `worker_run_id`.
 - Runs from before the upgrade are read once from the audit events that still exist. Their hand-in time is that of the
   worker's removal, a few seconds late.
 

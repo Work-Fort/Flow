@@ -440,6 +440,7 @@ func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeard
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
+	spec.RunID = newWorkerRunID()
 	token := s.putStart(spec)
 	s.runWorkerOp(spec.WorkItemID, func(ctx context.Context) {
 		defer s.forgetStart(ctx, spec.WorkItemID, token)
@@ -505,7 +506,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 	now := w.now().UTC()
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
-		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
+		Token: rand.Text(), RunID: spec.RunID, QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 		ExcludedCandidates: spec.ExcludedCandidates, ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
@@ -817,6 +818,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		WorkItemID:      item.ID,
 		InstanceID:      item.InstanceID,
 		ProjectID:       inst.ProjectID,
+		TeamID:          inst.TeamID,
 		MasterDrive:     master,
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
@@ -921,8 +923,10 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle, adopted bool) {
 	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node, "adopted", adopted)
 	s.recordWorkerAttempt(ctx, spec, h)
+	run, open := s.spawnedRun(ctx, spec, h, adopted)
 	payload := map[string]any{
-		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
+		"worker_run_id": run.ID,
+		"work_item_id":  spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
 	}
 	if adopted {
@@ -946,7 +950,10 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	}
 	maps.Copy(payload, routingAudit(spec))
 	ev := s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
-	s.recordRun(ctx, spec, h, ev, adopted)
+	if !open {
+		run.SpawnedAt = ev.OccurredAt
+		s.recordRun(ctx, run)
+	}
 	s.recordImplicitShare(ctx, inst, spec)
 	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }

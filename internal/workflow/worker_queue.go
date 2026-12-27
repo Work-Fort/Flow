@@ -175,10 +175,11 @@ func (s *Service) enqueueSpawn(ctx context.Context, inst *domain.WorkflowInstanc
 }
 
 // putQueuedSpawn stores a queued start. The caller reports it with spawnQueued.
+// It keeps the run ID of a start that has one, and is a new run otherwise.
 func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, cause error) (*domain.QueuedSpawn, error) {
 	now := s.workers.now().UTC()
 	q := &domain.QueuedSpawn{
-		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(),
+		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, Token: rand.Text(), RunID: cmp.Or(spec.RunID, newWorkerRunID()),
 		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 		ExcludedCandidates: quotaExcluded(spec), ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
@@ -713,7 +714,15 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		}
 	}
 
+	if q.RunID == "" { // stored by an older version
+		q.RunID = newWorkerRunID()
+		if err := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); err != nil {
+			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", err)
+			return spawnDropped // still stored; tried again on the next pass
+		}
+	}
 	base := s.workerSpec(cfg, inst, item, nil)
+	base.RunID = q.RunID
 	if q.KeepWorkspace {
 		base.KeepWorkspace = true
 		if base.WorkspaceNode, err = s.lastWorkerNode(ctx, q); err != nil {

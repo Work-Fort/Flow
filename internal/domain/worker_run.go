@@ -29,12 +29,19 @@ const (
 // WorkerRun is one started worker of a work item. Unlike the audit events it is
 // kept for as long as the item.
 type WorkerRun struct {
-	// ID is the ID of the run's worker_spawned audit event.
-	ID         string    `json:"id"`
-	WorkItemID string    `json:"work_item_id"`
-	InstanceID string    `json:"instance_id"`
-	VMID       string    `json:"vm_id,omitempty"`
-	SpawnedAt  time.Time `json:"spawned_at"`
+	// ID is allocated before the worker starts, which gets it as
+	// FLOW_WORKER_RUN_ID. Runs from before migration 072 have the ID of their
+	// worker_spawned audit event.
+	ID         string `json:"id"`
+	WorkItemID string `json:"work_item_id"`
+	InstanceID string `json:"instance_id"`
+	// ProjectID and TeamID are those of the instance when the worker started;
+	// a later move of the instance does not change them. Empty in runs from
+	// before migration 072.
+	ProjectID string    `json:"project_id,omitempty"`
+	TeamID    string    `json:"team_id,omitempty"`
+	VMID      string    `json:"vm_id,omitempty"`
+	SpawnedAt time.Time `json:"spawned_at"`
 	// Model is empty if Flow does not choose the worker's model.
 	Model string `json:"model,omitempty"`
 	WorkerRunEnd

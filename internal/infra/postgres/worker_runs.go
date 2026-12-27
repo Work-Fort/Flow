@@ -21,9 +21,9 @@ func (s *Store) AddWorkerRun(ctx context.Context, r *domain.WorkerRun) error {
 		return fmt.Errorf("end earlier worker run: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO worker_runs (id, work_item_id, instance_id, vm_id, spawned_at, model, outcome)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		r.ID, r.WorkItemID, r.InstanceID, r.VMID, at, r.Model, string(domain.WorkerRunRunning)); err != nil {
+		INSERT INTO worker_runs (id, work_item_id, instance_id, project_id, team_id, vm_id, spawned_at, model, outcome)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		r.ID, r.WorkItemID, r.InstanceID, r.ProjectID, r.TeamID, r.VMID, at, r.Model, string(domain.WorkerRunRunning)); err != nil {
 		return fmt.Errorf("add worker run: %w", err)
 	}
 	return tx.Commit()
@@ -45,7 +45,7 @@ func (s *Store) EndWorkerRun(ctx context.Context, workItemID string, end domain.
 
 func (s *Store) ListWorkerRuns(ctx context.Context, workItemID string) ([]*domain.WorkerRun, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, work_item_id, instance_id, vm_id, spawned_at, model, outcome, ended_at, ended_by, transition_id, exit_code, reason
+		SELECT id, work_item_id, instance_id, project_id, team_id, vm_id, spawned_at, model, outcome, ended_at, ended_by, transition_id, exit_code, reason
 		FROM worker_runs WHERE work_item_id = $1 ORDER BY spawned_at, id`, workItemID)
 	if err != nil {
 		return nil, fmt.Errorf("list worker runs: %w", err)
@@ -55,7 +55,7 @@ func (s *Store) ListWorkerRuns(ctx context.Context, workItemID string) ([]*domai
 	for rows.Next() {
 		var r domain.WorkerRun
 		var ended sql.NullTime
-		if err := rows.Scan(&r.ID, &r.WorkItemID, &r.InstanceID, &r.VMID, &r.SpawnedAt, &r.Model, &r.Outcome, &ended, &r.EndedBy, &r.TransitionID, &r.ExitCode, &r.Reason); err != nil {
+		if err := rows.Scan(&r.ID, &r.WorkItemID, &r.InstanceID, &r.ProjectID, &r.TeamID, &r.VMID, &r.SpawnedAt, &r.Model, &r.Outcome, &ended, &r.EndedBy, &r.TransitionID, &r.ExitCode, &r.Reason); err != nil {
 			return nil, fmt.Errorf("scan worker run: %w", err)
 		}
 		r.SpawnedAt = r.SpawnedAt.UTC()

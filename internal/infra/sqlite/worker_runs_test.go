@@ -21,3 +21,15 @@ func TestMigration061_WorkerRuns(t *testing.T) {
 	defer db.Close()
 	storetest.RunWorkerRunMigration(t, db, func(t *testing.T) domain.Store { return openSQLite(t, path) })
 }
+
+func TestWorkerRunAttribution(t *testing.T) { storetest.RunWorkerRunAttribution(t, openTestStore) }
+
+func TestMigration072_WorkerRunAttribution(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flow.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunWorkerRunAttributionMigration(t, db, func(t *testing.T) domain.Store { return openSQLite(t, path) })
+}

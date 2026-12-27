@@ -2,34 +2,66 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
 
 	"github.com/charmbracelet/log"
+	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// recordRun stores the run of a worker that has started; spawned is its audit
-// event. An adopted worker whose run is still open goes on with that one.
-func (s *Service) recordRun(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, spawned domain.AuditEvent, adopted bool) {
-	ctx = context.WithoutCancel(ctx)
-	if adopted && h.VMID != "" {
-		runs, err := s.store.ListWorkerRuns(ctx, spec.WorkItemID)
+// EnvWorkerRunID is the worker env variable that holds the ID of the worker's run
+// (domain.WorkerRun.ID). Flow sets it on every start, over any configured value.
+const EnvWorkerRunID = "FLOW_WORKER_RUN_ID"
+
+// newWorkerRunID mints the ID of a worker run.
+func newWorkerRunID() string {
+	return "run_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+}
+
+// canonicalTeam returns the Hive ID of the team that spec's worker is for, which
+// the instance may name by its slug. If Hive cannot tell, it is what the
+// instance has: a worker start does not depend on it.
+func (s *Service) canonicalTeam(ctx context.Context, spec domain.WorkerSpec) string {
+	if spec.TeamID == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, teamLookupTimeout)
+	defer cancel()
+	id, err := HiveTeamID(ctx, s.teamDirectory, spec.TeamID)
+	if err != nil {
+		log.Warn("team of the worker run not resolved; recording it as the instance has it", "work_item", spec.WorkItemID, "team", spec.TeamID, "err", err)
+		return spec.TeamID
+	}
+	return id
+}
+
+// spawnedRun returns the run of a worker that has started. open means that it is
+// stored already: an adopted worker whose run is still open goes on with that one.
+func (s *Service) spawnedRun(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, adopted bool) (run *domain.WorkerRun, open bool) {
+	if adopted {
+		runs, err := s.store.ListWorkerRuns(context.WithoutCancel(ctx), spec.WorkItemID)
 		if err != nil {
 			log.Warn("worker runs not read", "work_item", spec.WorkItemID, "err", err)
 		}
-		if n := len(runs); n > 0 && runs[n-1].EndedAt == nil && runs[n-1].VMID == h.VMID {
-			return
+		if n := len(runs); n > 0 && runs[n-1].EndedAt == nil &&
+			(runs[n-1].ID == spec.RunID || h.VMID != "" && runs[n-1].VMID == h.VMID) {
+			return runs[n-1], true
 		}
 	}
-	r := &domain.WorkerRun{
-		ID: spawned.ID, WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, VMID: h.VMID,
-		SpawnedAt: spawned.OccurredAt, Model: workerModel(spec),
-	}
-	if err := s.store.AddWorkerRun(ctx, r); err != nil {
-		log.Warn("worker run not recorded", "work_item", spec.WorkItemID, "err", err)
+	return &domain.WorkerRun{
+		ID: cmp.Or(spec.RunID, newWorkerRunID()), WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID,
+		ProjectID: spec.ProjectID, TeamID: spec.TeamID, VMID: h.VMID, Model: workerModel(spec),
+	}, false
+}
+
+// recordRun stores the run of a worker that has started.
+func (s *Service) recordRun(ctx context.Context, r *domain.WorkerRun) {
+	if err := s.store.AddWorkerRun(context.WithoutCancel(ctx), r); err != nil {
+		log.Warn("worker run not recorded", "work_item", r.WorkItemID, "run", r.ID, "err", err)
 	}
 }
 

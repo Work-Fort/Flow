@@ -204,6 +204,7 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 // copyRequest copies to spec what a start was asked for, beyond what follows
 // from the work item and its instance.
 func copyRequest(spec *domain.WorkerSpec, from domain.WorkerSpec) {
+	spec.RunID = from.RunID
 	spec.KeepWorkspace, spec.WorkspaceNode = from.KeepWorkspace, from.WorkspaceNode
 	spec.ExcludedCandidates, spec.ReadmittedCandidates, spec.SignInShares = from.ExcludedCandidates, from.ReadmittedCandidates, from.SignInShares
 }
@@ -270,6 +271,10 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (dom
 	if err != nil {
 		return domain.WorkerHandle{}, spec, err
 	}
+	if spec.RunID == "" {
+		spec.RunID = newWorkerRunID()
+	}
+	spec.TeamID = s.canonicalTeam(ctx, spec)
 	spec = withSpawnAttempt(spec)
 	started, attempt := false, spec.SpawnAttemptID
 	spec.BeforeStart = func(ctx context.Context) {
@@ -278,6 +283,8 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (dom
 	}
 	spec, trace := s.beginTrace(ctx, spec)
 	h, used, err := s.launchTraced(ctx, spec, trace)
+	// A choice was built from the instance as it was read later.
+	used.RunID, used.ProjectID, used.TeamID = spec.RunID, spec.ProjectID, spec.TeamID
 	if !started {
 		used.SpawnAttemptID = "" // no worker got it; see recordWorkerAttempt
 	}

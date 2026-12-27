@@ -557,6 +557,9 @@ type RuntimeDriver interface {
 // (MasterDrive) and a private clone of the repo secrets drive (SecretsDrive).
 type WorkerSpec struct {
 	WorkItemID string
+	// RunID is the ID of the worker's run (WorkerRun.ID, FLOW_WORKER_RUN_ID),
+	// allocated before the first try to start it; see QueuedSpawn.RunID.
+	RunID string
 	// SpawnAttemptID is the opaque attempt of this spawn, new on every VM
 	// create (FLOW_SPAWN_ATTEMPT_ID).
 	SpawnAttemptID string
@@ -570,6 +573,9 @@ type WorkerSpec struct {
 	InstanceID     string
 	// ProjectID is the project the worker is for.
 	ProjectID string
+	// TeamID is the team the worker is for: Hive's ID once it is launched, if
+	// Hive could tell.
+	TeamID string
 	// Resources says which shares and drives the worker may use. The Nexus
 	// launcher checks Shares, MasterDrive and SecretsDrive against it before it
 	// creates anything, and refuses all of them if it is nil.

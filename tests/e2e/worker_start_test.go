@@ -3,8 +3,10 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,8 @@ const (
 	holdReply  = "reply"  // after it is started, before Flow hears of it
 )
 
+var workerRunRe = regexp.MustCompile(`FLOW_WORKER_RUN_ID\W+(run_[0-9a-f]+)`)
+
 // statefulNexus is a fake Nexus that keeps its VMs and drives. While hold is
 // set, the matching request blocks until release is closed and then fails.
 type statefulNexus struct {
@@ -27,6 +31,7 @@ type statefulNexus struct {
 	vms     map[string]string // name -> state
 	drives  map[string]bool
 	created int
+	runIDs  []string // FLOW_WORKER_RUN_ID of each VM create, also of a held one
 	hold    string
 	held    chan struct{} // closed once a request is held
 	release chan struct{}
@@ -77,7 +82,13 @@ func (n *statefulNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusCreated, `{"id":"`+b.Name+`"}`)
 	case r.Method == http.MethodPost && path == "/v1/vms":
 		var b struct{ Name string }
-		_ = json.NewDecoder(r.Body).Decode(&b)
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &b)
+		id := ""
+		if m := workerRunRe.FindSubmatch(body); m != nil {
+			id = string(m[1])
+		}
+		n.runIDs = append(n.runIDs, id)
 		if n.hold == holdCreate {
 			n.wait(holdCreate)
 			http.Error(w, "gone", http.StatusServiceUnavailable)
@@ -201,6 +212,10 @@ func (e *workerStartEnv) workerState(t *testing.T) string {
 type workerInfo struct {
 	State           string `json:"state"`
 	PendingTeardown bool   `json:"pending_teardown"`
+	Runs            []struct {
+		ID     string `json:"id"`
+		TeamID string `json:"team_id"`
+	} `json:"runs"`
 }
 
 func (e *workerStartEnv) worker(t *testing.T) workerInfo {
@@ -260,6 +275,19 @@ func TestWorkerStart_SurvivesFlowRestart(t *testing.T) {
 			}
 			if len(vms) != 1 || running != 1 || drives != 2 || created != tc.created {
 				t.Fatalf("nexus: vms=%v drives=%d created=%d; want one running VM, 2 drives, %d created", vms, drives, created, tc.created)
+			}
+
+			// Every try, before and after the restart, is the same run.
+			runs := e.worker(t).Runs
+			if len(runs) != 1 || runs[0].ID == "" || runs[0].TeamID != "team-eng" {
+				t.Fatalf("runs = %+v, want one of team-eng", runs)
+			}
+			e.nexus.mu.Lock()
+			defer e.nexus.mu.Unlock()
+			for _, id := range e.nexus.runIDs {
+				if id != runs[0].ID {
+					t.Errorf("VMs were created with run IDs %q, want %s", e.nexus.runIDs, runs[0].ID)
+				}
 			}
 		})
 	}

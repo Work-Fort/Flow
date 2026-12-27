@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,4 +182,79 @@ func RunWorkerRunMigration(t *testing.T, db *sql.DB, open func(t *testing.T) dom
 		t.Fatal(err)
 	}
 	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_02 wi_2 ins vm= model= 2..60 handed_in by= trn= exit=- reason=")
+}
+
+// RunWorkerRunAttribution checks that a run keeps the project and team it was
+// stored with, and a requested start its run ID.
+func RunWorkerRunAttribution(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), t.Context()
+	seedWorkerRuns(t, s)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := s.AddWorkerRun(ctx, &domain.WorkerRun{ID: "run_1", WorkItemID: "wi_1", InstanceID: "ins", ProjectID: "prj", TeamID: "t", SpawnedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := s.GetInstance(ctx, "ins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Move = &domain.InstanceMove{FromTeamID: "t", TeamID: "t2"}
+	if err := s.UpdateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndWorkerRun(ctx, "wi_1", domain.WorkerRunEnd{Outcome: domain.WorkerRunHandedIn, EndedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := s.ListWorkerRuns(ctx, "wi_1"); err != nil || len(runs) != 1 || runs[0].ProjectID != "prj" || runs[0].TeamID != "t" {
+		t.Errorf("runs = %+v, %v; want prj and t", runs, err)
+	}
+
+	q := &domain.QueuedSpawn{WorkItemID: "wi_1", InstanceID: "ins", Token: "t1", RunID: "run_2", QueuedAt: now, NextRetryAt: now}
+	check := func(want string) {
+		t.Helper()
+		got, err := s.GetQueuedSpawn(ctx, "wi_1")
+		list, lerr := s.ListQueuedSpawns(ctx)
+		if err != nil || lerr != nil || len(list) != 1 || got.RunID != want || list[0].RunID != want {
+			t.Errorf("start = %+v, %v; list %v, %v; want run %s", got, err, list, lerr, want)
+		}
+	}
+	for _, id := range []string{"run_2", "run_3"} { // the second replaces the first
+		q.RunID = id
+		if err := s.PutQueuedSpawn(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		check(id)
+	}
+	q.RunID = "run_4"
+	if err := s.UpdateQueuedSpawn(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	check("run_4")
+}
+
+// RunWorkerRunAttributionMigration takes migration 072 back with the down part of
+// its own file and applies it again: runs survive both, without an attribution.
+func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	s := open(t)
+	seedWorkerRuns(t, s)
+	if err := s.AddWorkerRun(t.Context(), &domain.WorkerRun{ID: "run_1", WorkItemID: "wi_1", InstanceID: "ins", ProjectID: "prj", TeamID: "t", SpawnedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("migrations/072_worker_run_attribution.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, down, ok := strings.Cut(string(file), "-- +goose Down")
+	if !ok {
+		t.Fatal("migration 072 has no down part")
+	}
+	if _, err := db.Exec(down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`SELECT project_id FROM worker_runs`); err == nil {
+		t.Error("the down migration left worker_runs.project_id")
+	}
+	s = open(t)
+	if runs, err := s.ListWorkerRuns(t.Context(), "wi_1"); err != nil || len(runs) != 1 || runs[0].ID != "run_1" || runs[0].ProjectID+runs[0].TeamID != "" {
+		t.Errorf("runs = %+v, %v; want run_1 without a project and team", runs, err)
+	}
 }
