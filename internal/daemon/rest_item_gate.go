@@ -18,7 +18,7 @@ import (
 
 // approveRequest is the caller's approval of an item. named is the approver the
 // client named, if any (see namedActor).
-func approveRequest(ctx context.Context, svc *workflow.Service, itemID, named string) workflow.ApproveRequest {
+func approveRequest(ctx context.Context, svc *workflow.Service, authz *AuthzService, itemID, named string) workflow.ApproveRequest {
 	return workflow.ApproveRequest{
 		WorkItemID: itemID,
 		AgentID:    namedActor(ctx, named),
@@ -26,7 +26,7 @@ func approveRequest(ctx context.Context, svc *workflow.Service, itemID, named st
 		AuthMethod: callerAuthMethod(ctx),
 		Groups:     callerGroups(ctx),
 		Approver:   approverOf(ctx, svc),
-		Actor:      actionActor(ctx, true),
+		Actor:      actionActor(ctx, authz, true),
 	}
 }
 
@@ -87,7 +87,7 @@ func registerItemGateRoute(api huma.API, svc *workflow.Service, authz *AuthzServ
 		if err := requireAuthz(ctx, authz, "work_item:read", project); err != nil {
 			return nil, err
 		}
-		may, err := svc.GateDecisions(ctx, input.ID, approveRequest(ctx, svc, input.ID, ""), rejectRequest(ctx, svc, input.ID, ""))
+		may, err := svc.GateDecisions(ctx, input.ID, approveRequest(ctx, svc, authz, input.ID, ""), rejectRequest(ctx, svc, input.ID, ""))
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}

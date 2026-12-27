@@ -60,7 +60,7 @@ func (t *policyTeams) read(ctx context.Context, dir domain.TeamDirectory) map[st
 		}
 		seen[team.Slug] = true
 		for _, m := range team.Members {
-			members[team.Slug] = append(members[team.Slug], policy.TeamMember{Principal: m.Principal, Username: m.Username})
+			members[team.Slug] = append(members[team.Slug], policy.TeamMember{Kind: m.Kind, Principal: m.Principal, Username: m.Username})
 		}
 	}
 	t.members, t.until = members, time.Now().Add(teamsKept)
@@ -81,5 +81,17 @@ func (a *AuthzService) policyFor(ctx context.Context, pol *policy.Policy, id flo
 	if id.External {
 		return pol
 	}
-	return a.withTeams(ctx, pol)
+	return a.withTeams(ctx, pol).ForKind(principalKind(id))
+}
+
+// principalKind is what id's credential proves about them: "user", "agent", or
+// empty if it leaves that open, as an API key does that isn't made for an agent.
+func principalKind(id flowauth.Identity) string {
+	switch {
+	case id.Agent, hasAgentCredential(id):
+		return "agent"
+	case id.AuthMethod == "oidc":
+		return "user"
+	}
+	return ""
 }

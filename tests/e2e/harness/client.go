@@ -155,3 +155,9 @@ func (c *Client) PatchJSON(path string, body, out any) (int, []byte, error) {
 func (c *Client) DeleteJSON(path string) (int, []byte, error) {
 	return c.Do(http.MethodDelete, path, nil, nil)
 }
+
+// NewClientHTTP returns a Client that sends its requests with hc and without an
+// Authorization header, for example one with a client certificate.
+func NewClientHTTP(baseURL string, hc *http.Client) *Client {
+	return &Client{baseURL: baseURL, http: hc}
+}

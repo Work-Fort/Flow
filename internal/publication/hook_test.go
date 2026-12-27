@@ -173,7 +173,10 @@ func TestGateForAgents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, svc, _ := gateEnv(t, tc.mode, tc.role)
 			e.allowGate(tc.mode)
-			_, err := approve(svc, &lead, tc.agent)
+			e.dir.leads = []string{tc.agent}
+			agent := lead
+			agent.Subject = tc.agent
+			_, err := approve(svc, &agent, tc.agent)
 			if (err == nil) != tc.want || (len(e.c.pushes) == 1) != tc.want {
 				t.Errorf("err = %v, pushes = %v", err, e.c.pushes)
 			}

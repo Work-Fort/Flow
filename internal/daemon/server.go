@@ -230,6 +230,7 @@ func (l *storeKeyLookup) LookupKeyByHash(ctx context.Context, keyHash string) (*
 			Groups:    k.Groups,
 			ExpiresAt: k.ExpiresAt,
 			RevokedAt: k.RevokedAt,
+			Agent:     k.Agent,
 		}, nil
 	} else if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return nil, err

@@ -166,6 +166,8 @@ type Policy struct {
 	// teams are the members of Hive's teams, by slug, or nil if they are not
 	// known. They are never part of the document.
 	teams map[string][]TeamMember
+	// callerKind is set by ForKind.
+	callerKind string
 }
 
 // setSource makes source, a document that Parse accepts, the one of p.

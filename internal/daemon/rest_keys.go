@@ -89,6 +89,7 @@ func registerKeyRoutes(api huma.API, store domain.APIKeyStore, authz *AuthzServi
 			ExpiresAt: expiresAt,
 			CreatedAt: time.Now().UTC(),
 		}
+		k.Agent = authz.keyForAgent(ctx, k.Principal)
 		if err := store.CreateAPIKey(ctx, k); err != nil {
 			return nil, mapDomainErr(err)
 		}

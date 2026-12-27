@@ -25,6 +25,8 @@ type ScopedKeyRecord struct {
 	Groups    []string
 	ExpiresAt *time.Time
 	RevokedAt *time.Time
+	// Agent reports that the key was made for the Hive agent Principal.
+	Agent bool
 }
 
 // ScopedKeyLookup resolves a SHA-256 key hash to an active key or bot identity.
@@ -121,6 +123,7 @@ func (v *ScopedKeyValidator) Validate(ctx context.Context, token string) (Identi
 		Project:    rec.Project,
 		Groups:     append([]string(nil), rec.Groups...),
 		AuthMethod: "key",
+		AgentKey:   rec.Agent,
 		External:   slices.ContainsFunc(v.external, func(n Namespace) bool { return n.OwnsName(rec.Principal) }),
 	}, nil
 }

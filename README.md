@@ -1880,8 +1880,14 @@ later. An agent that isn't a Lead of this project gets 403 `not_project_lead`; w
 
 With a policy, everything on GitHub goes through Combine as whoever acts, the Lead included:
 
-- `trn_df_merge` merges as the caller, if the merge policy lets them. Rules, jobs, and callers without an identity from
-  the sign-in service (an API key or a client certificate) can't publish or merge.
+- `trn_df_merge` merges as the caller, if the merge policy lets them. Combine only learns about people who sign in
+  directly, and about agents with their own credential: a client certificate with the Hive agent ID as its name, or an
+  API key made for the agent. Rules, jobs, services, other API keys and an agent's sign-in token can't publish or merge
+  (`403`, code `missing_right`).
+- An API key for a project acts only in instances of that project. Elsewhere Flow answers `403` with the code
+  `credential_restricted` and doesn't call Combine.
+- Combine must know the issuer for agents, `urn:workfort:hive:agents` (Proto v0.105.0). An older one refuses agents, and
+  Flow doesn't try again as somebody else.
 - `update-pr` sends only `pr_title` and `pr_body`.
 - A new, empty repository on GitHub gets its default branch from one approved commit:
   `flow approve <item-id> --first-commit <sha>` at the publish gate (REST: `first_commit`). It must be the commit that
@@ -2616,6 +2622,10 @@ callers may only create the first key of a new identity without rights: no key (
 in Hive's directory, not a configured service, and neither it nor the key's groups named in the policy. Rules for `*` do
 not count. While Hive cannot be reached, they cannot create keys.
 
+A new key is an agent's if its principal is exactly the ID of an agent in Hive, and no person has that name. Only such a
+key can publish and merge as the agent. Keys from before this version, and keys made while Hive did not answer, are not
+marked: create a new one. `flow admin key create --agent` marks a key without asking Hive.
+
 **Protected templates and instances.** `protected: true` on a template or instance lets only `policy:super_admin` change
 or delete it: its gates, transitions, configs and rules, moves, and `flow config apply` too. Setting and clearing the
 mark needs `policy:super_admin` as well. Use it for gates that release code or grant access. Work items move as before.
@@ -2708,9 +2718,9 @@ flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | i
 
 A rule's principal is a subject or username, `group:<name>`, `team:<slug>`, `*` (everyone), or a prefix such as
 `local-worker-*`. `team:<slug>` is a Hive team: Flow reads its members from Hive's directory (`team:read`) and keeps them
-for 15 seconds. While Hive does not answer, or if two teams have the slug, the rule matches nobody. A group of a sign-in
-token, and a person of an additional issuer, never counts as a team or member. Changing the policy itself still needs
-`policy:super_admin` or `policy:operate` from another kind of principal.
+for 15 seconds. A person never counts as an agent of the team with the same name, nor an agent as a person. While Hive
+does not answer, or if two teams have the slug, the rule matches nobody. A group of a sign-in token, and a person of an
+additional issuer, never counts as a team or member. Changing the policy itself still needs `policy:super_admin` or `policy:operate` from another kind of principal.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs

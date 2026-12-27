@@ -106,6 +106,10 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	} else if err := cfg.Namespace.validate(); err != nil {
 		return nil, fmt.Errorf("oidc issuer %s: %w", cfg.Issuer, err)
 	}
+	// The verifier accepts only tokens of cfg.Issuer, so this refuses every one.
+	if strings.EqualFold(strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/"), AgentIssuer) {
+		return nil, fmt.Errorf("%s stands for the agents of Hive and can't be an oidc issuer", AgentIssuer)
+	}
 	cfg.JWKSURL = strings.TrimSpace(cfg.JWKSURL)
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"

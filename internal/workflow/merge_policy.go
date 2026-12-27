@@ -14,6 +14,7 @@ import (
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"google.golang.org/protobuf/proto"
 
+	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 )
@@ -21,13 +22,47 @@ import (
 // ActionActor is the authenticated caller who takes a step now, as other services
 // know them. Internal callers (rules, background jobs) have none.
 type ActionActor struct {
+	// Issuer and Subject are iss and sub of a person's token, or
+	// flowauth.AgentIssuer and the Hive agent ID.
 	Issuer  string
 	Subject string
 	// Person is set only for a person who is signed in directly.
 	Person bool
+	// Check, if set, says why the caller can't act in an instance through
+	// another service: Flow doesn't know who they are, or a restriction of
+	// their credential would be lost.
+	Check func(ctx context.Context, inst *domain.WorkflowInstance) error
 }
 
-func (a *ActionActor) kind() commonv1.ActingPrincipalKind {
+// CheckPrincipal checks that kind, issuer and subject name a person or an agent
+// as WorkflowActionContext wants it.
+func CheckPrincipal(kind commonv1.ActingPrincipalKind, issuer, subject string) error {
+	ok := false
+	switch kind {
+	case commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN:
+		ok = issuer != "" && issuer != flowauth.AgentIssuer
+	case commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT:
+		ok = issuer == flowauth.AgentIssuer
+	}
+	if !ok || subject == "" {
+		return fmt.Errorf("%w: other services only know people by their sign-in and agents by their Hive agent ID", domain.ErrMissingRight)
+	}
+	return nil
+}
+
+// Verify checks that a may act in inst through another service. Call it before
+// every such action.
+func (a *ActionActor) Verify(ctx context.Context, inst *domain.WorkflowInstance) error {
+	if a.Check != nil {
+		if err := a.Check(ctx, inst); err != nil {
+			return err
+		}
+	}
+	return CheckPrincipal(a.Kind(), a.Issuer, a.Subject)
+}
+
+// Kind is what a is for other services.
+func (a *ActionActor) Kind() commonv1.ActingPrincipalKind {
 	if a.Person {
 		return commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
 	}
@@ -41,9 +76,10 @@ func (s *Service) WithWorkflowActions(a domain.WorkflowActions) *Service {
 	return s
 }
 
-// checkMergePolicy applies the merge policy of an instance to actor. It is only
-// ever a ceiling: the usual rights are checked elsewhere. An agent has to be a
-// Lead of the project now. It returns nil, nil without a policy.
+// checkMergePolicy applies the merge policy of an instance to actor, and checks
+// that actor can merge through Combine. It is only ever a ceiling: the usual
+// rights are checked elsewhere. An agent has to be a Lead of the project now. It
+// returns nil, nil without a policy.
 func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowInstance, actor *ActionActor) (*flowv1.InstanceMergePolicy, error) {
 	p, err := s.store.GetMergePolicy(ctx, inst.ID)
 	if err != nil || p == nil {
@@ -51,14 +87,19 @@ func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowIns
 	}
 	switch p.GetMergePolicy() {
 	case commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES:
-		if actor != nil && !actor.Person {
-			if err := CheckProjectLead(ctx, s.store, s.teamDirectory, inst, actor.Subject); err != nil {
+		if actor != nil { // mergeAsActor refuses nobody
+			if err := actor.Verify(ctx, inst); err != nil {
 				return nil, err
+			}
+			if !actor.Person {
+				if err := CheckProjectLead(ctx, s.store, s.teamDirectory, inst, actor.Subject); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return p, nil
 	case commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY:
-		if actor != nil && actor.Person && actor.Issuer != "" && actor.Subject != "" {
+		if actor != nil && actor.Person && actor.Verify(ctx, inst) == nil {
 			return p, nil
 		}
 		return nil, fmt.Errorf("%w: only a person who is signed in directly may merge here", domain.ErrMergePolicyDenied)
@@ -106,10 +147,13 @@ type actorMerge struct {
 // own policy for the repository, the actor's rights and the exact head once more.
 // Flow's own rights are never used in their place, so a merge without a known
 // actor is refused. A retry has the same key, so a merge whose answer was lost
-// isn't done twice.
+// isn't done twice. A refusal is final: it never merges as somebody else instead.
 func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.MergePullRequestResult, error) {
-	if m.actor == nil || m.actor.Issuer == "" || m.actor.Subject == "" {
-		return nil, fmt.Errorf("%w: Combine has to know who merges, and this caller has no identity with an issuer. Sign in with a token", domain.ErrMergePolicyDenied)
+	if m.actor == nil {
+		return nil, fmt.Errorf("%w: Combine has to know who merges, and nobody is signed in", domain.ErrMergePolicyDenied)
+	}
+	if err := m.actor.Verify(ctx, m.inst); err != nil {
+		return nil, err
 	}
 	if s.actions == nil {
 		return nil, fmt.Errorf("%w: no Combine adapter is configured", domain.ErrActionsUnsupported)
@@ -139,7 +183,7 @@ func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.Merge
 		req.ForgeGrantId, req.ExpectedGrantRevision = pub.GetPublishGrantId(), pub.GetPublishGrantRevision()
 	}
 	req.Context = &commonv1.WorkflowActionContext{
-		ActorIssuer: m.actor.Issuer, ActorSubject: m.actor.Subject, ActorKind: m.actor.kind(),
+		ActorIssuer: m.actor.Issuer, ActorSubject: m.actor.Subject, ActorKind: m.actor.Kind(),
 		TeamId: team, InstanceId: m.inst.ID, WorkItemId: m.itemID, Target: target,
 		// The revision of Combine's policy for the repository, not of Flow's.
 		PolicyRevision: repo.GetMergePolicyRevision(),

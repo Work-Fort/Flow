@@ -29,6 +29,7 @@ func newKeyCreateCmd() *cobra.Command {
 	var db, name, principal, project string
 	var groups []string
 	var ttlHours int
+	var agent bool
 
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -61,6 +62,7 @@ func newKeyCreateCmd() *cobra.Command {
 				KeyHash:   keyHash,
 				ExpiresAt: expiresAt,
 				CreatedAt: time.Now().UTC(),
+				Agent:     agent,
 			}
 			if err := store.CreateAPIKey(context.Background(), k); err != nil {
 				return err
@@ -77,6 +79,7 @@ func newKeyCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&db, "db", "", "Database path or DSN (required)")
 	cmd.Flags().StringVar(&name, "name", "", "Human-readable key label (required)")
 	cmd.Flags().StringVar(&principal, "principal", "", "Principal name bound to the key (required)")
+	cmd.Flags().BoolVar(&agent, "agent", false, "The key is for the Hive agent whose exact ID is --principal: it may merge and publish as that agent")
 	cmd.Flags().StringVar(&project, "project", "", "Optional project scope")
 	cmd.Flags().StringSliceVar(&groups, "groups", nil, "Optional policy groups")
 	cmd.Flags().IntVar(&ttlHours, "ttl-hours", 0, "Optional lifetime in hours (0 = non-expiring)")

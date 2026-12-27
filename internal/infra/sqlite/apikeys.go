@@ -12,7 +12,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const apiKeyCols = "id, name, principal, project, groups, key_hash, expires_at, revoked_at, created_at"
+const apiKeyCols = "id, name, principal, project, groups, key_hash, expires_at, revoked_at, created_at, agent"
 
 func (s *Store) CreateAPIKey(ctx context.Context, k *domain.APIKey) error {
 	return insertAPIKey(ctx, s.db, k)
@@ -37,8 +37,8 @@ func insertAPIKey(ctx context.Context, q execer, k *domain.APIKey) error {
 	}
 
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO api_keys (`+apiKeyCols+`) VALUES (?,?,?,?,?,?,?,?,?)`,
-		k.ID, k.Name, k.Principal, k.Project, string(groupsJSON), k.KeyHash, expires, revoked, k.CreatedAt.UTC())
+		`INSERT INTO api_keys (`+apiKeyCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		k.ID, k.Name, k.Principal, k.Project, string(groupsJSON), k.KeyHash, expires, revoked, k.CreatedAt.UTC(), k.Agent)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: api key %s", domain.ErrAlreadyExists, k.ID)
@@ -103,7 +103,7 @@ func scanAPIKey(sc apiKeyScanner) (*domain.APIKey, error) {
 		expires    sql.NullTime
 		revoked    sql.NullTime
 	)
-	if err := sc.Scan(&k.ID, &k.Name, &k.Principal, &k.Project, &groupsJSON, &k.KeyHash, &expires, &revoked, &k.CreatedAt); err != nil {
+	if err := sc.Scan(&k.ID, &k.Name, &k.Principal, &k.Project, &groupsJSON, &k.KeyHash, &expires, &revoked, &k.CreatedAt, &k.Agent); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(groupsJSON), &k.Groups)

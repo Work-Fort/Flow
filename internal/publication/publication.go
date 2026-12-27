@@ -119,11 +119,14 @@ func checkPolicies(a *flowv1.PublicationApproval, kind string) domain.Publicatio
 // caller checked that they may approve. An agent needs the standing consent and
 // is the actor itself. Nothing leaves the fort yet.
 func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Change) (*flowv1.WorkItemPublication, error) {
-	if actor.Issuer == "" || actor.Subject == "" || !fullSHA.MatchString(c.HeadSHA) || c.HeadBranch == "" || c.Title == "" {
-		return nil, provisioning.Errorf(codeInvalid, "an approval needs who approves, the full commit SHA, the branch and a title")
+	if !fullSHA.MatchString(c.HeadSHA) || c.HeadBranch == "" || c.Title == "" {
+		return nil, provisioning.Errorf(codeInvalid, "an approval needs the full commit SHA, the branch and a title")
 	}
 	item, err := s.store.GetWorkItem(ctx, c.WorkItemID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.verify(ctx, actor, item); err != nil {
 		return nil, err
 	}
 	policy, err := s.store.GetPublicationPolicy(ctx, item.InstanceID)
@@ -134,14 +137,10 @@ func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Cha
 	if err != nil {
 		return nil, err
 	}
-	kind := commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT
-	if actor.Person {
-		kind = commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
-	}
 	a := &flowv1.PublicationApproval{
 		HeadSha: c.HeadSHA, HeadBranch: c.HeadBranch, BaseRef: policy.GetTarget().GetUpstreamBaseRef(), PolicyRevision: policy.GetRevision(),
 		PrTitle: c.Title, PrBody: c.Body, ContentSha256: ContentSHA256(c.Title, c.Body),
-		ApprovedByIssuer: actor.Issuer, ApprovedBySubject: actor.Subject, ApprovedByKind: kind, ApprovedAt: timestamppb.Now(),
+		ApprovedByIssuer: actor.Issuer, ApprovedBySubject: actor.Subject, ApprovedByKind: actor.Kind(), ApprovedAt: timestamppb.Now(),
 		CreateDefaultBranch: c.CreateDefaultBranch,
 	}
 	if err := checkPolicies(a, domain.PublicationPush)(policy, merge); err != nil {
@@ -178,6 +177,15 @@ func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Cha
 	p.Approval, p.State, p.Detail = a, flowv1.PublicationState_PUBLICATION_STATE_APPROVED, ""
 	p.Provider, p.UpstreamRepoId = target.GetProvider(), target.GetUpstreamRepoId()
 	return p, s.store.PutItemPublication(ctx, p, version)
+}
+
+// verify checks that actor may act for item through Combine.
+func (s *Service) verify(ctx context.Context, actor workflow.ActionActor, item *domain.WorkItem) error {
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return err
+	}
+	return actor.Verify(ctx, inst)
 }
 
 // checkApprover requires that the agent that approved a is a Lead of the project
@@ -246,6 +254,10 @@ func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, it
 	if err := checkPolicies(a, kind)(policy, merge); err != nil {
 		return nil, err
 	}
+	// Older versions approved for agents with the issuer of a token.
+	if workflow.CheckPrincipal(a.GetApprovedByKind(), a.GetApprovedByIssuer(), a.GetApprovedBySubject()) != nil {
+		return nil, provisioning.Errorf(codeInvalid, "the approval doesn't say who gave it in a way that Combine accepts; approve the change again")
+	}
 	team, repo, err := s.combineTarget(ctx, inst)
 	if err != nil {
 		return nil, err
@@ -290,11 +302,14 @@ func sourceBranch(item *domain.WorkItem, a *flowv1.PublicationApproval) string {
 // actor. It needs what an approval needs. A lost answer is an error: trying again
 // sends the same request with the same key.
 func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, workItemID, title, body string) error {
-	if actor.Issuer == "" || actor.Subject == "" || title == "" {
-		return provisioning.Errorf(codeInvalid, "a change of the text needs who makes it and a title")
+	if title == "" {
+		return provisioning.Errorf(codeInvalid, "a change of the text needs a title")
 	}
 	item, err := s.store.GetWorkItem(ctx, workItemID)
 	if err != nil {
+		return err
+	}
+	if err := s.verify(ctx, actor, item); err != nil {
 		return err
 	}
 	p, version, err := s.store.GetItemPublication(ctx, item.ID)
@@ -313,10 +328,7 @@ func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, wo
 	}
 	a := p.GetApproval()
 	a.PrTitle, a.PrBody, a.ContentSha256, a.PolicyRevision = title, body, ContentSHA256(title, body), policy.GetRevision()
-	a.ApprovedByIssuer, a.ApprovedBySubject, a.ApprovedByKind = actor.Issuer, actor.Subject, commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT
-	if actor.Person {
-		a.ApprovedByKind = commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
-	}
+	a.ApprovedByIssuer, a.ApprovedBySubject, a.ApprovedByKind = actor.Issuer, actor.Subject, actor.Kind()
 	// The version tells a retry from going back to an earlier text.
 	a.ApprovedAt = nil
 	action, err := actionID(p, fmt.Sprintf("%s@%d", domain.PublicationText, version))
