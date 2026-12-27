@@ -371,14 +371,14 @@ func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domai
 // queueTeardown persists the teardown before running it, so that it survives
 // a restart.
 func (s *Service) queueTeardown(inst *domain.WorkflowInstance, item *domain.WorkItem, node string, end domain.WorkerRunEnd) {
-	s.runTeardown(inst, s.putTeardown(context.Background(), item, node, false), end)
+	s.runTeardown(inst, s.supersedeStart(context.Background(), &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node}), end)
 }
 
 // queueOperatorStop is queueTeardown for an operator's stop or restart, which
 // gives the worker time to save its unpushed work. reason is recorded with the
 // worker's run. It returns the stop's ID.
 func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.WorkItem, node, actor, reason string) string {
-	rec := s.storeTeardown(context.Background(), &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node, SaveWork: true})
+	rec := s.supersedeStart(context.Background(), &domain.WorkerTeardown{WorkItemID: item.ID, InstanceID: item.InstanceID, NodeURL: node, SaveWork: true})
 	id := rec.Token
 	s.runTeardown(inst, rec, domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedBy: actor, Reason: reason})
 	return id
@@ -386,8 +386,6 @@ func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.
 
 func (s *Service) runTeardown(inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, end domain.WorkerRunEnd) {
 	s.endRun(context.Background(), rec.WorkItemID, end)
-	// attemptTeardown does this too, for a spawn that is still running now.
-	s.dropQueuedSpawn(context.Background(), rec.WorkItemID)
 	s.runWorkerOp(rec.WorkItemID, func(ctx context.Context) {
 		s.endRun(ctx, rec.WorkItemID, end) // of a worker whose start was still running above
 		_ = s.attemptTeardown(ctx, inst, rec, end.TransitionID)
@@ -401,13 +399,29 @@ func (s *Service) putTeardown(ctx context.Context, item *domain.WorkItem, node s
 }
 
 func (s *Service) storeTeardown(ctx context.Context, rec *domain.WorkerTeardown) *domain.WorkerTeardown {
+	_ = s.storeTeardownWith(ctx, rec, s.store.PutWorkerTeardown)
+	return rec
+}
+
+// supersedeStart is storeTeardown that also drops the item's stored start. Both
+// happen at once, so that neither a start that is being resumed now nor a Flow
+// restart can take the start for one requested after the teardown.
+func (s *Service) supersedeStart(ctx context.Context, rec *domain.WorkerTeardown) *domain.WorkerTeardown {
+	if err := s.storeTeardownWith(ctx, rec, s.store.PutWorkerTeardownDropStart); err != nil {
+		s.dropQueuedSpawn(ctx, rec.WorkItemID)
+	}
+	return rec
+}
+
+func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeardown, put func(context.Context, *domain.WorkerTeardown) error) error {
 	rec.Token = rand.Text()
 	// Not due yet, so the reconciler leaves the first attempt to us.
 	rec.NextRetryAt = time.Now().UTC().Add(teardownRetryDelays[0])
-	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {
+	err := put(ctx, rec)
+	if err != nil {
 		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", rec.WorkItemID, "err", err)
 	}
-	return rec
+	return err
 }
 
 // queueSpawn spawns a worker. If a teardown is still outstanding for the item,
@@ -555,9 +569,9 @@ func (s *Service) clearStaleWorker(ctx context.Context, inst *domain.WorkflowIns
 // reconciler. A start that waits in the queue at the first attempt is older than
 // the teardown, so it is dropped, unless it is the reason to keep the workspace.
 // One that waits at a later attempt was requested after the teardown, and waits
-// for it. A start in progress is not dropped either: queueTeardown drops it when
-// the item leaves its worker steps, so any that is left was requested after the
-// teardown and clears it first.
+// for it. A start in progress is not dropped either: supersedeStart drops it
+// together with storing the teardown, so any that is left was requested after
+// the teardown and clears it first.
 func (s *Service) attemptTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string) error {
 	return s.tryTeardown(ctx, inst, rec, transitionID, true)
 }

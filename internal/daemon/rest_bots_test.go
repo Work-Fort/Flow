@@ -193,6 +193,9 @@ func TestGetBot_NeverReturnsPlaintext(t *testing.T) {
 }
 
 func (*minimalBotStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*minimalBotStore) PutWorkerTeardownDropStart(context.Context, *domain.WorkerTeardown) error {
+	return nil
+}
 func (*minimalBotStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
 	return nil, domain.ErrNotFound
 }

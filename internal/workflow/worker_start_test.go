@@ -241,6 +241,114 @@ func TestWorkerStart_NotWantedAfterRestart(t *testing.T) {
 	}
 }
 
+// lookupHookStore runs before once, before the first teardown lookup.
+type lookupHookStore struct {
+	domain.Store
+	before func()
+}
+
+func (s *lookupHookStore) GetWorkerTeardown(ctx context.Context, id string) (*domain.WorkerTeardown, error) {
+	if f := s.before; f != nil {
+		s.before = nil
+		f()
+	}
+	return s.Store.GetWorkerTeardown(ctx, id)
+}
+
+// inspectHook runs after once, after the first inspection.
+type inspectHook struct {
+	domain.WorkerInspector
+	after func()
+}
+
+func (i *inspectHook) InspectWorker(ctx context.Context, itemID, node string) (domain.WorkerStatus, error) {
+	st, err := i.WorkerInspector.InspectWorker(ctx, itemID, node)
+	if f := i.after; f != nil {
+		i.after = nil
+		f()
+	}
+	return st, err
+}
+
+// An operator stops the worker while its start is being run again after a
+// restart: the start ends there, and only the stop's teardown runs.
+func TestWorkerStart_StoppedWhileResumed(t *testing.T) {
+	ctx := context.Background()
+	for name, hook := range map[string]func(s *Service, stop func()){
+		"before the teardown lookup": func(s *Service, stop func()) {
+			s.store = &lookupHookStore{Store: s.store, before: stop}
+		},
+		"before the launch": func(s *Service, stop func()) {
+			s.workers.inspector = &inspectHook{WorkerInspector: s.workers.inspector, after: stop}
+		},
+		"during a launch that fails": func(s *Service, stop func()) {
+			l := s.workers.launcher.(*inspectingLauncher)
+			l.spawnErr = errors.New("image not permitted")
+			s.workers.launcher = &hookLauncher{inspectingLauncher: l, before: stop}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStartFixture(t)
+			f.leaveStart(t, time.Now().Add(-time.Second))
+			f.l.set(func() { f.l.status["wi_wk"] = domain.WorkerStatus{WorkItemID: "wi_wk", State: "created"} })
+
+			f.svc = f.newService()
+			f.svc.workers.sync = false // the stop's teardown queues behind the start
+			stopped := false
+			hook(f.svc, func() {
+				stopped = true
+				if _, err := f.svc.StopItemWorker(ctx, "wi_wk", "alice"); err != nil {
+					t.Error(err)
+				}
+			})
+			f.svc.retryQueuedSpawns(spawnWake{all: true})
+			f.svc.WaitWorkers()
+
+			if !stopped {
+				t.Fatal("the stop did not run during the start")
+			}
+			if n := len(f.spawnedPayloads(t)); n != 0 {
+				t.Fatalf("worker_spawned = %d, want none", n)
+			}
+			f.l.set(func() {
+				if len(f.l.status) != 0 {
+					t.Errorf("workers = %v, want none", f.l.status)
+				}
+			})
+			if f.l.spawnErr == nil && len(f.l.spawns) != 0 {
+				t.Fatalf("spawns = %d: the stopped worker was started", len(f.l.spawns))
+			}
+			if len(f.l.teardowns) != 1 {
+				t.Fatalf("teardowns = %v, want the stop's only", f.l.teardowns)
+			}
+			if q := f.startRecord(t); q != nil {
+				t.Fatalf("record = %+v, want none", q)
+			}
+			if info, _ := f.svc.InspectItemWorker(ctx, "wi_wk"); info.State != "stopped" || info.PendingTeardown {
+				t.Fatalf("state = %s, pending teardown = %v; want stopped", info.State, info.PendingTeardown)
+			}
+			if msgs := f.chat.all(); len(msgs) != 0 {
+				t.Fatalf("notices = %v, want none", msgs)
+			}
+		})
+	}
+}
+
+// Flow stops right after it stored an operator's stop: the restart removes the
+// worker and does not run its start again.
+func TestWorkerStart_StopStoredBeforeRestart(t *testing.T) {
+	f := newStartFixture(t)
+	f.leaveStart(t, time.Now().Add(-time.Second))
+	f.l.set(func() { f.l.status["wi_wk"] = domain.WorkerStatus{WorkItemID: "wi_wk", State: "created"} })
+	f.svc.supersedeStart(context.Background(), &domain.WorkerTeardown{WorkItemID: "wi_wk", InstanceID: "ins_wk", SaveWork: true})
+
+	f.svc = f.newService()
+	startupPass(f.svc)
+	if len(f.l.spawns) != 0 || len(f.l.teardowns) != 1 {
+		t.Fatalf("spawns = %d, teardowns = %v; want only one teardown", len(f.l.spawns), f.l.teardowns)
+	}
+}
+
 // A teardown that was outstanding when the start was requested runs first and
 // does not drop the start.
 func TestWorkerStart_StaleTeardownRunsFirst(t *testing.T) {

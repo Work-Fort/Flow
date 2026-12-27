@@ -110,6 +110,25 @@ func RunWorkerSpawnQueue(t *testing.T, open func(t *testing.T) domain.Store) {
 	if _, err := s.GetQueuedSpawn(ctx, "wi_old"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("after delete: err = %v, want ErrNotFound", err)
 	}
+
+	// A stop stores its teardown and drops the item's start, whatever its token.
+	put("wi_stop", "t1", now)
+	put("wi_other", "t1", now)
+	rec := &domain.WorkerTeardown{WorkItemID: "wi_stop", InstanceID: "ins", Token: "td", NextRetryAt: now, SaveWork: true}
+	for range 2 { // also without a start, and over an earlier teardown
+		if err := s.PutWorkerTeardownDropStart(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetWorkerTeardown(ctx, "wi_stop"); err != nil || got.Token != "td" || !got.SaveWork {
+			t.Fatalf("teardown = %+v, %v", got, err)
+		}
+		if _, err := s.GetQueuedSpawn(ctx, "wi_stop"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("start of a stopped worker: err = %v, want ErrNotFound", err)
+		}
+	}
+	if _, err := s.GetQueuedSpawn(ctx, "wi_other"); err != nil {
+		t.Fatalf("the start of another item was dropped: %v", err)
+	}
 }
 
 // RunExcludedCandidates checks that the routing candidates a queued start

@@ -332,6 +332,9 @@ func TestDispatcher_NilChat_ReturnsNil(t *testing.T) {
 }
 
 func (*fakeStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*fakeStore) PutWorkerTeardownDropStart(context.Context, *domain.WorkerTeardown) error {
+	return nil
+}
 func (*fakeStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
 	return nil, domain.ErrNotFound
 }
