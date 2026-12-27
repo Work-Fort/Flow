@@ -160,11 +160,19 @@ func testCertificateExpiry(t *testing.T, proto string) {
 
 	// The expired session isn't resumed: the client must show a certificate
 	// again, and the old one is refused.
-	if resp, _, err := get(newClient(leaf), "/"); err == nil {
-		_ = resp.Body.Close()
-		t.Errorf("a new connection with the expired certificate: %d", resp.StatusCode)
-	} else if !strings.Contains(err.Error(), "expired certificate") {
-		t.Errorf("a new connection failed for another reason: %v", err)
+	// This connection only reads: a client that is still writing when the server
+	// closes may see the reset instead of the reason.
+	cfg := newClient(leaf).Transport.(*http.Transport).TLSClientConfig.Clone()
+	cfg.NextProtos = []string{map[string]string{"HTTP/1.1": "http/1.1", "HTTP/2.0": "h2"}[proto]}
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 20 * time.Second}, Config: cfg}
+	conn, err := dialer.DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+	if err == nil {
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		_, err = conn.Read(make([]byte, 1)) // with TLS 1.3 the refusal comes after the client's handshake
+	}
+	if err == nil || !strings.Contains(err.Error(), "expired certificate") {
+		t.Errorf("a new connection with the expired certificate: %v", err)
 	}
 	resp, _, err := get(newClient(expiringLeaf(t, ca, caKey, time.Now().Add(time.Hour))), "/")
 	if err != nil {
