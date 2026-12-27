@@ -2,10 +2,12 @@
 package harness
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +97,10 @@ type FakeHive struct {
 	wakeCalls map[string]int
 	// wakeRoom decides, per agent, whether a wake finds room.
 	wakeRoom map[string]func() bool
+
+	// teamsUnchanged counts the reads of the team directory that got a 304.
+	teamsUnchanged int
+	provisioning   hiveProvisioning
 }
 
 // SetWakeRoom makes wakes of agent id answer capacity_exceeded, with a long
@@ -147,8 +153,9 @@ type HiveTeam struct {
 
 // HiveProject is a project of a HiveTeam.
 type HiveProject struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	LeadAgentIDs []string `json:"lead_agent_ids,omitempty"`
 }
 
 // SetTeams sets the team directory.
@@ -259,8 +266,20 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 			writeHiveError(w, http.StatusNotFound, "not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"teams": list, "team_count": len(list)})
+		raw, _ := json.Marshal(list)
+		etag := fmt.Sprintf("dir-%x", sha256.Sum256(raw))
+		w.Header().Set("ETag", strconv.Quote(etag))
+		if r.Header.Get("If-None-Match") == strconv.Quote(etag) {
+			h.mu.Lock()
+			h.teamsUnchanged++
+			h.mu.Unlock()
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"etag": etag, "teams": list, "team_count": len(list)})
 	})
+
+	h.provisioningRoutes(mux)
 
 	mux.HandleFunc("GET /v1/memory/review", func(w http.ResponseWriter, r *http.Request) {
 		level, owner := r.URL.Query().Get("level"), r.URL.Query().Get("owner")

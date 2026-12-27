@@ -347,7 +347,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	}
 
 	if transitionHasAction(tmpl, tr.ID, "merge_pr") {
-		if _, err := s.checkMergePolicy(ctx, inst.ID, req.Actor); err != nil {
+		if _, err := s.checkMergePolicy(ctx, inst, req.Actor); err != nil {
 			return nil, err
 		}
 	}

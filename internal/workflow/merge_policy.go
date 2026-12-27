@@ -42,15 +42,20 @@ func (s *Service) WithWorkflowActions(a domain.WorkflowActions) *Service {
 }
 
 // checkMergePolicy applies the merge policy of an instance to actor. It is only
-// ever a ceiling: the usual rights are checked elsewhere. It returns nil, nil
-// without a policy.
-func (s *Service) checkMergePolicy(ctx context.Context, instanceID string, actor *ActionActor) (*flowv1.InstanceMergePolicy, error) {
-	p, err := s.store.GetMergePolicy(ctx, instanceID)
+// ever a ceiling: the usual rights are checked elsewhere. An agent has to be a
+// Lead of the project now. It returns nil, nil without a policy.
+func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowInstance, actor *ActionActor) (*flowv1.InstanceMergePolicy, error) {
+	p, err := s.store.GetMergePolicy(ctx, inst.ID)
 	if err != nil || p == nil {
 		return nil, err
 	}
 	switch p.GetMergePolicy() {
 	case commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES:
+		if actor != nil && !actor.Person {
+			if err := CheckProjectLead(ctx, s.store, s.teamDirectory, inst, actor.Subject); err != nil {
+				return nil, err
+			}
+		}
 		return p, nil
 	case commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY:
 		if actor != nil && actor.Person && actor.Issuer != "" && actor.Subject != "" {
@@ -79,7 +84,7 @@ func (s *Service) checkBranchPush(ctx context.Context, inst *domain.WorkflowInst
 	if !trunk && (p.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES || p.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY) {
 		return nil
 	}
-	_, err = s.checkMergePolicy(ctx, inst.ID, actor)
+	_, err = s.checkMergePolicy(ctx, inst, actor)
 	return err
 }
 
@@ -147,6 +152,11 @@ func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.Merge
 	req.Context.ActionId = "act_" + hex.EncodeToString(sum[:16])
 	req.IdempotencyKey = req.Context.ActionId
 
+	// The policy was read a while ago: since then the forge was asked for the pull
+	// request and its checks.
+	if _, err := s.checkMergePolicy(ctx, m.inst, m.actor); err != nil {
+		return nil, err
+	}
 	res, err := s.actions.Merge(ctx, req)
 	switch provisioning.CodeOf(err) {
 	case commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_HEAD_CHANGED:

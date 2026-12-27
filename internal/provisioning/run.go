@@ -126,6 +126,11 @@ func (e *Engine) advanceOnce(ctx context.Context, id string) (more bool, err err
 		})
 		return !denied, err
 	}
+	if rec.assignsLead(next) {
+		if err := e.checkLeadSupport(ctx, r, rec); err != nil {
+			return true, e.holdLeadStep(ctx, r, next, err)
+		}
+	}
 	return true, e.runStep(ctx, r, next)
 }
 
@@ -212,6 +217,8 @@ type outcome struct {
 	projectID string
 	outside   []*commonv1.RetainedResource
 	grant     *combinev1.ForgeGrant
+	// failure is set if resources were made, but not as asked.
+	failure *Error
 	// operation is an import that goes on.
 	operation *combinev1.ImportOperation
 }
@@ -306,7 +313,11 @@ func (e *Engine) applyOutcome(rec *record, s *flowv1.ProjectProvisioningStep, pr
 		e.applyImport(s, priv, op)
 	} else {
 		s.Resources = out.resources
-		setStep(s, stepSucceeded, nil, now)
+		state := stepSucceeded
+		if out.failure != nil {
+			state = stepPermanent
+		}
+		setStep(s, state, out.failure, now)
 		priv.Tries, priv.NextAt = 0, time.Time{}
 	}
 	if g := out.grant; g.GetGrantId() != "" && g.GetGrantId() == rec.Choices.m.GetRepository().GetForgeGrantId() && g.GetRevision() > 0 {
@@ -448,6 +459,7 @@ func (e *Engine) request(rec *record, r *domain.ProvisioningRun, id string) (req
 		return &hivev1.ProvisionAgentRequest{
 			Context: ec, IdempotencyKey: priv.Key, Agent: agent, ProjectId: run.GetProjectId(),
 			Roles: []*hivev1.AgentRoleAssignment{{RoleId: a.GetRoleId()}}, CanHoldProjectHandle: i == 0 && c.GetChannel().GetHandle() != "",
+			IsProjectLead: a.GetIsProjectLead(),
 		}, "/v1/provisioning/agents", nil
 	case id == compRepository:
 		return repoRequest(c.GetRepository(), c, run, priv, ec)
@@ -473,7 +485,8 @@ func (e *Engine) request(rec *record, r *domain.ProvisioningRun, id string) (req
 			}
 		}
 		if agents := c.GetAgents(); len(agents) > 0 {
-			b.Instance.Lead = agents[0].GetAgentId()
+			// Whom Flow wakes at a gate. It gives no rights of a project Lead.
+			b.Instance.Lead = agents[max(0, slices.IndexFunc(agents, (*flowv1.AgentChoice).GetIsProjectLead))].GetAgentId()
 		}
 		return b, "", nil
 	}
@@ -594,7 +607,14 @@ func (e *Engine) send(ctx context.Context, rec *record, r *domain.ProvisioningRu
 		if err := e.services.Call(ctx, ServiceHive, path, m, &resp); err != nil {
 			return nil, err
 		}
-		return resource(ServiceHive, "agent", resp.GetAgent().GetId(), resp.GetAgent().GetName(), resp.GetRevision())
+		out, err := resource(ServiceHive, "agent", resp.GetAgent().GetId(), resp.GetAgent().GetName(), resp.GetRevision())
+		if err == nil && m.GetIsProjectLead() && !resp.GetProjectLeadAssigned() {
+			// An older Hive made an ordinary agent. It is kept for the cleanup.
+			out.failure = Errorf(codeUnavailable, "Hive did not assign the project Lead.")
+		}
+		// In a replay the answer is about the creation. It says nothing about who is
+		// a Lead now, so it isn't recorded.
+		return out, err
 	case *hivev1.ProvisionAgentRuntimeRequest:
 		var resp hivev1.ProvisionAgentRuntimeResponse
 		if err := e.services.Call(ctx, ServiceHive, path, m, &resp); err != nil {

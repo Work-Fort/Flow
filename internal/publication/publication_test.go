@@ -99,7 +99,26 @@ type env struct {
 	t     *testing.T
 	store domain.Store
 	c     *fakeCombine
+	dir   *directory
 	svc   *publication.Service
+}
+
+// directory is Hive's team directory, with one project that both instances of
+// the tests belong to and one next to it.
+type directory struct {
+	leads, sibling []string
+	err            error
+	asked          int
+	// failAt is the read from which on err counts.
+	failAt int
+}
+
+func (d *directory) ListTeams(context.Context) ([]domain.DirectoryTeam, error) {
+	if d.asked++; d.err != nil && d.asked >= d.failAt {
+		return nil, d.err
+	}
+	return []domain.DirectoryTeam{{ID: "team-a", Slug: "a", Projects: []domain.DirectoryProject{
+		{ID: "prj_1", Name: "orbit", LeadAgentIDs: d.leads}, {ID: "prj_2", Name: "comet", LeadAgentIDs: d.sibling}}}}, nil
 }
 
 // newEnv has an instance with the given policies. fork selects contribution mode.
@@ -110,12 +129,14 @@ func newEnv(t *testing.T, mode flowv1.PublicationApprovalMode, merge commonv1.Me
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	e := &env{t: t, store: store, c: &fakeCombine{}}
-	e.svc = publication.New(store, e.c, nil)
+	e := &env{t: t, store: store, c: &fakeCombine{}, dir: &directory{leads: []string{"lead-1"}}}
+	e.svc = publication.New(store, e.c, e.dir)
 	ctx := t.Context()
+	e.must(store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc", Key: "voc", Name: "voc"}))
+	e.must(store.CreateProject(ctx, &domain.Project{ID: "prj_1", Name: "orbit", ChannelName: "#orbit", VocabularyID: "voc"}))
 	e.must(store.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl", Name: "t", Version: 1,
 		Steps: []domain.Step{{ID: "stp", TemplateID: "tpl", Key: "a", Name: "A", Type: domain.StepTypeTask}}}))
-	e.must(store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins-1", TemplateID: "tpl", TemplateVersion: 1, TeamID: "team-a", Name: "i",
+	e.must(store.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins-1", TemplateID: "tpl", TemplateVersion: 1, TeamID: "team-a", ProjectID: "prj_1", Name: "i",
 		IntegrationConfigs: []domain.IntegrationConfig{{ID: "ic", InstanceID: "ins-1", AdapterType: "combine", Config: json.RawMessage(`{"repo":"orbit"}`)}}}))
 	e.must(store.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi-1", InstanceID: "ins-1", Title: "secret internal title", CurrentStepID: "stp", Priority: domain.PriorityNormal}))
 	_, err = store.SetMergePolicy(ctx, "ins-1", 0, merge)
