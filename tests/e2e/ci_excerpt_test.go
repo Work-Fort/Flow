@@ -55,11 +55,11 @@ func TestCIExcerpt_FailedCheckLogsInNotice(t *testing.T) {
 
 	msgs := env.Sharkfin.Messages()
 	want := "`build` ([log](https://github.com/acme/demo/actions/runs/1/job/101)):\n```text\n--- FAIL: TestX\n    x_test.go:9: boom @all\n```"
-	if m := msgs[0].Body; !strings.Contains(m, "❌ CI failed for [acme/demo@aaa1111]") || !strings.Contains(m, want) ||
-		strings.Contains(m, "the whole log") || strings.Contains(m, "`lint`") {
+	if m := msgs[0].Body; !strings.Contains(m, "❌ CI did not pass for [acme/demo@aaa1111]") || !strings.Contains(m, want) ||
+		strings.Contains(m, "the whole log") || strings.Contains(m, "`lint`:") || strings.Contains(m, "`lint` ([log]") {
 		t.Fatalf("first notice = %q, want build's excerpt only", m)
 	}
-	if m := msgs[1].Body; !strings.Contains(m, "❌ CI failed for [acme/demo@bbb2222]") || strings.Contains(m, "```") {
+	if m := msgs[1].Body; !strings.Contains(m, "❌ CI did not pass for [acme/demo@bbb2222]") || strings.Contains(m, "```") {
 		t.Fatalf("second notice = %q, want it without excerpts", m)
 	}
 }

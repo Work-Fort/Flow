@@ -865,3 +865,91 @@ func TestWorkerNotice_PingsConfiguredMentionsOnly(t *testing.T) {
 		t.Fatalf("notices = %+v", f.chat.notices)
 	}
 }
+
+// The checks behind a CI notice come from Combine, which holds the upstream
+// credentials; GitHub is asked only when Combine cannot tell.
+func TestGitHubEvents_CIChecksThroughCombine(t *testing.T) {
+	denied := fmt.Errorf("%w: Checks: read", domain.ErrPermissionDenied)
+	upstream := fmt.Errorf("%w: combine", domain.ErrUpstreamPermission)
+	down := errors.New("combine HTTP 502")
+	pass := []domain.CICheck{{Name: "build", State: "success"}}
+	fail := []domain.CICheck{{Name: "build", State: "failure"}}
+	cases := []struct {
+		name      string
+		result    string
+		combine   []domain.CICheck
+		combErr   error
+		github    []domain.CommitCheck
+		githubErr error
+		noGitHub  bool
+		want      []string
+		ghReads   int
+	}{
+		{name: "github refuses", result: "success", combine: pass, githubErr: upstream, want: []string{"✅ CI passed"}},
+		{name: "github refuses, failed check", result: "failure", combine: fail, githubErr: denied, want: []string{"❌ CI did not pass", "`build` (failure)"}},
+		{name: "no github adapter", result: "success", combine: pass, noGitHub: true, want: []string{"✅ CI passed"}},
+		{name: "combine fails", result: "failure", combErr: down, github: checks("lint", "failure"), want: []string{"❌ CI did not pass", "`lint` (failure)"}, ghReads: 1},
+		{name: "both fail", result: "success", combErr: upstream, githubErr: denied, want: []string{"⚠️ CI finished", "Checks: read", "upstream token lacks a permission"}, ghReads: 1},
+		{name: "both fail on a failed run", result: "failure", combErr: upstream, githubErr: denied, want: []string{"❌ CI failed", "could not be read"}, ghReads: 1},
+		{name: "combine fails without github", result: "success", combErr: upstream, noGitHub: true, want: []string{"⚠️ CI finished", "upstream token lacks a permission"}},
+		{name: "no checks on a cancelled run", result: "cancelled", want: []string{"⚠️ CI finished", "no checks are listed"}},
+		{name: "no checks on a failed run", result: "failure", noGitHub: true, want: []string{"❌ CI failed", "could not be read"}},
+		// Combine lists no commit statuses and no workflow that never ran a job.
+		{name: "only github knows what failed", result: "failure", combine: pass, github: checks("build", "success", "Deploy", "startup_failure"), want: []string{"❌ CI did not pass", "`Deploy` (startup failure)"}, ghReads: 1},
+		{name: "nobody knows what failed", result: "failure", combine: pass, githubErr: denied, want: []string{"❌ CI failed", "could not be read"}, ghReads: 1},
+		{name: "re-run passed since", result: "failure", combine: pass, github: checks("build", "success"), want: []string{"✅ CI passed"}, ghReads: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newEventsFixture(t, eventsGitHubConfig, awaitedPR)
+			logs := &fakeCILogs{fakeFeed: f.feed, checks: c.combine, checksErr: c.combErr}
+			reg := domain.NewForgeRegistry()
+			reg.Register(logs)
+			if !c.noGitHub {
+				reg.Register(f.gh)
+			}
+			f.svc.WithForges(reg)
+			f.gh.checks, f.gh.checksErr = c.github, c.githubErr
+			f.feed.add(ciEvent(c.result))
+			// Within the retry window, so a final error must be seen as one.
+			f.feed.events[0].RecordedAt = time.Now()
+			f.poll(t)
+			got := f.chat.all()
+			if len(got) != 1 {
+				t.Fatalf("posted %q, want one notice", got)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(got[0], w) {
+					t.Errorf("notice = %q, want %q", got[0], w)
+				}
+			}
+			if logs.repo != "pub" || logs.sha != headSHA {
+				t.Errorf("combine checks read for %q@%q", logs.repo, logs.sha)
+			}
+			if f.gh.checkRead != c.ghReads {
+				t.Errorf("read github's checks %d times, want %d", f.gh.checkRead, c.ghReads)
+			}
+		})
+	}
+}
+
+// While Combine is only down, the event is retried even if GitHub refuses.
+func TestGitHubEvents_CIChecksRetriedWhileCombineIsDown(t *testing.T) {
+	f := newEventsFixture(t, eventsGitHubConfig, awaitedPR)
+	logs := &fakeCILogs{fakeFeed: f.feed, checksErr: errors.New("combine HTTP 502")}
+	reg := domain.NewForgeRegistry()
+	reg.Register(logs)
+	reg.Register(f.gh)
+	f.svc.WithForges(reg)
+	f.gh.checksErr = domain.ErrPermissionDenied
+	f.feed.add(ciEvent("success"))
+	f.feed.events[0].RecordedAt = time.Now()
+	if err := f.svc.PollGitHubEvents(context.Background())["ins_wk"]; err == nil || len(f.chat.notices) != 0 {
+		t.Fatalf("err = %v, posted %q", err, f.chat.all())
+	}
+	logs.checks, logs.checksErr = []domain.CICheck{{Name: "build", State: "success"}}, nil
+	f.poll(t)
+	if got := f.chat.all(); len(got) != 1 || !strings.Contains(got[0], "CI passed") {
+		t.Fatalf("posted %q", got)
+	}
+}
