@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
@@ -152,6 +153,7 @@ func wantDenied(t *testing.T, what string, err error) {
 	}
 }
 
+// Contract vectors: delegated-hold-and-release, delegated-additional-issuer.
 func TestDelegatedHolds_RecordBothIdentities(t *testing.T) {
 	for _, c := range []struct {
 		name, kind, id string
@@ -211,6 +213,7 @@ func TestDelegatedHolds_RecordBothIdentities(t *testing.T) {
 	}
 }
 
+// Contract vectors: delegated-rights-per-operation.
 func TestDelegatedHolds_OnlyExactServices(t *testing.T) {
 	d := newDelegation(t)
 	h := d.mustHold("worker", "wkr_wi_a1", alice)
@@ -284,6 +287,8 @@ func TestDelegatedHolds_ExactTargets(t *testing.T) {
 	wantDenied(t, "release in another project", err)
 }
 
+// Contract vectors: delegated-actor-required, delegated-agent-issuer, delegated-issuer-exact,
+// delegated-subject-raw, delegated-actor-ambiguous.
 func TestDelegatedHolds_ExactPeople(t *testing.T) {
 	d := newDelegation(t)
 	d.people = append(d.people,
@@ -343,6 +348,7 @@ func TestDelegatedHolds_ExactPeople(t *testing.T) {
 }
 
 // The same subject at two trusted issuers is two people with their own rights.
+// Contract vectors: delegated-issuer-collision.
 func TestDelegatedHolds_SameSubjectTwoIssuers(t *testing.T) {
 	d := newDelegation(t)
 	svc := as("sharkfin", viaCert)
@@ -363,6 +369,7 @@ func TestDelegatedHolds_SameSubjectTwoIssuers(t *testing.T) {
 	}
 }
 
+// Contract vectors: delegated-rights-withdrawn-before-retry, delegated-hold-already-open.
 func TestDelegatedHolds_RetriesCheckAgain(t *testing.T) {
 	svc := as("sharkfin", viaCert)
 	for name, without := range map[string]string{
@@ -389,6 +396,7 @@ func TestDelegatedHolds_RetriesCheckAgain(t *testing.T) {
 	}
 }
 
+// Contract vectors: delegated-release-hold-id-mismatch, delegated-release-stale-generation.
 func TestDelegatedHolds_ReleaseMatchesHold(t *testing.T) {
 	d := newDelegation(t)
 	svc := as("sharkfin", viaCert)
@@ -398,6 +406,7 @@ func TestDelegatedHolds_ReleaseMatchesHold(t *testing.T) {
 		"other hold in the body": {HoldId: other.GetHoldId(), Generation: 1, Actor: alice},
 		"no hold in the body":    {Generation: 1, Actor: alice},
 		"no generation":          {HoldId: h.GetHoldId(), Actor: alice},
+		"no actor":               {HoldId: h.GetHoldId(), Generation: 1},
 	} {
 		if _, err := d.ReleaseDelegated(svc, h.GetHoldId(), req); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: %v, want a validation error", name, err)
@@ -415,6 +424,7 @@ func TestDelegatedHolds_ReleaseMatchesHold(t *testing.T) {
 }
 
 // The older requests and MCP refuse every service, whatever they name.
+// Contract vectors: delegated-legacy-refused, direct-hold-unchanged.
 func TestDelegatedHolds_LegacyRequestsRefused(t *testing.T) {
 	d := newDelegation(t)
 	h := d.mustHold("agent", "agt-1", alice)
@@ -439,9 +449,34 @@ func TestDelegatedHolds_LegacyRequestsRefused(t *testing.T) {
 			t.Errorf("%s: %d %s, want 403", path, w.Code, w.Body)
 		}
 	}
-	// A person's own hold gets no issuer, and neither does an older record.
+	// A person's own hold gets no issuer.
 	direct, _, err := d.Create(as("alice", func(id *flowauth.Identity) { id.Issuer = mainIss }), &flowv1.CreateHoldRequest{TargetKind: "worker", TargetId: "wkr_wi_a1"})
 	if err != nil || direct.GetActor().Issuer != nil {
 		t.Errorf("direct hold = %v, %v", direct, err)
+	}
+}
+
+// A record without an issuer never gets a guessed one.
+// Contract vectors: delegated-hold-already-open-older-record, delegated-older-record-keeps-no-issuer.
+func TestDelegatedHolds_OlderRecords(t *testing.T) {
+	d := newDelegation(t)
+	svc := as("sharkfin", viaCert)
+	old := domain.HoldActor{ID: "100", Username: "alice", Kind: "user", Subject: "100"}
+	now := time.Now()
+	if _, _, err := d.store.CreateHold(t.Context(), &domain.Hold{
+		ID: "hld_old", TargetKind: "agent", TargetID: "agt-1", State: domain.HoldAccepted, Actor: old, Origin: domain.HoldOriginFlow, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h, created, err := d.hold(svc, "agent", "agt-1", alice)
+	if err != nil || created || h.GetHoldId() != "hld_old" || h.GetActor().Issuer != nil || h.GetDelegate() != nil {
+		t.Fatalf("hold on an older one = %v, %v, %v; want it unchanged", h, created, err)
+	}
+	rel, err := d.release(svc, h, alice)
+	if err != nil || rel.GetActor().Issuer != nil || rel.GetReleasedBy().GetIssuer() != mainIss {
+		t.Fatalf("release = %v, %v; want an issuer for released_by only", rel, err)
+	}
+	if stored, err := d.store.GetHold(t.Context(), "hld_old"); err != nil || stored.Actor != old {
+		t.Errorf("stored actor = %+v, %v; want %+v", stored.Actor, err, old)
 	}
 }
