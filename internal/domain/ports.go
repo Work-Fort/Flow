@@ -308,6 +308,10 @@ type Store interface {
 type WorkerTeardownStore interface {
 	// PutWorkerTeardown inserts or replaces the record for a work item.
 	PutWorkerTeardown(ctx context.Context, t *WorkerTeardown) error
+	// PutWorkerTeardownDropStart is PutWorkerTeardown that also deletes the
+	// item's queued start, if any, in one transaction. So a start that is still
+	// stored next to such a teardown was requested after it.
+	PutWorkerTeardownDropStart(ctx context.Context, t *WorkerTeardown) error
 	// GetWorkerTeardown returns ErrNotFound when nothing is outstanding.
 	GetWorkerTeardown(ctx context.Context, workItemID string) (*WorkerTeardown, error)
 	// ListPendingWorkerTeardowns returns the records that are not wedged.

@@ -418,6 +418,13 @@ func (s *Service) dropQueuedSpawn(ctx context.Context, itemID string) {
 	}
 }
 
+// dropStart is dropQueuedSpawn that leaves the record of a newer start alone.
+func (s *Service) dropStart(ctx context.Context, q *domain.QueuedSpawn) {
+	if err := s.store.DeleteQueuedSpawnToken(context.WithoutCancel(ctx), q.WorkItemID, q.Token); err != nil {
+		log.Warn("queued worker start not removed", "work_item", q.WorkItemID, "err", err)
+	}
+}
+
 // dropWaitingSpawn is dropQueuedSpawn for a start that waits for a slot or a
 // provider; a start in progress is kept.
 func (s *Service) dropWaitingSpawn(ctx context.Context, itemID string) {
@@ -683,21 +690,21 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	if err != nil || !ok {
 		log.Info("queued worker start dropped; the item no longer needs a worker", "work_item", q.WorkItemID)
-		s.dropQueuedSpawn(ctx, q.WorkItemID)
+		s.dropStart(ctx, q)
 		if leftover || q.KeepWorkspace {
 			s.removeAbandonedStart(ctx, inst, q)
 		}
 		return spawnDropped
 	}
 	if leftover && s.startOutcomeStored(ctx, q) {
-		s.dropQueuedSpawn(ctx, q.WorkItemID)
+		s.dropStart(ctx, q)
 		return spawnDropped
 	}
 	// A kept workspace holds the work of a worker that had already started, so
 	// that one goes on.
 	if !q.KeepWorkspace {
 		if person, ok := s.waitsForPerson(ctx, item); ok {
-			s.dropQueuedSpawn(ctx, q.WorkItemID)
+			s.dropStart(ctx, q)
 			if leftover {
 				s.removeAbandonedStart(ctx, inst, q)
 			}
@@ -768,7 +775,13 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	var h domain.WorkerHandle
 	var removeErr error
 	staleDown := false // the runtime could not be reached to remove the previous worker
-	if rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID); err == nil && terr != nil && !errors.Is(terr, domain.ErrNotFound) {
+	rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID)
+	// Checked after reading the teardown: a stop stores its teardown and drops
+	// the start at once, so the teardown is older than a start still stored.
+	if current, cerr := s.startIsCurrent(ctx, q); cerr != nil || !current {
+		return s.supersededStart(q, cerr)
+	}
+	if err == nil && terr != nil && !errors.Is(terr, domain.ErrNotFound) {
 		// Starting now could reuse a worker that is about to be removed.
 		log.Warn("queued worker start: teardown lookup", "work_item", q.WorkItemID, "err", terr)
 		return spawnDropped // still stored; tried again on the next pass
@@ -799,8 +812,19 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	launched := err == nil
 	if launched {
+		// The steps above can take long. A stop from here on removes the worker
+		// after this attempt, as its teardown waits on the item's op queue.
+		if current, cerr := s.startIsCurrent(ctx, q); cerr != nil || !current {
+			return s.supersededStart(q, cerr)
+		}
 		// Returns a running worker as it is, and replaces anything else.
 		h, spec, err = s.launchWorker(ctx, spec)
+	}
+	if err != nil {
+		// A start that was stopped meanwhile neither waits nor has failed.
+		if current, cerr := s.startIsCurrent(context.WithoutCancel(ctx), q); cerr == nil && !current {
+			return s.supersededStart(q, nil)
+		}
 	}
 	var budget *budgetWaitError
 	switch {
@@ -849,7 +873,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	case runtimeDown:
 		q.ExcludedCandidates, q.ReadmittedCandidates = base.ExcludedCandidates, base.ReadmittedCandidates
 		if !s.noteRuntimeDown(ctx, inst, q, err) {
-			s.dropQueuedSpawn(ctx, q.WorkItemID)
+			s.dropStart(ctx, q)
 			s.spawnFailed(context.WithoutCancel(ctx), inst, spec, "", fmt.Errorf("%s unreachable for %d minutes: %w", s.runtimeName(), int(runtimeDownLimit.Minutes()), err))
 		}
 		return spawnDropped // holds nobody back
@@ -868,7 +892,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.notifyWaiting(storeCtx, q)
 		return spawnDropped // holds nobody back
 	case err == nil:
-		s.dropQueuedSpawn(ctx, q.WorkItemID)
+		s.dropStart(ctx, q)
 		if leftover {
 			log.Info("worker start resumed after a restart", "work_item", q.WorkItemID, "adopted", adopted)
 		}
@@ -902,10 +926,35 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		s.notifyWaiting(storeCtx, q)
 		return spawnWaiting
 	default:
-		s.dropQueuedSpawn(ctx, q.WorkItemID)
+		s.dropStart(ctx, q)
 		s.spawnFailed(ctx, inst, spec, "", err)
 		return spawnDropped
 	}
+}
+
+// startIsCurrent reports whether q is still stored, and not dropped or replaced
+// by a stop, a restart or a move of its item.
+func (s *Service) startIsCurrent(ctx context.Context, q *domain.QueuedSpawn) (bool, error) {
+	cur, err := s.store.GetQueuedSpawn(ctx, q.WorkItemID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cur.Token == q.Token, nil
+}
+
+// supersededStart ends an attempt whose start is no longer stored, or, with err,
+// could not be looked up and is tried again on the next pass. What the start
+// left is removed by the teardown that superseded it.
+func (s *Service) supersededStart(q *domain.QueuedSpawn, err error) spawnOutcome {
+	if err != nil {
+		log.Warn("queued worker start: record lookup", "work_item", q.WorkItemID, "err", err)
+	} else {
+		log.Info("queued worker start dropped; it was stopped or replaced meanwhile", "work_item", q.WorkItemID)
+	}
+	return spawnDropped
 }
 
 // lastWorkerNode returns the node of the item's latest worker, which is where its

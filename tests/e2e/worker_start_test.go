@@ -195,13 +195,21 @@ func startHeldWorker(t *testing.T, hold string) *workerStartEnv {
 
 func (e *workerStartEnv) workerState(t *testing.T) string {
 	t.Helper()
-	var w struct {
-		State string `json:"state"`
-	}
+	return e.worker(t).State
+}
+
+type workerInfo struct {
+	State           string `json:"state"`
+	PendingTeardown bool   `json:"pending_teardown"`
+}
+
+func (e *workerStartEnv) worker(t *testing.T) workerInfo {
+	t.Helper()
+	var w workerInfo
 	if status, body, err := e.c.GetJSON("/v1/items/"+e.item+"/worker", &w); err != nil || status != http.StatusOK {
 		t.Fatalf("inspect: status=%d body=%s err=%v", status, body, err)
 	}
-	return w.State
+	return w
 }
 
 func (e *workerStartEnv) spawnedEvents(t *testing.T) int {
@@ -270,15 +278,22 @@ func TestWorkerStart_LeftStepDuringRestart(t *testing.T) {
 			e := startHeldWorker(t, holdStart) // a VM and clones exist
 			e.restart(t)
 			leave(t, e)
+			// A start that was already launching replaces the old VM and
+			// clones, so for a moment there are none before the teardown has
+			// run. The teardown is pending from before leave returns.
 			eventually(t, "the VM and clones removed", func() bool {
+				if e.worker(t).PendingTeardown {
+					return false
+				}
 				vms, drives, _ := e.nexus.snapshot()
 				return len(vms) == 0 && drives == 0
 			})
+			_, _, before := e.nexus.snapshot()
 			time.Sleep(300 * time.Millisecond) // several reconciler passes
 			// Whether the start was run again before the item left does not
 			// matter; nothing may be left, or started afterwards.
-			if vms, drives, _ := e.nexus.snapshot(); len(vms) != 0 || drives != 0 {
-				t.Fatalf("nexus: vms=%v drives=%d; want nothing left", vms, drives)
+			if vms, drives, created := e.nexus.snapshot(); len(vms) != 0 || drives != 0 || created != before {
+				t.Fatalf("nexus: vms=%v drives=%d created=%d; want nothing left and %d created", vms, drives, created, before)
 			}
 			if st := e.workerState(t); st == "start_pending" || st == "running" {
 				t.Fatalf("state = %q", st)

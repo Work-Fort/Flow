@@ -14,7 +14,33 @@ const teardownCols = "work_item_id, instance_id, node_url, token, attempts, last
 
 // PutWorkerTeardown inserts or replaces the record for a work item.
 func (s *Store) PutWorkerTeardown(ctx context.Context, t *domain.WorkerTeardown) error {
-	_, err := s.db.ExecContext(ctx, `
+	return putWorkerTeardown(ctx, s.db, t)
+}
+
+// PutWorkerTeardownDropStart is PutWorkerTeardown that also deletes the item's
+// queued start, in one transaction.
+func (s *Store) PutWorkerTeardownDropStart(ctx context.Context, t *domain.WorkerTeardown) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin worker teardown: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := putWorkerTeardown(ctx, tx, t); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_spawn_queue WHERE work_item_id = $1`, t.WorkItemID); err != nil {
+		return fmt.Errorf("delete queued spawn: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit worker teardown: %w", err)
+	}
+	return nil
+}
+
+func putWorkerTeardown(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, t *domain.WorkerTeardown) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO worker_teardowns (`+teardownCols+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (work_item_id) DO UPDATE SET

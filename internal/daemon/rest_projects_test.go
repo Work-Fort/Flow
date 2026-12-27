@@ -382,6 +382,9 @@ func TestCreateProject_ChannelCreateFails_ProjectStillCommitted_AuditFired(t *te
 }
 
 func (*minimalFakeStore) PutWorkerTeardown(context.Context, *domain.WorkerTeardown) error { return nil }
+func (*minimalFakeStore) PutWorkerTeardownDropStart(context.Context, *domain.WorkerTeardown) error {
+	return nil
+}
 func (*minimalFakeStore) GetWorkerTeardown(context.Context, string) (*domain.WorkerTeardown, error) {
 	return nil, domain.ErrNotFound
 }
