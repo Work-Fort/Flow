@@ -44,10 +44,14 @@ type DirectoryMember struct {
 type DirectoryProject struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// LeadAgentIDs are the agents that are assigned as Leads of exactly this
+	// project. Being one gives no right to merge or publish by itself.
+	LeadAgentIDs []string `json:"lead_agent_ids,omitempty"`
 }
 
 // TeamDirectory lists the teams Hive knows. An error means the list is
-// unknown, never a shorter one.
+// unknown, never a shorter one. Every call asks Hive, and an answer is as of
+// that call: an earlier one is never used when Hive can't be asked.
 type TeamDirectory interface {
 	ListTeams(ctx context.Context) ([]DirectoryTeam, error)
 }

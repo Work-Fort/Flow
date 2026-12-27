@@ -38,6 +38,10 @@ func mapDomainErr(err error) error {
 	// Before ErrHookFailed: a merge hook refuses with it too.
 	case errors.Is(err, domain.ErrMergePolicyDenied):
 		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: "merge_policy_denied"}
+	case errors.Is(err, domain.ErrNotProjectLead):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: "not_project_lead"}
+	case errors.Is(err, domain.ErrLeadUnknown):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusServiceUnavailable, Title: http.StatusText(http.StatusServiceUnavailable), Detail: err.Error()}, Code: "project_lead_unknown"}
 	case errors.Is(err, domain.ErrNeedsTypeTag):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),

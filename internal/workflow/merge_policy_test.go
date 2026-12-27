@@ -19,9 +19,14 @@ type fakeActions struct {
 	domain.WorkflowActions
 	merges []*combinev1.WorkflowMergeRequest
 	err    error
+	// onRepo runs when the repository is read, which is before each merge.
+	onRepo func()
 }
 
 func (f *fakeActions) Repo(context.Context, string) (*combinev1.Repo, error) {
+	if f.onRepo != nil {
+		f.onRepo()
+	}
 	return &combinev1.Repo{Id: "102", MergePolicyRevision: 7}, nil
 }
 
@@ -42,6 +47,31 @@ var (
 func managedPolicy() *flowv1.PublicationPolicy {
 	return &flowv1.PublicationPolicy{PublishGrantId: "grant-1", PublishGrantRevision: 2,
 		Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-950", UpstreamBaseRef: "main"}}
+}
+
+// inProject puts the instance into a project that Hive knows, with these Leads,
+// next to another one of the same team.
+func (f *commitFixture) inProject(t *testing.T, leads ...string) *fakeTeams {
+	t.Helper()
+	ctx := t.Context()
+	inst, err := f.store.GetInstance(ctx, "ins_pr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Move = &domain.InstanceMove{FromTeamID: inst.TeamID, TeamID: inst.TeamID, ProjectID: "prj_1"}
+	for _, err := range []error{
+		f.store.CreateVocabulary(ctx, &domain.Vocabulary{ID: "voc", Key: "voc", Name: "voc"}),
+		f.store.CreateProject(ctx, &domain.Project{ID: "prj_1", Name: "orbit", ChannelName: "#orbit", VocabularyID: "voc"}),
+		f.store.UpdateInstance(ctx, inst),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := &fakeTeams{teams: []domain.DirectoryTeam{{ID: "team_1", Slug: "a", Members: []domain.DirectoryMember{{Kind: "agent", Principal: "lead-1", Username: "lead-1"}},
+		Projects: []domain.DirectoryProject{{ID: "prj_1", Name: "orbit", LeadAgentIDs: leads}, {ID: "prj_2", Name: "comet", LeadAgentIDs: []string{"comet-lead"}}}}}}
+	f.svc.WithTeamDirectory(dir)
+	return dir
 }
 
 func (f *commitFixture) mergeAs(actor *ActionActor, authorize func(context.Context, string) error) error {
@@ -73,6 +103,7 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := newCommitFixture(t), &fakeActions{}
 			f.svc.WithWorkflowActions(a)
+			f.inProject(t, "lead-1")
 			id := f.item(t).InstanceID
 			if _, err := f.store.SetMergePolicy(t.Context(), id, 0, tc.policy); err != nil {
 				t.Fatal(err)

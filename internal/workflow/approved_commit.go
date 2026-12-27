@@ -51,7 +51,7 @@ func mergeHookError(item *domain.WorkItem) string {
 // and Combine's upstream PR API, the pull request is read and merged through
 // Combine; otherwise through adapterName.
 func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowInstance, cfg hookConfig, adapterName string, item *domain.WorkItem, ov hookOverrides) error {
-	policy, err := s.checkMergePolicy(ctx, inst.ID, ov.caller)
+	policy, err := s.checkMergePolicy(ctx, inst, ov.caller)
 	if err != nil {
 		return err
 	}
