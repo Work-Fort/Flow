@@ -21,14 +21,16 @@ import (
 
 // KnownCapabilities lists all valid Flow capability strings (excluding "*").
 var KnownCapabilities = map[string]struct{}{
-	"project:read":   {},
-	"project:write":  {},
-	"template:read":  {},
-	"template:write": {},
-	CapInstanceRead:  {},
-	"instance:write": {},
-	CapWorkItemRead:  {},
-	CapWorkItemWrite: {},
+	"project:read":          {},
+	"project:write":         {},
+	CapProjectProvision:     {},
+	CapProvisioningDelegate: {},
+	"template:read":         {},
+	"template:write":        {},
+	CapInstanceRead:         {},
+	"instance:write":        {},
+	CapWorkItemRead:         {},
+	CapWorkItemWrite:        {},
 	// Moving and changing existing work items. See Rule.gives: work_item:write
 	// includes it, except in a rule for some instances.
 	CapWorkItemTransition: {},
@@ -87,6 +89,15 @@ const (
 
 // CapVocabularyWrite allows creating, changing and deleting vocabularies.
 const CapVocabularyWrite = "vocabulary:write"
+
+// Capabilities for setting up projects across the services.
+const (
+	// CapProjectProvision allows a person to plan and run the setup of a project.
+	CapProjectProvision = "project:provision"
+	// CapProvisioningDelegate lets a service set up Flow's part of a project for
+	// a person that it names. Only a rule that names it gives it: "*" doesn't.
+	CapProvisioningDelegate = "provisioning:delegate"
+)
 
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
@@ -553,7 +564,7 @@ func (r Rule) gives(want string) bool {
 		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
 	}
 	for _, c := range r.Capabilities {
-		if c == want || c == "*" && (r.everyProject() || !sharedByCapability[want].privileged) {
+		if c == want || c == "*" && want != CapProvisioningDelegate && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {

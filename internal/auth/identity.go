@@ -30,6 +30,10 @@ const identityContextKey contextKey = iota
 
 // Identity represents an authenticated human, agent, bot, or service caller.
 type Identity struct {
+	// Issuer is the exact iss claim of the caller's token, or empty for keys and
+	// client certificates. Together with Subject it names a person for other
+	// services (workfort.common.v1.DelegatedExecutionContext).
+	Issuer   string   `json:"issuer,omitempty"`
 	Subject  string   `json:"subject"`
 	Username string   `json:"username,omitempty"`
 	Name     string   `json:"name,omitempty"`

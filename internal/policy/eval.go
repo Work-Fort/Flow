@@ -37,7 +37,7 @@ const (
 )
 
 // needsPolicy are the capabilities that nobody has while no policy is active.
-var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegate, CapPolicyOperate, CapPolicySuperAdmin}
+var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin}
 
 // isTeam reports whether a principal entry names a Hive team. Flow cannot
 // resolve teams yet, so such an entry gives nobody anything.
