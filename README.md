@@ -1851,6 +1851,11 @@ restart, repeats a lost request with the same key, and waits when a person has t
 what is unused, last first, and reports what stays. The progress is in the run and on the
 [notification stream](#notification-stream). The routes and messages are `workfort.flow.v1/project_provisioning.proto`.
 
+An agent of the plan becomes a Lead of the project only if the person chose it (`is_project_lead`), never because of its
+name, role or place in the list. The plan can't start when Hive doesn't assign project Leads yet, or when the person may
+not assign them. Flow asks Hive for that support again before it creates the agent, and the step fails if Hive made an
+ordinary agent instead.
+
 Only the policy itself gives the two capabilities for this, never `*` or `--bootstrap-admin`: `project:provision` for
 the person, and `provisioning:delegate` for the service that calls Flow's own `/v1/provisioning/...` routes.
 Flow calls the other services as itself, with the person named in each request. It needs `--combine-url` and the
@@ -1866,6 +1871,12 @@ As soon as an instance has one of them, `publish_branch` and `open_pr` hooks pub
 only the commit that was handed in, with the item's `pr_title` (required) and `pr_body`. With only a merge policy,
 publishing is off. An agent may publish if it is the instance's `lead` or has the role of the gate, and the policy lets
 Leads approve. Instances without either policy work as before.
+
+An agent that publishes, changes the text of a pull request, or merges under these policies must also be a Lead of the
+instance's project in Hive (`lead_agent_ids` of the team directory). The instance's project is the Hive project that it
+was set up with, or the one with the same ID. Flow asks Hive right before it acts, also for a request that it repeats
+later. An agent that isn't a Lead of this project gets 403 `not_project_lead`; while Hive can't say, it gets 503
+`project_lead_unknown` and can try again. Being a Lead gives no other right, and people don't need it.
 
 With a policy, everything on GitHub goes through Combine as whoever acts, the Lead included:
 
