@@ -271,6 +271,11 @@ func writeE2ETestCA(t *testing.T, dir, prefix string) (*x509.Certificate, *ecdsa
 
 func writeE2ESignedCert(t *testing.T, dir, name string, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, cn string, dns []string, ips []net.IP, eku []x509.ExtKeyUsage) (string, string) {
 	t.Helper()
+	return writeE2ESignedCertUntil(t, dir, name, caCert, caKey, cn, dns, ips, eku, time.Now().Add(24*time.Hour))
+}
+
+func writeE2ESignedCertUntil(t *testing.T, dir, name string, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, cn string, dns []string, ips []net.IP, eku []x509.ExtKeyUsage, notAfter time.Time) (string, string) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +285,7 @@ func writeE2ESignedCert(t *testing.T, dir, name string, caCert *x509.Certificate
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: cn},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  eku,
 		DNSNames:     dns,
