@@ -120,7 +120,7 @@ func TestQueuedPublicationChecksTheLead(t *testing.T) {
 			t.Fatalf("%s: publication = %v, %d calls", name, p, len(e.c.prs))
 		}
 	}
-	e.dir.err = nil
+	e.dir.leads, e.dir.err = []string{"lead-1"}, nil
 	e.svc.RunOnce(t.Context())
 	if p := e.publication(); p.State != prOpen || len(e.c.prs) != 2 {
 		t.Fatalf("publication = %v, %d calls", p, len(e.c.prs))
