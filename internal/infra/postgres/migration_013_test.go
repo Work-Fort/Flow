@@ -50,7 +50,7 @@ func TestMigration013_UpgradesExistingDualForgeTemplate(t *testing.T) {
 		`ALTER TABLE worker_teardowns DROP COLUMN keep_workspace`,
 		`DELETE FROM goose_db_version WHERE version_id >= 13`,
 	) {
-		if _, err := db.Exec(q); err != nil {
+		if _, err := db.Exec(storetest.UndoSQL(db, q)); err != nil {
 			t.Fatal(err)
 		}
 	}
