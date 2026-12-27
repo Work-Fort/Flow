@@ -104,7 +104,10 @@ func HandleGitHubWebhook(cfg GitHubWebhookConfig) http.Handler {
 			recordGitHubWebhookAudit(r.Context(), cfg.Store, event, p.Repository.FullName, p.PullRequest.Number, p.Action, p.PullRequest.Merged)
 			if cfg.Store != nil && cfg.Service != nil && p.Repository.FullName != "" && p.PullRequest.Number > 0 {
 				extID := fmt.Sprintf("%s#%d", p.Repository.FullName, p.PullRequest.Number)
-				wi := findLinkedOrReferencedItem(r.Context(), cfg.Store, "github", "pull_request", extID, p.PullRequest.Title+"\n"+p.PullRequest.Body)
+				wi := findLinkedOrReferencedItem(r.Context(), cfg.Store, forgeRef{
+					adapter: "github", serviceType: "pull_request", repo: p.Repository.FullName, extID: extID,
+					sourceBranch: p.PullRequest.Head.Ref,
+				}, p.PullRequest.Title+"\n"+p.PullRequest.Body)
 				if wi != nil {
 					pr := &domain.ForgePullRequest{
 						Number:       p.PullRequest.Number,
@@ -132,7 +135,9 @@ func HandleGitHubWebhook(cfg GitHubWebhookConfig) http.Handler {
 			recordGitHubWebhookAudit(r.Context(), cfg.Store, event, p.Repository.FullName, p.Issue.Number, p.Action, false)
 			if cfg.Store != nil && p.Repository.FullName != "" && p.Issue.Number > 0 {
 				extID := fmt.Sprintf("%s#%d", p.Repository.FullName, p.Issue.Number)
-				wi := findLinkedOrReferencedItem(r.Context(), cfg.Store, "github", "issue", extID, p.Issue.Title+"\n"+p.Issue.Body)
+				wi := findLinkedOrReferencedItem(r.Context(), cfg.Store, forgeRef{
+					adapter: "github", serviceType: "issue", repo: p.Repository.FullName, extID: extID,
+				}, p.Issue.Title+"\n"+p.Issue.Body)
 				if wi != nil {
 					_ = cfg.Store.UpsertExternalLink(r.Context(), &domain.ExternalLink{
 						WorkItemID:  wi.ID,
@@ -141,15 +146,11 @@ func HandleGitHubWebhook(cfg GitHubWebhookConfig) http.Handler {
 						ExternalID:  extID,
 						URL:         p.Issue.HTMLURL,
 					})
-					fields := decodeJSONMap(wi.Fields)
-					fields["github_repo"] = p.Repository.FullName
-					fields["github_issue_number"] = p.Issue.Number
-					fields["github_issue_state"] = p.Issue.State
-					fields["github_issue_url"] = p.Issue.HTMLURL
-					if raw, mErr := json.Marshal(fields); mErr == nil {
-						wi.Fields = raw
-						_ = cfg.Store.UpdateWorkItem(r.Context(), wi)
-					}
+					patchWebhookFields(r.Context(), cfg.Store, wi, map[string]any{
+						"github_issue_number": p.Issue.Number,
+						"github_issue_state":  p.Issue.State,
+						"github_issue_url":    p.Issue.HTMLURL,
+					}, map[string]any{"github_repo": p.Repository.FullName})
 				}
 			}
 		}

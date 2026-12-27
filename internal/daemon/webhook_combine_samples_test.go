@@ -71,6 +71,9 @@ func TestCombineWebhook_Samples(t *testing.T) {
 			}
 			if err := store.CreateInstance(ctx, &domain.WorkflowInstance{
 				ID: "ins_c", TemplateID: workflow.BuiltinDualForgeSDLCTemplateID, TemplateVersion: 1, TeamID: "t", Name: "sdlc",
+				IntegrationConfigs: []domain.IntegrationConfig{
+					{ID: "ic_c", InstanceID: "ins_c", AdapterType: "combine", Config: json.RawMessage(`{"repo":"combine"}`)},
+				},
 			}); err != nil {
 				t.Fatal(err)
 			}
