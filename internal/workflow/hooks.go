@@ -102,6 +102,8 @@ type hookOverrides struct {
 	actor string
 	// principal is the authenticated caller, recorded as who merged by merge_pr.
 	principal Approver
+	// caller is who takes the transition now, nil for an internal caller.
+	caller *ActionActor
 	// release is what the approval that takes the transition is for. Only
 	// ApproveItem sets it, so promote_release fails on any other move.
 	release *approvedRelease
@@ -297,6 +299,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		upstreamBranch := firstNonEmpty(stringField(item.Fields, "upstream_branch"), branch)
 		if repo == "" || branch == "" {
 			return fmt.Errorf("publish_branch missing repo (%q) or branch (%q)", repo, branch)
+		}
+		if err := s.checkBranchPush(ctx, inst, item, upstreamBranch, ov.caller); err != nil {
+			return err
 		}
 		// After a rework with the pull request open, the published branch may
 		// replace only the head Flow knows (also after a rebase), or must
