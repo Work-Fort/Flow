@@ -18,7 +18,7 @@ const noProjectLeads = "Flow doesn't assign project Leads yet (Proto v0.104.0)"
 // notTested are the contract vectors that name Flow and that no test of Flow
 // covers, with the reason. An entry goes away with its test.
 var notTested = map[string]string{
-	"enroll-old-host-denied": "the contract has no way for Flow to learn that a certificate was replaced or revoked before it expires",
+	"enroll-old-host-denied": "needs a host replaced across services: Hive blocks reactivation until the old certificate expired and every service closed its sessions. Flow isn't told of a replacement; only its own expiry and session closure are tested (enroll-expired-certificate-old-session)",
 
 	"lead-assigned-with-agent":           noProjectLeads,
 	"lead-older-hive-blocked-in-preview": noProjectLeads,
