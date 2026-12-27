@@ -49,6 +49,12 @@ func DialWS(baseURL, pathAndQuery, token string, header http.Header) (*WSClient,
 	if err != nil {
 		return nil, 0, err
 	}
+	return UpgradeWS(conn, u.Host, pathAndQuery, token, header)
+}
+
+// UpgradeWS is DialWS on a connection the caller opened, for example with a
+// client certificate. It closes conn when it fails.
+func UpgradeWS(conn net.Conn, host, pathAndQuery, token string, header http.Header) (*WSClient, int, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		conn.Close()
@@ -56,7 +62,7 @@ func DialWS(baseURL, pathAndQuery, token string, header http.Header) (*WSClient,
 	}
 	key := base64.StdEncoding.EncodeToString(raw)
 	var b strings.Builder
-	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n", pathAndQuery, u.Host)
+	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n", pathAndQuery, host)
 	fmt.Fprintf(&b, "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", key)
 	if token != "" {
 		fmt.Fprintf(&b, "Authorization: Bearer %s\r\n", token)
