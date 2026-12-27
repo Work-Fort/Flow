@@ -26,7 +26,9 @@ type AuthzService struct {
 	bootstrap []string
 	// external are the namespaces of the additional OIDC issuers.
 	external []flowauth.Namespace
-	required bool
+	// externalIssuers are the same namespaces by the exact issuer.
+	externalIssuers map[string]flowauth.Namespace
+	required        bool
 	// teams is Hive's team directory, or nil.
 	teams       domain.TeamDirectory
 	policyTeams policyTeams
@@ -49,6 +51,14 @@ func NewAuthzService(store domain.Store, pol policy.Provider, bootstrapAdmins ..
 // whose names GuardKeyIdentity protects. Returns a for chaining.
 func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzService {
 	a.external = ns
+	return a
+}
+
+// WithExternalIssuers sets the namespace of each additional OIDC issuer, by its
+// exact iss claim, for people that a service names by issuer and subject.
+// Returns a for chaining.
+func (a *AuthzService) WithExternalIssuers(byIssuer map[string]flowauth.Namespace) *AuthzService {
+	a.externalIssuers = byIssuer
 	return a
 }
 

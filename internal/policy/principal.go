@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 const groupPrefix = "group:"
@@ -72,7 +74,41 @@ func (p *Policy) ValidateForWrite() error {
 	if errs := p.globErrors(); len(errs) > 0 {
 		return errs[0]
 	}
+	if errs := p.targetErrors(); len(errs) > 0 {
+		return errs[0]
+	}
 	return nil
+}
+
+// agentCapabilities are what a rule for one persistent agent can give.
+var agentCapabilities = []string{
+	CapAgentControlRead, CapAgentControlHold, CapAgentControlRelease, CapAgentControlDelegateHold, CapAgentControlDelegateRelease,
+}
+
+// targetErrors describes every rule for one agent that is malformed or names a
+// capability that no agent has, and every grant of a capability that
+// delegatesHolds to someone or for something that can't have it.
+func (p *Policy) targetErrors() []error {
+	var errs []error
+	for i, r := range p.Flow {
+		at := fmt.Sprintf("rules[%d]", i)
+		id, forAgent := targetsAgent(r.Project)
+		if forAgent && !validAgentID(id) {
+			errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d]: %q must be %s<Hive agent ID>, without patterns", i, r.Project, AgentTargetPrefix))
+			continue
+		}
+		for j, c := range r.Capabilities {
+			switch {
+			case forAgent && !slices.Contains(agentCapabilities, c):
+				errs = append(errs, problemf(codeUnknownScopeKey, at, "flow[%d].capabilities[%d]: a rule for one agent cannot grant %q, only %s", i, j, c, strings.Join(agentCapabilities, ", ")))
+			case delegatesHolds(c) && !r.exactTarget():
+				errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d].capabilities[%d]: %s needs one exact project ID (%s...) or agent (%s<Hive agent ID>), not project %q", i, j, c, domain.ProjectIDPrefix, AgentTargetPrefix, r.Project))
+			case delegatesHolds(c) && len(r.grantees(c)) < len(r.Principals):
+				errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d].capabilities[%d]: %s is only for services by their exact names, not for groups, teams or \"*\"", i, j, c))
+			}
+		}
+	}
+	return errs
 }
 
 // WildcardWarnings describes every rule that grants something to "*": to every
@@ -155,10 +191,15 @@ func (p *Policy) warnLoaded(source string) {
 	for _, err := range p.globErrors() {
 		log.Warn("policy entry matches nobody", "source", source, "err", err)
 	}
+	for _, err := range p.targetErrors() {
+		log.Warn("policy rule gives less than it says", "source", source, "err", err)
+	}
 	for i, r := range p.Flow {
-		if slices.Contains(r.Capabilities, CapWebhookReceive) {
-			log.Warn("policy rule names a deprecated capability that gives nothing: remove it",
-				"source", source, "rule", fmt.Sprintf("flow[%d]", i), "id", r.ID, "capability", CapWebhookReceive)
+		for _, c := range deprecatedCapabilities {
+			if slices.Contains(r.Capabilities, c) {
+				log.Warn("policy rule names a deprecated capability that gives nothing: remove it",
+					"source", source, "rule", fmt.Sprintf("flow[%d]", i), "id", r.ID, "capability", c)
+			}
 		}
 	}
 }

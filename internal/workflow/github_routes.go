@@ -304,14 +304,14 @@ const (
 	ciUnreadable = "unreadable"
 )
 
-// checksRetryWindow is how long an event is retried while GitHub does not
-// answer. After that the notice says that the results could not be read, so
+// checksRetryWindow is how long an event is retried while the checks cannot be
+// read. After that the notice says that the results could not be read, so
 // that an outage does not hold up the feed for good.
 const checksRetryWindow = 10 * time.Minute
 
 // onCI reports the result of a commit's checks: failures on the trunk or on
 // tracked work, and successes a work item is waiting for. The event only
-// triggers the report; the result comes from the check runs on GitHub, because
+// triggers the report; the result comes from the commit's single checks, because
 // a workflow's result does not say which of its jobs block.
 //
 // The combined ci event is sent again only when its own result changes, which
@@ -368,7 +368,7 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 		return nil, nil // the first ci event is still to come
 	}
 
-	report, checksErr := s.commitChecks(ctx, gh, repo, ev)
+	report, checksErr := s.commitChecks(ctx, inst, repo, ev)
 	if checksErr != nil && !checksErrorIsFinal(checksErr) && time.Since(ev.RecordedAt) < checksRetryWindow {
 		return nil, fmt.Errorf("read checks of %s: %w", cleanSHA(ev.CommitSHA), checksErr)
 	}
@@ -390,10 +390,10 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 		if names := failedWorkflows(records, rec); len(names) > 0 {
 			n.text += " Failed: " + strings.Join(names, ", ") + "."
 		}
-		n.text += " The results of the single checks could not be read from GitHub."
+		n.text += " The results of the single checks could not be read."
 	case checksErr != nil:
 		n.ciOutcome = ciUnreadable
-		n.text = fmt.Sprintf("⚠️ CI finished for %s, but its results could not be read from GitHub, so Flow cannot tell whether it passed. Cause: %s.", where, mdCode(checksErr.Error(), 300))
+		n.text = fmt.Sprintf("⚠️ CI finished for %s, but its results could not be read, so Flow cannot tell whether it passed. Cause: %s.", where, mdCode(checksErr.Error(), 300))
 	case report.unfinished():
 		return nil, nil // the run that finishes last brings another event
 	case len(report.blocking) > 0:
@@ -446,18 +446,33 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 	return n, nil
 }
 
-// commitChecks evaluates the checks of the commit in ev.
-func (s *Service) commitChecks(ctx context.Context, gh forgeInstanceConfig, repo string, ev *domain.UpstreamEvent) (checkReport, error) {
-	forge, ok := s.forges.Get("github")
-	if !ok {
-		return checkReport{}, fmt.Errorf("%w: no GitHub adapter is configured", domain.ErrInvalidState)
+// commitChecks evaluates the checks of the commit in ev, read through Combine
+// if the instance has a Combine repository, else or if that fails from GitHub.
+func (s *Service) commitChecks(ctx context.Context, inst *domain.WorkflowInstance, repo string, ev *domain.UpstreamEvent) (checkReport, error) {
+	access := upstreamPRs{combineRepo: strings.TrimSpace(instanceConfig(inst, "combine").Repo)}
+	if forge, ok := s.forges.Get("github"); ok {
+		access.github = forge
 	}
+	reader, nonBlocking := s.checkReader(access), instanceConfig(inst, "github").NonBlockingChecks
 	ctx, cancel := context.WithTimeout(ctx, checksTimeout)
 	defer cancel()
-	r, err := readChecks(ctx, forge, repo, ev.CommitSHA, gh.NonBlockingChecks)
+	r, err := readChecksFrom(ctx, reader, repo, ev.CommitSHA, nonBlocking)
+	if cc, ok := reader.(combineChecks); ok && err == nil && failedConclusion(ev.Result) && len(r.blocking)+len(r.ignored) == 0 {
+		// Combine lists neither commit statuses nor workflows that failed
+		// without a failed job. GitHub's adapter does, so let it decide.
+		err = fmt.Errorf("%w: Combine lists no failed check, although the run failed", domain.ErrInvalidState)
+		if cc.fallback != nil {
+			var ghErr error
+			if r, ghErr = readChecksFrom(ctx, cc.fallback, repo, ev.CommitSHA, nonBlocking); ghErr != nil {
+				err = &checksUnreadableError{combine: err, github: ghErr}
+			} else {
+				err = nil
+			}
+		}
+	}
 	if err == nil && r.total == 0 && ev.Result != "success" {
 		// Something ran, so an empty list is not a pass.
-		err = fmt.Errorf("%w: GitHub lists no checks for the commit", domain.ErrInvalidState)
+		err = fmt.Errorf("%w: no checks are listed for the commit", domain.ErrInvalidState)
 	}
 	return r, err
 }

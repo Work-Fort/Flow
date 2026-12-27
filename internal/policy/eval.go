@@ -37,7 +37,7 @@ const (
 )
 
 // needsPolicy are the capabilities that nobody has while no policy is active.
-var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin,
+var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin,
 	CapCeremonyRequest, CapCeremonyLink, CapCeremonyRead, CapCeremonyDeliver}
 
 // ceremonyCapabilities are never given to bootstrap admins by themselves.
@@ -161,7 +161,7 @@ func (e *Evaluator) hits(capability string) []hit {
 			}
 			super := c == CapPolicySuperAdmin && r.Project == "*" || c == "*" && r.everyProject()
 			for _, g := range one.grantsOf(capability, target.Instance, e.Anywhere) {
-				out = append(out, hit{principals: r.Principals, rule: e.policy.ruleName(i), grant: g, super: super, self: self})
+				out = append(out, hit{principals: r.grantees(capability), rule: e.policy.ruleName(i), grant: g, super: super, self: self})
 			}
 		}
 	}
@@ -259,7 +259,7 @@ func (e *Evaluator) decide(a *asked, capability string, hits []hit) (d *policyv1
 		if d.DeniedReason = deniedNoPolicy; !slices.Contains(needsPolicy, capability) {
 			builtin(sourceNoPolicy, wildcardPrincipal)
 		}
-	} else if !onlyNamed(capability) && !slices.Contains(ceremonyCapabilities, capability) { // only the policy gives it
+	} else if !mustBeNamed(capability) && !slices.Contains(ceremonyCapabilities, capability) { // only the policy gives the others
 		for _, admin := range e.Bootstrap {
 			if slices.ContainsFunc(a.credentials, func(c Credential) bool {
 				return !c.External && IsBootstrapAdmin([]string{admin}, c.Subject, c.Username)

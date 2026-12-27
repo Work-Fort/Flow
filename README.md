@@ -2516,6 +2516,8 @@ Bodies are `workfort.flow.v1` messages as ProtoJSON (`Hold`,
 | `GET /v1/holds/{id}` | The hold, or `404` |
 | `GET /v1/holds?target=<kind>:<id>&active=true` | `{"active":true,"hold":{...}}`, or `{"active":false}` (never `404`) |
 | `POST /v1/holds/{id}/release` | `200` with the released hold; `409` `HoldConflict` with `stale_generation` or `already_released` |
+| `POST /v1/delegated/holds` | For services that act for a person: as `POST /v1/holds` (see [Holding for a person](#holding-for-a-person)) |
+| `POST /v1/delegated/holds/{id}/release` | For services that act for a person: as `POST /v1/holds/{id}/release` |
 
 Permissions:
 
@@ -2527,18 +2529,68 @@ Permissions:
   only once Hive's agent list has loaded at least once; until then Flow answers
   `503` ("Flow can't check yet whether this caller is a person; try again"). OIDC
   people are not affected.
-- `agent_control:delegate`: a service may pass `actor` (the person it acts for).
-  Flow checks the actor's own `hold` or `release` permission again, refuses an
-  agent or service as the actor, and records both the actor and the delegate.
-  Without an active policy nobody can delegate.
-- `agent_control:read`: `GET` the holds. A worker's hold belongs to its work
-  item's project; an agent's to no project (only `"project": "*"` rules apply).
+- `agent_control:delegate_hold`, `agent_control:delegate_release`: a service may
+  hold, or release, for a person (next section). Neither includes the other.
+- `agent_control:read`: `GET` the holds. It gives no right to hold or release.
+
+A worker's hold belongs to its work item's project. An agent's belongs to no
+project: only rules with `"project": "*"`, or with `"project": "agent:<Hive agent
+ID>"` for exactly that agent, apply. A rule for one agent can only give
+`agent_control:` permissions, and no project may be named `agent:...`.
 
 ```sh
 flow holds create worker:wkr_wi_073f0387 --reason "check the deploy"
 flow holds active worker:wkr_wi_073f0387
 flow holds get hld_1a2b3c4d
 flow holds release hld_1a2b3c4d --generation 1
+```
+
+### Holding for a person
+
+A service such as Sharkfin holds and releases for a person only through
+`POST /v1/delegated/holds` (`CreateDelegatedHoldRequest`) and
+`POST /v1/delegated/holds/{id}/release` (`ReleaseDelegatedHoldRequest`, whose
+`hold_id` must be the one in the path). `POST /v1/holds`, its release and the MCP
+tools refuse every service, whatever `actor` they send. Flow checks all of this on
+every request, also on one that is sent again:
+
+- **The service** has a client certificate or an API key for its own name, is
+  listed in `--service-principals`, and is no agent or worker. OIDC tokens don't
+  count. A rule must name the capability, the service by its exact name, and one
+  project by ID or one agent. `*`, groups, teams, prefixes, project names,
+  `"project": "*"` and `--bootstrap-admin` never give it, and Flow refuses to save
+  a rule that tries:
+
+  ```hujson
+  {"project": "prj_75d5508a", "principals": ["sharkfin"],
+   "capabilities": ["agent_control:delegate_hold", "agent_control:delegate_release"]},
+  {"project": "agent:agt_1a2b3c4d", "principals": ["sharkfin"],
+   "capabilities": ["agent_control:delegate_hold"]},
+  ```
+
+- **The target** is a worker whose work item has a project now, or the exact ID of
+  one agent in Hive's directory.
+- **The person** is `actor_issuer` and `actor_subject`: the exact `iss` and raw
+  `sub` of their verified token. The issuer is `--oidc-issuer` or one of
+  `--oidc-extra-issuers`. A person of the main issuer must be in Hive's directory,
+  once, under a name that nobody else has. A person of an additional issuer has the
+  subject `<subject_prefix><sub>` in the policy, and a rule or group must list
+  exactly that subject unless Hive's directory has it. The person needs
+  `agent_control:hold` or `agent_control:release` themselves. Groups that only
+  their sign-in token gives don't count.
+
+The hold records the person with issuer and subject, and the service, for the hold
+and for the release; so does the audit trail. Holds from before this have no issuer.
+Refusals are `400` for a missing field or another `hold_id`, `403`, `409` as above,
+and `503` while Flow can't read Hive's directory. Releasing a hold of origin `nexus`
+records the person in the audit trail only: the hold itself names who Nexus reports.
+
+**Upgrading:** `agent_control:delegate` gives nothing any more, and is not turned
+into the two new permissions. List the rules that name it, and who uses them, before
+you upgrade; then add rules as above for the services that still need them:
+
+```sh
+flow policy rules list | jq '.[] | select(.capabilities | index("agent_control:delegate"))'
 ```
 
 ### Delivery
@@ -2760,7 +2812,8 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
+`worker_trace:read`, `agent_control:delegate_hold`, `agent_control:delegate_release` (these two are never given by `*`,
+see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and

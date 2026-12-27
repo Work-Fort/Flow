@@ -38,8 +38,8 @@ const holdCallerUnknownMsg = "Flow can't check yet whether this caller is a pers
 
 // HoldControl authorizes and runs hold requests for REST and MCP. Holding and
 // releasing are for people only: agents and services are always refused,
-// whatever the policy grants them, unless a service with
-// agent_control:delegate acts for a person who may do it.
+// whatever the policy grants them. A service that acts for a person has its own
+// requests (CreateDelegated and ReleaseDelegated).
 type HoldControl struct {
 	svc   *workflow.Service
 	authz *AuthzService
@@ -84,18 +84,21 @@ func (c *HoldControl) reserved(ctx context.Context, name string) bool {
 	if name == "" {
 		return false
 	}
+	return c.runsWorkers(ctx, name) || c.names != nil && c.names.isReserved(ctx, name)
+}
+
+// runsWorkers reports whether name is one of Flow's own bots and actors, or of
+// the workers. Workers can never hold or release, whatever Hive says. When the
+// instances can't be read, everyone counts as one.
+func (c *HoldControl) runsWorkers(ctx context.Context, name string) bool {
 	if strings.HasPrefix(name, "bot_") || strings.HasPrefix(name, "system:") {
 		return true
 	}
-	if c.svc != nil {
-		// Workers can never hold or release, whatever Hive says. When the
-		// instances can't be read, nobody counts as a person.
-		workers, err := c.svc.WorkerNames(ctx)
-		if err != nil || containsFold(workers, name) {
-			return true
-		}
+	if c.svc == nil {
+		return false
 	}
-	return c.names != nil && c.names.isReserved(ctx, name)
+	workers, err := c.svc.WorkerNames(ctx)
+	return err != nil || containsFold(workers, name)
 }
 
 func (c *HoldControl) authorize(ctx context.Context, capability string, target policy.ProjectRef) error {
@@ -105,78 +108,49 @@ func (c *HoldControl) authorize(ctx context.Context, capability string, target p
 	return c.authz.Authorize(ctx, capability, target)
 }
 
-// targetProject is the project a hold target belongs to: a worker's work
-// item's project, nothing for a persistent agent.
-func (c *HoldControl) targetProject(ctx context.Context, kind, id string) policy.ProjectRef {
-	if kind == domain.HoldTargetWorker && c.authz != nil {
-		return c.authz.ResolveWorkItemProject(ctx, strings.TrimPrefix(id, "wkr_"))
+// holdTarget is what a rule must cover to give a right on a hold target: the
+// project of a worker's work item, or the persistent agent by its ID.
+func (a *AuthzService) holdTarget(ctx context.Context, kind, id string) policy.ProjectRef {
+	if kind == domain.HoldTargetWorker {
+		return a.ResolveWorkItemProject(ctx, strings.TrimPrefix(id, "wkr_"))
 	}
-	return policy.ProjectRef{}
+	return policy.ProjectRef{Agent: id}
 }
 
 func holdActorOf(id flowauth.Identity, kind string) domain.HoldActor {
 	return domain.HoldActor{ID: id.Subject, Username: id.CanonicalName(), Kind: kind, Subject: id.Subject}
 }
 
-// actors decides who acts on a hold of target for capability: the caller
-// when they are a person, or the person a delegate service names in ref.
-// The actor's own permission is always checked.
-func (c *HoldControl) actors(ctx context.Context, capability, kind, targetID string, ref *commonv1.ActorRef) (actor, delegate domain.HoldActor, err error) {
+// person returns the caller if they are a person who may use capability on a
+// target. Agents and services are always refused here, also with ref, the actor
+// of the legacy requests: a service that acts for a person uses the delegated
+// routes (see delegated).
+func (c *HoldControl) person(ctx context.Context, capability, kind, targetID string, ref *commonv1.ActorRef) (domain.HoldActor, error) {
+	none := domain.HoldActor{}
 	id, ok := flowauth.IdentityFromContext(ctx)
-	if !ok || strings.TrimSpace(id.CanonicalName()) == "" {
-		return actor, delegate, errHoldForbidden
+	if !ok || strings.TrimSpace(id.CanonicalName()) == "" || c.callerKind(ctx, id) != holdKindUser {
+		return none, errHoldForbidden
 	}
-	target := c.targetProject(ctx, kind, targetID)
-	callerKind := c.callerKind(ctx, id)
 	// A target never holds or releases itself, whatever else it may do.
 	if kind == domain.HoldTargetAgent && (strings.EqualFold(id.Username, targetID) || strings.EqualFold(id.Subject, targetID)) {
-		return actor, delegate, errHoldForbidden
+		return none, errHoldForbidden
 	}
-	named := ref != nil && (strings.TrimSpace(ref.GetUsername()) != "" || strings.TrimSpace(ref.GetSubject()) != "" || strings.TrimSpace(ref.GetId()) != "")
-	if callerKind == holdKindUser {
-		if named && !sameActor(id, ref) {
-			return actor, delegate, errHoldForbidden // only a delegate names someone else
-		}
-		if !c.personKnown(ctx, id) {
-			return actor, delegate, errHoldCallerUnknown
-		}
-		if err := c.authorize(ctx, capability, target); err != nil {
-			return actor, delegate, err
-		}
-		return holdActorOf(id, holdKindUser), delegate, nil
+	if !sameActor(id, ref) {
+		return none, errHoldForbidden // nobody names someone else
 	}
-	// An agent or service: only as a delegate for a person.
-	if !named || c.authz == nil || !c.authz.PolicyActive() {
-		return actor, delegate, errHoldForbidden
+	if !c.personKnown(ctx, id) {
+		return none, errHoldCallerUnknown
 	}
-	if err := c.authorize(ctx, policy.CapAgentControlDelegate, target); err != nil {
-		return actor, delegate, err
+	if err := c.authorize(ctx, capability, c.authz.holdTarget(ctx, kind, targetID)); err != nil {
+		return none, err
 	}
-	if k := strings.TrimSpace(ref.GetKind()); k != "" && !strings.EqualFold(k, holdKindUser) && !strings.EqualFold(k, "person") {
-		return actor, delegate, errHoldForbidden
-	}
-	person := flowauth.Identity{Subject: strings.TrimSpace(cmpOr(ref.GetSubject(), ref.GetId())), Username: strings.TrimSpace(ref.GetUsername())}
-	if person.Subject == "" {
-		person.Subject = person.Username
-	}
-	if c.reserved(ctx, person.Username) || c.reserved(ctx, person.Subject) ||
-		strings.EqualFold(person.Username, targetID) || strings.EqualFold(person.Subject, targetID) {
-		return actor, delegate, errHoldForbidden
-	}
-	if err := c.authorize(flowauth.ContextWithIdentity(ctx, person), capability, target); err != nil {
-		return actor, delegate, err
-	}
-	return holdActorOf(person, holdKindUser), holdActorOf(id, callerKind), nil
-}
-
-func cmpOr(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
+	return holdActorOf(id, holdKindUser), nil
 }
 
 func sameActor(id flowauth.Identity, ref *commonv1.ActorRef) bool {
+	if ref.GetIssuer() != "" && ref.GetIssuer() != id.Issuer {
+		return false
+	}
 	for _, n := range []string{ref.GetUsername(), ref.GetSubject(), ref.GetId()} {
 		if n = strings.TrimSpace(n); n != "" && n != id.Username && n != id.Subject {
 			return false
@@ -192,12 +166,12 @@ func (c *HoldControl) Create(ctx context.Context, req *flowv1.CreateHoldRequest)
 	if err := domain.ValidateHoldTarget(kind, tid); err != nil {
 		return nil, false, err
 	}
-	actor, delegate, err := c.actors(ctx, policy.CapAgentControlHold, kind, tid, req.GetActor())
+	actor, err := c.person(ctx, policy.CapAgentControlHold, kind, tid, req.GetActor())
 	if err != nil {
 		return nil, false, err
 	}
 	h, created, err := c.svc.CreateHold(ctx, workflow.CreateHoldInput{
-		TargetKind: kind, TargetID: tid, Reason: req.GetReason(), Actor: actor, Delegate: delegate,
+		TargetKind: kind, TargetID: tid, Reason: req.GetReason(), Actor: actor,
 	})
 	if err != nil {
 		return nil, false, err
@@ -210,7 +184,7 @@ func (c *HoldControl) readTarget(ctx context.Context, kind, id string) error {
 	if _, ok := flowauth.IdentityFromContext(ctx); !ok && c.authz != nil && c.authz.PolicyActive() {
 		return errHoldForbidden
 	}
-	return c.authorize(ctx, policy.CapAgentControlRead, c.targetProject(ctx, kind, id))
+	return c.authorize(ctx, policy.CapAgentControlRead, c.authz.holdTarget(ctx, kind, id))
 }
 
 // Get returns a hold by ID.
@@ -250,11 +224,11 @@ func (c *HoldControl) Release(ctx context.Context, id string, req *flowv1.Releas
 	if err != nil {
 		return nil, err
 	}
-	actor, delegate, err := c.actors(ctx, policy.CapAgentControlRelease, h.TargetKind, h.TargetID, req.GetActor())
+	actor, err := c.person(ctx, policy.CapAgentControlRelease, h.TargetKind, h.TargetID, req.GetActor())
 	if err != nil {
 		return nil, err
 	}
-	released, err := c.svc.ReleaseHold(ctx, h.ID, req.GetGeneration(), actor, delegate)
+	released, err := c.svc.ReleaseHold(ctx, h.ID, req.GetGeneration(), actor, domain.HoldActor{})
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +248,11 @@ func actorProto(a domain.HoldActor) *commonv1.ActorRef {
 	if a.IsZero() {
 		return nil
 	}
-	return &commonv1.ActorRef{Id: a.ID, Username: a.Username, Kind: a.Kind, Subject: a.Subject}
+	ref := &commonv1.ActorRef{Id: a.ID, Username: a.Username, Kind: a.Kind, Subject: a.Subject}
+	if a.Issuer != "" {
+		ref.Issuer = proto.String(a.Issuer)
+	}
+	return ref
 }
 
 func deliveryProto(d domain.HoldDelivery) *flowv1.HoldDelivery {

@@ -49,6 +49,9 @@ func registerHoldTools(s *server.MCPServer, deps MCPDeps) {
 			if deps.Holds == nil {
 				return holdToolError(errHoldsUnavailable)
 			}
+			if _, named := req.GetArguments()["actor"]; named {
+				return holdToolError(errHoldForbidden) // delegates use the delegated REST routes
+			}
 			h, _, err := deps.Holds.Create(ctx, &flowv1.CreateHoldRequest{
 				TargetKind: req.GetString("target_kind", ""), TargetId: req.GetString("target_id", ""), Reason: req.GetString("reason", ""),
 			})
@@ -99,6 +102,9 @@ func registerHoldTools(s *server.MCPServer, deps MCPDeps) {
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if deps.Holds == nil {
 				return holdToolError(errHoldsUnavailable)
+			}
+			if _, named := req.GetArguments()["actor"]; named {
+				return holdToolError(errHoldForbidden) // delegates use the delegated REST routes
 			}
 			gen := req.GetFloat("generation", -1)
 			if gen < 0 || gen > float64(^uint32(0)) || gen != float64(uint32(gen)) {

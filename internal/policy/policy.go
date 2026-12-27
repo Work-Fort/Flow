@@ -67,11 +67,13 @@ var KnownCapabilities = map[string]struct{}{
 	// Hive's wake (global).
 	CapRuntimeAgentsWrite: {},
 	// Holds of workers and persistent agents. Hold and release are for
-	// people only; delegate lets a service act for a person.
-	CapAgentControlHold:     {},
-	CapAgentControlRelease:  {},
-	CapAgentControlDelegate: {},
-	CapAgentControlRead:     {},
+	// people only; the delegate ones let a service act for a person.
+	CapAgentControlHold:            {},
+	CapAgentControlRelease:         {},
+	CapAgentControlDelegateHold:    {},
+	CapAgentControlDelegateRelease: {},
+	CapAgentControlDelegate:        {},
+	CapAgentControlRead:            {},
 	// Runtime policy administration (global: only project "*" rules grant
 	// these). super_admin implies operate, and operate implies read.
 	CapPolicyRead:       {},
@@ -118,11 +120,6 @@ const (
 	CapCeremonyDeliver = "ceremony:deliver"
 )
 
-// onlyNamed reports whether "*" and bootstrap admins never include capability.
-func onlyNamed(capability string) bool {
-	return capability == CapProvisioningDelegate || capability == CapCeremonyDeliver
-}
-
 // Capabilities for delivering webhooks (POST /v1/webhooks/<source>).
 const (
 	// CapWebhookReceive is deprecated and gives nothing: no route accepts it. It
@@ -159,10 +156,52 @@ const CapRuntimeAgentsWrite = "runtime:agents:write"
 const (
 	CapAgentControlHold    = "agent_control:hold"
 	CapAgentControlRelease = "agent_control:release"
-	// CapAgentControlDelegate lets a service name the person it acts for.
+	// CapAgentControlDelegateHold and CapAgentControlDelegateRelease let a
+	// service hold, or release, for a person that it names (POST
+	// /v1/delegated/holds and friends). Neither includes the other. See
+	// delegatesHolds for the only rules that give them.
+	CapAgentControlDelegateHold    = "agent_control:delegate_hold"
+	CapAgentControlDelegateRelease = "agent_control:delegate_release"
+	// CapAgentControlDelegate is deprecated and gives nothing: no route accepts
+	// it. It stays known because stored policies that name it must still load.
 	CapAgentControlDelegate = "agent_control:delegate"
 	CapAgentControlRead     = "agent_control:read"
 )
+
+// deprecatedCapabilities are known but give nothing.
+var deprecatedCapabilities = []string{CapWebhookReceive, CapAgentControlDelegate}
+
+// delegatesHolds reports whether capability lets a service hold or release for
+// a person. Only a rule that names the capability, the service by its exact
+// subject, and one target by its immutable ID (a project "prj_..." or an agent
+// "agent:<id>") gives it: never "*", a group, a team, a prefix, a project name
+// or being a bootstrap admin.
+func delegatesHolds(capability string) bool {
+	return capability == CapAgentControlDelegateHold || capability == CapAgentControlDelegateRelease
+}
+
+// mustBeNamed reports whether only a rule that names capability gives it:
+// neither "*" nor being a bootstrap admin does.
+func mustBeNamed(capability string) bool {
+	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
+		delegatesHolds(capability)
+}
+
+// AgentTargetPrefix starts the project value of a rule for one persistent
+// agent: "agent:<Hive agent ID>", the form that hold targets have.
+const AgentTargetPrefix = "agent:"
+
+// targetsAgent returns the agent that a rule's project value names, if any.
+func targetsAgent(project string) (id string, ok bool) {
+	return strings.CutPrefix(project, AgentTargetPrefix)
+}
+
+// AgentRef returns the target that a project value "agent:<id>" names. ok is
+// false for any other value.
+func AgentRef(project string) (ref ProjectRef, ok bool) {
+	id, ok := targetsAgent(project)
+	return ProjectRef{Agent: id}, ok
+}
 
 // Policy administration capabilities.
 const (
@@ -211,6 +250,10 @@ type ProjectRef struct {
 	// value for the project as a whole, which rules for some instances never
 	// match.
 	Instance InstanceRef
+	// Agent is the exact Hive ID of the persistent agent that is acted on. An
+	// agent belongs to no project, so ID and Name are then empty, and only rules
+	// for "*" and for "agent:<this ID>" match.
+	Agent string
 }
 
 // InstanceRef is a workflow instance as policy rules see it: they may name it
@@ -247,8 +290,9 @@ func (r ProjectRef) Same(other ProjectRef) bool {
 }
 
 // Rule grants capabilities on matching projects to matching principals. Project
-// is "*", "self", a project ID (prj_..., exact only) or a project name, which
-// may be a path.Match pattern. The capability "*" stands for all of them, but
+// is "*", "self", a project ID (prj_..., exact only), a persistent agent
+// ("agent:<Hive agent ID>", exact only) or a project name, which may be a
+// path.Match pattern. The capability "*" stands for all of them, but
 // for privileged ones only if Project is "*". A
 // principal is a subject or username, "group:<name>", "*" for every caller, or
 // "<prefix>*" for every subject (never username) starting with prefix.
@@ -437,6 +481,7 @@ func (p *Policy) EffectiveGroups(subject, username string, tokenGroups []string)
 //     ProjectRef.Same). Callers with no project receive no rights from "self" rules.
 //   - Anything starting with "prj_" matches the target's ID exactly, and never a
 //     name: a project named like another project's ID gains nothing from it.
+//   - "agent:<id>" matches only that persistent agent, by its exact ID.
 //   - Any other pattern matches the target's name via path.Match, never its ID.
 //
 // A rule with instances also needs target.Instance to be one of them.
@@ -455,7 +500,7 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 	}
 
 	for _, rule := range p.Flow {
-		if rule.covers(capability, target, caller) && p.matchesPrincipal(rule.Principals, subject, username, groupSet) {
+		if rule.covers(capability, target, caller) && p.matchesPrincipal(rule.grantees(capability), subject, username, groupSet) {
 			return true
 		}
 	}
@@ -465,6 +510,48 @@ func (p *Policy) Can(subject, username string, tokenGroups []string, capability 
 // covers reports whether r gives capability on target to its principals.
 func (r Rule) covers(capability string, target, caller ProjectRef) bool {
 	return matchProject(r.Project, target, caller) && r.matchInstance(target.Instance) && r.gives(capability)
+}
+
+// grantees returns the principals of r that it can give capability to.
+func (r Rule) grantees(capability string) []string {
+	if !delegatesHolds(capability) {
+		return r.Principals
+	}
+	return slices.DeleteFunc(slices.Clone(r.Principals), func(entry string) bool { return !exactName(entry) })
+}
+
+// exactName reports whether a principal entry is the name of one caller.
+func exactName(entry string) bool {
+	kind, _ := classify(entry)
+	return kind == entryExact && !isTeam(entry)
+}
+
+// exactTarget reports whether r is for one project or agent, by immutable ID.
+func (r Rule) exactTarget() bool {
+	if id, ok := targetsAgent(r.Project); ok {
+		return validAgentID(id)
+	}
+	return domain.LooksLikeProjectID(r.Project)
+}
+
+func validAgentID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, "*?[]\\: \t\r\n")
+}
+
+// NamesExactly reports whether a rule or group of p lists name itself, not
+// just a prefix of it or everyone.
+func (p *Policy) NamesExactly(name string) bool {
+	if p == nil || name == "" {
+		return false
+	}
+	for _, members := range p.Groups {
+		if slices.Contains(members, name) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(p.Flow, func(r Rule) bool {
+		return slices.ContainsFunc(r.Principals, func(entry string) bool { return exactName(entry) && entry == name })
+	})
 }
 
 // CallerSet describes a set of possible callers by their names and groups.
@@ -486,7 +573,7 @@ func (p *Policy) MayGrant(set CallerSet, capability string, target ProjectRef) b
 		if rule.Project != "self" && !matchProject(rule.Project, target, ProjectRef{}) || !rule.matchInstance(target.Instance) || !rule.gives(capability) {
 			continue
 		}
-		for _, entry := range rule.Principals {
+		for _, entry := range rule.grantees(capability) {
 			switch kind, name := classify(entry); {
 			case kind == entryAny,
 				kind == entryExact && set.OwnsName(name),
@@ -506,19 +593,18 @@ func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, cap
 	if p == nil {
 		return false
 	}
+	if _, valid := KnownCapabilities[capability]; !valid {
+		return false
+	}
+	groupSet := map[string]struct{}{}
+	for _, g := range p.EffectiveGroups(subject, username, tokenGroups) {
+		groupSet[g] = struct{}{}
+	}
 	for _, r := range p.Flow {
-		// Before the project is replaced: it decides what "*" gives.
-		if !r.gives(capability) {
+		if !r.gives(capability) || r.Project == "self" && !caller.Same(caller) {
 			continue
 		}
-		target := caller
-		if r.Project != "self" {
-			// One rule at a time, with its project out of the way.
-			r.Project = "*"
-		}
-		r.Instances = nil
-		one := Policy{Groups: p.Groups, Flow: []Rule{r}, teams: p.teams}
-		if one.Can(subject, username, tokenGroups, capability, target, caller) {
+		if p.matchesPrincipal(r.grantees(capability), subject, username, groupSet) {
 			return true
 		}
 	}
@@ -526,6 +612,9 @@ func (p *Policy) CanAnywhere(subject, username string, tokenGroups []string, cap
 }
 
 func matchProject(pattern string, target, caller ProjectRef) bool {
+	if id, ok := targetsAgent(pattern); ok {
+		return id != "" && id == target.Agent
+	}
 	switch {
 	case pattern == "*":
 		return true
@@ -588,13 +677,16 @@ func (r Rule) matchInstance(target InstanceRef) bool {
 // includes every capability in a rule for all projects. In any other rule
 // ("self" too) it never includes a privileged one: that has to be named.
 // work_item:write includes work_item:transition only in a rule without
-// instances.
+// instances. See mustBeNamed and delegatesHolds for what "*" never gives.
 func (r Rule) gives(want string) bool {
+	if delegatesHolds(want) && !r.exactTarget() {
+		return false
+	}
 	if r.limited() {
 		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
 	}
 	for _, c := range r.Capabilities {
-		if c == want || c == "*" && !onlyNamed(want) && (r.everyProject() || !sharedByCapability[want].privileged) {
+		if c == want || c == "*" && !mustBeNamed(want) && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {

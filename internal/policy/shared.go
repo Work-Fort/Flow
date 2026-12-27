@@ -72,7 +72,9 @@ var sharedCapabilities = []sharedCapability{
 	{CapAgentControlRead, "Holds", "Read holds", "See which workers and agents are on hold, and why.", false, true, false},
 	{CapAgentControlHold, "Holds", "Put on hold", "Put workers and agents on hold. Only people can use it.", false, true, false},
 	{CapAgentControlRelease, "Holds", "Release holds", "Let held workers and agents go on. Only people can use it.", false, true, false},
-	{CapAgentControlDelegate, "Holds", "Hold and release for a person", "Lets a service hold and release on behalf of a person that it names, who must be allowed to do it.", true, true, false},
+	{CapAgentControlDelegateHold, "Holds", "Put on hold for a person", "Lets a service put workers and agents on hold for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one project ID or one agent.", true, true, false},
+	{CapAgentControlDelegateRelease, "Holds", "Release holds for a person", "Lets a service release holds for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one project ID or one agent.", true, true, false},
+	{CapAgentControlDelegate, "Holds", "Hold and release for a person (deprecated)", "Gives nothing any more. Give the permission to put on hold for a person, to release for a person, or both instead.", true, true, false},
 
 	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", true, false, false},
 	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", true, false, false},
@@ -129,7 +131,7 @@ func SharedCapabilities() *policyv1.ListCapabilitiesResponse {
 		Service: sharedService,
 		ScopeKeys: []*policyv1.ScopeKey{{
 			Key: scopeProject, Label: "Project", ValueSyntax: "project",
-			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. " +
+			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. For holds also one persistent agent (\"agent:<Hive agent ID>\"). " +
 				"The permission \"*\" includes privileged permissions only for all projects. For any other project value it gives only the ordinary permissions.",
 			Examples: []string{"flow", "app-*", "self", "*"},
 		}, {

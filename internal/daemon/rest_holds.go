@@ -39,6 +39,34 @@ func registerHoldRoutes(mux *http.ServeMux, holds *HoldControl) {
 		}
 		writeProto(w, status, h)
 	})
+	mux.HandleFunc("POST /v1/delegated/holds", func(w http.ResponseWriter, r *http.Request) {
+		var req flowv1.CreateDelegatedHoldRequest
+		if !readHoldBody(w, r, &req) {
+			return
+		}
+		h, created, err := holds.CreateDelegated(r.Context(), &req)
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		status := http.StatusOK // the target's open hold
+		if created {
+			status = http.StatusCreated
+		}
+		writeProto(w, status, h)
+	})
+	mux.HandleFunc("POST /v1/delegated/holds/{id}/release", func(w http.ResponseWriter, r *http.Request) {
+		var req flowv1.ReleaseDelegatedHoldRequest
+		if !readHoldBody(w, r, &req) {
+			return
+		}
+		h, err := holds.ReleaseDelegated(r.Context(), r.PathValue("id"), &req)
+		if err != nil {
+			answerHoldError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, h)
+	})
 	mux.HandleFunc("GET /v1/holds/{id}", func(w http.ResponseWriter, r *http.Request) {
 		wait, ok := holdWait(w, r)
 		if !ok {
