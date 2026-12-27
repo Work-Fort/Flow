@@ -231,7 +231,7 @@ flow items transition <item-id> --transition trn_df_merge
 Set `"events": true` in the instance's `"github"` config and `"notify_mentions": ["<lead-handle>"]` in its `"runtime"` config. Flow then reads Combine's upstream event feed for the `combine` repo and posts to the project channel:
 
 - Pings the handles for: CI failed on the trunk or tracked work, CI passed on a commit a work item waits for, a new issue, a PR from outside the team, requested changes, a failed release, and a release whose release workflow finished. A failed release run is posted once, not also as a CI failure, unless another workflow failed too.
-- "CI passed" means that every check passed, except those in `non_blocking_checks`. Those are named if they did not pass. Otherwise the notice says "CI did not pass" and names the checks and their results. It uses the same rules as the merge (see "Checks"). Nothing is posted while blocking checks are unfinished, and each changed outcome is posted once. If GitHub cannot be read, the notice says so.
+- "CI passed" means that every check passed, except those in `non_blocking_checks`. Those are named if they did not pass. Otherwise the notice says "CI did not pass" and names the checks and their results. It uses the same rules as the merge (see "Checks"). Nothing is posted while blocking checks are unfinished, and each changed outcome is posted once. Flow reads the checks through Combine, and from GitHub if Combine cannot answer. If neither can be read, the notice says so.
 - Posts one line without a ping when a PR is merged or closed. Everything else is only in the audit log (`github_event_handled`).
 - Creates a linked work item in triage for issues opened by owners, members and collaborators. It never starts a worker.
 

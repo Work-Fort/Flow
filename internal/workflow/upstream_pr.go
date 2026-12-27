@@ -66,15 +66,14 @@ func (a upstreamPRs) get(ctx context.Context, repo string, num int64) (*domain.F
 }
 
 // checkReader returns what reads the checks of commits of the GitHub
-// repository; nil if nothing can. Via
-// Combine they are read through its CI API, falling back to GitHub's if
-// Combine cannot answer.
+// repository; nil if nothing can. With a Combine repository they are read
+// through Combine's CI API, falling back to GitHub's if Combine cannot answer.
 func (s *Service) checkReader(a upstreamPRs) domain.CheckReader {
 	var gh domain.CheckReader
 	if a.github != nil {
 		gh, _ = a.github.(domain.CheckReader)
 	}
-	if a.viaCombine() {
+	if a.combineRepo != "" {
 		if ci, ok := s.forges.CILogs("combine"); ok {
 			return combineChecks{ci: ci, repo: a.combineRepo, fallback: gh}
 		}
@@ -94,7 +93,11 @@ func (c combineChecks) ListCommitChecks(ctx context.Context, repo, sha string) (
 	if err != nil {
 		if c.fallback != nil {
 			log.Warn("combine could not read checks; reading them from github", "repo", c.repo, "sha", sha, "err", err)
-			return c.fallback.ListCommitChecks(ctx, repo, sha)
+			checks, ghErr := c.fallback.ListCommitChecks(ctx, repo, sha)
+			if ghErr != nil {
+				return nil, &checksUnreadableError{combine: err, github: ghErr}
+			}
+			return checks, nil
 		}
 		return nil, err
 	}
@@ -104,3 +107,13 @@ func (c combineChecks) ListCommitChecks(ctx context.Context, repo, sha string) (
 	}
 	return out, nil
 }
+
+// checksUnreadableError means that neither Combine nor GitHub could list the
+// checks. It unwraps to GitHub's error, the last one.
+type checksUnreadableError struct{ combine, github error }
+
+func (e *checksUnreadableError) Error() string {
+	return fmt.Sprintf("%v (Combine: %v)", e.github, e.combine)
+}
+
+func (e *checksUnreadableError) Unwrap() error { return e.github }
