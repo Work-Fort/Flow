@@ -104,7 +104,12 @@ func (r *reservedNames) isReserved(ctx context.Context, name string) bool {
 		return true
 	}
 	// Assignments and directory aliases ignore case, so this does too.
-	return containsFold(r.services, name) || containsFold(r.currentAgents(ctx), name)
+	return containsFold(r.services, name) || r.isAgent(ctx, name)
+}
+
+// isAgent reports whether name is an agent of Hive's directory.
+func (r *reservedNames) isAgent(ctx context.Context, name string) bool {
+	return containsFold(r.currentAgents(ctx), name)
 }
 
 // agentsLoaded reports whether Hive's agent list has loaded at least once,

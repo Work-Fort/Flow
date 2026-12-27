@@ -25,12 +25,20 @@ type TestCase struct {
 	Username      string   `json:"username,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
 	CallerProject string   `json:"caller_project,omitempty"`
-	Project       string   `json:"project"`               // name
+	Project       string   `json:"project"`               // name, or agent:<Hive agent ID>
 	ProjectID     string   `json:"project_id,omitempty"`  // prj_...
 	Instance      string   `json:"instance,omitempty"`    // key
 	InstanceID    string   `json:"instance_id,omitempty"` // ins_...
 	Capability    string   `json:"capability"`
 	Expect        string   `json:"expect"` // "allow" or "deny"
+}
+
+// target is what the test asks about.
+func (tc TestCase) target() ProjectRef {
+	if agent, ok := AgentRef(tc.Project); ok {
+		return agent
+	}
+	return ProjectRef{ID: tc.ProjectID, Name: tc.Project, Instance: InstanceRef{ID: tc.InstanceID, Key: tc.Instance}}
 }
 
 // TestResult captures the outcome of running one TestCase.
@@ -75,7 +83,7 @@ func RunTests(pol *Policy, testData []byte) ([]TestResult, error) {
 			return nil, fmt.Errorf("test %d (%q): instance_id %q is not an instance ID (%s...)", i, tc.Name, tc.InstanceID, domain.InstanceIDPrefix)
 		}
 		allowed := pol.Can(tc.Subject, tc.Username, tc.Groups, tc.Capability,
-			ProjectRef{ID: tc.ProjectID, Name: tc.Project, Instance: InstanceRef{ID: tc.InstanceID, Key: tc.Instance}}, ProjectRef{Name: tc.CallerProject})
+			tc.target(), ProjectRef{Name: tc.CallerProject})
 		got := "deny"
 		if allowed {
 			got = "allow"

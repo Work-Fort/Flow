@@ -15,7 +15,7 @@ import (
 // generations that grow and are never reused, and refused releases.
 func RunHolds(t *testing.T, open func(t *testing.T) domain.Store) {
 	s, ctx := open(t), context.Background()
-	alice := domain.HoldActor{ID: "u1", Username: "alice", Kind: "user", Subject: "u1"}
+	alice := domain.HoldActor{ID: "u1", Username: "alice", Kind: "user", Subject: "u1", Issuer: "https://id.example.com/"}
 	svc := domain.HoldActor{Username: "adjutant", Kind: "service"}
 	newHold := func(id, kind, target string) *domain.Hold {
 		now := time.Now()

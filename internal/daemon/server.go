@@ -57,8 +57,10 @@ type ServerConfig struct {
 	// ExternalNamespaces are those of the additional issuers OIDCValidator
 	// trusts.
 	ExternalNamespaces []flowauth.Namespace
+	// ExternalIssuers are the same namespaces by the exact issuer.
+	ExternalIssuers map[string]flowauth.Namespace
 	// ServicePrincipals are names no person may sign in with, besides those of
-	// the agents in Hive's directory.
+	// the agents in Hive's directory. Only they can hold for a person.
 	ServicePrincipals []string
 	MTLSConfig        *flowauth.MTLSConfig
 	// reserved is set by NewServers; buildMux gives it Hive's directory.
@@ -511,6 +513,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		})
 	}
 	authz.WithExternalNamespaces(cfg.ExternalNamespaces)
+	authz.WithExternalIssuers(cfg.ExternalIssuers)
 	authz.WithMainIssuer(cfg.OIDCIssuer)
 	authz.WithRequirePolicy(cfg.RequirePolicy)
 	authz.WithTeamDirectory(svc.TeamDirectory())
@@ -710,6 +713,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		OIDCIssuer:              cfg.OIDCIssuer,
 		CombineAPI:              cfg.CombineAPI,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
+		ExternalIssuers:         cfg.ExternalIssuers,
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,
 		RequireAuth:             cfg.RequireAuth,

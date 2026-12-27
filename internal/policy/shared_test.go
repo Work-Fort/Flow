@@ -66,7 +66,7 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	}
 	slices.Sort(privileged)
 	if want := []string{
-		"agent:schedule", CapAgentControlDelegate, "audit:read", "bot:manage", "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
+		"agent:schedule", CapAgentControlDelegate, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, "audit:read", "bot:manage", "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
 		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
@@ -97,7 +97,7 @@ func TestStarAndPrivilegedCapabilities(t *testing.T) {
 		p := &Policy{Flow: []Rule{{Project: c.project, Principals: []string{"bob"}, Capabilities: []string{"*"}}}}
 		for capability := range KnownCapabilities {
 			// Acting for someone else has to be named, whatever the project.
-			want := (c.privileged || !sharedByCapability[capability].privileged) && capability != CapProvisioningDelegate
+			want := (c.privileged || !sharedByCapability[capability].privileged) && !mustBeNamed(capability)
 			if got := p.Can("bob", "", nil, capability, flow, flow); got != want {
 				t.Errorf("%q: Can(%s) = %v, want %v", c.project, capability, got, want)
 			}

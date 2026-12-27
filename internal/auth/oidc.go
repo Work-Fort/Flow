@@ -171,6 +171,9 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	return p, nil
 }
 
+// Issuer returns the exact iss claim of the tokens that p accepts.
+func (p *OIDCProvider) Issuer() string { return p.cfg.Issuer }
+
 // Close stops the background JWKS refresh goroutine.
 func (p *OIDCProvider) Close() {
 	if p == nil {

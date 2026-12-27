@@ -122,7 +122,9 @@ func (m *Manager) runTests(ctx context.Context, p *Policy) ([]*policyv1.Assertio
 // that it was given in.
 func (m *Manager) testTarget(ctx context.Context, resource map[string]string) (ProjectRef, error) {
 	var target ProjectRef
-	if ref := resource[scopeProject]; ref != "" {
+	if agent, ok := AgentRef(resource[scopeProject]); ok {
+		target = agent
+	} else if ref := resource[scopeProject]; ref != "" {
 		get := m.store.GetProjectByName
 		target.Name = ref
 		if domain.LooksLikeProjectID(ref) {

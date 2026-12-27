@@ -55,6 +55,10 @@ type HoldActor struct {
 	Username string `json:"username,omitempty"`
 	Kind     string `json:"kind,omitempty"`
 	Subject  string `json:"subject,omitempty"`
+	// Issuer is the exact verified OIDC issuer that Subject, then the raw sub,
+	// belongs to. Only set for a person that a delegate service named: it is
+	// never guessed, so other and older records have none.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // IsZero reports whether a names nobody.
