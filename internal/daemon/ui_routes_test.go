@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -225,7 +226,10 @@ func TestUIHealth_SharedPolicyContract(t *testing.T) {
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 		m := assertManifestWire(t, rr.Body.Bytes(), false)
-		listed := len(m.GetCapabilities()) == 1 && m.GetCapabilities()[0] == "workfort.policy.v1"
+		listed := slices.Contains(m.GetCapabilities(), "workfort.policy.v1")
+		if slices.Contains(m.GetCapabilities(), "workfort.common.v1.delegation") != (c.authz != nil) {
+			t.Errorf("%s: capabilities = %v", c.name, m.GetCapabilities())
+		}
 		if got := m.GetCapabilityBasePaths()["workfort.policy.v1"]; got != c.want || listed != (c.want != "") {
 			t.Errorf("%s: manifest = %v", c.name, m)
 		}
