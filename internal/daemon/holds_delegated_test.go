@@ -353,6 +353,11 @@ func TestDelegatedHolds_SameSubjectTwoIssuers(t *testing.T) {
 	}
 	_, err := d.release(svc, h, guest)
 	wantDenied(t, "guest releases", err)
+	// Nor is a subject at the other issuer an agent of this fort.
+	d.setPolicy(strings.Replace(delegationPolicy, `"guest:100"`, `"guest:100", "guest:agt-2"`, 1))
+	if again, created, err := d.hold(svc, "worker", "wkr_wi_a1", person(otherIss, "agt-2")); err != nil || created || again.GetHoldId() != h.GetHoldId() {
+		t.Errorf("person whose subject looks like an agent: %v, %v", created, err)
+	}
 	if _, err := d.release(svc, h, alice); err != nil {
 		t.Errorf("alice releases: %v", err)
 	}

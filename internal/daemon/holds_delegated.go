@@ -129,7 +129,7 @@ func (c *HoldControl) delegated(ctx context.Context, service flowauth.Identity, 
 	if err != nil {
 		return none, err
 	}
-	for _, name := range []string{person.Subject, person.Username, ref.GetActorSubject()} {
+	for _, name := range []string{person.Subject, person.Username} {
 		if c.reserved(ctx, name) || kind == domain.HoldTargetAgent && strings.EqualFold(name, targetID) {
 			return none, errHoldForbidden
 		}
