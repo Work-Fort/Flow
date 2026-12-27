@@ -28,7 +28,8 @@ type AuthzService struct {
 	external []flowauth.Namespace
 	required bool
 	// teams is Hive's team directory, or nil.
-	teams domain.TeamDirectory
+	teams       domain.TeamDirectory
+	policyTeams policyTeams
 	// principals is Hive's principal directory, or nil, and services are the
 	// configured service principals: names that GuardKeyIdentity knows.
 	principals domain.PrincipalDirectory
@@ -52,7 +53,7 @@ func (a *AuthzService) WithExternalNamespaces(ns []flowauth.Namespace) *AuthzSer
 }
 
 // WithTeamDirectory sets where the members and projects of a team are read, for
-// reading team milestones. Returns a for chaining.
+// reading team milestones and for "team:<slug>" principals. Returns a for chaining.
 func (a *AuthzService) WithTeamDirectory(d domain.TeamDirectory) *AuthzService {
 	a.teams = d
 	return a
@@ -156,7 +157,7 @@ func (a *AuthzService) Authorize(ctx context.Context, capability string, target 
 	if !ok {
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
-	if !a.allows(pol, id, capability, target, a.resolveCallerProject(ctx, id)) {
+	if !a.allows(a.policyFor(ctx, pol, id), id, capability, target, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: principal %s lacks %s", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
 	return nil
@@ -183,7 +184,7 @@ func (a *AuthzService) authorizeAnywhere(ctx context.Context, capability string,
 		return fmt.Errorf("%w: missing authenticated identity", domain.ErrPermissionDenied)
 	}
 	if !a.isBootstrapAdmin(id) &&
-		!pol.CanAnywhere(id.Subject, id.Username, id.Groups, capability, a.resolveCallerProject(ctx, id)) {
+		!a.policyFor(ctx, pol, id).CanAnywhere(id.Subject, id.Username, id.Groups, capability, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: principal %s lacks %s on every project", domain.ErrPermissionDenied, id.CanonicalName(), capability)
 	}
 	return nil
@@ -241,6 +242,10 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 	}
 	if a.isExternalName(principal) || slices.ContainsFunc(groups, a.isExternalGroup) {
 		return fmt.Errorf("%w: a key for a person or group of an additional sign-in issuer requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	}
+	pol = a.withTeams(ctx, pol)
+	if pol.TeamsUnknown() {
+		return fmt.Errorf("check whether %q is in a team of the policy: hive's teams can't be read", principal)
 	}
 	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
 		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)
@@ -473,6 +478,7 @@ func (a *AuthzService) instanceMatcher(ctx context.Context, capability string) f
 	if pol == nil || !ok {
 		return func(*domain.WorkflowInstance) bool { return false }
 	}
+	pol = a.policyFor(ctx, pol, id)
 	caller := a.resolveCallerProject(ctx, id)
 	projects := map[string]policy.ProjectRef{}
 	return func(inst *domain.WorkflowInstance) bool {

@@ -2559,8 +2559,8 @@ on every route, in MCP and in the CLI. Flow refuses with `403`:
   who holds one, such as a new member of a group that has it;
 - a rule or group that applies to an admin, delegated or super, before or after the change: by name, group, prefix or
   `*`. The admins are the bootstrap admins, everyone the policy gives `*`, `policy:super_admin` or `policy:operate`, and
-  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because Flow does not know who
-  is in it;
+  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because who is in it
+  changes in Hive;
 - a change or removal of a policy test. Adding tests is allowed.
 
 **API keys.** Creating a key (`POST /v1/keys`, `bot:manage`) for an existing identity needs `policy:super_admin`. Other
@@ -2658,7 +2658,11 @@ principals still need:
 flow policy rules list | jq '.[] | select(.project != "*" and (.capabilities | index("*")))'
 ```
 
-A rule's principal is a subject or username, `group:<name>`, `*` (everyone), or a prefix such as `local-worker-*`.
+A rule's principal is a subject or username, `group:<name>`, `team:<slug>`, `*` (everyone), or a prefix such as
+`local-worker-*`. `team:<slug>` is a Hive team: Flow reads its members from Hive's directory (`team:read`) and keeps them
+for 15 seconds. While Hive does not answer, or if two teams have the slug, the rule matches nobody. A group of a sign-in
+token, and a person of an additional issuer, never counts as a team or member. Changing the policy itself still needs
+`policy:super_admin` or `policy:operate` from another kind of principal.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs

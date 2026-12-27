@@ -221,7 +221,9 @@ func newRig(t *testing.T) *rig {
 			r.n++
 			return fmt.Sprintf("%s-%d", p, r.n)
 		},
-		Publish: func(_ *domain.ProvisioningRun, ev *flowv1.ProjectProvisioningProgressEvent) { r.events = append(r.events, ev) },
+		Publish: func(_ *domain.ProvisioningRun, ev *flowv1.ProjectProvisioningProgressEvent) {
+			r.events = append(r.events, ev)
+		},
 		Now:     func() time.Time { return r.now },
 		Backoff: func(int) time.Duration { return time.Second },
 	}

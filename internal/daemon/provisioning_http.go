@@ -82,7 +82,7 @@ func signedInPerson(ctx context.Context) (flowauth.Identity, error) {
 // for bootstrap admins, the policy itself has to give capability.
 func (a *AuthzService) authorizeStrict(ctx context.Context, id flowauth.Identity, capability string, target policy.ProjectRef) error {
 	pol := a.current()
-	if pol == nil || !pol.Can(id.Subject, id.Username, id.Groups, capability, target, a.resolveCallerProject(ctx, id)) {
+	if pol == nil || !a.policyFor(ctx, pol, id).Can(id.Subject, id.Username, id.Groups, capability, target, a.resolveCallerProject(ctx, id)) {
 		return fmt.Errorf("%w: %s is not given explicitly", domain.ErrPermissionDenied, capability)
 	}
 	return nil

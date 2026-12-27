@@ -555,7 +555,7 @@ func (p *Policy) Clone() *Policy {
 		out.Flow = append(out.Flow, r)
 	}
 	// Never changed in place.
-	out.source, out.tests, out.testIssues = p.source, p.tests, p.testIssues
+	out.source, out.tests, out.testIssues, out.teams = p.source, p.tests, p.testIssues, p.teams
 	return out
 }
 

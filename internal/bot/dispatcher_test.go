@@ -22,7 +22,6 @@ type fakeStore struct {
 	domain.PolicyStore        // unused
 	domain.HoldStore          // unused
 	domain.ProvisioningStore  // unused
-	domain.ProvisionedStore   // unused
 	domain.LocalSeedStore     // unused
 	domain.AgentProviderStore // unused
 	domain.AgentNetworkStore

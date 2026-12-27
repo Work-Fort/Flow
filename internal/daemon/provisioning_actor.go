@@ -60,7 +60,7 @@ func (a *AuthzService) provisioningActor(ctx context.Context, issuer, subject, t
 	if a.isExternalName(id.Username) {
 		return none, delegationDenied()
 	}
-	if pol := a.current(); pol != nil && !a.allows(pol, id, policy.CapProjectProvision, policy.ProjectRef{}, policy.ProjectRef{}) {
+	if pol := a.current(); pol != nil && !a.allows(a.policyFor(ctx, pol, id), id, policy.CapProjectProvision, policy.ProjectRef{}, policy.ProjectRef{}) {
 		return none, delegationDenied()
 	}
 	return id, nil

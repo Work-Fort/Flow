@@ -39,8 +39,7 @@ const (
 // needsPolicy are the capabilities that nobody has while no policy is active.
 var needsPolicy = []string{CapWorkerTraceRead, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin}
 
-// isTeam reports whether a principal entry names a Hive team. Flow cannot
-// resolve teams yet, so such an entry gives nobody anything.
+// isTeam reports whether a principal entry names a Hive team.
 func isTeam(entry string) bool { return strings.HasPrefix(entry, teamPrefix) }
 
 // SharedPermission returns the capability that name, canonical or an alias,
@@ -221,7 +220,7 @@ func (e *Evaluator) prepare(who *person) *asked {
 // matches reports whether entry of h gives its grant to a.
 func (e *Evaluator) matches(a *asked, h hit, entry string) bool {
 	for i, c := range a.credentials {
-		if !matchesEntry(entry, c.Subject, c.Username, a.groups[i]) {
+		if isTeam(entry) && c.External || !e.policy.matchesEntry(entry, c.Subject, c.Username, a.groups[i]) {
 			continue
 		}
 		if !h.self {
@@ -268,7 +267,7 @@ func (e *Evaluator) decide(a *asked, capability string, hits []hit) (d *policyv1
 	}
 	for _, h := range hits {
 		for _, entry := range h.principals {
-			if isTeam(entry) {
+			if isTeam(entry) && e.policy.teams == nil {
 				d.DeniedReason = deniedTeamUnknown
 			} else if e.matches(a, h, entry) {
 				d.Sources = append(d.Sources, h.source(entry))
@@ -334,8 +333,7 @@ func (e *Evaluator) WhoMay(capability, query string) []*policyv1.EvalDecision {
 	return out
 }
 
-// teamDecision is the decision for a team that Flow cannot resolve: what its
-// members would get.
+// teamDecision is the decision for a team itself: what its members get.
 func teamDecision(team, capability string, hits []hit) *policyv1.EvalDecision {
 	d := &policyv1.EvalDecision{Principal: team, Allowed: true, Permission: sharedName(capability)}
 	for _, h := range hits {
