@@ -16,4 +16,7 @@ type APIKey struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+	// Agent reports that the key was made for the Hive agent whose exact ID is
+	// Principal. Only such a key acts as that agent in other services.
+	Agent bool `json:"agent,omitempty"`
 }

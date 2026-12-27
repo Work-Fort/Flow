@@ -100,3 +100,27 @@ func TestMiddleware_ReservedName(t *testing.T) {
 		t.Errorf("status %d, want 403", rec.Code)
 	}
 }
+
+// The issuer of agents in delegated calls is never the issuer of a token.
+func TestAgentIssuerIsNoTokenIssuer(t *testing.T) {
+	for _, iss := range []string{AgentIssuer, AgentIssuer + "/", "URN:workfort:hive:agents"} {
+		for _, ns := range []*Namespace{nil, testerNamespace()} {
+			if p, err := NewOIDCProvider(t.Context(), OIDCConfig{Issuer: iss, JWKSURL: "http://127.0.0.1:1", Namespace: ns}); err == nil {
+				p.Close()
+				t.Errorf("%s is accepted as an issuer", iss)
+			}
+		}
+	}
+	srv, key, kid := startTestOIDCServer(t)
+	p := newTestProvider(t, OIDCConfig{Issuer: srv.URL, ClientID: "flow"})
+	m, err := NewMultiIssuer(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := signTestJWT(t, key, kid, map[string]any{"iss": AgentIssuer, "aud": "flow", "sub": "lead-1", "exp": time.Now().Add(time.Hour).Unix()})
+	for name, v := range map[string]Validator{"one issuer": p, "several": m} {
+		if id, err := v.Validate(t.Context(), tok); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("%s: %+v, %v", name, id, err)
+		}
+	}
+}

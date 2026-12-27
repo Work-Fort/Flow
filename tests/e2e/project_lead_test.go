@@ -190,12 +190,19 @@ func TestProjectLeadMerges(t *testing.T) {
 	githubURL.Store(github.URL)
 
 	env := harness.NewEnv(t, harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [{"project": "*", "principals": ["ann", "orbit-lead", "comet-lead"], "capabilities": [
-		"project:write", "project:read", "template:read", "instance:read", "instance:write", "work_item:read", "work_item:write", "work_item:transition", "forge:merge"]}]}`)),
+		"project:write", "project:read", "template:read", "instance:read", "instance:write", "work_item:read", "work_item:write", "work_item:transition", "forge:merge"]},
+		{"project": "*", "principals": ["root"], "capabilities": ["policy:super_admin", "bot:manage"]}]}`)),
 		harness.WithEnvExtraArgs("--combine-url", combine.URL, "--github-api-url", github.URL))
 	defer env.Cleanup(t)
 	ann := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("person-1", "ann", "Ann", nil))
+	root := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("person-2", "root", "Root", nil))
+	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "orbit-lead"}, harness.HivePrincipal{Kind: "agent", Principal: "comet-lead"})
 	agent := func(id string) *harness.Client {
-		return harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignClaims(map[string]any{"sub": id, "aud": "flow", "preferred_username": id, "type": "agent"}))
+		var key struct {
+			Plaintext string `json:"plaintext_api_key"`
+		}
+		expect(t, root, http.StatusCreated, "POST", "/v1/keys", map[string]any{"name": id, "principal": id}, &key)
+		return harness.NewClient(env.Daemon.BaseURL(), key.Plaintext)
 	}
 	orbit, comet := agent("orbit-lead"), agent("comet-lead")
 

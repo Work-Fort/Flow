@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -106,23 +107,92 @@ func TestMergePolicyProblem(t *testing.T) {
 	}
 }
 
+// Vectors agent-identity-not-inferred, agent-credential-restrictions-refused and
+// lead-publishes-as-lead: who a caller is for Combine, and whether they may act.
 func TestActionActor(t *testing.T) {
 	const iss = "https://id.example.test"
+	dir := &fakeDirectory{list: []domain.Principal{
+		{Kind: "agent", Principal: "lead-1", Username: "lead", Enabled: true},
+		{Kind: "user", Principal: "person-2", Username: "Lead-1", Enabled: true},
+	}}
+	e := newActionEnv(t, dir)
+	authz := NewAuthzService(e.store, nil).WithKnownPrincipals(dir, nil)
+	inst, err := e.store.GetInstance(t.Context(), "ins_rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentKey := flowauth.Identity{Subject: "lead-1", Username: "lead-1", AuthMethod: "key", AgentKey: true}
+	key := func(change func(*flowauth.Identity)) flowauth.Identity {
+		id := agentKey
+		change(&id)
+		return id
+	}
 	for _, tc := range []struct {
-		name          string
-		id            flowauth.Identity
-		direct        bool
-		named, person bool
+		name   string
+		id     flowauth.Identity
+		direct bool
+		issuer string
+		person bool
+		want   error
 	}{
-		{"person", flowauth.Identity{Issuer: iss, Subject: "p", AuthMethod: "oidc"}, true, true, true},
-		{"person over MCP", flowauth.Identity{Issuer: iss, Subject: "p", AuthMethod: "oidc"}, false, false, false},
-		{"agent", flowauth.Identity{Issuer: iss, Subject: "a", AuthMethod: "oidc", Agent: true}, true, true, false},
-		{"admin's key", flowauth.Identity{Subject: "kaz", AuthMethod: "key"}, true, false, false},
-		{"outsider", flowauth.Identity{Issuer: iss, Subject: "x", AuthMethod: "oidc", External: true}, true, false, false},
+		{"person", flowauth.Identity{Issuer: iss, Subject: "p", AuthMethod: "oidc"}, true, iss, true, nil},
+		{"person over MCP", flowauth.Identity{Issuer: iss, Subject: "p", AuthMethod: "oidc"}, false, "", false, domain.ErrMissingRight},
+		{"token with the agents' issuer", flowauth.Identity{Issuer: flowauth.AgentIssuer, Subject: "lead-1", AuthMethod: "oidc"}, true, "", false, domain.ErrMissingRight},
+		{"agent with a token", flowauth.Identity{Issuer: iss, Subject: "lead-1", AuthMethod: "oidc", Agent: true}, true, "", false, domain.ErrMissingRight},
+		{"agent's certificate", flowauth.Identity{Subject: "lead-1", AuthMethod: "mtls"}, true, flowauth.AgentIssuer, false, nil},
+		{"agent's certificate over MCP", flowauth.Identity{Subject: "lead-1", AuthMethod: "mtls"}, false, flowauth.AgentIssuer, false, nil},
+		{"agent's key", agentKey, true, flowauth.AgentIssuer, false, nil},
+		{"agent's key for the project", key(func(id *flowauth.Identity) { id.Project = "alpha" }), true, flowauth.AgentIssuer, false, nil},
+		{"agent's key for another project", key(func(id *flowauth.Identity) { id.Project = "beta" }), true, flowauth.AgentIssuer, false, domain.ErrCredentialRestricted},
+		{"agent's key for an unknown project", key(func(id *flowauth.Identity) { id.Project = "gone" }), true, flowauth.AgentIssuer, false, domain.ErrCredentialRestricted},
+		{"agent's key with a scope", key(func(id *flowauth.Identity) { id.RestrictedScope = "read" }), true, flowauth.AgentIssuer, false, domain.ErrCredentialRestricted},
+		{"key of a person with that login", key(func(id *flowauth.Identity) { id.AgentKey = false }), true, "", false, domain.ErrMissingRight},
+		{"the agent's username is no ID", flowauth.Identity{Subject: "lead", AuthMethod: "mtls"}, true, flowauth.AgentIssuer, false, domain.ErrMissingRight},
+		{"IDs are compared exactly", flowauth.Identity{Subject: "LEAD-1", AuthMethod: "mtls"}, true, flowauth.AgentIssuer, false, domain.ErrMissingRight},
+		{"certificate of a service", flowauth.Identity{Subject: "adjutant", AuthMethod: "mtls"}, true, flowauth.AgentIssuer, false, domain.ErrMissingRight},
+		{"outsider", flowauth.Identity{Issuer: iss, Subject: "x", AuthMethod: "oidc", External: true}, true, "", false, domain.ErrMissingRight},
 	} {
-		a := actionActor(flowauth.ContextWithIdentity(t.Context(), tc.id), tc.direct)
-		if (a != nil) != tc.named || a != nil && a.Person != tc.person {
+		a := actionActor(flowauth.ContextWithIdentity(t.Context(), tc.id), authz, tc.direct)
+		if a == nil || a.Issuer != tc.issuer || a.Subject != tc.id.Subject || a.Person != tc.person {
 			t.Errorf("%s: %+v", tc.name, a)
+			continue
+		}
+		if err := a.Verify(t.Context(), inst); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if a := actionActor(t.Context(), authz, true); a != nil {
+		t.Errorf("nobody: %+v", a)
+	}
+	dir.err = domain.ErrRuntimeUnavailable
+	if err := actionActor(flowauth.ContextWithIdentity(t.Context(), agentKey), authz, true).Verify(t.Context(), inst); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+		t.Errorf("without Hive: %v", err)
+	}
+}
+
+func TestKeyForAgent(t *testing.T) {
+	dir := &fakeDirectory{list: []domain.Principal{
+		{Kind: "agent", Principal: "lead-1", Username: "lead", Enabled: true},
+		{Kind: "agent", Principal: "lead-2", Enabled: true},
+		{Kind: "user", Principal: "person-2", Username: "Lead-2", Enabled: true},
+	}}
+	authz := NewAuthzService(nil, nil).WithKnownPrincipals(dir, nil)
+	for principal, want := range map[string]bool{"lead-1": true, "lead": false, "Lead-1": false, "lead-2": false, "person-2": false, "new": false} {
+		if got := authz.keyForAgent(t.Context(), principal); got != want {
+			t.Errorf("%s: %v, want %v", principal, got, want)
+		}
+	}
+	dir.err = domain.ErrRuntimeUnavailable
+	if authz.keyForAgent(t.Context(), "lead-1") {
+		t.Error("marked without an answer from Hive")
+	}
+}
+
+func TestActionProblemCodes(t *testing.T) {
+	for want, err := range map[string]error{"credential_restricted": domain.ErrCredentialRestricted, "missing_right": domain.ErrMissingRight} {
+		b, merr := json.Marshal(mapDomainErr(fmt.Errorf("%w: publish: %w", domain.ErrHookFailed, err)))
+		if merr != nil || !strings.Contains(string(b), `"status":403`) || !strings.Contains(string(b), `"code":"`+want+`"`) {
+			t.Errorf("problem = %s, %v", b, merr)
 		}
 	}
 }

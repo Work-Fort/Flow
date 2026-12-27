@@ -28,6 +28,11 @@ type codedProblem struct {
 	Code string `json:"code,omitempty"`
 }
 
+// forbidden is a 403 with a code.
+func forbidden(code string, err error) error {
+	return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: code}
+}
+
 // mapDomainErr converts a domain error to a Huma error with the appropriate
 // HTTP status code. Returns nil if err is nil.
 func mapDomainErr(err error) error {
@@ -35,11 +40,15 @@ func mapDomainErr(err error) error {
 		return nil
 	}
 	switch {
-	// Before ErrHookFailed: a merge hook refuses with it too.
+	// These before ErrHookFailed: a merge or publish hook refuses with them too.
 	case errors.Is(err, domain.ErrMergePolicyDenied):
-		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: "merge_policy_denied"}
+		return forbidden("merge_policy_denied", err)
+	case errors.Is(err, domain.ErrCredentialRestricted):
+		return forbidden("credential_restricted", err)
+	case errors.Is(err, domain.ErrMissingRight):
+		return forbidden("missing_right", err)
 	case errors.Is(err, domain.ErrNotProjectLead):
-		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusForbidden, Title: http.StatusText(http.StatusForbidden), Detail: err.Error()}, Code: "not_project_lead"}
+		return forbidden("not_project_lead", err)
 	case errors.Is(err, domain.ErrLeadUnknown):
 		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusServiceUnavailable, Title: http.StatusText(http.StatusServiceUnavailable), Detail: err.Error()}, Code: "project_lead_unknown"}
 	case errors.Is(err, domain.ErrNeedsTypeTag):
@@ -1374,7 +1383,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			CallerIDs:         callerIDs(ctx),
 			CallerGroups:      callerGroups(ctx),
 			Caller:            approverOf(ctx, svc),
-			Actor:             actionActor(ctx, true),
+			Actor:             actionActor(ctx, authz, true),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
 			},
@@ -1452,7 +1461,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			WorkItemID:   input.ID,
 			ActorAgentID: resolveActorFromContext(ctx, ""),
 			DryRun:       input.Body.DryRun,
-			Actor:        actionActor(ctx, true),
+			Actor:        actionActor(ctx, authz, true),
 		})
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -1526,7 +1535,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			}
 			return &WorkItemOutput{Body: workItemToResponse(updated)}, nil
 		}
-		req := approveRequest(ctx, svc, input.ID, input.Body.AgentID)
+		req := approveRequest(ctx, svc, authz, input.ID, input.Body.AgentID)
 		req.Comment, req.FieldsPatch, req.TransitionID = input.Body.Comment, input.Body.FieldsPatch, input.Body.TransitionID
 		req.SubjectDigest, req.Signature, req.FirstCommit = input.Body.SubjectDigest, signature, input.Body.FirstCommit
 		updated, err := svc.ApproveItem(ctx, req)

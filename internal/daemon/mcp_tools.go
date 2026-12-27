@@ -510,7 +510,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				CallerIDs:         callerIDs(ctx),
 				CallerGroups:      callerGroups(ctx),
 				Caller:            approverOf(ctx, deps.Svc),
-				Actor:             actionActor(ctx, false),
+				Actor:             actionActor(ctx, deps.Authz, false),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProject(ctx, id))
 				},
@@ -562,7 +562,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				AuthMethod: callerAuthMethod(ctx),
 				Groups:     callerGroups(ctx),
 				Approver:   approverOf(ctx, deps.Svc),
-				Actor:      actionActor(ctx, false),
+				Actor:      actionActor(ctx, deps.Authz, false),
 
 				SubjectDigest: req.GetString("subject_digest", ""),
 			})
@@ -621,7 +621,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				WorkItemID:   id,
 				ActorAgentID: resolveActorFromContext(ctx, ""),
 				DryRun:       req.GetBool("dry_run", false),
-				Actor:        actionActor(ctx, false),
+				Actor:        actionActor(ctx, deps.Authz, false),
 			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil

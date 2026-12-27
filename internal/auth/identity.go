@@ -24,6 +24,11 @@ var (
 // RestrictedScopeRefs marks an identity that may only call POST /v1/refs.
 const RestrictedScopeRefs = "refs"
 
+// AgentIssuer is the issuer of every agent of this fort's Hive in a
+// workfort.common.v1.WorkflowActionContext, whatever credential the agent has.
+// It is a value of that contract, never the issuer of a token or of a person.
+const AgentIssuer = "urn:workfort:hive:agents"
+
 type contextKey int
 
 const identityContextKey contextKey = iota
@@ -43,6 +48,9 @@ type Identity struct {
 	// agent or service, which may therefore carry an agent's name.
 	Agent      bool   `json:"agent,omitempty"`
 	AuthMethod string `json:"auth_method"` // "oidc", "mtls", or "key"
+	// AgentKey reports that the caller's API key was made for the Hive agent
+	// whose ID is Subject. A key whose name only looks like an agent's has false.
+	AgentKey bool `json:"-"`
 	// RestrictedScope is empty for full access. A non-empty value confines the
 	// caller to the routes of that scope (see RestrictedScopeRefs).
 	RestrictedScope string `json:"restricted_scope,omitempty"`

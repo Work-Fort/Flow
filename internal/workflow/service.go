@@ -342,6 +342,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 
 	if req.Authorize != nil && transitionHasAction(tmpl, tr.ID, "merge_pr") {
 		if err := req.Authorize(ctx, MergeCapability); err != nil {
+			if errors.Is(err, domain.ErrPermissionDenied) {
+				err = fmt.Errorf("%w: %w", domain.ErrMissingRight, err)
+			}
 			return nil, err
 		}
 	}

@@ -72,7 +72,7 @@ func writeProvisioningErr(w http.ResponseWriter, err error) {
 // the only ones who may use the routes for people.
 func signedInPerson(ctx context.Context) (flowauth.Identity, error) {
 	id, ok := flowauth.IdentityFromContext(ctx)
-	if !ok || id.AuthMethod != "oidc" || id.Agent || id.External || id.Issuer == "" || id.Subject == "" {
+	if !ok || id.AuthMethod != "oidc" || id.Agent || id.External || id.Issuer == "" || id.Issuer == flowauth.AgentIssuer || id.Subject == "" {
 		return id, provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_DELEGATION_DENIED, "only a person who is signed in directly may do this")
 	}
 	return id, nil

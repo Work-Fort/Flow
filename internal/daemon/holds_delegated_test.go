@@ -304,7 +304,7 @@ func TestDelegatedHolds_ExactPeople(t *testing.T) {
 		"main issuer with a slash":        person(mainIss+"/", "100"),
 		"other issuer without its slash":  person(strings.TrimSuffix(otherIss, "/"), "200"),
 		"issuer in capitals":              person(strings.ToUpper(mainIss), "100"),
-		"issuer of agents":                person(fortAgentsIssuer, "agt-1"),
+		"issuer of agents":                person(flowauth.AgentIssuer, "agt-1"),
 		"username as the subject":         person(mainIss, "alice"),
 		"subject with a space":            person(mainIss, "100 "),
 		"namespaced subject":              person(mainIss, "guest:200"),

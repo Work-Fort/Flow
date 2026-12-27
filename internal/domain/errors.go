@@ -79,6 +79,14 @@ var (
 	// this merge, whatever the caller's rights.
 	ErrMergePolicyDenied = errors.New("the merge policy doesn't allow this")
 
+	// ErrMissingRight means that the caller may not merge or publish. They lack
+	// the right, or Flow can't say who they are to the service that acts.
+	ErrMissingRight = errors.New("you may not do this here")
+
+	// ErrCredentialRestricted means that the caller's credential is limited in
+	// a way that forbids the action, or that would be lost in another service.
+	ErrCredentialRestricted = errors.New("this credential is restricted")
+
 	// ErrNotProjectLead means that an agent acts as a Lead of a project that Hive
 	// doesn't list it for now.
 	ErrNotProjectLead = errors.New("the agent is not a Lead of this project")

@@ -23,6 +23,7 @@ func (e *env) publication() *flowv1.WorkItemPublication {
 // the role of the gate and another project's Lead don't stand in for one, and a
 // person needs no assignment.
 func TestOnlyLeadsOfTheProjectPublish(t *testing.T) {
+	lead := workflow.ActionActor{Issuer: lead.Issuer, Subject: "agt-lead"} // the Lead of the instance
 	for _, tc := range []struct {
 		name           string
 		leads, sibling []string
@@ -30,17 +31,17 @@ func TestOnlyLeadsOfTheProjectPublish(t *testing.T) {
 		actor          workflow.ActionActor
 		want           error
 	}{
-		{name: "a Lead", leads: []string{"other", "lead-1"}, actor: lead},
-		{name: "a Lead of the sibling project", leads: []string{"other"}, sibling: []string{"lead-1"}, actor: lead, want: domain.ErrNotProjectLead},
+		{name: "a Lead", leads: []string{"other", "agt-lead"}, actor: lead},
+		{name: "a Lead of the sibling project", leads: []string{"other"}, sibling: []string{"agt-lead"}, actor: lead, want: domain.ErrNotProjectLead},
 		{name: "a project without Leads, or an older Hive", actor: lead, want: domain.ErrNotProjectLead},
-		{name: "Hive is down", leads: []string{"lead-1"}, err: errors.New("down"), actor: lead, want: domain.ErrLeadUnknown},
+		{name: "Hive is down", leads: []string{"agt-lead"}, err: errors.New("down"), actor: lead, want: domain.ErrLeadUnknown},
 		{name: "a person", actor: person},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, svc, _ := gateEnv(t, byLead, "")
 			e.allowGate(byLead)
 			e.dir.leads, e.dir.sibling, e.dir.err = tc.leads, tc.sibling, tc.err
-			_, err := approve(svc, &tc.actor, "agt-lead")
+			_, err := approve(svc, &tc.actor, tc.actor.Subject)
 			if !errors.Is(err, tc.want) || tc.want == nil && err != nil || (len(e.c.pushes) == 1) != (tc.want == nil) {
 				t.Errorf("err = %v, want %v, pushes = %v", err, tc.want, e.c.pushes)
 			}

@@ -22,9 +22,6 @@ import (
 // verified issuer and subject, their own right to do it. Both are checked on
 // every request, also on one that is sent again.
 
-// fortAgentsIssuer stands for the agents of a fort, which are never people.
-const fortAgentsIssuer = "urn:workfort:hive:agents"
-
 // CreateDelegated holds a target for a person. created is false when the
 // target's open hold is returned, unchanged, instead.
 func (c *HoldControl) CreateDelegated(ctx context.Context, req *flowv1.CreateDelegatedHoldRequest) (*flowv1.Hold, bool, error) {
@@ -197,7 +194,7 @@ func (a *AuthzService) directory(ctx context.Context) ([]domain.Principal, error
 // token are unknown here: only groups of the policy count.
 func (a *AuthzService) delegatedPerson(ctx context.Context, issuer, subject string) (flowauth.Identity, error) {
 	none := flowauth.Identity{}
-	if issuer == "" || subject == "" || issuer == fortAgentsIssuer {
+	if issuer == "" || subject == "" || issuer == flowauth.AgentIssuer {
 		return none, errHoldForbidden
 	}
 	id := flowauth.Identity{Issuer: issuer, Subject: subject}

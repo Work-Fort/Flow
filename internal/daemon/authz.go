@@ -556,7 +556,7 @@ func requireAuthz(ctx context.Context, authz *AuthzService, capability string, t
 	}
 	if err := authz.Authorize(ctx, capability, target); err != nil {
 		if errors.Is(err, domain.ErrPermissionDenied) {
-			return huma.NewError(http.StatusForbidden, err.Error())
+			return forbidden("missing_right", err)
 		}
 		return mapDomainErr(err)
 	}

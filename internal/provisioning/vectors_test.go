@@ -16,13 +16,8 @@ import (
 // notTested are the contract vectors that name Flow and that no test of Flow
 // covers, with the reason. An entry goes away with its test.
 var notTested = map[string]string{
-	"enroll-old-host-denied":                "needs a host replaced across services: Hive blocks reactivation until the old certificate expired and every service closed its sessions. Flow isn't told of a replacement; only its own expiry and session closure are tested (enroll-expired-certificate-old-session)",
-	"agent-credential-restrictions-refused": agentsNotSent,
-	"agent-identity-not-inferred":           agentsNotSent,
-	"agent-issuer-no-fallback":              agentsNotSent,
+	"enroll-old-host-denied": "needs a host replaced across services: Hive blocks reactivation until the old certificate expired and every service closed its sessions. Flow isn't told of a replacement; only its own expiry and session closure are tested (enroll-expired-certificate-old-session)",
 }
-
-const agentsNotSent = "Flow doesn't name agents to Combine by urn:workfort:hive:agents yet: a caller with a key or certificate has no issuer, so no action is sent in their name (actionActor)"
 
 // TestContractVectorsAreAccountedFor checks that every vector for Flow in
 // Proto's contract-tests for project setup and delegated holds is named by a
