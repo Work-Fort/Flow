@@ -256,7 +256,7 @@ func (e *Evaluator) decide(a *asked, capability string, hits []hit) (d *policyv1
 		if d.DeniedReason = deniedNoPolicy; !slices.Contains(needsPolicy, capability) {
 			builtin(sourceNoPolicy, wildcardPrincipal)
 		}
-	} else {
+	} else if capability != CapProvisioningDelegate { // only the policy gives it
 		for _, admin := range e.Bootstrap {
 			if slices.ContainsFunc(a.credentials, func(c Credential) bool {
 				return !c.External && IsBootstrapAdmin([]string{admin}, c.Subject, c.Username)
