@@ -76,15 +76,15 @@ func revisionResponse(r *domain.PolicyRevision) policyRevisionResponse {
 	}
 }
 
-func policyChange(ctx context.Context, source, comment string, expected *int64) policy.Change {
+func policyChange(ctx context.Context, authz *AuthzService, source, comment string, expected *int64) policy.Change {
 	c := policy.Change{Source: source, Comment: comment, Expected: expected}
 	if id, ok := flowauth.IdentityFromContext(ctx); ok {
-		c.Caller = policy.Caller{Name: id.CanonicalName(), Subject: id.Subject, Username: id.Username, Groups: id.Groups, External: id.External}
+		c.Caller = policy.Caller{Name: id.CanonicalName(), Subject: id.Subject, Username: authz.policyUsername(id), Groups: id.Groups, External: id.External}
 	}
 	return c
 }
 
-func (p PolicyWriteParams) change(ctx context.Context, source string) (policy.Change, error) {
+func (p PolicyWriteParams) change(ctx context.Context, authz *AuthzService, source string) (policy.Change, error) {
 	var expected *int64
 	if p.ExpectedRevision != "" {
 		var n int64
@@ -93,7 +93,7 @@ func (p PolicyWriteParams) change(ctx context.Context, source string) (policy.Ch
 		}
 		expected = &n
 	}
-	return policyChange(ctx, source, p.Comment, expected), nil
+	return policyChange(ctx, authz, source, p.Comment, expected), nil
 }
 
 // trimmedNames rejects names that would silently fail to match any caller.
@@ -244,7 +244,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			id := flowauth.Identity{Subject: b.Subject, Username: b.Username, Groups: b.Groups, External: authz.isExternalName(b.Subject) || authz.isExternalName(b.Username)}
 			out.Body.Allowed = authz.allows(authz.policyFor(ctx, p, id), id,
 				b.Capability, target, caller)
-			out.Body.EffectiveGroups = append([]string{}, p.EffectiveGroups(b.Subject, b.Username, b.Groups)...)
+			out.Body.EffectiveGroups = append([]string{}, p.EffectiveGroups(b.Subject, authz.policyUsername(id), b.Groups)...)
 			return out, nil
 		})
 
@@ -277,7 +277,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 		}) (*policyWriteOutput, error) {
 			b := in.Body
-			c := policyChange(ctx, policy.RevisionAPI, b.Comment, &b.ExpectedRevision)
+			c := policyChange(ctx, authz, policy.RevisionAPI, b.Comment, &b.ExpectedRevision)
 			return written(ctx)(mgr.Replace(ctx, c, &policy.Policy{Groups: b.Groups, Flow: b.Flow}))
 		})
 
@@ -286,7 +286,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			PolicyWriteParams
 			RawBody []byte
 		}) (*policyWriteOutput, error) {
-			c, err := in.change(ctx, policy.RevisionImport)
+			c, err := in.change(ctx, authz, policy.RevisionImport)
 			if err != nil {
 				return nil, err
 			}
@@ -309,7 +309,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				Comment          string `json:"comment,omitempty"`
 			}
 		}) (*policyWriteOutput, error) {
-			c := policyChange(ctx, policy.RevisionRollback, in.Body.Comment, in.Body.ExpectedRevision)
+			c := policyChange(ctx, authz, policy.RevisionRollback, in.Body.Comment, in.Body.ExpectedRevision)
 			return written(ctx)(mgr.Rollback(ctx, c, in.Body.Revision))
 		})
 
@@ -337,7 +337,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				Comment          string   `json:"comment,omitempty"`
 			}
 		}) (*policyWriteOutput, error) {
-			c := policyChange(ctx, policy.RevisionAPI, in.Body.Comment, in.Body.ExpectedRevision)
+			c := policyChange(ctx, authz, policy.RevisionAPI, in.Body.Comment, in.Body.ExpectedRevision)
 			return written(ctx)(mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				if err := trimmedNames(append([]string{in.Group}, in.Body.Principals...)...); err != nil {
 					return err
@@ -353,7 +353,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			Principal string `path:"principal"`
 			PolicyWriteParams
 		}) (*policyWriteOutput, error) {
-			c, err := in.change(ctx, policy.RevisionAPI)
+			c, err := in.change(ctx, authz, policy.RevisionAPI)
 			if err != nil {
 				return nil, err
 			}
@@ -410,7 +410,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			if id == "" {
 				id = policy.NewRuleID()
 			}
-			c := policyChange(ctx, policy.RevisionAPI, b.Comment, b.ExpectedRevision)
+			c := policyChange(ctx, authz, policy.RevisionAPI, b.Comment, b.ExpectedRevision)
 			rev, err := mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				if err := ruleNames(b.Principals); err != nil {
 					return err
@@ -441,7 +441,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 		}) (*policyRuleWriteOutput, error) {
 			b := in.Body
-			c := policyChange(ctx, policy.RevisionAPI, b.Comment, b.ExpectedRevision)
+			c := policyChange(ctx, authz, policy.RevisionAPI, b.Comment, b.ExpectedRevision)
 			rev, err := mgr.Mutate(ctx, c, func(p *policy.Policy) error {
 				i, err := ruleIndex(p, in.ID)
 				if err != nil {
@@ -476,7 +476,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			ID string `path:"id"`
 			PolicyWriteParams
 		}) (*policyWriteOutput, error) {
-			c, err := in.change(ctx, policy.RevisionAPI)
+			c, err := in.change(ctx, authz, policy.RevisionAPI)
 			if err != nil {
 				return nil, err
 			}

@@ -2964,18 +2964,23 @@ oidc-extra-issuers:
     # ca_cert: ""
     # groups_claim: groups
     # subject_prefix: "tester:"
-    # username_prefix: "t-"
+    # username_prefix: ""                 # none: usernames stay as they are
     # groups_prefix: "tester:"
 ```
 
 A token goes to the issuer that its `iss` claim names; any other issuer is refused. For an additional issuer:
 
-- The subject becomes `tester:<sub>`, the username `t-<name>`, and every group `tester:<group>`. Policy rules match
-  those names: `t-bob`, `tester:<sub>`, `tester:*` (all its people) or `group:tester:<group>`.
+- The subject becomes `tester:<sub>` and every group `tester:<group>`. The username stays as it is, so that `@bob` works
+  in chat. Policy rules match `tester:<sub>`, `tester:*` (all its people) or `group:tester:<group>`.
+- A rule or policy group with a plain username (`bob`) never matches its people, whatever they are called. Only with a
+  `username_prefix`, such as `t-`, do rules also match their usernames (`t-bob`).
 - Its people are never agents, services or bootstrap admins, whatever the token claims.
 - Only `policy:super_admin` may mint an API key for such a name or group. A key whose principal starts with the subject
-  or username prefix, in any case, has the same limits as the person.
-- Two additional issuers need different prefixes.
+  or username prefix, in any case, has the same limits as the person. Nobody can mint one for a username without a
+  prefix that Hive lists for such a person: use `tester:<sub>`.
+- Two additional issuers need different subject and group prefixes, and different username prefixes if both have one.
+- Without a `username_prefix`, someone who answers a gate card in chat counts as external unless Hive's directory shows
+  that the handle is internal. A handle that several enabled people or agents have is refused.
 - Flow does not start without an active policy, since everyone has full access then.
 - Nobody from the main issuer can sign in with a username or subject that starts with one of these prefixes, in any
   case: they get `403`, as below, even if the token marks an agent.
@@ -2983,24 +2988,26 @@ A token goes to the issuer that its `iss` claim names; any other issuer is refus
 Before adding an issuer:
 
 1. **Review the rules for `*` (everyone).** They apply to its people too.
-2. **Do not rely on `team:<slug>` rules.** They match nobody in Flow today. Use `t-<name>`, `tester:*` or
-   `group:tester:<group>`, or list `t-<name>` in a policy group.
+2. **Do not rely on `team:<slug>` rules.** They never match its people. Use `tester:<sub>`, `tester:*` or
+   `group:tester:<group>`, or list `tester:<sub>` in a policy group. If you relied on the earlier default prefix `t-`, set
+   `username_prefix: "t-"` or change rules for `t-<name>` first: they match nobody otherwise.
 3. **Set `--service-principals`**, for example `combine,sharkfin,hive`. Until then nothing keeps people from signing in
    under a service's name; only agents are read from Hive.
 4. **Check agents and services that sign in through the main issuer under their own name.** Without the `type` claim
    described below they get `403`. API keys and mTLS are not affected.
 
-Also rename main-issuer accounts whose username starts with `t-`, or choose another `username_prefix`.
+With a `username_prefix`, also rename main-issuer accounts whose username starts with it.
 
-Nobody can sign in through OIDC under the name of an agent or service, because rules, gates and assignments match
-names. Such a sign-in gets `403` with the reason, and a `sign-in refused` log entry. Names are compared without regard
-to case against the agents in Hive's principal directory (reread about every minute), `--service-principals`
+Nobody can sign in through OIDC under the name of an agent, a service or another person in Hive's directory, because
+rules, gates and assignments match names. This also holds between issuers: the account that Hive lists keeps the name. Such a sign-in gets `403` with the reason, and a `sign-in refused` log entry. Names are compared without regard
+to case against the people and agents in Hive's principal directory (reread about every minute), `--service-principals`
 (comma-separated; Hive does not list services) and Flow's own `bot_` and `system:` names. An API key under a person's
 own name is not a conflict. A main-issuer token may carry such a name if its `type` claim (`--oidc-agent-claim`) is
 `agent`, `service` or `bot`, so only administrators may be able to set that claim.
 
 If Hive's directory cannot be reached, Flow uses the last list it read. If it has none since it started, people can
-still sign in, unchecked against agent names, and Flow logs a warning. Sign-ins wait two seconds for Hive at most.
+still sign in, unchecked against these names, and Flow logs a warning. Until then, people of an additional issuer
+without a `username_prefix` go by their subject (`tester:<sub>`) instead of their username. Sign-ins wait two seconds for Hive at most.
 
 ## Architecture
 

@@ -19,7 +19,7 @@ type ExternalCallers interface {
 	// Calling reports whether such a caller made the request of ctx.
 	Calling(ctx context.Context) bool
 	// OwnsName reports whether name belongs to such a caller.
-	OwnsName(name string) bool
+	OwnsName(ctx context.Context, name string) bool
 	// CanWrite reports whether such a caller may write items of inst.
 	CanWrite(ctx context.Context, inst *domain.WorkflowInstance) (bool, error)
 }

@@ -141,7 +141,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 			writeProblem(w, http.StatusBadRequest, policy.ErrNoDraft.Error())
 			return
 		}
-		rev, report, err := mgr.SaveDraft(r.Context(), policyChange(r.Context(), policy.RevisionAPI, body.GetNote(), body.BaseRevision), body.GetDraft())
+		rev, report, err := mgr.SaveDraft(r.Context(), policyChange(r.Context(), authz, policy.RevisionAPI, body.GetNote(), body.BaseRevision), body.GetDraft())
 		writeSaved(w, rev, report, err, func(saved bool, out *policyv1.PolicyRevision) proto.Message {
 			return &policyv1.ReplacePolicyResponse{Saved: saved, Revision: out, Report: report}
 		})
@@ -152,7 +152,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 		if !readProto(w, r, &body) {
 			return
 		}
-		report, err := mgr.CheckDraft(r.Context(), policyChange(r.Context(), "", "", nil).Caller, body.GetDraft())
+		report, err := mgr.CheckDraft(r.Context(), policyChange(r.Context(), authz, "", "", nil).Caller, body.GetDraft())
 		if errors.Is(err, policy.ErrNoDraft) {
 			writeProblem(w, http.StatusBadRequest, err.Error())
 			return
@@ -174,7 +174,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 			writeProblem(w, http.StatusBadRequest, "revision must be a positive integer")
 			return
 		}
-		rev, report, err := mgr.RestoreRevision(r.Context(), policyChange(r.Context(), policy.RevisionRollback, body.GetNote(), body.BaseRevision), body.GetRevision())
+		rev, report, err := mgr.RestoreRevision(r.Context(), policyChange(r.Context(), authz, policy.RevisionRollback, body.GetNote(), body.BaseRevision), body.GetRevision())
 		writeSaved(w, rev, report, err, func(saved bool, out *policyv1.PolicyRevision) proto.Message {
 			return &policyv1.RollbackPolicyResponse{Saved: saved, Revision: out, Report: report}
 		})

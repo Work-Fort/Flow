@@ -11,10 +11,12 @@ import (
 )
 
 // Namespace holds the prefixes that keep the people of an additional OIDC
-// issuer apart from the main issuer's: whatever such a token claims, it cannot
-// name an internal user, agent or group.
+// issuer apart from the main issuer's: whatever such a token claims, its subject
+// and groups cannot name an internal user, agent or group.
 type Namespace struct {
-	SubjectPrefix  string
+	SubjectPrefix string
+	// UsernamePrefix may be empty. Usernames then look like internal ones, so
+	// they never count as a name in the policy.
 	UsernamePrefix string
 	GroupsPrefix   string
 }
@@ -23,6 +25,9 @@ func (n Namespace) validate() error {
 	for _, p := range []struct{ name, value string }{
 		{"subject", n.SubjectPrefix}, {"username", n.UsernamePrefix}, {"groups", n.GroupsPrefix},
 	} {
+		if p.value == "" && p.name == "username" {
+			continue
+		}
 		if p.value == "" || strings.ContainsAny(p.value, "* \t\r\n") {
 			return fmt.Errorf("the %s prefix %q must be non-empty, without spaces or \"*\"", p.name, p.value)
 		}
@@ -44,9 +49,16 @@ func (n Namespace) apply(id Identity) Identity {
 }
 
 // OwnsName reports whether name is a subject or username of the namespace,
-// ignoring case.
+// ignoring case. Without a username prefix it cannot tell usernames.
 func (n Namespace) OwnsName(name string) bool {
 	return hasPrefixFold(name, n.SubjectPrefix) || hasPrefixFold(name, n.UsernamePrefix)
+}
+
+// OwnsUsername reports whether username is one that the prefix marks as the
+// namespace's own, ignoring case, for a caller with subject. An empty subject is
+// unknown and fits every namespace.
+func (n Namespace) OwnsUsername(subject, username string) bool {
+	return hasPrefixFold(username, n.UsernamePrefix) && (subject == "" || hasPrefixFold(subject, n.SubjectPrefix))
 }
 
 // MayOwnPrefix reports whether a subject or username of the namespace can start
@@ -63,7 +75,8 @@ func hasPrefixFold(s, prefix string) bool {
 	return prefix != "" && len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-// overlaps reports whether a name could belong to both namespaces.
+// overlaps reports whether a name could belong to both namespaces. An empty
+// username prefix overlaps with nothing: those usernames are not told apart by it.
 func (n Namespace) overlaps(o Namespace) bool {
 	either := func(a, b string) bool { return hasPrefixFold(a, b) || hasPrefixFold(b, a) }
 	return either(n.SubjectPrefix, o.SubjectPrefix) || either(n.UsernamePrefix, o.UsernamePrefix) ||

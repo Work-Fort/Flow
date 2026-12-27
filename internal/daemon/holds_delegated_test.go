@@ -322,13 +322,16 @@ func TestDelegatedHolds_ExactPeople(t *testing.T) {
 		wantDenied(t, name, err)
 	}
 	// The directory can't give an outside person an inside name, and so its rights.
+	_, err := d.authz.delegatedPerson(t.Context(), otherIss, "300")
+	wantDenied(t, "outside person with the name of someone else", err)
+	d.people[len(d.people)-1].Username = "inside"
 	if id, err := d.authz.delegatedPerson(t.Context(), otherIss, "300"); err != nil || id.Subject != "guest:300" || id.Username != "" || !id.External {
 		t.Errorf("outside person with an inside name = %+v, %v", id, err)
 	}
 
 	d = newDelegation(t)
 	d.people = append(d.people, domain.Principal{Kind: "user", Principal: "100", Username: "alice2", Enabled: true})
-	_, _, err := d.hold(svc, "agent", "agt-1", alice)
+	_, _, err = d.hold(svc, "agent", "agt-1", alice)
 	wantDenied(t, "two entries for one subject", err)
 
 	for name, who := range map[string]*flowv1.DelegatedHoldActor{

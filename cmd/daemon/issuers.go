@@ -82,7 +82,7 @@ func resolveExtraIssuers(raw any, main flowauth.OIDCConfig) ([]flowauth.OIDCConf
 			GroupsClaim: e.GroupsClaim, CACertPath: e.CACert, CacheFile: e.JWKSCacheFile,
 			Namespace: &flowauth.Namespace{
 				SubjectPrefix:  orDefault(e.SubjectPrefix, "tester:"),
-				UsernamePrefix: orDefault(e.UsernamePrefix, "t-"),
+				UsernamePrefix: e.UsernamePrefix,
 				GroupsPrefix:   orDefault(e.GroupsPrefix, "tester:"),
 			},
 		})

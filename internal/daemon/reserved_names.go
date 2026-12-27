@@ -26,10 +26,10 @@ const (
 	reservedFetchTimeout = 10 * time.Second
 )
 
-// signInGuard refuses OIDC sign-ins under the name of an agent or service, and
-// main-issuer sign-ins under a name of an additional issuer. Policy rules,
-// gates and assignments match callers by name, so two callers with one name
-// would share their rights.
+// signInGuard refuses OIDC sign-ins under the name of an agent, a service or
+// another person, and main-issuer sign-ins under a name of an additional issuer.
+// Policy rules, gates and assignments match callers by name, so two callers with
+// one name would share their rights.
 type signInGuard struct {
 	next  flowauth.Validator
 	names *reservedNames
@@ -52,6 +52,15 @@ func (g *signInGuard) Validate(ctx context.Context, token string) (flowauth.Iden
 			}
 		}
 	}
+	marked := id.External && ownUsername(g.external, id.Subject, id.Username)
+	if id.External && !marked && ownedName(g.external, id.Username) {
+		log.Warn("sign-in refused: the username looks like a name of another person of an additional issuer", "subject", id.Subject, "username", id.Username)
+		return flowauth.Identity{}, fmt.Errorf("%w: the name %q is reserved for someone else; ask an administrator to rename your account", flowauth.ErrReservedName, id.Username)
+	}
+	if other, taken := g.names.takenBy(ctx, id, g.external); taken {
+		log.Warn("sign-in refused: the username belongs to another person", "subject", id.Subject, "username", id.Username, "other", other, "external", id.External)
+		return flowauth.Identity{}, fmt.Errorf("%w: the name %q belongs to another person; ask an administrator to rename your account", flowauth.ErrReservedName, id.Username)
+	}
 	if id.Agent {
 		return id, nil
 	}
@@ -61,10 +70,14 @@ func (g *signInGuard) Validate(ctx context.Context, token string) (flowauth.Iden
 			return flowauth.Identity{}, fmt.Errorf("%w: the name %q belongs to an agent or service; ask an administrator to rename your account", flowauth.ErrReservedName, name)
 		}
 	}
+	if id.External && !marked && !g.names.agentsLoaded(ctx) {
+		// Nothing tells yet whether the username is someone else's.
+		id.Username = ""
+	}
 	return id, nil
 }
 
-// reservedNames knows the names of agents and services: the agents in Hive's
+// reservedNames knows the names of people, agents and services: those in Hive's
 // principal directory, the configured services, and Flow's own bots and system
 // actors. API keys do not count, since people hold keys under their own names.
 //
@@ -75,11 +88,17 @@ type reservedNames struct {
 
 	mu        sync.Mutex
 	dir       domain.PrincipalDirectory
-	agents    []string
-	fetchedAt time.Time     // of agents; zero without a list
+	known     knownNames
+	fetchedAt time.Time     // of known; zero without a list
 	triedAt   time.Time     // of the last attempt's end
 	startedAt time.Time     // of the running attempt
 	pending   chan struct{} // closed when the running attempt ends
+}
+
+// knownNames are the principals of one answer of Hive.
+type knownNames struct {
+	agents []string // IDs and usernames
+	users  []domain.Principal
 }
 
 func newReservedNames(services []string) *reservedNames {
@@ -109,16 +128,35 @@ func (r *reservedNames) isReserved(ctx context.Context, name string) bool {
 
 // isAgent reports whether name is an agent of Hive's directory.
 func (r *reservedNames) isAgent(ctx context.Context, name string) bool {
-	return containsFold(r.currentAgents(ctx), name)
+	return containsFold(r.current(ctx).agents, name)
 }
 
-// agentsLoaded reports whether Hive's agent list has loaded at least once,
+// takenBy returns the subject of another person of Hive's directory who has id's
+// username as their username or subject, ignoring case. The mark of an agent in
+// a token does not free the name of an external person.
+func (r *reservedNames) takenBy(ctx context.Context, id flowauth.Identity, external []flowauth.Namespace) (string, bool) {
+	name := strings.TrimSpace(id.Username)
+	if name == "" {
+		return "", false
+	}
+	for _, p := range r.current(ctx).users {
+		if p.Principal == id.Subject || id.Agent && !ownedName(external, p.Principal) {
+			continue
+		}
+		if containsFold([]string{p.Username, p.Principal}, name) {
+			return p.Principal, true
+		}
+	}
+	return "", false
+}
+
+// agentsLoaded reports whether Hive's list has loaded at least once,
 // asking for it (and waiting a little) when it is due.
 func (r *reservedNames) agentsLoaded(ctx context.Context) bool {
 	if r == nil {
 		return false
 	}
-	r.currentAgents(ctx)
+	r.current(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return !r.fetchedAt.IsZero()
@@ -133,23 +171,23 @@ func containsFold(list []string, name string) bool {
 	return false
 }
 
-// currentAgents returns the agents' names, asking Hive in the background when
+// current returns the known names, asking Hive in the background when
 // the list is due and waiting for the answer only when there is no recent one.
-func (r *reservedNames) currentAgents(ctx context.Context) []string {
+func (r *reservedNames) current(ctx context.Context) knownNames {
 	r.mu.Lock()
 	if r.dir == nil {
 		r.mu.Unlock()
-		return nil
+		return knownNames{}
 	}
 	if r.pending == nil && time.Since(r.triedAt) >= reservedRefresh {
 		r.pending, r.startedAt = make(chan struct{}), time.Now()
 		go r.fetch(r.dir, r.pending)
 	}
-	agents, pending, wait := r.agents, r.pending, reservedWait-time.Since(r.startedAt)
+	known, pending, wait := r.known, r.pending, reservedWait-time.Since(r.startedAt)
 	recent := !r.fetchedAt.IsZero() && time.Since(r.fetchedAt) < reservedMaxAge
 	r.mu.Unlock()
 	if pending == nil || recent {
-		return agents
+		return known
 	}
 
 	// Each attempt holds sign-ins up for reservedWait at most.
@@ -158,12 +196,12 @@ func (r *reservedNames) currentAgents(ctx context.Context) []string {
 	select {
 	case <-pending:
 	case <-timer.C:
-		log.Warn("hive principal directory is slow; sign-in continues with the last known agent names", "known", len(agents))
+		log.Warn("hive principal directory is slow; sign-in continues with the last known names", "agents", len(known.agents), "people", len(known.users))
 	case <-ctx.Done():
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.agents
+	return r.known
 }
 
 func (r *reservedNames) fetch(dir domain.PrincipalDirectory, done chan struct{}) {
@@ -177,20 +215,22 @@ func (r *reservedNames) fetch(dir domain.PrincipalDirectory, done chan struct{})
 	r.pending, r.triedAt = nil, time.Now()
 	if err != nil {
 		if r.fetchedAt.IsZero() {
-			log.Warn("hive principal directory unavailable: people can sign in, but not checked against agent names", "err", err)
+			log.Warn("hive principal directory unavailable: people can sign in, but not checked against the names of others", "err", err)
 		} else {
-			log.Warn("hive principal directory unavailable: checking sign-ins against the last known agent names", "err", err)
+			log.Warn("hive principal directory unavailable: checking sign-ins against the last known names", "err", err)
 		}
 		return
 	}
-	agents := []string{}
+	known := knownNames{}
 	for _, p := range list {
-		if p.Kind != "" && p.Kind != "user" {
-			agents = append(agents, p.Principal)
-			if p.Username != "" {
-				agents = append(agents, p.Username)
-			}
+		if p.Kind == "" || strings.EqualFold(p.Kind, "user") {
+			known.users = append(known.users, p)
+			continue
+		}
+		known.agents = append(known.agents, p.Principal)
+		if p.Username != "" {
+			known.agents = append(known.agents, p.Username)
 		}
 	}
-	r.agents, r.fetchedAt = agents, r.triedAt
+	r.known, r.fetchedAt = known, r.triedAt
 }

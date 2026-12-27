@@ -12,7 +12,7 @@ import (
 )
 
 func testerNamespace() *Namespace {
-	return &Namespace{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}
+	return &Namespace{SubjectPrefix: "tester:", GroupsPrefix: "tester:"}
 }
 
 func newTestProvider(t *testing.T, cfg OIDCConfig) *OIDCProvider {
@@ -38,7 +38,7 @@ func TestMultiIssuer(t *testing.T) {
 	claims := func(iss, aud string) map[string]any {
 		return map[string]any{
 			"iss": iss, "aud": aud, "sub": "s1", "exp": time.Now().Add(time.Hour).Unix(),
-			"preferred_username": "kazw", "type": "agent", "groups": []string{"admin"},
+			"preferred_username": "kazw", "type": "agent", "external": false, "groups": []string{"admin"},
 		}
 	}
 	id, err := m.Validate(context.Background(), signTestJWT(t, mainKey, kid, claims(mainSrv.URL, "flow")))
@@ -46,7 +46,7 @@ func TestMultiIssuer(t *testing.T) {
 		t.Errorf("main issuer: %+v, %v", id, err)
 	}
 	id, err = m.Validate(context.Background(), signTestJWT(t, testKey, kid, claims(testSrv.URL, "flow-testers")))
-	if err != nil || id.Subject != "tester:s1" || id.Username != "t-kazw" || !slices.Equal(id.Groups, []string{"tester:admin"}) || !id.External || id.Agent {
+	if err != nil || id.Subject != "tester:s1" || id.Username != "kazw" || !slices.Equal(id.Groups, []string{"tester:admin"}) || !id.External || id.Agent {
 		t.Errorf("additional issuer: %+v, %v", id, err)
 	}
 
@@ -71,21 +71,54 @@ func TestNewMultiIssuer_RejectsAmbiguity(t *testing.T) {
 	ns := func(s, u, g string) *Namespace { return &Namespace{s, u, g} }
 	main := provider("a", nil)
 	for name, ps := range map[string][]*OIDCProvider{
-		"same issuer":        {main, provider("a", testerNamespace())},
-		"two main issuers":   {main, provider("b", nil)},
-		"same prefixes":      {main, provider("b", testerNamespace()), provider("c", testerNamespace())},
-		"overlapping prefix": {main, provider("b", testerNamespace()), provider("c", ns("guest:", "T-x-", "guest:"))},
+		"same issuer":           {main, provider("a", testerNamespace())},
+		"two main issuers":      {main, provider("b", nil)},
+		"same prefixes":         {main, provider("b", testerNamespace()), provider("c", testerNamespace())},
+		"overlapping usernames": {main, provider("b", ns("tester:", "t-", "tester:")), provider("c", ns("guest:", "T-x-", "guest:"))},
+		"overlapping subjects":  {main, provider("b", testerNamespace()), provider("c", ns("Tester:x", "", "guest:"))},
+		"overlapping groups":    {main, provider("b", testerNamespace()), provider("c", ns("guest:", "", "tester:"))},
 	} {
 		if _, err := NewMultiIssuer(ps...); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := NewMultiIssuer(main, provider("b", testerNamespace()), provider("c", ns("guest:", "g-", "guest:"))); err != nil {
-		t.Errorf("distinct issuers: %v", err)
+	for _, usernames := range [][2]string{{"", ""}, {"", "g-"}, {"t-", ""}, {"t-", "g-"}} {
+		if _, err := NewMultiIssuer(main, provider("b", ns("tester:", usernames[0], "tester:")), provider("c", ns("guest:", usernames[1], "guest:"))); err != nil {
+			t.Errorf("distinct issuers with username prefixes %q: %v", usernames, err)
+		}
 	}
-	for _, bad := range []*Namespace{ns("", "t-", "x:"), ns("x:", "", "x:"), ns("x:", "t-", ""), ns("x*", "t-", "x:")} {
+	for _, good := range []*Namespace{testerNamespace(), ns("x:", "t-", "x:")} {
+		if err := good.validate(); err != nil {
+			t.Errorf("prefixes %+v: %v", good, err)
+		}
+	}
+	for _, bad := range []*Namespace{ns("", "t-", "x:"), ns("", "", "x:"), ns("x:", "", ""), ns("x:", "t-", ""), ns("x*", "t-", "x:"), ns("x:", " ", "x:"), ns("x:", "t*", "x:")} {
+		if bad.validate() == nil {
+			t.Errorf("prefixes %+v are valid", bad)
+		}
 		if _, err := NewOIDCProvider(context.Background(), OIDCConfig{Issuer: "http://127.0.0.1:1", Namespace: bad}); err == nil {
 			t.Errorf("prefixes %+v accepted", bad)
+		}
+	}
+}
+
+func TestNamespace_UsernamePrefix(t *testing.T) {
+	in := Identity{Subject: "s1", Username: "kevin", Groups: []string{"g"}, Agent: true}
+	for prefix, want := range map[string]string{"": "kevin", "t-": "t-kevin"} {
+		n := Namespace{SubjectPrefix: "tester:", UsernamePrefix: prefix, GroupsPrefix: "tester:"}
+		id := n.apply(in)
+		if id.Subject != "tester:s1" || id.Username != want || !slices.Equal(id.Groups, []string{"tester:g"}) || !id.External || id.Agent {
+			t.Errorf("prefix %q: %+v", prefix, id)
+		}
+		marked := prefix != ""
+		if !n.OwnsName("Tester:s1") || n.OwnsName("kevin") || n.OwnsName("") || n.OwnsName("t-kevin") != marked {
+			t.Errorf("prefix %q: OwnsName is wrong", prefix)
+		}
+		if n.MayOwnPrefix("ke") || !n.MayOwnPrefix("test") || n.MayOwnPrefix("t-k") != marked {
+			t.Errorf("prefix %q: MayOwnPrefix is wrong", prefix)
+		}
+		if n.OwnsUsername("tester:s1", want) != marked || n.OwnsUsername("", want) != marked || n.OwnsUsername("guest:s1", want) || n.OwnsUsername("tester:s1", "tester:s2") {
+			t.Errorf("prefix %q: OwnsUsername is wrong", prefix)
 		}
 	}
 }

@@ -255,10 +255,9 @@ func (e *policyEval) callerProjects(ctx context.Context) (func(policy.Credential
 func (e *policyEval) people(ctx context.Context) (*policy.People, error) {
 	people := &policy.People{}
 	credential := func(subject, username string) policy.Credential {
-		return policy.Credential{
-			Subject: subject, Username: username,
-			External: e.authz.isExternalName(subject) || e.authz.isExternalName(username),
-		}
+		id := flowauth.Identity{Subject: subject, Username: username,
+			External: e.authz.isExternalName(subject) || e.authz.isExternalName(username)}
+		return policy.Credential{Subject: subject, Username: e.authz.policyUsername(id), External: id.External}
 	}
 	if e.dir != nil {
 		list, err := e.dir.ListPrincipals(ctx)

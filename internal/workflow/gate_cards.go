@@ -522,7 +522,7 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 		return "", err
 	}
 	responder := normalizeHandle(ans.Responder)
-	if s.external != nil && s.external.OwnsName(exactHandle(ans.Responder)) {
+	if s.external != nil && s.external.OwnsName(ctx, exactHandle(ans.Responder)) {
 		ctx = context.WithValue(ctx, externalResponderKey{}, true)
 	}
 	logger := log.With("gate_card", card.ID, "work_item", card.WorkItemID, "responder", responder, "reply", ans.ReplyMessageID)
