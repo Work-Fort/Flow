@@ -1264,16 +1264,21 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
 - `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
   the same ID, and handles any ended job as its events would have.
 
-A hook's config may name another Nexus for its job with `"nexus_url": "https://broker.example"`, next to `job`. It must be
-one of the daemon's `--nexus-jobs-url`; otherwise the job is not submitted (`submit_failed`). Flow records the URL with
-the job (`nexus_url` in the item's `nexus_jobs`) and reads its state, logs and artifacts from there, also after the config
-has changed. If the daemon no longer lists the URL, these reads fail; they never go to another Nexus.
+A hook's config may name another Nexus for its job with `"nexus_url": "https://broker.example"`, next to `job`; an
+instance's `nexus` config may do so for its hooks that name none. The daemon's `--nexus-jobs-url` must list the URL for the
+item's project or instance; otherwise the job is not submitted (`submit_failed`), also when it is a shared template's hook.
+Saving an instance (or moving it to a project) whose own config names a URL listed only for others is refused with 403,
+and a URL that is not listed at all with 422, in instances and hooks. These checks need `--nexus-jobs-url` to be set.
+
+Flow records the URL with the job (`nexus_url` in the item's `nexus_jobs`) and reads its state, logs and artifacts from
+there, also after the config or the instance's project has changed. If the daemon no longer lists the URL, these reads fail;
+they never go to another Nexus.
 
 Configure Flow with:
 
 | Flag | |
 |---|---|
-| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. For several Nexus daemons, repeat the flag or separate the URLs with commas: the first is the default, and a job goes to another one when its job profile or hook names it with `nexus_url`. Flow sends jobs to no URL that is not listed here. |
+| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no API call or instance config widens this. Flow does not start when a further URL has no scope, or the first one has one. |
 | `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
 | `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
 | `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
@@ -1337,8 +1342,10 @@ can run no jobs.
 ```
 
 An object may also have a `nexus_url`: the Nexus that has the profile and its larger size, if it is not the default one.
-It must be one of the daemon's `--nexus-jobs-url`. Saving an instance with another URL is refused (422) when the daemon has
-Nexus jobs configured, and so is running a job with it.
+The daemon's `--nexus-jobs-url` must list it for the instance or its project (`<url>=<project or instance ID>`). When the
+daemon has Nexus jobs configured, saving an instance with a URL listed only for others is refused with 403, and with one
+that is not listed with 422. Running a job checks this again. A new instance has no ID to list yet: list its project, or
+create it first and add the `nexus_url` once the daemon lists it.
 
 ```json
 {"job_profiles": [{"name": "app-test", "large": "app-test-xl", "nexus_url": "https://broker.example"}, "app-web"]}

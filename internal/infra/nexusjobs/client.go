@@ -37,9 +37,9 @@ type Config struct {
 	// BaseURL is the scheduler's listener, e.g. https://nexus.example:7070.
 	// It is the default Nexus of a job.
 	BaseURL string
-	// JobURLs are the other Nexus daemons that jobs may be sent to (see
-	// ForURL), with the same credentials. Replays are asked of them too.
-	JobURLs []string
+	// Brokers are the other Nexus daemons that jobs may be sent to (see
+	// ForURLFor), with the same credentials. Replays are asked of them too.
+	Brokers []Broker
 	// NodeURLs are the other Nexus nodes. A webhook subscription lives on
 	// one node, so a replay BaseURL refuses is asked of these too.
 	NodeURLs []string
@@ -51,12 +51,20 @@ type Config struct {
 	TLS nexus.TLSConfig
 }
 
+// Broker is a Nexus that only takes the jobs of some projects and instances.
+type Broker struct {
+	URL string
+	// Scopes are the IDs of these projects (prj_...) and instances (ins_...).
+	Scopes []string
+}
+
 // Client implements domain.NexusJobs.
 type Client struct {
 	cfg     Config
 	base    string
-	jobURLs []string // where ForURL may go: cfg.BaseURL and cfg.JobURLs
-	nodes   []string // where a subscription may live: jobURLs and cfg.NodeURLs
+	jobURLs []string            // where ForURL may go: the default Nexus, then the brokers
+	scopes  map[string][]string // the scopes of each broker by its URL
+	nodes   []string            // where a subscription may live: jobURLs and cfg.NodeURLs
 	http    *http.Client
 }
 
@@ -80,7 +88,25 @@ func New(cfg Config) (*Client, error) {
 	if base == "" {
 		return nil, errors.New("nexus jobs: base URL is empty")
 	}
-	c := &Client{cfg: cfg, base: base, jobURLs: uniqueURLs(append([]string{base}, cfg.JobURLs...))}
+	c := &Client{cfg: cfg, base: base, jobURLs: []string{base}, scopes: map[string][]string{}}
+	for _, b := range cfg.Brokers {
+		u := domain.NormalizeNexusURL(b.URL)
+		switch {
+		case u == base:
+			return nil, fmt.Errorf("nexus jobs: %q is the default Nexus, which takes the jobs of every project; it can't be listed again or have a scope", u)
+		case len(b.Scopes) == 0:
+			return nil, fmt.Errorf("nexus jobs: %q has no scope: name the projects or instances whose jobs it takes", u)
+		}
+		for _, id := range b.Scopes {
+			if !isScope(id) {
+				return nil, fmt.Errorf("nexus jobs: scope %q of %q is not a project ID (prj_...) or an instance ID (ins_...)", id, u)
+			}
+		}
+		if _, ok := c.scopes[u]; !ok {
+			c.jobURLs = append(c.jobURLs, u)
+		}
+		c.scopes[u] = append(c.scopes[u], b.Scopes...)
+	}
 	for _, u := range c.jobURLs {
 		p, err := url.Parse(u)
 		if err != nil {
@@ -114,7 +140,35 @@ func uniqueURLs(urls []string) []string {
 	return out
 }
 
-// ForURL implements domain.NexusJobsRouter: only BaseURL and JobURLs are
+// isScope reports whether id is a prefixed project or instance ID.
+func isScope(id string) bool {
+	for _, prefix := range []string{domain.ProjectIDPrefix, domain.InstanceIDPrefix} {
+		if rest, ok := strings.CutPrefix(id, prefix); ok && rest != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ForURLFor implements domain.NexusJobsRouter.
+func (c *Client) ForURLFor(baseURL, projectID, instanceID string) (domain.NexusJobs, error) {
+	routed, err := c.ForURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u := domain.NormalizeNexusURL(baseURL)
+	if u == "" || u == c.jobURLs[0] {
+		return routed, nil
+	}
+	for _, id := range []string{projectID, instanceID} {
+		if id != "" && slices.Contains(c.scopes[u], id) {
+			return routed, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: nexus_url %q does not take jobs of this instance or its project: the daemon's --nexus-jobs-url does not name them for it", domain.ErrPermissionDenied, u)
+}
+
+// ForURL implements domain.NexusJobsRouter: only BaseURL and the brokers are
 // allowed, compared as whole URLs.
 func (c *Client) ForURL(baseURL string) (domain.NexusJobs, error) {
 	u := domain.NormalizeNexusURL(baseURL)

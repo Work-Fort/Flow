@@ -99,20 +99,31 @@ func TestNexusSubscriptions(t *testing.T) {
 	}
 }
 
-// TestInjectNexusJobs_URLs: --nexus-jobs-url is a list whose first URL is the
-// default one, and jobs can go to no other URL.
+// TestInjectNexusJobs_URLs: the first --nexus-jobs-url is the default Nexus;
+// each other one only takes jobs of the projects and instances it names.
 func TestInjectNexusJobs_URLs(t *testing.T) {
-	const flag, a, b = "--nexus-jobs-url", "https://a.example:7070", "https://b.example"
+	const flag, a, b, c = "--nexus-jobs-url", "https://a.example:7070", "https://b.example", "https://c.example"
 	for name, tc := range map[string]struct {
-		args []string
-		env  string
-		want []string
+		args    []string
+		env     string
+		want    []string // "<url> <scope>", first the default without one
+		wantErr string
 	}{
-		"none":            {},
-		"single":          {args: []string{flag, a + "/"}, want: []string{a}},
-		"repeated":        {args: []string{flag, a, flag, b + "/"}, want: []string{a, b}},
-		"comma-separated": {args: []string{flag, a + ", " + b}, want: []string{a, b}},
-		"from env":        {env: a + "/, " + b, want: []string{a, b}},
+		"none":              {},
+		"single":            {args: []string{flag, a + "/"}, want: []string{a}},
+		"repeated":          {args: []string{flag, a, flag, b + "/=prj_1"}, want: []string{a, b + " prj_1"}},
+		"comma-separated":   {args: []string{flag, a + ", " + b + " = ins_1"}, want: []string{a, b + " ins_1"}},
+		"scopes of one URL": {args: []string{flag, a, flag, b + "=prj_1", flag, b + "/=ins_1"}, want: []string{a, b + " prj_1", b + " ins_1"}},
+		"two brokers":       {args: []string{flag, a, flag, b + "=prj_1", flag, c + "=prj_2"}, want: []string{a, b + " prj_1", c + " prj_2"}},
+		"from env":          {env: a + "/, " + b + "=prj_1", want: []string{a, b + " prj_1"}},
+
+		"bare extra":            {args: []string{flag, a, flag, b}, wantErr: "needs a scope"},
+		"bare and scoped extra": {args: []string{flag, a, flag, b + "=prj_1", flag, b}, wantErr: "needs a scope"},
+		"empty scope":           {args: []string{flag, a, flag, b + "="}, wantErr: "needs a scope"},
+		"bare extra from env":   {env: a + "," + b, wantErr: "needs a scope"},
+		"unknown scope":         {args: []string{flag, a, flag, b + "=*"}, wantErr: "not a project ID"},
+		"scoped default":        {args: []string{flag, b + "=prj_1", flag, a}, wantErr: "can't have a scope"},
+		"default again":         {args: []string{flag, a, flag, a + "/=prj_1"}, wantErr: "is the default Nexus"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			viper.Reset()
@@ -130,7 +141,14 @@ func TestInjectNexusJobs_URLs(t *testing.T) {
 				t.Fatal(err)
 			}
 			var cfg flowDaemon.ServerConfig
-			if err := injectNexusJobs(&cfg, "token"); err != nil {
+			err := injectNexusJobs(&cfg, "token")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || cfg.Nexus != nil {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if len(tc.want) == 0 {
@@ -143,15 +161,23 @@ func TestInjectNexusJobs_URLs(t *testing.T) {
 				t.Errorf("default = %q, want %q", got, tc.want[0])
 			}
 			router := cfg.Nexus.(domain.NexusJobsRouter)
-			for _, u := range tc.want {
-				if c, err := router.ForURL(u); err != nil || c.(domain.NexusWebBase).WebBaseURL() != u {
-					t.Errorf("ForURL(%q) = %v, %v", u, c, err)
+			for i, want := range tc.want {
+				u, scope, _ := strings.Cut(want, " ")
+				project, instance := scope, ""
+				if strings.HasPrefix(scope, "ins_") {
+					project, instance = "", scope
+				}
+				if c, err := router.ForURLFor(u, project, instance); err != nil || c.(domain.NexusWebBase).WebBaseURL() != u {
+					t.Errorf("ForURLFor(%q, %q) = %v, %v", u, scope, c, err)
+				}
+				if _, err := router.ForURLFor(u, "prj_other", "ins_other"); i > 0 && !errors.Is(err, domain.ErrPermissionDenied) {
+					t.Errorf("ForURLFor(%q) of another project = %v, want ErrPermissionDenied", u, err)
 				}
 			}
 			// A node of the runtime driver is no target for jobs.
 			for _, u := range []string{"https://node.example", "https://evil.example"} {
-				if _, err := router.ForURL(u); !errors.Is(err, domain.ErrValidation) {
-					t.Errorf("ForURL(%q) = %v, want ErrValidation", u, err)
+				if _, err := router.ForURLFor(u, "prj_1", "ins_1"); !errors.Is(err, domain.ErrValidation) {
+					t.Errorf("ForURLFor(%q) = %v, want ErrValidation", u, err)
 				}
 			}
 		})

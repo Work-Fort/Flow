@@ -347,7 +347,7 @@ func TestClient_ForURL(t *testing.T) {
 		return srv.URL
 	}
 	def, broker, other := node("default"), node("broker"), node("other")
-	c, err := New(Config{BaseURL: def, JobURLs: []string{" " + broker + "/ ", def + "/"}, NodeURLs: []string{other}, Token: "k"})
+	c, err := New(Config{BaseURL: def, Brokers: []Broker{{URL: " " + broker + "/ ", Scopes: []string{"prj_a"}}}, NodeURLs: []string{other}, Token: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,8 +403,64 @@ func TestNew_RefusesBadURLs(t *testing.T) {
 		if _, err := New(Config{BaseURL: u}); err == nil {
 			t.Errorf("BaseURL %q was accepted", u)
 		}
-		if _, err := New(Config{BaseURL: "https://nexus.example", JobURLs: []string{u}}); err == nil && u != "" {
-			t.Errorf("JobURLs %q was accepted", u)
+		if _, err := New(Config{BaseURL: "https://nexus.example", Brokers: []Broker{{URL: u, Scopes: []string{"prj_a"}}}}); err == nil {
+			t.Errorf("broker %q was accepted", u)
 		}
+	}
+}
+
+func TestNew_RefusesBadScopes(t *testing.T) {
+	const def, broker = "https://nexus.example", "https://broker.example"
+	for name, b := range map[string]Broker{
+		"no scope":     {URL: broker},
+		"empty scope":  {URL: broker, Scopes: []string{"prj_a", ""}},
+		"wildcard":     {URL: broker, Scopes: []string{"*"}},
+		"key":          {URL: broker, Scopes: []string{"voidable"}},
+		"prefix alone": {URL: broker, Scopes: []string{"prj_"}},
+		"default":      {URL: def + "/", Scopes: []string{"prj_a"}},
+	} {
+		if _, err := New(Config{BaseURL: def, Brokers: []Broker{b}}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// TestClient_ForURLFor: a broker only takes the jobs of the projects and
+// instances named for it, whatever is named for another one.
+func TestClient_ForURLFor(t *testing.T) {
+	const def, a, b = "https://nexus.example", "https://a.example", "https://b.example"
+	c, err := New(Config{BaseURL: def, Brokers: []Broker{
+		{URL: a, Scopes: []string{"prj_a"}}, {URL: b, Scopes: []string{"prj_b"}}, {URL: a + "/", Scopes: []string{"ins_x"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url, project, instance string
+		want                   error
+	}{
+		{"", "", "ins_1", nil},
+		{def, "prj_c", "ins_1", nil},
+		{a, "prj_a", "ins_1", nil},
+		{a + "/", "prj_c", "ins_x", nil},
+		{b, "prj_b", "ins_1", nil},
+		{a, "prj_b", "ins_1", domain.ErrPermissionDenied},
+		{b, "prj_a", "ins_x", domain.ErrPermissionDenied},
+		{a, "", "", domain.ErrPermissionDenied},
+		{a, "prj_", "ins_", domain.ErrPermissionDenied},
+		{a, "PRJ_A", "ins_1", domain.ErrPermissionDenied},
+		{"https://evil.example", "prj_a", "ins_x", domain.ErrValidation},
+	} {
+		got, err := c.ForURLFor(tc.url, tc.project, tc.instance)
+		if !errors.Is(err, tc.want) || (err == nil) != (got != nil) {
+			t.Errorf("ForURLFor(%q, %q, %q) = %v, %v; want %v", tc.url, tc.project, tc.instance, got, err, tc.want)
+			continue
+		}
+		if want := domain.NormalizeNexusURL(tc.url); err == nil && want != "" && got.(domain.NexusWebBase).WebBaseURL() != want {
+			t.Errorf("ForURLFor(%q) calls %q", tc.url, got.(domain.NexusWebBase).WebBaseURL())
+		}
+	}
+	// A stored job is read without a scope.
+	if _, err := c.ForURL(a); err != nil {
+		t.Error(err)
 	}
 }

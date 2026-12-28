@@ -85,7 +85,7 @@ type jobProfile struct {
 	Name  string `json:"name"`
 	Large string `json:"large"`
 	// NexusURL is the Nexus that has both profiles, one of the daemon's
-	// --nexus-jobs-url. Empty is the default one.
+	// --nexus-jobs-url for this instance or its project. Empty is the default one.
 	NexusURL string `json:"nexus_url"`
 }
 
@@ -118,14 +118,76 @@ func jobProfiles(cfg runtimeInstanceConfig) ([]jobProfile, error) {
 	return list, nil
 }
 
-// checkJobProfileURLs refuses a runtime config with a job profile whose
-// nexus_url the daemon does not list. Other mistakes in job_profiles, and all of
-// them while Nexus is not configured, are only found when a worker runs a job.
-func (s *Service) checkJobProfileURLs(config json.RawMessage) error {
+// CheckInstanceNexusURLs refuses configs of inst with a nexus_url that inst may
+// not send jobs to: ErrValidation when the daemon does not list it,
+// ErrPermissionDenied when it lists it for other projects. Submitting a job
+// checks again. While Nexus is not configured, only that check is made.
+func (s *Service) CheckInstanceNexusURLs(inst *domain.WorkflowInstance, configs []domain.IntegrationConfig) error {
+	if s.nexus == nil {
+		return nil
+	}
+	for _, ic := range configs {
+		switch {
+		case strings.EqualFold(ic.AdapterType, RuntimeAdapterType):
+			if err := s.checkJobProfileURLs(inst, ic.Config); err != nil {
+				return err
+			}
+		case strings.EqualFold(ic.AdapterType, "nexus"):
+			if err := checkNexusURL(ic.Config, func(u string) error {
+				_, err := s.nexus.submitClientFor(u, inst)
+				return err
+			}); err != nil {
+				return fmt.Errorf("nexus config: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckTemplateNexusURLs refuses submit_job hooks with a nexus_url the daemon
+// does not list. Whether an instance may use it depends on its project, so that
+// is checked when the hook runs.
+func (s *Service) CheckTemplateNexusURLs(hooks []domain.IntegrationHook) error {
+	if s.nexus == nil {
+		return nil
+	}
+	for _, h := range hooks {
+		if h.AdapterType != "nexus" || h.Action != "submit_job" {
+			continue
+		}
+		if err := checkNexusURL(h.Config, func(u string) error {
+			_, err := s.nexus.clientFor(u)
+			return err
+		}); err != nil {
+			return fmt.Errorf("submit_job hook: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkNexusURL calls check with the nexus_url of a config that has one.
+func checkNexusURL(config json.RawMessage, check func(string) error) error {
+	var cfg struct {
+		NexusURL json.RawMessage `json:"nexus_url"`
+	}
+	if json.Unmarshal(config, &cfg) != nil || cfg.NexusURL == nil {
+		return nil // a config that is no object has other checks
+	}
+	var u string
+	if err := json.Unmarshal(cfg.NexusURL, &u); err != nil {
+		return fmt.Errorf("%w: nexus_url must be a string", domain.ErrValidation)
+	}
+	return check(domain.NormalizeNexusURL(u))
+}
+
+// checkJobProfileURLs refuses a runtime config of inst with a job profile whose
+// nexus_url inst may not use. Other mistakes in job_profiles are only found when
+// a worker runs a job.
+func (s *Service) checkJobProfileURLs(inst *domain.WorkflowInstance, config json.RawMessage) error {
 	var cfg struct {
 		JobProfiles json.RawMessage `json:"job_profiles"`
 	}
-	if s.nexus == nil || json.Unmarshal(config, &cfg) != nil {
+	if json.Unmarshal(config, &cfg) != nil {
 		return nil
 	}
 	list, err := jobProfiles(runtimeInstanceConfig{JobProfiles: cfg.JobProfiles})
@@ -133,7 +195,7 @@ func (s *Service) checkJobProfileURLs(config json.RawMessage) error {
 		return nil
 	}
 	for _, p := range list {
-		if _, err := s.nexus.clientFor(domain.NormalizeNexusURL(p.NexusURL)); err != nil {
+		if _, err := s.nexus.submitClientFor(domain.NormalizeNexusURL(p.NexusURL), inst); err != nil {
 			return fmt.Errorf("job_profiles: %q: %w", p.Name, err)
 		}
 	}
@@ -340,7 +402,7 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.nexus.clientFor(nexusURL); err != nil {
+	if _, err := s.nexus.submitClientFor(nexusURL, inst); err != nil {
 		return nil, fmt.Errorf("profile %q: %w", profile, err)
 	}
 	params, err := jobScriptParameters(req.Commands, req.Env)
@@ -434,7 +496,8 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 		audit["nexus_url"] = job.NexusURL
 	}
 	var st *domain.NexusJobStatus
-	client, err := s.nexus.clientFor(job.NexusURL)
+	client, err := s.nexus.submitClientFor(job.NexusURL, inst)
+	outOfScope := errors.Is(err, domain.ErrPermissionDenied)
 	if err == nil {
 		st, err = client.SubmitJob(sctx, job.Spec)
 	}
@@ -452,6 +515,9 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 		}
 		audit["error"] = msg
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventNexusJobSubmitFailed, WorkflowID: job.InstanceID, Payload: mustMarshalJSON(audit)})
+		if outOfScope {
+			return nil, err
+		}
 		if errors.Is(err, domain.ErrValidation) || errors.Is(err, domain.ErrPermissionDenied) {
 			return nil, fmt.Errorf("%w: Nexus refused the job: %w", domain.ErrValidation, err)
 		}

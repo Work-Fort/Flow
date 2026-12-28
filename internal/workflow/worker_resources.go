@@ -42,9 +42,9 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
-// CheckInstanceRuntimeConfig refuses bad review_flags, a job profile with a
-// nexus_url the daemon does not list, and more than one runtime config. Only
-// the first one counts, and which one is first can change when the instance is loaded
+// CheckInstanceRuntimeConfig refuses bad review_flags and more than one runtime
+// config. Only the first
+// one counts, and which one is first can change when the instance is loaded
 // again: the checks of a save would look at another one than its workers use.
 func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig) error {
 	n := 0
@@ -52,9 +52,6 @@ func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig)
 		if strings.EqualFold(ic.AdapterType, RuntimeAdapterType) {
 			n++
 			if err := checkReviewFlags(ic.Config); err != nil {
-				return err
-			}
-			if err := s.checkJobProfileURLs(ic.Config); err != nil {
 				return err
 			}
 		}

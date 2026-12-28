@@ -352,9 +352,15 @@ type NexusJobs interface {
 type NexusJobsRouter interface {
 	// ForURL returns the client of the Nexus at baseURL, or the default one
 	// when it is empty. It returns ErrValidation for a URL that the daemon's
-	// configuration does not list: baseURL may come from an instance's config,
-	// and Flow sends its Nexus credentials there.
+	// configuration does not list. It checks no scope: it is for reading a
+	// stored job where it was submitted, never for submitting one.
 	ForURL(baseURL string) (NexusJobs, error)
+	// ForURLFor is ForURL for a job of the given instance and its project
+	// (empty: none). baseURL may come from an instance's or a template's config,
+	// and Flow submits with its own credentials, so a Nexus other than the
+	// default one only takes jobs of the projects and instances that the
+	// daemon's configuration names for it; others get ErrPermissionDenied.
+	ForURLFor(baseURL, projectID, instanceID string) (NexusJobs, error)
 }
 
 // NormalizeNexusURL returns the form in which Nexus base URLs are compared and

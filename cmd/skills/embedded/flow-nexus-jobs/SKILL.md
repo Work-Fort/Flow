@@ -16,7 +16,7 @@ A work item can run a Nexus job: Flow submits the job when the item takes a tran
 ## What you need
 
 - **A Nexus build profile.** Ask whoever runs Nexus for its name, its parameters, and the `owner` to use.
-- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs (repeated for several Nexus daemons; the first is the default), and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end (one subscription per Nexus). Without the webhook, items only move on with `flow items sync`.
+- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs (the first URL is the default; each further one is `<url>=<project or instance ID>` and takes only the jobs of those it names), and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end (one subscription per Nexus). Without the webhook, items only move on with `flow items sync`.
 - **Capabilities in Flow:**
 
 | To | Capability |
@@ -71,7 +71,7 @@ JSON
 | `failed` | `building` -> `failed` | Flow, when the job `failed` or was `cancelled` |
 | `retry` | `failed` -> `building`, submits a new job | you |
 
-The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`, and a `nexus_url`: the Nexus to send its job to instead of the default one. It must be one of the daemon's `--nexus-jobs-url`, or the job is not submitted.
+The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`, and a `nexus_url`: the Nexus to send its job to instead of the default one. The daemon's `--nexus-jobs-url` must list it for the item's project or instance, or the job is not submitted. In a template that several projects use, put the `nexus_url` in the instance instead.
 
 ## 2. The instance
 
@@ -110,6 +110,7 @@ flow instances create --template nexus-build --team <team-id> --project <project
 ### `nexus` config
 
 - `owner`: the job's owner in Nexus, used when `job` has no `owner`. A job with an `output_sink` ignores both: its owner is the person or agent who took the transition or merged the pull request through Flow. A rule or schedule cannot start such a job.
+- `nexus_url`: the Nexus for the instance's hooks that name none. Saving one that the daemon lists only for other projects is refused with 403.
 - `job`: the Nexus job document. A hook's own `job` replaces it key by key at the top level, so a hook with a `build` replaces the whole `build`. Flow sets `id` to `flow-<item-id>-<n>` (`n` counts the item's jobs) and the labels `flow.item` and `flow.instance`.
 - `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out; a build that a release gate approves needs a full commit SHA here, such as `{{field.published_commit}}`, not a branch), `params` (the profile's parameters) and `timeout_min`.
 - `artifacts`: which of the job's files are attached to the chat message. Files that are not attached are listed with size and sha256.
@@ -212,7 +213,7 @@ Flow posts one message about it to the item's notify channel, pinging `notify_me
   flow items transition <item-id> --transition retry
   ```
 
-- **`nexus_url` is not one of the daemon's `--nexus-jobs-url`.** Correct the hook or have the operator list the URL, then go by way of `failed` as above.
+- **`nexus_url` is not one of the daemon's `--nexus-jobs-url`, or does not take jobs of this instance or its project.** Correct the hook or the instance's `nexus` config, or have the operator add `<url>=<project ID>`, then go by way of `failed` as above.
 
 - **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The daemon runs without `--nexus-jobs-url`. Once it has it, go by way of `failed` as above.
 

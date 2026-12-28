@@ -99,8 +99,21 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionIDs ...string) 
 	return s
 }
 
-// clientFor returns the client of the Nexus at nexusURL ("": the default one).
-// A URL the daemon does not list is ErrValidation.
+// submitClientFor returns the client to submit a job of inst to the Nexus at
+// nexusURL with ("": the default one). A URL the daemon does not list is
+// ErrValidation, one it does not list for inst or its project
+// ErrPermissionDenied.
+func (n *nexusState) submitClientFor(nexusURL string, inst *domain.WorkflowInstance) (domain.NexusJobs, error) {
+	r, ok := n.client.(domain.NexusJobsRouter)
+	if nexusURL == "" || !ok {
+		return n.clientFor(nexusURL)
+	}
+	return r.ForURLFor(nexusURL, inst.ProjectID, inst.ID)
+}
+
+// clientFor returns the client of the Nexus at nexusURL ("": the default one),
+// to read a job there; submitClientFor is the one to submit with. A URL the
+// daemon does not list is ErrValidation.
 func (n *nexusState) clientFor(nexusURL string) (domain.NexusJobs, error) {
 	if nexusURL == "" {
 		return n.client, nil
@@ -151,7 +164,8 @@ type nexusHookConfig struct {
 	// which may be empty).
 	Job json.RawMessage `json:"job"`
 	// NexusURL is the Nexus the job goes to, one of the daemon's
-	// --nexus-jobs-url. Empty is the default one.
+	// --nexus-jobs-url for the item's instance or project. Empty is the
+	// instance's, else the default one.
 	NexusURL string `json:"nexus_url,omitempty"`
 	// OnSuccess and OnFailure are the keys of the transitions to take when
 	// the job ends done, or failed or cancelled. Empty takes none.
@@ -170,6 +184,9 @@ type nexusInstanceConfig struct {
 	// Job holds defaults for every job of the instance; a hook's job
 	// document overrides them key by key.
 	Job json.RawMessage `json:"job"`
+	// NexusURL is the Nexus of hooks that name none. Workers' jobs don't use
+	// it: each of the job_profiles has its own.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// Artifacts is the artifact attach policy of hooks that have none.
 	Artifacts *domain.NexusArtifactPolicy `json:"artifacts,omitempty"`
 }
@@ -334,8 +351,8 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		return
 	}
 	policy, policyErr := nexusArtifactPolicy(inst, cfg)
-	nexusURL := domain.NormalizeNexusURL(cfg.NexusURL)
-	_, urlErr := s.nexus.clientFor(nexusURL)
+	nexusURL := firstNonEmpty(domain.NormalizeNexusURL(cfg.NexusURL), domain.NormalizeNexusURL(nexusInstance(inst).NexusURL))
+	_, urlErr := s.nexus.submitClientFor(nexusURL, inst)
 	if urlErr != nil {
 		nexusURL = ""
 	}
@@ -403,8 +420,8 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		s.nexusSubmitFailed(ctx, inst, item, job, errors.New("the job uploads its outputs, but no owner was recorded when it was created"), false)
 		return
 	}
-	client, err := s.nexus.clientFor(job.NexusURL)
-	if err != nil { // the daemon no longer lists it
+	client, err := s.nexus.submitClientFor(job.NexusURL, inst)
+	if err != nil { // the daemon no longer lists it, or not for this instance
 		s.nexusSubmitFailed(ctx, inst, item, job, err, false)
 		return
 	}
