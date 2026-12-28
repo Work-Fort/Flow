@@ -560,6 +560,7 @@ func TestSpawnFresh(t *testing.T) {
 		t.Errorf("labels = %v, image = %s", c.body.Labels, c.body.Image)
 	}
 	if want := []string{
+		"ADJUTANT_RUNTIME=adjutant-acp",
 		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "FLOW_URL=http://flow:17200", "FLOW_WORK_ITEM_ID=" + testItem,
 		"HIVE_TOKEN_FILE=/run/workfort/keys/hive",
 	}; !slices.Equal(c.body.Env, want) {

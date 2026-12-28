@@ -133,7 +133,7 @@ func TestProviderTest_Spec(t *testing.T) {
 	}; !maps.Equal(s.Env, want) {
 		t.Errorf("env = %v", s.Env)
 	}
-	if s.Image != "openai" || s.NetworkID != "net" || s.Cores != 3 || !s.HostGateway || s.WorkItemID != "" || ft.limits[0] != 65*time.Second {
+	if s.Image != "openai" || s.NetworkID != "net" || s.Cores != 3 || !s.HostGateway || s.WorkItemID != "" || s.AgentProvider != "mac" || s.SignIn != nil || ft.limits[0] != 65*time.Second {
 		t.Errorf("spec = %+v, limit %s", s, ft.limits[0])
 	}
 	files := map[string]string{}

@@ -366,7 +366,8 @@ func (d *Driver) agentBody(spec domain.AgentContainerSpec) createContainerBody {
 		labels[labelCandidate] = spec.Account.CandidateID
 	}
 	base := domain.WorkerSpec{HostGateway: spec.HostGateway, NetworkID: spec.NetworkID, WorkerSizing: spec.WorkerSizing}
-	body := d.baseBody(base, spec.Image, d.workerEnv(spec.Env), mounts, labels)
+	env := d.workerEnv(spec.Env, agentRuntime(spec.AgentProvider, spec.SignIn, spec.Account))
+	body := d.baseBody(base, spec.Image, env, mounts, labels)
 	body.HostConfig.RestartPolicy = &restartPolicy{Name: spec.RestartPolicy}
 	return body
 }

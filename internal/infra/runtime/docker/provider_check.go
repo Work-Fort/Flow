@@ -64,7 +64,7 @@ func (d *Driver) TestProvider(ctx context.Context, spec domain.WorkerSpec, limit
 		}
 		mounts, ownedDirs = append(mounts, signIn...), dirs
 	}
-	body := d.baseBody(spec, image, spec.Env, mounts, labels)
+	body := d.baseBody(spec, image, runtimeEnv(spec.Env, workerRuntime(spec)), mounts, labels)
 	body.Cmd = []string{"--check"}
 	id, err := d.createContainer(ctx, name, body)
 	if err != nil {

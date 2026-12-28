@@ -846,8 +846,8 @@ type WorkerStopper interface {
 // they take no worker slot and no WorkerLauncher method touches them.
 type ProviderTester interface {
 	// TestProvider runs the image's provider test and returns its exit code. It
-	// uses only the spec's Image, Env, Secrets, NetworkID, HostGateway and
-	// sizing. The error is ErrProviderTestTimeout if the test runs longer than
+	// uses only the spec's Image, Env, Secrets, NetworkID, HostGateway, sizing,
+	// AgentProvider and SignIn; the last two decide the runtime. The error is ErrProviderTestTimeout if the test runs longer than
 	// limit or ctx reaches its deadline. Whatever is left when it returns is
 	// removed in the background.
 	TestProvider(ctx context.Context, spec WorkerSpec, limit time.Duration) (exitCode int, err error)
