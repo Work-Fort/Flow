@@ -24,7 +24,8 @@ import (
 // and credential. Flow knows nothing about policy, tiers or quota: Hive filters
 // and orders the candidates, Allot chooses. A worker whose account runs out
 // (exit WorkerExitLimitReached) is started again on the next candidate in the
-// same workspace.
+// same workspace, and no other worker starts on that account for a while
+// (accountCooldown).
 
 // Worker env set from the chosen candidate (Adjutant v0.54.0).
 const (
@@ -199,6 +200,8 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 	var usable []domain.RoutingCandidate
 	var signIn []string // folders of accounts skipped for want of a sign-in
 	exhausted := false
+	cooldowns := s.accountCooldowns(ctx, item)
+	var cooledUntil time.Time // when the first account left out for its quota may be used again
 	grants := map[string]shareGrant{}
 	team := s.newTeamRule(inst, set.AgentID)
 	for _, c := range set.Candidates {
@@ -214,10 +217,17 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		}
 		if slices.Contains(spec.ExcludedCandidates, c.ID) {
 			exhausted = true
+			cooledUntil = earliest(cooledUntil, cooldowns.of(c))
 			continue
 		}
 		if grant.refused != nil {
 			log.Warn("routing: candidate skipped; its credential share may not be used by the instance", "work_item", item.ID, "candidate", c.ID, "err", grant.refused)
+			continue
+		}
+		if until := cooldowns.of(c); !until.IsZero() {
+			log.Info("routing: candidate skipped; its account used up its quota a short time ago", "work_item", item.ID, "candidate", c.ID, "until", until)
+			exhausted = true
+			cooledUntil = earliest(cooledUntil, until)
 			continue
 		}
 		grants[c.ID] = grant
@@ -226,11 +236,11 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 	if len(usable) == 0 {
 		switch {
 		case exhausted && len(signIn) > 0:
-			return spec, &budgetWaitError{reason: fmt.Sprintf("no routing candidate of agent %q can be used now: %s, and the others have used up their quota", agent, signInNeeded(signIn))}
+			return spec, &budgetWaitError{reason: fmt.Sprintf("no routing candidate of agent %q can be used now: %s, and the others have used up their quota", agent, signInNeeded(signIn)), resetsAt: cooledUntil}
 		case len(signIn) > 0:
 			return spec, accountSignInError{&domain.AccountSignInError{Accounts: signIn}}
-		case len(spec.ExcludedCandidates) > 0:
-			return spec, &budgetWaitError{reason: fmt.Sprintf("every routing candidate of agent %q has used up its quota", agent)}
+		case exhausted || len(spec.ExcludedCandidates) > 0:
+			return spec, &budgetWaitError{reason: fmt.Sprintf("every routing candidate of agent %q has used up its quota", agent), resetsAt: cooledUntil}
 		}
 		return spec, fmt.Errorf("%w: no routing candidate of agent %q may be used by this instance", domain.ErrPermissionDenied, agent)
 	}
@@ -243,6 +253,8 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 		if err != nil {
 			var budget *budgetWaitError
 			if errors.As(err, &budget) {
+				// An account in its cooldown may be back before those Allot was asked about.
+				budget.resetsAt = earliest(budget.resetsAt, cooledUntil)
 				if len(signIn) > 0 {
 					budget.reason += "; " + signInNeeded(signIn)
 				}
@@ -296,8 +308,8 @@ func (s *Service) routingCandidates(ctx context.Context, cfg runtimeInstanceConf
 
 // readmitCandidates drops from q's excluded candidates those that have quota
 // again, so that a start waiting for an image can go to them instead. They
-// still count as failovers. Unless Allot says that a candidate has quota, it
-// stays excluded.
+// still count as failovers. Unless Allot says that a candidate has quota, and
+// its account's cooldown is over, it stays excluded.
 func (s *Service) readmitCandidates(ctx context.Context, q *domain.QueuedSpawn, cfg runtimeInstanceConfig, inst *domain.WorkflowInstance, item *domain.WorkItem) {
 	if len(q.ExcludedCandidates) == 0 {
 		return
@@ -311,10 +323,11 @@ func (s *Service) readmitCandidates(ctx context.Context, q *domain.QueuedSpawn, 
 		return // routeSpec, which asks again, reports it
 	}
 	project := s.projectName(ctx, inst)
+	cooldowns := s.accountCooldowns(ctx, item)
 	var left []string
 	for _, id := range q.ExcludedCandidates {
 		i := slices.IndexFunc(set.Candidates, func(c domain.RoutingCandidate) bool { return c.ID == id })
-		if i < 0 {
+		if i < 0 || !cooldowns.of(set.Candidates[i]).IsZero() {
 			left = append(left, id)
 			continue
 		}
@@ -611,6 +624,7 @@ type spawnedRoute struct {
 	// the other nodes.
 	Node        string `json:"node"`
 	CandidateID string `json:"candidate_id"`
+	Provider    string `json:"provider"`
 	Account     string `json:"account"`
 	// Excluded are the candidates that ran out of quota, without those that
 	// ExcludedReasons gives another reason for.

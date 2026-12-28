@@ -395,6 +395,12 @@ when it gives none, with one notice. A worker that exits with code 80 (its accou
 released with the workspace kept, and starts again at once on the next candidate. After 8 such failovers in a row, or
 when every candidate is used up, it waits as above; once the wait ends every candidate may be tried again.
 
+Such an exit also puts the account (`provider` and `account`) in a cooldown of 15 minutes for all items, whatever Allot
+says about it: no worker starts on any of its candidates until then. `worker_exited` records it as `exhausted_provider`,
+`exhausted_account` and `cooldown_until`, so it outlasts a restart of Flow. If no other account can be used, the item
+waits (`waiting_for_budget`) at most until the first cooldown ends. `flow items worker restart`
+ends the cooldowns so far for that item only. Persistent agents are not held back.
+
 **The kept workspace** on Nexus is the worker's work drive, `wrk-<item>`. Only the VM and the clone of the secrets drive
 are removed, and the next worker gets the same drive instead of a new clone of the master drive.
 

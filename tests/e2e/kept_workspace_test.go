@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
@@ -119,6 +120,8 @@ func TestKeptWorkspace(t *testing.T) {
 		t.Cleanup(srv.Close)
 		urls = append(urls, srv.URL)
 	}
+	var names atomic.Value // the accounts that Hive allows
+	names.Store([]string{"one", "two", "three", "four"})
 	hive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if answerRuntimeImage(w, r) {
 			return
@@ -128,7 +131,7 @@ func TestKeptWorkspace(t *testing.T) {
 			return
 		}
 		var cands []string
-		for _, ref := range []string{"one", "two", "three", "four"} {
+		for _, ref := range names.Load().([]string) {
 			cands = append(cands, fmt.Sprintf(`{"id":"%[1]s:m","credential_source":"auth_share","allot":{"account":%[1]q},"profile":{"runtime":"native","model":"m","credential_ref":%[1]q}}`, ref))
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -218,8 +221,9 @@ func TestKeptWorkspace(t *testing.T) {
 	eventually(t, "the drives removed", func() bool { return len(a.driveNames()) == 0 })
 
 	// So it is when the item leaves while its drive waits, with a restart of Flow
-	// in between.
+	// in between. Its worker starts on an account whose quota nobody used up.
 	item = start()
+	wantSpawned(item, "two")
 	a.exit(80, func() { a.full = true })
 	e.waitFor(t, item, "waiting_for_slot")
 	env.Daemon.Restart(t)
@@ -228,12 +232,13 @@ func TestKeptWorkspace(t *testing.T) {
 
 	// A drive that is gone means a fresh start on any node, and a notice.
 	a.set(func() { a.full = false })
+	names.Store([]string{"five", "six"})
 	item = start()
 	a.exit(80, func() { a.full = true })
 	e.waitFor(t, item, "waiting_for_slot")
 	a.set(func() { clear(a.drives) })
 	env.Daemon.Restart(t)
-	wantSpawned(item, "one", "two")
+	wantSpawned(item, "five", "six")
 	eventually(t, "a notice about the lost work", func() bool { return notices(item, "had not pushed is lost") == 1 })
 	if vms, _, _ := b.snapshot(); len(vms) != 1 || b.clones("m") != 1 || spawnFailures(t, e.c, inst) != 0 {
 		t.Errorf("on the other node: vms %v, %d clones", vms, b.clones("m"))

@@ -177,11 +177,21 @@ func (s *Service) workerChoices(ctx context.Context, base domain.WorkerSpec) ([]
 	if accounts.usable, err = s.withImage(agent, cfg, accounts.usable); err != nil {
 		return nil, err
 	}
-	accounts.usable = slices.DeleteFunc(accounts.usable, func(c domain.RoutingCandidate) bool { return slices.Contains(base.ExcludedCandidates, c.ID) })
+	cooldowns := s.accountCooldowns(ctx, item)
+	var cooledUntil time.Time // as in routeSpec
+	accounts.usable = slices.DeleteFunc(accounts.usable, func(c domain.RoutingCandidate) bool {
+		until := cooldowns.of(c)
+		cooledUntil = earliest(cooledUntil, until)
+		return !until.IsZero() || slices.Contains(base.ExcludedCandidates, c.ID)
+	})
 	if len(accounts.usable) == 0 {
-		return nil, &budgetWaitError{reason: fmt.Sprintf("every account of agent %q has used up its quota", agent)}
+		return nil, &budgetWaitError{reason: fmt.Sprintf("every account of agent %q has used up its quota", agent), resetsAt: cooledUntil}
 	}
 	order, routes, err := s.ranked(ctx, accounts, s.projectName(ctx, inst), item.Priority, item.ID)
+	var budget *budgetWaitError
+	if errors.As(err, &budget) {
+		budget.resetsAt = earliest(budget.resetsAt, cooledUntil)
+	}
 	if err != nil {
 		return nil, err
 	}

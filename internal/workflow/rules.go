@@ -82,9 +82,12 @@ func (e *ruleEngine) delay(attempt int) time.Duration {
 // WaitRules waits for the rule runs in progress.
 func (s *Service) WaitRules() { s.rules.wg.Wait() }
 
+// ruleActorPrefix starts the name of every ruleActor.
+const ruleActorPrefix = "system:instance:"
+
 // ruleActor is the service identity rules of inst act as.
 func ruleActor(inst *domain.WorkflowInstance) string {
-	return "system:instance:" + cmp.Or(inst.Key, inst.ID)
+	return ruleActorPrefix + cmp.Or(inst.Key, inst.ID)
 }
 
 // ruleEvent is one trigger event.

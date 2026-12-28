@@ -329,6 +329,11 @@ type deathPayload struct {
 	// ExhaustedCandidate is the routing candidate whose quota the worker used
 	// up (exit WorkerExitLimitReached); the item's next worker skips it.
 	ExhaustedCandidate string `json:"exhausted_candidate,omitempty"`
+	// ExhaustedProvider and ExhaustedAccount name the account whose quota the
+	// worker used up. No item's worker starts on it before CooldownUntil.
+	ExhaustedProvider string     `json:"exhausted_provider,omitempty"`
+	ExhaustedAccount  string     `json:"exhausted_account,omitempty"`
+	CooldownUntil     *time.Time `json:"cooldown_until,omitempty"`
 	// SignInShare is the folder of the routed account that needs a sign-in
 	// (exit WorkerExitSignInRejected); the item's next worker skips it.
 	SignInShare string `json:"sign_in_share,omitempty"`
@@ -1016,6 +1021,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		return
 	}
 	limitReached := p.ExitCode != nil && *p.ExitCode == domain.WorkerExitLimitReached
+	if limitReached {
+		s.noteExhaustedAccount(&p, route)
+	}
 	if limitReached && route.CandidateID != "" && s.workers.releaser != nil {
 		s.failoverExhaustedWorker(ctx, inst, cfg, item, typ, p, route)
 		return
