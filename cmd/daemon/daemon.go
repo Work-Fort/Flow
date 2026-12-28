@@ -90,7 +90,7 @@ func NewCmd() *cobra.Command {
 	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
-	flags.String("nexus-jobs-url", "", "Nexus job API (scheduler) base URL; enables \"nexus\" submit_job hooks")
+	flags.StringSlice("nexus-jobs-url", nil, "Nexus job API (scheduler) base URLs, repeated or comma-separated; enables \"nexus\" submit_job hooks and worker jobs. The first is the default, open to every project. Each other one is <url>=<scope>, repeated per scope: the ID of a project (prj_...) or instance (ins_...) whose job_profiles and hooks may send jobs there with nexus_url")
 	flags.String("nexus-jobs-token-file", "", "Path to the Nexus API key Flow submits jobs with, needing build:submit (or set FLOW_NEXUS_JOBS_TOKEN; default: the --nexus-token-file key)")
 	flags.StringSlice("nexus-webhook-id", nil, "Flow's Nexus webhook subscription IDs (wh_...), one per Nexus node, repeated or comma-separated; owned by Flow's Nexus identity, as Flow asks each for a replay at start")
 	flags.StringSlice("nexus-webhook-secret-file", nil, "Path to the whsec_ secret shared by the Nexus webhook subscriptions (or set FLOW_NEXUS_WEBHOOK_SECRET); wh_<id>=<path> gives one subscription its own. Repeated or comma-separated")

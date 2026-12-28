@@ -279,7 +279,7 @@ func historyToResponse(h *domain.TransitionHistory) historyResponse {
 
 // --- template routes ---
 
-func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzService) {
+func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
 	guard := newConfigGuard(store, authz)
 	huma.Register(api, huma.Operation{
 		OperationID: "list-templates",
@@ -475,6 +475,11 @@ func registerTemplateRoutes(api huma.API, store domain.Store, authz *AuthzServic
 		if err := domain.ValidateReleaseHooks(existing); err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
+		if input.Body.IntegrationHooks != nil {
+			if err := svc.CheckTemplateNexusURLs(existing.IntegrationHooks); err != nil {
+				return nil, mapAgentProviderErr(err)
+			}
+		}
 		if err := store.UpdateTemplate(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -631,6 +636,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceRuntimeConfig(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstanceNexusURLs(inst, inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceAgentProvider(ctx, inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -769,6 +777,13 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			existing.AcceptsItemsFrom = nil // unchanged
 		}
 		if err := svc.CheckInstanceRuntimeConfig(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
+		urlConfigs := existing.IntegrationConfigs
+		if input.Body.IntegrationConfigs == nil && existing.Move != nil {
+			urlConfigs = stored.IntegrationConfigs // kept, but the new project may not use their nexus_url
+		}
+		if err := svc.CheckInstanceNexusURLs(existing, urlConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceAgentProvider(ctx, existing.IntegrationConfigs); err != nil {

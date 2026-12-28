@@ -318,3 +318,149 @@ func TestClient_JobRemoteDevices(t *testing.T) {
 		t.Fatalf("refused list: %v", err)
 	}
 }
+
+// TestClient_ForURL: jobs go to the listed URLs only, and replays are asked of
+// all of them.
+func TestClient_ForURL(t *testing.T) {
+	var seen []string
+	node := func(name string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen = append(seen, name+" "+r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/log"), strings.HasSuffix(r.URL.Path, "/content"):
+				_, _ = w.Write([]byte("from " + name))
+			case strings.HasSuffix(r.URL.Path, "/replay"):
+				if name != "broker" {
+					http.Error(w, "no such webhook", http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"queued":1}`))
+			case r.Method == http.MethodPost:
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"j1","state":"pending"}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":"j1","state":"running"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	def, broker, other := node("default"), node("broker"), node("other")
+	c, err := New(Config{BaseURL: def, Brokers: []Broker{{URL: " " + broker + "/ ", Scopes: []string{"prj_a"}}}, NodeURLs: []string{other}, Token: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	for _, u := range []string{other, "https://evil.example", broker + "/x", broker + "@evil.example", strings.Replace(broker, "http:", "https:", 1), "169.254.169.254"} {
+		if got, err := c.ForURL(u); !errors.Is(err, domain.ErrValidation) || got != nil {
+			t.Errorf("ForURL(%q) = %v, %v, want ErrValidation", u, got, err)
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatalf("requests to refused URLs: %q", seen)
+	}
+
+	for u, want := range map[string]string{"": "default", def: "default", broker: "broker", broker + "/": "broker"} {
+		seen = nil
+		r, err := c.ForURL(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.SubmitJob(ctx, json.RawMessage(`{"id":"j1"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.GetJob(ctx, "j1"); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := r.StepLog(ctx, "j1", "last", 0); err != nil || l.Text != "from "+want {
+			t.Fatalf("log = %+v, %v", l, err)
+		}
+		rc, err := r.OpenArtifact(ctx, "j1", "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = rc.Close()
+		if len(seen) != 4 {
+			t.Fatalf("requests = %q", seen)
+		}
+		for _, s := range seen {
+			if !strings.HasPrefix(s, want+" ") || !strings.HasSuffix(s, " Bearer k") {
+				t.Errorf("ForURL(%q): request %q, want it at %s with the key", u, s, want)
+			}
+		}
+	}
+
+	seen = nil
+	if n, err := c.ReplayWebhook(ctx, "wh_1", ""); err != nil || n != 1 || len(seen) != 2 {
+		t.Fatalf("replay = %d, %v, asked %q", n, err, seen)
+	}
+}
+
+func TestNew_RefusesBadURLs(t *testing.T) {
+	for _, u := range []string{"", "nexus.example:7070", "ftp://nexus.example", "https://"} {
+		if _, err := New(Config{BaseURL: u}); err == nil {
+			t.Errorf("BaseURL %q was accepted", u)
+		}
+		if _, err := New(Config{BaseURL: "https://nexus.example", Brokers: []Broker{{URL: u, Scopes: []string{"prj_a"}}}}); err == nil {
+			t.Errorf("broker %q was accepted", u)
+		}
+	}
+}
+
+func TestNew_RefusesBadScopes(t *testing.T) {
+	const def, broker = "https://nexus.example", "https://broker.example"
+	for name, b := range map[string]Broker{
+		"no scope":     {URL: broker},
+		"empty scope":  {URL: broker, Scopes: []string{"prj_a", ""}},
+		"wildcard":     {URL: broker, Scopes: []string{"*"}},
+		"key":          {URL: broker, Scopes: []string{"voidable"}},
+		"prefix alone": {URL: broker, Scopes: []string{"prj_"}},
+		"default":      {URL: def + "/", Scopes: []string{"prj_a"}},
+	} {
+		if _, err := New(Config{BaseURL: def, Brokers: []Broker{b}}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// TestClient_ForURLFor: a broker only takes the jobs of the projects and
+// instances named for it, whatever is named for another one.
+func TestClient_ForURLFor(t *testing.T) {
+	const def, a, b = "https://nexus.example", "https://a.example", "https://b.example"
+	c, err := New(Config{BaseURL: def, Brokers: []Broker{
+		{URL: a, Scopes: []string{"prj_a"}}, {URL: b, Scopes: []string{"prj_b"}}, {URL: a + "/", Scopes: []string{"ins_x"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url, project, instance string
+		want                   error
+	}{
+		{"", "", "ins_1", nil},
+		{def, "prj_c", "ins_1", nil},
+		{a, "prj_a", "ins_1", nil},
+		{a + "/", "prj_c", "ins_x", nil},
+		{b, "prj_b", "ins_1", nil},
+		{a, "prj_b", "ins_1", domain.ErrPermissionDenied},
+		{b, "prj_a", "ins_x", domain.ErrPermissionDenied},
+		{a, "", "", domain.ErrPermissionDenied},
+		{a, "prj_", "ins_", domain.ErrPermissionDenied},
+		{a, "PRJ_A", "ins_1", domain.ErrPermissionDenied},
+		{"https://evil.example", "prj_a", "ins_x", domain.ErrValidation},
+	} {
+		got, err := c.ForURLFor(tc.url, tc.project, tc.instance)
+		if !errors.Is(err, tc.want) || (err == nil) != (got != nil) {
+			t.Errorf("ForURLFor(%q, %q, %q) = %v, %v; want %v", tc.url, tc.project, tc.instance, got, err, tc.want)
+			continue
+		}
+		if want := domain.NormalizeNexusURL(tc.url); err == nil && want != "" && got.(domain.NexusWebBase).WebBaseURL() != want {
+			t.Errorf("ForURLFor(%q) calls %q", tc.url, got.(domain.NexusWebBase).WebBaseURL())
+		}
+	}
+	// A stored job is read without a scope.
+	if _, err := c.ForURL(a); err != nil {
+		t.Error(err)
+	}
+}

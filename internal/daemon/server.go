@@ -462,7 +462,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		return authz.AuthorizeGateResponder(ctx, svc.Principals(), handle, instanceID)
 	})
 
-	registerTemplateRoutes(api, cfg.Store, authz)
+	registerTemplateRoutes(api, cfg.Store, svc, authz)
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
 	registerBoardRoutes(api, cfg.Store, authz)
 	registerWorkItemRoutes(api, cfg.Store, svc, authz)

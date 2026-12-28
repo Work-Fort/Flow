@@ -64,7 +64,7 @@ func newScheduleItemsEnv(t *testing.T) *schedulesEnv {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	registerScheduleRoutes(api, mux, svc, authz, 50*time.Millisecond)
-	registerTemplateRoutes(api, store, authz)
+	registerTemplateRoutes(api, store, wf, authz)
 	registerWorkItemRoutes(api, store, wf, authz)
 	registerApprovalRoutes(api, store, wf, authz)
 	registerTransitionRoutes(api, wf, authz)

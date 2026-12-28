@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/spf13/viper"
 
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
 
@@ -90,6 +93,91 @@ func TestNexusSubscriptions(t *testing.T) {
 				h.Set(stdwebhook.HeaderSignature, signer.Sign("msg_1", now, nil))
 				if _, err := subs[i].Verifier.Verify(h, nil); subs[i].ID != id || err != nil {
 					t.Errorf("subscription %d = %s, secret %s: %v; want %s", i, subs[i].ID, secret, err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestInjectNexusJobs_URLs: the first --nexus-jobs-url is the default Nexus;
+// each other one only takes jobs of the projects and instances it names.
+func TestInjectNexusJobs_URLs(t *testing.T) {
+	const flag, a, b, c = "--nexus-jobs-url", "https://a.example:7070", "https://b.example", "https://c.example"
+	for name, tc := range map[string]struct {
+		args    []string
+		env     string
+		want    []string // "<url> <scope>", first the default without one
+		wantErr string
+	}{
+		"none":              {},
+		"single":            {args: []string{flag, a + "/"}, want: []string{a}},
+		"repeated":          {args: []string{flag, a, flag, b + "/=prj_1"}, want: []string{a, b + " prj_1"}},
+		"comma-separated":   {args: []string{flag, a + ", " + b + " = ins_1"}, want: []string{a, b + " ins_1"}},
+		"scopes of one URL": {args: []string{flag, a, flag, b + "=prj_1", flag, b + "/=ins_1"}, want: []string{a, b + " prj_1", b + " ins_1"}},
+		"two brokers":       {args: []string{flag, a, flag, b + "=prj_1", flag, c + "=prj_2"}, want: []string{a, b + " prj_1", c + " prj_2"}},
+		"from env":          {env: a + "/, " + b + "=prj_1", want: []string{a, b + " prj_1"}},
+
+		"bare extra":            {args: []string{flag, a, flag, b}, wantErr: "needs a scope"},
+		"bare and scoped extra": {args: []string{flag, a, flag, b + "=prj_1", flag, b}, wantErr: "needs a scope"},
+		"empty scope":           {args: []string{flag, a, flag, b + "="}, wantErr: "needs a scope"},
+		"bare extra from env":   {env: a + "," + b, wantErr: "needs a scope"},
+		"unknown scope":         {args: []string{flag, a, flag, b + "=*"}, wantErr: "not a project ID"},
+		"scoped default":        {args: []string{flag, b + "=prj_1", flag, a}, wantErr: "can't have a scope"},
+		"default again":         {args: []string{flag, a, flag, a + "/=prj_1"}, wantErr: "is the default Nexus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetEnvPrefix("FLOW")
+			viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+			viper.AutomaticEnv()
+			viper.SetDefault("nexus-jobs-url", "")
+			viper.SetDefault("nexus-config-dir", "")
+			viper.SetDefault("nexus-urls", "https://node.example")
+			if tc.env != "" {
+				t.Setenv("FLOW_NEXUS_JOBS_URL", tc.env)
+			}
+			if err := NewCmd().Flags().Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			var cfg flowDaemon.ServerConfig
+			err := injectNexusJobs(&cfg, "token")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || cfg.Nexus != nil {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.want) == 0 {
+				if cfg.Nexus != nil {
+					t.Fatal("Nexus is configured without a URL")
+				}
+				return
+			}
+			if got := cfg.Nexus.(domain.NexusWebBase).WebBaseURL(); got != tc.want[0] {
+				t.Errorf("default = %q, want %q", got, tc.want[0])
+			}
+			router := cfg.Nexus.(domain.NexusJobsRouter)
+			for i, want := range tc.want {
+				u, scope, _ := strings.Cut(want, " ")
+				project, instance := scope, ""
+				if strings.HasPrefix(scope, "ins_") {
+					project, instance = "", scope
+				}
+				if c, err := router.ForURLFor(u, project, instance); err != nil || c.(domain.NexusWebBase).WebBaseURL() != u {
+					t.Errorf("ForURLFor(%q, %q) = %v, %v", u, scope, c, err)
+				}
+				if _, err := router.ForURLFor(u, "prj_other", "ins_other"); i > 0 && !errors.Is(err, domain.ErrPermissionDenied) {
+					t.Errorf("ForURLFor(%q) of another project = %v, want ErrPermissionDenied", u, err)
+				}
+			}
+			// A node of the runtime driver is no target for jobs.
+			for _, u := range []string{"https://node.example", "https://evil.example"} {
+				if _, err := router.ForURLFor(u, "prj_1", "ins_1"); !errors.Is(err, domain.ErrValidation) {
+					t.Errorf("ForURLFor(%q) = %v, want ErrValidation", u, err)
 				}
 			}
 		})

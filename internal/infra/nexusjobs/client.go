@@ -35,7 +35,11 @@ import (
 // Config addresses the Nexus job API.
 type Config struct {
 	// BaseURL is the scheduler's listener, e.g. https://nexus.example:7070.
+	// It is the default Nexus of a job.
 	BaseURL string
+	// Brokers are the other Nexus daemons that jobs may be sent to (see
+	// ForURLFor), with the same credentials. Replays are asked of them too.
+	Brokers []Broker
 	// NodeURLs are the other Nexus nodes. A webhook subscription lives on
 	// one node, so a replay BaseURL refuses is asked of these too.
 	NodeURLs []string
@@ -47,17 +51,27 @@ type Config struct {
 	TLS nexus.TLSConfig
 }
 
+// Broker is a Nexus that only takes the jobs of some projects and instances.
+type Broker struct {
+	URL string
+	// Scopes are the IDs of these projects (prj_...) and instances (ins_...).
+	Scopes []string
+}
+
 // Client implements domain.NexusJobs.
 type Client struct {
-	cfg   Config
-	base  string
-	nodes []string // cfg.NodeURLs without base
-	http  *http.Client
+	cfg     Config
+	base    string
+	jobURLs []string            // where ForURL may go: the default Nexus, then the brokers
+	scopes  map[string][]string // the scopes of each broker by its URL
+	nodes   []string            // where a subscription may live: jobURLs and cfg.NodeURLs
+	http    *http.Client
 }
 
 var (
-	_ domain.NexusJobs    = (*Client)(nil)
-	_ domain.NexusWebBase = (*Client)(nil)
+	_ domain.NexusJobs       = (*Client)(nil)
+	_ domain.NexusJobsRouter = (*Client)(nil)
+	_ domain.NexusWebBase    = (*Client)(nil)
 )
 
 // WebBaseURL returns the Nexus URL the client calls; relative job links in
@@ -70,20 +84,39 @@ const apiTimeout = 30 * time.Second
 
 // New returns a client; no network I/O happens here.
 func New(cfg Config) (*Client, error) {
-	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	base := domain.NormalizeNexusURL(cfg.BaseURL)
 	if base == "" {
 		return nil, errors.New("nexus jobs: base URL is empty")
 	}
-	if _, err := url.Parse(base); err != nil {
-		return nil, fmt.Errorf("nexus jobs: base URL: %w", err)
+	c := &Client{cfg: cfg, base: base, jobURLs: []string{base}, scopes: map[string][]string{}}
+	for _, b := range cfg.Brokers {
+		u := domain.NormalizeNexusURL(b.URL)
+		switch {
+		case u == base:
+			return nil, fmt.Errorf("nexus jobs: %q is the default Nexus, which takes the jobs of every project; it can't be listed again or have a scope", u)
+		case len(b.Scopes) == 0:
+			return nil, fmt.Errorf("nexus jobs: %q has no scope: name the projects or instances whose jobs it takes", u)
+		}
+		for _, id := range b.Scopes {
+			if !isScope(id) {
+				return nil, fmt.Errorf("nexus jobs: scope %q of %q is not a project ID (prj_...) or an instance ID (ins_...)", id, u)
+			}
+		}
+		if _, ok := c.scopes[u]; !ok {
+			c.jobURLs = append(c.jobURLs, u)
+		}
+		c.scopes[u] = append(c.scopes[u], b.Scopes...)
 	}
-	c := &Client{cfg: cfg, base: base}
-	for _, n := range cfg.NodeURLs {
-		n = strings.TrimRight(strings.TrimSpace(n), "/")
-		if n != "" && n != base && !slices.Contains(c.nodes, n) {
-			c.nodes = append(c.nodes, n)
+	for _, u := range c.jobURLs {
+		p, err := url.Parse(u)
+		if err != nil {
+			return nil, fmt.Errorf("nexus jobs: base URL: %w", err)
+		}
+		if (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" {
+			return nil, fmt.Errorf("nexus jobs: base URL %q is not an http(s) URL", p.Redacted())
 		}
 	}
+	c.nodes = uniqueURLs(slices.Concat(c.jobURLs, cfg.NodeURLs))
 	if cfg.TLS.ClientCertFile != "" || cfg.TLS.ClientKeyFile != "" || cfg.TLS.CACertFile != "" {
 		hc, err := nexus.NewTLSHTTPClient(cfg.TLS, 24*time.Hour)
 		if err != nil {
@@ -94,6 +127,60 @@ func New(cfg Config) (*Client, error) {
 		c.http = &http.Client{}
 	}
 	return c, nil
+}
+
+// uniqueURLs normalizes urls and leaves out empty and repeated ones.
+func uniqueURLs(urls []string) []string {
+	var out []string
+	for _, u := range urls {
+		if u = domain.NormalizeNexusURL(u); u != "" && !slices.Contains(out, u) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// isScope reports whether id is a prefixed project or instance ID.
+func isScope(id string) bool {
+	for _, prefix := range []string{domain.ProjectIDPrefix, domain.InstanceIDPrefix} {
+		if rest, ok := strings.CutPrefix(id, prefix); ok && rest != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ForURLFor implements domain.NexusJobsRouter.
+func (c *Client) ForURLFor(baseURL, projectID, instanceID string) (domain.NexusJobs, error) {
+	routed, err := c.ForURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u := domain.NormalizeNexusURL(baseURL)
+	if u == "" || u == c.jobURLs[0] {
+		return routed, nil
+	}
+	for _, id := range []string{projectID, instanceID} {
+		if id != "" && slices.Contains(c.scopes[u], id) {
+			return routed, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: nexus_url %q does not take jobs of this instance or its project: the daemon's --nexus-jobs-url does not name them for it", domain.ErrPermissionDenied, u)
+}
+
+// ForURL implements domain.NexusJobsRouter: only BaseURL and the brokers are
+// allowed, compared as whole URLs.
+func (c *Client) ForURL(baseURL string) (domain.NexusJobs, error) {
+	u := domain.NormalizeNexusURL(baseURL)
+	if u == "" {
+		u = c.jobURLs[0]
+	}
+	if !slices.Contains(c.jobURLs, u) {
+		return nil, fmt.Errorf("%w: nexus_url %q is not one of the daemon's --nexus-jobs-url", domain.ErrValidation, u)
+	}
+	routed := *c
+	routed.base = u
+	return &routed, nil
 }
 
 func (c *Client) token() string {
@@ -293,15 +380,15 @@ func (c *Client) StepLog(ctx context.Context, jobID, step string, tail int) (*do
 	}, nil
 }
 
-// ReplayWebhook implements domain.NexusJobs. It asks BaseURL first, then the
-// other nodes until one has the subscription.
+// ReplayWebhook implements domain.NexusJobs. It asks its own URL first,
+// then the other nodes until one has the subscription.
 func (c *Client) ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error) {
 	path := "/v1/admin/webhooks/" + url.PathEscape(subscriptionID) + "/replay"
 	if after != "" {
 		path += "?after=" + url.QueryEscape(after)
 	}
 	var errs []error
-	for _, node := range append([]string{c.base}, c.nodes...) {
+	for _, node := range uniqueURLs(append([]string{c.base}, c.nodes...)) {
 		var out nexusv1.ReplayWebhookResponse
 		err := c.doJSONOn(ctx, node, http.MethodPost, path, nil, http.StatusAccepted, "replay webhook", &out)
 		if err == nil {

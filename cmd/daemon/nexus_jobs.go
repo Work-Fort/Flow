@@ -114,14 +114,46 @@ func nexusSubscriptions() ([]flowDaemon.NexusSubscription, error) {
 	return subs, nil
 }
 
+// nexusJobURLs reads --nexus-jobs-url: first the default Nexus, then
+// <url>=<scope> for each project (prj_...) or instance (ins_...) whose jobs may
+// go to another one. Instances name these URLs in their configs, and Flow
+// submits with its own credentials, so one without a scope is an error, not
+// open to every project.
+func nexusJobURLs() (base string, brokers []nexusjobs.Broker, err error) {
+	const flag = "--nexus-jobs-url"
+	for i, entry := range listValue("nexus-jobs-url") {
+		u, scope := entry, ""
+		if at := strings.LastIndex(entry, "="); at >= 0 {
+			u, scope = strings.TrimSpace(entry[:at]), strings.TrimSpace(entry[at+1:])
+		}
+		switch scoped := u != entry; {
+		case i == 0 && scoped:
+			return "", nil, fmt.Errorf("%s: the first URL is the default Nexus of every project and can't have a scope: %q", flag, entry)
+		case i == 0:
+			base = u
+		case scope == "":
+			return "", nil, fmt.Errorf("%s: %q needs a scope, as only the first URL is open to every project: write <url>=<project or instance ID>", flag, entry)
+		default:
+			brokers = append(brokers, nexusjobs.Broker{URL: u, Scopes: []string{scope}})
+		}
+	}
+	return base, brokers, nil
+}
+
 // injectNexusJobs connects the Nexus job API (--nexus-jobs-url) and the
 // receiver of its webhook events (--nexus-webhook-id and the secrets). The
-// API key is --nexus-jobs-token-file or FLOW_NEXUS_JOBS_TOKEN, else the
-// Nexus runtime's key, else Flow's service token (never under mTLS). The
-// webhook secrets (see nexusSubscriptions) are never logged.
+// first URL is the default one; the others are where the nexus_url of the
+// projects and instances they name may send jobs, with the same credentials
+// (see nexusJobURLs). The API key is
+// --nexus-jobs-token-file or FLOW_NEXUS_JOBS_TOKEN, else the Nexus runtime's
+// key, else Flow's service token (never under mTLS). The webhook secrets (see
+// nexusSubscriptions) are never logged.
 func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
-	baseURL := strings.TrimSpace(viper.GetString("nexus-jobs-url"))
-	if baseURL == "" {
+	base, brokers, err := nexusJobURLs()
+	if err != nil {
+		return err
+	}
+	if base == "" {
 		log.Info("nexus jobs disabled (no --nexus-jobs-url)")
 		return nil
 	}
@@ -135,7 +167,7 @@ func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if err != nil {
 		return err
 	}
-	jcfg := nexusjobs.Config{BaseURL: baseURL, NodeURLs: nodes, TLS: tlsCfg}
+	jcfg := nexusjobs.Config{BaseURL: base, Brokers: brokers, NodeURLs: nodes, TLS: tlsCfg}
 	switch {
 	case strings.TrimSpace(viper.GetString("nexus-jobs-token-file")) != "":
 		jcfg.TokenFile = strings.TrimSpace(viper.GetString("nexus-jobs-token-file"))
@@ -165,6 +197,6 @@ func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if len(ids) == 0 {
 		log.Warn("nexus jobs enabled without webhooks: job results arrive only with flow items sync (set --nexus-webhook-id and --nexus-webhook-secret-file)")
 	}
-	log.Info("nexus jobs enabled", "webhook_subscriptions", ids, "mtls", tlsCfg.ClientCertFile != "")
+	log.Info("nexus jobs enabled", "broker_scopes", len(brokers), "webhook_subscriptions", ids, "mtls", tlsCfg.ClientCertFile != "")
 	return nil
 }

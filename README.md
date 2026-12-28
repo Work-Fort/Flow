@@ -1264,12 +1264,22 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
 - `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
   the same ID, and handles any ended job as its events would have.
 
+A hook's config may name another Nexus for its job with `"nexus_url": "https://broker.example"`, next to `job`; an
+instance's `nexus` config may do so for its hooks that name none. The daemon's `--nexus-jobs-url` must list the URL for the
+item's project or instance; otherwise the job is not submitted (`submit_failed`), also when it is a shared template's hook.
+Saving an instance (or moving it to a project) whose own config names a URL listed only for others is refused with 403,
+and a URL that is not listed at all with 422, in instances and hooks. These checks need `--nexus-jobs-url` to be set.
+
+Flow records the URL with the job (`nexus_url` in the item's `nexus_jobs`) and reads its state, logs and artifacts from
+there, also after the config or the instance's project has changed. If the daemon no longer lists the URL, these reads fail;
+they never go to another Nexus.
+
 Configure Flow with:
 
 | Flag | |
 |---|---|
-| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. |
-| `--nexus-jobs-token-file` | Flow's Nexus API key (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
+| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no API call or instance config widens this. Flow does not start when a further URL has no scope, or the first one has one. |
+| `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
 | `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
 | `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
 | `--nexus-webhook-tolerance` | How far `webhook-timestamp` may be off (default `5m`). |
@@ -1285,7 +1295,7 @@ nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label fl
 it already has, and answers 2xx only once the event is stored. Without a subscription and secret it answers 503; a
 `webhook-id` of a subscription not listed in `--nexus-webhook-id` gets 422. When Flow starts, it logs its
 subscriptions and asks Nexus once, for each of them, to replay the events after the last one it stored of it
-(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
+(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks each `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
 `--nexus-urls` or `--nexus-config-dir` until one has the subscription, always with the key of the job API, so that key
 must be valid on each node. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
 
@@ -1329,6 +1339,16 @@ can run no jobs.
 
 ```json
 {"worker_identity": ["app-dev"], "job_profiles": [{"name": "app-test", "large": "app-test-xl"}, "app-web"]}
+```
+
+An object may also have a `nexus_url`: the Nexus that has the profile and its larger size, if it is not the default one.
+The daemon's `--nexus-jobs-url` must list it for the instance or its project (`<url>=<project or instance ID>`). When the
+daemon has Nexus jobs configured, saving an instance with a URL listed only for others is refused with 403, and with one
+that is not listed with 422. Running a job checks this again. A new instance has no ID to list yet: list its project, or
+create it first and add the `nexus_url` once the daemon lists it.
+
+```json
+{"job_profiles": [{"name": "app-test", "large": "app-test-xl", "nexus_url": "https://broker.example"}, "app-web"]}
 ```
 
 The profile, in Nexus, names the build image and its size, and must take the call's script. Flow sends the script as

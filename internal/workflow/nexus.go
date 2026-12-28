@@ -62,9 +62,7 @@ const nexusSubmitTimeout = 30 * time.Second
 type nexusState struct {
 	client          domain.NexusJobs
 	subscriptionIDs []string
-	// webBase resolves relative job links (domain.NexusWebBase).
-	webBase     string
-	retryDelays []time.Duration
+	retryDelays     []time.Duration
 	// deviceRetry is the delay schedule of a job waiting for a leased
 	// remote device; deviceWaiting has the jobs whose retry loop runs.
 	deviceRetry   deviceRetryBackoff
@@ -98,10 +96,55 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionIDs ...string) 
 		rowLocks: map[string]*sync.Mutex{}, settling: map[string]*settleRun{},
 		deviceRetry: defaultDeviceRetryBackoff, deviceWaiting: map[string]bool{},
 	}
-	if wb, ok := client.(domain.NexusWebBase); ok {
-		s.nexus.webBase = wb.WebBaseURL()
-	}
 	return s
+}
+
+// submitClientFor returns the client to submit a job of inst to the Nexus at
+// nexusURL with ("": the default one). A URL the daemon does not list is
+// ErrValidation, one it does not list for inst or its project
+// ErrPermissionDenied.
+func (n *nexusState) submitClientFor(nexusURL string, inst *domain.WorkflowInstance) (domain.NexusJobs, error) {
+	r, ok := n.client.(domain.NexusJobsRouter)
+	if nexusURL == "" || !ok {
+		return n.clientFor(nexusURL)
+	}
+	return r.ForURLFor(nexusURL, inst.ProjectID, inst.ID)
+}
+
+// clientFor returns the client of the Nexus at nexusURL ("": the default one),
+// to read a job there; submitClientFor is the one to submit with. A URL the
+// daemon does not list is ErrValidation.
+func (n *nexusState) clientFor(nexusURL string) (domain.NexusJobs, error) {
+	if nexusURL == "" {
+		return n.client, nil
+	}
+	r, ok := n.client.(domain.NexusJobsRouter)
+	if !ok {
+		return nil, fmt.Errorf("%w: nexus_url %q: jobs can only go to the default Nexus", domain.ErrValidation, nexusURL)
+	}
+	return r.ForURL(nexusURL)
+}
+
+// webBase returns the URL that relative links to a job at nexusURL resolve
+// against (domain.NexusWebBase), or "".
+func (n *nexusState) webBase(nexusURL string) string {
+	client, err := n.clientFor(nexusURL)
+	if err != nil {
+		return ""
+	}
+	if wb, ok := client.(domain.NexusWebBase); ok {
+		return wb.WebBaseURL()
+	}
+	return ""
+}
+
+// getJob reads j from the Nexus it was submitted to.
+func (n *nexusState) getJob(ctx context.Context, j *domain.NexusJob) (*domain.NexusJobStatus, error) {
+	client, err := n.clientFor(j.NexusURL)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetJob(ctx, j.JobID)
 }
 
 // waitNexus waits for the background settles (tests).
@@ -120,6 +163,10 @@ type nexusHookConfig struct {
 	// {{item.instance_id}} and {{field.NAME}} (a string field of the item,
 	// which may be empty).
 	Job json.RawMessage `json:"job"`
+	// NexusURL is the Nexus the job goes to, one of the daemon's
+	// --nexus-jobs-url for the item's instance or project. Empty is the
+	// instance's, else the default one.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// OnSuccess and OnFailure are the keys of the transitions to take when
 	// the job ends done, or failed or cancelled. Empty takes none.
 	OnSuccess string `json:"on_success"`
@@ -137,6 +184,9 @@ type nexusInstanceConfig struct {
 	// Job holds defaults for every job of the instance; a hook's job
 	// document overrides them key by key.
 	Job json.RawMessage `json:"job"`
+	// NexusURL is the Nexus of hooks that name none. Workers' jobs don't use
+	// it: each of the job_profiles has its own.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// Artifacts is the artifact attach policy of hooks that have none.
 	Artifacts *domain.NexusArtifactPolicy `json:"artifacts,omitempty"`
 }
@@ -301,6 +351,11 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		return
 	}
 	policy, policyErr := nexusArtifactPolicy(inst, cfg)
+	nexusURL := firstNonEmpty(domain.NormalizeNexusURL(cfg.NexusURL), domain.NormalizeNexusURL(nexusInstance(inst).NexusURL))
+	_, urlErr := s.nexus.submitClientFor(nexusURL, inst)
+	if urlErr != nil {
+		nexusURL = ""
+	}
 	rcfg, _ := runtimeConfig(inst)
 	devices, principal, devErr := s.resolveRemoteDevices(ctx, rcfg, inst, item)
 	var job *domain.NexusJob
@@ -316,6 +371,9 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		if specErr == nil && policyErr != nil {
 			spec, specErr = nil, policyErr
 		}
+		if specErr == nil && urlErr != nil {
+			spec, specErr = nil, urlErr
+		}
 		var owner Approver
 		if specErr == nil {
 			spec, owner, specErr = withSinkOwner(spec, rec)
@@ -324,7 +382,7 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 			JobID: jobID, WorkItemID: item.ID, InstanceID: item.InstanceID, Seq: seq,
 			WaitStepID: rec.ToStepID, OnSuccess: strings.TrimSpace(cfg.OnSuccess), OnFailure: strings.TrimSpace(cfg.OnFailure),
 			Build: build, Spec: spec, ArtifactPolicy: policy, State: domain.NexusJobSubmitting,
-			Owner: owner.Principal, OwnerKind: owner.Kind,
+			Owner: owner.Principal, OwnerKind: owner.Kind, NexusURL: nexusURL,
 		}
 		if specErr != nil {
 			job.State, job.Error = domain.NexusJobSubmitFailed, specErr.Error()
@@ -362,14 +420,19 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		s.nexusSubmitFailed(ctx, inst, item, job, errors.New("the job uploads its outputs, but no owner was recorded when it was created"), false)
 		return
 	}
+	client, err := s.nexus.submitClientFor(job.NexusURL, inst)
+	if err != nil { // the daemon no longer lists it, or not for this instance
+		s.nexusSubmitFailed(ctx, inst, item, job, err, false)
+		return
+	}
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
 	asked := jobRemoteDevices(job.Spec)
-	st, err := s.nexus.client.SubmitJob(sctx, job.Spec)
+	st, err := client.SubmitJob(sctx, job.Spec)
 	submitted := err == nil
 	if errors.Is(err, domain.ErrAlreadyExists) {
 		submitErr := err
-		st, err = s.nexus.client.GetJob(sctx, job.JobID)
+		st, err = client.GetJob(sctx, job.JobID)
 		if len(asked) > 0 && errors.Is(err, domain.ErrNotFound) {
 			// The 409 was not about the job ID: the device is leased.
 			err = fmt.Errorf("%w: %s", domain.ErrRemoteDeviceBusy, submitErr.Error())
@@ -402,7 +465,7 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 	s.clearHookError(ctx, item)
 	s.recordNexusOnItem(ctx, item, updated)
 	if submitted && len(asked) > 0 {
-		leases, err := s.nexus.client.JobRemoteDevices(sctx, job.JobID)
+		leases, err := client.JobRemoteDevices(sctx, job.JobID)
 		if err != nil {
 			log.Warn("remote device leases of a nexus job not read", "job", job.JobID, "err", err)
 		}
@@ -655,7 +718,7 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 	} else if err != nil {
 		return err
 	}
-	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev, s.nexus.webBase) })
+	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev, s.nexus.webBase(j.NexusURL)) })
 	if err != nil {
 		return err
 	}
@@ -859,7 +922,7 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 	// A build that ended without job.artifacts_ready (or before it came):
 	// read the list from the job.
 	if terminal && j.Build && j.State == domain.NexusJobDone && !j.ArtifactsKnown {
-		st, err := s.nexus.client.GetJob(ctx, jobID)
+		st, err := s.nexus.getJob(ctx, j)
 		if err != nil {
 			return fmt.Errorf("read artifacts of %s: %w", jobID, err)
 		}
@@ -1152,7 +1215,7 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 	for _, a := range j.Artifacts {
 		line := fmt.Sprintf("- `%s`: %d bytes, sha256 %s", artifactName(a.Name), a.Bytes, cleanText(a.SHA256, 64))
 		taken := !globsOnly || policy.MatchesAttach(a.Name)
-		cp := nexusArtifactCopy{jobID: j.JobID, artifact: a, policy: policy}
+		cp := nexusArtifactCopy{jobID: j.JobID, nexusURL: j.NexusURL, artifact: a, policy: policy}
 		if chatOK && limit > 0 && len(ids) < maxN && a.Bytes <= limit && taken {
 			cp.att, cp.channel = att, channel
 		}
@@ -1211,6 +1274,7 @@ func hasNexusAttachment(have []*domain.WorkItemAttachment, jobID string, a domai
 // the work item when item is set.
 type nexusArtifactCopy struct {
 	jobID    string
+	nexusURL string
 	artifact domain.NexusArtifact
 	policy   *domain.NexusArtifactPolicy
 	att      domain.ChatAttachments
@@ -1232,7 +1296,12 @@ func (s *Service) copyNexusArtifact(ctx context.Context, cp nexusArtifactCopy) n
 	jobID, a, policy := cp.jobID, cp.artifact, cp.policy
 	ctx, cancel := context.WithTimeout(ctx, nexusArtifactTimeout)
 	defer cancel()
-	rc, err := s.nexus.client.OpenArtifact(ctx, jobID, a.Name)
+	client, err := s.nexus.clientFor(cp.nexusURL)
+	if err != nil {
+		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
+		return nexusArtifactCopyResult{why: "copy failed"}
+	}
+	rc, err := client.OpenArtifact(ctx, jobID, a.Name)
 	if err != nil {
 		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
 		if errors.Is(err, domain.ErrNotFound) {
@@ -1422,7 +1491,7 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 			s.sendNexusJob(ctx, inst, item, j)
 			continue
 		}
-		st, err := s.nexus.client.GetJob(ctx, j.JobID)
+		st, err := s.nexus.getJob(ctx, j)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", j.JobID, err))
 			continue

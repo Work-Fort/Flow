@@ -327,6 +327,7 @@ func (f *flowPart) newInstance(ctx context.Context, req *flowv1.ProvisionWorkflo
 		for _, err := range []error{
 			checkWakeRules(actorCtx, f.authz, inst, nil),
 			f.svc.CheckInstanceRuntimeConfig(cfgs),
+			f.svc.CheckInstanceNexusURLs(inst, cfgs),
 			f.svc.CheckInstanceAgentProvider(ctx, cfgs),
 			f.svc.CheckInstanceAutoStart(cfgs),
 			f.svc.CheckInstanceMemoryReview(cfgs),

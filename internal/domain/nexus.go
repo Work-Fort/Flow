@@ -234,6 +234,9 @@ type NexusJob struct {
 	WorkerRun bool `json:"worker_run,omitempty"`
 	// Profile is the Nexus profile a worker's job runs with.
 	Profile string `json:"profile,omitempty"`
+	// NexusURL is the Nexus the job was submitted to, one of the daemon's
+	// --nexus-jobs-url; empty is the default one. It never changes.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// IdempotencyKey is the caller's key of the request for a worker's job,
 	// unique per item unless empty. RequestHash tells whether a request that
 	// repeats the key asks for the same job. Neither changes.
@@ -342,6 +345,28 @@ type NexusJobs interface {
 	// subscription after the webhook-id after ("" for all of them), and
 	// returns how many it queued.
 	ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error)
+}
+
+// NexusJobsRouter is implemented by a NexusJobs client that can call more than
+// one Nexus.
+type NexusJobsRouter interface {
+	// ForURL returns the client of the Nexus at baseURL, or the default one
+	// when it is empty. It returns ErrValidation for a URL that the daemon's
+	// configuration does not list. It checks no scope: it is for reading a
+	// stored job where it was submitted, never for submitting one.
+	ForURL(baseURL string) (NexusJobs, error)
+	// ForURLFor is ForURL for a job of the given instance and its project
+	// (empty: none). baseURL may come from an instance's or a template's config,
+	// and Flow submits with its own credentials, so a Nexus other than the
+	// default one only takes jobs of the projects and instances that the
+	// daemon's configuration names for it; others get ErrPermissionDenied.
+	ForURLFor(baseURL, projectID, instanceID string) (NexusJobs, error)
+}
+
+// NormalizeNexusURL returns the form in which Nexus base URLs are compared and
+// stored: without surrounding space and trailing slashes.
+func NormalizeNexusURL(u string) string {
+	return strings.TrimRight(strings.TrimSpace(u), "/")
 }
 
 // NexusWebBase is implemented by a NexusJobs client that knows the Nexus URL

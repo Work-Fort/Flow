@@ -87,6 +87,9 @@ func moveInstance(ctx context.Context, store domain.Store, svc *workflow.Service
 	if inst.Move == nil {
 		return inst, nil
 	}
+	if err := svc.CheckInstanceNexusURLs(inst, inst.IntegrationConfigs); err != nil {
+		return nil, mapAgentProviderErr(err)
+	}
 	inst.Rules, inst.AcceptsItemsFrom, inst.IntegrationConfigs = nil, nil, nil // unchanged
 	if err := store.UpdateInstance(ctx, inst); err != nil {
 		return nil, mapInstanceUpdateErr(ctx, authz, err)
