@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for, keep_workspace, excluded_candidates, sign_in_shares, readmitted_candidates"
+const queuedSpawnCols = "work_item_id, instance_id, nodes, token, queued_at, attempts, last_error, next_retry_at, notified, waiting_for, keep_workspace, excluded_candidates, sign_in_shares, readmitted_candidates, run_id"
 
 // PutQueuedSpawn inserts or replaces the record for a work item.
 func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error {
@@ -29,7 +29,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO worker_spawn_queue (`+queuedSpawnCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (work_item_id) DO UPDATE SET
 			instance_id = excluded.instance_id, nodes = excluded.nodes,
 			token = excluded.token, queued_at = excluded.queued_at,
@@ -38,8 +38,9 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 			waiting_for = excluded.waiting_for, keep_workspace = excluded.keep_workspace,
 			excluded_candidates = excluded.excluded_candidates,
 			sign_in_shares = excluded.sign_in_shares,
-			readmitted_candidates = excluded.readmitted_candidates`,
-		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn), q.ReadmittedCandidates)
+			readmitted_candidates = excluded.readmitted_candidates,
+			run_id = excluded.run_id`,
+		q.WorkItemID, q.InstanceID, string(nodes), q.Token, q.QueuedAt.UTC(), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn), q.ReadmittedCandidates, q.RunID)
 	if err != nil {
 		return fmt.Errorf("put queued spawn: %w", err)
 	}
@@ -49,7 +50,7 @@ func (s *Store) PutQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) error
 func scanQueuedSpawn(row interface{ Scan(...any) error }) (*domain.QueuedSpawn, error) {
 	var q domain.QueuedSpawn
 	var nodes, excluded, signIn string
-	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor, &q.KeepWorkspace, &excluded, &signIn, &q.ReadmittedCandidates)
+	err := row.Scan(&q.WorkItemID, &q.InstanceID, &nodes, &q.Token, &q.QueuedAt, &q.Attempts, &q.LastError, &q.NextRetryAt, &q.Notified, &q.WaitingFor, &q.KeepWorkspace, &excluded, &signIn, &q.ReadmittedCandidates, &q.RunID)
 	if err != nil {
 		return nil, err
 	}
@@ -116,9 +117,9 @@ func (s *Store) UpdateQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) er
 		return fmt.Errorf("update queued spawn: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?, keep_workspace = ?, excluded_candidates = ?, sign_in_shares = ?, readmitted_candidates = ?
+		UPDATE worker_spawn_queue SET nodes = ?, attempts = ?, last_error = ?, next_retry_at = ?, notified = ?, waiting_for = ?, keep_workspace = ?, excluded_candidates = ?, sign_in_shares = ?, readmitted_candidates = ?, run_id = ?
 		WHERE work_item_id = ? AND token = ?`,
-		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn), q.ReadmittedCandidates, q.WorkItemID, q.Token)
+		string(nodes), q.Attempts, q.LastError, q.NextRetryAt.UTC(), q.Notified, string(q.WaitingFor), q.KeepWorkspace, excluded, string(signIn), q.ReadmittedCandidates, q.RunID, q.WorkItemID, q.Token)
 	if err != nil {
 		return fmt.Errorf("update queued spawn: %w", err)
 	}

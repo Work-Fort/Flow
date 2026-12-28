@@ -385,9 +385,9 @@ func (s *Service) queueOperatorStop(inst *domain.WorkflowInstance, item *domain.
 }
 
 func (s *Service) runTeardown(inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, end domain.WorkerRunEnd) {
-	s.endRun(context.Background(), rec.WorkItemID, end)
+	s.endStartedRun(context.Background(), rec.WorkItemID, end)
 	s.runWorkerOp(rec.WorkItemID, func(ctx context.Context) {
-		s.endRun(ctx, rec.WorkItemID, end) // of a worker whose start was still running above
+		s.endRunOfMove(ctx, rec.WorkItemID, end) // of a worker whose start was still running above
 		_ = s.attemptTeardown(ctx, inst, rec, end.TransitionID)
 	})
 }
@@ -440,6 +440,7 @@ func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeard
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
+	spec.RunID = newWorkerRunID()
 	token := s.putStart(spec)
 	s.runWorkerOp(spec.WorkItemID, func(ctx context.Context) {
 		defer s.forgetStart(ctx, spec.WorkItemID, token)
@@ -505,7 +506,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 	now := w.now().UTC()
 	q := &domain.QueuedSpawn{
 		WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, WaitingFor: domain.SpawnWaitStart,
-		Token: rand.Text(), QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
+		Token: rand.Text(), RunID: spec.RunID, QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 		ExcludedCandidates: spec.ExcludedCandidates, ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
 	if node := normalizeNode(spec.NodeURL); node != "" {
@@ -619,7 +620,7 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 
 	if err == nil {
 		s.closeTraces(storeCtx, rec.WorkItemID)
-		s.endRun(storeCtx, rec.WorkItemID, domain.WorkerRunEnd{Outcome: domain.WorkerRunUnknown}) // normally ended already
+		s.endLostRun(storeCtx, rec.WorkItemID) // normally ended already
 		if derr := s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token); derr != nil {
 			log.Warn("worker teardown record not removed", "work_item", rec.WorkItemID, "err", derr)
 		}
@@ -817,6 +818,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		WorkItemID:      item.ID,
 		InstanceID:      item.InstanceID,
 		ProjectID:       inst.ProjectID,
+		TeamID:          inst.TeamID,
 		MasterDrive:     master,
 		SecretsDrive:    secrets,
 		AllowLiveMaster: allowLiveMaster,
@@ -874,7 +876,7 @@ func (s *Service) runWorkerOp(itemID string, op func(ctx context.Context)) {
 }
 
 func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
-	h, used, err := s.launchWorker(ctx, spec)
+	h, used, err := s.launchWorker(ctx, spec, "")
 	var unusable unusableProviderError
 	var budget *budgetWaitError
 	switch {
@@ -921,8 +923,15 @@ func (s *Service) spawnWorker(ctx context.Context, inst *domain.WorkflowInstance
 func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, h domain.WorkerHandle, adopted bool) {
 	log.Info("worker spawned", "work_item", spec.WorkItemID, "vm", h.VMName, "node", h.Node, "adopted", adopted)
 	s.recordWorkerAttempt(ctx, spec, h)
+	run, open := s.spawnedRun(ctx, spec, h, adopted)
+	at := time.Now().UTC()
+	if !open { // before the event, which tells that the start is over
+		run.SpawnedAt = at
+		s.recordRun(ctx, run)
+	}
 	payload := map[string]any{
-		"work_item_id": spec.WorkItemID, "transition_id": transitionID,
+		"worker_run_id": run.ID,
+		"work_item_id":  spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
 	}
 	if adopted {
@@ -945,8 +954,7 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		payload["share_rules"] = rules
 	}
 	maps.Copy(payload, routingAudit(spec))
-	ev := s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, Payload: mustMarshalJSON(payload)})
-	s.recordRun(ctx, spec, h, ev, adopted)
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerSpawned, WorkflowID: spec.InstanceID, OccurredAt: at, Payload: mustMarshalJSON(payload)})
 	s.recordImplicitShare(ctx, inst, spec)
 	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }
@@ -969,6 +977,7 @@ func (s *Service) spawnNotPossible(ctx context.Context, inst *domain.WorkflowIns
 // spawnFailed records and announces a spawn failure that needs a person.
 func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
 	log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
+	s.endPendingRun(ctx, spec.WorkItemID, spec.RunID, domain.WorkerRunEnd{Outcome: domain.WorkerRunFailed, Reason: truncate(err.Error(), 400)})
 	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID, "error": err.Error()}
 	item, ierr := s.store.GetWorkItem(context.WithoutCancel(ctx), spec.WorkItemID)
 	channel := ""

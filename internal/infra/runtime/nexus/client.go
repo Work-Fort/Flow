@@ -175,16 +175,25 @@ func (d *Driver) postJSONOn(ctx context.Context, nodeBase, path string, body, ou
 	return d.postJSONWith(ctx, d.http, nodeBase, path, body, out)
 }
 
+func (d *Driver) patchJSONOn(ctx context.Context, nodeBase, path string, body, out any) error {
+	return d.sendJSONWith(ctx, d.http, http.MethodPatch, nodeBase, path, body, out)
+}
+
 func (d *Driver) postJSONWith(ctx context.Context, client *http.Client, nodeBase, path string, body, out any) error {
+	return d.sendJSONWith(ctx, client, http.MethodPost, nodeBase, path, body, out)
+}
+
+func (d *Driver) sendJSONWith(ctx context.Context, client *http.Client, method, nodeBase, path string, body, out any) error {
+	verb := strings.ToLower(method)
 	var rdr io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("nexus post %s: marshal: %w", path, err)
+			return fmt.Errorf("nexus %s %s: marshal: %w", verb, path, err)
 		}
 		rdr = bytes.NewReader(buf)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeURL(nodeBase, path), rdr)
+	req, err := http.NewRequestWithContext(ctx, method, nodeURL(nodeBase, path), rdr)
 	if err != nil {
 		return err
 	}
@@ -193,7 +202,7 @@ func (d *Driver) postJSONWith(ctx context.Context, client *http.Client, nodeBase
 	}
 	resp, err := d.doWith(client, req)
 	if err != nil {
-		return fmt.Errorf("nexus post %s: %w", path, transportError{err: err})
+		return fmt.Errorf("nexus %s %s: %w", verb, path, transportError{err: err})
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

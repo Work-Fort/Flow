@@ -1068,7 +1068,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 // still needed.
 func (s *Service) recordWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, typ domain.AuditEventType, p deathPayload) {
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
-	s.endRun(ctx, p.WorkItemID, runEndOfDeath(p))
+	s.endStartedRun(ctx, p.WorkItemID, runEndOfDeath(p))
 	s.metrics.WorkerExited(inst.ID, domain.WorkerExitReason(p.ExitCode, p.RuntimeEvent == domain.WorkerEventReaped))
 }
 

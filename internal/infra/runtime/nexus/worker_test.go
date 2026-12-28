@@ -22,6 +22,12 @@ import (
 // attachment, clone rules for attached
 // sources (allow_live), stop/delete state rules.
 type statefulNexus struct {
+	// shares and shareMounts are what the answer to a VM create says.
+	shares      []string
+	shareMounts []map[string]any
+	envPatches  []string // "<VM state> <body>"
+	failEnv     bool     // PATCH /v1/vms/{id}/env fails
+
 	mu        sync.Mutex
 	drives    map[string]*fakeDrive // by name
 	vms       map[string]*fakeVM    // by name
@@ -178,7 +184,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		writeJSON(http.StatusOK, map[string]string{"id": d.ID, "name": d.Name})
+		writeJSON(http.StatusOK, map[string]string{"id": d.ID, "name": d.Name, "mount_path": d.MountPath})
 	case len(parts) == 3 && parts[1] == "drives" && r.Method == http.MethodDelete:
 		d := n.drive(parts[2])
 		switch {
@@ -237,7 +243,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// Like Nexus, the answer says nothing about the VM's remote devices.
-		writeJSON(http.StatusCreated, map[string]any{"id": v.ID})
+		writeJSON(http.StatusCreated, map[string]any{"id": v.ID, "shares": n.shares, "share_mounts": n.shareMounts})
 	case len(parts) == 2 && parts[1] == "remote-devices" && r.Method == http.MethodGet:
 		n.deviceLists++
 		writeJSON(http.StatusOK, map[string]any{"devices": n.devices})
@@ -255,6 +261,19 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = io.WriteString(w, v.Logs)
+	case len(parts) == 4 && parts[1] == "vms" && parts[3] == "env" && r.Method == http.MethodPatch:
+		v := n.vm(parts[2])
+		if v == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if n.failEnv {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		n.envPatches = append(n.envPatches, v.State+" "+string(raw))
+		writeJSON(http.StatusOK, map[string]any{"id": v.ID})
 	case len(parts) == 4 && parts[1] == "vms" && r.Method == http.MethodPost:
 		v := n.vm(parts[2])
 		if v == nil {

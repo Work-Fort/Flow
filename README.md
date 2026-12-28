@@ -513,16 +513,29 @@ normally.
 
 #### Worker runs
 
-Flow keeps one record per started worker of an item, for as long as the item exists, so an item that was sent back for
+Flow keeps one record per worker start of an item, for as long as the item exists, so an item that was sent back for
 rework shows each of its runs. `flow items worker runs <item>` lists them, oldest first, and `flow items
 worker inspect <item>` shows them at the end (JSON `runs`, also in `GET /v1/items/{id}/worker`).
 
-- `OUTCOME` is `running`, `handed_in`, `withdrawn` (the item left its worker steps without a hand-in, for example back to
-  triage), `stopped` (also by a restart), `timeout`, `crashed` or `unknown` (Flow did not see the end).
+- `OUTCOME` is `pending` (the worker is being started, or waits to be started again), `running`, `handed_in`, `withdrawn` (the item left its worker steps without a hand-in, for example back to
+  triage), `stopped` (also by a restart), `timeout`, `crashed`, `failed` (the worker could not be started) or `unknown` (Flow
+  did not see the end).
 - The end is the time of the hand-in, of the stop request or of the crash, not of the VM's removal.
 - `timeout` is a limit of Nexus, or Adjutant's own if the saved log ends with its timeout message. Adjutant has no exit
   code for it.
 - `MODEL` is only known if Flow chose it, by routing or by an agent provider.
+- JSON also has each run's `id`, and the `project_id` and `team_id` of the instance when its worker was first to start. A
+  later move of the instance does not change them, and runs from before this was recorded don't have them.
+- The run is stored before the worker starts, and the worker gets its ID, team and project as `FLOW_WORKER_RUN_ID`,
+  `FLOW_TEAM_ID` and `FLOW_PROJECT_ID`. No `env` setting or wake spec can change these. The ID stays the same while
+  Flow tries to deliver the same start, also after a restart of Flow. Rework, `flow items worker restart` and a start after a
+  crash each get a new one. The `worker_spawned` audit event has it as `worker_run_id`.
+- A worker also gets `FLOW_ISOLATED_TRANSCRIPT_STATE=1` if no other run can see or has used its transcript folders
+  (`CLAUDE_CONFIG_DIR`, `ADJUTANT_CLAUDE_CONFIG_DIR`, `ADJUTANT_GEMINI_DIR`; without these, Adjutant's defaults in
+  `ADJUTANT_STATE_DIR`). A share at, above or inside one of them rules it out, and so do a shared sign-in volume, a kept
+  workspace that holds them, and a share whose place Nexus does not tell (`share_mounts` in its answer). Flow sets it with
+  `PATCH /v1/vms/{id}/env` before the VM starts. It does not say that the folders are empty, or are no links to elsewhere.
+- Flow removes `ALLOT_SINGLE_RUN` from every worker's and agent's settings: only Adjutant may set it.
 - Runs from before the upgrade are read once from the audit events that still exist. Their hand-in time is that of the
   worker's removal, a few seconds late.
 

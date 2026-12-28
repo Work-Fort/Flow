@@ -12,7 +12,7 @@ import (
 )
 
 // teamLookupTimeout bounds one question to Hive's team directory. A start waits
-// for it only when a credential share has no owner record.
+// for it to record its run's team, and when a credential share has no owner record.
 const teamLookupTimeout = 5 * time.Second
 
 // shareGrant is the credential share of a routing candidate for an instance's

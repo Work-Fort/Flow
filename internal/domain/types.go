@@ -636,7 +636,12 @@ type QueuedSpawn struct {
 	// while that is unknown.
 	Nodes []string
 	// Token identifies this request; see WorkerTeardown.Token.
-	Token       string
+	Token string
+	// RunID is the ID that the run of the worker gets (WorkerRun.ID). It stays
+	// the same however often the start is tried, also after a restart of Flow;
+	// every newly requested start has another one. Empty only in records of
+	// older versions.
+	RunID       string
 	QueuedAt    time.Time
 	Attempts    int
 	LastError   string

@@ -498,7 +498,23 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 	if spec.Account != nil {
 		mounts = append(mounts, d.accountMount(spec.Account))
 	}
-	return d.baseBody(spec, image, d.workerEnv(spec.Env), mounts, labels)
+	env := d.workerEnv(spec.Env)
+	if spec.RunID != "" && spec.SignIn == nil && domain.TranscriptsIsolated(env, sharedTargets(mounts, workspace, spec.KeepWorkspace)) {
+		env[domain.EnvIsolatedTranscripts] = "1"
+	}
+	return d.baseBody(spec, image, env, mounts, labels)
+}
+
+// sharedTargets returns where a worker's mounts are that another run can see or
+// has used: all but the workspace, unless that was kept from an earlier worker.
+func sharedTargets(mounts []mount, workspace string, kept bool) []string {
+	var out []string
+	for _, m := range mounts {
+		if kept || m.Type != "volume" || m.Source != workspace {
+			out = append(out, m.Target)
+		}
+	}
+	return out
 }
 
 // baseBody holds what workers and provider tests have in common.

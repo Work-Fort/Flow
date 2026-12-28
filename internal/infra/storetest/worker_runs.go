@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +112,34 @@ func RunWorkerRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		"ae_4 wi_1 ins vm=vm_ae_4 model=m 300..- running by= trn= exit=- reason=")
 	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_other wi_2 ins vm=vm_ae_other model=m 1..- running by= trn= exit=- reason=")
 
+	// A pending run keeps its first project, team and time until it starts.
+	put := func(id, vm, project string, sec int, o domain.WorkerRunOutcome) {
+		t.Helper()
+		r := &domain.WorkerRun{ID: id, WorkItemID: "wi_2", InstanceID: "ins", ProjectID: project, TeamID: "t_" + project, VMID: vm, Model: "m" + vm,
+			SpawnedAt: *at(sec), WorkerRunEnd: domain.WorkerRunEnd{Outcome: o}}
+		if err := s.AddWorkerRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if r.ProjectID != "p1" || r.TeamID != "t_p1" {
+			t.Errorf("run %s is of %s and %s, want p1 and t_p1", id, r.ProjectID, r.TeamID)
+		}
+	}
+	other := "ae_other wi_2 ins vm=vm_ae_other model=m 1..400 unknown by= trn= exit=- reason="
+	put("run_p", "", "p1", 400, domain.WorkerRunPending)
+	put("run_p", "", "p2", 410, domain.WorkerRunPending)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm= model=m 400..- pending by= trn= exit=- reason=")
+	put("run_p", "1", "p2", 420, domain.WorkerRunRunning)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm=1 model=m1 420..- running by= trn= exit=- reason=")
+	put("run_p", "", "p2", 430, domain.WorkerRunPending) // does not take the start back
+	// One that has ended stays so, but gets to know its VM.
+	put("run_q", "", "p1", 500, domain.WorkerRunPending)
+	if err := s.EndWorkerRun(ctx, "wi_2", domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedAt: at(510)}); err != nil {
+		t.Fatal(err)
+	}
+	put("run_q", "2", "p2", 520, domain.WorkerRunRunning)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm=1 model=m1 420..500 unknown by= trn= exit=- reason=",
+		"run_q wi_2 ins vm=2 model=m2 500..510 stopped by= trn= exit=- reason=")
+
 	if err := s.EndWorkerRun(ctx, "wi_1", domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("end without a time: %v", err)
 	}
@@ -180,4 +210,79 @@ func RunWorkerRunMigration(t *testing.T, db *sql.DB, open func(t *testing.T) dom
 		t.Fatal(err)
 	}
 	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_02 wi_2 ins vm= model= 2..60 handed_in by= trn= exit=- reason=")
+}
+
+// RunWorkerRunAttribution checks that a run keeps the project and team it was
+// stored with, and a requested start its run ID.
+func RunWorkerRunAttribution(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), t.Context()
+	seedWorkerRuns(t, s)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := s.AddWorkerRun(ctx, &domain.WorkerRun{ID: "run_1", WorkItemID: "wi_1", InstanceID: "ins", ProjectID: "prj", TeamID: "t", SpawnedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := s.GetInstance(ctx, "ins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Move = &domain.InstanceMove{FromTeamID: "t", TeamID: "t2"}
+	if err := s.UpdateInstance(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndWorkerRun(ctx, "wi_1", domain.WorkerRunEnd{Outcome: domain.WorkerRunHandedIn, EndedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := s.ListWorkerRuns(ctx, "wi_1"); err != nil || len(runs) != 1 || runs[0].ProjectID != "prj" || runs[0].TeamID != "t" {
+		t.Errorf("runs = %+v, %v; want prj and t", runs, err)
+	}
+
+	q := &domain.QueuedSpawn{WorkItemID: "wi_1", InstanceID: "ins", Token: "t1", RunID: "run_2", QueuedAt: now, NextRetryAt: now}
+	check := func(want string) {
+		t.Helper()
+		got, err := s.GetQueuedSpawn(ctx, "wi_1")
+		list, lerr := s.ListQueuedSpawns(ctx)
+		if err != nil || lerr != nil || len(list) != 1 || got.RunID != want || list[0].RunID != want {
+			t.Errorf("start = %+v, %v; list %v, %v; want run %s", got, err, list, lerr, want)
+		}
+	}
+	for _, id := range []string{"run_2", "run_3"} { // the second replaces the first
+		q.RunID = id
+		if err := s.PutQueuedSpawn(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		check(id)
+	}
+	q.RunID = "run_4"
+	if err := s.UpdateQueuedSpawn(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	check("run_4")
+}
+
+// RunWorkerRunAttributionMigration takes migration 072 back with the down part of
+// its own file and applies it again: runs survive both, without an attribution.
+func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	s := open(t)
+	seedWorkerRuns(t, s)
+	if err := s.AddWorkerRun(t.Context(), &domain.WorkerRun{ID: "run_1", WorkItemID: "wi_1", InstanceID: "ins", ProjectID: "prj", TeamID: "t", SpawnedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("migrations/072_worker_run_attribution.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, down, ok := strings.Cut(string(file), "-- +goose Down")
+	if !ok {
+		t.Fatal("migration 072 has no down part")
+	}
+	if _, err := db.Exec(down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`SELECT project_id FROM worker_runs`); err == nil {
+		t.Error("the down migration left worker_runs.project_id")
+	}
+	s = open(t)
+	if runs, err := s.ListWorkerRuns(t.Context(), "wi_1"); err != nil || len(runs) != 1 || runs[0].ID != "run_1" || runs[0].ProjectID+runs[0].TeamID != "" {
+		t.Errorf("runs = %+v, %v; want run_1 without a project and team", runs, err)
+	}
 }
