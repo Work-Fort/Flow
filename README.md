@@ -188,6 +188,7 @@ removed:
   tried several nodes lists the clones of its failed tries in `rolled_back_secrets_clones`. Repeated tries of a queued start
   are not audited one by one; Flow logs what became of each clone.
 - A start is refused if Nexus does not clearly identify the secrets drive on the worker's node.
+- These are in the stored payload of the events. `GET /v1/audit` lists events without their payload.
 
 `flow items worker inspect` and `flow workers list` show such a start as `start_pending`, from the moment it is
 requested until Flow has stored its outcome. If a worker has not started 5 minutes after it was requested, and does not

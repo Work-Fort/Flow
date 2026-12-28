@@ -25,6 +25,9 @@ type workerNexus struct {
 }
 
 func (n *workerNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if serveSourceDrive(w, r) {
+		return
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	switch {

@@ -48,6 +48,9 @@ func (n *vmNexus) serveEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (n *vmNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if serveSourceDrive(w, r) {
+		return
+	}
 	if n.events != nil && r.URL.Path == "/v1/vms/events" {
 		n.serveEvents(w, r)
 		return

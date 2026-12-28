@@ -191,8 +191,8 @@ func TestKeptWorkspace(t *testing.T) {
 	b.set(func() { b.down = false })
 	a.exit(77, func() {})
 	wantSpawned(item, "one", "two", "three")
-	if a.clones("m") != 1 || a.clones("s") != 3 {
-		t.Fatalf("clones of the master: %d, of the secrets: %d; want 1 and 3", a.clones("m"), a.clones("s"))
+	if a.clones("m") != 1 || a.clones("id-s") != 3 {
+		t.Fatalf("clones of the master: %d, of the secrets: %d; want 1 and 3", a.clones("m"), a.clones("id-s"))
 	}
 
 	// The node fills up, and then does not answer: the start waits for it, also
