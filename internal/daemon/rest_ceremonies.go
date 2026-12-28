@@ -21,7 +21,6 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
-	pyloninfra "github.com/Work-Fort/Flow/internal/infra/pylon"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/wiremap"
@@ -37,22 +36,11 @@ const (
 // newCeremonyService wires the ceremonies to Pylon, Hive's directory, the
 // notification stream and the gates.
 func newCeremonyService(cfg ServerConfig, svc *workflow.Service, principals domain.PrincipalDirectory, hub *notifications.Hub) *ceremony.Service {
-	c := ceremony.Config{Store: cfg.Store, Principals: principals, Issuer: cfg.OIDCIssuer, FortID: cfg.FortID,
+	c := ceremony.Config{Store: cfg.Store, Principals: principals, Issuer: cfg.OIDCIssuer, FortID: cfg.FortID, Origins: cfg.CeremonyOrigins,
 		Advance: svc.AdvanceCeremonyGate,
 		Publish: func(r *domain.CeremonyRequest) {
 			hub.Publish(&domain.Notification{Kind: notifications.KindCeremony, Ceremony: r})
 		}}
-	if cfg.PylonURL != "" {
-		pc := cfg.Pylon
-		if pc.BaseURL = cfg.PylonURL; pc.ClientCert == "" && pc.Token == "" {
-			pc.Token = cfg.ServiceToken
-		}
-		if origins, err := pyloninfra.NewOrigins(pc); err != nil {
-			log.Error("hardware-key ceremonies are off: Pylon can't be addressed", "err", err)
-		} else {
-			c.Origins = origins
-		}
-	}
 	return ceremony.New(c)
 }
 

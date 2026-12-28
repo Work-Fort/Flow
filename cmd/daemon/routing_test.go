@@ -159,39 +159,38 @@ func TestInjectRouting_ShareDefaults(t *testing.T) {
 	})
 }
 
-func TestInjectHive(t *testing.T) {
+func TestHiveConfig(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	viper.Reset()
-	var cfg flowDaemon.ServerConfig
-	if err := injectHive(&cfg, "svc"); err != nil || cfg.Hive.BaseURL != "" {
-		t.Fatalf("without --hive-url: %+v, %v", cfg.Hive, err)
+	cfg, err := serviceClientConfig("hive", "svc")
+	if err != nil || cfg.BaseURL != "" {
+		t.Fatalf("without --hive-url: %+v, %v", cfg, err)
 	}
 
 	viper.Set("hive-url", " https://hive.example ")
-	if err := injectHive(&cfg, "svc"); err != nil {
+	if cfg, err = serviceClientConfig("hive", "svc"); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Hive.BaseURL != "https://hive.example" || cfg.Hive.Name != "hive" || cfg.Hive.Token != "svc" {
-		t.Fatalf("hive = %+v", cfg.Hive)
+	if cfg.BaseURL != "https://hive.example" || cfg.Name != "hive" || cfg.Token != "svc" {
+		t.Fatalf("hive = %+v", cfg)
 	}
 
 	viper.Set("hive-client-cert", "/c.pem")
 	viper.Set("hive-client-key", "/k.pem")
-	cfg = flowDaemon.ServerConfig{}
-	if err := injectHive(&cfg, "svc"); err != nil {
+	if cfg, err = serviceClientConfig("hive", "svc"); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Hive.ClientCert != "/c.pem" || cfg.Hive.ClientKey != "/k.pem" || cfg.Hive.Token != "" {
-		t.Fatalf("mTLS hive = %+v", cfg.Hive)
+	if cfg.ClientCert != "/c.pem" || cfg.ClientKey != "/k.pem" || cfg.Token != "" {
+		t.Fatalf("mTLS hive = %+v", cfg)
 	}
 
 	viper.Set("hive-client-key", "")
-	if err := injectHive(&cfg, "svc"); err == nil {
+	if cfg, err = serviceClientConfig("hive", "svc"); err == nil {
 		t.Error("hive cert without key accepted")
 	}
 	viper.Set("hive-client-cert", "")
 	viper.Set("hive-token-file", "/does/not/exist")
-	if err := injectHive(&cfg, "svc"); err == nil {
+	if cfg, err = serviceClientConfig("hive", "svc"); err == nil {
 		t.Error("missing hive token file accepted")
 	}
 }
@@ -218,7 +217,6 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		}
 
 		shared := map[string]string{allotHubURLEnv: "https://custom.example", "OTHER": "1"}
-		cfg = flowDaemon.ServerConfig{}
 		cfg.WorkerDefaults.Env = shared
 		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)
@@ -228,7 +226,6 @@ func TestInjectRouting_AllotHubURL(t *testing.T) {
 		}
 
 		shared = map[string]string{"OTHER": "1"}
-		cfg = flowDaemon.ServerConfig{}
 		cfg.WorkerDefaults.Env = shared
 		if err := injectRouting(&cfg, "svc", nil); err != nil {
 			t.Fatal(err)

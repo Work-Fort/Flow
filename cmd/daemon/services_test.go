@@ -10,13 +10,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
-func hiveTestStore(t *testing.T) domain.Store {
+func peersTestStore(t *testing.T) domain.Store {
 	t.Helper()
 	store, err := sqlite.Open("")
 	if err != nil {
@@ -55,6 +57,20 @@ func fakePylon(t *testing.T, calls *atomic.Int32, hiveURL string) *httptest.Serv
 	return srv
 }
 
+// serve connects p and serves cfg with it.
+func serve(t *testing.T, p peers) (*http.Server, flowDaemon.ServerConfig) {
+	t.Helper()
+	cfg := flowDaemon.ServerConfig{Health: flowDaemon.NewHealthService(), Store: peersTestStore(t)}
+	if err := p.connect(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv, _, _, err := flowDaemon.NewServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, cfg
+}
+
 func getAgents(t *testing.T, srv *http.Server) *httptest.ResponseRecorder {
 	t.Helper()
 	rr := httptest.NewRecorder()
@@ -62,15 +78,13 @@ func getAgents(t *testing.T, srv *http.Server) *httptest.ResponseRecorder {
 	return rr
 }
 
-func TestServerConfigHive_DirectWithoutPylon(t *testing.T) {
+func TestPeersHive_DirectWithoutPylon(t *testing.T) {
 	var calls atomic.Int32
 	var auth atomic.Value
 	hive := fakeHiveServer(t, &calls, &auth)
 
-	srv, _ := NewServer(ServerConfig{
-		Health: NewHealthService(),
-		Store:  hiveTestStore(t),
-		Hive:   svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
+	srv, _ := serve(t, peers{
+		hive: svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
 	})
 	rr := getAgents(t, srv)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "agent-1") {
@@ -84,25 +98,23 @@ func TestServerConfigHive_DirectWithoutPylon(t *testing.T) {
 	}
 }
 
-func TestServerConfigHive_NoHiveNoAgentRoutes(t *testing.T) {
-	srv, _ := NewServer(ServerConfig{Health: NewHealthService(), Store: hiveTestStore(t)})
+func TestPeersHive_NoHiveNoAgentRoutes(t *testing.T) {
+	srv, _ := serve(t, peers{})
 	if rr := getAgents(t, srv); rr.Code == http.StatusOK {
 		t.Fatalf("GET /v1/agents without Hive answered 200: %s", rr.Body.String())
 	}
 }
 
-func TestServerConfigHive_PylonDiscoveryWithoutHiveURL(t *testing.T) {
+func TestPeersHive_PylonDiscoveryWithoutHiveURL(t *testing.T) {
 	var hiveCalls, pylonCalls atomic.Int32
 	var auth atomic.Value
 	pylonHive := fakeHiveServer(t, &hiveCalls, &auth)
 	pylon := fakePylon(t, &pylonCalls, pylonHive.URL)
 
-	srv, _ := NewServer(ServerConfig{
-		Health:        NewHealthService(),
-		Store:         hiveTestStore(t),
-		ServiceToken:  "svc",
-		PylonURL:      pylon.URL,
-		PylonServices: PylonServices{Hive: "hive", Sharkfin: "sharkfin"},
+	srv, _ := serve(t, peers{
+		serviceToken: "svc",
+		pylonURL:     pylon.URL,
+		pylonHive:    "hive", pylonSharkfin: "sharkfin",
 	})
 	if rr := getAgents(t, srv); rr.Code != http.StatusOK || hiveCalls.Load() != 1 {
 		t.Fatalf("GET /v1/agents: status=%d pylon-hive calls=%d body=%s", rr.Code, hiveCalls.Load(), rr.Body.String())
@@ -112,19 +124,17 @@ func TestServerConfigHive_PylonDiscoveryWithoutHiveURL(t *testing.T) {
 	}
 }
 
-func TestServerConfigHive_OverridesPylonDiscovery(t *testing.T) {
+func TestPeersHive_OverridesPylonDiscovery(t *testing.T) {
 	var hiveCalls, decoyCalls, pylonCalls atomic.Int32
 	var auth, decoyAuth atomic.Value
 	hive := fakeHiveServer(t, &hiveCalls, &auth)
 	decoy := fakeHiveServer(t, &decoyCalls, &decoyAuth)
 	pylon := fakePylon(t, &pylonCalls, decoy.URL)
 
-	srv, _ := NewServer(ServerConfig{
-		Health:        NewHealthService(),
-		Store:         hiveTestStore(t),
-		PylonURL:      pylon.URL,
-		PylonServices: PylonServices{Hive: "hive", Sharkfin: "sharkfin"},
-		Hive:          svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
+	srv, _ := serve(t, peers{
+		pylonURL:  pylon.URL,
+		pylonHive: "hive", pylonSharkfin: "sharkfin",
+		hive: svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
 	})
 	if rr := getAgents(t, srv); rr.Code != http.StatusOK || hiveCalls.Load() != 1 {
 		t.Fatalf("GET /v1/agents: status=%d hive calls=%d body=%s", rr.Code, hiveCalls.Load(), rr.Body.String())
@@ -138,7 +148,7 @@ func TestServerConfigHive_OverridesPylonDiscovery(t *testing.T) {
 	}
 }
 
-func TestServerConfigHive_SkipsPylonWhenAllDirect(t *testing.T) {
+func TestPeersHive_SkipsPylonWhenAllDirect(t *testing.T) {
 	var hiveCalls, pylonCalls atomic.Int32
 	var auth atomic.Value
 	hive := fakeHiveServer(t, &hiveCalls, &auth)
@@ -147,13 +157,11 @@ func TestServerConfigHive_SkipsPylonWhenAllDirect(t *testing.T) {
 	sharkfin := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(sharkfin.Close)
 
-	srv, _ := NewServer(ServerConfig{
-		Health:        NewHealthService(),
-		Store:         hiveTestStore(t),
-		PylonURL:      pylon.URL,
-		PylonServices: PylonServices{Hive: "hive", Sharkfin: "sharkfin"},
-		Hive:          svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
-		Sharkfin:      sharkfininfra.Config{BaseURL: sharkfin.URL, APIKey: "sfk_test"},
+	srv, _ := serve(t, peers{
+		pylonURL:  pylon.URL,
+		pylonHive: "hive", pylonSharkfin: "sharkfin",
+		hive:     svcclient.Config{Name: "hive", BaseURL: hive.URL, Token: "hvk_direct"},
+		sharkfin: sharkfininfra.Config{BaseURL: sharkfin.URL, APIKey: "sfk_test"},
 	})
 	if rr := getAgents(t, srv); rr.Code != http.StatusOK {
 		t.Fatalf("GET /v1/agents: status=%d body=%s", rr.Code, rr.Body.String())
@@ -163,7 +171,7 @@ func TestServerConfigHive_SkipsPylonWhenAllDirect(t *testing.T) {
 	}
 }
 
-func TestServerConfigHive_InvalidConfigFails(t *testing.T) {
+func TestPeersHive_InvalidConfigFails(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]svcclient.Config{
 		"cert without key":  {BaseURL: "https://hive.test", ClientCert: filepath.Join(dir, "c.pem")},
@@ -172,10 +180,59 @@ func TestServerConfigHive_InvalidConfigFails(t *testing.T) {
 	}
 	for name, hc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, err := NewServers(ServerConfig{Health: NewHealthService(), Store: hiveTestStore(t), Hive: hc})
-			if err == nil {
-				t.Fatal("NewServers accepted a broken Hive config")
+			if err := (peers{hive: hc}).connect(&flowDaemon.ServerConfig{}); err == nil {
+				t.Fatal("connect accepted a broken Hive config")
 			}
 		})
+	}
+}
+
+// TestPeersWakeViaPylon checks what the Hive that Pylon finds is used for, and
+// that what the flags set stays.
+func TestPeersWakeViaPylon(t *testing.T) {
+	var calls atomic.Int32
+	pylon := fakePylon(t, &calls, "http://hive.invalid")
+	p := peers{pylonURL: pylon.URL, pylonHive: "hive", pylonSharkfin: "sharkfin", serviceToken: "svc"}
+
+	var plain flowDaemon.ServerConfig
+	p.wakeViaPylon = false
+	if err := p.connect(&plain); err != nil || plain.AgentWaker != nil || plain.AgentWakeSpecs != nil {
+		t.Fatalf("not asked for: waker %v, specs %v, %v", plain.AgentWaker, plain.AgentWakeSpecs, err)
+	}
+	if h := plain.Hive; h.Identity == nil || h.Agents == nil || h.Switches == nil || h.Principals == nil || h.Teams == nil || h.Memory == nil ||
+		plain.ModelIssues == nil || plain.CeremonyOrigins == nil || plain.Provisioning == nil {
+		t.Fatalf("a port is missing: %+v", plain)
+	}
+	if plain.Sharkfin != nil {
+		t.Fatalf("sharkfin = %v, but Pylon has none", plain.Sharkfin)
+	}
+
+	local := flowDaemon.ServerConfig{LocalAgentWake: true}
+	if err := p.connect(&local); err != nil || local.AgentWaker != nil || local.AgentWakeSpecs == nil {
+		t.Fatalf("local runtime: waker %v, specs %v, %v", local.AgentWaker, local.AgentWakeSpecs, err)
+	}
+
+	p.wakeViaPylon = true
+	var cluster flowDaemon.ServerConfig
+	if err := p.connect(&cluster); err != nil {
+		t.Fatal(err)
+	}
+	waker, ok := cluster.AgentWaker.(*hiveinfra.WakeClient)
+	if !ok {
+		t.Fatalf("waker = %T", cluster.AgentWaker)
+	}
+	if err := p.connect(&cluster); err != nil || cluster.AgentWaker != waker {
+		t.Fatalf("the configured waker was replaced: %v", err)
+	}
+}
+
+// Without any service nothing may be a nil pointer in a set port.
+func TestPeersNone(t *testing.T) {
+	var cfg flowDaemon.ServerConfig
+	if err := (peers{}).connect(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hive != (flowDaemon.Hive{}) || cfg.Sharkfin != nil || cfg.CeremonyOrigins != nil || cfg.ModelIssues != nil {
+		t.Fatalf("cfg = %+v", cfg)
 	}
 }

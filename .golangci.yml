@@ -4,8 +4,7 @@
 # Two rules enforce the hexagonal architecture boundary:
 #
 #   depguard   — prevents non-infra, non-cmd *production* code from importing
-#                concrete adapter packages (internal/infra/sqlite,
-#                internal/infra/postgres).
+#                the adapter packages (internal/infra/...).
 #                Test files may import them (sqlite.Open(":memory:") is the
 #                endorsed in-memory-store testing pattern). The forbidigo rule
 #                below still prohibits leaking the concrete type into function
@@ -35,8 +34,8 @@ linters:
     depguard:
       rules:
         # Production (non-test) files outside internal/infra/ and cmd/ may not
-        # import the concrete adapter packages directly. All such code must
-        # depend on the port interfaces declared in internal/domain/ports.go.
+        # import the adapter packages directly. All such code must depend on
+        # ports, such as those in internal/domain/ports.go.
         #
         # cmd/ is the composition root and is allowed to wire adapters.
         # internal/infra/ contains the adapters themselves.
@@ -50,16 +49,12 @@ linters:
             - "!**/cmd/**"
           list-mode: lax
           deny:
-            - pkg: github.com/Work-Fort/Flow/internal/infra/sqlite
+            - pkg: github.com/Work-Fort/Flow/internal/infra
               desc: >
                 Production code outside internal/infra/ and cmd/ must not depend
-                on the SQLite adapter. Accept domain.Store as a parameter instead
-                of opening a concrete store.
-            - pkg: github.com/Work-Fort/Flow/internal/infra/postgres
-              desc: >
-                Production code outside internal/infra/ and cmd/ must not depend
-                on the Postgres adapter. Accept domain.Store as a parameter
-                instead.
+                on an adapter. Accept a port (domain.Store, …) and wire the
+                adapter in cmd/. internal/archtest checks this too, also
+                through other packages.
 
         # tests/e2e/ must speak raw wire protocols only — no MCP
         # client, no Sharkfin/Hive/Pylon Go client imports. Drift

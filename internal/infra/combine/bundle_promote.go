@@ -14,11 +14,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// PromoteRelease implements domain.ReleasePromoter for BundleReleaseKind. It
+// PromoteRelease implements domain.ReleasePromoter for domain.GateKindBundleRelease. It
 // sends the action ResolveGateSubject saved, unchanged. A rollback is the same
 // call with an older build.
 func (a *Adapter) PromoteRelease(ctx context.Context, g *domain.GateSubject) (int64, error) {
-	if g.Kind != BundleReleaseKind {
+	if g.Kind != domain.GateKindBundleRelease {
 		return 0, fmt.Errorf("%w: combine cannot release a %s", domain.ErrValidation, g.Kind)
 	}
 	prior, err := strconv.ParseInt(g.Action["expected_prior_revision"], 10, 64)

@@ -18,24 +18,17 @@ func (stubWaker) WakeAgent(context.Context, domain.WakeAgentRequest) (domain.Wak
 func TestNewWakeController(t *testing.T) {
 	chat := sharkfininfra.New("http://sharkfin.invalid", "k")
 	cases := []struct {
-		name  string
-		cfg   ServerConfig
-		chat  *sharkfininfra.Adapter
-		pylon string
-		want  bool
+		name string
+		cfg  ServerConfig
+		chat Sharkfin
+		want bool
 	}{
-		{"disabled", ServerConfig{AgentWaker: stubWaker{}}, chat, "", false},
-		{"no sharkfin", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, nil, "", false},
-		{"no waker", ServerConfig{WakeController: true}, chat, "http://hive", false},
-		{"no pylon hive", ServerConfig{WakeController: true, WakeHiveFallback: true}, chat, "", false},
-		{"configured waker", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, chat, "", true},
-		{"pylon hive", ServerConfig{WakeController: true, WakeHiveFallback: true, ServiceToken: "svc"}, chat, "http://hive", true},
+		{"disabled", ServerConfig{AgentWaker: stubWaker{}}, chat, false},
+		{"no sharkfin", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, nil, false},
+		{"no waker", ServerConfig{WakeController: true}, chat, false},
+		{"configured waker", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, chat, true},
 	}
 	for _, tc := range cases {
-		var err error
-		if tc.cfg.AgentWaker, err = resolveAgentWaker(tc.cfg, tc.pylon); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
 		ctrl, err := newWakeController(tc.cfg, tc.chat)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)

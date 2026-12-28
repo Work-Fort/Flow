@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/webhook"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
@@ -55,7 +56,7 @@ func TestMetrics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &recordingMetrics{}
-			e := newEnv(t, schedules.Config{WebhookSigner: verifier, Metrics: m, Switches: tc.agent})
+			e := newEnv(t, schedules.Config{Webhooks: webhook.New(verifier), Metrics: m, Switches: tc.agent})
 			tc.sc.Name, tc.sc.Interval, tc.sc.Enabled = "s", time.Minute, true
 			if err := e.svc.Create(context.Background(), &tc.sc); err != nil {
 				t.Fatal(err)

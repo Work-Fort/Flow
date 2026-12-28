@@ -78,6 +78,9 @@ func New(cfg Config) *Engine {
 		newID: cfg.NewID, publish: cfg.Publish, now: cfg.Now, backoff: cfg.Backoff,
 		active: map[string]bool{}, wake: make(chan struct{}, 1),
 	}
+	if e.services == nil {
+		e.services = noServices{}
+	}
 	if e.now == nil {
 		e.now = func() time.Time { return time.Now().UTC() }
 	}

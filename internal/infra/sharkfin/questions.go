@@ -171,7 +171,7 @@ func (c *restClient) resolve(ref string) (string, error) {
 // identity already has it, so restarts don't register it again. A kept
 // webhook in the legacy format is switched to proto; if that fails it is kept
 // as it is, since Flow reads both formats. This identity's other webhooks to
-// WebhookPath, left from an earlier address, are then removed. It returns the
+// domain.SharkfinWebhookPath, left from an earlier address, are then removed. It returns the
 // webhook's ID and whether it registered one.
 func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string, bool, error) {
 	whs, err := a.ListWebhooks(ctx)
@@ -199,7 +199,7 @@ func (a *Adapter) EnsureWebhook(ctx context.Context, callbackURL string) (string
 	return id, true, nil
 }
 
-// removeStaleWebhooks deletes the webhooks of whs to WebhookPath, on any host,
+// removeStaleWebhooks deletes the webhooks of whs to domain.SharkfinWebhookPath, on any host,
 // except keepID. Deliveries to an address Flow no longer answers on keep
 // failing and degrade Sharkfin's notifications. A webhook that can't be deleted
 // is only logged: the next start tries again.
@@ -209,7 +209,7 @@ func (a *Adapter) removeStaleWebhooks(ctx context.Context, whs []Webhook, keepID
 	}
 	for _, wh := range whs {
 		u, err := url.Parse(wh.URL)
-		if err != nil || u.Path != WebhookPath || wh.ID == "" || wh.ID == keepID {
+		if err != nil || u.Path != domain.SharkfinWebhookPath || wh.ID == "" || wh.ID == keepID {
 			continue
 		}
 		// Without user info and query, which may hold credentials.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/infra/webhook"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
@@ -411,7 +412,7 @@ func TestWebhookTarget(t *testing.T) {
 		t.Fatalf("webhook target without a secret: %v", err)
 	}
 
-	e := newEnv(t, schedules.Config{WebhookSigner: verifier})
+	e := newEnv(t, schedules.Config{Webhooks: webhook.New(verifier)})
 	ctx := context.Background()
 	sc := &domain.Schedule{Name: "hook", Target: srv.URL, Interval: time.Minute, Enabled: true, Prompt: "p",
 		Payload: json.RawMessage(`{"x":"y"}`)}

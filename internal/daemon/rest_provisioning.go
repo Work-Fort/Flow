@@ -14,35 +14,15 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
-	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 )
 
 // newProvisioningEngine returns the engine that sets up projects. Each service
 // is called as Flow itself; one that isn't configured is unavailable in plans.
-func newProvisioningEngine(cfg ServerConfig, hive svcclient.Config, authz *AuthzService, part provisioning.FlowPart, hub *notifications.Hub) *provisioning.Engine {
-	callers := provisioning.HTTPCaller{}
-	for name, c := range map[string]svcclient.Config{
-		provisioning.ServiceHive:    hive,
-		provisioning.ServiceCombine: cfg.CombineAPI,
-		provisioning.ServiceSharkfin: {
-			BaseURL: cfg.Sharkfin.BaseURL, Token: cfg.Sharkfin.APIKey, ClientCert: cfg.Sharkfin.ClientCertFile, ClientKey: cfg.Sharkfin.ClientKeyFile, CACert: cfg.Sharkfin.CACertFile,
-		},
-	} {
-		if c.BaseURL == "" {
-			continue
-		}
-		c.Name = name
-		client, err := svcclient.New(c)
-		if err != nil {
-			log.Warn("project setup can't use a service", "service", name, "err", err)
-			continue
-		}
-		callers[name] = client
-	}
+func newProvisioningEngine(cfg ServerConfig, authz *AuthzService, part provisioning.FlowPart, hub *notifications.Hub) *provisioning.Engine {
 	return provisioning.New(provisioning.Config{
-		Store: cfg.Store, Services: callers, Flow: part, Authorize: authz.AuthorizeProvisioningActor, NewID: NewID,
+		Store: cfg.Store, Services: cfg.Provisioning, Flow: part, Authorize: authz.AuthorizeProvisioningActor, NewID: NewID,
 		CheckBoard: func(ctx context.Context, id string) error {
 			_, err := cfg.Store.GetTemplate(ctx, templateIDOf(ctx, cfg.Store, id))
 			return err

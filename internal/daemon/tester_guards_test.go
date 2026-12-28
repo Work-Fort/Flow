@@ -129,7 +129,7 @@ func TestExternalCallersCannotCopySharkfinAttachments(t *testing.T) {
 	mux, _, _, _, _, err := buildMux(ServerConfig{
 		Store: e.store, Health: NewHealthService(),
 		Policy:   mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["work_item:write", "work_item:read"]}]}`),
-		Sharkfin: sharkfininfra.Config{BaseURL: newTestServer(t, e.sf), APIKey: "sfk_test"},
+		Sharkfin: sharkfininfra.New(newTestServer(t, e.sf), "sfk_test"),
 		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
 	})
 	if err != nil {

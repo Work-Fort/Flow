@@ -539,24 +539,15 @@ func run() error {
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
 
-		CombineAPI: combineAPI(localSettings),
-
 		OIDCIssuer:         mainIssuer,
 		ExternalNamespaces: externalNamespaces,
 		ExternalIssuers:    externalIssuers,
 		ServicePrincipals:  splitList(viper.GetString("service-principals")),
 
-		MTLSConfig:    mtlsCfg,
-		Policy:        policyManager,
-		RequirePolicy: viper.GetBool("require-policy"),
-		ServiceToken:  serviceToken,
-		PylonURL:      pylonURL,
-		Pylon:         pylonCfg,
-		FortID:        viperTrimmed("fort-id"),
-		PylonServices: flowDaemon.PylonServices{
-			Hive:     hiveSvcName,
-			Sharkfin: sharkfinSvcName,
-		},
+		MTLSConfig:              mtlsCfg,
+		Policy:                  policyManager,
+		RequirePolicy:           viper.GetBool("require-policy"),
+		FortID:                  viperTrimmed("fort-id"),
 		WebhookBaseURL:          webhookBaseURL,
 		Health:                  health,
 		Store:                   activeStore,
@@ -585,7 +576,12 @@ func run() error {
 	if err := injectWorkerRuntime(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
-	if err := injectHive(&serverCfg, serviceToken); err != nil {
+	services := peers{
+		serviceToken: serviceToken,
+		pylonURL:     pylonURL, pylon: pylonCfg, pylonHive: hiveSvcName, pylonSharkfin: sharkfinSvcName,
+		combine: combineAPI(localSettings),
+	}
+	if services.hive, err = serviceClientConfig("hive", serviceToken); err != nil {
 		return err
 	}
 	if err := injectRouting(&serverCfg, serviceToken, localSettings); err != nil {
@@ -594,7 +590,7 @@ func run() error {
 	if err := injectAutoSwitch(&serverCfg, serviceToken); err != nil {
 		return err
 	}
-	if err := injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
+	if services.wakeViaPylon, err = injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
 
@@ -615,7 +611,7 @@ func run() error {
 	}
 	serverCfg.HoldConfirmWindow = viper.GetDuration("hold-confirm-window")
 	serverCfg.HoldStopPoll = viper.GetDuration("hold-stop-poll")
-	if serverCfg.Sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
+	if services.sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
 		return err
 	}
 	if _, _, ok := seededConnection(localSettings, "sharkfin"); ok {
@@ -629,6 +625,9 @@ func run() error {
 			return fmt.Errorf("--metrics-listen: %w", err)
 		}
 		defer metricsLn.Close()
+	}
+	if err := services.connect(&serverCfg); err != nil {
+		return err
 	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)
 	if err != nil {

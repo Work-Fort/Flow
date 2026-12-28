@@ -11,7 +11,6 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
 	"github.com/Work-Fort/Flow/internal/domain"
-	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/schedules"
 )
 
@@ -27,7 +26,7 @@ type AutoSwitchConfig struct {
 }
 
 // startAutoSwitch runs the auto switch in the background when it is on.
-func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat *sharkfininfra.Adapter, held func(context.Context, string) bool, onReset func(context.Context, []domain.PoolReset)) {
+func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.ChatProvider, held func(context.Context, string) bool, onReset func(context.Context, []domain.PoolReset)) {
 	a := cfg.AutoSwitch
 	if a.Mode == "" || a.Mode == autoswitch.ModeOff || cfg.BackgroundCtx == nil || cfg.Store == nil {
 		return
@@ -70,7 +69,7 @@ func (w wakeQueue) Wake(ctx context.Context, agentID, name, prompt string) error
 	return err
 }
 
-type chatPoster struct{ c *sharkfininfra.Adapter }
+type chatPoster struct{ c domain.ChatProvider }
 
 func (p chatPoster) Post(ctx context.Context, channel, content string) error {
 	_, err := p.c.PostMessage(ctx, channel, content, nil)

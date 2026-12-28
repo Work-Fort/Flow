@@ -232,7 +232,7 @@ func newGateEnv(t *testing.T, open func(t *testing.T) domain.Store, subject *dom
 func (e *gateEnv) restart() {
 	forges := domain.NewForgeRegistry()
 	forges.Register(e.combine)
-	e.svc = workflow.New(e.store, nil).WithNexus(e.nexus, "wh").WithForges(forges).WithGateSubjectResolver(combine.BundleReleaseKind, e.combine)
+	e.svc = workflow.New(e.store, nil).WithNexus(e.nexus, "wh").WithForges(forges).WithGateSubjectResolver(domain.GateKindBundleRelease, e.combine)
 }
 
 func (e *gateEnv) must(err error) {
@@ -322,7 +322,7 @@ func (e *gateEnv) refused(id, tr, from string, want error, why string) {
 }
 
 func bundleSubject() *domain.GateSubjectConfig {
-	return &domain.GateSubjectConfig{Kind: combine.BundleReleaseKind, Params: map[string]string{
+	return &domain.GateSubjectConfig{Kind: domain.GateKindBundleRelease, Params: map[string]string{
 		"project_id": "{{field.project}}", "app_id": "{{field.app}}", "channel": "{{field.channel}}"}}
 }
 

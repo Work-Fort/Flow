@@ -135,7 +135,7 @@ func newMediaEnv(t *testing.T) *mediaEnv {
 	signer.WithClock(e.clock)
 	main, _, _, err := NewServers(ServerConfig{
 		Store: store, Health: NewHealthService(),
-		Sharkfin: sharkfininfra.Config{BaseURL: sfSrv, APIKey: "sfk_test"},
+		Sharkfin: sharkfininfra.New(sfSrv, "sfk_test"),
 		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
 	})
 	if err != nil {

@@ -2,12 +2,10 @@
 package schedules
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/liveness"
-	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
 
 // Defaults of Config.
@@ -39,6 +36,12 @@ const (
 type Store interface {
 	domain.ScheduleStore
 	domain.AuditEventStore
+}
+
+// WebhookDeliverer signs body and sends it to target as the Standard Webhook
+// id. Any answer but a success is an error.
+type WebhookDeliverer interface {
+	DeliverWebhook(ctx context.Context, target, id string, at time.Time, body []byte) error
 }
 
 // Config configures a Service. Only Store is required.
@@ -60,10 +63,9 @@ type Config struct {
 	TickInterval time.Duration
 	// PurgeInterval is how often old wakes are deleted (default 1m).
 	PurgeInterval time.Duration
-	// WebhookSigner signs the schedule.fired webhooks sent to http(s)
-	// targets. Without it, schedules cannot have such targets.
-	WebhookSigner *stdwebhook.Verifier
-	HTTPClient    *http.Client
+	// Webhooks delivers the schedule.fired webhooks of http(s) targets.
+	// Without it, schedules cannot have such targets.
+	Webhooks WebhookDeliverer
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Items lets schedules create work items and be bound to one; nil
@@ -100,9 +102,6 @@ func New(cfg Config) *Service {
 	}
 	if cfg.PurgeInterval <= 0 {
 		cfg.PurgeInterval = DefaultPurgeInterval
-	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: deliveryTimeout}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -148,7 +147,7 @@ func (s *Service) check(ctx context.Context, sc *domain.Schedule) error {
 		if err != nil || u.Host == "" {
 			return fmt.Errorf("%w: target is not a valid URL", domain.ErrValidation)
 		}
-		if s.cfg.WebhookSigner == nil {
+		if s.cfg.Webhooks == nil {
 			return fmt.Errorf("%w: http(s) targets need a schedule webhook secret (--schedule-webhook-secret-file)", domain.ErrValidation)
 		}
 	}
@@ -453,8 +452,7 @@ func mustStruct(raw json.RawMessage) *structpb.Struct {
 
 // deliver sends the signed schedule.fired webhook of sc in the background.
 func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time.Time) {
-	signer := s.cfg.WebhookSigner
-	if signer == nil {
+	if s.cfg.Webhooks == nil {
 		return
 	}
 	body, err := wire.MarshalStandardWebhook(EventScheduleFired, firedAt, ScheduleFiredEvent(sc, firedAt, 1))
@@ -468,7 +466,7 @@ func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time
 		defer s.deliverWG.Done()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryTimeout)
 		defer cancel()
-		if err := s.post(ctx, signer, target, body, time.Now()); err != nil {
+		if err := s.cfg.Webhooks.DeliverWebhook(ctx, target, newID("msg"), time.Now(), body); err != nil {
 			s.cfg.Metrics.NotificationFailed(domain.NotifyWebhook)
 			log.Warn("schedules: webhook delivery failed", "schedule", schedID, "err", err)
 			payload, _ := json.Marshal(map[string]string{"schedule_id": schedID, "error": err.Error()})
@@ -481,24 +479,3 @@ func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time
 
 // WaitDeliveries waits for the webhook deliveries under way.
 func (s *Service) WaitDeliveries() { s.deliverWG.Wait() }
-
-func (s *Service) post(ctx context.Context, signer *stdwebhook.Verifier, target string, body []byte, at time.Time) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	id := newID("msg")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(stdwebhook.HeaderID, id)
-	req.Header.Set(stdwebhook.HeaderTimestamp, fmt.Sprint(at.Unix()))
-	req.Header.Set(stdwebhook.HeaderSignature, signer.Sign(id, at, body))
-	resp, err := s.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("target answered %s", resp.Status)
-	}
-	return nil
-}
