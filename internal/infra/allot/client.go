@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package allot implements domain.QuotaSelector against Allot's REST API.
+// Package allot implements domain.QuotaSelector and domain.QuotaLimitReporter
+// against the REST API of Allot, now Supply Depot.
 package allot
 
 import (

@@ -41,6 +41,8 @@ type workerWatch struct {
 
 	event        *domain.WorkerEvent // exited or reaped, as reported by the runtime
 	missingSince time.Time           // when the VM was first found gone
+
+	limitReported bool // the quota service was told that its account ran out
 }
 
 // watch returns the watch of a worker generation, replacing that of an older
@@ -77,6 +79,17 @@ func (w *workerState) knownEvent(itemID, spawnID string) *domain.WorkerEvent {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.watch(itemID, spawnID).event
+}
+
+// firstLimitReport reports whether the used-up account of a worker generation
+// has not been reported yet, and marks it as reported.
+func (w *workerState) firstLimitReport(itemID, spawnID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wt := w.watch(itemID, spawnID)
+	first := !wt.limitReported
+	wt.limitReported = true
+	return first
 }
 
 // savedTail returns the log tail saved with the last heartbeat, if any.

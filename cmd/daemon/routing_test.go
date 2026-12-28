@@ -27,12 +27,12 @@ func TestInjectRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cfg.WorkerDefaults.Routing
-	if r == nil || r.Resolver == nil || r.Images == nil || r.Selector != nil {
+	if r == nil || r.Resolver == nil || r.Images == nil || r.Selector != nil || r.Limits != nil {
 		t.Fatalf("routing = %+v", r)
 	}
 
 	viper.Set("allot-url", "https://allot.example")
-	if err := injectRouting(&cfg, "svc", nil); err != nil || cfg.WorkerDefaults.Routing.Selector == nil {
+	if err := injectRouting(&cfg, "svc", nil); err != nil || cfg.WorkerDefaults.Routing.Selector == nil || cfg.WorkerDefaults.Routing.Limits == nil {
 		t.Fatalf("with --allot-url: %+v, %v", cfg.WorkerDefaults.Routing, err)
 	}
 

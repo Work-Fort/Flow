@@ -65,6 +65,9 @@ type RoutingDefaults struct {
 	// Selector picks a candidate with quota (Allot). Without it, or when it
 	// fails, Flow takes Hive's first candidate ("fail open").
 	Selector domain.QuotaSelector
+	// Limits is told of accounts that ran out of quota (Supply Depot). Optional:
+	// Flow's own cooldown does not depend on it.
+	Limits domain.QuotaLimitReporter
 	// Images picks the image of the chosen candidate's runtime (Hive). Without
 	// it workers use their usual image.
 	Images RuntimeImageResolver
@@ -626,6 +629,8 @@ type spawnedRoute struct {
 	CandidateID string `json:"candidate_id"`
 	Provider    string `json:"provider"`
 	Account     string `json:"account"`
+	Model       string `json:"model"`
+	WorkerRunID string `json:"worker_run_id"`
 	// Excluded are the candidates that ran out of quota, without those that
 	// ExcludedReasons gives another reason for.
 	Excluded        []string          `json:"excluded_candidates"`
@@ -791,6 +796,7 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 	rec := s.putTeardown(ctx, item, cmp.Or(route.Node, cfg.NodeURL), true)
 	p.ExhaustedCandidate = route.CandidateID
 	s.recordWorkerDeath(ctx, inst, typ, p)
+	s.reportLimit(ctx, item, p, route)
 	log.Warn("worker's account used up its quota; failing over", "work_item", item.ID, "candidate", route.CandidateID, "excluded", len(excluded), "waits", cause != nil)
 	s.spawnQueued(ctx, inst, q, "", cause)
 	if cause == nil {

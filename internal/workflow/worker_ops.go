@@ -1033,6 +1033,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	// VM and clones; then record the death, which is the dedup marker.
 	rec := s.putTeardown(ctx, item, cfg.NodeURL, false)
 	s.recordWorkerDeath(ctx, inst, typ, p)
+	if limitReached {
+		s.reportLimit(ctx, item, p, route)
+	}
 	var exitCode any
 	if p.ExitCode != nil {
 		exitCode = *p.ExitCode

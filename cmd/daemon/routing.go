@@ -50,7 +50,7 @@ func addRoutingFlags(flags *pflag.FlagSet) {
 	flags.String("hive-client-cert", "", "Path to TLS client certificate PEM for Hive mTLS")
 	flags.String("hive-client-key", "", "Path to TLS client private key PEM for Hive mTLS")
 	flags.String("hive-ca-cert", "", "Path to PEM CA bundle for verifying Hive")
-	flags.String("allot-url", "", "Allot base URL for quota-aware candidate selection (POST /v1/select); without it workers take Hive's first candidate; also defaults ALLOT_HUB_URL in worker VM env (overridable via runtime.env)")
+	flags.String("allot-url", "", "Allot base URL for quota-aware candidate selection (POST /v1/select) and reports of used-up accounts (POST /v1/ingest); without it workers take Hive's first candidate; also defaults ALLOT_HUB_URL in worker VM env (overridable via runtime.env)")
 	flags.String("allot-token-file", "", "Path to file containing the Allot API key (or set FLOW_ALLOT_TOKEN)")
 	flags.String("allot-client-cert", "", "Path to TLS client certificate PEM for Allot mTLS")
 	flags.String("allot-client-key", "", "Path to TLS client private key PEM for Allot mTLS")
@@ -240,9 +240,11 @@ func injectRouting(cfg *flowDaemon.ServerConfig, serviceToken string, stored *do
 	routing := &workflow.RoutingDefaults{Resolver: resolver, Images: images, Teams: teams}
 
 	if allotCfg.BaseURL != "" {
-		if routing.Selector, err = allotinfra.New(allotCfg); err != nil {
+		allot, err := allotinfra.New(allotCfg)
+		if err != nil {
 			return fmt.Errorf("init allot client: %w", err)
 		}
+		routing.Selector, routing.Limits = allot, allot
 	}
 	cfg.WorkerDefaults.Routing = routing
 	if cfg.Workers == nil {

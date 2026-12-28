@@ -187,6 +187,28 @@ type QuotaSelector interface {
 	Select(ctx context.Context, req QuotaSelectRequest) (*QuotaSelection, error)
 }
 
+// QuotaLimitReport says that a worker used up the quota of its account.
+type QuotaLimitReport struct {
+	Provider string
+	Account  string
+	// Model is empty when Flow does not know it.
+	Model string
+	// At is when the limit was hit, and RetryAt when the account may be tried
+	// again. Reporting the same At again does not extend the limit.
+	At, RetryAt time.Time
+	// Code says how the limit was noticed.
+	Code string
+	// The run that hit the limit. Fields that are not known are empty.
+	TeamID, ProjectID, InstanceID, WorkItemID, WorkerRunID string
+}
+
+// QuotaLimitReporter tells the quota service (Supply Depot, formerly Allot) of
+// a used-up account, so that nothing else starts on it either. An error means
+// that the service did not take the report.
+type QuotaLimitReporter interface {
+	ReportLimit(ctx context.Context, r QuotaLimitReport) error
+}
+
 // Verdict recorded when Flow could not ask Allot and took Hive's first
 // candidate.
 const VerdictFailOpen = "fail_open"
