@@ -83,6 +83,7 @@ func TestEnums(t *testing.T) {
 		{flowv1.PublicationState(0), int32(domain.PublicationStateUnknownOutcome)},
 		{commonv1.MergePolicy(0), int32(domain.MergePolicyUpstreamOnly)},
 		{commonv1.ActingPrincipalKind(0), int32(domain.ActingPrincipalAgent)},
+		{commonv1.FlowActivityBucket(0), int32(domain.ActivityBucketOverHundred)},
 		{commonv1.ProvisioningStepState(0), int32(domain.ForgeOperationWaitingForUser)},
 	} {
 		if n := c.e.Descriptor().Values().Len(); n != int(c.last)+1 {
@@ -113,6 +114,12 @@ func TestEnums(t *testing.T) {
 		name(flowv1.CeremonyErrorCode(domain.CeremonyErrorUnauthorizedOperator)): "CEREMONY_ERROR_CODE_UNAUTHORIZED_OPERATOR",
 		name(flowv1.CeremonyErrorCode(domain.CeremonyErrorDeliveryFailed)):       "CEREMONY_ERROR_CODE_DELIVERY_FAILED",
 		name(flowv1.CeremonyErrorCode(domain.CeremonyErrorUnknownOutcome)):       "CEREMONY_ERROR_CODE_UNKNOWN_OUTCOME",
+
+		name(commonv1.FlowActivityBucket(domain.ActivityBucketZero)):               "FLOW_ACTIVITY_BUCKET_ZERO",
+		name(commonv1.FlowActivityBucket(domain.ActivityBucketOneToFive)):          "FLOW_ACTIVITY_BUCKET_ONE_TO_FIVE",
+		name(commonv1.FlowActivityBucket(domain.ActivityBucketSixToTwenty)):        "FLOW_ACTIVITY_BUCKET_SIX_TO_TWENTY",
+		name(commonv1.FlowActivityBucket(domain.ActivityBucketTwentyOneToHundred)): "FLOW_ACTIVITY_BUCKET_TWENTY_ONE_TO_HUNDRED",
+		name(commonv1.FlowActivityBucket(domain.ActivityBucketOverHundred)):        "FLOW_ACTIVITY_BUCKET_ONE_HUNDRED_ONE_PLUS",
 
 		name(flowv1.PublicationApprovalMode(domain.PublicationApprovalHumanEachChange)): "PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE",
 		name(flowv1.PublicationApprovalMode(domain.PublicationApprovalLeadReviewed)):    "PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED",

@@ -59,6 +59,8 @@ var KnownCapabilities = map[string]struct{}{
 	"forge:merge": {},
 	// Reading the sanitized worker traces kept for model research.
 	CapWorkerTraceRead: {},
+	// Reading how much Flow is used, as ranges (global).
+	CapUsageRead: {},
 	// Agent providers and network settings of local mode (global: they belong
 	// to no project).
 	CapProviderRead:   {},
@@ -146,6 +148,10 @@ const (
 // CapWorkerTraceRead allows reading worker traces (GET /v1/items/{id}/traces).
 // Every read is audited. Without an active policy nobody may read them.
 const CapWorkerTraceRead = "worker_trace:read"
+
+// CapUsageRead allows reading how much the whole of Flow is used, as ranges (GET
+// /v1/usage/activity), and nothing else. Without an active policy nobody may.
+const CapUsageRead = "usage:read"
 
 // CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
 // (POST /v1/runtime/agents/{id}/start and /stop, local mode only).
