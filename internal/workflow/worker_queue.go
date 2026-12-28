@@ -228,6 +228,7 @@ func (s *Service) recordSpawnQueued(ctx context.Context, inst *domain.WorkflowIn
 	payload := map[string]any{"work_item_id": q.WorkItemID, "transition_id": transitionID}
 	if cause != nil {
 		payload["error"] = q.LastError
+		addRolledBackClones(payload, "", cause)
 	}
 	if q.WaitingFor == domain.SpawnWaitRuntime {
 		payload["runtime_down_since"] = s.workers.now().UTC() // see runtimeDownSince

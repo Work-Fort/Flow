@@ -42,6 +42,18 @@ func newStatefulNexus(hold string) *statefulNexus {
 		held: make(chan struct{}), release: make(chan struct{})}
 }
 
+// serveSourceDrive answers the lookup of a repository's drive, which every fake
+// Nexus has. A worker's own drives (wrk-, sec-) are left to the fake.
+func serveSourceDrive(w http.ResponseWriter, r *http.Request) bool {
+	ref, ok := strings.CutPrefix(r.URL.Path, "/v1/drives/")
+	if !ok || r.Method != http.MethodGet || strings.HasPrefix(ref, "wrk-") || strings.HasPrefix(ref, "sec-") {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": "id-" + ref, "name": ref})
+	return true
+}
+
 // vmName maps a VM ID ("id-<name>") or name to its name.
 func vmName(ref string) string { return strings.TrimPrefix(ref, "id-") }
 
@@ -57,6 +69,9 @@ func (n *statefulNexus) wait(stage string) {
 }
 
 func (n *statefulNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if serveSourceDrive(w, r) {
+		return
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	path := r.URL.Path

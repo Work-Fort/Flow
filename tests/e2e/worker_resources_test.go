@@ -267,7 +267,7 @@ func TestWorkerResources_Starts(t *testing.T) {
 
 	// With the setting off, the same drives that were refused are used.
 	expect(t, e.c, http.StatusOK, "PATCH", "/v1/instances/"+beta, map[string]any{"integration_configs": runtimeConfigs(map[string]any{"keep_resources_in_scope": false})}, nil)
-	if got := e.starts(t, beta, "alpha"); !slices.Equal(got, []string{"alpha-state", "alpha-secrets"}) {
+	if got := e.starts(t, beta, "alpha"); !slices.Equal(got, []string{"alpha-state", "id-alpha-secrets"}) {
 		t.Errorf("setting off: cloned %v", got)
 	}
 	if n := auditCount(t, e.c, "worker_resource_scope_changed", beta); n != 1 {

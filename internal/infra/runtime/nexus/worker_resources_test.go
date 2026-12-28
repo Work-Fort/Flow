@@ -48,7 +48,7 @@ func TestWorker_ResourceLimits(t *testing.T) {
 		cloned       []string
 	}{
 		{name: "no limits", change: func(s *domain.WorkerSpec) { s.SecretsDrive = "pylon-secrets"; s.Shares = []string{"media"} },
-			cloned: []string{"flow-state", "pylon-secrets"}},
+			cloned: []string{"flow-state", "d_pylon-secrets"}},
 		{name: "allowed by name", limits: flowDrives, cloned: []string{"d_flow-state", "d_flow-secrets"}},
 		{name: "allowed by id", limits: flowDrives, change: func(s *domain.WorkerSpec) { s.MasterDrive, s.SecretsDrive = "d_flow-state", "d_flow-secrets" },
 			cloned: []string{"d_flow-state", "d_flow-secrets"}},
@@ -82,8 +82,8 @@ func TestWorker_ResourceLimits(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.limits == "" && len(n.lookups) != 0 {
-					t.Errorf("drives looked up without limits: %v", n.lookups)
+				if tc.limits == "" && slices.Contains(n.lookups, "flow-state") {
+					t.Errorf("looked up %v without limits, want no lookup of the master drive", n.lookups)
 				}
 				return
 			}

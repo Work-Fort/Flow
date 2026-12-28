@@ -22,10 +22,11 @@ import (
 
 // Compile-time checks: Driver implements the ephemeral worker ports.
 var (
-	_ domain.WorkerLauncher      = (*Driver)(nil)
-	_ domain.WorkerDriveResolver = (*Driver)(nil)
-	_ domain.WorkerStopper       = (*Driver)(nil)
-	_ domain.WorkerReleaser      = (*Driver)(nil)
+	_ domain.WorkerLauncher        = (*Driver)(nil)
+	_ domain.WorkerDriveResolver   = (*Driver)(nil)
+	_ domain.WorkerStopper         = (*Driver)(nil)
+	_ domain.WorkerReleaser        = (*Driver)(nil)
+	_ domain.WorkerCleanupReporter = (*Driver)(nil)
 )
 
 // workerNames returns the deterministic Nexus names for a work item's worker
@@ -55,6 +56,7 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 
 type driveInfo struct {
 	ID, Name, MountPath string
+	NodeID              string // empty if Nexus did not say
 }
 
 // lookupDrive finds a drive on a node by name or ID.
@@ -66,7 +68,7 @@ func (d *Driver) lookupDrive(ctx context.Context, node, ref string) (driveInfo, 
 	if drive.GetId() == "" || drive.GetName() == "" {
 		return driveInfo{}, fmt.Errorf("look up drive %q: nexus returned no id or name", ref)
 	}
-	return driveInfo{ID: drive.GetId(), Name: drive.GetName(), MountPath: drive.GetMountPath()}, nil
+	return driveInfo{ID: drive.GetId(), Name: drive.GetName(), MountPath: drive.GetMountPath(), NodeID: drive.GetNodeId()}, nil
 }
 
 // WorkerDriveName implements domain.WorkerDriveResolver.
@@ -110,6 +112,25 @@ func (d *Driver) cloneSource(ctx context.Context, node string, resources *domain
 	return drive.ID, nil
 }
 
+// secretsSource resolves the secrets drive ref on node, always to the exact drive,
+// so that the clone's source is known. Any doubt about which drive that is
+// refuses the start.
+func (d *Driver) secretsSource(ctx context.Context, node string, resources *domain.WorkerResources, ref string) (driveInfo, error) {
+	drive, err := d.lookupDrive(ctx, node, ref)
+	if err != nil {
+		return driveInfo{}, err
+	}
+	if !resources.Unlimited() {
+		if err := resources.CheckDrive(drive.Name, ref); err != nil {
+			return driveInfo{}, err
+		}
+	}
+	if ref != drive.ID && ref != drive.Name {
+		return driveInfo{}, fmt.Errorf("look up drive %q: nexus answered with another drive, %s (%s): %w", ref, drive.Name, drive.ID, domain.ErrValidation)
+	}
+	return drive, nil
+}
+
 // SpawnWorker boots worker-<work item> on a Nexus node: it clones the warm
 // MasterDrive and the SecretsDrive into private per-item drives, creates the
 // VM (untagged, so the reaper may collect it), attaches both clones (secrets
@@ -127,7 +148,24 @@ func (d *Driver) cloneSource(ctx context.Context, node string, resources *domain
 // fails with ErrRuntimeUnavailable while that node does not answer, and with
 // ErrWorkspaceLost, before anything is created, if the drive is gone. A failed
 // start never removes a kept drive.
+//
+// A failed start that had cloned the secrets drive returns a
+// *domain.WorkerSpawnError, which tells whether each clone is gone.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
+	var rolledBack []domain.SecretsClone
+	h, err := d.spawnWorker(ctx, spec, &rolledBack)
+	if err != nil {
+		if len(rolledBack) > 0 {
+			err = &domain.WorkerSpawnError{Clones: rolledBack, Err: err}
+		}
+		return domain.WorkerHandle{}, err
+	}
+	h.RolledBackClones = rolledBack
+	return h, nil
+}
+
+// spawnWorker is SpawnWorker. It adds the secrets clones of failed tries to rolledBack.
+func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolledBack *[]domain.SecretsClone) (domain.WorkerHandle, error) {
 	if strings.TrimSpace(spec.WorkItemID) == "" {
 		return domain.WorkerHandle{}, fmt.Errorf("worker spec missing work item id: %w", domain.ErrValidation)
 	}
@@ -171,7 +209,11 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 			d.recordVMNode(vm.GetId(), node)
 			d.recordWorker(spec.WorkItemID, vmName, vm.GetId())
 			d.setMaybeRunning(spec.WorkItemID, "")
-			return domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName,
+			clone, err := d.lookupDrive(ctx, node, secName)
+			if err != nil {
+				log.Warn("ID of the running worker's secrets clone unknown", "work_item", spec.WorkItemID, "node", node, "drive", secName, "err", err)
+			}
+			return domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName, SecretsCloneDriveID: clone.ID,
 				WorkerRoot: domain.WorkerRoot{AllowRoot: vm.GetAllowRoot(), AllowRootReason: vm.GetAllowRootReason()}}, nil
 		}
 		break
@@ -205,7 +247,7 @@ func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domai
 	unreachable := false
 	var full []string
 	for _, node := range candidates {
-		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName, kept)
+		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName, kept, rolledBack)
 		if err == nil {
 			return h, nil
 		}
@@ -297,8 +339,9 @@ func (d *Driver) keptDrive(ctx context.Context, candidates []string, spec domain
 }
 
 // spawnOn creates and starts the worker on node, with the drive kept as its work
-// drive if that is set.
-func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpec, image, vmName, workName, secName string, kept *driveInfo) (domain.WorkerHandle, error) {
+// drive if that is set. If it fails after cloning the secrets drive, it adds the
+// clone to rolledBack.
+func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpec, image, vmName, workName, secName string, kept *driveInfo, rolledBack *[]domain.SecretsClone) (domain.WorkerHandle, error) {
 	type cloneBody struct {
 		SourceVolumeRef string `json:"source_volume_ref"`
 		Name            string `json:"name"`
@@ -308,15 +351,30 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	if err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("master drive: %w", err)
 	}
-	secretsSource, err := d.cloneSource(ctx, node, spec.Resources, spec.SecretsDrive)
+	secretsSource, err := d.secretsSource(ctx, node, spec.Resources, spec.SecretsDrive)
 	if err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("secrets drive: %w", err)
 	}
 	var created []string // cleanup paths, newest last
+	secPath := "/v1/drives/" + secName
+	clone := domain.SecretsClone{SourceDriveID: secretsSource.ID, Drive: secName, Node: node}
 	rollback := func(origErr error) error {
 		for i := len(created) - 1; i >= 0; i-- {
-			if delErr := d.deleteOn(context.Background(), node, created[i]); delErr != nil && !errors.Is(delErr, domain.ErrNotFound) {
+			delErr := d.deleteOn(context.Background(), node, created[i])
+			gone := delErr == nil || errors.Is(delErr, domain.ErrNotFound)
+			if !gone {
 				origErr = fmt.Errorf("%w (cleanup of %s also failed: %v)", origErr, created[i], delErr)
+			}
+			if created[i] != secPath {
+				continue
+			}
+			clone.Deleted = gone
+			*rolledBack = append(*rolledBack, clone)
+			fields := []any{"work_item", spec.WorkItemID, "node", node, "source_id", clone.SourceDriveID, "drive", secName, "drive_id", clone.DriveID, "vm_id", clone.VMID}
+			if gone {
+				log.Info("secrets clone of a failed worker start deleted", fields...)
+			} else {
+				log.Error("secrets clone of a failed worker start not deleted; it may still exist", append(fields, "err", delErr)...)
 			}
 		}
 		return origErr
@@ -333,10 +391,20 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	}
 
 	var sec nexusv1.Drive
-	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: secretsSource, Name: secName}, &sec); err != nil {
+	if err := d.postJSONOn(ctx, node, "/v1/drives/clone", cloneBody{SourceVolumeRef: secretsSource.ID, Name: secName}, &sec); err != nil {
+		if statusCode(err) == 0 { // no answer, or none that can be read: it may exist
+			created = append(created, secPath)
+		}
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: %w", spec.SecretsDrive, err))
 	}
-	created = append(created, "/v1/drives/"+secName)
+	created = append(created, secPath)
+	clone.DriveID = sec.GetId()
+	if clone.DriveID == "" {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: nexus returned no id", spec.SecretsDrive))
+	}
+	if from, to := secretsSource.NodeID, sec.GetNodeId(); from != "" && to != "" && from != to {
+		return domain.WorkerHandle{}, rollback(fmt.Errorf("clone secrets drive %s: the clone is on another node than its source: %w", spec.SecretsDrive, domain.ErrValidation))
+	}
 
 	createBody := struct {
 		Name      string            `json:"name"`
@@ -370,6 +438,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	// Rollback runs newest-first, so the (never-started) VM is deleted
 	// before the clones; deleting a stopped VM detaches its drives.
 	created = append(created, "/v1/vms/"+vmName)
+	clone.VMName, clone.VMID = vmName, vm.GetId()
 
 	type attachBody struct {
 		VMID     string `json:"vm_id"`
@@ -398,7 +467,8 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	d.recordWorker(spec.WorkItemID, vmName, vm.GetId())
 	d.recordDriveNode(work.GetId(), node)
 	d.recordDriveNode(sec.GetId(), node)
-	h := domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName, WorkerRoot: spec.WorkerRoot}
+	h := domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName,
+		SecretsSourceDriveID: secretsSource.ID, SecretsCloneDriveID: sec.GetId(), WorkerRoot: spec.WorkerRoot}
 	if len(spec.RemoteDevices) > 0 {
 		h.RemoteDevices = d.vmDeviceLeases(ctx, node, vm.GetId(), spec.RemoteDevices)
 	}
@@ -496,32 +566,51 @@ func (d *Driver) StopWorker(ctx context.Context, workItemID, nodeURL string, gra
 // drive clones. With nodeURL empty every configured node is swept. Missing
 // resources are not errors, so teardown is safe to repeat.
 func (d *Driver) TeardownWorker(ctx context.Context, workItemID, nodeURL string) error {
-	return d.removeWorker(ctx, workItemID, nodeURL, false)
+	_, err := d.RemoveWorker(ctx, workItemID, nodeURL, false)
+	return err
 }
 
 // ReleaseWorker is TeardownWorker without deleting the work drive, for a later
 // SpawnWorker with KeepWorkspace.
 func (d *Driver) ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error {
-	return d.removeWorker(ctx, workItemID, nodeURL, true)
+	_, err := d.RemoveWorker(ctx, workItemID, nodeURL, true)
+	return err
 }
 
-func (d *Driver) removeWorker(ctx context.Context, workItemID, nodeURL string, keepWork bool) error {
+// RemoveWorker implements domain.WorkerCleanupReporter. The clone counts as
+// deleted only if every node that may have it confirmed that.
+func (d *Driver) RemoveWorker(ctx context.Context, workItemID, nodeURL string, keepWorkspace bool) (*domain.SecretsClone, error) {
 	if strings.TrimSpace(workItemID) == "" {
-		return fmt.Errorf("teardown missing work item id: %w", domain.ErrValidation)
+		return nil, fmt.Errorf("teardown missing work item id: %w", domain.ErrValidation)
 	}
+	_, _, secName := workerNames(workItemID)
+	clone := &domain.SecretsClone{Drive: secName, Node: strings.TrimSpace(nodeURL)}
 	candidates, err := d.workerCandidates(nodeURL)
 	if err != nil {
-		return err
+		return clone, err // it may be left on a node that was taken out of the configuration
 	}
-	if err := d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWork}); err != nil {
+	if len(candidates) == 1 {
+		clone.Node = candidates[0]
+	}
+	if err := d.teardownOn(ctx, candidates, workItemID, teardownOptions{strict: true, keepWork: keepWorkspace, clone: clone}); err != nil {
 		var te transportError
 		if errors.As(err, &te) {
 			err = fmt.Errorf("%w: %w", err, domain.ErrRuntimeUnavailable)
 		}
-		return err
+		return clone, err
 	}
 	d.setMaybeRunning(workItemID, "")
-	return nil
+	return clone, nil
+}
+
+// driveID returns the ID of a drive that is about to be deleted, or "" if it is
+// not known, which does not stop the deletion.
+func (d *Driver) driveID(ctx context.Context, node, name string) string {
+	drive, err := d.lookupDrive(ctx, node, name)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		log.Debug("drive not looked up before its deletion", "node", node, "drive", name, "err", err)
+	}
+	return drive.ID
 }
 
 type teardownOptions struct {
@@ -530,6 +619,8 @@ type teardownOptions struct {
 	strict bool
 	// keepWork leaves the work drive.
 	keepWork bool
+	// clone, if set, gets the outcome for the secrets clone.
+	clone *domain.SecretsClone
 }
 
 // teardownOn removes the worker VM and its clones on each node. Missing
@@ -551,6 +642,7 @@ func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID stri
 		return errors.As(err, &te) || errors.Is(err, domain.ErrRuntimeUnavailable)
 	}
 	var errs []error
+	cloneLeft := false // on a node before
 	for _, node := range nodes {
 		if err := d.stopAndDeleteOn(ctx, node, vmName, workerStop); err != nil && !ignorable(err) {
 			// Still try the drives: Nexus refuses to delete attached ones,
@@ -558,10 +650,30 @@ func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID stri
 			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))
 		}
 		for _, drive := range drives {
-			if err := d.deleteOn(ctx, node, "/v1/drives/"+drive); err != nil && !ignorable(err) {
+			var id string
+			if drive == secName {
+				id = d.driveID(ctx, node, drive)
+			}
+			err := d.deleteOn(ctx, node, "/v1/drives/"+drive)
+			if err != nil && !ignorable(err) {
 				errs = append(errs, fmt.Errorf("%s: delete drive %s: %w", node, drive, err))
 			}
+			if drive != secName {
+				continue
+			}
+			if err == nil {
+				log.Info("secrets clone deleted", "work_item", workItemID, "node", node, "drive", drive, "drive_id", id)
+			}
+			left := err != nil && !errors.Is(err, domain.ErrNotFound)
+			// Of several nodes, one that may still have a clone is reported.
+			if c := opts.clone; c != nil && !cloneLeft && (err == nil || left) {
+				c.Node, c.DriveID = node, id
+			}
+			cloneLeft = cloneLeft || left
 		}
+	}
+	if opts.clone != nil {
+		opts.clone.Deleted = !cloneLeft
 	}
 	return errors.Join(errs...)
 }
