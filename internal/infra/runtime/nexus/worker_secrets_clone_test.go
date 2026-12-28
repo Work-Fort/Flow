@@ -31,12 +31,14 @@ func TestSecretsClone_HandleNamesSourceAndClone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := n.drives[testClone]
+		n.mu.Lock()
+		c, cloned := *n.drives[testClone], slices.Clone(n.cloned)
+		n.mu.Unlock()
 		if h.SecretsSourceDriveID != "d_flow-secrets" || h.SecretsCloneDriveID != c.ID || h.SecretsDrive != testClone || h.Node != n.srv.URL || h.RolledBackClones != nil {
 			t.Errorf("%s: handle = %+v, clone %+v", ref, h, c)
 		}
-		if !slices.Contains(n.cloned, "d_flow-secrets") || c.VMID != h.VMID || !c.ReadOnly {
-			t.Errorf("%s: cloned %v, clone %+v", ref, n.cloned, c)
+		if !slices.Contains(cloned, "d_flow-secrets") || c.VMID != h.VMID || !c.ReadOnly {
+			t.Errorf("%s: cloned %v, clone %+v", ref, cloned, c)
 		}
 		// A worker that runs already does not tell its source.
 		again, err := d.SpawnWorker(context.Background(), spec)
@@ -81,7 +83,7 @@ func TestSecretsClone_FailedStart(t *testing.T) {
 				if c.SourceDriveID != "d_flow-secrets" || c.Drive != testClone || c.DriveID == "" || c.Node == "" || (c.VMID != "") != tc.vm {
 					t.Errorf("clone = %+v", c)
 				}
-				if _, left := n.drives[testClone]; c.Deleted == leak || left != leak {
+				if left := n.hasDrive(testClone); c.Deleted == leak || left != leak {
 					t.Errorf("deleted = %v, still there = %v, want leak %v", c.Deleted, left, leak)
 				}
 				if leak != strings.Contains(err.Error(), "cleanup of /v1/drives/"+testClone+" also failed") {
@@ -92,14 +94,19 @@ func TestSecretsClone_FailedStart(t *testing.T) {
 	}
 }
 
+// hasDrive reports whether the drive exists. It takes n.mu, because a request
+// may still be served in another goroutine.
+func (n *statefulNexus) hasDrive(name string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.drives[name] != nil
+}
+
 // failAfterClone serves n, but refuses to delete the secrets clone once it exists.
 func failAfterClone(t *testing.T, n *statefulNexus) string {
 	t.Helper()
 	return proxyNexus(t, func(w http.ResponseWriter, r *http.Request) {
-		n.mu.Lock()
-		exists := n.drives[testClone] != nil
-		n.mu.Unlock()
-		if exists && r.Method+" "+r.URL.Path == delClone {
+		if n.hasDrive(testClone) && r.Method+" "+r.URL.Path == delClone {
 			http.Error(w, "busy", http.StatusInternalServerError)
 			return
 		}
@@ -124,7 +131,7 @@ func TestSecretsClone_LostCloneAnswer(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		n.serve(rec, r)
-		if n.drives[testClone] != nil {
+		if n.hasDrive(testClone) {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(rec.Code)
@@ -132,6 +139,8 @@ func TestSecretsClone_LostCloneAnswer(t *testing.T) {
 	})
 	_, err := New(Config{BaseURLs: []string{url}}).SpawnWorker(context.Background(), workerSpec(""))
 	var failed *domain.WorkerSpawnError
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if !errors.Is(err, domain.ErrRuntimeUnavailable) || !errors.As(err, &failed) || len(failed.Clones) != 1 || !failed.Clones[0].Deleted || len(n.drives) != 2 {
 		t.Fatalf("err = %v, drives %v", err, n.drives)
 	}
@@ -179,6 +188,8 @@ func TestSecretsClone_UnclearSourceFailsClosed(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(answer.body)
 			})
 			_, err := New(Config{BaseURLs: []string{url}}).SpawnWorker(context.Background(), workerSpec(""))
+			n.mu.Lock()
+			defer n.mu.Unlock()
 			if err == nil || !strings.Contains(err.Error(), "secrets drive") || len(n.cloned) != 0 || len(n.vms) != 0 {
 				t.Fatalf("err = %v, cloned %v, vms %v", err, n.cloned, n.vms)
 			}
@@ -203,7 +214,7 @@ func TestSecretsClone_UnclearCloneFailsClosed(t *testing.T) {
 				rec := httptest.NewRecorder()
 				n.serve(rec, r)
 				w.WriteHeader(rec.Code)
-				if r.URL.Path == "/v1/drives/clone" && n.drives[testClone] != nil {
+				if r.URL.Path == "/v1/drives/clone" && n.hasDrive(testClone) {
 					_ = json.NewEncoder(w).Encode(clone)
 					return
 				}
@@ -211,6 +222,8 @@ func TestSecretsClone_UnclearCloneFailsClosed(t *testing.T) {
 			})
 			_, err := New(Config{BaseURLs: []string{url}}).SpawnWorker(context.Background(), workerSpec(""))
 			var failed *domain.WorkerSpawnError
+			n.mu.Lock()
+			defer n.mu.Unlock()
 			if !errors.As(err, &failed) || !failed.Clones[0].Deleted || len(n.drives) != 2 || n.lastVM != nil {
 				t.Fatalf("err = %v, drives %v, vm %v", err, n.drives, n.lastVM)
 			}
@@ -227,19 +240,25 @@ func TestSecretsClone_RemovalIsReported(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		n.mu.Lock()
 		n.failures = map[string]bool{delClone: true}
+		n.mu.Unlock()
 		want := &domain.SecretsClone{Drive: testClone, DriveID: h.SecretsCloneDriveID, Node: n.srv.URL}
 		if c, err := d.RemoveWorker(ctx, testItem, "", keep); err == nil || !reflect.DeepEqual(c, want) {
 			t.Errorf("keep %v, failed delete: %+v, %v; want %+v", keep, c, err, want)
 		}
+		n.mu.Lock()
 		n.failures = nil
+		n.mu.Unlock()
 		want.Deleted = true
 		if c, err := d.RemoveWorker(ctx, testItem, "", keep); err != nil || !reflect.DeepEqual(c, want) {
 			t.Errorf("keep %v: %+v, %v; want %+v", keep, c, err, want)
 		}
+		n.mu.Lock()
 		if _, left := n.drives["wrk-wi-6a4d6f5f"]; left != keep || n.drives[testClone] != nil {
 			t.Errorf("keep %v: drives %v", keep, n.drives)
 		}
+		n.mu.Unlock()
 		// Already gone.
 		if c, err := d.RemoveWorker(ctx, testItem, n.srv.URL, keep); err != nil || !c.Deleted || c.DriveID != "" || c.Node != n.srv.URL {
 			t.Errorf("keep %v, repeated: %+v, %v", keep, c, err)
