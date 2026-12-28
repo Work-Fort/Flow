@@ -141,6 +141,7 @@ type HivePrincipal struct {
 	Principal string `json:"principal"`
 	Username  string `json:"username"`
 	IsLead    bool   `json:"is_lead"`
+	Enabled   bool   `json:"enabled,omitempty"`
 }
 
 // HiveTeam is an entry of GET /v1/directory/teams.

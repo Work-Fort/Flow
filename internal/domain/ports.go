@@ -278,6 +278,7 @@ type Store interface {
 	WorkerTeardownStore
 	WorkerLogStore
 	WorkerRunStore
+	WorkerLeaseStore
 	WorkerTraceStore
 	WorkerSpawnQueueStore
 	PendingWakeStore
@@ -565,9 +566,10 @@ type WorkerSpec struct {
 	// create (FLOW_SPAWN_ATTEMPT_ID).
 	SpawnAttemptID string
 	// BeforeStart, if set, is called by the launcher right before it starts a
-	// worker it created, so before the worker can call Flow. It is not called
-	// for a worker that is running already.
-	BeforeStart func(context.Context)
+	// worker it created, so before the worker can call Flow, with the place of
+	// the worker. It is called again if the start then moves to another node, and
+	// not for a worker that is running already.
+	BeforeStart func(context.Context, WorkerPlacement)
 	// TraceAttemptID is the worker trace attempt of this spawn (empty: none).
 	// Flow sets it; it is never part of the env a config supplies.
 	TraceAttemptID string
@@ -660,9 +662,9 @@ type WorkerSpec struct {
 }
 
 // WillStart calls BeforeStart if it is set.
-func (s WorkerSpec) WillStart(ctx context.Context) {
+func (s WorkerSpec) WillStart(ctx context.Context, at WorkerPlacement) {
 	if s.BeforeStart != nil {
-		s.BeforeStart(ctx)
+		s.BeforeStart(ctx, at)
 	}
 }
 

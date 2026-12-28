@@ -15,7 +15,7 @@ import (
 
 func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
 
-func TestMigration073_NexusJobURL(t *testing.T) {
+func TestMigration074_NexusJobURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")
 	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
 	if err != nil {

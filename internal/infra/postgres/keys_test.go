@@ -15,7 +15,7 @@ import (
 
 func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
 
-func TestMigration073_NexusJobURL(t *testing.T) {
+func TestMigration074_NexusJobURL(t *testing.T) {
 	resetSchema(t, dsn(t))
 	db, err := sql.Open("pgx", dsn(t))
 	if err != nil {

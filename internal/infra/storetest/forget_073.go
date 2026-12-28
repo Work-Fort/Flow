@@ -2,6 +2,4 @@
 package storetest
 
 // forget073 lists the statements that undo migration 073.
-var forget073 = []string{
-	`ALTER TABLE nexus_jobs DROP COLUMN nexus_url`,
-}
+var forget073 = []string{`DROP TABLE worker_leases`}

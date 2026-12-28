@@ -173,7 +173,7 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 }
 
-// RunNexusJobURLMigration checks that migration 073 keeps the jobs from before
+// RunNexusJobURLMigration checks that migration 074 keeps the jobs from before
 // it, at the default Nexus. db is a connection to the database of open, and down
 // runs the down migrations to a version.
 func RunNexusJobURLMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store, down func(version int64) error) {
@@ -185,7 +185,7 @@ func RunNexusJobURLMigration(t *testing.T, db *sql.DB, open func(t *testing.T) d
 	must(t, s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1,
 		WaitStepID: "stp", State: domain.NexusJobDone, NexusURL: "https://broker.example"}))
 
-	must(t, down(72))
+	must(t, down(73))
 	if _, err := db.Exec(`SELECT nexus_url FROM nexus_jobs`); err == nil {
 		t.Fatal("nexus_url is still there after the migration was undone")
 	}

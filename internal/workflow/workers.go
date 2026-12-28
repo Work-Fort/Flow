@@ -420,6 +420,7 @@ func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeard
 	// Not due yet, so the reconciler leaves the first attempt to us.
 	rec.NextRetryAt = time.Now().UTC().Add(teardownRetryDelays[0])
 	err := put(ctx, rec)
+	_ = s.endLeases(ctx, rec.WorkItemID)
 	if err != nil {
 		log.Error("worker teardown not persisted; it will not be retried after a restart", "work_item", rec.WorkItemID, "err", err)
 	}
@@ -589,6 +590,9 @@ func (s *Service) attemptTeardownForStart(ctx context.Context, inst *domain.Work
 // tryTeardown is attemptTeardown. Unless countOutage is set, an attempt that
 // cannot reach the runtime is not recorded.
 func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance, rec *domain.WorkerTeardown, transitionID string, countOutage bool) error {
+	// The stored teardown makes the lease inactive already, unless storing it
+	// failed.
+	_ = s.endLeases(ctx, rec.WorkItemID)
 	remove := s.workers.launcher.TeardownWorker
 	if !rec.KeepWorkspace {
 		if rec.Attempts == 0 {
@@ -631,8 +635,12 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 
 	if err == nil {
 		s.closeTraces(storeCtx, rec.WorkItemID)
-		s.endLostRun(storeCtx, rec.WorkItemID) // normally ended already
-		if derr := s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token); derr != nil {
+		s.endLostRun(storeCtx, rec.WorkItemID)        // normally ended already
+		derr := s.endLeases(storeCtx, rec.WorkItemID) // without the record, only this keeps the lease inactive
+		if derr == nil {
+			derr = s.store.DeleteWorkerTeardown(storeCtx, rec.WorkItemID, rec.Token)
+		}
+		if derr != nil {
 			log.Warn("worker teardown record not removed", "work_item", rec.WorkItemID, "err", derr)
 		}
 		log.Info("worker torn down", "work_item", rec.WorkItemID)

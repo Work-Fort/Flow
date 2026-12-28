@@ -141,7 +141,7 @@ var (
 
 // SpawnWorker implements domain.WorkerLauncher: it records a running worker.
 func (d *Driver) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
-	spec.WillStart(ctx)
+	spec.WillStart(ctx, domain.WorkerPlacement{})
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.record("SpawnWorker:" + spec.WorkItemID)
