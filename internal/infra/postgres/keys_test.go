@@ -6,12 +6,31 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
 func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
+
+func TestMigration073_NexusJobURL(t *testing.T) {
+	resetSchema(t, dsn(t))
+	db, err := sql.Open("pgx", dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunNexusJobURLMigration(t, db, func(t *testing.T) domain.Store {
+		s, err := postgres.Open(dsn(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}, func(v int64) error { return goose.DownTo(db, "migrations", v) })
+}
 
 func TestMigration024_KeyBackfill(t *testing.T) {
 	resetSchema(t, dsn(t))

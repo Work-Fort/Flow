@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/spf13/viper"
 
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
 
@@ -90,6 +93,65 @@ func TestNexusSubscriptions(t *testing.T) {
 				h.Set(stdwebhook.HeaderSignature, signer.Sign("msg_1", now, nil))
 				if _, err := subs[i].Verifier.Verify(h, nil); subs[i].ID != id || err != nil {
 					t.Errorf("subscription %d = %s, secret %s: %v; want %s", i, subs[i].ID, secret, err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestInjectNexusJobs_URLs: --nexus-jobs-url is a list whose first URL is the
+// default one, and jobs can go to no other URL.
+func TestInjectNexusJobs_URLs(t *testing.T) {
+	const flag, a, b = "--nexus-jobs-url", "https://a.example:7070", "https://b.example"
+	for name, tc := range map[string]struct {
+		args []string
+		env  string
+		want []string
+	}{
+		"none":            {},
+		"single":          {args: []string{flag, a + "/"}, want: []string{a}},
+		"repeated":        {args: []string{flag, a, flag, b + "/"}, want: []string{a, b}},
+		"comma-separated": {args: []string{flag, a + ", " + b}, want: []string{a, b}},
+		"from env":        {env: a + "/, " + b, want: []string{a, b}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetEnvPrefix("FLOW")
+			viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+			viper.AutomaticEnv()
+			viper.SetDefault("nexus-jobs-url", "")
+			viper.SetDefault("nexus-config-dir", "")
+			viper.SetDefault("nexus-urls", "https://node.example")
+			if tc.env != "" {
+				t.Setenv("FLOW_NEXUS_JOBS_URL", tc.env)
+			}
+			if err := NewCmd().Flags().Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			var cfg flowDaemon.ServerConfig
+			if err := injectNexusJobs(&cfg, "token"); err != nil {
+				t.Fatal(err)
+			}
+			if len(tc.want) == 0 {
+				if cfg.Nexus != nil {
+					t.Fatal("Nexus is configured without a URL")
+				}
+				return
+			}
+			if got := cfg.Nexus.(domain.NexusWebBase).WebBaseURL(); got != tc.want[0] {
+				t.Errorf("default = %q, want %q", got, tc.want[0])
+			}
+			router := cfg.Nexus.(domain.NexusJobsRouter)
+			for _, u := range tc.want {
+				if c, err := router.ForURL(u); err != nil || c.(domain.NexusWebBase).WebBaseURL() != u {
+					t.Errorf("ForURL(%q) = %v, %v", u, c, err)
+				}
+			}
+			// A node of the runtime driver is no target for jobs.
+			for _, u := range []string{"https://node.example", "https://evil.example"} {
+				if _, err := router.ForURL(u); !errors.Is(err, domain.ErrValidation) {
+					t.Errorf("ForURL(%q) = %v, want ErrValidation", u, err)
 				}
 			}
 		})

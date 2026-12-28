@@ -1264,12 +1264,17 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
 - `flow items sync <item>` reads the item's jobs from Nexus once, submits a job that failed to submit again under
   the same ID, and handles any ended job as its events would have.
 
+A hook's config may name another Nexus for its job with `"nexus_url": "https://broker.example"`, next to `job`. It must be
+one of the daemon's `--nexus-jobs-url`; otherwise the job is not submitted (`submit_failed`). Flow records the URL with
+the job (`nexus_url` in the item's `nexus_jobs`) and reads its state, logs and artifacts from there, also after the config
+has changed. If the daemon no longer lists the URL, these reads fail; they never go to another Nexus.
+
 Configure Flow with:
 
 | Flag | |
 |---|---|
-| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. |
-| `--nexus-jobs-token-file` | Flow's Nexus API key (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
+| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. For several Nexus daemons, repeat the flag or separate the URLs with commas: the first is the default, and a job goes to another one when its job profile or hook names it with `nexus_url`. Flow sends jobs to no URL that is not listed here. |
+| `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
 | `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
 | `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
 | `--nexus-webhook-tolerance` | How far `webhook-timestamp` may be off (default `5m`). |
@@ -1285,7 +1290,7 @@ nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label fl
 it already has, and answers 2xx only once the event is stored. Without a subscription and secret it answers 503; a
 `webhook-id` of a subscription not listed in `--nexus-webhook-id` gets 422. When Flow starts, it logs its
 subscriptions and asks Nexus once, for each of them, to replay the events after the last one it stored of it
-(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
+(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks each `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
 `--nexus-urls` or `--nexus-config-dir` until one has the subscription, always with the key of the job API, so that key
 must be valid on each node. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
 
@@ -1329,6 +1334,14 @@ can run no jobs.
 
 ```json
 {"worker_identity": ["app-dev"], "job_profiles": [{"name": "app-test", "large": "app-test-xl"}, "app-web"]}
+```
+
+An object may also have a `nexus_url`: the Nexus that has the profile and its larger size, if it is not the default one.
+It must be one of the daemon's `--nexus-jobs-url`. Saving an instance with another URL is refused (422) when the daemon has
+Nexus jobs configured, and so is running a job with it.
+
+```json
+{"job_profiles": [{"name": "app-test", "large": "app-test-xl", "nexus_url": "https://broker.example"}, "app-web"]}
 ```
 
 The profile, in Nexus, names the build image and its size, and must take the call's script. Flow sends the script as

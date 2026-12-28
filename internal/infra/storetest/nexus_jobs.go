@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -30,7 +31,7 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	j := &domain.NexusJob{
 		JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1, WaitStepID: "stp_build",
 		OnSuccess: "ok", OnFailure: "bad", Build: true, Spec: json.RawMessage(`{"id":"flow-wi_1-1"}`),
-		State: domain.NexusJobSubmitting, Owner: "sub-ann", OwnerKind: "user",
+		State: domain.NexusJobSubmitting, Owner: "sub-ann", OwnerKind: "user", NexusURL: "https://broker.example",
 	}
 	must(s.CreateNexusJob(ctx, j))
 	if err := s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 2, WaitStepID: "s", State: "x"}); !errors.Is(err, domain.ErrAlreadyExists) {
@@ -53,13 +54,13 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	got.State, got.WebURL, got.ArtifactsKnown = domain.NexusJobDone, "https://nexus.example/#/job/flow-wi_1-1", true
 	got.Artifacts = []domain.NexusArtifact{{Name: "bin/tool", Bytes: 42, SHA256: "ab"}}
 	got.Transitioned = true
-	// An update never changes the owner.
-	got.Owner, got.OwnerKind = "evil", "agent"
+	// An update never changes the owner or where the job is.
+	got.Owner, got.OwnerKind, got.NexusURL = "evil", "agent", "https://evil.example"
 	must(s.UpdateNexusJob(ctx, got))
 	again, err := s.GetNexusJob(ctx, "flow-wi_1-1")
 	must(err)
 	if again.State != domain.NexusJobDone || !reflect.DeepEqual(again.Artifacts, got.Artifacts) || !again.Transitioned || again.Settled ||
-		again.Owner != "sub-ann" || again.OwnerKind != "user" {
+		again.Owner != "sub-ann" || again.OwnerKind != "user" || again.NexusURL != "https://broker.example" {
 		t.Fatalf("updated job = %+v", again)
 	}
 
@@ -68,7 +69,7 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 		State: domain.NexusJobDone, ArtifactsKnown: true, Settled: true}))
 	empty, err := s.GetNexusJob(ctx, "flow-wi_1-2")
 	must(err)
-	if !empty.ArtifactsKnown || len(empty.Artifacts) != 0 {
+	if !empty.ArtifactsKnown || len(empty.Artifacts) != 0 || empty.NexusURL != "" {
 		t.Fatalf("empty artifact list = %+v", empty)
 	}
 
@@ -169,5 +170,27 @@ func RunNexusJobs(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	if n, err := s.NextNexusJobSeq(ctx, "wi_1"); err != nil || n != 5 {
 		t.Fatalf("number after a worker job = %d, %v", n, err)
+	}
+}
+
+// RunNexusJobURLMigration checks that migration 073 keeps the jobs from before
+// it, at the default Nexus. db is a connection to the database of open, and down
+// runs the down migrations to a version.
+func RunNexusJobURLMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store, down func(version int64) error) {
+	s, ctx := open(t), context.Background()
+	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl", Name: "t", Version: 1,
+		Steps: []domain.Step{{ID: "stp", TemplateID: "tpl", Key: "build", Name: "B", Type: domain.StepTypeTask}}}))
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins", TemplateID: "tpl", TemplateVersion: 1, TeamID: "t", Name: "i"}))
+	must(t, s.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_1", InstanceID: "ins", Title: "x", CurrentStepID: "stp", Priority: domain.PriorityNormal}))
+	must(t, s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1,
+		WaitStepID: "stp", State: domain.NexusJobDone, NexusURL: "https://broker.example"}))
+
+	must(t, down(72))
+	if _, err := db.Exec(`SELECT nexus_url FROM nexus_jobs`); err == nil {
+		t.Fatal("nexus_url is still there after the migration was undone")
+	}
+	got, err := open(t).GetNexusJob(ctx, "flow-wi_1-1")
+	if err != nil || got.State != domain.NexusJobDone || got.NexusURL != "" {
+		t.Fatalf("job from before the migration = %+v, %v", got, err)
 	}
 }

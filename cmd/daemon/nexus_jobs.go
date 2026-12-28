@@ -116,12 +116,14 @@ func nexusSubscriptions() ([]flowDaemon.NexusSubscription, error) {
 
 // injectNexusJobs connects the Nexus job API (--nexus-jobs-url) and the
 // receiver of its webhook events (--nexus-webhook-id and the secrets). The
-// API key is --nexus-jobs-token-file or FLOW_NEXUS_JOBS_TOKEN, else the
-// Nexus runtime's key, else Flow's service token (never under mTLS). The
-// webhook secrets (see nexusSubscriptions) are never logged.
+// first URL is the default one; the others are where an instance's or a
+// hook's nexus_url may send jobs, with the same credentials. The API key is
+// --nexus-jobs-token-file or FLOW_NEXUS_JOBS_TOKEN, else the Nexus runtime's
+// key, else Flow's service token (never under mTLS). The webhook secrets (see
+// nexusSubscriptions) are never logged.
 func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
-	baseURL := strings.TrimSpace(viper.GetString("nexus-jobs-url"))
-	if baseURL == "" {
+	urls := listValue("nexus-jobs-url")
+	if len(urls) == 0 {
 		log.Info("nexus jobs disabled (no --nexus-jobs-url)")
 		return nil
 	}
@@ -135,7 +137,7 @@ func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if err != nil {
 		return err
 	}
-	jcfg := nexusjobs.Config{BaseURL: baseURL, NodeURLs: nodes, TLS: tlsCfg}
+	jcfg := nexusjobs.Config{BaseURL: urls[0], JobURLs: urls[1:], NodeURLs: nodes, TLS: tlsCfg}
 	switch {
 	case strings.TrimSpace(viper.GetString("nexus-jobs-token-file")) != "":
 		jcfg.TokenFile = strings.TrimSpace(viper.GetString("nexus-jobs-token-file"))
@@ -165,6 +167,6 @@ func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 	if len(ids) == 0 {
 		log.Warn("nexus jobs enabled without webhooks: job results arrive only with flow items sync (set --nexus-webhook-id and --nexus-webhook-secret-file)")
 	}
-	log.Info("nexus jobs enabled", "webhook_subscriptions", ids, "mtls", tlsCfg.ClientCertFile != "")
+	log.Info("nexus jobs enabled", "urls", len(urls), "webhook_subscriptions", ids, "mtls", tlsCfg.ClientCertFile != "")
 	return nil
 }

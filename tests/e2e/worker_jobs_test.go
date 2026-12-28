@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,5 +178,134 @@ func TestWorkerJobs(t *testing.T) {
 	}
 	if status, body, err := c.GetJSON("/v1/items/"+item.ID, &now); err != nil || status != http.StatusOK || now.CurrentStepID != "stp_df_in_progress" || now.Fields["nexus_job_id"] != nil {
 		t.Fatalf("item after its worker's job: %d %s %v", status, body, err)
+	}
+}
+
+// TestWorkerJobs_Broker: a job profile's nexus_url sends its jobs to a second
+// Nexus that the daemon lists. The job is followed there, and its events and
+// replays come from that Nexus's own subscription.
+func TestWorkerJobs_Broker(t *testing.T) {
+	vms := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}}
+	vmSrv := httptest.NewServer(vms)
+	t.Cleanup(vmSrv.Close)
+	repo := harness.NewGitRepo(t, "app")
+	tip := repo.Commit(t, "feat/x", "refs/heads/master", "work")
+	combine := httptest.NewServer(repo.Handler(t))
+	t.Cleanup(combine.Close)
+	def, defURL := newNexusJobsFake(t)
+	broker, brokerURL := newNexusJobsFake(t)
+	stranger, strangerURL := newNexusJobsFake(t)
+	def.webhook, broker.webhook = "wh_def", "wh_broker"
+	brokerSecret := "whsec_" + base64.StdEncoding.EncodeToString([]byte("flow-e2e-nexus-secret-of-broker"))
+	dir := t.TempDir()
+	write := func(name, secret string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	env := harness.NewEnv(t,
+		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+vmSrv.URL),
+		harness.WithEnvExtraArgs("--worker-spawn-grace", "0s", "--github-events-interval", "0", "--combine-url", combine.URL,
+			"--nexus-jobs-url", defURL, "--nexus-jobs-url", brokerURL+"/",
+			"--nexus-webhook-id", "wh_def", "--nexus-webhook-id", "wh_broker",
+			"--nexus-webhook-secret-file", write("def", nexusSecret), "--nexus-webhook-secret-file", "wh_broker="+write("broker", brokerSecret)))
+	t.Cleanup(func() { env.Cleanup(t) })
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+	worker := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignClaims(map[string]any{
+		"aud": "flow", "sub": "app-dev", "preferred_username": "app-dev", "type": "agent"}))
+
+	configs := func(url string) []map[string]any {
+		return []map[string]any{
+			{"adapter_type": "combine", "config": map[string]any{"repo": "app"}},
+			{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s",
+				"worker_identity": []string{"app-dev"}, "job_profiles": []any{"app-test",
+					map[string]any{"name": "app-checks", "large": "app-checks-xl", "nexus_url": url}}}},
+		}
+	}
+	create := map[string]any{"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "key": "app", "name": "App"}
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	create["integration_configs"] = configs(strangerURL)
+	if status, body, err := c.PostJSON("/v1/instances", create, nil); err != nil || status != http.StatusUnprocessableEntity || !strings.Contains(string(body), "nexus_url") {
+		t.Fatalf("create with an unlisted nexus_url: status=%d body=%s err=%v", status, body, err)
+	}
+	create["integration_configs"] = configs(brokerURL)
+	if status, body, err := c.PostJSON("/v1/instances", create, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PatchJSON("/v1/instances/"+inst.ID, map[string]any{"integration_configs": configs(strangerURL)}, nil); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("update to an unlisted nexus_url: status=%d body=%s err=%v", status, body, err)
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "Build me", "fields": map[string]any{"combine_branch": "feat/x"}}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: status=%d body=%s err=%v", status, body, err)
+	}
+	moveItem(t, c, item.ID, "trn_df_start")
+	vms.workerVM(t)
+	attempts, _, _ := vms.snapshot()
+
+	jobs := "/v1/items/" + item.ID + "/jobs"
+	run := func(profile string) string {
+		t.Helper()
+		status, body, err := worker.PostJSON(jobs, map[string]any{"commands": []string{"go test ./..."}, "commit": tip,
+			"profile": profile, "spawnAttemptId": attempts[0]}, nil)
+		if err != nil || status != http.StatusCreated {
+			t.Fatalf("run %s: %d %s %v", profile, status, body, err)
+		}
+		var w flowv1.WorkerJob
+		if err := wire.Unmarshal(body, &w); err != nil {
+			t.Fatal(err)
+		}
+		return w.GetJobId()
+	}
+	count := func(f *nexusJobsFake) (n int) {
+		f.with(func() { n = len(f.submitted) })
+		return n
+	}
+	id := run("app-checks")
+	if count(def) != 0 || count(broker) != 1 {
+		t.Fatalf("submitted: default %d, broker %d; want the broker's profile there", count(def), count(broker))
+	}
+	run("app-test")
+	if count(def) != 1 || count(broker) != 1 {
+		t.Fatalf("submitted: default %d, broker %d; want the other profile at the default Nexus", count(def), count(broker))
+	}
+
+	// The broker's event settles the job; its files and log are read there.
+	broker.addArtifact(id, "report.txt", []byte("12 passed\n"))
+	broker.with(func() { broker.states[id] = "done" })
+	if status := deliverNexusEvent(t, env.Daemon.BaseURL(), brokerSecret, "msg_broker_000000000001", "job.finished",
+		map[string]any{"job_id": id, "state": "done", "error": "", "error_detail": ""}); status != http.StatusNoContent {
+		t.Fatalf("finished event: %d", status)
+	}
+	var j flowv1.WorkerJob
+	if status, body, err := worker.GetJSON(jobs+"/"+id+"?wait_seconds=5", nil); err != nil || status != http.StatusOK ||
+		wire.Unmarshal(body, &j) != nil || !j.GetSucceeded() || len(j.GetArtifacts()) != 1 {
+		t.Fatalf("job: %d %s %v", status, body, err)
+	}
+	if status, body, err := worker.GetJSON(jobs+"/"+id+"/artifact?name=report.txt", nil); err != nil || status != http.StatusOK || string(body) != "12 passed\n" {
+		t.Fatalf("artifact: %d %s %v", status, body, err)
+	}
+	if status, body, err := worker.GetJSON(jobs+"/"+id+"/log?tail=7", nil); err != nil || status != http.StatusOK || string(body) != "log of last, tail 7\n" {
+		t.Fatalf("log: %d %s %v", status, body, err)
+	}
+
+	// The job's place is stored: it is still readable after a restart, when
+	// each Nexus is asked for a replay of its own subscription.
+	env.Daemon.Restart(t)
+	eventually(t, "both replays", func() bool {
+		var a, b []string
+		def.with(func() { a = slices.Clone(def.replays) })
+		broker.with(func() { b = slices.Clone(broker.replays) })
+		return slices.Equal(a, []string{"wh_def@"}) && slices.Equal(b, []string{"wh_broker@msg_broker_000000000001"})
+	})
+	if status, body, err := worker.GetJSON(jobs+"/"+id+"/artifact?name=report.txt", nil); err != nil || status != http.StatusOK || string(body) != "12 passed\n" {
+		t.Fatalf("artifact after a restart: %d %s %v", status, body, err)
+	}
+	if count(stranger) != 0 {
+		t.Fatal("a job went to a Nexus the daemon does not list")
 	}
 }

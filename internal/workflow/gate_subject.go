@@ -194,7 +194,7 @@ func (s *Service) latestSinkBuild(ctx context.Context, item *domain.WorkItem) (*
 	}
 	// The events may have come in another order, or not at all.
 	if (job.SinkReceipt == nil || job.Commit == "") && !nexusJobUnsubmitted(job.State) && s.nexus != nil {
-		st, err := s.nexus.client.GetJob(ctx, job.JobID)
+		st, err := s.nexus.getJob(ctx, job)
 		if err != nil {
 			return nil, fmt.Errorf("read job %s from Nexus: %w", job.JobID, err)
 		}

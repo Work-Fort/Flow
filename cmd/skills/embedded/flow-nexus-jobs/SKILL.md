@@ -16,7 +16,7 @@ A work item can run a Nexus job: Flow submits the job when the item takes a tran
 ## What you need
 
 - **A Nexus build profile.** Ask whoever runs Nexus for its name, its parameters, and the `owner` to use.
-- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs, and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end. Without the webhook, items only move on with `flow items sync`.
+- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs (repeated for several Nexus daemons; the first is the default), and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end (one subscription per Nexus). Without the webhook, items only move on with `flow items sync`.
 - **Capabilities in Flow:**
 
 | To | Capability |
@@ -71,7 +71,7 @@ JSON
 | `failed` | `building` -> `failed` | Flow, when the job `failed` or was `cancelled` |
 | `retry` | `failed` -> `building`, submits a new job | you |
 
-The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`.
+The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`, and a `nexus_url`: the Nexus to send its job to instead of the default one. It must be one of the daemon's `--nexus-jobs-url`, or the job is not submitted.
 
 ## 2. The instance
 
@@ -211,6 +211,8 @@ Flow posts one message about it to the item's notify channel, pinging `notify_me
   flow items update <item-id> --fields-patch '{"script": "scripts/intro.md"}'
   flow items transition <item-id> --transition retry
   ```
+
+- **`nexus_url` is not one of the daemon's `--nexus-jobs-url`.** Correct the hook or have the operator list the URL, then go by way of `failed` as above.
 
 - **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The daemon runs without `--nexus-jobs-url`. Once it has it, go by way of `failed` as above.
 

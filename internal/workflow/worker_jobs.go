@@ -80,10 +80,13 @@ func (g *jobSignal) changed() {
 
 // jobProfile is an entry of the runtime config's job_profiles: a Nexus build
 // profile, and the profile that is its larger size, if any. In JSON it is the
-// name alone or {"name": ..., "large": ...}.
+// name alone or {"name": ..., "large": ..., "nexus_url": ...}.
 type jobProfile struct {
 	Name  string `json:"name"`
 	Large string `json:"large"`
+	// NexusURL is the Nexus that has both profiles, one of the daemon's
+	// --nexus-jobs-url. Empty is the default one.
+	NexusURL string `json:"nexus_url"`
 }
 
 func (p *jobProfile) UnmarshalJSON(data []byte) error {
@@ -101,7 +104,7 @@ func jobProfiles(cfg runtimeInstanceConfig) ([]jobProfile, error) {
 	var list []jobProfile
 	if len(cfg.JobProfiles) > 0 {
 		if err := json.Unmarshal(cfg.JobProfiles, &list); err != nil {
-			return nil, fmt.Errorf("%w: job_profiles in the instance's runtime config: a list of profile names or {\"name\", \"large\"} objects: %w", domain.ErrValidation, err)
+			return nil, fmt.Errorf("%w: job_profiles in the instance's runtime config: a list of profile names or {\"name\", \"large\", \"nexus_url\"} objects: %w", domain.ErrValidation, err)
 		}
 	}
 	for _, p := range list {
@@ -115,9 +118,32 @@ func jobProfiles(cfg runtimeInstanceConfig) ([]jobProfile, error) {
 	return list, nil
 }
 
-// chooseJobProfile returns the Nexus profile for a call: name, or the first
-// one listed when it is empty, in its larger size if asked for.
-func chooseJobProfile(list []jobProfile, name string, large bool) (string, error) {
+// checkJobProfileURLs refuses a runtime config with a job profile whose
+// nexus_url the daemon does not list. Other mistakes in job_profiles, and all of
+// them while Nexus is not configured, are only found when a worker runs a job.
+func (s *Service) checkJobProfileURLs(config json.RawMessage) error {
+	var cfg struct {
+		JobProfiles json.RawMessage `json:"job_profiles"`
+	}
+	if s.nexus == nil || json.Unmarshal(config, &cfg) != nil {
+		return nil
+	}
+	list, err := jobProfiles(runtimeInstanceConfig{JobProfiles: cfg.JobProfiles})
+	if err != nil {
+		return nil
+	}
+	for _, p := range list {
+		if _, err := s.nexus.clientFor(domain.NormalizeNexusURL(p.NexusURL)); err != nil {
+			return fmt.Errorf("job_profiles: %q: %w", p.Name, err)
+		}
+	}
+	return nil
+}
+
+// chooseJobProfile returns the Nexus profile for a call and the nexus_url it
+// is at: name, or the first one listed when it is empty, in its larger size if
+// asked for.
+func chooseJobProfile(list []jobProfile, name string, large bool) (profile, nexusURL string, err error) {
 	name = strings.TrimSpace(name)
 	i := 0
 	if name != "" {
@@ -128,15 +154,16 @@ func chooseJobProfile(list []jobProfile, name string, large bool) (string, error
 		for _, p := range list {
 			names = append(names, p.Name)
 		}
-		return "", fmt.Errorf("%w: profile %q is not one of the instance's job_profiles: %s", domain.ErrValidation, name, strings.Join(names, ", "))
+		return "", "", fmt.Errorf("%w: profile %q is not one of the instance's job_profiles: %s", domain.ErrValidation, name, strings.Join(names, ", "))
 	}
+	nexusURL = domain.NormalizeNexusURL(list[i].NexusURL)
 	if !large {
-		return list[i].Name, nil
+		return list[i].Name, nexusURL, nil
 	}
 	if list[i].Large == "" {
-		return "", fmt.Errorf("%w: profile %q has no larger size in the instance's job_profiles", domain.ErrValidation, list[i].Name)
+		return "", "", fmt.Errorf("%w: profile %q has no larger size in the instance's job_profiles", domain.ErrValidation, list[i].Name)
 	}
-	return list[i].Large, nil
+	return list[i].Large, nexusURL, nil
 }
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -309,9 +336,12 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	if err != nil {
 		return nil, err
 	}
-	profile, err := chooseJobProfile(profiles, req.Profile, req.Large)
+	profile, nexusURL, err := chooseJobProfile(profiles, req.Profile, req.Large)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := s.nexus.clientFor(nexusURL); err != nil {
+		return nil, fmt.Errorf("profile %q: %w", profile, err)
 	}
 	params, err := jobScriptParameters(req.Commands, req.Env)
 	if err != nil {
@@ -334,7 +364,7 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 
 	job, err := s.createWorkerJob(ctx, domain.NexusJob{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
-		Commit: commit, Profile: profile, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
+		Commit: commit, Profile: profile, NexusURL: nexusURL, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
 	}, &nexusv1.SubmitJobRequest{
 		Owner:  strings.TrimSpace(nexusInstance(inst).Owner),
 		Labels: map[string]string{domain.NexusLabelItem: item.ID, domain.NexusLabelInstance: item.InstanceID},
@@ -400,9 +430,16 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
 	audit := map[string]any{"work_item_id": job.WorkItemID, "job_id": job.JobID, "worker_run": true, "profile": job.Profile, "commit": job.Commit}
-	st, err := s.nexus.client.SubmitJob(sctx, job.Spec)
+	if job.NexusURL != "" {
+		audit["nexus_url"] = job.NexusURL
+	}
+	var st *domain.NexusJobStatus
+	client, err := s.nexus.clientFor(job.NexusURL)
+	if err == nil {
+		st, err = client.SubmitJob(sctx, job.Spec)
+	}
 	if errors.Is(err, domain.ErrAlreadyExists) {
-		st, err = s.nexus.client.GetJob(sctx, job.JobID)
+		st, err = client.GetJob(sctx, job.JobID)
 	}
 	if err != nil {
 		msg := truncate(err.Error(), 600)
@@ -469,7 +506,7 @@ func workerJobCurrent(j *domain.NexusJob) bool {
 func (s *Service) refreshWorkerJob(ctx context.Context, j *domain.NexusJob) (*domain.NexusJob, error) {
 	ctx, cancel := context.WithTimeout(ctx, workerJobRefreshTimeout)
 	defer cancel()
-	st, err := s.nexus.client.GetJob(ctx, j.JobID)
+	st, err := s.nexus.getJob(ctx, j)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read job %s: %w", domain.ErrRuntimeUnavailable, j.JobID, err)
 	}
@@ -528,14 +565,19 @@ func nexusReadError(err error) error {
 // WorkerJobLog reads the end of a job step's log (step "" is the running or
 // latest step).
 func (s *Service) WorkerJobLog(ctx context.Context, workItemID, jobID, step string, tail int) (*domain.NexusStepLog, error) {
-	if _, err := s.workerJob(ctx, workItemID, jobID); err != nil {
+	j, err := s.workerJob(ctx, workItemID, jobID)
+	if err != nil {
 		return nil, err
 	}
 	step = firstNonEmpty(strings.TrimSpace(step), "last")
 	if strings.Contains(step, "/") || step == "." || step == ".." {
 		return nil, fmt.Errorf("%w: %q is not a step name", domain.ErrValidation, step)
 	}
-	l, err := s.nexus.client.StepLog(ctx, jobID, step, tail)
+	client, err := s.nexus.clientFor(j.NexusURL)
+	if err != nil {
+		return nil, nexusReadError(err)
+	}
+	l, err := client.StepLog(ctx, jobID, step, tail)
 	if errors.Is(err, domain.ErrNotFound) {
 		// Nexus has no log file before a pool job's task writes to it.
 		return nil, fmt.Errorf("%w: job %s has no output of step %q yet", domain.ErrNotFound, jobID, step)
@@ -561,7 +603,11 @@ func (s *Service) OpenWorkerJobArtifact(ctx context.Context, workItemID, jobID, 
 	if i < 0 {
 		return nil, nil, fmt.Errorf("%w: job %s has no artifact %q", domain.ErrNotFound, jobID, name)
 	}
-	rc, err := s.nexus.client.OpenArtifact(ctx, jobID, name)
+	client, err := s.nexus.clientFor(j.NexusURL)
+	if err != nil {
+		return nil, nil, nexusReadError(err)
+	}
+	rc, err := client.OpenArtifact(ctx, jobID, name)
 	if err != nil {
 		return nil, nil, nexusReadError(err)
 	}

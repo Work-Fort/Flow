@@ -275,6 +275,7 @@ func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *tes
 	if !ok {
 		t.Fatal("migration 072 has no down part")
 	}
+	down = strings.Join(forget073, ";") + ";" + down // the later migration runs again too
 	if _, err := db.Exec(down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
 		t.Fatal(err)
 	}

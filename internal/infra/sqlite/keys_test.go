@@ -7,11 +7,27 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
 func TestObjectKeys(t *testing.T) { storetest.RunObjectKeys(t, openTestStore) }
+
+func TestMigration073_NexusJobURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flow.db")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatal(err)
+	}
+	storetest.RunNexusJobURLMigration(t, db, func(t *testing.T) domain.Store { return openSQLite(t, path) },
+		func(v int64) error { return goose.DownTo(db, "migrations", v) })
+}
 
 func TestMigration024_KeyBackfill(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")

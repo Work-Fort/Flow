@@ -234,6 +234,9 @@ type NexusJob struct {
 	WorkerRun bool `json:"worker_run,omitempty"`
 	// Profile is the Nexus profile a worker's job runs with.
 	Profile string `json:"profile,omitempty"`
+	// NexusURL is the Nexus the job was submitted to, one of the daemon's
+	// --nexus-jobs-url; empty is the default one. It never changes.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// IdempotencyKey is the caller's key of the request for a worker's job,
 	// unique per item unless empty. RequestHash tells whether a request that
 	// repeats the key asks for the same job. Neither changes.
@@ -342,6 +345,22 @@ type NexusJobs interface {
 	// subscription after the webhook-id after ("" for all of them), and
 	// returns how many it queued.
 	ReplayWebhook(ctx context.Context, subscriptionID, after string) (int, error)
+}
+
+// NexusJobsRouter is implemented by a NexusJobs client that can call more than
+// one Nexus.
+type NexusJobsRouter interface {
+	// ForURL returns the client of the Nexus at baseURL, or the default one
+	// when it is empty. It returns ErrValidation for a URL that the daemon's
+	// configuration does not list: baseURL may come from an instance's config,
+	// and Flow sends its Nexus credentials there.
+	ForURL(baseURL string) (NexusJobs, error)
+}
+
+// NormalizeNexusURL returns the form in which Nexus base URLs are compared and
+// stored: without surrounding space and trailing slashes.
+func NormalizeNexusURL(u string) string {
+	return strings.TrimRight(strings.TrimSpace(u), "/")
 }
 
 // NexusWebBase is implemented by a NexusJobs client that knows the Nexus URL
