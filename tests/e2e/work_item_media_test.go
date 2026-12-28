@@ -86,6 +86,10 @@ func TestWorkItemMedia_AttachmentsAndSignedPlayback(t *testing.T) {
 	instID := seedReviewGate(t, lead, "media", nil)
 	wi := submitToReview(t, lead, instID, nil)
 
+	if status, raw, err := lead.GetJSON("/v1/items/"+wi+"/attachments", nil); err != nil || status != http.StatusOK || string(raw) != "{}" {
+		t.Fatalf("list without attachments: %d %v %s", status, err, raw)
+	}
+
 	// Without auth, uploads are refused.
 	if resp, _ := rawRequest(t, http.MethodPost, base+"/v1/items/"+wi+"/attachments?filename=x.txt", "", "text/plain", strings.NewReader("x"), nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("anonymous upload: %d", resp.StatusCode)
@@ -119,9 +123,23 @@ func TestWorkItemMedia_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("sharkfin copy = %+v", sf)
 	}
 
-	var list []attachmentVM
-	if status, raw, err := lead.GetJSON("/v1/items/"+wi+"/attachments", &list); err != nil || status != http.StatusOK || len(list) != 2 {
+	// The list is a workfort.flow.v1.ListWorkItemAttachmentsResponse: sizes are strings.
+	type row struct {
+		ID        string    `json:"id"`
+		Filename  string    `json:"filename"`
+		SizeBytes string    `json:"size_bytes"`
+		CreatedAt time.Time `json:"created_at"`
+		URL       string    `json:"url"`
+	}
+	var list struct {
+		Attachments []row `json:"attachments"`
+	}
+	if status, raw, err := lead.GetJSON("/v1/items/"+wi+"/attachments", &list); err != nil || status != http.StatusOK || len(list.Attachments) != 2 {
 		t.Fatalf("list: %d %v %s", status, err, raw)
+	}
+	if a, b := list.Attachments[0], list.Attachments[1]; a.ID != up.ID || a.Filename != "render.mp4" || a.SizeBytes != "10000" ||
+		a.CreatedAt.IsZero() || !strings.HasPrefix(a.URL, "/media/"+up.ID+"?") || b.ID != sf.ID || b.SizeBytes != "9" {
+		t.Fatalf("list = %+v", list)
 	}
 
 	// Playback needs no Authorization: the signature is the capability.

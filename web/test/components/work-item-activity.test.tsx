@@ -72,7 +72,10 @@ function routes(over: Partial<State> = {}) {
   };
   calls = mockFetch((c) => {
     const path = c.url.split('?')[0].replace(/^\/forts\/home\/api\/flow/, '');
-    if (path === '/v1/items/wi_1/attachments' && c.method === 'GET') return { body: state.attachments };
+    if (path === '/v1/items/wi_1/attachments' && c.method === 'GET') {
+      // A ListWorkItemAttachmentsResponse: ProtoJSON writes int64 as a string.
+      return { body: { attachments: state.attachments.map((a) => ({ ...a, size_bytes: String(a.size_bytes) })) } };
+    }
     if (path === '/v1/items/wi_1/attachments' && c.method === 'POST') {
       const file = (c.body as FormData).get('file') as File;
       const a = att('att_new', file.name, file.type);

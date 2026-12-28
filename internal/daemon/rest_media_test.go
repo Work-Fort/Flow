@@ -245,10 +245,8 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("upload to missing item: %d", resp.StatusCode)
 	}
 
-	var list []attachmentResponse
-	e.json(t, http.MethodGet, "/v1/items/wi_m/attachments", nil, &list, http.StatusOK)
-	if len(list) != 3 || list[0].ID != up.ID {
-		t.Fatalf("list = %+v", list)
+	if atts := e.attachments(t); len(atts) != 3 || atts[0].GetId() != up.ID || atts[0].GetUrl() == "" {
+		t.Fatalf("list = %v", atts)
 	}
 
 	// Signed playback, without Authorization.

@@ -378,8 +378,10 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	// only the approver role releases it.
 	finishJob(first, "docs-site", shaA, true)
 	waitStep(first, "approval")
-	var attached []any
-	if status, body, err := c.GetJSON("/v1/items/"+first+"/attachments", &attached); err != nil || (status == http.StatusOK && len(attached) != 0) {
+	var attached struct {
+		Attachments []any `json:"attachments"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+first+"/attachments", &attached); err != nil || (status == http.StatusOK && len(attached.Attachments) != 0) {
 		t.Fatalf("attachments of the item: %d %s %v", status, body, err)
 	}
 	if ups := env.Sharkfin.Uploads(); len(ups) != 0 {
