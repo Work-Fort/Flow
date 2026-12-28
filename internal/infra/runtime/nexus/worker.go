@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -53,7 +54,7 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 }
 
 type driveInfo struct {
-	ID, Name string
+	ID, Name, MountPath string
 }
 
 // lookupDrive finds a drive on a node by name or ID.
@@ -65,7 +66,7 @@ func (d *Driver) lookupDrive(ctx context.Context, node, ref string) (driveInfo, 
 	if drive.GetId() == "" || drive.GetName() == "" {
 		return driveInfo{}, fmt.Errorf("look up drive %q: nexus returned no id or name", ref)
 	}
-	return driveInfo{ID: drive.GetId(), Name: drive.GetName()}, nil
+	return driveInfo{ID: drive.GetId(), Name: drive.GetName(), MountPath: drive.GetMountPath()}, nil
 }
 
 // WorkerDriveName implements domain.WorkerDriveResolver.
@@ -380,6 +381,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	if err := d.postJSONOn(ctx, node, "/v1/drives/"+secName+"/attach", attachBody{VMID: vm.GetId(), ReadOnly: true}, nil); err != nil {
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
+	d.markIsolatedTranscripts(ctx, node, spec, &vm, kept)
 	spec.WillStart(ctx)
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
 		var te transportError
@@ -401,6 +403,43 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		h.RemoteDevices = d.vmDeviceLeases(ctx, node, vm.GetId(), spec.RemoteDevices)
 	}
 	return h, nil
+}
+
+// markIsolatedTranscripts sets domain.EnvIsolatedTranscripts on a VM that has not
+// started yet, if its transcript folders are its own. Only Nexus knows where the
+// VM's shares are mounted, including those that it attaches by itself, and it
+// says so once the VM exists. The drives are clones that no other VM has, but a
+// kept one was an earlier run's.
+//
+// Without the variable the worker's usage is only not attributed to its run, so
+// a failure does not stop the start.
+func (d *Driver) markIsolatedTranscripts(ctx context.Context, node string, spec domain.WorkerSpec, vm *nexusv1.Vm, kept *driveInfo) {
+	if spec.RunID == "" {
+		return
+	}
+	targets := map[string]string{}
+	for _, m := range vm.GetShareMounts() {
+		targets[m.GetEntry()] = m.GetContainerPath()
+	}
+	var mounts []string
+	for _, share := range slices.Concat(spec.Shares, vm.GetShares()) {
+		if share = strings.TrimSpace(share); share != "" {
+			mounts = append(mounts, targets[share]) // empty, which never qualifies, if Nexus did not say
+		}
+	}
+	mounts = slices.AppendSeq(mounts, maps.Values(targets))
+	if kept != nil {
+		mounts = append(mounts, kept.MountPath)
+	}
+	if !domain.TranscriptsIsolated(spec.Env, mounts) {
+		return
+	}
+	body := struct {
+		Set map[string]string `json:"set"`
+	}{map[string]string{domain.EnvIsolatedTranscripts: "1"}}
+	if err := d.patchJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/env", body, nil); err != nil {
+		log.Warn("worker not told that its transcripts are its own; its usage is not attributed to its run", "work_item", spec.WorkItemID, "node", node, "err", err)
+	}
 }
 
 // missingFolderCode is the code with which Nexus refuses a VM whose share names a

@@ -112,6 +112,34 @@ func RunWorkerRuns(t *testing.T, open func(t *testing.T) domain.Store) {
 		"ae_4 wi_1 ins vm=vm_ae_4 model=m 300..- running by= trn= exit=- reason=")
 	wantRuns(t, describeRuns(t, s, "wi_2", start), "ae_other wi_2 ins vm=vm_ae_other model=m 1..- running by= trn= exit=- reason=")
 
+	// A pending run keeps its first project, team and time until it starts.
+	put := func(id, vm, project string, sec int, o domain.WorkerRunOutcome) {
+		t.Helper()
+		r := &domain.WorkerRun{ID: id, WorkItemID: "wi_2", InstanceID: "ins", ProjectID: project, TeamID: "t_" + project, VMID: vm, Model: "m" + vm,
+			SpawnedAt: *at(sec), WorkerRunEnd: domain.WorkerRunEnd{Outcome: o}}
+		if err := s.AddWorkerRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if r.ProjectID != "p1" || r.TeamID != "t_p1" {
+			t.Errorf("run %s is of %s and %s, want p1 and t_p1", id, r.ProjectID, r.TeamID)
+		}
+	}
+	other := "ae_other wi_2 ins vm=vm_ae_other model=m 1..400 unknown by= trn= exit=- reason="
+	put("run_p", "", "p1", 400, domain.WorkerRunPending)
+	put("run_p", "", "p2", 410, domain.WorkerRunPending)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm= model=m 400..- pending by= trn= exit=- reason=")
+	put("run_p", "1", "p2", 420, domain.WorkerRunRunning)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm=1 model=m1 420..- running by= trn= exit=- reason=")
+	put("run_p", "", "p2", 430, domain.WorkerRunPending) // does not take the start back
+	// One that has ended stays so, but gets to know its VM.
+	put("run_q", "", "p1", 500, domain.WorkerRunPending)
+	if err := s.EndWorkerRun(ctx, "wi_2", domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped, EndedAt: at(510)}); err != nil {
+		t.Fatal(err)
+	}
+	put("run_q", "2", "p2", 520, domain.WorkerRunRunning)
+	wantRuns(t, describeRuns(t, s, "wi_2", start), other, "run_p wi_2 ins vm=1 model=m1 420..500 unknown by= trn= exit=- reason=",
+		"run_q wi_2 ins vm=2 model=m2 500..510 stopped by= trn= exit=- reason=")
+
 	if err := s.EndWorkerRun(ctx, "wi_1", domain.WorkerRunEnd{Outcome: domain.WorkerRunStopped}); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("end without a time: %v", err)
 	}

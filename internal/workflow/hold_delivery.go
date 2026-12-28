@@ -183,15 +183,14 @@ func newSpawnAttemptID() string {
 	return "spa_" + hex.EncodeToString(b)
 }
 
-// withSpawnAttempt gives spec a new spawn attempt, and its env the run ID.
+// withSpawnAttempt gives spec a new spawn attempt.
 func withSpawnAttempt(spec domain.WorkerSpec) domain.WorkerSpec {
-	env := make(map[string]string, len(spec.Env)+2)
+	env := make(map[string]string, len(spec.Env)+1)
 	for k, v := range spec.Env {
 		env[k] = v
 	}
 	spec.SpawnAttemptID = newSpawnAttemptID()
 	env[EnvSpawnAttemptID] = spec.SpawnAttemptID
-	env[EnvWorkerRunID] = spec.RunID
 	spec.Env = env
 	return spec
 }
@@ -661,19 +660,17 @@ func (s *Service) NexusHoldEvent(ctx context.Context, vmID, event string, vh *ne
 	return open, nil
 }
 
-// withAttemptOf gives a routing choice the spawn attempt and run ID of the start
-// it was chosen for.
+// withAttemptOf gives a routing choice the spawn attempt of the start it was
+// chosen for.
 func withAttemptOf(choice, start domain.WorkerSpec) domain.WorkerSpec {
 	if start.SpawnAttemptID == "" {
 		return choice
 	}
-	env := make(map[string]string, len(choice.Env)+2)
+	env := make(map[string]string, len(choice.Env)+1)
 	for k, v := range choice.Env {
 		env[k] = v
 	}
 	env[EnvSpawnAttemptID] = start.SpawnAttemptID
-	env[EnvWorkerRunID] = start.RunID
-	choice.RunID = start.RunID
 	choice.Env, choice.SpawnAttemptID, choice.BeforeStart = env, start.SpawnAttemptID, start.BeforeStart
 	return choice
 }

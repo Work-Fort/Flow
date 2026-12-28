@@ -73,15 +73,24 @@ func TestWorkerRunID_AllocatedBeforeStart(t *testing.T) {
 		f.moveInstance(t, "own", "prj_1") // named by its slug
 		f.svc.WithTeamDirectory(teamOf("agt_1"))
 		var during *domain.QueuedSpawn
-		f.svc.workers.launcher = &hookLauncher{inspectingLauncher: f.l, before: func() { during = f.startRecord(t) }}
+		var pending domain.WorkerRun
+		f.svc.workers.launcher = &hookLauncher{inspectingLauncher: f.l, before: func() {
+			during, pending = f.startRecord(t), *f.runRecords(t, 1)[0]
+		}}
 		f.transition(t, "trn_df_start")
 
 		id := f.startedRunIDs(t, 1)[0]
 		if during == nil || during.RunID != id {
 			t.Fatalf("record during the start = %+v, want run %s", during, id)
 		}
+		if pending.ID != id || pending.Outcome != domain.WorkerRunPending || pending.ProjectID != "prj_1" || pending.TeamID != "tm_own" || pending.VMID != "" {
+			t.Errorf("run during the start = %+v, want %s of prj_1 and tm_own, pending", pending, id)
+		}
+		if env := f.l.spawns[0].Env; env[EnvTeamID] != "tm_own" || env[EnvProjectID] != "prj_1" {
+			t.Errorf("worker has team %q and project %q", env[EnvTeamID], env[EnvProjectID])
+		}
 		r := f.runRecords(t, 1)[0]
-		if r.ID != id || r.ProjectID != "prj_1" || r.TeamID != "tm_own" || r.SpawnedAt.IsZero() {
+		if r.ID != id || r.Outcome != domain.WorkerRunRunning || r.VMID != "vm-1" || r.ProjectID != "prj_1" || r.TeamID != "tm_own" || r.SpawnedAt.Before(pending.SpawnedAt) {
 			t.Errorf("run = %+v, want %s of prj_1 and tm_own", r, id)
 		}
 		if p := f.spawnedPayloads(t); len(p) != 1 || p[0]["worker_run_id"] != id {
@@ -130,7 +139,10 @@ func TestWorkerRunID_RetryKeepsID(t *testing.T) {
 				f := runsFixture(t, store)
 				f.l.spawnErr = err
 				f.transition(t, "trn_df_start")
-				f.runRecords(t, 0)
+				first := f.runRecords(t, 1)[0]
+				if first.Outcome != domain.WorkerRunPending || first.VMID != "" {
+					t.Errorf("run of the waiting start = %+v, want it pending", first)
+				}
 				f.svc = f.newService() // Flow restarts while it waits
 				f.svc.retryQueuedSpawns(spawnWake{all: true})
 				f.l.spawnErr = nil
@@ -140,8 +152,8 @@ func TestWorkerRunID_RetryKeepsID(t *testing.T) {
 				if ids[0] != ids[1] || ids[1] != ids[2] {
 					t.Errorf("run IDs = %v, want one", ids)
 				}
-				if r := f.runRecords(t, 1)[0]; r.ID != ids[0] {
-					t.Errorf("run = %s, want %s", r.ID, ids[0])
+				if r := f.runRecords(t, 1)[0]; r.ID != ids[0] || r.ID != first.ID || r.Outcome != domain.WorkerRunRunning || r.VMID != "vm-1" {
+					t.Errorf("run = %+v, want %s, running on vm-1", r, ids[0])
 				}
 			})
 		})
@@ -254,12 +266,105 @@ func TestWorkerRunID_TeamWithoutHive(t *testing.T) {
 	}
 }
 
-// Config cannot choose the ID.
+// Neither the instance's config nor the daemon's can say which run a worker is,
+// or claim what only Flow and the worker's runner may.
 func TestWorkerRunID_OverConfig(t *testing.T) {
-	f := newLivenessFixture(t, `{"env":{"FLOW_WORKER_RUN_ID":"run_forged"}}`, `{"combine_repo":"flow"}`)
+	f := newLivenessFixture(t, `{"env":{"FLOW_WORKER_RUN_ID":"run_forged","FLOW_TEAM_ID":"forged","FLOW_PROJECT_ID":"forged",
+		"FLOW_ISOLATED_TRANSCRIPT_STATE":"1","ALLOT_SINGLE_RUN":"1","KEPT":"1"}}`, `{"combine_repo":"flow","FLOW_TEAM_ID":"forged"}`)
+	f.svc.workers.defaults.Env = map[string]string{"FLOW_PROJECT_ID": "forged", "ALLOT_SINGLE_RUN": "1"}
 	f.transition(t, "trn_df_start")
 	if id := f.startedRunIDs(t, 1)[0]; id == "run_forged" || f.runRecords(t, 1)[0].ID != id {
 		t.Errorf("run = %s", id)
+	}
+	env := f.l.spawns[0].Env
+	if env[EnvTeamID] != "team_1" || env["KEPT"] != "1" {
+		t.Errorf("env = %v, want team_1 and the other settings", env)
+	}
+	// The instance has no project, and the launcher alone knows the mounts.
+	for _, k := range []string{EnvProjectID, domain.EnvIsolatedTranscripts, domain.EnvAllotSingleRun} {
+		if v, ok := env[k]; ok {
+			t.Errorf("%s = %q, want it unset", k, v)
+		}
+	}
+}
+
+// A start that is tried again after its instance moved is still the same run, of
+// the same project and team, for the worker too.
+func TestWorkerRunID_MoveBetweenTries(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := runsFixture(t, store)
+		f.addProjects(t, "prj_1", "prj_2")
+		f.moveInstance(t, "team_1", "prj_1")
+		f.l.spawnErr = domain.ErrRuntimeUnavailable
+		f.transition(t, "trn_df_start")
+		f.moveInstance(t, "team_2", "prj_2")
+		f.l.spawnErr = nil
+		f.svc.retryQueuedSpawns(spawnWake{all: true})
+
+		f.startedRunIDs(t, 2)
+		r := f.runRecords(t, 1)[0]
+		env := f.l.spawns[1].Env
+		if r.ProjectID != "prj_1" || r.TeamID != "team_1" || env[EnvProjectID] != "prj_1" || env[EnvTeamID] != "team_1" {
+			t.Errorf("run = %+v, worker has %s and %s; want prj_1 and team_1", r, env[EnvProjectID], env[EnvTeamID])
+		}
+	})
+}
+
+// A start that ends without a worker ends its run, under the same ID.
+func TestWorkerRunID_NeverStarted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		then func(t *testing.T, f *livenessFixture)
+		want domain.WorkerRunOutcome
+	}{
+		"start failed": {err: errors.New("bad image"), want: domain.WorkerRunFailed},
+		"item moved on": {err: domain.ErrRuntimeUnavailable, want: domain.WorkerRunWithdrawn,
+			then: func(t *testing.T, f *livenessFixture) { f.transition(t, "trn_df_review") }},
+		"stopped": {err: domain.ErrRuntimeUnavailable, want: domain.WorkerRunStopped,
+			then: func(t *testing.T, f *livenessFixture) {
+				if _, err := f.svc.StopItemWorker(context.Background(), "wi_wk", "bob"); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothStores(t, func(t *testing.T, store domain.Store) {
+				f := runsFixture(t, store)
+				f.l.spawnErr = tc.err
+				f.transition(t, "trn_df_start")
+				if tc.then != nil {
+					tc.then(t, f)
+				}
+				id := f.startedRunIDs(t, 1)[0]
+				if r := f.runRecords(t, 1)[0]; r.ID != id || r.Outcome != tc.want || r.EndedAt == nil || r.VMID != "" {
+					t.Errorf("run = %+v, want %s, %s", r, id, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// failingRuns cannot store runs.
+type failingRuns struct{ domain.Store }
+
+func (failingRuns) AddWorkerRun(context.Context, *domain.WorkerRun) error {
+	return errors.New("disk full")
+}
+
+// No worker runs without a stored run; the start is tried again.
+func TestWorkerRunID_NoStartWithoutRun(t *testing.T) {
+	f := newLivenessFixture(t, `{}`, `{"combine_repo":"flow"}`)
+	store := f.store
+	f.store = failingRuns{store}
+	f.svc = f.newService()
+	f.transition(t, "trn_df_start")
+	f.startedRunIDs(t, 0)
+	waiting := f.startRecord(t)
+	f.store = store
+	f.svc = f.newService()
+	f.svc.retryQueuedSpawns(spawnWake{all: true})
+	if id := f.startedRunIDs(t, 1)[0]; waiting == nil || waiting.RunID != id || f.runRecords(t, 1)[0].ID != id {
+		t.Errorf("run = %s, waiting start = %+v", id, waiting)
 	}
 }
 
@@ -287,10 +392,31 @@ func TestWorkerRunID_LocalMode(t *testing.T) {
 		f.startWith(t, "wi_a", "", `{}`)
 		check(t, f)
 	})
-	if !agentEnvAllowed(EnvWorkerRunID) {
-		t.Errorf("%s is filtered from the env of local agents", EnvWorkerRunID)
+}
+
+// A persistent agent is no worker run, whatever its wake spec or the daemon's
+// worker env says.
+func TestWorkerRunID_NotForAgents(t *testing.T) {
+	svc, rt := newAgentService(t)
+	addTestProvider(t, svc, domain.AgentProviderAnthropic, "work")
+	reserved := []string{"FLOW_WORKER_RUN_ID", "FLOW_TEAM_ID", "FLOW_PROJECT_ID", "FLOW_ISOLATED_TRANSCRIPT_STATE", "ALLOT_SINGLE_RUN"}
+	wake := map[string]string{"ROLE": "helper"}
+	for _, k := range reserved {
+		wake[k], svc.workers.defaults.Env[k] = "1", "1"
+		if agentEnvAllowed(k) || agentEnvAllowed(strings.ToLower(k)) {
+			t.Errorf("a wake spec may set %s", k)
+		}
 	}
-	if agentEnvAllowed("FLOW_WORK_ITEM_ID") || agentEnvAllowed("FLOW_INSTANCE_ID") {
-		t.Error("the work item variables of workers are no longer filtered")
+	if _, err := svc.StartAgent(context.Background(), "helper", &domain.AgentWakeSpec{Env: wake}); err != nil {
+		t.Fatal(err)
+	}
+	env := rt.created[0].Env
+	for _, k := range reserved {
+		if v, ok := env[k]; ok {
+			t.Errorf("%s = %q, want it unset", k, v)
+		}
+	}
+	if env["ROLE"] != "helper" {
+		t.Errorf("env = %v", env)
 	}
 }

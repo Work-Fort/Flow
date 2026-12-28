@@ -692,6 +692,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	if err != nil || !ok {
 		log.Info("queued worker start dropped; the item no longer needs a worker", "work_item", q.WorkItemID)
 		s.dropStart(ctx, q)
+		s.endPendingRun(ctx, q.WorkItemID, q.RunID, domain.WorkerRunEnd{Outcome: domain.WorkerRunWithdrawn})
 		if leftover || q.KeepWorkspace {
 			s.removeAbandonedStart(ctx, inst, q)
 		}
@@ -706,6 +707,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	if !q.KeepWorkspace {
 		if person, ok := s.waitsForPerson(ctx, item); ok {
 			s.dropStart(ctx, q)
+			s.endPendingRun(ctx, q.WorkItemID, q.RunID, domain.WorkerRunEnd{Outcome: domain.WorkerRunWithdrawn, Reason: "a person is assigned"})
 			if leftover {
 				s.removeAbandonedStart(ctx, inst, q)
 			}
@@ -814,10 +816,12 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		}
 		err = removeErr
 	}
-	adopted := false
+	adopted, runningVM := false, ""
 	if err == nil && leftover && s.workers.inspector != nil {
 		st, ierr := s.workers.inspector.InspectWorker(ctx, q.WorkItemID, spec.NodeURL)
-		adopted = ierr == nil && st.State == domain.WorkerStateRunning
+		if adopted = ierr == nil && st.State == domain.WorkerStateRunning; adopted {
+			runningVM = st.VMID
+		}
 	}
 	launched := err == nil
 	if launched {
@@ -827,7 +831,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			return s.supersededStart(q, cerr)
 		}
 		// Returns a running worker as it is, and replaces anything else.
-		h, spec, err = s.launchWorker(ctx, spec)
+		h, spec, err = s.launchWorker(ctx, spec, runningVM)
 	}
 	if err != nil {
 		// A start that was stopped meanwhile neither waits nor has failed.

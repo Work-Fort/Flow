@@ -10,6 +10,9 @@ import (
 type WorkerRunOutcome string
 
 const (
+	// WorkerRunPending: the worker is being started, or its start is tried again
+	// later.
+	WorkerRunPending WorkerRunOutcome = "pending"
 	WorkerRunRunning WorkerRunOutcome = "running"
 	// WorkerRunHandedIn: the item moved on out of its worker steps.
 	WorkerRunHandedIn WorkerRunOutcome = "handed_in"
@@ -22,12 +25,15 @@ const (
 	WorkerRunTimeout WorkerRunOutcome = "timeout"
 	// WorkerRunCrashed: the worker ended or vanished while its item needed it.
 	WorkerRunCrashed WorkerRunOutcome = "crashed"
+	// WorkerRunFailed: the worker could not be started.
+	WorkerRunFailed WorkerRunOutcome = "failed"
 	// WorkerRunUnknown: Flow did not see how the worker ended.
 	WorkerRunUnknown WorkerRunOutcome = "unknown"
 )
 
-// WorkerRun is one started worker of a work item. Unlike the audit events it is
-// kept for as long as the item.
+// WorkerRun is one attempt to have a worker work on a work item. It is stored as
+// pending before the worker starts, so that the worker never names a run that
+// Flow does not have. Unlike the audit events it is kept for as long as the item.
 type WorkerRun struct {
 	// ID is allocated before the worker starts, which gets it as
 	// FLOW_WORKER_RUN_ID. Runs from before migration 072 have the ID of their
@@ -35,12 +41,14 @@ type WorkerRun struct {
 	ID         string `json:"id"`
 	WorkItemID string `json:"work_item_id"`
 	InstanceID string `json:"instance_id"`
-	// ProjectID and TeamID are those of the instance when the worker started;
-	// a later move of the instance does not change them. Empty in runs from
+	// ProjectID and TeamID are those of the instance when the run was stored; the
+	// worker gets them as FLOW_PROJECT_ID and FLOW_TEAM_ID. A later move of the instance does not change them. Empty in runs from
 	// before migration 072.
-	ProjectID string    `json:"project_id,omitempty"`
-	TeamID    string    `json:"team_id,omitempty"`
-	VMID      string    `json:"vm_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	TeamID    string `json:"team_id,omitempty"`
+	VMID      string `json:"vm_id,omitempty"`
+	// SpawnedAt is when the worker started; until then, when the start was first
+	// tried.
 	SpawnedAt time.Time `json:"spawned_at"`
 	// Model is empty if Flow does not choose the worker's model.
 	Model string `json:"model,omitempty"`
@@ -48,7 +56,7 @@ type WorkerRun struct {
 }
 
 // WorkerRunEnd is the end of a worker run. A run that has not ended has the
-// outcome running and nothing else.
+// outcome pending or running and nothing else.
 type WorkerRunEnd struct {
 	Outcome WorkerRunOutcome `json:"outcome"`
 	// EndedAt is when the item left its worker steps, when the stop was
@@ -64,8 +72,13 @@ type WorkerRunEnd struct {
 
 // WorkerRunStore persists the worker runs of work items.
 type WorkerRunStore interface {
-	// AddWorkerRun stores a new run without an end. Runs of the item that are
-	// still open end with it, with the outcome unknown.
+	// AddWorkerRun stores a run without an end, as pending if r says so and else
+	// as running. Other runs of the item that are still open end with it, with
+	// the outcome unknown.
+	//
+	// A run that is stored already keeps its project and team, which are set in
+	// r. As running, it gets r's VM, model and, unless it has ended, start time;
+	// as pending, it stays as it is.
 	AddWorkerRun(ctx context.Context, r *WorkerRun) error
 	// EndWorkerRun ends the item's open run. Without one it does nothing, so
 	// the first recorded end counts.

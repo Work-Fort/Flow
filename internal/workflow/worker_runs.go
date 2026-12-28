@@ -4,8 +4,11 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
@@ -16,6 +19,36 @@ import (
 // EnvWorkerRunID is the worker env variable that holds the ID of the worker's run
 // (domain.WorkerRun.ID). Flow sets it on every start, over any configured value.
 const EnvWorkerRunID = "FLOW_WORKER_RUN_ID"
+
+// EnvTeamID and EnvProjectID hold the team and project of the worker's run, set
+// like EnvWorkerRunID. They are not set if the run has none.
+const (
+	EnvTeamID    = "FLOW_TEAM_ID"
+	EnvProjectID = "FLOW_PROJECT_ID"
+)
+
+// reservedRunEnv are the variables that say which run a worker is, and what
+// Flow and the worker's runner know about it. No config may set them.
+var reservedRunEnv = []string{EnvWorkerRunID, EnvTeamID, EnvProjectID, domain.EnvIsolatedTranscripts, domain.EnvAllotSingleRun}
+
+// withRunOf gives spec the run of start, in its env too, over anything that was
+// configured. domain.EnvIsolatedTranscripts is left to the launcher, which knows
+// what it mounts.
+func withRunOf(spec, start domain.WorkerSpec) domain.WorkerSpec {
+	env := make(map[string]string, len(spec.Env)+3)
+	maps.Copy(env, spec.Env)
+	for _, k := range reservedRunEnv {
+		delete(env, k)
+	}
+	spec.RunID, spec.TeamID, spec.ProjectID = start.RunID, start.TeamID, start.ProjectID
+	for k, v := range map[string]string{EnvWorkerRunID: spec.RunID, EnvTeamID: spec.TeamID, EnvProjectID: spec.ProjectID} {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	spec.Env = env
+	return spec
+}
 
 // newWorkerRunID mints the ID of a worker run.
 func newWorkerRunID() string {
@@ -39,17 +72,51 @@ func (s *Service) canonicalTeam(ctx context.Context, spec domain.WorkerSpec) str
 	return id
 }
 
+// openRun returns the item's run that has not ended, or nil.
+func (s *Service) openRun(ctx context.Context, itemID string) (*domain.WorkerRun, error) {
+	runs, err := s.store.ListWorkerRuns(context.WithoutCancel(ctx), itemID)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(runs); n > 0 && runs[n-1].EndedAt == nil {
+		return runs[n-1], nil
+	}
+	return nil, nil
+}
+
+// addPendingRun stores the run of a worker that is about to start and returns
+// spec with the project and team of the run, which stay those of its first try.
+// runningVM is the VM of a worker that is known to run already, if any: if that
+// one has an open run, nothing is stored, as it goes on.
+//
+// No worker starts without its run, so a failure is one to try again.
+func (s *Service) addPendingRun(ctx context.Context, spec domain.WorkerSpec, runningVM string) (domain.WorkerSpec, error) {
+	if runningVM != "" {
+		if r, err := s.openRun(ctx, spec.WorkItemID); err == nil && r != nil && r.VMID == runningVM {
+			return spec, nil
+		}
+	}
+	r := &domain.WorkerRun{
+		ID: spec.RunID, WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, ProjectID: spec.ProjectID, TeamID: spec.TeamID,
+		SpawnedAt: time.Now().UTC(), Model: workerModel(spec), WorkerRunEnd: domain.WorkerRunEnd{Outcome: domain.WorkerRunPending},
+	}
+	if err := s.store.AddWorkerRun(context.WithoutCancel(ctx), r); err != nil {
+		return spec, fmt.Errorf("store the worker's run: %w: %w", err, domain.ErrRuntimeUnavailable)
+	}
+	spec.ProjectID, spec.TeamID = r.ProjectID, r.TeamID
+	return spec, nil
+}
+
 // spawnedRun returns the run of a worker that has started. open means that it is
-// stored already: an adopted worker whose run is still open goes on with that one.
+// stored as running already: an adopted worker whose run is still open goes on with that one.
 func (s *Service) spawnedRun(ctx context.Context, spec domain.WorkerSpec, h domain.WorkerHandle, adopted bool) (run *domain.WorkerRun, open bool) {
 	if adopted {
-		runs, err := s.store.ListWorkerRuns(context.WithoutCancel(ctx), spec.WorkItemID)
+		r, err := s.openRun(ctx, spec.WorkItemID)
 		if err != nil {
 			log.Warn("worker runs not read", "work_item", spec.WorkItemID, "err", err)
 		}
-		if n := len(runs); n > 0 && runs[n-1].EndedAt == nil &&
-			(runs[n-1].ID == spec.RunID || h.VMID != "" && runs[n-1].VMID == h.VMID) {
-			return runs[n-1], true
+		if r != nil && r.Outcome == domain.WorkerRunRunning && (r.ID == spec.RunID || h.VMID != "" && r.VMID == h.VMID) {
+			return r, true
 		}
 	}
 	return &domain.WorkerRun{
@@ -58,7 +125,7 @@ func (s *Service) spawnedRun(ctx context.Context, spec domain.WorkerSpec, h doma
 	}, false
 }
 
-// recordRun stores the run of a worker that has started.
+// recordRun stores that the worker of a run has started.
 func (s *Service) recordRun(ctx context.Context, r *domain.WorkerRun) {
 	if err := s.store.AddWorkerRun(context.WithoutCancel(ctx), r); err != nil {
 		log.Warn("worker run not recorded", "work_item", r.WorkItemID, "run", r.ID, "err", err)
@@ -73,6 +140,47 @@ func (s *Service) endRun(ctx context.Context, itemID string, end domain.WorkerRu
 	if err := s.store.EndWorkerRun(context.WithoutCancel(ctx), itemID, end); err != nil {
 		log.Warn("end of worker run not recorded", "work_item", itemID, "outcome", end.Outcome, "err", err)
 	}
+}
+
+// endStartedRun is endRun that leaves a run alone whose worker is not known to
+// have started.
+func (s *Service) endStartedRun(ctx context.Context, itemID string, end domain.WorkerRunEnd) {
+	if r, err := s.openRun(ctx, itemID); err == nil && r != nil && r.Outcome == domain.WorkerRunPending {
+		return
+	}
+	s.endRun(ctx, itemID, end)
+}
+
+// endRunOfMove is endRun once no start of the item is in progress. A worker that
+// never started has handed nothing in.
+func (s *Service) endRunOfMove(ctx context.Context, itemID string, end domain.WorkerRunEnd) {
+	if r, err := s.openRun(ctx, itemID); err == nil && r != nil && r.Outcome == domain.WorkerRunPending && end.Outcome == domain.WorkerRunHandedIn {
+		end.Outcome = domain.WorkerRunWithdrawn
+	}
+	s.endRun(ctx, itemID, end)
+}
+
+// endPendingRun ends the run runID if its worker has not started.
+func (s *Service) endPendingRun(ctx context.Context, itemID, runID string, end domain.WorkerRunEnd) {
+	r, err := s.openRun(ctx, itemID)
+	if err != nil {
+		log.Warn("worker runs not read", "work_item", itemID, "err", err)
+		return
+	}
+	if r != nil && r.ID == runID && r.Outcome == domain.WorkerRunPending {
+		s.endRun(ctx, itemID, end)
+	}
+}
+
+// endLostRun ends the item's open run after its worker was removed, unless the
+// run is that of a start which is still to be tried.
+func (s *Service) endLostRun(ctx context.Context, itemID string) {
+	if r, err := s.openRun(ctx, itemID); err == nil && r != nil && r.Outcome == domain.WorkerRunPending {
+		if q, err := s.store.GetQueuedSpawn(ctx, itemID); err == nil && q.RunID == r.ID {
+			return
+		}
+	}
+	s.endRun(ctx, itemID, domain.WorkerRunEnd{Outcome: domain.WorkerRunUnknown})
 }
 
 // workerModel returns the model a worker was started with, or "" if Flow does

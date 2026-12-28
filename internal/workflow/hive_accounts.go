@@ -265,8 +265,9 @@ func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 }
 
 // launchWorker starts a worker and returns the spec it runs with, which for
-// HiveAccounts is only known afterwards.
-func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, domain.WorkerSpec, error) {
+// HiveAccounts is only known afterwards. runningVM is the VM of the item's worker
+// if that is known to run already; see addPendingRun.
+func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runningVM string) (domain.WorkerHandle, domain.WorkerSpec, error) {
 	spec, err := s.withResources(ctx, spec)
 	if err != nil {
 		return domain.WorkerHandle{}, spec, err
@@ -275,6 +276,9 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (dom
 		spec.RunID = newWorkerRunID()
 	}
 	spec.TeamID = s.canonicalTeam(ctx, spec)
+	if spec, err = s.addPendingRun(ctx, spec, runningVM); err != nil {
+		return domain.WorkerHandle{}, spec, err
+	}
 	spec = withSpawnAttempt(spec)
 	started, attempt := false, spec.SpawnAttemptID
 	spec.BeforeStart = func(ctx context.Context) {
@@ -293,18 +297,19 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec) (dom
 }
 
 // launchTraced starts the worker. Every spec it starts goes through trace, so
-// only a worker whose image is allowlisted gets a trace config.
+// only a worker whose image is allowlisted gets a trace config, and through
+// withRunOf, so that nothing configured can name another run.
 func (s *Service) launchTraced(ctx context.Context, spec domain.WorkerSpec, trace *traceLaunch) (domain.WorkerHandle, domain.WorkerSpec, error) {
 	al := s.accountLauncher()
 	if !spec.HiveAccounts || al == nil {
-		spec = trace.apply(spec)
+		spec = withRunOf(trace.apply(spec), spec)
 		h, err := s.workers.launcher.SpawnWorker(ctx, spec)
 		return h, spec, err
 	}
 	h, used, err := al.SpawnWorkerWithAccount(ctx, spec, func(ctx context.Context) ([]domain.WorkerSpec, error) {
 		specs, err := s.workerChoices(ctx, spec)
 		for i := range specs {
-			specs[i] = trace.apply(withAttemptOf(specs[i], spec))
+			specs[i] = withRunOf(trace.apply(withAttemptOf(specs[i], spec)), spec)
 		}
 		return specs, err
 	})

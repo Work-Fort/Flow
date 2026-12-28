@@ -221,6 +221,9 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	}
 	// Set after the wake spec's env, which cannot change it.
 	env[EnvHoldTarget] = domain.AgentHoldTarget(agentID)
+	for _, k := range reservedRunEnv { // an agent is no worker run, whatever the daemon's worker env says
+		delete(env, k)
+	}
 	if provider == nil && account == nil && s.workersNeedProvider() { // not chosen yet
 		image = cmp.Or(image, d.AgentProviders.APIImage)
 	}
@@ -283,9 +286,9 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 //   - which certificates are trusted;
 //   - what is executed: the search path, the loader, interpreter and shell
 //     start-up, and the programs that git and adjutant run;
-//   - who the agent is, or the work item variables of workers.
+//   - who the agent is, or the work item and run variables of workers.
 var (
-	agentEnvDenied = slices.Concat(workerServiceVars, domain.SignInStrippedEnv, []string{
+	agentEnvDenied = slices.Concat(workerServiceVars, domain.SignInStrippedEnv, reservedRunEnv, []string{
 		"ADJUTANT_PROVIDER", "ADJUTANT_AGENT_NAME", envDispatchProfile, envAllotAccount, proxyFileVar, extraCAVar,
 		"ADJUTANT_STATE_DIR", "ADJUTANT_CLAUDE_CONFIG_DIR", "ADJUTANT_GEMINI_DIR", "ADJUTANT_COPILOT_CONFIG_DIR",
 		"NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",

@@ -16,15 +16,26 @@ func (s *Store) AddWorkerRun(ctx context.Context, r *domain.WorkerRun) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	at := domain.NormalizeTimestamp(r.SpawnedAt)
-	if _, err := tx.ExecContext(ctx, `UPDATE worker_runs SET outcome = $1, ended_at = $2 WHERE work_item_id = $3 AND ended_at IS NULL`,
-		string(domain.WorkerRunUnknown), at, r.WorkItemID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE worker_runs SET outcome = $1, ended_at = $2 WHERE work_item_id = $3 AND id <> $4 AND ended_at IS NULL`,
+		string(domain.WorkerRunUnknown), at, r.WorkItemID, r.ID); err != nil {
 		return fmt.Errorf("end earlier worker run: %w", err)
+	}
+	outcome := domain.WorkerRunRunning
+	if r.Outcome == domain.WorkerRunPending {
+		outcome = domain.WorkerRunPending
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO worker_runs (id, work_item_id, instance_id, project_id, team_id, vm_id, spawned_at, model, outcome)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		r.ID, r.WorkItemID, r.InstanceID, r.ProjectID, r.TeamID, r.VMID, at, r.Model, string(domain.WorkerRunRunning)); err != nil {
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (id) DO UPDATE SET vm_id = excluded.vm_id, model = excluded.model,
+			spawned_at = CASE WHEN worker_runs.ended_at IS NULL THEN excluded.spawned_at ELSE worker_runs.spawned_at END,
+			outcome = CASE WHEN worker_runs.ended_at IS NULL THEN excluded.outcome ELSE worker_runs.outcome END
+		WHERE excluded.outcome <> 'pending'`,
+		r.ID, r.WorkItemID, r.InstanceID, r.ProjectID, r.TeamID, r.VMID, at, r.Model, string(outcome)); err != nil {
 		return fmt.Errorf("add worker run: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT project_id, team_id FROM worker_runs WHERE id = $1`, r.ID).Scan(&r.ProjectID, &r.TeamID); err != nil {
+		return fmt.Errorf("read worker run: %w", err)
 	}
 	return tx.Commit()
 }

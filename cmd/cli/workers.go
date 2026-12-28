@@ -486,9 +486,10 @@ func newItemsWorkerRunsCmd(opts *cliOptions) *cobra.Command {
 		Short: "List every worker run of a work item: start, end, model and outcome",
 		Long: `List every worker run of a work item, oldest first.
 
-Flow keeps one record per started worker for as long as the item exists.
+Flow keeps one record per worker start for as long as the item exists.
 OUTCOME is one of:
 
+  pending    the worker is being started, or waits to be started again
   running    the worker has not ended
   handed_in  the item moved on out of its worker steps
   withdrawn  the item left its worker steps without a hand-in, for example
@@ -496,6 +497,7 @@ OUTCOME is one of:
   stopped    an operator stopped or restarted the worker
   timeout    the worker reached a time limit
   crashed    the worker ended or vanished while the item still needed it
+  failed     the worker could not be started
   unknown    Flow did not see how the worker ended
 
 ENDED is the time of the hand-in, of the stop request or of the crash. MODEL is
