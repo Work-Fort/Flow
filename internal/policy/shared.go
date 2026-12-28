@@ -84,6 +84,7 @@ var sharedCapabilities = []sharedCapability{
 
 	{"audit:read", "Audit", "Read the audit trail", "See who did what and when.", true, true, false},
 	{CapWorkerTraceRead, "Audit", "Read worker traces", "Read the recorded sessions of workers, with secrets removed. Every read is recorded.", true, true, false},
+	{CapUsageRead, "Audit", "Read usage ranges", "See roughly how many work items were created and worked on in all of Flow, and how many step changes there were, as ranges. Shows no work items, people or exact counts.", true, false, false},
 
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
 	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Change groups and rules that give no privileged permission and apply to no admin. Also see the permission policy.", true, false, false},

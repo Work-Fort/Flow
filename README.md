@@ -2468,6 +2468,28 @@ no key), never titles, people or channels. `reason` is one of `exit_0`, `exit_25
 `limit_reached`, `reaped` (removed by the runtime) and `unknown` (gone without an exit code). Counters start at 0 when
 Flow starts. While the database is down, the metrics per instance are missing and the rest is still served.
 
+### Usage ranges
+
+`GET /v1/usage/activity?window_start=&window_end=` tells roughly how much the whole of Flow was used in a window, for
+Pylon's opt-in usage report. It answers with ranges only, never exact counts, IDs, titles or names:
+
+```json
+{
+  "flow_items_created": "FLOW_ACTIVITY_BUCKET_ONE_TO_FIVE",
+  "flow_items_worked_on": "FLOW_ACTIVITY_BUCKET_SIX_TO_TWENTY",
+  "flow_step_changes": "FLOW_ACTIVITY_BUCKET_TWENTY_ONE_TO_HUNDRED"
+}
+```
+
+- The ranges are 0, 1–5, 6–20, 21–100, and 101 or more. The types are in `workfort.flow.v1` and `workfort.common.v1`.
+- Both times are RFC 3339 and required. What happened at `window_start` counts, what happened at `window_end` doesn't.
+  A window that is empty or reversed gets 400.
+- An item was worked on if it had a step change, a gate decision, a comment or a review. Creating or editing an item, and
+  Flow's own system comments, don't count.
+- What automation did counts too.
+- It needs `usage:read` in a rule for all projects (`"project": "*"`), which gives no access to work items. Bootstrap
+  admins may read it too. A Flow that runs without a policy refuses everyone. Flow records nothing extra for it.
+
 ### Connect via MCP
 
 ```bash
@@ -2825,8 +2847,8 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, `agent_control:delegate_hold`, `agent_control:delegate_release` (these two are never given by `*`,
-see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
+`worker_trace:read`, [`usage:read`](#usage-ranges), `agent_control:delegate_hold`, `agent_control:delegate_release`
+(these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and

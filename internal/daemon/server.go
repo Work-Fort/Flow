@@ -490,6 +490,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerRuntimeAgentRoutes(api, svc, authz)
 	registerMediaRoutes(api, mux, svc, authz)
 	registerWorkerTraceRoutes(mux, svc, authz)
+	registerUsageRoutes(mux, cfg.Store, authz)
 	holdNames := cfg.reserved
 	if holdNames == nil { // no sign-in: agents and services are still named
 		holdNames = newReservedNames(cfg.ServicePrincipals)
