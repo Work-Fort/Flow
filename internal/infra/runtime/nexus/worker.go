@@ -434,9 +434,7 @@ func (d *Driver) markIsolatedTranscripts(ctx context.Context, node string, spec 
 	if !domain.TranscriptsIsolated(spec.Env, mounts) {
 		return
 	}
-	body := struct {
-		Set map[string]string `json:"set"`
-	}{map[string]string{domain.EnvIsolatedTranscripts: "1"}}
+	body := &nexusv1.PatchVmEnvRequest{Set: map[string]string{domain.EnvIsolatedTranscripts: "1"}}
 	if err := d.patchJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/env", body, nil); err != nil {
 		log.Warn("worker not told that its transcripts are its own; its usage is not attributed to its run", "work_item", spec.WorkItemID, "node", node, "err", err)
 	}
