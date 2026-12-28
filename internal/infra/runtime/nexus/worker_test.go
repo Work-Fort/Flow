@@ -159,7 +159,7 @@ func (n *statefulNexus) serve(w http.ResponseWriter, r *http.Request) {
 		default:
 			d := &fakeDrive{ID: n.id("d_"), Name: b.Name, MountPath: src.MountPath}
 			n.drives[b.Name] = d
-			writeJSON(http.StatusCreated, map[string]string{"id": d.ID})
+			writeJSON(http.StatusCreated, map[string]string{"id": d.ID, "node_id": "node-1"})
 		}
 	case len(parts) == 4 && parts[1] == "drives" && parts[3] == "attach" && r.Method == http.MethodPost:
 		var b struct {

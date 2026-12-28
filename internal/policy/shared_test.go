@@ -68,7 +68,7 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	if want := []string{
 		"agent:schedule", CapAgentControlDelegate, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, "audit:read", "bot:manage",
 		CapCeremonyDeliver, CapCeremonyLink, CapCeremonyRead, CapCeremonyRequest, "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
-		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapUsageRead, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerTraceRead,
+		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapUsageRead, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerLeaseRead, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
@@ -79,7 +79,7 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	if want := []string{
 		CapCeremonyDeliver, CapCeremonyRead, CapCeremonyRequest, CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProjectProvision, CapProviderManage, CapProviderRead, CapProvisioningDelegate, CapRuntimeAgentsWrite,
 		"template:read", "template:write", CapUsageRead, "vocabulary:read", CapVocabularyWrite,
-		CapWebhookReceive, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin,
+		CapWebhookReceive, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerLeaseRead,
 	}; !slices.Equal(global, want) {
 		t.Errorf("without a scope key = %q, want %q", global, want)
 	}

@@ -61,6 +61,8 @@ var KnownCapabilities = map[string]struct{}{
 	CapWorkerTraceRead: {},
 	// Reading how much Flow is used, as ranges (global).
 	CapUsageRead: {},
+	// Verifying the leases of worker attempts, for Hive (global).
+	CapWorkerLeaseRead: {},
 	// Agent providers and network settings of local mode (global: they belong
 	// to no project).
 	CapProviderRead:   {},
@@ -153,6 +155,12 @@ const CapWorkerTraceRead = "worker_trace:read"
 // /v1/usage/activity), and nothing else. Without an active policy nobody may.
 const CapUsageRead = "usage:read"
 
+// CapWorkerLeaseRead allows reading the lease of a worker attempt (GET
+// /v1/worker-attempts/{attempt_id}/lease), and nothing else. Hive needs it before
+// it issues a worker's certificate. Only a rule that names it gives it: "*"
+// doesn't.
+const CapWorkerLeaseRead = "worker_lease:read"
+
 // CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
 // (POST /v1/runtime/agents/{id}/start and /stop, local mode only).
 const CapRuntimeAgentsWrite = "runtime:agents:write"
@@ -190,7 +198,7 @@ func delegatesHolds(capability string) bool {
 // neither "*" nor being a bootstrap admin does.
 func mustBeNamed(capability string) bool {
 	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
-		delegatesHolds(capability)
+		capability == CapWorkerLeaseRead || delegatesHolds(capability)
 }
 
 // AgentTargetPrefix starts the project value of a rule for one persistent

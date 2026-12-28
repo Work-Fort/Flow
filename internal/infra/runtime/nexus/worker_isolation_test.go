@@ -101,7 +101,7 @@ func TestWorker_IsolatedTranscriptsPatchFails(t *testing.T) {
 	n.shareMounts = []map[string]any{shareMount("workfort-auth-claude", "/run/workfort-auth/claude")}
 	d := New(Config{BaseURLs: []string{n.srv.URL}})
 	spec := isolatedSpec(nil)
-	spec.BeforeStart = func(context.Context) {
+	spec.BeforeStart = func(context.Context, domain.WorkerPlacement) {
 		if len(n.envPatches) != 0 {
 			t.Error("the patch went through")
 		}

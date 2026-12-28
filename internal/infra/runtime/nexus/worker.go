@@ -2,6 +2,7 @@
 package nexus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -451,7 +452,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
 	d.markIsolatedTranscripts(ctx, node, spec, &vm, kept)
-	spec.WillStart(ctx)
+	spec.WillStart(ctx, domain.WorkerPlacement{NodeID: cmp.Or(sec.GetNodeId(), vm.GetNodeId()), SecretsDriveID: sec.GetId()})
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
 		var te transportError
 		if errors.As(err, &te) {

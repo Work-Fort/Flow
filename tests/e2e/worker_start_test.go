@@ -94,7 +94,7 @@ func (n *statefulNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Name string }
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		n.drives[b.Name] = true
-		reply(http.StatusCreated, `{"id":"`+b.Name+`"}`)
+		reply(http.StatusCreated, `{"id":"id-`+b.Name+`","node_id":"node-1"}`)
 	case r.Method == http.MethodPost && path == "/v1/vms":
 		var b struct{ Name string }
 		body, _ := io.ReadAll(r.Body)

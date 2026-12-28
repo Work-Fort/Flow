@@ -68,6 +68,7 @@ var sharedCapabilities = []sharedCapability{
 	{CapScheduleRead, "Agents", "Read other agents' schedules", "See the schedules and wakes of other agents. Everyone sees their own without it.", false, true, false},
 	{CapScheduleWrite, "Agents", "Change other agents' schedules", "Create, change and delete schedules and wakes of other agents.", true, true, false},
 	{CapRuntimeAgentsWrite, "Agents", "Start and stop agents", "Start and stop the containers of persistent agents on a local install.", true, false, false},
+	{CapWorkerLeaseRead, "Agents", "Verify worker leases", "Lets Hive check that a worker still runs before it issues a certificate for it. Gives no access to work items. Never given by a rule for everything.", true, false, false},
 
 	{CapAgentControlRead, "Holds", "Read holds", "See which workers and agents are on hold, and why.", false, true, false},
 	{CapAgentControlHold, "Holds", "Put on hold", "Put workers and agents on hold. Only people can use it.", false, true, false},
