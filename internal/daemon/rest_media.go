@@ -9,10 +9,13 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -62,8 +66,40 @@ type AttachmentOutput struct {
 	Body attachmentResponse
 }
 
-type AttachmentListOutput struct {
-	Body []attachmentResponse
+// attachmentListOutput is a flowv1.ListWorkItemAttachmentsResponse as ProtoJSON.
+type attachmentListOutput struct {
+	ContentType string `header:"Content-Type"`
+	Body        []byte
+}
+
+// attachmentListBody documents the answer, workfort.flow.v1.ListWorkItemAttachmentsResponse,
+// in the OpenAPI document (a test checks its fields against the Proto message).
+// The answer itself is written from the Proto type.
+type attachmentListBody struct {
+	Attachments []attachmentListEntry `json:"attachments,omitempty" nullable:"false" doc:"Oldest first; left out when the item has none"`
+}
+
+// attachmentListEntry documents workfort.flow.v1.WorkItemAttachment.
+type attachmentListEntry struct {
+	ID                   string    `json:"id"`
+	WorkItemID           string    `json:"work_item_id"`
+	Filename             string    `json:"filename"`
+	ContentType          string    `json:"content_type,omitempty"`
+	SizeBytes            string    `json:"size_bytes,omitempty" doc:"Size in bytes, a decimal number as a string; left out for an empty file"`
+	Source               string    `json:"source" doc:"upload, sharkfin or nexus"`
+	SharkfinAttachmentID string    `json:"sharkfin_attachment_id,omitempty"`
+	CreatedBy            string    `json:"created_by,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	URL                  string    `json:"url,omitempty" doc:"Signed inline playback URL (relative to Flow's base URL); needs no Authorization"`
+	DownloadURL          string    `json:"download_url,omitempty" doc:"Signed download URL (Content-Disposition: attachment)"`
+	URLExpiresAt         time.Time `json:"url_expires_at,omitzero"`
+}
+
+func attachmentToProto(svc *workflow.Service, a *domain.WorkItemAttachment) *flowv1.WorkItemAttachment {
+	var u wiremap.AttachmentURLs
+	u.Inline, u.ExpiresAt = svc.AttachmentURL(a, 0, "")
+	u.Download, _ = svc.AttachmentURL(a, 0, media.DispositionAttachment)
+	return wiremap.WorkItemAttachmentToProto(a, u)
 }
 
 type AttachmentPathInput struct {
@@ -215,7 +251,14 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Summary:     "List a work item's attachments with short-lived signed playback URLs",
 		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment.",
 		Tags:        []string{"Attachments"},
-	}, func(ctx context.Context, input *IDPathInput) (*AttachmentListOutput, error) {
+		Responses: map[string]*huma.Response{"200": {
+			Description: "workfort.flow.v1.ListWorkItemAttachmentsResponse as ProtoJSON; empty fields are left out",
+			Content: map[string]*huma.MediaType{"application/json": {
+				// Inline: Huma adds a $schema field, which is not sent, to a schema it refers to.
+				Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[attachmentListBody](), false, "ListWorkItemAttachmentsResponse"),
+			}},
+		}},
+	}, func(ctx context.Context, input *IDPathInput) (*attachmentListOutput, error) {
 		if err := requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
@@ -223,11 +266,15 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		out := make([]attachmentResponse, len(list))
-		for i, a := range list {
-			out[i] = attachmentToResponse(svc, a, 0)
+		res := &flowv1.ListWorkItemAttachmentsResponse{}
+		for _, a := range list {
+			res.Attachments = append(res.Attachments, attachmentToProto(svc, a))
 		}
-		return &AttachmentListOutput{Body: out}, nil
+		body, err := wire.Marshal(res)
+		if err != nil {
+			return nil, err
+		}
+		return &attachmentListOutput{ContentType: "application/json", Body: body}, nil
 	})
 
 	huma.Register(api, huma.Operation{

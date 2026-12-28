@@ -105,7 +105,7 @@ func (c *APIClient) ListAttachments(ctx context.Context, itemID string) ([]Attac
 		return nil, err
 	}
 	out := []Attachment{}
-	// Flow answers with a bare array until it switches to the Proto type.
+	// Earlier Flow releases answer with a bare array instead of the Proto type.
 	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 		if err := json.Unmarshal(body, &out); err != nil {
 			return nil, fmt.Errorf("decode response: %w", err)

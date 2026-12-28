@@ -96,8 +96,9 @@ type WireAttachment = Omit<Attachment, 'size_bytes' | 'content_type'> & {
 };
 
 /**
- * Decodes GET /v1/items/{id}/attachments: a bare array, or the
- * workfort.flow.v1.ListWorkItemAttachmentsResponse a later Flow answers with.
+ * Decodes GET /v1/items/{id}/attachments: a
+ * workfort.flow.v1.ListWorkItemAttachmentsResponse, or the bare array earlier
+ * Flow releases answer with.
  */
 export function decodeAttachments(body: WireAttachment[] | { attachments?: WireAttachment[] }): Attachment[] {
   const list = Array.isArray(body) ? body : (body.attachments ?? []);
