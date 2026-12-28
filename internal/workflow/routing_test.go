@@ -427,6 +427,7 @@ func TestRouting_LimitReachedFailsOver(t *testing.T) {
 	}
 
 	f.die("wi_a", domain.WorkerExitLimitReached)
+	firstBack := f.clock.Add(accountCooldown).UTC()
 	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 	wantIDs(t, "offered", f.allot.offered(t), "claude-b:opus", "or:opus")
 	s := f.spec(t, "wi_a")
@@ -460,7 +461,7 @@ func TestRouting_LimitReachedFailsOver(t *testing.T) {
 		t.Fatalf("info = %+v, queue = %+v", info, info.SpawnQueue)
 	}
 	q, err := f.store.GetQueuedSpawn(context.Background(), "wi_a")
-	if err != nil || !q.KeepWorkspace || len(q.ExcludedCandidates) != 3 || !q.NextRetryAt.Equal(f.clock.Add(budgetRetryFallback).UTC()) {
+	if err != nil || !q.KeepWorkspace || len(q.ExcludedCandidates) != 3 || !q.NextRetryAt.Equal(firstBack) {
 		t.Fatalf("queued = %+v, %v", q, err)
 	}
 	asked := len(f.allot.bodies)
