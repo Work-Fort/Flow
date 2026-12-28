@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -150,7 +151,7 @@ func newWorkerFixtureOn(t *testing.T, store domain.Store, runtimeCfg string, fie
 	comb := &fakeComparer{res: domain.BranchComparison{BranchExists: true, BaseExists: true, HasNewCommits: true}}
 	forges := domain.NewForgeRegistry()
 	forges.Register(comb)
-	svc := New(store, nil).WithForges(forges).WithWorkers(l, WorkerDefaults{
+	svc := New(store, nil, evaluators.New()).WithForges(forges).WithWorkers(l, WorkerDefaults{
 		Image:  "localhost/adjutant-acp-dev:v0.9.0",
 		Shares: []string{"workfort-auth-claude"},
 		Env:    map[string]string{"DAEMON_DEFAULT": "1"},
@@ -449,7 +450,7 @@ func TestWorkers_TeardownIsReconciledAfterRestart(t *testing.T) {
 
 	// A new service on the same store stands in for a restarted Flow.
 	l := &fakeLauncher{}
-	svc := New(f.store, nil).WithWorkers(l, WorkerDefaults{})
+	svc := New(f.store, nil, evaluators.New()).WithWorkers(l, WorkerDefaults{})
 	svc.workers.sync = true
 	svc.ReconcileWorkerTeardowns(context.Background(), true)
 	if len(l.teardowns) != 1 || f.teardownRecord(t) != nil {

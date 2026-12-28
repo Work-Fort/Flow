@@ -20,6 +20,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -258,7 +259,8 @@ func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive, edi
 	teams, err := hiveinfra.NewTeamClient(hiveCfg)
 	must(err)
 	srv, _ := NewServer(ServerConfig{
-		Store: store, Policy: mgr, Health: NewHealthService(),
+		Evaluators: evaluators.New(),
+		Store:      store, Policy: mgr, Health: NewHealthService(),
 		OIDCValidator: validator, OIDCIssuer: main.url,
 		ExternalNamespaces: []flowauth.Namespace{ns}, ExternalIssuers: map[string]flowauth.Namespace{tester.url: ns},
 		Hive: Hive{Identity: adapter, Agents: adapter, Switches: adapter, Principals: dir, Teams: teams},

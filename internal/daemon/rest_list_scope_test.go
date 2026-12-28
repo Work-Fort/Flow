@@ -20,6 +20,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -77,7 +78,7 @@ func TestListProjectsAndInstancesScopedPerProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pol.Close()
-	srv, _ := NewServer(ServerConfig{Store: store, Policy: pol, Health: NewHealthService()})
+	srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Policy: pol, Health: NewHealthService()})
 
 	get := func(path, who string) (int, string, []string) {
 		t.Helper()
@@ -143,7 +144,7 @@ func TestListProjectsAndInstancesScopedPerProject(t *testing.T) {
 	authz := NewAuthzService(store, pol)
 	_, api := humatest.New(t)
 	registerProjectRoutes(api, store, "", nil, true, authz)
-	registerInstanceRoutes(api, store, workflow.New(store, nil), authz)
+	registerInstanceRoutes(api, store, workflow.New(store, nil, evaluators.New()), authz)
 	for _, path := range []string{"/v1/projects", "/v1/instances"} {
 		if resp := api.Get(path); resp.Code != http.StatusForbidden {
 			t.Errorf("direct %s without identity = %d, want 403", path, resp.Code)
@@ -152,7 +153,7 @@ func TestListProjectsAndInstancesScopedPerProject(t *testing.T) {
 
 	// MCP list_instances filters the same way.
 	tools := server.NewMCPServer("test", "1.0")
-	RegisterTools(tools, MCPDeps{Store: store, Svc: workflow.New(store, nil), Authz: authz})
+	RegisterTools(tools, MCPDeps{Store: store, Svc: workflow.New(store, nil, evaluators.New()), Authz: authz})
 	list := func(ctx context.Context) *mcp.CallToolResult {
 		t.Helper()
 		res, err := tools.GetTool("list_instances").Handler(ctx, mcp.CallToolRequest{})

@@ -23,6 +23,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -232,7 +233,7 @@ func newGateEnv(t *testing.T, open func(t *testing.T) domain.Store, subject *dom
 func (e *gateEnv) restart() {
 	forges := domain.NewForgeRegistry()
 	forges.Register(e.combine)
-	e.svc = workflow.New(e.store, nil).WithNexus(e.nexus, "wh").WithForges(forges).WithGateSubjectResolver(domain.GateKindBundleRelease, e.combine)
+	e.svc = workflow.New(e.store, nil, evaluators.New()).WithNexus(e.nexus, "wh").WithForges(forges).WithGateSubjectResolver(domain.GateKindBundleRelease, e.combine)
 }
 
 func (e *gateEnv) must(err error) {
@@ -622,7 +623,7 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 		if tmpl, err := e.store.GetTemplate(e.ctx, "tpl_g"); err != nil || !reflect.DeepEqual(tmpl.Steps[2].Approval.Subject, cfg) {
 			t.Fatalf("stored config = %+v, %v", tmpl.Steps[2].Approval, err)
 		}
-		e.svc = workflow.New(e.store, nil)
+		e.svc = workflow.New(e.store, nil, evaluators.New())
 		e.item("wi_1", `{"image_digest":"`+image+`","cluster":"a"}`)
 		e.must(e.move("wi_1", "stored"))
 		old := e.gate("wi_1").Subject
@@ -647,7 +648,7 @@ func RunGateSubjects(t *testing.T, open func(t *testing.T) domain.Store) {
 
 	t.Run("a kind nothing can check is refused", func(t *testing.T) {
 		e := newGateEnv(t, open, bundleSubject(), 1)
-		e.svc = workflow.New(e.store, nil)
+		e.svc = workflow.New(e.store, nil, evaluators.New())
 		e.item("wi_1", bundleFields)
 		e.refused("wi_1", "stored", "new", domain.ErrGateSubjectRefused, "nothing configured")
 	})

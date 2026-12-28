@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -269,7 +270,7 @@ func newNexusFixture(t *testing.T, hookCfg string) *nexusFixture {
 		t.Fatal(err)
 	}
 	nx, chat := newFakeNexus(), &fakeChat{maxUpload: 1024}
-	svc := New(store, nil).WithChat(chat).WithNexus(nx, "wh_flow")
+	svc := New(store, nil, evaluators.New()).WithChat(chat).WithNexus(nx, "wh_flow")
 	svc.nexus.retryDelays = nil
 	return &nexusFixture{svc: svc, store: store, nexus: nx, chat: chat, inst: "ins_nx", item: item}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/media"
@@ -134,7 +135,8 @@ func newMediaEnv(t *testing.T) *mediaEnv {
 	}
 	signer.WithClock(e.clock)
 	main, _, _, err := NewServers(ServerConfig{
-		Store: store, Health: NewHealthService(),
+		Evaluators: evaluators.New(),
+		Store:      store, Health: NewHealthService(),
 		Sharkfin: sharkfininfra.New(sfSrv, "sfk_test"),
 		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
 	})

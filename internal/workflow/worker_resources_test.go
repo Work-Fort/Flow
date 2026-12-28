@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -76,7 +77,7 @@ func newResourceFixture(t *testing.T, flag string) *resourceFixture {
 		t.Fatal(err)
 	}
 	l := &resolvingLauncher{&fakeLauncher{}, map[string]string{"id-a": "a-state", "id-b": "b-secrets"}, nil}
-	svc := New(store, nil).WithWorkers(l, WorkerDefaults{Shares: []string{"auth", "auth-b"}, ResourceProjects: projects})
+	svc := New(store, nil, evaluators.New()).WithWorkers(l, WorkerDefaults{Shares: []string{"auth", "auth-b"}, ResourceProjects: projects})
 	svc.workers.sync = true
 	return &resourceFixture{store: store, svc: svc, l: l}
 }
@@ -460,7 +461,7 @@ func TestDryRunWorkerResources(t *testing.T) {
 }
 
 func TestCheckInstanceRuntimeConfig(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	for adapters, ok := range map[string]bool{"": true, "runtime": true, "runtime,combine,combine": true, "runtime,runtime": false, "Runtime,combine,runtime": false} {
 		var configs []domain.IntegrationConfig
 		for _, a := range strings.Split(adapters, ",") {
@@ -478,7 +479,7 @@ func TestCheckInstanceRuntimeConfig_ReviewFlags(t *testing.T) {
 		`{"review_flags":false}`: false, `{"review_flags":"ci/**"}`: false, `{"review_flags":["[a"]}`: false, `{"review_flags":[" "]}`: false,
 		`{"review_flags":["**/**/**/**/**/a"]}`: false,
 	} {
-		err := New(nil, nil).CheckInstanceRuntimeConfig([]domain.IntegrationConfig{{AdapterType: "runtime", Config: json.RawMessage(config)}})
+		err := New(nil, nil, evaluators.New()).CheckInstanceRuntimeConfig([]domain.IntegrationConfig{{AdapterType: "runtime", Config: json.RawMessage(config)}})
 		if ok != (err == nil) || !ok && !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: %v", config, err)
 		}

@@ -5,10 +5,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
 )
 
 // RuleEventFields are the event fields rule filters and templates can use
@@ -53,51 +49,40 @@ func reservedRuleVar(name string) bool {
 	return slices.Contains(ruleScopeVars, name) || slices.Contains(RuleEventFields, name) || name == RuleVarWIP || name == RuleVarReady
 }
 
-// globFunction adds s.glob(pattern): shell-style matching as path.Match
-// does it ("v*" matches "v1.2.3"). A bad pattern matches nothing.
-var globFunction = cel.Function("glob",
-	cel.MemberOverload("string_glob_string", []*cel.Type{cel.StringType, cel.StringType}, cel.BoolType,
-		cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
-			s, ok1 := lhs.Value().(string)
-			p, ok2 := rhs.Value().(string)
-			if !ok1 || !ok2 {
-				return types.False
-			}
-			ok, err := path.Match(p, s)
-			return types.Bool(err == nil && ok)
-		})))
+// glob is s.glob(pattern): shell-style matching as path.Match does it ("v*"
+// matches "v1.2.3"). A bad pattern matches nothing.
+func glob(s, pattern string) bool {
+	ok, err := path.Match(pattern, s)
+	return err == nil && ok
+}
 
-func ruleCELEnv(r *InstanceRule) (*cel.Env, error) {
-	opts := []cel.EnvOption{globFunction}
-	for _, name := range ruleScopeVars {
-		opts = append(opts, cel.Variable(name, cel.MapType(cel.StringType, cel.DynType)))
-	}
-	for _, name := range RuleEventFields {
-		opts = append(opts, cel.Variable(name, cel.DynType))
-	}
-	opts = append(opts, cel.Variable(RuleVarWIP, cel.IntType), cel.Variable(RuleVarReady, cel.ListType(cel.DynType)))
+func ruleFilterEnv(r *InstanceRule) ExpressionEnv {
+	vars := map[string]ExpressionType{}
 	for name := range r.Vars {
 		if !reservedRuleVar(name) {
-			opts = append(opts, cel.Variable(name, cel.StringType))
+			vars[name] = ExpressionString
 		}
 	}
-	return cel.NewEnv(opts...)
+	for _, name := range ruleScopeVars {
+		vars[name] = ExpressionMap
+	}
+	for _, name := range RuleEventFields {
+		vars[name] = ExpressionDyn
+	}
+	vars[RuleVarWIP], vars[RuleVarReady] = ExpressionInt, ExpressionList
+	return ExpressionEnv{Variables: vars, StringTests: map[string]func(s, arg string) bool{"glob": glob}}
 }
 
 // ValidateRuleFilter compiles the rule's When; it must be a boolean.
-func ValidateRuleFilter(r *InstanceRule) error {
+func (e Evaluators) ValidateRuleFilter(r *InstanceRule) error {
 	if r.When == "" {
 		return nil
 	}
-	env, err := ruleCELEnv(r)
+	t, err := e.checkExpression(ruleFilterEnv(r), r.When)
 	if err != nil {
 		return fmt.Errorf("%w: when: %v", ErrValidation, err)
 	}
-	ast, issues := env.Compile(r.When)
-	if issues != nil && issues.Err() != nil {
-		return fmt.Errorf("%w: when: %v", ErrValidation, issues.Err())
-	}
-	if t := ast.OutputType(); t != cel.BoolType && t != cel.DynType {
+	if t != ExpressionBool && t != ExpressionDyn {
 		return fmt.Errorf("%w: when must be a boolean expression, is %s", ErrValidation, t)
 	}
 	return nil
@@ -106,19 +91,11 @@ func ValidateRuleFilter(r *InstanceRule) error {
 // EvaluateRuleFilter evaluates the rule's When over scope: the event fields
 // by name, the maps event, item, source, created, instance and vars, and
 // wip and ready. An empty When passes.
-func EvaluateRuleFilter(r *InstanceRule, scope map[string]any) (bool, error) {
+func (e Evaluators) EvaluateRuleFilter(r *InstanceRule, scope map[string]any) (bool, error) {
 	if r.When == "" {
 		return true, nil
 	}
-	env, err := ruleCELEnv(r)
-	if err != nil {
-		return false, fmt.Errorf("%w: when: %v", ErrValidation, err)
-	}
-	ast, issues := env.Compile(r.When)
-	if issues != nil && issues.Err() != nil {
-		return false, fmt.Errorf("%w: when: %v", ErrValidation, issues.Err())
-	}
-	prg, err := env.Program(ast)
+	filter, err := e.compileExpression(ruleFilterEnv(r), r.When)
 	if err != nil {
 		return false, fmt.Errorf("%w: when: %v", ErrValidation, err)
 	}
@@ -133,11 +110,11 @@ func EvaluateRuleFilter(r *InstanceRule, scope map[string]any) (bool, error) {
 	for k, v := range scope {
 		vars[k] = v
 	}
-	out, _, err := prg.Eval(vars)
+	out, err := filter.Evaluate(vars)
 	if err != nil {
 		return false, fmt.Errorf("when: %v", err)
 	}
-	b, ok := out.Value().(bool)
+	b, ok := out.(bool)
 	if !ok {
 		return false, fmt.Errorf("when is not a boolean")
 	}

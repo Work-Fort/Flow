@@ -30,6 +30,7 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -112,7 +113,7 @@ func newCeremonyEnv(t *testing.T, approvers int) *ceremonyEnv {
 			t.Fatal(err)
 		}
 	}
-	e.svc = workflow.New(store, nil).WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
+	e.svc = workflow.New(store, nil, evaluators.New()).WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
 	dir := fixedDirectory{list: []domain.Principal{{Kind: "user", Principal: cerPerson, Enabled: true}, {Kind: "user", Principal: "248289761002", Enabled: true},
 		{Kind: "user", Principal: "248289761003", Enabled: true}, {Kind: "agent", Principal: "agt-1", Enabled: true}}}
 	e.cer = ceremony.New(ceremony.Config{Store: store, Origins: e, Principals: dir, Issuer: cerIssuer, FortID: "fort-1", Advance: e.svc.AdvanceCeremonyGate,

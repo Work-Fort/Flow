@@ -31,12 +31,6 @@ var appPackages = []string{
 	"publication", "scheduler", "schedules", "wakecontroller", "workflow",
 }
 
-// domainEvaluators are the only modules outside the standard library that the
-// domain may import. Both only evaluate a string that is part of a template and
-// do no I/O: CEL the conditions of guards and rule filters, cron the times of
-// scheduled rules.
-var domainEvaluators = []string{"github.com/google/cel-go", "github.com/robfig/cron/v3"}
-
 // domainForbiddenStd are the packages of the standard library that belong in
 // adapters.
 var domainForbiddenStd = []string{"database/sql", "net/http", "net/rpc", "os/exec"}
@@ -121,8 +115,8 @@ func (g graph) violations() []string {
 					if under(i, domainForbiddenStd...) {
 						add(pkg, i, "I/O belongs in an adapter")
 					}
-				case !under(i, domainEvaluators...):
-					add(pkg, i, "the domain uses the standard library; map wire types in internal/wiremap or an adapter")
+				default:
+					add(pkg, i, "the domain uses only the standard library; put libraries behind a port, and map wire types in internal/wiremap or an adapter")
 				}
 			}
 		}
@@ -184,7 +178,7 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 func TestViolationsAreFound(t *testing.T) {
 	const helper = module + "/internal/helper"
 	clean := graph{
-		domain:                         {"context", "github.com/google/cel-go/cel", "github.com/robfig/cron/v3"},
+		domain:                         {"context"},
 		module + "/internal/schedules": {"net/url", domain, "github.com/Work-Fort/Proto/wire"},
 		module + "/internal/daemon":    {"net/http", domain, helper, "github.com/danielgtaylor/huma/v2"},
 		helper:                         {domain},
@@ -199,6 +193,7 @@ func TestViolationsAreFound(t *testing.T) {
 			infra + "/sqlite", helper, "database/sql", "net/http", "net/http/httptest", "github.com/jackc/pgx/v5", "modernc.org/sqlite",
 			"github.com/danielgtaylor/huma/v2", "github.com/mark3labs/mcp-go/mcp", "github.com/Work-Fort/Proto/wire",
 			"github.com/Work-Fort/Proto/gen/go/workfort/flow/v1", "google.golang.org/protobuf/proto",
+			"github.com/google/cel-go/cel", "github.com/robfig/cron/v3", "github.com/google/uuid",
 		},
 		module + "/internal/schedules":  {"net/http", infra},
 		module + "/internal/daemon":     {infra + "/hive"},

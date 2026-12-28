@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -127,7 +128,7 @@ func newPRFixture(t *testing.T, fields string) (domain.Store, *Service, *fakePRF
 	forge := &fakePRForge{}
 	reg := domain.NewForgeRegistry()
 	reg.Register(forge)
-	return store, New(store, nil).WithForges(reg), forge
+	return store, New(store, nil, evaluators.New()).WithForges(reg), forge
 }
 
 // openPR runs the open_pr hook, as approving the publish gate does.
@@ -356,7 +357,7 @@ func (f fakeRoles) GetAgentRoles(_ context.Context, agentID string) ([]domain.Id
 // TestPullRequest_RequiresPublishRole checks that editing a PR needs the same
 // approver role as publishing it.
 func TestPullRequest_RequiresPublishRole(t *testing.T) {
-	svc := New(nil, fakeRoles{roles: map[string]string{"lead": "publisher", "dev": "developer"}})
+	svc := New(nil, fakeRoles{roles: map[string]string{"lead": "publisher", "dev": "developer"}}, evaluators.New())
 	tmpl := builtinDualForgeSDLCTemplate()
 	if err := svc.checkPublishRole(context.Background(), tmpl, "dev"); err != nil {
 		t.Fatalf("no role configured: %v", err)

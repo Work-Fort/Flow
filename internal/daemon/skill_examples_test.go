@@ -11,6 +11,7 @@ import (
 
 	"github.com/Work-Fort/Flow/cmd/skills"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func skillText(t *testing.T, name string) string {
@@ -34,7 +35,7 @@ func skillRules(t *testing.T, raw string) []domain.InstanceRule {
 	if err := d.Decode(&rules); err != nil {
 		t.Fatalf("rules example: %v\n%s", err, raw)
 	}
-	if err := domain.ValidateRules(rules); err != nil {
+	if err := evaluators.New().ValidateRules(rules); err != nil {
 		t.Fatalf("rules example: %v", err)
 	}
 	return rules

@@ -12,6 +12,7 @@ import (
 
 	daemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	ghadapter "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -65,7 +66,7 @@ func TestGitHubReconciler_PollsOpenPRAndSkipsMerged(t *testing.T) {
 	_ = store.UpsertExternalLink(ctx, &domain.ExternalLink{WorkItemID: wiOpen.ID, ServiceType: "pull_request", Adapter: "github", ExternalID: "org/pub#88"})
 	_ = store.UpsertExternalLink(ctx, &domain.ExternalLink{WorkItemID: wiDone.ID, ServiceType: "pull_request", Adapter: "github", ExternalID: "org/pub#89"})
 
-	svc := workflow.New(store, nil).WithForges(reg)
+	svc := workflow.New(store, nil, evaluators.New()).WithForges(reg)
 	rec := daemon.NewGitHubReconciler(store, svc, time.Minute)
 	polled := rec.ReconcileOnce(ctx)
 	if polled != 1 || calls.Load() != 1 {

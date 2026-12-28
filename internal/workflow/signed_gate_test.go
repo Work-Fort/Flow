@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 var testSignature = &domain.ApprovalSignature{KeyID: "k", Algorithm: "a", Statement: []byte("s"), Signature: []byte("x")}
@@ -112,7 +113,7 @@ func TestClose_ByNonApprover(t *testing.T) {
 			f := newCloseFixture(t, "stp_df_publish_gate")
 			f.svc = New(gateStore{closeTargetStore{f.store, tc.target}, func(a *domain.ApprovalConfig) {
 				a.ApproverRoleID, a.AllowNonApproverClose = "publisher", tc.allow
-			}}, fakeRoles{roles: map[string]string{"lead": "publisher", "other": "developer"}}).WithForges(f.svc.forges)
+			}}, fakeRoles{roles: map[string]string{"lead": "publisher", "other": "developer"}}, evaluators.New()).WithForges(f.svc.forges)
 			err := f.close(t, TransitionRequest{ActorAgentID: "other", CallerIDs: []string{"other"}, Reason: tc.reason})
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
@@ -127,7 +128,7 @@ func TestClose_ByNonApprover(t *testing.T) {
 	// The setting lets nobody approve or leave the gate another way.
 	f := newCloseFixture(t, "stp_df_publish_gate")
 	f.svc = New(gateStore{f.store, func(a *domain.ApprovalConfig) { a.ApproverRoleID, a.AllowNonApproverClose = "publisher", true }},
-		fakeRoles{roles: map[string]string{"other": "developer"}}).WithForges(f.svc.forges)
+		fakeRoles{roles: map[string]string{"other": "developer"}}, evaluators.New()).WithForges(f.svc.forges)
 	if _, err := f.svc.ApproveItem(context.Background(), ApproveRequest{WorkItemID: "wi_pr", CallerID: "other"}); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Errorf("approve: %v", err)
 	}
@@ -246,7 +247,7 @@ func TestRules_Wake(t *testing.T) {
 
 func TestValidateRules_Wake(t *testing.T) {
 	check := func(a domain.RuleAction) error {
-		return domain.ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{a}}})
+		return evaluators.New().ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{a}}})
 	}
 	for name, w := range map[string]*domain.RuleWake{
 		"no agent":        {Prompt: "p"},

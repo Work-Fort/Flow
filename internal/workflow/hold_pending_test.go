@@ -11,6 +11,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // recordingHoldVM is a Nexus VM hold API that records what it is asked.
@@ -73,7 +74,7 @@ func newHoldFixture(t *testing.T, store domain.Store, during func(*Service)) (*l
 	t.Helper()
 	f := &livenessFixture{workerFixture: newWorkerFixtureOn(t, store, `{}`, `{"combine_repo":"flow"}`, false), l: newInspectingLauncher(), chat: &recordingChat{}}
 	vm := &recordingHoldVM{}
-	f.svc = New(store, nil).WithForges(f.forges).WithChat(f.chat).WithHoldVM(vm).WithHoldConfirmWindow(time.Hour)
+	f.svc = New(store, nil, evaluators.New()).WithForges(f.forges).WithChat(f.chat).WithHoldVM(vm).WithHoldConfirmWindow(time.Hour)
 	f.svc.WithWorkers(&hookLauncher{inspectingLauncher: f.l, before: func() { during(f.svc) }}, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	f.svc.workers.sync, f.svc.workers.lastLogSettle = true, time.Millisecond
 	return f, vm

@@ -10,26 +10,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robfig/cron/v3"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // MinInterval is the shortest interval a schedule may have.
 const MinInterval = time.Second
 
-// ParseCron parses a 5-field cron expression, evaluated in UTC. Descriptors
-// (@daily) and time zone prefixes are refused. Rules with on: schedule use
-// the same parser (domain.ParseCron).
-func ParseCron(expr string) (cron.Schedule, error) { return domain.ParseCron(expr) }
-
 // Validate checks that exactly one of CronExpr, Interval and RunAt is set and
 // that it is valid.
-func Validate(s *domain.Schedule) error {
+func Validate(ev domain.Evaluators, s *domain.Schedule) error {
 	set := 0
 	if strings.TrimSpace(s.CronExpr) != "" {
 		set++
-		if _, err := ParseCron(s.CronExpr); err != nil {
+		if _, err := ev.ParseCron(s.CronExpr); err != nil {
 			return err
 		}
 	}
@@ -50,7 +43,7 @@ func Validate(s *domain.Schedule) error {
 
 // FirstRun is when s, enabled at now, fires first. It is nil for a disabled
 // schedule and for a one-shot that has fired.
-func FirstRun(s *domain.Schedule, now time.Time) *time.Time {
+func FirstRun(ev domain.Evaluators, s *domain.Schedule, now time.Time) *time.Time {
 	if !s.Enabled {
 		return nil
 	}
@@ -58,7 +51,7 @@ func FirstRun(s *domain.Schedule, now time.Time) *time.Time {
 	var t time.Time
 	switch {
 	case s.CronExpr != "":
-		sch, err := ParseCron(s.CronExpr)
+		sch, err := ev.ParseCron(s.CronExpr)
 		if err != nil {
 			return nil
 		}
@@ -79,12 +72,12 @@ func FirstRun(s *domain.Schedule, now time.Time) *time.Time {
 
 // NextRun is when s fires next after firing at now, or nil when it does not
 // fire again. Runs missed while Flow was down are not caught up.
-func NextRun(s *domain.Schedule, now time.Time) *time.Time {
+func NextRun(ev domain.Evaluators, s *domain.Schedule, now time.Time) *time.Time {
 	now = now.UTC()
 	var t time.Time
 	switch {
 	case s.CronExpr != "":
-		sch, err := ParseCron(s.CronExpr)
+		sch, err := ev.ParseCron(s.CronExpr)
 		if err != nil {
 			return nil
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -74,7 +75,7 @@ func TestNexusSync_OutlivesServerTimeouts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	main, _, _, err := NewServers(ServerConfig{Store: store, Health: NewHealthService(), Nexus: slowNexus{take: take}})
+	main, _, _, err := NewServers(ServerConfig{Evaluators: evaluators.New(), Store: store, Health: NewHealthService(), Nexus: slowNexus{take: take}})
 	if err != nil {
 		t.Fatal(err)
 	}

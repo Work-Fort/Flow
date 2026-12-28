@@ -47,6 +47,9 @@ type WebhookDeliverer interface {
 // Config configures a Service. Only Store is required.
 type Config struct {
 	Store Store
+	// Evaluators parses cron expressions. Without its Cron, schedules cannot
+	// have one.
+	Evaluators domain.Evaluators
 	// Switches reads the agents' switches from Hive; nil fires schedules
 	// without asking (Hive not configured).
 	Switches domain.AgentSwitchReader
@@ -136,7 +139,7 @@ func (s *Service) check(ctx context.Context, sc *domain.Schedule) error {
 	sc.Name = strings.TrimSpace(sc.Name)
 	sc.CronExpr = strings.TrimSpace(sc.CronExpr)
 	sc.Target = strings.TrimSpace(sc.Target)
-	if err := Validate(sc); err != nil {
+	if err := Validate(s.cfg.Evaluators, sc); err != nil {
 		return err
 	}
 	if sc.AgentID == "" && !IsWebhookTarget(sc.Target) {
@@ -168,7 +171,7 @@ func (s *Service) Create(ctx context.Context, sc *domain.Schedule) error {
 		return err
 	}
 	sc.LastFiredAt = nil
-	sc.NextRunAt = FirstRun(sc, s.now())
+	sc.NextRunAt = FirstRun(s.cfg.Evaluators, sc, s.now())
 	return s.cfg.Store.CreateSchedule(ctx, sc)
 }
 
@@ -181,7 +184,7 @@ func (s *Service) Update(ctx context.Context, before, sc *domain.Schedule) error
 	if sc.RunAt != nil && (before.RunAt == nil || !before.RunAt.Equal(*sc.RunAt)) {
 		sc.LastFiredAt = nil
 	}
-	sc.NextRunAt = FirstRun(sc, s.now())
+	sc.NextRunAt = FirstRun(s.cfg.Evaluators, sc, s.now())
 	return s.cfg.Store.UpdateSchedule(ctx, sc)
 }
 
@@ -343,7 +346,7 @@ func (s *Service) fire(ctx context.Context, sc *domain.Schedule, now time.Time) 
 		return false, nil
 	}
 	dueAt := *sc.NextRunAt
-	enabled, next := sc.Enabled, NextRun(sc, now)
+	enabled, next := sc.Enabled, NextRun(s.cfg.Evaluators, sc, now)
 	if sc.RunAt != nil {
 		enabled, next = false, nil
 	}

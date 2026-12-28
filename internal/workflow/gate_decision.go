@@ -58,7 +58,7 @@ func (s *Service) checkRejection(ctx context.Context, tmpl *domain.WorkflowTempl
 		if err != nil {
 			return nil, err
 		}
-		if err := domain.EvaluateGuard(rejTr.Guard, domain.GuardContext{
+		if err := s.evaluators.EvaluateGuard(rejTr.Guard, domain.GuardContext{
 			Item:     s.guardItem(ctx, w, itemFields(w)),
 			Actor:    domain.GuardActor{AgentID: rejecter, Groups: req.Groups},
 			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},

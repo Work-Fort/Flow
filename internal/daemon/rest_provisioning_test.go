@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/provisioncaller"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
@@ -81,7 +82,7 @@ func newSetupEnv(t *testing.T, older bool) *setupEnv {
 	})}, e.authz, e.part, hub)
 	mux := http.NewServeMux()
 	registerProvisioningRoutes(mux, e.engine)
-	registerNotificationRoutes(mux, store, workflow.New(store, nil), e.authz, hub, e.engine.MayRead, mayReadCeremony(e.authz))
+	registerNotificationRoutes(mux, store, workflow.New(store, nil, evaluators.New()), e.authz, hub, e.engine.MayRead, mayReadCeremony(e.authz))
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := flowauth.Identity{Issuer: testIssuer, Subject: r.Header.Get("X-Test-User"), AuthMethod: r.Header.Get("X-Test-Auth")}
 		if id.AuthMethod == "" {

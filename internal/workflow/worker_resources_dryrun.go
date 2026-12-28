@@ -26,7 +26,8 @@ type WorkerResourceSnapshot struct {
 // nothing. It fails if Nexus or Hive cannot say what the import needs.
 func DryRunWorkerResources(ctx context.Context, snap WorkerResourceSnapshot, launcher domain.WorkerLauncher, defaults WorkerDefaults) (*WorkerResourceReport, []*domain.WorkerResource, error) {
 	store := &snapshotStore{snap: snap}
-	s := New(store, nil).WithWorkers(launcher, defaults)
+	// No evaluators: neither the import nor the check moves items or runs rules.
+	s := New(store, nil, domain.Evaluators{}).WithWorkers(launcher, defaults)
 	if s.workers == nil || !s.workers.limitsResources {
 		return nil, nil, errors.New("no Nexus worker runtime is configured, so no shares and drives are checked")
 	}

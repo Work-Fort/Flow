@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/schedules"
 )
 
@@ -88,7 +89,7 @@ func (unreadable) GetWorkItem(context.Context, string) (*domain.WorkItem, error)
 
 func TestPendingWakes_KeepsWakeOfUnreadableItem(t *testing.T) {
 	e := newItemEnv(t, schedules.Config{}, nil)
-	e.svc = schedules.New(schedules.Config{Store: e.store, Now: e.clock, Items: unreadable{}})
+	e.svc = schedules.New(schedules.Config{Evaluators: evaluators.New(), Store: e.store, Now: e.clock, Items: unreadable{}})
 	e.wantPending(t, "unreadable", e.workWake(t, domain.WorkWakeReview, "wi_1", "stp_review"))
 }
 

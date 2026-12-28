@@ -18,6 +18,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -58,7 +59,7 @@ func newNotifyEnv(t *testing.T) *notifyEnv {
 		t.Fatal(err)
 	}
 	ns := notifications.WrapStore(e.store)
-	svc := workflow.New(ns, nil)
+	svc := workflow.New(ns, nil, evaluators.New())
 	a := &notificationAPI{store: ns, svc: svc, authz: e.authz, hub: ns.Hub(), minInterval: 10 * time.Millisecond}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+NotificationPath, a.subscribe)

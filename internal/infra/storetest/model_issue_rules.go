@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -84,7 +85,7 @@ func RunModelIssueRules(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	src, chat := &issueSource{}, &issueChat{}
 	newSvc := func() *workflow.Service {
-		return workflow.New(store, nil).WithChat(chat).WithModelIssues(src)
+		return workflow.New(store, nil, evaluators.New()).WithChat(chat).WithModelIssues(src)
 	}
 	svc := newSvc()
 	poll := func(s *workflow.Service) {

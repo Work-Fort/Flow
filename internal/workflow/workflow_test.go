@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -199,7 +200,7 @@ func TestTransition_GuardWithActorRole(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	// Matching role — should advance.
 	item1 := createItem(t, store, instID, stepA)
@@ -253,7 +254,7 @@ func TestTransition_GuardWithFields(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	// Item with tests_passing=true — should advance.
 	item1 := createItem(t, store, instID, stepA)
@@ -315,7 +316,7 @@ func TestTransition_GuardWithApprovalCount(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	// No approvals — guard must deny.
 	item1 := createItem(t, store, instID, stepA)
@@ -808,7 +809,7 @@ func TestReject_WithoutRejectionStep_RecordsAndStays(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	item := createItem(t, store, instID, gateStep)
 
@@ -1294,7 +1295,7 @@ func TestApprove_MultipleForwardTransitions_GuardEvaluated(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	// Item with priority=normal — must route to stepNorm, not stepHigh.
 	item := createItem(t, store, instID, gateStep)

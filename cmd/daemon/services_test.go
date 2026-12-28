@@ -12,6 +12,7 @@ import (
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
@@ -60,7 +61,7 @@ func fakePylon(t *testing.T, calls *atomic.Int32, hiveURL string) *httptest.Serv
 // serve connects p and serves cfg with it.
 func serve(t *testing.T, p peers) (*http.Server, flowDaemon.ServerConfig) {
 	t.Helper()
-	cfg := flowDaemon.ServerConfig{Health: flowDaemon.NewHealthService(), Store: peersTestStore(t)}
+	cfg := flowDaemon.ServerConfig{Evaluators: evaluators.New(), Health: flowDaemon.NewHealthService(), Store: peersTestStore(t)}
 	if err := p.connect(&cfg); err != nil {
 		t.Fatal(err)
 	}

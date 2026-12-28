@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func TestCheckInstanceWorkerRoot(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	for cfg, ok := range map[string]bool{
 		`{}`:                   true,
 		`{"allow_root":false}`: true,

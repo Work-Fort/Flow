@@ -19,6 +19,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -64,7 +65,7 @@ func newProvidersEnvWith(t *testing.T, launcher domain.WorkerLauncher, providers
 		t.Fatal(err)
 	}
 	t.Cleanup(pol.Close)
-	svc := workflow.New(store, nil).WithWorkers(launcher, workflow.WorkerDefaults{AgentProviders: providers})
+	svc := workflow.New(store, nil, evaluators.New()).WithWorkers(launcher, workflow.WorkerDefaults{AgentProviders: providers})
 	t.Cleanup(svc.WaitWorkers)
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))

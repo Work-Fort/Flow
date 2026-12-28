@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func TestCLI_InstancesRulesFlags(t *testing.T) {
@@ -140,7 +141,7 @@ func TestInstancesHelpExamples(t *testing.T) {
 	}
 	var rules []domain.InstanceRule
 	strict(instanceRulesExample, &rules)
-	if err := domain.ValidateRules(rules); err != nil {
+	if err := evaluators.New().ValidateRules(rules); err != nil {
 		t.Errorf("rules example: %v", err)
 	}
 	var cfgs []integrationConfigVM

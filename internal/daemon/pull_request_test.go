@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	ghadapter "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -99,7 +100,7 @@ func TestWorkItemPR_RESTAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pol.Close()
-	srv, _ := NewServer(ServerConfig{Store: store, Policy: pol, Health: NewHealthService(), Forges: forges})
+	srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Policy: pol, Health: NewHealthService(), Forges: forges})
 
 	post := func(who, action, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/v1/items/wi_pr/"+action, strings.NewReader(body))
@@ -111,7 +112,7 @@ func TestWorkItemPR_RESTAndMCP(t *testing.T) {
 	}
 	tools := server.NewMCPServer("test", "1.0")
 	RegisterTools(tools, MCPDeps{
-		Store: store, Svc: workflow.New(store, nil).WithForges(forges), Authz: NewAuthzService(store, pol),
+		Store: store, Svc: workflow.New(store, nil, evaluators.New()).WithForges(forges), Authz: NewAuthzService(store, pol),
 	})
 	call := func(who, tool string, args map[string]any) *mcp.CallToolResult {
 		t.Helper()

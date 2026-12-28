@@ -29,6 +29,7 @@ type Service struct {
 	subjectResolvers map[string]domain.GateSubjectResolver
 	store            domain.Store
 	identity         domain.IdentityProvider
+	evaluators       domain.Evaluators
 	chat             domain.ChatProvider
 	forges           *domain.ForgeRegistry
 	workers          *workerState
@@ -97,8 +98,8 @@ func (s *Service) CurrentStepID(ctx context.Context, id string) (string, error) 
 
 // New creates a new Service. identity and chat may each be nil — if so,
 // role checks and chat notifications are skipped respectively.
-func New(store domain.Store, identity domain.IdentityProvider) *Service {
-	return &Service{store: store, identity: identity, metrics: domain.NopMetrics{}, handIns: handInNotices{retryDelays: handInRetryDelays}}
+func New(store domain.Store, identity domain.IdentityProvider, evaluators domain.Evaluators) *Service {
+	return &Service{store: store, identity: identity, evaluators: evaluators, metrics: domain.NopMetrics{}, handIns: handInNotices{retryDelays: handInRetryDelays}}
 }
 
 // WithChat sets the optional ChatProvider. Returns s for chaining.
@@ -437,7 +438,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if err := s.refuseOverMaxWIP(ctx, tmpl, inst, w, tr.ToStepID); err != nil {
 		return nil, err
 	}
-	if err := domain.EvaluateGuard(tr.Guard, guardCtx); err != nil {
+	if err := s.evaluators.EvaluateGuard(tr.Guard, guardCtx); err != nil {
 		return nil, err
 	}
 	if err := CheckTimedWake(tmpl, w, tr.ToStepID); err != nil {
@@ -715,7 +716,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 
 			var chosen *domain.Transition
 			if explicit != nil {
-				if err := domain.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
+				if err := s.evaluators.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
 					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				chosen = explicit
@@ -732,7 +733,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 					continue
 				}
 				if tr.Guard != "" {
-					if err := domain.EvaluateGuard(tr.Guard, guardCtx); err != nil {
+					if err := s.evaluators.EvaluateGuard(tr.Guard, guardCtx); err != nil {
 						// Guard fails or is invalid — skip this candidate.
 						continue
 					}
@@ -893,7 +894,7 @@ func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTempla
 		Approval: domain.GuardApproval{Count: approved, Rejections: rejected},
 	}
 	if explicit != nil {
-		if err := domain.EvaluateGuard(explicit.Guard, gctx); err != nil {
+		if err := s.evaluators.EvaluateGuard(explicit.Guard, gctx); err != nil {
 			return nil, err
 		}
 		return explicit, nil
@@ -916,7 +917,7 @@ func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTempla
 	}
 	actorGuard := false
 	for _, tr := range candidates {
-		if tr.Guard == "" || domain.EvaluateGuard(tr.Guard, gctx) == nil {
+		if tr.Guard == "" || s.evaluators.EvaluateGuard(tr.Guard, gctx) == nil {
 			return nil, nil
 		}
 		actorGuard = actorGuard || strings.Contains(tr.Guard, "actor")

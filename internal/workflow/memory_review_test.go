@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 const reviewCfg = `{"memory_review":{"channel":"#dream","skill_doc":"doc_1","summary_owner":"alpha-lead","timeouts":{"agent":"1h"}}}`
@@ -109,7 +110,7 @@ func newReviewFixture(t *testing.T) *reviewFixture {
 func newReviewFixtureOn(t *testing.T, store domain.Store) *reviewFixture {
 	t.Helper()
 	f := &reviewFixture{store: store, chat: &noticeChat{}, dir: twoTeams()}
-	f.svc = New(f.store, nil).WithChat(f.chat).WithPrincipals(f.dir).WithTeamDirectory(f.dir).WithAgentMemory(f.dir)
+	f.svc = New(f.store, nil, evaluators.New()).WithChat(f.chat).WithPrincipals(f.dir).WithTeamDirectory(f.dir).WithAgentMemory(f.dir)
 	f.svc.rules.delays = []time.Duration{0, 0}
 	if err := f.store.CreateInstance(context.Background(), &domain.WorkflowInstance{
 		ID: "ins_mr", Key: "naps", TemplateID: BuiltinMemoryReviewTemplateID, TemplateVersion: 1, TeamID: "tm_a", Name: "naps", Status: domain.InstanceStatusActive,

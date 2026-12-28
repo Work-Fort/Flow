@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // closeTransitions maps each step an item can be closed from to its transition.
@@ -167,7 +168,7 @@ func TestClose_RequiresGateRole(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			f := newCloseFixture(t, step)
 			f.svc = New(gateStore{f.store, func(a *domain.ApprovalConfig) { a.ApproverRoleID = "publisher" }},
-				fakeRoles{roles: map[string]string{"lead": "publisher", "other": "developer"}}).WithForges(f.svc.forges)
+				fakeRoles{roles: map[string]string{"lead": "publisher", "other": "developer"}}, evaluators.New()).WithForges(f.svc.forges)
 			req := leadClose()
 			req.CallerIDs = []string{"other"} // still names the lead as the actor
 			err := f.close(t, req)
@@ -378,7 +379,7 @@ func TestClose_MarkedTransitionNeverChosen(t *testing.T) {
 	}
 
 	// A gate that publishes nothing still needs its own role.
-	svc := New(f.store, fakeRoles{roles: map[string]string{"lead": "approver"}})
+	svc := New(f.store, fakeRoles{roles: map[string]string{"lead": "approver"}}, evaluators.New())
 	req := leadClose()
 	req.WorkItemID, req.TransitionID, req.CallerIDs = "wi_c", "c_close", []string{"other"}
 	if _, err := svc.TransitionItem(ctx, req); !errors.Is(err, domain.ErrPermissionDenied) {

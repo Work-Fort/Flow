@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func chatGPT(ref string) string {
@@ -128,7 +129,7 @@ func newAccountFixture(t *testing.T, runtimeCfg string, candidates ...string) *a
 func (f *accountFixture) restart() {
 	defaults := f.svc.workers.defaults
 	defaults.Routing = &RoutingDefaults{Resolver: keyedResolver{f.hive, f.keys}}
-	f.svc = New(f.store, nil).WithForges(f.forges).WithChat(f.chat).
+	f.svc = New(f.store, nil, evaluators.New()).WithForges(f.forges).WithChat(f.chat).
 		WithWorkers(accountRuntime{f.ll, f.accountTokens}, defaults).WithWorkerLiveness(time.Second, 0)
 	f.svc.workers.sync, f.svc.workers.lastLogSettle = true, time.Millisecond
 	f.svc.workers.now = func() time.Time { return f.clock }

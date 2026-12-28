@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -67,7 +68,7 @@ func TestTransitionItem_GuardsSeeTheCaller(t *testing.T) {
 			item := buildWorkItem(t, store, buildInstance(t, store, tpl).ID, a)
 			req := tc.req
 			req.WorkItemID, req.TransitionID = item.ID, tr
-			_, err := workflow.New(store, tc.identity).TransitionItem(ctx, req)
+			_, err := workflow.New(store, tc.identity, evaluators.New()).TransitionItem(ctx, req)
 			hist, herr := store.GetTransitionHistory(ctx, item.ID)
 			if herr != nil {
 				t.Fatal(herr)
@@ -95,7 +96,7 @@ func TestGateDecision_GoesByTheCaller(t *testing.T) {
 	hive := &stubIdentity{roles: map[string][]string{"lead": {"role-pm"}}}
 	for _, approve := range []bool{true, false} {
 		store := newTestStore(t)
-		svc := workflow.New(store, hive)
+		svc := workflow.New(store, hive, evaluators.New())
 		f := buildGateTemplateWithApproverRole(t, store, "role-pm")
 		inst := buildInstance(t, store, f.tmpl.ID)
 		item := buildWorkItem(t, store, inst.ID, gateStepID(f))

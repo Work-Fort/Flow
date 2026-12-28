@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -278,7 +279,7 @@ func RunReleases(t *testing.T, open func(t *testing.T) domain.Store) {
 	t.Run("nothing goes live without Combine", func(t *testing.T) {
 		e := newReleaseEnv(t, open, 1)
 		g := e.gate("wi_1").Subject
-		e.svc = workflow.New(e.store, nil)
+		e.svc = workflow.New(e.store, nil, evaluators.New())
 		if _, err := e.approve("wi_1", "ann", g.Digest); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 			t.Fatalf("approve = %v", err)
 		}

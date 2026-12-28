@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -82,7 +83,7 @@ func openAgentStore(t *testing.T) domain.Store {
 func newAgentService(t *testing.T) (*Service, *fakeAgentRuntime) {
 	t.Helper()
 	rt := &fakeAgentRuntime{running: map[string]bool{}}
-	svc := New(openAgentStore(t), nil).WithWorkers(rt, WorkerDefaults{
+	svc := New(openAgentStore(t), nil, evaluators.New()).WithWorkers(rt, WorkerDefaults{
 		Image: "acp", NetworkID: "workfort-local",
 		Env:            map[string]string{"FLOW_URL": "http://flow", "HIVE_URL": "http://hive", "ADJUTANT_ACP_MODE": "claude"},
 		WorkerSizing:   domain.WorkerSizing{Cores: 2, MemoryGiB: 4},
@@ -107,7 +108,7 @@ func addTestProvider(t *testing.T, svc *Service, kind domain.AgentProviderKind, 
 }
 
 func TestStartAgent_NotLocal(t *testing.T) {
-	svc := New(openAgentStore(t), nil).WithWorkers(&fakeAgentRuntime{}, WorkerDefaults{Image: "img"})
+	svc := New(openAgentStore(t), nil, evaluators.New()).WithWorkers(&fakeAgentRuntime{}, WorkerDefaults{Image: "img"})
 	if svc.RunsAgents() {
 		t.Fatal("runs agents outside local mode")
 	}
@@ -117,7 +118,7 @@ func TestStartAgent_NotLocal(t *testing.T) {
 	if _, err := svc.StopAgent(context.Background(), "a"); !errors.Is(err, ErrNoAgentRuntime) {
 		t.Fatalf("stop: %v", err)
 	}
-	if New(openAgentStore(t), nil).RunsAgents() {
+	if New(openAgentStore(t), nil, evaluators.New()).RunsAgents() {
 		t.Fatal("runs agents without a runtime")
 	}
 }

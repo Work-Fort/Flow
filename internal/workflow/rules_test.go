@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -55,7 +56,7 @@ func newRulesFixture(t *testing.T) *rulesFixture {
 		t.Fatal(err)
 	}
 	chat := &recordingChat{}
-	svc := New(store, nil).WithChat(chat)
+	svc := New(store, nil, evaluators.New()).WithChat(chat)
 	svc.rules.delays = []time.Duration{0, 0}
 	return &rulesFixture{store: store, svc: svc, chat: chat}
 }

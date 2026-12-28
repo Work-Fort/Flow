@@ -66,6 +66,8 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
+	// Evaluators evaluate guards, rule filters and cron expressions; required.
+	Evaluators domain.Evaluators
 	// OIDCIssuer is the main issuer, whose names the policy uses. Empty without
 	// JWT sign-in: Flow then acts for nobody (AuthorizeProvisioningActor).
 	OIDCIssuer string
@@ -279,6 +281,9 @@ func withWebhookAuthz(authz *AuthzService, capability string, next http.Handler)
 }
 
 func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, *workflow.ItemHints, error) {
+	if err := cfg.Evaluators.Check(); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
 	mux := http.NewServeMux()
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
@@ -306,7 +311,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		cfg.Health.RegisterBackgroundCheck("nexus", nexusCheck(p))
 	}
 
-	svc := workflow.New(cfg.Store, cfg.Hive.Identity).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel).
+	svc := workflow.New(cfg.Store, cfg.Hive.Identity, cfg.Evaluators).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel).
 		WithMetrics(cfg.Metrics).WithLoops(cfg.Loops)
 	if principals != nil {
 		svc = svc.WithPrincipals(principals)
@@ -502,6 +507,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	scheduleCfg := schedules.Config{
 		Store:        cfg.Store,
+		Evaluators:   cfg.Evaluators,
 		Switches:     cfg.Hive.Switches,
 		Waker:        cfg.AgentWaker,
 		WakeTTL:      cfg.WakeTTL,
@@ -648,6 +654,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		Evaluators:              cfg.Evaluators,
 		OIDCIssuer:              cfg.OIDCIssuer,
 		CeremonyOrigins:         cfg.CeremonyOrigins,
 		Provisioning:            cfg.Provisioning,

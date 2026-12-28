@@ -16,6 +16,7 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/webhook"
 	"github.com/Work-Fort/Flow/internal/schedules"
@@ -43,7 +44,7 @@ func TestValidate(t *testing.T) {
 		"short interval":  {domain.Schedule{Interval: time.Millisecond}, false},
 		"negative period": {domain.Schedule{Interval: -time.Minute}, false},
 	} {
-		err := schedules.Validate(&tc.s)
+		err := schedules.Validate(evaluators.New(), &tc.s)
 		if tc.ok != (err == nil) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -56,46 +57,46 @@ func TestValidate(t *testing.T) {
 func TestRunTimes(t *testing.T) {
 	now := time.Date(2026, 12, 17, 9, 7, 30, 0, time.UTC)
 	cron := &domain.Schedule{CronExpr: "*/15 * * * *", Enabled: true}
-	if got := schedules.FirstRun(cron, now); !got.Equal(time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)) {
+	if got := schedules.FirstRun(evaluators.New(), cron, now); !got.Equal(time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)) {
 		t.Errorf("cron first run = %v", got)
 	}
-	if got := schedules.NextRun(cron, now.Add(8*time.Minute)); !got.Equal(time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)) {
+	if got := schedules.NextRun(evaluators.New(), cron, now.Add(8*time.Minute)); !got.Equal(time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)) {
 		t.Errorf("cron next run = %v", got)
 	}
 	// Cron is evaluated in UTC whatever the clock's zone.
-	if got := schedules.FirstRun(&domain.Schedule{CronExpr: "0 9 * * *", Enabled: true}, now.In(time.FixedZone("x", 5*3600))); !got.Equal(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)) {
+	if got := schedules.FirstRun(evaluators.New(), &domain.Schedule{CronExpr: "0 9 * * *", Enabled: true}, now.In(time.FixedZone("x", 5*3600))); !got.Equal(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)) {
 		t.Errorf("cron 9:00 UTC first run = %v", got)
 	}
 
 	every := &domain.Schedule{Interval: 10 * time.Minute, Enabled: true}
-	first := schedules.FirstRun(every, now)
+	first := schedules.FirstRun(evaluators.New(), every, now)
 	if !first.Equal(now.Add(10 * time.Minute)) {
 		t.Errorf("interval first run = %v", first)
 	}
 	every.NextRunAt = first
 	// Firing a little late keeps the rhythm.
-	if got := schedules.NextRun(every, first.Add(3*time.Second)); !got.Equal(first.Add(10 * time.Minute)) {
+	if got := schedules.NextRun(evaluators.New(), every, first.Add(3*time.Second)); !got.Equal(first.Add(10 * time.Minute)) {
 		t.Errorf("interval next run = %v", got)
 	}
 	// After missing whole intervals, runs are not caught up.
 	late := first.Add(35 * time.Minute)
-	if got := schedules.NextRun(every, late); !got.Equal(late.Add(10 * time.Minute)) {
+	if got := schedules.NextRun(evaluators.New(), every, late); !got.Equal(late.Add(10 * time.Minute)) {
 		t.Errorf("interval next run after an outage = %v", got)
 	}
 
 	past := now.Add(-time.Hour)
 	once := &domain.Schedule{RunAt: &past, Enabled: true}
-	if got := schedules.FirstRun(once, now); !got.Equal(past) {
+	if got := schedules.FirstRun(evaluators.New(), once, now); !got.Equal(past) {
 		t.Errorf("one-shot in the past fires at once: %v", got)
 	}
-	if got := schedules.NextRun(once, now); got != nil {
+	if got := schedules.NextRun(evaluators.New(), once, now); got != nil {
 		t.Errorf("one-shot next run = %v", got)
 	}
 	once.LastFiredAt = &now
-	if got := schedules.FirstRun(once, now); got != nil {
+	if got := schedules.FirstRun(evaluators.New(), once, now); got != nil {
 		t.Errorf("fired one-shot first run = %v", got)
 	}
-	if got := schedules.FirstRun(&domain.Schedule{Interval: time.Minute}, now); got != nil {
+	if got := schedules.FirstRun(evaluators.New(), &domain.Schedule{Interval: time.Minute}, now); got != nil {
 		t.Errorf("disabled first run = %v", got)
 	}
 }
@@ -146,7 +147,7 @@ func newEnv(t *testing.T, cfg schedules.Config) *env {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	e := &env{store: store, now: time.Now().UTC().Truncate(time.Second)}
-	cfg.Store, cfg.Now = store, e.clock
+	cfg.Store, cfg.Now, cfg.Evaluators = store, e.clock, evaluators.New()
 	e.svc = schedules.New(cfg)
 	t.Cleanup(e.svc.WaitDeliveries)
 	return e

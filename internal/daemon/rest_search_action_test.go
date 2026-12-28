@@ -21,6 +21,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -124,7 +125,7 @@ func newActionEnv(t *testing.T, dir domain.PrincipalDirectory) *actionEnv {
 	}
 	t.Cleanup(pol.Close)
 	authz := NewAuthzService(store, pol)
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 	if dir != nil {
 		svc = svc.WithPrincipals(dir)
 	}

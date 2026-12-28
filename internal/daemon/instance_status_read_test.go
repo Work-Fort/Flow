@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -109,7 +110,7 @@ func TestInstanceStatusNeedsWorkItemRead(t *testing.T) {
 		}
 	}
 
-	srv, _ := NewServer(ServerConfig{Store: store, Policy: pol, Health: NewHealthService()})
+	srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Policy: pol, Health: NewHealthService()})
 	runs := func(who string) []ruleRunResponse {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/instances/ins_s/rule-runs", nil)

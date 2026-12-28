@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -61,7 +62,7 @@ func gateEnv(t *testing.T, mode domain.PublicationApprovalMode, role string) (*e
 	git := &branches{tip: sha1}
 	reg := domain.NewForgeRegistry()
 	reg.Register(git)
-	return e, workflow.New(e.store, roles{of: map[string]string{"lead": "role-lead", "dev": "role-dev"}}).WithForges(reg).WithChangePublisher(e.svc), git
+	return e, workflow.New(e.store, roles{of: map[string]string{"lead": "role-lead", "dev": "role-dev"}}, evaluators.New()).WithForges(reg).WithChangePublisher(e.svc), git
 }
 
 func (e *env) allowGate(mode domain.PublicationApprovalMode) {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -174,7 +175,7 @@ func gateStepID(f gateTemplateFixture) string        { return f.gateStepID }
 
 func TestTransitionItem_NilIdentity_SkipsRoleCheck(t *testing.T) {
 	store := newTestStore(t)
-	svc := workflow.New(store, nil) // nil identity: no checks
+	svc := workflow.New(store, nil, evaluators.New()) // nil identity: no checks
 
 	f := buildTemplateWithRoleRequirement(t, store, "role-reviewer")
 	inst := buildInstance(t, store, f.tmpl.ID)
@@ -195,7 +196,7 @@ func TestTransitionItem_MatchingRole_Allowed(t *testing.T) {
 	identity := &stubIdentity{roles: map[string][]string{
 		"agent-reviewer": {"role-reviewer"},
 	}}
-	svc := workflow.New(store, identity)
+	svc := workflow.New(store, identity, evaluators.New())
 
 	f := buildTemplateWithRoleRequirement(t, store, "role-reviewer")
 	inst := buildInstance(t, store, f.tmpl.ID)
@@ -216,7 +217,7 @@ func TestTransitionItem_MissingRole_Denied(t *testing.T) {
 	identity := &stubIdentity{roles: map[string][]string{
 		"agent-developer": {"role-developer"}, // has developer, not reviewer
 	}}
-	svc := workflow.New(store, identity)
+	svc := workflow.New(store, identity, evaluators.New())
 
 	f := buildTemplateWithRoleRequirement(t, store, "role-reviewer")
 	inst := buildInstance(t, store, f.tmpl.ID)
@@ -237,7 +238,7 @@ func TestApproveItem_WrongRole_Denied(t *testing.T) {
 	identity := &stubIdentity{roles: map[string][]string{
 		"agent-developer": {"role-developer"},
 	}}
-	svc := workflow.New(store, identity)
+	svc := workflow.New(store, identity, evaluators.New())
 
 	f := buildGateTemplateWithApproverRole(t, store, "role-pm")
 	inst := buildInstance(t, store, f.tmpl.ID)
@@ -257,7 +258,7 @@ func TestTransitionItem_HiveDown_PropagatesError(t *testing.T) {
 	store := newTestStore(t)
 	hiveErr := errors.New("connection refused")
 	identity := &stubIdentity{err: hiveErr}
-	svc := workflow.New(store, identity)
+	svc := workflow.New(store, identity, evaluators.New())
 
 	f := buildTemplateWithRoleRequirement(t, store, "role-reviewer")
 	inst := buildInstance(t, store, f.tmpl.ID)

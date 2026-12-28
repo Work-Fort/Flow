@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra"
 	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	ghinfra "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/docker"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
@@ -538,6 +539,7 @@ func run() error {
 		Port:          port,
 		Version:       config.BuildVersion,
 		OIDCValidator: oidcValidator,
+		Evaluators:    evaluators.New(),
 
 		OIDCIssuer:         mainIssuer,
 		ExternalNamespaces: externalNamespaces,
@@ -696,7 +698,7 @@ func run() error {
 	if syncInterval := viper.GetDuration("github-sync-interval"); syncInterval > 0 {
 		reconciler := flowDaemon.NewGitHubReconciler(
 			activeStore,
-			workflow.New(activeStore, nil).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults).WithMetrics(recorder),
+			workflow.New(activeStore, nil, serverCfg.Evaluators).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults).WithMetrics(recorder),
 			syncInterval,
 		).WithLoops(loops)
 		go reconciler.Run(rootCtx)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // inspectingLauncher is a fakeLauncher that also tracks worker state, like a
@@ -221,7 +222,7 @@ func newLivenessFixture(t *testing.T, runtimeCfg, fields string) *livenessFixtur
 
 // newService builds a service on the fixture's store, as after a restart.
 func (f *livenessFixture) newService() *Service {
-	svc := New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	svc := New(f.store, nil, evaluators.New()).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.l, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	svc.workers.sync, svc.workers.lastLogSettle = true, time.Millisecond
 	return svc
 }
@@ -586,7 +587,7 @@ func TestWorkerControl_Validation(t *testing.T) {
 		t.Fatalf("missing item: err = %v", err)
 	}
 	g := newWorkerFixture(t, `{}`, `{}`, false)
-	noWorkers := New(g.store, nil)
+	noWorkers := New(g.store, nil, evaluators.New())
 	if _, err := noWorkers.StopItemWorker(ctx, "wi_wk", "a"); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Fatalf("no launcher: err = %v", err)
 	}

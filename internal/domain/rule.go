@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/robfig/cron/v3"
 )
 
 // InstanceRule is an instance rule: when its trigger (On) happens and its filter
@@ -413,36 +411,17 @@ func CreateTargets(rules []InstanceRule) []string {
 	return out
 }
 
-var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-
-// ParseCron parses a 5-field cron expression, evaluated in UTC. Descriptors
-// (@daily) and time zone prefixes are refused.
-func ParseCron(expr string) (cron.Schedule, error) {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "@") || strings.HasPrefix(expr, "TZ=") || strings.HasPrefix(expr, "CRON_TZ=") {
-		return nil, fmt.Errorf("%w: cron_expr must be 5 fields (minute hour day-of-month month day-of-week) in UTC", ErrValidation)
-	}
-	if n := len(strings.Fields(expr)); n != 5 {
-		return nil, fmt.Errorf("%w: cron_expr must have 5 fields, has %d", ErrValidation, n)
-	}
-	sch, err := cronParser.Parse(expr)
-	if err != nil {
-		return nil, fmt.Errorf("%w: cron_expr: %v", ErrValidation, err)
-	}
-	return sch, nil
-}
-
 // ValidateRules checks rules on their own: keys, triggers, schedules,
 // filters, templates and actions. Whether other instances accept the items
 // the rules create is checked where instances can be looked up.
-func ValidateRules(rules []InstanceRule) error {
+func (e Evaluators) ValidateRules(rules []InstanceRule) error {
 	if len(rules) > MaxRulesPerInstance {
 		return fmt.Errorf("%w: at most %d rules per instance", ErrValidation, MaxRulesPerInstance)
 	}
 	seen := map[string]bool{}
 	for i := range rules {
 		r := &rules[i]
-		if err := validateRule(r); err != nil {
+		if err := e.validateRule(r); err != nil {
 			name := r.Key
 			if name == "" {
 				name = fmt.Sprintf("#%d", i+1)
@@ -494,7 +473,7 @@ func (r *InstanceRule) IdleFloor() int {
 	return r.Floor
 }
 
-func validateRule(r *InstanceRule) error {
+func (e Evaluators) validateRule(r *InstanceRule) error {
 	if err := ValidateKey(r.Key); err != nil {
 		return err
 	}
@@ -510,7 +489,7 @@ func validateRule(r *InstanceRule) error {
 			ErrValidation, r.On, strings.Join(RuleTriggers, ", "))
 	}
 	if r.On == TriggerSchedule {
-		if _, err := ParseCron(r.Schedule); err != nil {
+		if _, err := e.ParseCron(r.Schedule); err != nil {
 			return fmt.Errorf("schedule: %w", err)
 		}
 	} else if strings.TrimSpace(r.Schedule) != "" {
@@ -545,7 +524,7 @@ func validateRule(r *InstanceRule) error {
 	if r.Floor != 0 && r.On != TriggerInstanceIdle {
 		return fmt.Errorf("%w: floor is only for on: instance.idle", ErrValidation)
 	}
-	if err := ValidateRuleFilter(r); err != nil {
+	if err := e.ValidateRuleFilter(r); err != nil {
 		return err
 	}
 	if len(r.Do) == 0 {

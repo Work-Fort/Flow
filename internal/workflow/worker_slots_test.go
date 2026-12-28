@@ -16,6 +16,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
@@ -207,7 +208,7 @@ func TestWorkerSlots_DeadWorkerDoesNotCount(t *testing.T) {
 }
 
 func TestCheckInstanceWorkerSlots(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	check := func(cfg string) error {
 		return svc.CheckInstanceWorkerSlots([]domain.IntegrationConfig{{AdapterType: RuntimeAdapterType, Config: json.RawMessage(cfg)}})
 	}
