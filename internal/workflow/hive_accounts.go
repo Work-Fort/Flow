@@ -291,8 +291,9 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 	}
 	spec = withSpawnAttempt(spec)
 	started, attempt := false, spec.SpawnAttemptID
-	spec.BeforeStart = func(ctx context.Context) {
+	spec.BeforeStart = func(ctx context.Context, at domain.WorkerPlacement) {
 		started = true
+		s.grantLease(ctx, spec, attempt, at)
 		s.recordStartingAttempt(ctx, spec.WorkItemID, attempt)
 	}
 	spec, trace := s.beginTrace(ctx, spec)
@@ -301,6 +302,9 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 	used.RunID, used.ProjectID, used.TeamID = spec.RunID, spec.ProjectID, spec.TeamID
 	if !started {
 		used.SpawnAttemptID = "" // no worker got it; see recordWorkerAttempt
+	}
+	if err != nil && started {
+		_ = s.endLeases(ctx, spec.WorkItemID)
 	}
 	s.settleTrace(ctx, trace, used, err)
 	return h, used, err

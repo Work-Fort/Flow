@@ -21,6 +21,7 @@ type fakeLauncher struct {
 	spawns    []domain.WorkerSpec
 	teardowns []string // "<item>@<node>"
 	spawnErr  error
+	place     domain.WorkerPlacement // of the workers it starts
 	// teardownErrs are returned by successive teardowns, then nil.
 	teardownErrs []error
 }
@@ -32,7 +33,7 @@ func (f *fakeLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) 
 	if f.spawnErr != nil {
 		return domain.WorkerHandle{}, f.spawnErr
 	}
-	spec.WillStart(ctx)
+	spec.WillStart(ctx, f.place)
 	return domain.WorkerHandle{VMName: "worker-" + spec.WorkItemID, VMID: "vm-1", Node: "http://n1"}, nil
 }
 
@@ -326,7 +327,7 @@ type orderLauncher struct {
 }
 
 func (o *orderLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
-	spec.WillStart(ctx)
+	spec.WillStart(ctx, domain.WorkerPlacement{})
 	time.Sleep(20 * time.Millisecond)
 	o.mu.Lock()
 	o.order = append(o.order, "spawn")

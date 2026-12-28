@@ -2517,6 +2517,37 @@ Pylon's opt-in usage report. It answers with ranges only, never exact counts, ID
 - It needs `usage:read` in a rule for all projects (`"project": "*"`), which gives no access to work items. Bootstrap
   admins may read it too. A Flow that runs without a policy refuses everyone. Flow records nothing extra for it.
 
+### Worker leases
+
+`GET /v1/worker-attempts/{attempt_id}/lease` tells whether a worker attempt (`FLOW_SPAWN_ATTEMPT_ID`) still runs. Hive asks
+it before it issues a certificate for the attempt, so that it never has to trust an attempt or an expiry that a caller
+names. The answer is a `workfort.flow.v1.WorkerAttemptLease`:
+
+```json
+{
+  "attempt_id": "spa_4f1c",
+  "agent_id": "app-dev",
+  "lease_generation": "1",
+  "node_id": "node-1",
+  "drive_id": "drv_81",
+  "active": true,
+  "lease_expires_at": "2026-12-28T19:00:00Z"
+}
+```
+
+- Flow stores the lease right before it starts the worker's VM. It lasts as long as the worker may run
+  (`max_duration_sec`), or 24 hours if that has no limit. Flow doesn't extend it.
+- `active` and `lease_expires_at` are left out once the lease is over: from the moment a stop, hand-in or restart is
+  recorded, before anything is cleaned up, and once Flow learns that the worker died or failed to start.
+- An attempt has no lease, and gets 404, if Hive's directory doesn't list its agent as enabled, or if its runtime has no
+  node and drive IDs (the local runtime). The same goes for workers that were started before Flow had leases.
+- It needs `worker_lease:read`, named in a rule for all projects. `*` and being a bootstrap admin don't give it, and a Flow
+  that runs without a policy refuses everyone. It gives no access to work items. Only `policy:super_admin` may grant it:
+
+```json
+{"project": "*", "principals": ["service-hive"], "capabilities": ["worker_lease:read"]}
+```
+
 ### Connect via MCP
 
 ```bash
@@ -2874,7 +2905,7 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, [`usage:read`](#usage-ranges), `agent_control:delegate_hold`, `agent_control:delegate_release`
+`worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
 (these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
