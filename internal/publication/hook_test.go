@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -38,7 +36,7 @@ func (r roles) GetAgentRoles(_ context.Context, agent string) ([]domain.Identity
 }
 
 // gateEnv is newEnv with the item at a publish gate that role may approve.
-func gateEnv(t *testing.T, mode flowv1.PublicationApprovalMode, role string) (*env, *workflow.Service, *branches) {
+func gateEnv(t *testing.T, mode domain.PublicationApprovalMode, role string) (*env, *workflow.Service, *branches) {
 	t.Helper()
 	e := newEnv(t, mode, leads, false)
 	ctx := t.Context()
@@ -66,10 +64,10 @@ func gateEnv(t *testing.T, mode flowv1.PublicationApprovalMode, role string) (*e
 	return e, workflow.New(e.store, roles{of: map[string]string{"lead": "role-lead", "dev": "role-dev"}}).WithForges(reg).WithChangePublisher(e.svc), git
 }
 
-func (e *env) allowGate(mode flowv1.PublicationApprovalMode) {
+func (e *env) allowGate(mode domain.PublicationApprovalMode) {
 	e.t.Helper()
-	_, err := e.store.SetPublicationPolicy(e.t.Context(), "ins-2", 0, &flowv1.PublicationPolicy{ApprovalMode: mode, PublishGrantId: "grant-1", PublishGrantRevision: 2,
-		Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-900", UpstreamBaseRef: "main"}})
+	_, err := e.store.SetPublicationPolicy(e.t.Context(), "ins-2", 0, &domain.PublicationPolicy{ApprovalMode: mode, PublishGrantID: "grant-1", PublishGrantRevision: 2,
+		Target: &domain.PublicationTarget{Provider: "github", UpstreamRepoID: "gh-900", UpstreamBaseRef: "main"}})
 	e.must(err)
 }
 
@@ -108,11 +106,11 @@ func TestGatePublishesTheReviewedCommit(t *testing.T) {
 	if err != nil || item.CurrentStepID != "open" || item.ApprovedCommit != sha1 {
 		t.Fatalf("item = %+v, %v", item, err)
 	}
-	if len(e.c.pushes) != 1 || e.c.pushes[0].GetContext().GetTarget().GetExpectedHeadSha() != sha1 || e.c.pushes[0].GetContext().GetActorSubject() != "person-1" {
+	if len(e.c.pushes) != 1 || e.c.pushes[0].Context.Target.ExpectedHeadSHA != sha1 || e.c.pushes[0].Context.ActorSubject != "person-1" {
 		t.Errorf("pushes = %v", e.c.pushes)
 	}
-	last := e.c.prs[len(e.c.prs)-1].GetContent()
-	if last.GetTitle() != "Fix the parser" || strings.Contains(last.GetBody(), "wi-2") {
+	last := e.c.prs[len(e.c.prs)-1].Content
+	if last.Title != "Fix the parser" || strings.Contains(last.Body, "wi-2") {
 		t.Errorf("text = %v", last)
 	}
 	links, err := e.store.ListExternalLinks(t.Context(), "wi-2")
@@ -139,7 +137,7 @@ func TestGatePublishesTheFirstCommit(t *testing.T) {
 	if len(e.c.pushes) != 1 || len(e.c.prs) != 0 {
 		t.Fatalf("pushes = %v, pull requests = %v", e.c.pushes, e.c.prs)
 	}
-	if p := e.c.pushes[0]; !p.CreateDefaultBranch || p.SourceBranch != "wi-2-change" || p.Context.Target.BaseRef != "main" || p.Context.Target.ExpectedHeadSha != sha1 {
+	if p := e.c.pushes[0]; !p.CreateDefaultBranch || p.SourceBranch != "wi-2-change" || p.Context.Target.BaseRef != "main" || p.Context.Target.ExpectedHeadSHA != sha1 {
 		t.Errorf("push = %v", p)
 	}
 	var fields map[string]any
@@ -161,7 +159,7 @@ func TestGateNeedsAPublicTitle(t *testing.T) {
 func TestGateForAgents(t *testing.T) {
 	for _, tc := range []struct {
 		name, role, agent string
-		mode              flowv1.PublicationApprovalMode
+		mode              domain.PublicationApprovalMode
 		want              bool
 	}{
 		{"lead with standing consent", "role-lead", "lead", byLead, true},

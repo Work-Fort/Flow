@@ -16,20 +16,16 @@ import (
 
 	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 const (
-	leadReviewed = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED
-
 	codeInvalid      = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_INVALID_CONTEXT
 	codeConsent      = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING
 	codeStale        = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_POLICY_REVISION_STALE
@@ -68,47 +64,54 @@ func ContentSHA256(title, body string) string {
 }
 
 // checkPolicies decides whether what approval says may be published now.
-func checkPolicies(a *flowv1.PublicationApproval, kind string) domain.PublicationPolicyCheck {
-	return func(p *flowv1.PublicationPolicy, m *flowv1.InstanceMergePolicy) error {
-		if p.GetConsentRevokedAt() != nil {
+func checkPolicies(approval *domain.PublicationApproval, kind string) domain.PublicationPolicyCheck {
+	return func(p *domain.PublicationPolicy, m *domain.InstanceMergePolicy) error {
+		a := domain.PublicationApproval{}
+		if approval != nil {
+			a = *approval
+		}
+		if !p.ConsentRevokedAt.IsZero() {
 			return provisioning.Errorf(codeConsent, "the consent to publish was revoked")
 		}
-		t := p.GetTarget()
-		if t == nil || p.GetPublishGrantId() == "" {
+		t := p.Target
+		if t == nil || p.PublishGrantID == "" {
 			return provisioning.Errorf(codeConsent, "publishing is off for this instance")
 		}
-		if p.GetRevision() != a.GetPolicyRevision() {
+		if p.Revision != a.PolicyRevision {
 			return provisioning.Errorf(codeStale, "the publication policy changed since the approval; approve the change again")
 		}
-		person := a.GetApprovedByKind() == commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
-		if !person && p.GetApprovalMode() != leadReviewed {
+		person := a.ApprovedByKind == domain.ActingPrincipalHuman
+		if !person && p.ApprovalMode != domain.PublicationApprovalLeadReviewed {
 			return provisioning.Errorf(codeConsent, "a person has to approve each change")
 		}
-		if a.GetBaseRef() != t.GetUpstreamBaseRef() {
+		if a.BaseRef != t.UpstreamBaseRef {
 			return provisioning.Errorf(codeStale, "the target changed since the approval")
 		}
-		mp := m.GetMergePolicy()
-		if t.GetForkRepoId() != "" && (!t.GetForkVerified() || mp != commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY) {
+		mp := domain.MergePolicyUnspecified
+		if m != nil {
+			mp = m.MergePolicy
+		}
+		if t.ForkRepoID != "" && (!t.ForkVerified || mp != domain.MergePolicyUpstreamOnly) {
 			return provisioning.Errorf(codeMergeDenied, "publishing to a fork needs a verified fork and MERGE_POLICY_UPSTREAM_ONLY")
 		}
-		if t.GetForkRepoId() == "" && mp == commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY {
+		if t.ForkRepoID == "" && mp == domain.MergePolicyUpstreamOnly {
 			return provisioning.Errorf(codeMergeDenied, "no branch of the upstream may be written")
 		}
 		if kind != domain.PublicationPush {
 			return nil
 		}
-		if !a.GetCreateDefaultBranch() {
-			if a.GetHeadBranch() == t.GetUpstreamBaseRef() {
+		if !a.CreateDefaultBranch {
+			if a.HeadBranch == t.UpstreamBaseRef {
 				return provisioning.Errorf(codeMergeDenied, "the default branch is never pushed")
 			}
 			return nil
 		}
 		switch {
-		case t.GetForkRepoId() != "":
+		case t.ForkRepoID != "":
 			return provisioning.Errorf(codeMergeDenied, "the default branch of a fork is never created")
-		case a.GetHeadBranch() != t.GetUpstreamBaseRef():
+		case a.HeadBranch != t.UpstreamBaseRef:
 			return provisioning.Errorf(codeInvalid, "only the default branch can be created this way")
-		case mp == commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES, mp == commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY && person:
+		case mp == domain.MergePolicyLeadApproves, mp == domain.MergePolicyHumanOnly && person:
 			return nil
 		}
 		return provisioning.Errorf(codeMergeDenied, "the merge policy doesn't allow a push to the default branch")
@@ -118,7 +121,7 @@ func checkPolicies(a *flowv1.PublicationApproval, kind string) domain.Publicatio
 // Approve records that actor, who reviewed exactly change, approves it. The
 // caller checked that they may approve. An agent needs the standing consent and
 // is the actor itself. Nothing leaves the fort yet.
-func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Change) (*flowv1.WorkItemPublication, error) {
+func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Change) (*domain.WorkItemPublication, error) {
 	if !fullSHA.MatchString(c.HeadSHA) || c.HeadBranch == "" || c.Title == "" {
 		return nil, provisioning.Errorf(codeInvalid, "an approval needs the full commit SHA, the branch and a title")
 	}
@@ -137,10 +140,10 @@ func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Cha
 	if err != nil {
 		return nil, err
 	}
-	a := &flowv1.PublicationApproval{
-		HeadSha: c.HeadSHA, HeadBranch: c.HeadBranch, BaseRef: policy.GetTarget().GetUpstreamBaseRef(), PolicyRevision: policy.GetRevision(),
-		PrTitle: c.Title, PrBody: c.Body, ContentSha256: ContentSHA256(c.Title, c.Body),
-		ApprovedByIssuer: actor.Issuer, ApprovedBySubject: actor.Subject, ApprovedByKind: actor.Kind(), ApprovedAt: timestamppb.Now(),
+	a := &domain.PublicationApproval{
+		HeadSHA: c.HeadSHA, HeadBranch: c.HeadBranch, BaseRef: policy.TargetOrEmpty().UpstreamBaseRef, PolicyRevision: policy.Revision,
+		PRTitle: c.Title, PRBody: c.Body, ContentSHA256: ContentSHA256(c.Title, c.Body),
+		ApprovedByIssuer: actor.Issuer, ApprovedBySubject: actor.Subject, ApprovedByKind: actor.Kind(), ApprovedAt: time.Now().UTC(),
 		CreateDefaultBranch: c.CreateDefaultBranch,
 	}
 	if err := checkPolicies(a, domain.PublicationPush)(policy, merge); err != nil {
@@ -160,22 +163,22 @@ func (s *Service) Approve(ctx context.Context, actor workflow.ActionActor, c Cha
 	}
 	p, version, err := s.store.GetItemPublication(ctx, item.ID)
 	if errors.Is(err, domain.ErrNotFound) {
-		p = &flowv1.WorkItemPublication{WorkItemId: item.ID}
+		p = &domain.WorkItemPublication{WorkItemID: item.ID}
 	} else if err != nil {
 		return nil, err
 	}
-	target := policy.GetTarget()
+	target := policy.TargetOrEmpty()
 	switch {
-	case p.State == flowv1.PublicationState_PUBLICATION_STATE_MERGED, p.State == flowv1.PublicationState_PUBLICATION_STATE_CLOSED:
+	case p.State == domain.PublicationStateMerged, p.State == domain.PublicationStateClosed:
 		return nil, fmt.Errorf("%w: the pull request of this item is not open any more", domain.ErrInvalidState)
-	case p.PrNumber != nil && (p.Provider != target.GetProvider() || p.UpstreamRepoId != target.GetUpstreamRepoId()):
+	case p.PRNumber != nil && (p.Provider != target.Provider || p.UpstreamRepoID != target.UpstreamRepoID):
 		return nil, provisioning.Errorf(codeStale, "the pull request of this item is in another repository")
 	}
-	if p.PublishedSha != a.HeadSha || p.Approval.GetHeadBranch() != a.HeadBranch {
-		p.PublishedSha = ""
+	if p.PublishedSHA != a.HeadSHA || p.ApprovalOrEmpty().HeadBranch != a.HeadBranch {
+		p.PublishedSHA = ""
 	}
-	p.Approval, p.State, p.Detail = a, flowv1.PublicationState_PUBLICATION_STATE_APPROVED, ""
-	p.Provider, p.UpstreamRepoId = target.GetProvider(), target.GetUpstreamRepoId()
+	p.Approval, p.State, p.Detail = a, domain.PublicationStateApproved, ""
+	p.Provider, p.UpstreamRepoID = target.Provider, target.UpstreamRepoID
 	return p, s.store.PutItemPublication(ctx, p, version)
 }
 
@@ -191,52 +194,98 @@ func (s *Service) verify(ctx context.Context, actor workflow.ActionActor, item *
 // checkApprover requires that the agent that approved a is a Lead of the project
 // of the instance now, right before something is done in its name: it may have
 // been removed since the approval. A person needs no assignment.
-func (s *Service) checkApprover(ctx context.Context, instanceID string, a *flowv1.PublicationApproval) error {
-	if a.GetApprovedByKind() == commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN {
+func (s *Service) checkApprover(ctx context.Context, instanceID string, a *domain.PublicationApproval) error {
+	if a != nil && a.ApprovedByKind == domain.ActingPrincipalHuman {
 		return nil
 	}
 	inst, err := s.store.GetInstance(ctx, instanceID)
 	if err != nil {
 		return err
 	}
-	return workflow.CheckProjectLead(ctx, s.store, s.teams, inst, a.GetApprovedBySubject())
+	subject := ""
+	if a != nil {
+		subject = a.ApprovedBySubject
+	}
+	return workflow.CheckProjectLead(ctx, s.store, s.teams, inst, subject)
 }
 
 // Publish does what is left for the approved change: the push, then the pull
 // request. They are separate operations, and the policies are checked before
 // each. The answer shows how far it got; an error means it is not even known
 // that.
-func (s *Service) Publish(ctx context.Context, workItemID string) (*flowv1.WorkItemPublication, error) {
+func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkItemPublication, error) {
 	p, _, err := s.store.GetItemPublication(ctx, workItemID)
 	if err != nil {
 		return nil, err
 	}
-	if p.GetApproval() == nil || p.State == flowv1.PublicationState_PUBLICATION_STATE_MERGED || p.State == flowv1.PublicationState_PUBLICATION_STATE_CLOSED {
+	if p.Approval == nil || p.State == domain.PublicationStateMerged || p.State == domain.PublicationStateClosed {
 		return p, nil
 	}
-	if p.GetPublishedSha() != p.GetApproval().GetHeadSha() {
+	if p.PublishedSHA != p.Approval.HeadSHA {
 		if p, err = s.run(ctx, p, domain.PublicationPush); err != nil {
 			return nil, err
 		}
 	}
-	if p.GetPublishedSha() == "" || p.GetPublishedSha() != p.GetApproval().GetHeadSha() || p.PrNumber != nil || p.GetApproval().GetCreateDefaultBranch() {
+	if a := p.ApprovalOrEmpty(); p.PublishedSHA == "" || p.PublishedSHA != a.HeadSHA || p.PRNumber != nil || a.CreateDefaultBranch {
 		return p, nil
 	}
 	return s.run(ctx, p, domain.PublicationPullRequest)
 }
 
 // actionID names one operation of one approval, the same for every try.
-func actionID(p *flowv1.WorkItemPublication, kind string) (string, error) {
-	fp, err := provisioning.Fingerprint(p.GetApproval())
+func actionID(p *domain.WorkItemPublication, kind string) (string, error) {
+	fp, err := provisioning.Fingerprint(wiremap.PublicationApprovalToProto(p.Approval))
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(kind + "\x00" + p.GetWorkItemId() + "\x00" + fp))
+	sum := sha256.Sum256([]byte(kind + "\x00" + p.WorkItemID + "\x00" + fp))
 	return "act_" + hex.EncodeToString(sum[:16]), nil
 }
 
-// request builds the exact request of an operation.
-func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, item *domain.WorkItem, kind, action string) (proto.Message, error) {
+// request is the exact request of one operation. Only the field of its kind is set.
+type request struct {
+	push *domain.PublishForkBranchRequest
+	open *domain.UpstreamPullRequestRequest
+	text *domain.UpstreamPullRequestRequest
+}
+
+// encode returns r as it is stored: the ProtoJSON of what Combine gets.
+func (r *request) encode() ([]byte, error) {
+	if r.push != nil {
+		return wire.Marshal(wiremap.PublishBranchToProto(r.push))
+	}
+	return wire.Marshal(wiremap.CreatePullRequestToProto(r.open))
+}
+
+// storedRequest is the reverse of encode.
+func storedRequest(op *domain.PublicationOperation) (*request, error) {
+	switch op.Kind {
+	case domain.PublicationPush:
+		m := &combinev1.PublishForkBranchRequest{}
+		if err := wire.Unmarshal([]byte(op.Request), m); err != nil {
+			return nil, err
+		}
+		return &request{push: wiremap.PublishBranchFromProto(m)}, nil
+	case domain.PublicationPullRequest:
+		m := &combinev1.CreateUpstreamPullRequestRequest{}
+		if err := wire.Unmarshal([]byte(op.Request), m); err != nil {
+			return nil, err
+		}
+		return &request{open: wiremap.CreatePullRequestFromProto(m)}, nil
+	}
+	return nil, fmt.Errorf("unknown publication operation %q", op.Kind)
+}
+
+// context says for whom r is.
+func (r *request) context() domain.WorkflowActionContext {
+	if r.push != nil {
+		return r.push.Context
+	}
+	return r.open.Context
+}
+
+// newRequest builds the exact request of an operation.
+func (s *Service) newRequest(ctx context.Context, p *domain.WorkItemPublication, item *domain.WorkItem, kind, action string) (*request, error) {
 	instanceID := item.InstanceID
 	inst, err := s.store.GetInstance(ctx, instanceID)
 	if err != nil {
@@ -250,52 +299,52 @@ func (s *Service) request(ctx context.Context, p *flowv1.WorkItemPublication, it
 	if err != nil {
 		return nil, err
 	}
-	a, t := p.GetApproval(), policy.GetTarget()
-	if err := checkPolicies(a, kind)(policy, merge); err != nil {
+	a, t := p.ApprovalOrEmpty(), policy.TargetOrEmpty()
+	if err := checkPolicies(p.Approval, kind)(policy, merge); err != nil {
 		return nil, err
 	}
 	// Older versions approved for agents with the issuer of a token.
-	if workflow.CheckPrincipal(a.GetApprovedByKind(), a.GetApprovedByIssuer(), a.GetApprovedBySubject()) != nil {
+	if workflow.CheckPrincipal(a.ApprovedByKind, a.ApprovedByIssuer, a.ApprovedBySubject) != nil {
 		return nil, provisioning.Errorf(codeInvalid, "the approval doesn't say who gave it in a way that Combine accepts; approve the change again")
 	}
 	team, repo, err := s.combineTarget(ctx, inst)
 	if err != nil {
 		return nil, err
 	}
-	wctx := &commonv1.WorkflowActionContext{
-		ActorIssuer: a.GetApprovedByIssuer(), ActorSubject: a.GetApprovedBySubject(), ActorKind: a.GetApprovedByKind(),
-		TeamId: team, InstanceId: instanceID, WorkItemId: p.GetWorkItemId(), ActionId: action, PolicyRevision: a.GetPolicyRevision(),
+	wctx := domain.WorkflowActionContext{
+		ActorIssuer: a.ApprovedByIssuer, ActorSubject: a.ApprovedBySubject, ActorKind: a.ApprovedByKind,
+		TeamID: team, InstanceID: instanceID, WorkItemID: p.WorkItemID, ActionID: action, PolicyRevision: a.PolicyRevision,
 	}
-	headRepo := t.GetForkRepoId()
+	headRepo := t.ForkRepoID
 	if headRepo == "" {
-		headRepo = t.GetUpstreamRepoId()
+		headRepo = t.UpstreamRepoID
 	}
 	if kind == domain.PublicationPush {
-		wctx.Target = &commonv1.WorkflowActionTarget{Provider: t.GetProvider(), RepoId: headRepo, BaseRef: a.GetHeadBranch(), ExpectedHeadSha: a.GetHeadSha()}
-		return &combinev1.PublishForkBranchRequest{Context: wctx, IdempotencyKey: action, RepoId: repo, SourceBranch: sourceBranch(item, a),
-			PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(), CreateDefaultBranch: a.GetCreateDefaultBranch()}, nil
+		wctx.Target = domain.WorkflowActionTarget{Provider: t.Provider, RepoID: headRepo, BaseRef: a.HeadBranch, ExpectedHeadSHA: a.HeadSHA}
+		return &request{push: &domain.PublishForkBranchRequest{Context: wctx, IdempotencyKey: action, RepoID: repo, SourceBranch: sourceBranch(item, a),
+			PublishGrantID: policy.PublishGrantID, ExpectedGrantRevision: policy.PublishGrantRevision, CreateDefaultBranch: a.CreateDefaultBranch}}, nil
 	}
-	wctx.Target = &commonv1.WorkflowActionTarget{Provider: t.GetProvider(), RepoId: t.GetUpstreamRepoId(), BaseRef: a.GetBaseRef(), ExpectedHeadSha: a.GetHeadSha()}
+	wctx.Target = domain.WorkflowActionTarget{Provider: t.Provider, RepoID: t.UpstreamRepoID, BaseRef: a.BaseRef, ExpectedHeadSHA: a.HeadSHA}
+	req := &domain.UpstreamPullRequestRequest{Context: wctx, IdempotencyKey: action, RepoID: repo,
+		PublishGrantID: policy.PublishGrantID, ExpectedGrantRevision: policy.PublishGrantRevision,
+		Content: domain.UpstreamPullRequestContent{Title: a.PRTitle, Body: a.PRBody, ContentSHA256: a.ContentSHA256}}
 	if kind == domain.PublicationText {
-		wctx.Target.PrNumber = p.PrNumber
-		return &combinev1.UpdateUpstreamPullRequestRequest{Context: wctx, IdempotencyKey: action, RepoId: repo,
-			PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(),
-			Content: &combinev1.UpstreamPullRequestContent{Title: a.GetPrTitle(), Body: a.GetPrBody(), ContentSha256: a.GetContentSha256()}}, nil
+		req.Context.Target.PRNumber = p.PRNumber
+		return &request{text: req}, nil
 	}
-	return &combinev1.CreateUpstreamPullRequestRequest{Context: wctx, IdempotencyKey: action, RepoId: repo, HeadRepoId: headRepo, HeadBranch: a.GetHeadBranch(),
-		PublishGrantId: policy.GetPublishGrantId(), ExpectedGrantRevision: policy.GetPublishGrantRevision(),
-		Content: &combinev1.UpstreamPullRequestContent{Title: a.GetPrTitle(), Body: a.GetPrBody(), ContentSha256: a.GetContentSha256()}}, nil
+	req.HeadRepoID, req.HeadBranch = headRepo, a.HeadBranch
+	return &request{open: req}, nil
 }
 
 // sourceBranch is the branch in Combine that has the approved commit: the one that
 // is pushed, or the item's own when its commit starts the default branch.
-func sourceBranch(item *domain.WorkItem, a *flowv1.PublicationApproval) string {
-	if a.GetCreateDefaultBranch() {
+func sourceBranch(item *domain.WorkItem, a domain.PublicationApproval) string {
+	if a.CreateDefaultBranch {
 		if b := workflow.HandedInBranch(item); b != "" {
 			return b
 		}
 	}
-	return a.GetHeadBranch()
+	return a.HeadBranch
 }
 
 // UpdateText changes the title and body of the open pull request of an item, as
@@ -316,26 +365,26 @@ func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, wo
 	if err != nil {
 		return err
 	}
-	if p.GetState() != flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN || p.PrNumber == nil || p.GetApproval() == nil {
+	if p.State != domain.PublicationStatePROpen || p.PRNumber == nil || p.Approval == nil {
 		return fmt.Errorf("%w: the item has no open pull request", domain.ErrInvalidState)
 	}
 	policy, err := s.store.GetPublicationPolicy(ctx, item.InstanceID)
 	if err != nil {
 		return err
 	}
-	if t := policy.GetTarget(); p.GetProvider() != t.GetProvider() || p.GetUpstreamRepoId() != t.GetUpstreamRepoId() {
+	if t := policy.TargetOrEmpty(); p.Provider != t.Provider || p.UpstreamRepoID != t.UpstreamRepoID {
 		return provisioning.Errorf(codeStale, "the pull request of this item is in another repository")
 	}
-	a := p.GetApproval()
-	a.PrTitle, a.PrBody, a.ContentSha256, a.PolicyRevision = title, body, ContentSHA256(title, body), policy.GetRevision()
+	a := p.Approval
+	a.PRTitle, a.PRBody, a.ContentSHA256, a.PolicyRevision = title, body, ContentSHA256(title, body), policy.Revision
 	a.ApprovedByIssuer, a.ApprovedBySubject, a.ApprovedByKind = actor.Issuer, actor.Subject, actor.Kind()
 	// The version tells a retry from going back to an earlier text.
-	a.ApprovedAt = nil
+	a.ApprovedAt = time.Time{}
 	action, err := actionID(p, fmt.Sprintf("%s@%d", domain.PublicationText, version))
 	if err != nil {
 		return err
 	}
-	req, err := s.request(ctx, p, item, domain.PublicationText, action)
+	req, err := s.newRequest(ctx, p, item, domain.PublicationText, action)
 	if err != nil {
 		return err
 	}
@@ -343,17 +392,17 @@ func (s *Service) UpdateText(ctx context.Context, actor workflow.ActionActor, wo
 		return err
 	}
 	ctx = context.WithoutCancel(ctx)
-	res, err := s.actions.UpdateUpstreamPullRequest(ctx, req.(*combinev1.UpdateUpstreamPullRequestRequest))
+	op, err := s.actions.UpdateUpstreamPullRequest(ctx, req.text)
 	if err != nil {
 		return err
 	}
-	if st := res.GetOperation().GetState(); st != commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED {
-		if e := provisioning.FromProto(res.GetOperation().GetError()); e != nil {
-			return e
+	if op.State != domain.ForgeOperationSucceeded {
+		if op.Refusal != nil {
+			return op.Refusal
 		}
-		return fmt.Errorf("%w: combine reports %s", domain.ErrOutcomeUnknown, st)
+		return fmt.Errorf("%w: combine reports %s", domain.ErrOutcomeUnknown, commonv1.ProvisioningStepState(op.State))
 	}
-	a.ApprovedAt = timestamppb.Now()
+	a.ApprovedAt = time.Now().UTC()
 	return s.store.PutItemPublication(ctx, p, version)
 }
 
@@ -370,11 +419,11 @@ func (s *Service) combineTarget(ctx context.Context, inst *domain.WorkflowInstan
 	if err != nil {
 		return "", "", fmt.Errorf("read the Combine repository: %w", err)
 	}
-	return team, repo.GetId(), nil
+	return team, repo.ID, nil
 }
 
 // run starts an operation of p, or finds out what became of it.
-func (s *Service) run(ctx context.Context, p *flowv1.WorkItemPublication, kind string) (*flowv1.WorkItemPublication, error) {
+func (s *Service) run(ctx context.Context, p *domain.WorkItemPublication, kind string) (*domain.WorkItemPublication, error) {
 	action, err := actionID(p, kind)
 	if err != nil {
 		return nil, err
@@ -389,23 +438,23 @@ func (s *Service) run(ctx context.Context, p *flowv1.WorkItemPublication, kind s
 	return s.reconcile(ctx, op)
 }
 
-func (s *Service) start(ctx context.Context, p *flowv1.WorkItemPublication, kind, action string) (*flowv1.WorkItemPublication, error) {
-	item, err := s.store.GetWorkItem(ctx, p.GetWorkItemId())
+func (s *Service) start(ctx context.Context, p *domain.WorkItemPublication, kind, action string) (*domain.WorkItemPublication, error) {
+	item, err := s.store.GetWorkItem(ctx, p.WorkItemID)
 	if err != nil {
 		return nil, err
 	}
 	op := domain.PublicationOperation{ActionID: action, WorkItemID: item.ID, InstanceID: item.InstanceID, Kind: kind}
-	req, err := s.request(ctx, p, item, kind, action)
+	req, err := s.newRequest(ctx, p, item, kind, action)
 	if err == nil {
-		err = s.checkApprover(ctx, item.InstanceID, p.GetApproval())
+		err = s.checkApprover(ctx, item.InstanceID, p.Approval)
 	}
 	if err == nil {
 		var body []byte
-		if body, err = wire.Marshal(req); err != nil {
+		if body, err = req.encode(); err != nil {
 			return nil, err
 		}
 		op.Request = string(body)
-		stored, created, berr := s.store.BeginPublicationOperation(ctx, op, checkPolicies(p.GetApproval(), kind))
+		stored, created, berr := s.store.BeginPublicationOperation(ctx, op, checkPolicies(p.Approval, kind))
 		if berr == nil && !created {
 			return p, nil // somebody else does it right now
 		}
@@ -422,39 +471,31 @@ func (s *Service) start(ctx context.Context, p *flowv1.WorkItemPublication, kind
 }
 
 // send sends the stored request. The policies were checked just before.
-func (s *Service) send(ctx context.Context, op *domain.PublicationOperation) (*flowv1.WorkItemPublication, error) {
+func (s *Service) send(ctx context.Context, op *domain.PublicationOperation) (*domain.WorkItemPublication, error) {
 	// A caller that hangs up must not leave an operation without its record.
 	ctx = context.WithoutCancel(ctx)
-	var forge *combinev1.ForgeOperation
-	var pr *combinev1.UpstreamPullRequestRef
-	var err error
-	switch op.Kind {
-	case domain.PublicationPush:
-		req, resp := &combinev1.PublishForkBranchRequest{}, &combinev1.PublishForkBranchResponse{}
-		if err = wire.Unmarshal([]byte(op.Request), req); err != nil {
-			return nil, err
-		}
-		if resp, err = s.actions.PublishForkBranch(ctx, req); err == nil {
-			forge = resp.GetOperation()
-		}
-	case domain.PublicationPullRequest:
-		req, resp := &combinev1.CreateUpstreamPullRequestRequest{}, &combinev1.CreateUpstreamPullRequestResponse{}
-		if err = wire.Unmarshal([]byte(op.Request), req); err != nil {
-			return nil, err
-		}
-		if resp, err = s.actions.CreateUpstreamPullRequest(ctx, req); err == nil {
-			forge, pr = resp.GetOperation(), resp.GetPullRequest()
-		}
-	default:
-		return nil, fmt.Errorf("unknown publication operation %q", op.Kind)
+	req, err := storedRequest(op)
+	if err != nil {
+		return nil, err
 	}
-	return s.outcome(ctx, op, forge, pr, err)
+	if req.push != nil {
+		forge, err := s.actions.PublishForkBranch(ctx, req.push)
+		if err != nil {
+			return s.outcome(ctx, op, domain.ForgeOperation{}, nil, err)
+		}
+		return s.outcome(ctx, op, *forge, nil, nil)
+	}
+	res, err := s.actions.CreateUpstreamPullRequest(ctx, req.open)
+	if err != nil {
+		return s.outcome(ctx, op, domain.ForgeOperation{}, nil, err)
+	}
+	return s.outcome(ctx, op, res.Operation, res.PullRequest, nil)
 }
 
 // outcome records what an answer says about op.
-func (s *Service) outcome(ctx context.Context, op *domain.PublicationOperation, forge *combinev1.ForgeOperation, pr *combinev1.UpstreamPullRequestRef, err error) (*flowv1.WorkItemPublication, error) {
-	if forge.GetOperationId() != "" {
-		op.OperationID = forge.GetOperationId()
+func (s *Service) outcome(ctx context.Context, op *domain.PublicationOperation, forge domain.ForgeOperation, pr *domain.UpstreamPullRequestRef, err error) (*domain.WorkItemPublication, error) {
+	if forge.OperationID != "" {
+		op.OperationID = forge.OperationID
 	}
 	code := provisioning.CodeOf(err)
 	switch {
@@ -467,17 +508,16 @@ func (s *Service) outcome(ctx context.Context, op *domain.PublicationOperation, 
 	case err != nil:
 		op.State, op.Detail = domain.PublicationFailed, safeDetail(err)
 	default:
-		switch forge.GetState() {
-		case commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED:
+		switch forge.State {
+		case domain.ForgeOperationSucceeded:
 			op.State, op.Detail = domain.PublicationSucceeded, ""
-			if op.Kind == domain.PublicationPullRequest && pr.GetPrNumber() <= 0 {
+			if op.Kind == domain.PublicationPullRequest && (pr == nil || pr.PRNumber <= 0) {
 				op.State, op.Detail = domain.PublicationUnknown, detailUnknownOut
 			}
-		case commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_FAILED_RETRYABLE, commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_FAILED_PERMANENT,
-			commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_CANCELLED, commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_WAITING_FOR_USER:
+		case domain.ForgeOperationFailedRetryable, domain.ForgeOperationFailedPermanent, domain.ForgeOperationCancelled, domain.ForgeOperationWaitingForUser:
 			op.State, op.Detail = domain.PublicationFailed, "Combine could not do it."
-			if e := provisioning.FromProto(forge.GetError()); e != nil {
-				op.Detail = safeDetail(e)
+			if forge.Refusal != nil {
+				op.Detail = safeDetail(forge.Refusal)
 			}
 		default:
 			op.State, op.Detail = domain.PublicationUnknown, detailUnknownOut
@@ -500,8 +540,8 @@ func safeDetail(err error) string {
 
 // settle stores op's state on the item, then on the operation: after a crash in
 // between, the operation is asked for again.
-func (s *Service) settle(ctx context.Context, op *domain.PublicationOperation, pr *combinev1.UpstreamPullRequestRef) (*flowv1.WorkItemPublication, error) {
-	var p *flowv1.WorkItemPublication
+func (s *Service) settle(ctx context.Context, op *domain.PublicationOperation, pr *domain.UpstreamPullRequestRef) (*domain.WorkItemPublication, error) {
+	var p *domain.WorkItemPublication
 	for try := 0; ; try++ {
 		cur, version, err := s.store.GetItemPublication(ctx, op.WorkItemID)
 		if err != nil {
@@ -519,42 +559,43 @@ func (s *Service) settle(ctx context.Context, op *domain.PublicationOperation, p
 	return p, s.store.UpdatePublicationOperation(ctx, *op)
 }
 
-func apply(p *flowv1.WorkItemPublication, op *domain.PublicationOperation, pr *combinev1.UpstreamPullRequestRef) {
-	done := p.State == flowv1.PublicationState_PUBLICATION_STATE_MERGED || p.State == flowv1.PublicationState_PUBLICATION_STATE_CLOSED
-	set := func(st flowv1.PublicationState, detail string) {
+func apply(p *domain.WorkItemPublication, op *domain.PublicationOperation, pr *domain.UpstreamPullRequestRef) {
+	done := p.State == domain.PublicationStateMerged || p.State == domain.PublicationStateClosed
+	set := func(st domain.PublicationState, detail string) {
 		if !done { // an event was faster
 			p.State, p.Detail = st, detail
 		}
 	}
 	switch {
 	case op.State == domain.PublicationUnknown:
-		set(flowv1.PublicationState_PUBLICATION_STATE_UNKNOWN_OUTCOME, op.Detail)
+		set(domain.PublicationStateUnknownOutcome, op.Detail)
 	case op.Kind == domain.PublicationPush && op.State == domain.PublicationSucceeded:
-		p.PublishedSha = p.GetApproval().GetHeadSha()
+		p.PublishedSHA = p.ApprovalOrEmpty().HeadSHA
 		switch {
-		case p.GetApproval().GetCreateDefaultBranch():
-			set(flowv1.PublicationState_PUBLICATION_STATE_APPROVED, detailFirstPush)
-		case p.PrNumber != nil:
-			set(flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN, "")
+		case p.ApprovalOrEmpty().CreateDefaultBranch:
+			set(domain.PublicationStateApproved, detailFirstPush)
+		case p.PRNumber != nil:
+			set(domain.PublicationStatePROpen, "")
 		default:
-			set(flowv1.PublicationState_PUBLICATION_STATE_BRANCH_PUBLISHED_PR_NOT_OPENED, detailNotOpened)
+			set(domain.PublicationStateBranchPublishedPRNotOpened, detailNotOpened)
 		}
 	case op.Kind == domain.PublicationPush:
 		// The approval is used up: the change has to be looked at again.
 		p.Approval = nil
-		set(flowv1.PublicationState_PUBLICATION_STATE_WAITING_FOR_APPROVAL, "Nothing was published: "+op.Detail)
+		set(domain.PublicationStateWaitingForApproval, "Nothing was published: "+op.Detail)
 	case op.State == domain.PublicationSucceeded:
-		p.PrNumber, p.PrUrl = proto.Int64(pr.GetPrNumber()), pr.GetUrl()
-		set(flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN, "")
+		number := pr.PRNumber
+		p.PRNumber, p.PRURL = &number, pr.URL
+		set(domain.PublicationStatePROpen, "")
 	default:
-		set(flowv1.PublicationState_PUBLICATION_STATE_BRANCH_PUBLISHED_PR_NOT_OPENED, detailNotOpened+" "+op.Detail)
+		set(domain.PublicationStateBranchPublishedPRNotOpened, detailNotOpened+" "+op.Detail)
 	}
 }
 
 // reconcile finds out what became of op. It asks for the operation if its ID is
 // known. Otherwise it sends the same request with the same key, but only while
 // the policies still allow it and an agent that approved is still a Lead.
-func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation) (*flowv1.WorkItemPublication, error) {
+func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation) (*domain.WorkItemPublication, error) {
 	p, _, err := s.store.GetItemPublication(ctx, op.WorkItemID)
 	if err != nil || op.State == domain.PublicationSucceeded || op.State == domain.PublicationFailed {
 		return p, err
@@ -563,17 +604,15 @@ func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation
 		return p, nil
 	}
 	if op.OperationID != "" {
-		var req struct {
-			ctx *commonv1.WorkflowActionContext
-		}
-		if req.ctx, err = contextOf(op); err != nil {
+		req, err := storedRequest(op)
+		if err != nil {
 			return nil, err
 		}
-		res, err := s.actions.Operation(ctx, &combinev1.GetForgeOperationRequest{Context: req.ctx, OperationId: op.OperationID})
+		res, err := s.actions.Operation(ctx, req.context(), op.OperationID)
 		if err != nil {
 			return p, nil // still not known
 		}
-		return s.outcome(ctx, op, res.GetOperation(), res.GetPullRequest(), nil)
+		return s.outcome(ctx, op, res.Operation, res.PullRequest, nil)
 	}
 	policy, err := s.store.GetPublicationPolicy(ctx, op.InstanceID)
 	if err != nil {
@@ -583,10 +622,10 @@ func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation
 	if err != nil {
 		return nil, err
 	}
-	if checkPolicies(p.GetApproval(), op.Kind)(policy, merge) != nil {
+	if checkPolicies(p.Approval, op.Kind)(policy, merge) != nil {
 		return p, nil
 	}
-	if err := s.checkApprover(ctx, op.InstanceID, p.GetApproval()); errors.Is(err, domain.ErrNotProjectLead) {
+	if err := s.checkApprover(ctx, op.InstanceID, p.Approval); errors.Is(err, domain.ErrNotProjectLead) {
 		return p, nil
 	} else if err != nil {
 		return nil, err
@@ -594,20 +633,9 @@ func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation
 	return s.send(ctx, op)
 }
 
-func contextOf(op *domain.PublicationOperation) (*commonv1.WorkflowActionContext, error) {
-	if op.Kind == domain.PublicationPush {
-		var r combinev1.PublishForkBranchRequest
-		err := wire.Unmarshal([]byte(op.Request), &r)
-		return r.GetContext(), err
-	}
-	var r combinev1.CreateUpstreamPullRequestRequest
-	err := wire.Unmarshal([]byte(op.Request), &r)
-	return r.GetContext(), err
-}
-
 // Revoke ends the consent of an instance. It is stored with the grant the policy
 // has now, and Run repeats it until Combine confirms.
-func (s *Service) Revoke(ctx context.Context, instanceID, key string, actor workflow.ActionActor) (*flowv1.PublicationPolicy, error) {
+func (s *Service) Revoke(ctx context.Context, instanceID, key string, actor workflow.ActionActor) (*domain.PublicationPolicy, error) {
 	sum := sha256.Sum256([]byte("revoke\x00" + instanceID + "\x00" + key))
 	p, err := s.store.RevokePublicationConsent(ctx, domain.PublicationRevocation{
 		InstanceID: instanceID, IdempotencyKey: key, CombineKey: "rev_" + hex.EncodeToString(sum[:16]),
@@ -687,15 +715,15 @@ func (s *Service) revoke(ctx context.Context, r domain.PublicationRevocation) er
 			return err
 		}
 	}
-	res, err := s.actions.RevokePublication(ctx, &combinev1.RevokeForgePublicationRequest{
-		ActorIssuer: r.ActorIssuer, ActorSubject: r.ActorSubject, TeamId: r.TeamID, InstanceId: r.InstanceID,
-		IdempotencyKey: r.CombineKey, RepoId: r.RepoID, ForgeGrantId: r.GrantID,
+	st, err := s.actions.RevokePublication(ctx, &domain.RevokePublicationRequest{
+		ActorIssuer: r.ActorIssuer, ActorSubject: r.ActorSubject, TeamID: r.TeamID, InstanceID: r.InstanceID,
+		IdempotencyKey: r.CombineKey, RepoID: r.RepoID, ForgeGrantID: r.GrantID,
 	})
 	if err != nil {
 		return err
 	}
-	if st := res.GetState(); st != commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED {
-		return fmt.Errorf("combine reports %s", st)
+	if st != domain.ForgeOperationSucceeded {
+		return fmt.Errorf("combine reports %s", commonv1.ProvisioningStepState(st))
 	}
 	return s.store.ConfirmRevocation(ctx, r, time.Now().UTC().Truncate(time.Millisecond))
 }

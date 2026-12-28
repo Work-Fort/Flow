@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 )
 
 // Ceremonies implements domain.CeremonyStore for both backends.
@@ -26,9 +27,9 @@ type Ceremonies struct {
 }
 
 const (
-	ceremonyPending    = int32(flowv1.CeremonyState_CEREMONY_STATE_PENDING)
-	ceremonyInProgress = int32(flowv1.CeremonyState_CEREMONY_STATE_IN_PROGRESS)
-	ceremonyReady      = int32(flowv1.CeremonyState_CEREMONY_STATE_READY)
+	ceremonyPending    = int32(domain.CeremonyStatePending)
+	ceremonyInProgress = int32(domain.CeremonyStateInProgress)
+	ceremonyReady      = int32(domain.CeremonyStateReady)
 )
 
 func (c Ceremonies) q(q string) string {
@@ -60,20 +61,20 @@ func (c Ceremonies) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 }
 
 // facts reads and locks what a decision on b depends on.
-func (c Ceremonies) facts(ctx context.Context, tx *sql.Tx, b *flowv1.CeremonyBinding, receiptKey string) (*domain.CeremonyFacts, error) {
+func (c Ceremonies) facts(ctx context.Context, tx *sql.Tx, b *domain.CeremonyBinding, receiptKey string) (*domain.CeremonyFacts, error) {
 	reg, err := c.registry(ctx, tx, c.lock())
 	if err != nil {
 		return nil, err
 	}
 	f := &domain.CeremonyFacts{Registry: reg}
-	if id := b.GetLinkedWorkItemId(); id != "" {
-		if f.Gate, err = c.gate(ctx, tx, id, b.GetLinkedGateStepId()); err != nil {
+	if id := b.LinkedWorkItemID; id != "" {
+		if f.Gate, err = c.gate(ctx, tx, id, b.LinkedGateStepID); err != nil {
 			return nil, err
 		}
 	}
 	if receiptKey != "" {
 		err := tx.QueryRowContext(ctx, c.q(`SELECT id FROM ceremonies WHERE delivery_service_id = ? AND receipt_key = ?`),
-			b.GetDeliveryServiceId(), receiptKey).Scan(&f.ReceiptKeyOwner)
+			b.DeliveryServiceID, receiptKey).Scan(&f.ReceiptKeyOwner)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("read receipt key: %w", err)
 		}
@@ -114,7 +115,7 @@ func (c Ceremonies) gate(ctx context.Context, tx *sql.Tx, itemID, stepID string)
 
 func (c Ceremonies) CreateCeremony(ctx context.Context, rec *domain.CeremonyRecord, check func(*domain.CeremonyFacts) error) error {
 	r := rec.Request
-	b := r.GetBinding()
+	b := &r.Binding
 	return c.inTx(ctx, func(tx *sql.Tx) error {
 		f, err := c.facts(ctx, tx, b, "")
 		if err != nil {
@@ -123,16 +124,16 @@ func (c Ceremonies) CreateCeremony(ctx context.Context, rec *domain.CeremonyReco
 		if err := check(f); err != nil {
 			return err
 		}
-		body, err := wire.Marshal(r)
+		body, err := wire.Marshal(wiremap.CeremonyToProto(r))
 		if err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, c.q(`INSERT INTO ceremonies (id, state, request, requester_issuer, requester_subject,
 			operator_issuer, operator_subject, delivery_service_id, work_item_id, step_id, gate_revision, expires_at, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-			b.GetRequestId(), int32(r.GetState()), string(body), r.GetRequester().GetIssuer(), r.GetRequester().GetSubject(),
-			b.GetOperatorIssuer(), b.GetOperatorSubject(), b.GetDeliveryServiceId(), b.GetLinkedWorkItemId(), b.GetLinkedGateStepId(),
-			b.GetLinkedGateRevision(), b.GetExpiresAt().GetSeconds(), r.GetCreatedAt().AsTime().UnixMilli())
+			b.RequestID, int32(r.State), string(body), r.Requester.Issuer, r.Requester.Subject,
+			b.OperatorIssuer, b.OperatorSubject, b.DeliveryServiceID, b.LinkedWorkItemID, b.LinkedGateStepID,
+			b.LinkedGateRevision, b.ExpiresAt.Unix(), r.CreatedAt.UnixMilli())
 		if err != nil {
 			return c.mapErr("insert ceremony", err)
 		}
@@ -150,7 +151,8 @@ func (c Ceremonies) mapErr(what string, err error) error {
 const ceremonyCols = `request, end_code, COALESCE(receipt_key, ''), receipt_body, gate_pending`
 
 func scanCeremony(row interface{ Scan(...any) error }) (*domain.CeremonyRecord, error) {
-	rec := &domain.CeremonyRecord{Request: &flowv1.CeremonyRequest{}}
+	rec := &domain.CeremonyRecord{}
+	msg := &flowv1.CeremonyRequest{}
 	var body string
 	var end int32
 	if err := row.Scan(&body, &end, &rec.ReceiptKey, &rec.ReceiptBody, &rec.GatePending); err != nil {
@@ -159,10 +161,11 @@ func scanCeremony(row interface{ Scan(...any) error }) (*domain.CeremonyRecord, 
 		}
 		return nil, fmt.Errorf("read ceremony: %w", err)
 	}
-	rec.EndCode = flowv1.CeremonyErrorCode(end)
-	if err := wire.Unmarshal([]byte(body), rec.Request); err != nil {
+	rec.EndCode = domain.CeremonyErrorCode(end)
+	if err := wire.Unmarshal([]byte(body), msg); err != nil {
 		return nil, fmt.Errorf("decode ceremony: %w", err)
 	}
+	rec.Request = wiremap.CeremonyFromProto(msg)
 	return rec, nil
 }
 
@@ -173,19 +176,20 @@ func (c Ceremonies) UpdateCeremony(ctx context.Context, id, receiptKey string, d
 		if rec, err = scanCeremony(tx.QueryRowContext(ctx, c.q(`SELECT `+ceremonyCols+` FROM ceremonies WHERE id = ?`+c.lock()), id)); err != nil {
 			return err
 		}
-		before := proto.Clone(rec.Request).(*flowv1.CeremonyRequest)
-		f, err := c.facts(ctx, tx, rec.Request.GetBinding(), receiptKey)
+		before := wiremap.CeremonyToProto(rec.Request)
+		f, err := c.facts(ctx, tx, &rec.Request.Binding, receiptKey)
 		if err != nil {
 			return err
 		}
 		refused = decide(rec, f)
-		if proto.Equal(before, rec.Request) {
+		after := wiremap.CeremonyToProto(rec.Request)
+		if proto.Equal(before, after) {
 			return nil
 		}
-		if !proto.Equal(before.GetBinding(), rec.Request.GetBinding()) || rec.Audit == nil {
+		if !proto.Equal(before.GetBinding(), after.GetBinding()) || rec.Audit == nil {
 			return errors.New("a ceremony's binding never changes, and every change is audited")
 		}
-		body, err := wire.Marshal(rec.Request)
+		body, err := wire.Marshal(after)
 		if err != nil {
 			return err
 		}
@@ -194,7 +198,7 @@ func (c Ceremonies) UpdateCeremony(ctx context.Context, id, receiptKey string, d
 			key = rec.ReceiptKey
 		}
 		res, err := tx.ExecContext(ctx, c.q(`UPDATE ceremonies SET state = ?, end_code = ?, request = ?, receipt_key = ?, receipt_body = ?, gate_pending = ?
-			WHERE id = ? AND state = ?`), int32(rec.Request.GetState()), int32(rec.EndCode), string(body), key, rec.ReceiptBody, rec.GatePending,
+			WHERE id = ? AND state = ?`), int32(rec.Request.State), int32(rec.EndCode), string(body), key, rec.ReceiptBody, rec.GatePending,
 			id, int32(before.GetState()))
 		if err != nil {
 			return c.mapErr("update ceremony", err)

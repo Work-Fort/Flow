@@ -17,7 +17,7 @@ func leadFixture(t *testing.T, leads ...string) (*commitFixture, *fakeActions, *
 	f, a := newCommitFixture(t), &fakeActions{}
 	f.svc.WithWorkflowActions(a)
 	dir := f.inProject(t, leads...)
-	if _, err := f.store.SetMergePolicy(t.Context(), "ins_pr", 0, commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES); err != nil {
+	if _, err := f.store.SetMergePolicy(t.Context(), "ins_pr", 0, domain.MergePolicyLeadApproves); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.SetPublicationPolicy(t.Context(), "ins_pr", 0, managedPolicy()); err != nil {

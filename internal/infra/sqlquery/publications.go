@@ -13,11 +13,10 @@ import (
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 )
 
 // Publications implements domain.PublicationStore for both backends.
@@ -97,30 +96,30 @@ func stale(current int64) error {
 }
 
 // getPublication returns the policy and whether there is one.
-func (s *Publications) getPublication(ctx context.Context, db pubQueryer, instanceID string) (*flowv1.PublicationPolicy, bool, error) {
-	p := &flowv1.PublicationPolicy{}
+func (s *Publications) getPublication(ctx context.Context, db pubQueryer, instanceID string) (*domain.PublicationPolicy, bool, error) {
 	var rev int64
 	var doc string
 	err := s.row(ctx, db, `SELECT revision, policy FROM instance_publication_policies WHERE instance_id = ?`, instanceID).Scan(&rev, &doc)
 	if errors.Is(err, sql.ErrNoRows) {
-		p.ApprovalMode = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE
-		return p, false, nil
+		return &domain.PublicationPolicy{ApprovalMode: domain.PublicationApprovalHumanEachChange}, false, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("get publication policy: %w", err)
 	}
-	if err := wire.Unmarshal([]byte(doc), p); err != nil {
+	msg := &flowv1.PublicationPolicy{}
+	if err := wire.Unmarshal([]byte(doc), msg); err != nil {
 		return nil, false, fmt.Errorf("decode publication policy: %w", err)
 	}
+	p := wiremap.PublicationPolicyFromProto(msg)
 	p.Revision = rev
-	if p.ApprovalMode == flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_UNSPECIFIED {
-		p.ApprovalMode = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE
+	if p.ApprovalMode == domain.PublicationApprovalUnspecified {
+		p.ApprovalMode = domain.PublicationApprovalHumanEachChange
 	}
 	return p, true, nil
 }
 
-func (s *Publications) putPublication(ctx context.Context, db pubQueryer, instanceID string, p *flowv1.PublicationPolicy) error {
-	doc, err := wire.Marshal(p)
+func (s *Publications) putPublication(ctx context.Context, db pubQueryer, instanceID string, p *domain.PublicationPolicy) error {
+	doc, err := wire.Marshal(wiremap.PublicationPolicyToProto(p))
 	if err != nil {
 		return fmt.Errorf("encode publication policy: %w", err)
 	}
@@ -132,8 +131,8 @@ func (s *Publications) putPublication(ctx context.Context, db pubQueryer, instan
 	return nil
 }
 
-func (s *Publications) getMerge(ctx context.Context, db pubQueryer, instanceID string) (*flowv1.InstanceMergePolicy, error) {
-	var p flowv1.InstanceMergePolicy
+func (s *Publications) getMerge(ctx context.Context, db pubQueryer, instanceID string) (*domain.InstanceMergePolicy, error) {
+	var p domain.InstanceMergePolicy
 	err := s.row(ctx, db, `SELECT revision, merge_policy FROM instance_merge_policies WHERE instance_id = ?`, instanceID).Scan(&p.Revision, &p.MergePolicy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -145,21 +144,21 @@ func (s *Publications) getMerge(ctx context.Context, db pubQueryer, instanceID s
 }
 
 // GetPublicationPolicy implements domain.PublicationStore.
-func (s *Publications) GetPublicationPolicy(ctx context.Context, instanceID string) (*flowv1.PublicationPolicy, error) {
+func (s *Publications) GetPublicationPolicy(ctx context.Context, instanceID string) (*domain.PublicationPolicy, error) {
 	p, _, err := s.getPublication(ctx, s.db, instanceID)
 	return p, err
 }
 
 // GetMergePolicy implements domain.PublicationStore.
-func (s *Publications) GetMergePolicy(ctx context.Context, instanceID string) (*flowv1.InstanceMergePolicy, error) {
+func (s *Publications) GetMergePolicy(ctx context.Context, instanceID string) (*domain.InstanceMergePolicy, error) {
 	return s.getMerge(ctx, s.db, instanceID)
 }
 
 const errMergeDenied = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_MERGE_POLICY_DENIED
 
 // SetPublicationPolicy implements domain.PublicationStore.
-func (s *Publications) SetPublicationPolicy(ctx context.Context, instanceID string, expected int64, p *flowv1.PublicationPolicy) (*flowv1.PublicationPolicy, error) {
-	next := proto.Clone(p).(*flowv1.PublicationPolicy)
+func (s *Publications) SetPublicationPolicy(ctx context.Context, instanceID string, expected int64, p *domain.PublicationPolicy) (*domain.PublicationPolicy, error) {
+	next := *p
 	err := s.locked(ctx, instanceID, func(tx *sql.Tx) error {
 		cur, _, err := s.getPublication(ctx, tx, instanceID)
 		if err != nil {
@@ -168,18 +167,18 @@ func (s *Publications) SetPublicationPolicy(ctx context.Context, instanceID stri
 		if cur.Revision != expected {
 			return stale(cur.Revision)
 		}
-		if next.GetTarget().GetForkRepoId() != "" {
+		if next.TargetOrEmpty().ForkRepoID != "" {
 			m, err := s.getMerge(ctx, tx, instanceID)
 			if err != nil {
 				return err
 			}
-			if m.GetMergePolicy() != commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY {
+			if m == nil || m.MergePolicy != domain.MergePolicyUpstreamOnly {
 				return provisioning.Errorf(errMergeDenied, "publishing to a fork needs the merge policy MERGE_POLICY_UPSTREAM_ONLY")
 			}
 		}
-		if next.PublishGrantId != "" {
+		if next.PublishGrantID != "" {
 			var n int
-			if err := s.row(ctx, tx, `SELECT COUNT(*) FROM publication_revocations WHERE grant_id = ?`, next.PublishGrantId).Scan(&n); err != nil {
+			if err := s.row(ctx, tx, `SELECT COUNT(*) FROM publication_revocations WHERE grant_id = ?`, next.PublishGrantID).Scan(&n); err != nil {
 				return fmt.Errorf("look for a revocation: %w", err)
 			}
 			if n > 0 {
@@ -190,31 +189,35 @@ func (s *Publications) SetPublicationPolicy(ctx context.Context, instanceID stri
 			next.ConsentRevokedAt, next.RevocationConfirmedAt = cur.ConsentRevokedAt, cur.RevocationConfirmedAt
 		}
 		next.Revision = cur.Revision + 1
-		return s.putPublication(ctx, tx, instanceID, next)
+		return s.putPublication(ctx, tx, instanceID, &next)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return next, nil
+	return &next, nil
 }
 
 // SetMergePolicy implements domain.PublicationStore.
-func (s *Publications) SetMergePolicy(ctx context.Context, instanceID string, expected int64, p commonv1.MergePolicy) (*flowv1.InstanceMergePolicy, error) {
-	next := &flowv1.InstanceMergePolicy{MergePolicy: p}
+func (s *Publications) SetMergePolicy(ctx context.Context, instanceID string, expected int64, p domain.MergePolicy) (*domain.InstanceMergePolicy, error) {
+	next := &domain.InstanceMergePolicy{MergePolicy: p}
 	err := s.locked(ctx, instanceID, func(tx *sql.Tx) error {
 		cur, err := s.getMerge(ctx, tx, instanceID)
 		if err != nil {
 			return err
 		}
-		if cur.GetRevision() != expected {
-			return stale(cur.GetRevision())
+		var rev int64
+		if cur != nil {
+			rev = cur.Revision
 		}
-		if p != commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY {
+		if rev != expected {
+			return stale(rev)
+		}
+		if p != domain.MergePolicyUpstreamOnly {
 			pub, _, err := s.getPublication(ctx, tx, instanceID)
 			if err != nil {
 				return err
 			}
-			if pub.GetTarget().GetForkRepoId() != "" {
+			if pub.TargetOrEmpty().ForkRepoID != "" {
 				return provisioning.Errorf(errMergeDenied, "an instance that publishes to a fork keeps the merge policy MERGE_POLICY_UPSTREAM_ONLY")
 			}
 		}
@@ -233,8 +236,8 @@ func (s *Publications) SetMergePolicy(ctx context.Context, instanceID string, ex
 }
 
 // RevokePublicationConsent implements domain.PublicationStore.
-func (s *Publications) RevokePublicationConsent(ctx context.Context, r domain.PublicationRevocation) (*flowv1.PublicationPolicy, error) {
-	var out *flowv1.PublicationPolicy
+func (s *Publications) RevokePublicationConsent(ctx context.Context, r domain.PublicationRevocation) (*domain.PublicationPolicy, error) {
+	var out *domain.PublicationPolicy
 	err := s.locked(ctx, r.InstanceID, func(tx *sql.Tx) error {
 		p, set, err := s.getPublication(ctx, tx, r.InstanceID)
 		if err != nil {
@@ -245,19 +248,19 @@ func (s *Publications) RevokePublicationConsent(ctx context.Context, r domain.Pu
 		if err := s.row(ctx, tx, `SELECT COUNT(*) FROM publication_revocations WHERE instance_id = ? AND idempotency_key = ?`, r.InstanceID, r.IdempotencyKey).Scan(&n); err != nil {
 			return fmt.Errorf("look for a revocation: %w", err)
 		}
-		lead := p.ApprovalMode == flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED
-		if n > 0 || !set || p.ConsentRevokedAt != nil || !lead && p.PublishGrantId == "" {
+		lead := p.ApprovalMode == domain.PublicationApprovalLeadReviewed
+		if n > 0 || !set || !p.ConsentRevokedAt.IsZero() || !lead && p.PublishGrantID == "" {
 			return nil // a replay, or there is nothing to revoke
 		}
 		p.Revision++
-		p.ApprovalMode = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE
-		p.ConsentRevokedAt = timestamppb.New(r.AcceptedAt)
-		p.RevocationConfirmedAt = nil
-		if p.PublishGrantId == "" {
+		p.ApprovalMode = domain.PublicationApprovalHumanEachChange
+		p.ConsentRevokedAt = r.AcceptedAt
+		p.RevocationConfirmedAt = time.Time{}
+		if p.PublishGrantID == "" {
 			p.RevocationConfirmedAt = p.ConsentRevokedAt // no grant to take rights from
 		} else if _, err := s.exec(ctx, tx, `INSERT INTO publication_revocations
 			(instance_id, idempotency_key, combine_key, grant_id, actor_issuer, actor_subject, team_id, repo_id, accepted_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.InstanceID, r.IdempotencyKey, r.CombineKey, p.PublishGrantId,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.InstanceID, r.IdempotencyKey, r.CombineKey, p.PublishGrantID,
 			r.ActorIssuer, r.ActorSubject, r.TeamID, r.RepoID, r.AcceptedAt.UnixMilli()); err != nil {
 			return fmt.Errorf("store revocation: %w", err)
 		}
@@ -317,12 +320,12 @@ func (s *Publications) ConfirmRevocation(ctx context.Context, r domain.Publicati
 			return err
 		}
 		p, _, err := s.getPublication(ctx, tx, r.InstanceID)
-		if err != nil || p.ConsentRevokedAt == nil || p.RevocationConfirmedAt != nil ||
-			p.PublishGrantId != "" && p.PublishGrantId != r.GrantID ||
-			p.ConsentRevokedAt.AsTime().UnixMilli() != r.AcceptedAt.UnixMilli() {
+		if err != nil || p.ConsentRevokedAt.IsZero() || !p.RevocationConfirmedAt.IsZero() ||
+			p.PublishGrantID != "" && p.PublishGrantID != r.GrantID ||
+			p.ConsentRevokedAt.UnixMilli() != r.AcceptedAt.UnixMilli() {
 			return err
 		}
-		p.RevocationConfirmedAt = timestamppb.New(at)
+		p.RevocationConfirmedAt = at
 		return s.putPublication(ctx, tx, r.InstanceID, p)
 	})
 	if errors.Is(err, domain.ErrNotFound) { // the instance is gone
@@ -331,7 +334,7 @@ func (s *Publications) ConfirmRevocation(ctx context.Context, r domain.Publicati
 	return err
 }
 
-func (s *Publications) scanItem(row *sql.Row) (*flowv1.WorkItemPublication, int64, error) {
+func (s *Publications) scanItem(row *sql.Row) (*domain.WorkItemPublication, int64, error) {
 	var version int64
 	var doc string
 	err := row.Scan(&version, &doc)
@@ -345,39 +348,39 @@ func (s *Publications) scanItem(row *sql.Row) (*flowv1.WorkItemPublication, int6
 	if err := wire.Unmarshal([]byte(doc), p); err != nil {
 		return nil, 0, fmt.Errorf("decode publication: %w", err)
 	}
-	return p, version, nil
+	return wiremap.WorkItemPublicationFromProto(p), version, nil
 }
 
 // GetItemPublication implements domain.PublicationStore.
-func (s *Publications) GetItemPublication(ctx context.Context, workItemID string) (*flowv1.WorkItemPublication, int64, error) {
+func (s *Publications) GetItemPublication(ctx context.Context, workItemID string) (*domain.WorkItemPublication, int64, error) {
 	return s.scanItem(s.row(ctx, s.db, `SELECT version, publication FROM work_item_publications WHERE work_item_id = ?`, workItemID))
 }
 
 // FindItemPublication implements domain.PublicationStore.
-func (s *Publications) FindItemPublication(ctx context.Context, provider, upstreamRepoID string, prNumber int64) (*flowv1.WorkItemPublication, int64, error) {
+func (s *Publications) FindItemPublication(ctx context.Context, provider, upstreamRepoID string, prNumber int64) (*domain.WorkItemPublication, int64, error) {
 	return s.scanItem(s.row(ctx, s.db, `SELECT version, publication FROM work_item_publications
 		WHERE provider = ? AND upstream_repo_id = ? AND pr_number = ?`, provider, upstreamRepoID, prNumber))
 }
 
 // PutItemPublication implements domain.PublicationStore.
-func (s *Publications) PutItemPublication(ctx context.Context, p *flowv1.WorkItemPublication, version int64) error {
-	doc, err := wire.Marshal(p)
+func (s *Publications) PutItemPublication(ctx context.Context, p *domain.WorkItemPublication, version int64) error {
+	doc, err := wire.Marshal(wiremap.WorkItemPublicationToProto(p))
 	if err != nil {
 		return fmt.Errorf("encode publication: %w", err)
 	}
 	var n int64
 	if version == 0 {
 		n, err = s.exec(ctx, s.db, `INSERT INTO work_item_publications (work_item_id, version, provider, upstream_repo_id, pr_number, publication)
-			VALUES (?, 1, ?, ?, ?, ?) ON CONFLICT (work_item_id) DO NOTHING`, p.WorkItemId, p.Provider, p.UpstreamRepoId, p.PrNumber, string(doc))
+			VALUES (?, 1, ?, ?, ?, ?) ON CONFLICT (work_item_id) DO NOTHING`, p.WorkItemID, p.Provider, p.UpstreamRepoID, p.PRNumber, string(doc))
 	} else {
 		n, err = s.exec(ctx, s.db, `UPDATE work_item_publications SET version = version + 1, provider = ?, upstream_repo_id = ?, pr_number = ?, publication = ?
-			WHERE work_item_id = ? AND version = ?`, p.Provider, p.UpstreamRepoId, p.PrNumber, string(doc), p.WorkItemId, version)
+			WHERE work_item_id = ? AND version = ?`, p.Provider, p.UpstreamRepoID, p.PRNumber, string(doc), p.WorkItemID, version)
 	}
 	if err != nil {
 		return fmt.Errorf("store publication: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("%w: the publication of %s changed", domain.ErrStaleWrite, p.WorkItemId)
+		return fmt.Errorf("%w: the publication of %s changed", domain.ErrStaleWrite, p.WorkItemID)
 	}
 	return nil
 }

@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -18,9 +16,9 @@ func (s *Service) followPublication(ctx context.Context, ev *domain.UpstreamEven
 		return nil
 	}
 	const (
-		open   = flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN
-		closed = flowv1.PublicationState_PUBLICATION_STATE_CLOSED
-		merged = flowv1.PublicationState_PUBLICATION_STATE_MERGED
+		open   = domain.PublicationStatePROpen
+		closed = domain.PublicationStateClosed
+		merged = domain.PublicationStateMerged
 	)
 	for try := 0; ; try++ {
 		p, version, err := s.store.FindItemPublication(ctx, ev.Source, ev.UpstreamRepoID, ev.Number)
@@ -35,7 +33,7 @@ func (s *Service) followPublication(ctx context.Context, ev *domain.UpstreamEven
 		}
 		switch {
 		case ev.Action == "merged":
-			p.State, p.MergeSha = merged, ev.MergeSHA
+			p.State, p.MergeSHA = merged, ev.MergeSHA
 		case ev.Action == "closed" && p.State != closed:
 			p.State = closed
 		case ev.Action == "reopened" && p.State == closed:

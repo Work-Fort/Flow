@@ -9,14 +9,12 @@ import (
 	"fmt"
 	"strings"
 
-	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/proto"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 )
 
 // ActionActor is the authenticated caller who takes a step now, as other services
@@ -36,12 +34,12 @@ type ActionActor struct {
 
 // CheckPrincipal checks that kind, issuer and subject name a person or an agent
 // as WorkflowActionContext wants it.
-func CheckPrincipal(kind commonv1.ActingPrincipalKind, issuer, subject string) error {
+func CheckPrincipal(kind domain.ActingPrincipalKind, issuer, subject string) error {
 	ok := false
 	switch kind {
-	case commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN:
+	case domain.ActingPrincipalHuman:
 		ok = issuer != "" && issuer != flowauth.AgentIssuer
-	case commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT:
+	case domain.ActingPrincipalAgent:
 		ok = issuer == flowauth.AgentIssuer
 	}
 	if !ok || subject == "" {
@@ -62,11 +60,11 @@ func (a *ActionActor) Verify(ctx context.Context, inst *domain.WorkflowInstance)
 }
 
 // Kind is what a is for other services.
-func (a *ActionActor) Kind() commonv1.ActingPrincipalKind {
+func (a *ActionActor) Kind() domain.ActingPrincipalKind {
 	if a.Person {
-		return commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN
+		return domain.ActingPrincipalHuman
 	}
-	return commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT
+	return domain.ActingPrincipalAgent
 }
 
 // WithWorkflowActions sets Combine's calls for merges as the one who acts.
@@ -80,13 +78,13 @@ func (s *Service) WithWorkflowActions(a domain.WorkflowActions) *Service {
 // that actor can merge through Combine. It is only ever a ceiling: the usual
 // rights are checked elsewhere. An agent has to be a Lead of the project now. It
 // returns nil, nil without a policy.
-func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowInstance, actor *ActionActor) (*flowv1.InstanceMergePolicy, error) {
+func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowInstance, actor *ActionActor) (*domain.InstanceMergePolicy, error) {
 	p, err := s.store.GetMergePolicy(ctx, inst.ID)
 	if err != nil || p == nil {
 		return nil, err
 	}
-	switch p.GetMergePolicy() {
-	case commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES:
+	switch p.MergePolicy {
+	case domain.MergePolicyLeadApproves:
 		if actor != nil { // mergeAsActor refuses nobody
 			if err := actor.Verify(ctx, inst); err != nil {
 				return nil, err
@@ -98,12 +96,12 @@ func (s *Service) checkMergePolicy(ctx context.Context, inst *domain.WorkflowIns
 			}
 		}
 		return p, nil
-	case commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY:
+	case domain.MergePolicyHumanOnly:
 		if actor != nil && actor.Person && actor.Verify(ctx, inst) == nil {
 			return p, nil
 		}
 		return nil, fmt.Errorf("%w: only a person who is signed in directly may merge here", domain.ErrMergePolicyDenied)
-	case commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY:
+	case domain.MergePolicyUpstreamOnly:
 		return nil, fmt.Errorf("%w: the upstream maintainers decide", domain.ErrMergePolicyDenied)
 	}
 	return nil, fmt.Errorf("%w: the merge policy is not known, so nobody may merge", domain.ErrMergePolicyDenied)
@@ -122,7 +120,7 @@ func (s *Service) checkBranchPush(ctx context.Context, inst *domain.WorkflowInst
 	for _, b := range []string{"main", "master", instanceConfig(inst, "github").DefaultBase, instanceConfig(inst, "combine").DefaultBase, stringField(item.Fields, "base_branch")} {
 		trunk = trunk || b != "" && b == branch
 	}
-	if !trunk && (p.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES || p.GetMergePolicy() == commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY) {
+	if !trunk && (p.MergePolicy == domain.MergePolicyLeadApproves || p.MergePolicy == domain.MergePolicyHumanOnly) {
 		return nil
 	}
 	_, err = s.checkMergePolicy(ctx, inst, actor)
@@ -169,32 +167,32 @@ func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.Merge
 	if err != nil {
 		return nil, err
 	}
-	req := &combinev1.WorkflowMergeRequest{RepoId: repo.GetId(), MergeMethod: m.method, CommitTitle: m.title}
-	target := &commonv1.WorkflowActionTarget{Provider: "combine", RepoId: repo.GetId(), PrNumber: proto.Int64(m.number), BaseRef: m.base, ExpectedHeadSha: m.head}
+	req := &domain.WorkflowMergeRequest{RepoID: repo.ID, MergeMethod: m.method, CommitTitle: m.title}
+	target := domain.WorkflowActionTarget{Provider: "combine", RepoID: repo.ID, PRNumber: &m.number, BaseRef: m.base, ExpectedHeadSHA: m.head}
 	if m.adapter != "combine" {
 		pub, err := s.store.GetPublicationPolicy(ctx, m.inst.ID)
 		if err != nil {
 			return nil, err
 		}
-		if pub.GetTarget() == nil || pub.GetPublishGrantId() == "" || pub.GetConsentRevokedAt() != nil {
+		if pub.Target == nil || pub.PublishGrantID == "" || !pub.ConsentRevokedAt.IsZero() {
 			return nil, provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING, "a merge on the upstream forge needs a grant in the publication policy")
 		}
-		target.Provider, target.RepoId = pub.GetTarget().GetProvider(), pub.GetTarget().GetUpstreamRepoId()
-		req.ForgeGrantId, req.ExpectedGrantRevision = pub.GetPublishGrantId(), pub.GetPublishGrantRevision()
+		target.Provider, target.RepoID = pub.Target.Provider, pub.Target.UpstreamRepoID
+		req.ForgeGrantID, req.ExpectedGrantRevision = pub.PublishGrantID, pub.PublishGrantRevision
 	}
-	req.Context = &commonv1.WorkflowActionContext{
+	req.Context = domain.WorkflowActionContext{
 		ActorIssuer: m.actor.Issuer, ActorSubject: m.actor.Subject, ActorKind: m.actor.Kind(),
-		TeamId: team, InstanceId: m.inst.ID, WorkItemId: m.itemID, Target: target,
+		TeamID: team, InstanceID: m.inst.ID, WorkItemID: m.itemID, Target: target,
 		// The revision of Combine's policy for the repository, not of Flow's.
-		PolicyRevision: repo.GetMergePolicyRevision(),
+		PolicyRevision: repo.MergePolicyRevision,
 	}
-	fp, err := provisioning.Fingerprint(req)
+	fp, err := provisioning.Fingerprint(wiremap.MergeToProto(req))
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte("merge\x00" + fp))
-	req.Context.ActionId = "act_" + hex.EncodeToString(sum[:16])
-	req.IdempotencyKey = req.Context.ActionId
+	req.Context.ActionID = "act_" + hex.EncodeToString(sum[:16])
+	req.IdempotencyKey = req.Context.ActionID
 
 	// The policy was read a while ago: since then the forge was asked for the pull
 	// request and its checks.
@@ -211,13 +209,13 @@ func (s *Service) mergeAsActor(ctx context.Context, m actorMerge) (*domain.Merge
 	if err != nil {
 		return nil, err
 	}
-	if st := res.GetOperation().GetState(); st != commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED && !res.GetAlreadyMerged() {
-		if e := provisioning.FromProto(res.GetOperation().GetError()); e != nil {
-			return nil, e
+	if st := res.Operation.State; st != domain.ForgeOperationSucceeded && !res.AlreadyMerged {
+		if res.Operation.Refusal != nil {
+			return nil, res.Operation.Refusal
 		}
-		return nil, fmt.Errorf("%w: combine reports %s", domain.ErrOutcomeUnknown, st)
+		return nil, fmt.Errorf("%w: combine reports %s", domain.ErrOutcomeUnknown, commonv1.ProvisioningStepState(st))
 	}
-	return &domain.MergePullRequestResult{SHA: res.GetMergeSha(), Merged: true, AlreadyMerged: res.GetAlreadyMerged()}, nil
+	return &domain.MergePullRequestResult{SHA: res.MergeSHA, Merged: true, AlreadyMerged: res.AlreadyMerged}, nil
 }
 
 // HiveTeamID returns the Hive ID of an instance's team, which may be stored as an

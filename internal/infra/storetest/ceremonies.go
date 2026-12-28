@@ -4,14 +4,10 @@ package storetest
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
-
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -20,22 +16,22 @@ import (
 func RunCeremonies(t *testing.T, open func(t *testing.T) domain.Store) {
 	ctx := context.Background()
 	const (
-		pending    = flowv1.CeremonyState_CEREMONY_STATE_PENDING
-		inProgress = flowv1.CeremonyState_CEREMONY_STATE_IN_PROGRESS
-		ready      = flowv1.CeremonyState_CEREMONY_STATE_READY
-		cancelled  = flowv1.CeremonyState_CEREMONY_STATE_CANCELLED
+		pending    = domain.CeremonyStatePending
+		inProgress = domain.CeremonyStateInProgress
+		ready      = domain.CeremonyStateReady
+		cancelled  = domain.CeremonyStateCancelled
 	)
 	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	record := func(id string, created time.Time) *domain.CeremonyRecord {
-		return &domain.CeremonyRecord{Audit: &domain.AuditEvent{Type: domain.AuditEventCeremonyCreated, AgentID: "ann"}, Request: &flowv1.CeremonyRequest{
-			State: pending, CreatedAt: timestamppb.New(created), UpdatedAt: timestamppb.New(created),
-			Requester: &commonv1.ActorRef{Subject: "ann", Issuer: proto.String("iss")},
-			Binding: &flowv1.CeremonyBinding{RequestId: id, DeliveryServiceId: "svc", OperatorIssuer: "iss", OperatorSubject: "bob",
-				ExpiresAt: &timestamppb.Timestamp{Seconds: created.Add(time.Minute).Unix()}},
+		return &domain.CeremonyRecord{Audit: &domain.AuditEvent{Type: domain.AuditEventCeremonyCreated, AgentID: "ann"}, Request: &domain.CeremonyRequest{
+			State: pending, CreatedAt: created, UpdatedAt: created,
+			Requester: domain.CeremonyRequester{Subject: "ann", Issuer: "iss"},
+			Binding: domain.CeremonyBinding{RequestID: id, DeliveryServiceID: "svc", OperatorIssuer: "iss", OperatorSubject: "bob",
+				ExpiresAt: created.Add(time.Minute)},
 		}}
 	}
 	allow := func(*domain.CeremonyFacts) error { return nil }
-	to := func(state flowv1.CeremonyState) func(*domain.CeremonyRecord, *domain.CeremonyFacts) error {
+	to := func(state domain.CeremonyState) func(*domain.CeremonyRecord, *domain.CeremonyFacts) error {
 		return func(r *domain.CeremonyRecord, _ *domain.CeremonyFacts) error {
 			if r.Request.State != pending && state != ready {
 				return domain.ErrStaleWrite
@@ -60,7 +56,7 @@ func RunCeremonies(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		got, err := s.GetCeremony(ctx, "cer_1")
 		must(t, err)
-		if !proto.Equal(got.Request, record("cer_1", at).Request) {
+		if !reflect.DeepEqual(got.Request, record("cer_1", at).Request) {
 			t.Errorf("read %v", got.Request)
 		}
 		events, err := s.ListAuditEventsByAgent(ctx, "ann")
@@ -100,9 +96,9 @@ func RunCeremonies(t *testing.T, open func(t *testing.T) domain.Store) {
 		s := open(t)
 		must(t, s.CreateCeremony(ctx, record("cer_1", at), allow))
 		var wg sync.WaitGroup
-		won := make(chan flowv1.CeremonyState, 10)
+		won := make(chan domain.CeremonyState, 10)
 		for i := range 10 {
-			state := []flowv1.CeremonyState{inProgress, cancelled}[i%2]
+			state := []domain.CeremonyState{inProgress, cancelled}[i%2]
 			wg.Go(func() {
 				_, changed, err := s.UpdateCeremony(ctx, "cer_1", "", to(state))
 				if changed {
@@ -150,7 +146,7 @@ func RunCeremonies(t *testing.T, open func(t *testing.T) domain.Store) {
 		must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_g", TemplateID: "tpl_g", TemplateVersion: 1, TeamID: "t", Name: "g"}))
 		must(t, s.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_g", InstanceID: "ins_g", Title: "g", CurrentStepID: "stp_a", Priority: domain.PriorityNormal}))
 		linked := record("cer_1", at)
-		linked.Request.Binding.LinkedWorkItemId, linked.Request.Binding.LinkedGateStepId, linked.Request.Binding.LinkedGateRevision = "wi_g", "stp_g", "rev"
+		linked.Request.Binding.LinkedWorkItemID, linked.Request.Binding.LinkedGateStepID, linked.Request.Binding.LinkedGateRevision = "wi_g", "stp_g", "rev"
 		var facts *domain.CeremonyFacts
 		see := func(f *domain.CeremonyFacts) error { facts = f; return nil }
 		must(t, s.CreateCeremony(ctx, linked, see))
@@ -213,7 +209,7 @@ func RunCeremonies(t *testing.T, open func(t *testing.T) domain.Store) {
 			must(t, err)
 			got := ""
 			for _, r := range list {
-				got += r.Request.GetBinding().GetRequestId() + " "
+				got += r.Request.Binding.RequestID + " "
 			}
 			if got != c.want {
 				t.Errorf("%s: %q, want %q", name, got, c.want)
