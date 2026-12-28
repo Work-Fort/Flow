@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -41,7 +42,7 @@ func seedPlan(t *testing.T, guard string) planFixture {
 		},
 	}
 	inst := seedInstance(t, store, tmpl)
-	return planFixture{store: store, svc: workflow.New(store, nil), inst: inst}
+	return planFixture{store: store, svc: workflow.New(store, nil, evaluators.New()), inst: inst}
 }
 
 func (f planFixture) item(t *testing.T, step, milestoneID string, bucket domain.Bucket) *domain.WorkItem {

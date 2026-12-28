@@ -12,6 +12,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -58,7 +59,7 @@ func newHoldTestWith(t *testing.T, dir domain.PrincipalDirectory) (*HoldControl,
 	if dir != nil {
 		names.setDirectory(dir)
 	}
-	return NewHoldControl(workflow.New(store, nil), authz, names), store
+	return NewHoldControl(workflow.New(store, nil, evaluators.New()), authz, names), store
 }
 
 func as(username string, mod ...func(*flowauth.Identity)) context.Context {

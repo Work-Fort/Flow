@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // Audit events of hardware-key ceremonies (workfort.flow.v1/ceremony.proto). The
@@ -140,12 +138,136 @@ func (r *CeremonyRegistry) Action(action, nodeID, recipientID string) *CeremonyA
 	return &r.Actions[i]
 }
 
+// CeremonyState is where a ceremony is. The numbers are stored: they are those of
+// workfort.flow.v1.CeremonyState.
+type CeremonyState int32
+
+// States of a ceremony.
+const (
+	CeremonyStateUnspecified CeremonyState = iota
+	CeremonyStatePending
+	CeremonyStateInProgress
+	CeremonyStateReady
+	CeremonyStateFailed
+	CeremonyStateExpired
+	CeremonyStateCancelled
+	CeremonyStateUnknownOutcome
+)
+
+// CeremonyErrorCode is why a ceremony ended or a call was refused. The numbers
+// are stored: they are those of workfort.flow.v1.CeremonyErrorCode.
+type CeremonyErrorCode int32
+
+// Codes of a ceremony.
+const (
+	CeremonyErrorNone CeremonyErrorCode = iota
+	CeremonyErrorPRFUnsupported
+	CeremonyErrorCancelled
+	CeremonyErrorWrongKey
+	CeremonyErrorExpired
+	CeremonyErrorBindingMismatch
+	CeremonyErrorOriginMismatch
+	CeremonyErrorReplayRejected
+	CeremonyErrorRecipientUnready
+	CeremonyErrorClaimConflict
+	CeremonyErrorStaleRegistration
+	CeremonyErrorUnauthorizedService
+	CeremonyErrorUnauthorizedOperator
+	CeremonyErrorDeliveryFailed
+	CeremonyErrorUnknownOutcome
+)
+
+// CeremonyBinding is what exactly a ceremony is for. It never changes.
+type CeremonyBinding struct {
+	FortID                       string
+	RequestID                    string
+	CeremonyOriginID             string
+	CeremonyRegistrationRevision int64
+	DeliveryServiceID            string
+	TargetNodeID                 string
+	RecipientID                  string
+	RecipientKeyFingerprint      string
+	Action                       string
+	SourceRevisionDigest         string
+	OperatorIssuer               string
+	OperatorSubject              string
+	// ExpiresAt has whole seconds.
+	ExpiresAt          time.Time
+	LinkedWorkItemID   string
+	LinkedGateStepID   string
+	LinkedGateRevision string
+}
+
+// CeremonyRequester is who asked for a ceremony. Issuer is empty for a client
+// certificate or a key.
+type CeremonyRequester struct {
+	ID, Username, Kind, Subject, Issuer string
+}
+
+// CeremonyHandoff tells the operator's browser where to go. Only a pending
+// ceremony has one.
+type CeremonyHandoff struct {
+	TransactionID                string
+	CeremonyOriginID             string
+	CeremonyRegistrationRevision int64
+}
+
+// CeremonyClaim is the winning claim of the delivery service.
+type CeremonyClaim struct {
+	ClaimID   string
+	ClaimedAt time.Time
+}
+
+// CeremonyReceipt is what the delivery service reported.
+type CeremonyReceipt struct {
+	RequestID         string
+	ClaimID           string
+	SubjectDigest     string
+	Outcome           CeremonyState
+	ErrorCode         CeremonyErrorCode
+	RecipientID       string
+	InstalledRevision string
+	RecordedAt        time.Time
+}
+
+// CeremonyRequest is a ceremony as its parties see it.
+type CeremonyRequest struct {
+	Binding       CeremonyBinding
+	SubjectDigest string
+	State         CeremonyState
+	ErrorCode     CeremonyErrorCode
+	Requester     CeremonyRequester
+	Handoff       *CeremonyHandoff
+	Claim         *CeremonyClaim
+	Receipt       *CeremonyReceipt
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// Clone returns a copy that shares nothing with r.
+func (r *CeremonyRequest) Clone() *CeremonyRequest {
+	out := *r
+	if r.Handoff != nil {
+		v := *r.Handoff
+		out.Handoff = &v
+	}
+	if r.Claim != nil {
+		v := *r.Claim
+		out.Claim = &v
+	}
+	if r.Receipt != nil {
+		v := *r.Receipt
+		out.Receipt = &v
+	}
+	return &out
+}
+
 // CeremonyRecord is a stored ceremony.
 type CeremonyRecord struct {
-	Request *flowv1.CeremonyRequest
+	Request *CeremonyRequest
 	// EndCode is why Flow itself ended the ceremony. It can differ from the
 	// request's error_code, which is always UNKNOWN_OUTCOME after a claim.
-	EndCode flowv1.CeremonyErrorCode
+	EndCode CeremonyErrorCode
 	// ReceiptKey and ReceiptBody are digests of the recorded receipt's
 	// idempotency key and of the whole receipt.
 	ReceiptKey  string
@@ -158,8 +280,7 @@ type CeremonyRecord struct {
 
 // Open reports whether the ceremony can still change.
 func (r *CeremonyRecord) Open() bool {
-	s := r.Request.GetState()
-	return s == flowv1.CeremonyState_CEREMONY_STATE_PENDING || s == flowv1.CeremonyState_CEREMONY_STATE_IN_PROGRESS
+	return r.Request.State == CeremonyStatePending || r.Request.State == CeremonyStateInProgress
 }
 
 // CeremonyFacts is what Flow's own records say in the transaction that decides
@@ -182,7 +303,7 @@ type CeremonyFilter struct {
 	Issuer, Subject string
 	// Service names the caller as delivery service, or is empty.
 	Service string
-	State   flowv1.CeremonyState
+	State   CeremonyState
 	// Before continues after the last ceremony of the page before.
 	BeforeCreated int64
 	BeforeID      string
@@ -220,27 +341,29 @@ var ErrCeremonyExists = errors.New("ceremony or receipt key already used")
 
 // CeremonyCanonical is the canonical form of b that its subject digest covers,
 // as ceremony.proto defines it ("Subject digest").
-func CeremonyCanonical(b *flowv1.CeremonyBinding) []byte {
-	var out []byte
-	put := func(v string) { out = fmt.Appendf(out, "%d:%s\n", len(v), v) }
-	put("workfort.flow.ceremony-binding.v1")
-	m := b.ProtoReflect()
-	fields := m.Descriptor().Fields()
-	// "v1" covers these 16 fields. A later one needs a new version.
-	for n := protoreflect.FieldNumber(1); n <= 16; n++ {
-		f := fields.ByNumber(n)
-		if f.Kind() == protoreflect.MessageKind { // expires_at
-			put(fmt.Sprint(b.GetExpiresAt().GetSeconds()))
-			continue
-		}
-		put(m.Get(f).String())
+func CeremonyCanonical(b *CeremonyBinding) []byte {
+	var expires int64
+	if !b.ExpiresAt.IsZero() {
+		expires = b.ExpiresAt.Unix()
+	}
+	out := []byte{}
+	// "v1" covers these 16 fields, by their numbers. A later one needs a new
+	// version.
+	for _, v := range []string{
+		"workfort.flow.ceremony-binding.v1",
+		b.FortID, b.RequestID, b.CeremonyOriginID, strconv.FormatInt(b.CeremonyRegistrationRevision, 10),
+		b.DeliveryServiceID, b.TargetNodeID, b.RecipientID, b.RecipientKeyFingerprint,
+		b.Action, b.SourceRevisionDigest, b.OperatorIssuer, b.OperatorSubject,
+		strconv.FormatInt(expires, 10), b.LinkedWorkItemID, b.LinkedGateStepID, b.LinkedGateRevision,
+	} {
+		out = fmt.Appendf(out, "%d:%s\n", len(v), v)
 	}
 	return out
 }
 
 // CeremonyDigest is the versioned subject digest of b. It binds a request to its
 // content and authenticates nobody.
-func CeremonyDigest(b *flowv1.CeremonyBinding) string {
+func CeremonyDigest(b *CeremonyBinding) string {
 	sum := sha256.Sum256(CeremonyCanonical(b))
 	return "v1:sha256:" + hex.EncodeToString(sum[:])
 }

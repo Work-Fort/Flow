@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -209,7 +210,7 @@ func TestCreateAtTerminalOrUntargetedStepNotifiesNobody(t *testing.T) {
 
 func TestGateLifecycleThroughWorkflow(t *testing.T) {
 	e := newEnv(t)
-	svc := workflow.New(e.store, nil)
+	svc := workflow.New(e.store, nil, evaluators.New())
 	e.create(&domain.WorkItem{ID: "wi_g", InstanceID: "ins_rev", Title: "Review me", CurrentStepID: "stp_work", AssignedAgentID: "dev"})
 	devN := e.published()[0]
 

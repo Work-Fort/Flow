@@ -4,8 +4,6 @@ package domain
 import (
 	"context"
 	"time"
-
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 )
 
 // Kinds of a stored notification row.
@@ -68,7 +66,7 @@ type Notification struct {
 	Provisioning *ProvisioningProgress
 	// Ceremony is a hardware-key ceremony that is new or changed its state. It is
 	// never stored: a client that misses one reads the ceremony.
-	Ceremony *flowv1.CeremonyRequest
+	Ceremony *CeremonyRequest
 }
 
 // NotificationDismissFilter selects the active notifications of a work item

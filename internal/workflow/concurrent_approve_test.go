@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // TestConcurrentApprove_AdvancesOnce: two approvals of an item at the publish
@@ -37,7 +38,7 @@ func TestConcurrentApprove_AdvancesOnce(t *testing.T) {
 				}
 				svcs := []*Service{f.svc, f.svc}
 				if daemons == 2 {
-					svcs[1] = New(store, nil).WithForges(f.reg)
+					svcs[1] = New(store, nil, evaluators.New()).WithForges(f.reg)
 				}
 
 				var wg sync.WaitGroup

@@ -547,7 +547,7 @@ func (b *builder) checkRules(s Source, c *Config, in Instance) {
 	if err := domain.ValidateMaxWIP(in.MaxWIP); err != nil {
 		b.fail(s, KindInstance, in.Key, "%s", strings.TrimPrefix(err.Error(), domain.ErrValidation.Error()+": "))
 	}
-	if err := domain.ValidateRules(in.Rules); err != nil {
+	if err := ruleEvaluators.ValidateRules(in.Rules); err != nil {
 		b.fail(s, KindInstance, in.Key, "rules: %s", strings.TrimPrefix(err.Error(), domain.ErrValidation.Error()+": "))
 		return
 	}

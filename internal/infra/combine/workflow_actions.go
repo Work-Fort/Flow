@@ -16,6 +16,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 )
 
 const workflowActionsPath = "/api/v1/workflow-actions/"
@@ -65,44 +66,74 @@ func (w WorkflowActions) post(ctx context.Context, action string, req, resp prot
 	return fmt.Errorf("combine %s: HTTP %d", action, status)
 }
 
+// forgeOperation translates op. Its refusal is a *provisioning.Error or nil.
+func forgeOperation(op *combinev1.ForgeOperation) domain.ForgeOperation {
+	out := domain.ForgeOperation{OperationID: op.GetOperationId(), State: domain.ForgeOperationState(op.GetState())}
+	if e := provisioning.FromProto(op.GetError()); e != nil {
+		out.Refusal = e
+	}
+	return out
+}
+
 // PublishForkBranch implements domain.WorkflowActions.
-func (w WorkflowActions) PublishForkBranch(ctx context.Context, req *combinev1.PublishForkBranchRequest) (*combinev1.PublishForkBranchResponse, error) {
+func (w WorkflowActions) PublishForkBranch(ctx context.Context, req *domain.PublishForkBranchRequest) (*domain.ForgeOperation, error) {
 	resp := &combinev1.PublishForkBranchResponse{}
-	return resp, w.post(ctx, "publish-branch", req, resp)
+	if err := w.post(ctx, "publish-branch", wiremap.PublishBranchToProto(req), resp); err != nil {
+		return nil, err
+	}
+	op := forgeOperation(resp.GetOperation())
+	return &op, nil
 }
 
 // CreateUpstreamPullRequest implements domain.WorkflowActions.
-func (w WorkflowActions) CreateUpstreamPullRequest(ctx context.Context, req *combinev1.CreateUpstreamPullRequestRequest) (*combinev1.CreateUpstreamPullRequestResponse, error) {
+func (w WorkflowActions) CreateUpstreamPullRequest(ctx context.Context, req *domain.UpstreamPullRequestRequest) (*domain.UpstreamPullRequestResult, error) {
 	resp := &combinev1.CreateUpstreamPullRequestResponse{}
-	return resp, w.post(ctx, "upstream-pull-requests", req, resp)
+	if err := w.post(ctx, "upstream-pull-requests", wiremap.CreatePullRequestToProto(req), resp); err != nil {
+		return nil, err
+	}
+	return &domain.UpstreamPullRequestResult{Operation: forgeOperation(resp.GetOperation()), PullRequest: wiremap.PullRequestRefFromProto(resp.GetPullRequest())}, nil
 }
 
 // UpdateUpstreamPullRequest implements domain.WorkflowActions.
-func (w WorkflowActions) UpdateUpstreamPullRequest(ctx context.Context, req *combinev1.UpdateUpstreamPullRequestRequest) (*combinev1.UpdateUpstreamPullRequestResponse, error) {
+func (w WorkflowActions) UpdateUpstreamPullRequest(ctx context.Context, req *domain.UpstreamPullRequestRequest) (*domain.ForgeOperation, error) {
 	resp := &combinev1.UpdateUpstreamPullRequestResponse{}
-	return resp, w.post(ctx, "upstream-pull-requests/update", req, resp)
+	if err := w.post(ctx, "upstream-pull-requests/update", wiremap.UpdatePullRequestToProto(req), resp); err != nil {
+		return nil, err
+	}
+	op := forgeOperation(resp.GetOperation())
+	return &op, nil
 }
 
 // Merge implements domain.WorkflowActions.
-func (w WorkflowActions) Merge(ctx context.Context, req *combinev1.WorkflowMergeRequest) (*combinev1.WorkflowMergeResponse, error) {
+func (w WorkflowActions) Merge(ctx context.Context, req *domain.WorkflowMergeRequest) (*domain.WorkflowMergeResult, error) {
 	resp := &combinev1.WorkflowMergeResponse{}
-	return resp, w.post(ctx, "merge", req, resp)
+	if err := w.post(ctx, "merge", wiremap.MergeToProto(req), resp); err != nil {
+		return nil, err
+	}
+	return &domain.WorkflowMergeResult{Operation: forgeOperation(resp.GetOperation()), MergeSHA: resp.GetMergeSha(), AlreadyMerged: resp.GetAlreadyMerged()}, nil
 }
 
 // RevokePublication implements domain.WorkflowActions.
-func (w WorkflowActions) RevokePublication(ctx context.Context, req *combinev1.RevokeForgePublicationRequest) (*combinev1.RevokeForgePublicationResponse, error) {
+func (w WorkflowActions) RevokePublication(ctx context.Context, req *domain.RevokePublicationRequest) (domain.ForgeOperationState, error) {
 	resp := &combinev1.RevokeForgePublicationResponse{}
-	return resp, w.post(ctx, "revoke-publication", req, resp)
+	if err := w.post(ctx, "revoke-publication", wiremap.RevokePublicationToProto(req), resp); err != nil {
+		return domain.ForgeOperationUnspecified, err
+	}
+	return domain.ForgeOperationState(resp.GetState()), nil
 }
 
 // Operation implements domain.WorkflowActions.
-func (w WorkflowActions) Operation(ctx context.Context, req *combinev1.GetForgeOperationRequest) (*combinev1.GetForgeOperationResponse, error) {
+func (w WorkflowActions) Operation(ctx context.Context, wctx domain.WorkflowActionContext, operationID string) (*domain.UpstreamPullRequestResult, error) {
 	resp := &combinev1.GetForgeOperationResponse{}
-	return resp, w.post(ctx, "operations/"+url.PathEscape(req.GetOperationId())+"/status", req, resp)
+	req := &combinev1.GetForgeOperationRequest{Context: wiremap.ActionContextToProto(wctx), OperationId: operationID}
+	if err := w.post(ctx, "operations/"+url.PathEscape(operationID)+"/status", req, resp); err != nil {
+		return nil, err
+	}
+	return &domain.UpstreamPullRequestResult{Operation: forgeOperation(resp.GetOperation()), PullRequest: wiremap.PullRequestRefFromProto(resp.GetPullRequest())}, nil
 }
 
 // Repo implements domain.WorkflowActions.
-func (w WorkflowActions) Repo(ctx context.Context, name string) (*combinev1.Repo, error) {
+func (w WorkflowActions) Repo(ctx context.Context, name string) (*domain.CombineRepoRef, error) {
 	var r combinev1.Repo
 	if err := w.a.doJSON(ctx, http.MethodGet, repoPath(name), nil, &r); err != nil {
 		return nil, err
@@ -110,5 +141,5 @@ func (w WorkflowActions) Repo(ctx context.Context, name string) (*combinev1.Repo
 	if r.GetId() == "" {
 		return nil, errors.New("combine doesn't report the ID of the repository")
 	}
-	return &r, nil
+	return &domain.CombineRepoRef{ID: r.GetId(), MergePolicyRevision: r.GetMergePolicyRevision()}, nil
 }

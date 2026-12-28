@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -86,7 +87,7 @@ func TestTemplateRefs(t *testing.T) {
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		srv, _ := NewServer(ServerConfig{Store: store, Health: NewHealthService(), Policy: mgr})
+		srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Health: NewHealthService(), Policy: mgr})
 		ts := httptest.NewServer(srv.Handler)
 		t.Cleanup(ts.Close)
 		api := func(user string) *client.APIClient {

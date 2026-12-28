@@ -76,7 +76,7 @@ type HookFile struct {
 }
 
 // ImportTemplate reads a JSON file at path and creates the template in the store.
-func ImportTemplate(ctx context.Context, store domain.Store, path string, roles RoleIndex) (*domain.WorkflowTemplate, error) {
+func ImportTemplate(ctx context.Context, store domain.Store, evaluators domain.Evaluators, path string, roles RoleIndex) (*domain.WorkflowTemplate, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read template file: %w", err)
@@ -85,11 +85,11 @@ func ImportTemplate(ctx context.Context, store domain.Store, path string, roles 
 	if err := json.Unmarshal(data, &tf); err != nil {
 		return nil, fmt.Errorf("parse template file: %w", err)
 	}
-	return ImportTemplateFromFile(ctx, store, &tf, roles)
+	return ImportTemplateFromFile(ctx, store, evaluators, &tf, roles)
 }
 
 // ImportTemplateFromFile converts a TemplateFile to domain entities and creates it in the store.
-func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *TemplateFile, roles RoleIndex) (*domain.WorkflowTemplate, error) {
+func ImportTemplateFromFile(ctx context.Context, store domain.Store, evaluators domain.Evaluators, tf *TemplateFile, roles RoleIndex) (*domain.WorkflowTemplate, error) {
 	// Reject duplicates by name before doing any work.
 	existing, err := store.ListTemplates(ctx)
 	if err != nil {
@@ -172,7 +172,7 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, tf *Templat
 
 	// Validate guard expressions in transitions
 	for _, tr := range tf.Transitions {
-		if err := domain.ValidateGuard(tr.Guard); err != nil {
+		if err := evaluators.ValidateGuard(tr.Guard); err != nil {
 			return nil, fmt.Errorf("invalid guard on transition %q: %w", tr.Key, err)
 		}
 	}

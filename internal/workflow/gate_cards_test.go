@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -127,7 +128,7 @@ func newGateCardFixture(t *testing.T, rules ...domain.InstanceRule) *gateCardFix
 		t.Fatal(err)
 	}
 	chat := &gateChat{}
-	svc := New(store, nil).WithChat(chat)
+	svc := New(store, nil, evaluators.New()).WithChat(chat)
 	svc.rules.delays = []time.Duration{0, 0}
 	inst := &domain.WorkflowInstance{
 		ID: "ins_show", Key: "show", TemplateID: showTemplate, TemplateVersion: 1, TeamID: "team", Name: "show", Rules: rules,
@@ -587,12 +588,12 @@ func TestValidateRules_GateCard(t *testing.T) {
 		"reject transition": {Options: []domain.RuleGateCardOption{{Label: "x", Action: "reject", Transition: "rework"}}},
 		"bad template":      {Question: "{{unclosed"},
 	} {
-		err := domain.ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{{GateCard: g}}}})
+		err := evaluators.New().ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{{GateCard: g}}}})
 		if !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	if err := domain.ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{{GateCard: &domain.RuleGateCard{}}}}}); err != nil {
+	if err := evaluators.New().ValidateRules([]domain.InstanceRule{{Key: "r", On: domain.TriggerItemEnteredStep, Do: []domain.RuleAction{{GateCard: &domain.RuleGateCard{}}}}}); err != nil {
 		t.Errorf("default card: %v", err)
 	}
 }

@@ -139,9 +139,6 @@ func (a *Adapter) Register(ctx context.Context) error {
 	return nil
 }
 
-// WebhookPath is the path of Flow's receiver for Sharkfin webhooks.
-const WebhookPath = "/v1/webhooks/sharkfin"
-
 // Webhook formats of Sharkfin. With proto, the events that have a Proto type
 // arrive as Standard Webhooks and the others stay in Sharkfin's own JSON.
 const (

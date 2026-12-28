@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func gateDecisions(t *testing.T, svc *Service, itemID, caller string) GateDecisions {
@@ -96,7 +97,7 @@ func TestGateDecisions_Hive(t *testing.T) {
 	s := openHumanStore(t)
 	w := gateFixture(t, s, "", false)
 	hive := &roleIdentity{roles: map[string][]string{"agent-r": {"reviewers"}}, err: domain.ErrNotFound}
-	svc := New(s, hive)
+	svc := New(s, hive, evaluators.New())
 	if d := gateDecisions(t, svc, w.ID, "agent-r"); d != (GateDecisions{CanApprove: true, CanReject: true}) {
 		t.Errorf("reviewer = %+v", d)
 	}

@@ -10,9 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
@@ -24,12 +22,12 @@ import (
 const (
 	sha1      = "1111111111111111111111111111111111111111"
 	sha2      = "2222222222222222222222222222222222222222"
-	succeeded = commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED
+	succeeded = domain.ForgeOperationSucceeded
 
-	notOpened = flowv1.PublicationState_PUBLICATION_STATE_BRANCH_PUBLISHED_PR_NOT_OPENED
-	waiting   = flowv1.PublicationState_PUBLICATION_STATE_WAITING_FOR_APPROVAL
-	unknown   = flowv1.PublicationState_PUBLICATION_STATE_UNKNOWN_OUTCOME
-	prOpen    = flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN
+	notOpened = domain.PublicationStateBranchPublishedPRNotOpened
+	waiting   = domain.PublicationStateWaitingForApproval
+	unknown   = domain.PublicationStateUnknownOutcome
+	prOpen    = domain.PublicationStatePROpen
 
 	consentMissing = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING
 	mergeDenied    = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_MERGE_POLICY_DENIED
@@ -46,55 +44,54 @@ var (
 // fakeCombine records the calls and answers what the test says.
 type fakeCombine struct {
 	domain.WorkflowActions
-	pushes  []*combinev1.PublishForkBranchRequest
-	prs     []*combinev1.CreateUpstreamPullRequestRequest
-	texts   []*combinev1.UpdateUpstreamPullRequestRequest
-	revokes []*combinev1.RevokeForgePublicationRequest
+	pushes  []*domain.PublishForkBranchRequest
+	prs     []*domain.UpstreamPullRequestRequest
+	texts   []*domain.UpstreamPullRequestRequest
+	revokes []*domain.RevokePublicationRequest
 	onPush  func() error
 	onPR    func() error
 	onText  func() error
-	revoke  func() (commonv1.ProvisioningStepState, error)
+	revoke  func() (domain.ForgeOperationState, error)
 }
 
-func (f *fakeCombine) Repo(context.Context, string) (*combinev1.Repo, error) {
-	return &combinev1.Repo{Id: "102"}, nil
+func (f *fakeCombine) Repo(context.Context, string) (*domain.CombineRepoRef, error) {
+	return &domain.CombineRepoRef{ID: "102"}, nil
 }
 
-func (f *fakeCombine) PublishForkBranch(_ context.Context, r *combinev1.PublishForkBranchRequest) (*combinev1.PublishForkBranchResponse, error) {
+func (f *fakeCombine) PublishForkBranch(_ context.Context, r *domain.PublishForkBranchRequest) (*domain.ForgeOperation, error) {
 	f.pushes = append(f.pushes, r)
 	if f.onPush != nil {
 		if err := f.onPush(); err != nil {
 			return nil, err
 		}
 	}
-	return &combinev1.PublishForkBranchResponse{Operation: &combinev1.ForgeOperation{OperationId: "op-push", State: succeeded}}, nil
+	return &domain.ForgeOperation{OperationID: "op-push", State: succeeded}, nil
 }
 
-func (f *fakeCombine) CreateUpstreamPullRequest(_ context.Context, r *combinev1.CreateUpstreamPullRequestRequest) (*combinev1.CreateUpstreamPullRequestResponse, error) {
+func (f *fakeCombine) CreateUpstreamPullRequest(_ context.Context, r *domain.UpstreamPullRequestRequest) (*domain.UpstreamPullRequestResult, error) {
 	f.prs = append(f.prs, r)
 	if f.onPR != nil {
 		if err := f.onPR(); err != nil {
 			return nil, err
 		}
 	}
-	return &combinev1.CreateUpstreamPullRequestResponse{Operation: &combinev1.ForgeOperation{OperationId: "op-pr", State: succeeded},
-		PullRequest: &combinev1.UpstreamPullRequestRef{Provider: "github", UpstreamRepoId: "gh-900", PrNumber: 42}}, nil
+	return &domain.UpstreamPullRequestResult{Operation: domain.ForgeOperation{OperationID: "op-pr", State: succeeded},
+		PullRequest: &domain.UpstreamPullRequestRef{PRNumber: 42}}, nil
 }
 
-func (f *fakeCombine) UpdateUpstreamPullRequest(_ context.Context, r *combinev1.UpdateUpstreamPullRequestRequest) (*combinev1.UpdateUpstreamPullRequestResponse, error) {
+func (f *fakeCombine) UpdateUpstreamPullRequest(_ context.Context, r *domain.UpstreamPullRequestRequest) (*domain.ForgeOperation, error) {
 	f.texts = append(f.texts, r)
 	if f.onText != nil {
 		if err := f.onText(); err != nil {
 			return nil, err
 		}
 	}
-	return &combinev1.UpdateUpstreamPullRequestResponse{Operation: &combinev1.ForgeOperation{OperationId: "op-text", State: succeeded}}, nil
+	return &domain.ForgeOperation{OperationID: "op-text", State: succeeded}, nil
 }
 
-func (f *fakeCombine) RevokePublication(_ context.Context, r *combinev1.RevokeForgePublicationRequest) (*combinev1.RevokeForgePublicationResponse, error) {
+func (f *fakeCombine) RevokePublication(_ context.Context, r *domain.RevokePublicationRequest) (domain.ForgeOperationState, error) {
 	f.revokes = append(f.revokes, r)
-	st, err := f.revoke()
-	return &combinev1.RevokeForgePublicationResponse{State: st}, err
+	return f.revoke()
 }
 
 type env struct {
@@ -124,7 +121,7 @@ func (d *directory) ListTeams(context.Context) ([]domain.DirectoryTeam, error) {
 }
 
 // newEnv has an instance with the given policies. fork selects contribution mode.
-func newEnv(t *testing.T, mode flowv1.PublicationApprovalMode, merge commonv1.MergePolicy, fork bool) *env {
+func newEnv(t *testing.T, mode domain.PublicationApprovalMode, merge domain.MergePolicy, fork bool) *env {
 	t.Helper()
 	store, err := sqlite.Open("")
 	if err != nil {
@@ -154,17 +151,17 @@ func (e *env) must(err error) {
 	}
 }
 
-func (e *env) setPolicy(rev int64, mode flowv1.PublicationApprovalMode, grant string, fork bool) {
+func (e *env) setPolicy(rev int64, mode domain.PublicationApprovalMode, grant string, fork bool) {
 	e.t.Helper()
-	target := &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-900", UpstreamBaseRef: "main"}
+	target := &domain.PublicationTarget{Provider: "github", UpstreamRepoID: "gh-900", UpstreamBaseRef: "main"}
 	if fork {
-		target.ForkRepoId, target.ForkVerified = "gh-901", true
+		target.ForkRepoID, target.ForkVerified = "gh-901", true
 	}
-	_, err := e.store.SetPublicationPolicy(e.t.Context(), "ins-1", rev, &flowv1.PublicationPolicy{ApprovalMode: mode, Target: target, PublishGrantId: grant, PublishGrantRevision: 2})
+	_, err := e.store.SetPublicationPolicy(e.t.Context(), "ins-1", rev, &domain.PublicationPolicy{ApprovalMode: mode, Target: target, PublishGrantID: grant, PublishGrantRevision: 2})
 	e.must(err)
 }
 
-func (e *env) publish(a workflow.ActionActor, c publication.Change) *flowv1.WorkItemPublication {
+func (e *env) publish(a workflow.ActionActor, c publication.Change) *domain.WorkItemPublication {
 	e.t.Helper()
 	_, err := e.svc.Approve(e.t.Context(), a, c)
 	e.must(err)
@@ -174,30 +171,30 @@ func (e *env) publish(a workflow.ActionActor, c publication.Change) *flowv1.Work
 }
 
 const (
-	byLead   = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED
-	byHuman  = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE
-	upstream = commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY
-	leads    = commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES
-	humans   = commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY
+	byLead   = domain.PublicationApprovalLeadReviewed
+	byHuman  = domain.PublicationApprovalHumanEachChange
+	upstream = domain.MergePolicyUpstreamOnly
+	leads    = domain.MergePolicyLeadApproves
+	humans   = domain.MergePolicyHumanOnly
 )
 
 // Vector lead-publishes-as-lead.
 func TestLeadPublishesAsLead(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)
 	p := e.publish(lead, change)
-	if p.State != prOpen || p.GetPrNumber() != 42 || p.PublishedSha != sha1 || len(e.c.pushes) != 1 || len(e.c.prs) != 1 {
+	if p.State != prOpen || p.PRNumber == nil || *p.PRNumber != 42 || p.PublishedSHA != sha1 || len(e.c.pushes) != 1 || len(e.c.prs) != 1 {
 		t.Fatalf("publication = %v", p)
 	}
 	push, pr := e.c.pushes[0], e.c.prs[0]
 	c := push.Context
-	if c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.TeamId != "team-a" || c.PolicyRevision != 1 ||
-		c.Target.RepoId != "gh-901" || c.Target.BaseRef != "wi-1-change" || c.Target.ExpectedHeadSha != sha1 || push.RepoId != "102" ||
-		push.PublishGrantId != "grant-1" || push.ExpectedGrantRevision != 2 || push.CreateDefaultBranch {
+	if c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != "lead-1" || c.ActorKind != domain.ActingPrincipalAgent || c.TeamID != "team-a" || c.PolicyRevision != 1 ||
+		c.Target.RepoID != "gh-901" || c.Target.BaseRef != "wi-1-change" || c.Target.ExpectedHeadSHA != sha1 || push.RepoID != "102" ||
+		push.PublishGrantID != "grant-1" || push.ExpectedGrantRevision != 2 || push.CreateDefaultBranch {
 		t.Errorf("push = %v", push)
 	}
-	if pr.Context.Target.RepoId != "gh-900" || pr.Context.Target.BaseRef != "main" || pr.HeadRepoId != "gh-901" || pr.IdempotencyKey == push.IdempotencyKey ||
+	if pr.Context.Target.RepoID != "gh-900" || pr.Context.Target.BaseRef != "main" || pr.HeadRepoID != "gh-901" || pr.IdempotencyKey == push.IdempotencyKey ||
 		pr.Content.Title != change.Title || pr.Content.Body != change.Body ||
-		pr.Content.ContentSha256 != "78e5f40d62d1d9ccdb9406933c2ea83c3e96e6cef963578616f0ab06a50dcbc0" {
+		pr.Content.ContentSHA256 != "78e5f40d62d1d9ccdb9406933c2ea83c3e96e6cef963578616f0ab06a50dcbc0" {
 		t.Errorf("pull request = %v", pr)
 	}
 	// Again: nothing is done twice.
@@ -270,8 +267,8 @@ func TestApproveRefuses(t *testing.T) {
 	trunk.HeadBranch = "main"
 	for _, tc := range []struct {
 		name  string
-		mode  flowv1.PublicationApprovalMode
-		merge commonv1.MergePolicy
+		mode  domain.PublicationApprovalMode
+		merge domain.MergePolicy
 		fork  bool
 		actor workflow.ActionActor
 		c     publication.Change
@@ -301,7 +298,7 @@ func TestFirstPush(t *testing.T) {
 	first.HeadBranch, first.CreateDefaultBranch = "main", true
 	e := newEnv(t, byLead, leads, false)
 	p := e.publish(lead, first)
-	if len(e.c.pushes) != 1 || !e.c.pushes[0].CreateDefaultBranch || e.c.pushes[0].Context.Target.RepoId != "gh-900" || len(e.c.prs) != 0 || p.PublishedSha != sha1 {
+	if len(e.c.pushes) != 1 || !e.c.pushes[0].CreateDefaultBranch || e.c.pushes[0].Context.Target.RepoID != "gh-900" || len(e.c.prs) != 0 || p.PublishedSHA != sha1 {
 		t.Fatalf("pushes = %v, publication = %v", e.c.pushes, p)
 	}
 }
@@ -329,13 +326,13 @@ func TestUpdateText(t *testing.T) {
 		t.Errorf("keys = %q", keys)
 	}
 	r := e.c.texts[1]
-	if c := r.Context; c.ActorIssuer != lead.Issuer || c.ActorSubject != "lead-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT || c.Target.RepoId != "gh-900" ||
-		c.Target.GetPrNumber() != 42 || c.Target.ExpectedHeadSha != sha1 || r.PublishGrantId != "grant-1" || r.ExpectedGrantRevision != 2 ||
-		r.Content.Title != "Better title" || r.Content.ContentSha256 != publication.ContentSHA256("Better title", "Body") {
+	if c := r.Context; c.ActorIssuer != lead.Issuer || c.ActorSubject != "lead-1" || c.ActorKind != domain.ActingPrincipalAgent || c.Target.RepoID != "gh-900" ||
+		c.Target.PRNumber == nil || *c.Target.PRNumber != 42 || c.Target.ExpectedHeadSHA != sha1 || r.PublishGrantID != "grant-1" || r.ExpectedGrantRevision != 2 ||
+		r.Content.Title != "Better title" || r.Content.ContentSHA256 != publication.ContentSHA256("Better title", "Body") {
 		t.Errorf("request = %v", r)
 	}
 	p, _, err := e.store.GetItemPublication(t.Context(), "wi-1")
-	if err != nil || p.State != prOpen || p.Approval.PrTitle != "Better title" || p.PublishedSha != sha1 {
+	if err != nil || p.State != prOpen || p.Approval.PRTitle != "Better title" || p.PublishedSHA != sha1 {
 		t.Errorf("publication = %v, %v", p, err)
 	}
 
@@ -354,7 +351,7 @@ func TestConsentRevokedBeforePR(t *testing.T) {
 		return err
 	}
 	p := e.publish(lead, change)
-	if p.State != notOpened || p.PublishedSha != sha1 || p.PrNumber != nil || len(e.c.prs) != 0 {
+	if p.State != notOpened || p.PublishedSHA != sha1 || p.PRNumber != nil || len(e.c.prs) != 0 {
 		t.Fatalf("publication = %v, %d pull requests", p, len(e.c.prs))
 	}
 	if _, err := e.svc.Approve(t.Context(), person, change); provisioning.CodeOf(err) != consentMissing {
@@ -366,19 +363,19 @@ func TestConsentRevokedBeforePR(t *testing.T) {
 func TestCombineRefuses(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)
 	e.c.onPush = func() error { return provisioning.Errorf(needsConfirm, "the target changed") }
-	if p := e.publish(lead, change); p.State != waiting || p.PublishedSha != "" || p.Approval != nil || len(e.c.prs) != 0 {
+	if p := e.publish(lead, change); p.State != waiting || p.PublishedSHA != "" || p.Approval != nil || len(e.c.prs) != 0 {
 		t.Fatalf("after drift = %v", p)
 	}
 	e.c.onPush = nil
 	e.c.onPR = func() error { return provisioning.Errorf(headChanged, "the head moved") }
-	if p := e.publish(lead, change); p.State != notOpened || p.PrNumber != nil {
+	if p := e.publish(lead, change); p.State != notOpened || p.PRNumber != nil {
 		t.Fatalf("after a moved head = %v", p)
 	}
 	// The new head needs its own approval, and gets its own operations.
 	e.c.onPR = nil
 	next := change
 	next.HeadSHA = sha2
-	if p := e.publish(lead, next); p.State != prOpen || p.PublishedSha != sha2 {
+	if p := e.publish(lead, next); p.State != prOpen || p.PublishedSHA != sha2 {
 		t.Fatalf("new head = %v", p)
 	}
 }
@@ -408,7 +405,7 @@ func TestLostAnswerUsesTheSameKey(t *testing.T) {
 	e.svc.RunOnce(t.Context())
 	p, _, err := e.store.GetItemPublication(t.Context(), "wi-1")
 	e.must(err)
-	if p.State != prOpen || p.GetPrNumber() != 42 || len(e.c.prs) != 2 || e.c.prs[0].IdempotencyKey != e.c.prs[1].IdempotencyKey || len(e.c.pushes) != 1 {
+	if p.State != prOpen || p.PRNumber == nil || *p.PRNumber != 42 || len(e.c.prs) != 2 || e.c.prs[0].IdempotencyKey != e.c.prs[1].IdempotencyKey || len(e.c.pushes) != 1 {
 		t.Fatalf("publication = %v, %d calls", p, len(e.c.prs))
 	}
 }
@@ -419,15 +416,15 @@ func TestRevocationRepeats(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)
 	p, err := e.svc.Revoke(t.Context(), "ins-1", "k-revoke", person)
 	e.must(err)
-	if p.ApprovalMode != byHuman || p.ConsentRevokedAt == nil || p.RevocationConfirmedAt != nil {
+	if p.ApprovalMode != byHuman || p.ConsentRevokedAt.IsZero() || !p.RevocationConfirmedAt.IsZero() {
 		t.Fatalf("policy = %v", p)
 	}
-	answers := []func() (commonv1.ProvisioningStepState, error){
-		func() (commonv1.ProvisioningStepState, error) { return 0, domain.ErrOutcomeUnknown },
-		func() (commonv1.ProvisioningStepState, error) {
-			return commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_RUNNING, nil
+	answers := []func() (domain.ForgeOperationState, error){
+		func() (domain.ForgeOperationState, error) { return 0, domain.ErrOutcomeUnknown },
+		func() (domain.ForgeOperationState, error) {
+			return domain.ForgeOperationRunning, nil
 		},
-		func() (commonv1.ProvisioningStepState, error) { return succeeded, nil },
+		func() (domain.ForgeOperationState, error) { return succeeded, nil },
 	}
 	for i, answer := range answers {
 		if i == 1 {
@@ -442,7 +439,7 @@ func TestRevocationRepeats(t *testing.T) {
 	}
 	keys := []string{}
 	for _, r := range e.c.revokes {
-		if r.ForgeGrantId != "grant-1" || r.ActorSubject != "person-1" || r.TeamId != "team-a" || r.RepoId != "102" {
+		if r.ForgeGrantID != "grant-1" || r.ActorSubject != "person-1" || r.TeamID != "team-a" || r.RepoID != "102" {
 			t.Errorf("request = %v", r)
 		}
 		keys = append(keys, r.IdempotencyKey)
@@ -452,7 +449,7 @@ func TestRevocationRepeats(t *testing.T) {
 	}
 	p, err = e.store.GetPublicationPolicy(t.Context(), "ins-1")
 	e.must(err)
-	if p.PublishGrantId != "grant-2" || p.ApprovalMode != byLead || p.ConsentRevokedAt != nil {
+	if p.PublishGrantID != "grant-2" || p.ApprovalMode != byLead || !p.ConsentRevokedAt.IsZero() {
 		t.Errorf("the new grant was touched: %v", p)
 	}
 }

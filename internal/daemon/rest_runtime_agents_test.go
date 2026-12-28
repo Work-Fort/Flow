@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -104,7 +105,7 @@ func newRuntimeAgentsEnv(t *testing.T, launcher domain.WorkerLauncher, local boo
 	if local {
 		defaults.AgentProviders = &workflow.AgentProviderConfig{CredentialsFile: true}
 	}
-	svc := workflow.New(store, nil).WithWorkers(launcher, defaults)
+	svc := workflow.New(store, nil, evaluators.New()).WithWorkers(launcher, defaults)
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	registerRuntimeAgentRoutes(api, svc, NewAuthzService(store, pol))

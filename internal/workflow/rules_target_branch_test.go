@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // Rules see the branch a pull request was merged into. Without one (older
@@ -29,10 +30,10 @@ func TestUpstreamRuleEvent_TargetBranch(t *testing.T) {
 		ev := upstreamRuleEvent(inst, &domain.UpstreamEvent{ID: "e1", Type: "pull_request", Action: "merged",
 			CommitSHA: "abc", Branch: "main", TargetBranch: c.target}, nil)
 		r := &domain.InstanceRule{Key: "r", On: "upstream.pull_request.merged", When: c.when}
-		if err := domain.ValidateRuleFilter(r); err != nil {
+		if err := evaluators.New().ValidateRuleFilter(r); err != nil {
 			t.Fatal(err)
 		}
-		got, err := domain.EvaluateRuleFilter(r, (&Service{}).ruleScope(context.Background(), inst, r, ev))
+		got, err := evaluators.New().EvaluateRuleFilter(r, (&Service{}).ruleScope(context.Background(), inst, r, ev))
 		if err != nil || got != c.want {
 			t.Errorf("target %q, when %q = %v, %v; want %v", c.target, c.when, got, err, c.want)
 		}

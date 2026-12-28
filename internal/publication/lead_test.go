@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"testing"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-func (e *env) publication() *flowv1.WorkItemPublication {
+func (e *env) publication() *domain.WorkItemPublication {
 	e.t.Helper()
 	p, _, err := e.store.GetItemPublication(e.t.Context(), "wi-1")
 	e.must(err)
@@ -63,7 +61,7 @@ func TestLeadRemovedAfterTheApproval(t *testing.T) {
 		if err == nil || later == 1 && !errors.Is(err, domain.ErrLeadUnknown) || len(e.c.pushes) != 0 {
 			t.Fatalf("without Hive: %v, pushes %v", err, e.c.pushes)
 		}
-		if p := e.publication(); p.GetApproval() == nil {
+		if p := e.publication(); p.Approval == nil {
 			t.Fatalf("an outage used the approval up: %v", p)
 		}
 	}
@@ -87,7 +85,7 @@ func TestLeadRemovedAfterTheApproval(t *testing.T) {
 func TestLeadRemovedBetweenPushAndPR(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)
 	e.c.onPush = func() error { e.dir.leads = nil; return nil }
-	if p := e.publish(lead, change); p.State != notOpened || p.PublishedSha != sha1 || len(e.c.prs) != 0 {
+	if p := e.publish(lead, change); p.State != notOpened || p.PublishedSHA != sha1 || len(e.c.prs) != 0 {
 		t.Fatalf("publication = %v, %d pull requests", p, len(e.c.prs))
 	}
 	e.c.onPush = nil

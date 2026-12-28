@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 type autoStartFixture struct {
@@ -254,7 +255,7 @@ func TestAutoStart_DaemonStart(t *testing.T) {
 }
 
 func TestCheckInstanceAutoStart(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	cfg := func(s string) []domain.IntegrationConfig {
 		return []domain.IntegrationConfig{{AdapterType: RuntimeAdapterType, Config: []byte(s)}}
 	}

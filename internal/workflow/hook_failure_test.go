@@ -13,6 +13,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	ghadapter "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
@@ -165,7 +166,7 @@ func newDualForgeFixtureOn(t *testing.T, store domain.Store, workItemStep string
 	if err := store.CreateWorkItem(ctx, wi); err != nil {
 		t.Fatal(err)
 	}
-	f.svc = New(store, nil).WithForges(reg)
+	f.svc = New(store, nil, evaluators.New()).WithForges(reg)
 	return f
 }
 

@@ -18,9 +18,6 @@ import (
 )
 
 const (
-	// BundleReleaseKind is the kind of approval subject that puts one build of
-	// a web bundle live on a channel (domain.GateSubjectConfig.Kind).
-	BundleReleaseKind = "web-bundle-release"
 	// bundleSinkType is the Nexus output sink that uploads to Combine. Its
 	// target is "<project_id>/<app_id>".
 	bundleSinkType = "web-bundle"
@@ -39,7 +36,7 @@ var (
 )
 
 // ResolveGateSubject implements domain.GateSubjectResolver for
-// BundleReleaseKind. Params:
+// domain.GateKindBundleRelease. Params:
 //   - project_id, app_id, channel: where the build goes live;
 //   - source_sha (optional): the commit the item's build must be of;
 //   - source_sha and digest: a build Combine already stores, without a build

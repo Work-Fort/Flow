@@ -49,8 +49,8 @@ func TestWorkflowActions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := a.WorkflowActions().PublishForkBranch(t.Context(), &combinev1.PublishForkBranchRequest{IdempotencyKey: "k", ExpectedGrantRevision: 2})
-			if tc.is == nil && tc.code == 0 && (err != nil || res.GetCommitSha() != "abc") {
+			res, err := a.WorkflowActions().PublishForkBranch(t.Context(), &domain.PublishForkBranchRequest{IdempotencyKey: "k", ExpectedGrantRevision: 2})
+			if tc.is == nil && tc.code == 0 && (err != nil || res.OperationID != "op-1" || res.State != domain.ForgeOperationSucceeded) {
 				t.Fatalf("res = %v, err = %v", res, err)
 			}
 			if tc.is != nil && !errors.Is(err, tc.is) || provisioning.CodeOf(err) != tc.code {

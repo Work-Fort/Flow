@@ -21,9 +21,9 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
-	pyloninfra "github.com/Work-Fort/Flow/internal/infra/pylon"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -36,22 +36,11 @@ const (
 // newCeremonyService wires the ceremonies to Pylon, Hive's directory, the
 // notification stream and the gates.
 func newCeremonyService(cfg ServerConfig, svc *workflow.Service, principals domain.PrincipalDirectory, hub *notifications.Hub) *ceremony.Service {
-	c := ceremony.Config{Store: cfg.Store, Principals: principals, Issuer: cfg.OIDCIssuer, FortID: cfg.FortID,
+	c := ceremony.Config{Store: cfg.Store, Principals: principals, Issuer: cfg.OIDCIssuer, FortID: cfg.FortID, Origins: cfg.CeremonyOrigins,
 		Advance: svc.AdvanceCeremonyGate,
-		Publish: func(r *flowv1.CeremonyRequest) {
+		Publish: func(r *domain.CeremonyRequest) {
 			hub.Publish(&domain.Notification{Kind: notifications.KindCeremony, Ceremony: r})
 		}}
-	if cfg.PylonURL != "" {
-		pc := cfg.Pylon
-		if pc.BaseURL = cfg.PylonURL; pc.ClientCert == "" && pc.Token == "" {
-			pc.Token = cfg.ServiceToken
-		}
-		if origins, err := pyloninfra.NewOrigins(pc); err != nil {
-			log.Error("hardware-key ceremonies are off: Pylon can't be addressed", "err", err)
-		} else {
-			c.Origins = origins
-		}
-	}
 	return ceremony.New(c)
 }
 
@@ -84,8 +73,8 @@ func ceremonyCaller(ctx context.Context, authz *AuthzService) (ceremony.Caller, 
 }
 
 // mayReadCeremony is the rule for stream frames, the same as for reads.
-func mayReadCeremony(authz *AuthzService) func(context.Context, *flowv1.CeremonyRequest) bool {
-	return func(ctx context.Context, r *flowv1.CeremonyRequest) bool {
+func mayReadCeremony(authz *AuthzService) func(context.Context, *domain.CeremonyRequest) bool {
+	return func(ctx context.Context, r *domain.CeremonyRequest) bool {
 		c, _, ok := ceremonyCaller(ctx, authz)
 		return ok && c.MayRead(r)
 	}
@@ -138,10 +127,10 @@ func writeCeremonyErr(w http.ResponseWriter, err error) {
 	if errors.As(err, &refused) {
 		status := http.StatusConflict
 		switch refused.Code {
-		case flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNAUTHORIZED_SERVICE, flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNAUTHORIZED_OPERATOR:
+		case domain.CeremonyErrorUnauthorizedService, domain.CeremonyErrorUnauthorizedOperator:
 			status = http.StatusForbidden
 		}
-		writeCeremony(w, status, &flowv1.CeremonyError{Code: refused.Code})
+		writeCeremony(w, status, &flowv1.CeremonyError{Code: flowv1.CeremonyErrorCode(refused.Code)})
 		return
 	}
 	status := http.StatusInternalServerError
@@ -165,12 +154,12 @@ func writeCeremonyErr(w http.ResponseWriter, err error) {
 
 var errCeremonySignIn = errors.New("missing authenticated identity")
 
-func (a ceremonyAPI) answer(w http.ResponseWriter, status int, r *flowv1.CeremonyRequest, err error) {
+func (a ceremonyAPI) answer(w http.ResponseWriter, status int, r *domain.CeremonyRequest, err error) {
 	if err != nil {
 		writeCeremonyErr(w, err)
 		return
 	}
-	writeCeremony(w, status, r)
+	writeCeremony(w, status, wiremap.CeremonyToProto(r))
 }
 
 func (a ceremonyAPI) create(w http.ResponseWriter, r *http.Request) {
@@ -227,11 +216,14 @@ func (a ceremonyAPI) list(w http.ResponseWriter, r *http.Request) {
 		writeCeremonyErr(w, err)
 		return
 	}
-	out := &flowv1.ListCeremoniesResponse{Ceremonies: list}
+	out := &flowv1.ListCeremoniesResponse{}
 	if len(list) > size {
-		out.Ceremonies = list[:size]
+		list = list[:size]
 		last := list[size-1]
-		out.NextPageToken = base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d.%s", last.GetCreatedAt().AsTime().UnixMilli(), last.GetBinding().GetRequestId()))
+		out.NextPageToken = base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d.%s", last.CreatedAt.UnixMilli(), last.Binding.RequestID))
+	}
+	for _, c := range list {
+		out.Ceremonies = append(out.Ceremonies, wiremap.CeremonyToProto(c))
 	}
 	writeCeremony(w, http.StatusOK, out)
 }
@@ -244,7 +236,7 @@ func ceremonyFilter(r *http.Request) (domain.CeremonyFilter, error) {
 		if v == 0 || s != strings.ToLower(s) {
 			return f, errCeremonyBody
 		}
-		f.State = flowv1.CeremonyState(v)
+		f.State = domain.CeremonyState(v)
 	}
 	if s := q.Get("page_size"); s != "" {
 		n, err := strconv.Atoi(s)
@@ -280,7 +272,7 @@ func (a ceremonyAPI) receipt(w http.ResponseWriter, r *http.Request) {
 // ceremonyCall answers a call on one ceremony: the caller's right comes first,
 // then the body.
 func ceremonyCall[M proto.Message](a ceremonyAPI, w http.ResponseWriter, r *http.Request, check func(context.Context, ceremony.Caller, string) error,
-	req M, call func(context.Context, ceremony.Caller, string, M) (*flowv1.CeremonyRequest, error)) {
+	req M, call func(context.Context, ceremony.Caller, string, M) (*domain.CeremonyRequest, error)) {
 	ctx, id := r.Context(), r.PathValue("id")
 	c, _, ok := ceremonyCaller(ctx, a.authz)
 	if !ok {

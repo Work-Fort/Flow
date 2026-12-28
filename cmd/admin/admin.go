@@ -13,6 +13,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/transfer"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -151,7 +152,7 @@ func newSeedCmd() *cobra.Command {
 				return fmt.Errorf("open store: %w", err)
 			}
 			defer store.Close()
-			t, err := transfer.ImportTemplate(context.Background(), store, file, nil)
+			t, err := transfer.ImportTemplate(context.Background(), store, evaluators.New(), file, nil)
 			if err != nil {
 				return fmt.Errorf("import template: %w", err)
 			}

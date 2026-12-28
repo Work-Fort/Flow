@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // setMode replaces the runtime config of ins_wk.
@@ -200,7 +201,7 @@ func TestUnblockedSweep_Limit(t *testing.T) {
 }
 
 func TestUnblockedSweep_LimitConfig(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	for cfg, want := range map[string]int{`{}`: 10, `{"unblocked_sweep_limit":3}`: 3, `{"unblocked_sweep_limit":0}`: 0} {
 		configs := []domain.IntegrationConfig{{AdapterType: RuntimeAdapterType, Config: json.RawMessage(cfg)}}
 		if err := svc.CheckInstanceAutoStart(configs); errors.Is(err, domain.ErrValidation) != (want < 1) {

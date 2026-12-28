@@ -9,6 +9,7 @@ import (
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/webhook"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 )
@@ -43,6 +44,6 @@ func injectSchedules(cfg *flowDaemon.ServerConfig) error {
 	if err != nil {
 		return fmt.Errorf("schedule webhook secret: %w", err)
 	}
-	cfg.ScheduleWebhookSigner = signer
+	cfg.ScheduleWebhooks = webhook.New(signer)
 	return nil
 }

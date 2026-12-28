@@ -13,6 +13,7 @@ import (
 
 	daemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -165,7 +166,7 @@ func (f *matchFixture) github(event string, repo string, object map[string]any) 
 	req.Header.Set("X-GitHub-Event", event)
 	req.Header.Set("X-Hub-Signature-256", signGitHubPayload("sec", body))
 	w := httptest.NewRecorder()
-	svc := workflow.New(f.store, nil)
+	svc := workflow.New(f.store, nil, evaluators.New())
 	daemon.HandleGitHubWebhook(daemon.GitHubWebhookConfig{Secret: "sec", Store: f.store, Service: svc}).ServeHTTP(w, req)
 	svc.WaitRules()
 	if w.Code != http.StatusNoContent {

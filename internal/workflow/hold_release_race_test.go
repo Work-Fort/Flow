@@ -11,6 +11,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // slowHoldVM is a Nexus with one VM. Like Nexus, holding the held VM returns
@@ -93,7 +94,7 @@ func newSlowHoldService(t *testing.T, store domain.Store) (*Service, *slowHoldVM
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return New(store, nil).WithHoldVM(vm).WithHoldConfirmWindow(time.Hour), vm
+	return New(store, nil, evaluators.New()).WithHoldVM(vm).WithHoldConfirmWindow(time.Hour), vm
 }
 
 // A hold released before Nexus answered its hold request is released in Nexus

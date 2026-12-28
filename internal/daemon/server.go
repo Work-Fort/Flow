@@ -16,34 +16,48 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
-	pylonclient "github.com/Work-Fort/Pylon/client/go"
-
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
-	combineinfra "github.com/Work-Fort/Flow/internal/infra/combine"
-	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
-	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
-	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/notifications"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/publication"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
-	"github.com/Work-Fort/Flow/internal/stdwebhook"
+	"github.com/Work-Fort/Flow/internal/wakecontroller"
 	"github.com/Work-Fort/Flow/internal/webhookout"
 	"github.com/Work-Fort/Flow/internal/workflow"
 	flowweb "github.com/Work-Fort/Flow/web"
 )
 
-// PylonServices holds the Pylon-registered service names for each downstream dependency.
-// Values are passed to pylonClient.ServiceByName — override in config if your
-// service is registered under a non-default name (e.g. "borg" instead of "hive").
-type PylonServices struct {
-	Hive     string
-	Sharkfin string
+// Hive is what Flow uses of Hive. All of it is nil without Hive.
+type Hive struct {
+	Identity   domain.IdentityProvider
+	Agents     domain.HiveAgentClient
+	Switches   domain.AgentSwitchReader
+	Principals domain.PrincipalDirectory
+	Teams      domain.TeamDirectory
+	Memory     domain.AgentMemorySource
+}
+
+// Sharkfin is the chat that Flow posts to and gets its events from. It may also
+// implement the optional chat ports of the domain (questions, attachments).
+type Sharkfin interface {
+	domain.ChatProvider
+	wakecontroller.EventStream
+	wakecontroller.Chat
+	// OnPostFailed sets what is called for each post that failed.
+	OnPostFailed(func())
+	// Probe checks that Sharkfin answers.
+	Probe(ctx context.Context) error
+	// Register registers Flow as a service bot.
+	Register(ctx context.Context) error
+	// EnsureWebhook registers callbackURL unless it already is, and tells
+	// whether it did.
+	EnsureWebhook(ctx context.Context, callbackURL string) (id string, created bool, err error)
 }
 
 // ServerConfig holds configuration for the HTTP server(s).
@@ -52,6 +66,8 @@ type ServerConfig struct {
 	Port          int
 	Version       string
 	OIDCValidator flowauth.Validator
+	// Evaluators evaluate guards, rule filters and cron expressions; required.
+	Evaluators domain.Evaluators
 	// OIDCIssuer is the main issuer, whose names the policy uses. Empty without
 	// JWT sign-in: Flow then acts for nobody (AuthorizeProvisioningActor).
 	OIDCIssuer string
@@ -73,23 +89,17 @@ type ServerConfig struct {
 	// RequirePolicy denies everything except to bootstrap admins while no
 	// policy is configured, instead of allowing everything.
 	RequirePolicy bool
-	ServiceToken  string
-	PylonURL      string
-	// Pylon has the credentials for reading the ceremony origins at PylonURL.
-	Pylon svcclient.Config
 	// FortID names this fort in hardware-key ceremonies. Without it none starts.
-	FortID        string
-	PylonServices PylonServices
-	// Sharkfin, when its BaseURL is set, addresses Sharkfin directly
-	// instead of discovering it through Pylon.
-	Sharkfin sharkfininfra.Config
-	// Hive, when its BaseURL is set, addresses Hive directly (identity,
-	// agent pool and agent switches) instead of discovering it through
-	// Pylon. A broken Hive config fails server construction.
-	Hive svcclient.Config
-	// CombineAPI addresses Combine for setting up projects. Empty: plans show it
-	// as unavailable.
-	CombineAPI svcclient.Config
+	FortID string
+	// CeremonyOrigins reads the origins that ceremonies may use; nil turns
+	// ceremonies off.
+	CeremonyOrigins ceremony.Origins
+	Hive            Hive
+	// Sharkfin is nil without chat.
+	Sharkfin Sharkfin
+	// Provisioning calls the services that set up projects. Plans show those it
+	// doesn't know as unavailable; nil knows none.
+	Provisioning provisioning.Caller
 	// DefaultNotifyChannel, when set, gets the notices for which no channel is
 	// configured, instead of one named after the repository or project.
 	DefaultNotifyChannel string
@@ -136,8 +146,8 @@ type ServerConfig struct {
 	// are checked; 0 disables them.
 	RuleScheduleInterval time.Duration
 	// ModelIssueInterval is how often Hive's model issues are read for rules
-	// on hive.model_issue (0 turns it off); ModelIssues reads them, else
-	// the Hive that Flow addresses or Pylon discovered does.
+	// on hive.model_issue (0 turns it off); ModelIssues reads them, nil
+	// without Hive.
 	ModelIssueInterval time.Duration
 	ModelIssues        domain.ModelIssueSource
 	// StaleSweepInterval is how often the item.stale rules of instances
@@ -167,28 +177,26 @@ type ServerConfig struct {
 	WakeTTL time.Duration
 	// WakeKeepAlive is how often an idle wake stream sends a comment (0: 25s).
 	WakeKeepAlive time.Duration
-	// ScheduleWebhookSigner signs the schedule.fired webhooks of schedules
+	// ScheduleWebhooks delivers the schedule.fired webhooks of schedules
 	// with an http(s) target; nil refuses such targets.
-	ScheduleWebhookSigner *stdwebhook.Verifier
+	ScheduleWebhooks schedules.WebhookDeliverer
 
 	// AutoSwitch moves agents with auto switch on to an account with quota
 	// and wakes them (#hive#859). Its Mode is off unless set.
 	AutoSwitch AutoSwitchConfig
 
 	// WakeController enables the mention-triggered Wake Controller, which
-	// needs Sharkfin, BackgroundCtx and a waker: AgentWaker or, with
-	// WakeHiveFallback, the Hive that Pylon discovered.
+	// needs Sharkfin, BackgroundCtx and a waker (AgentWaker or LocalAgentWake).
 	WakeController bool
 	WakeCooldown   time.Duration
 	// WakeMaxAge and WakeMaxHold limit how long a refused wake is tried and
 	// how long it holds back new workers (0: 2h and 15m).
 	WakeMaxAge, WakeMaxHold time.Duration
 	AgentWaker              domain.AgentWaker
-	WakeHiveFallback        bool
 	// LocalAgentWake makes the Wake Controller start persistent agents with
 	// the local runtime (cfg.Workers), creating missing containers from the
-	// wake specs that AgentWakeSpecs (or else the Hive that Pylon discovered)
-	// returns. It is used when AgentWaker is nil.
+	// wake specs that AgentWakeSpecs returns. It is used when AgentWaker is
+	// nil.
 	LocalAgentWake bool
 	AgentWakeSpecs domain.AgentWakeSpecSource
 
@@ -273,6 +281,9 @@ func withWebhookAuthz(authz *AuthzService, capability string, next http.Handler)
 }
 
 func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, *workflow.ItemHints, error) {
+	if err := cfg.Evaluators.Check(); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
 	mux := http.NewServeMux()
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
@@ -287,92 +298,27 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	humaCfg := huma.DefaultConfig("Flow API", "1.0.0")
 	api := humago.New(mux, humaCfg)
 
-	var identityProvider domain.IdentityProvider
-	var hiveAgentClient domain.HiveAgentClient
-	var agentSwitches domain.AgentSwitchReader
-	var chatAdapter *sharkfininfra.Adapter
-	var pylonHiveURL string
-	var principals domain.PrincipalDirectory
-
-	if cfg.Hive.BaseURL != "" {
-		adapter, err := hiveinfra.NewWithConfig(cfg.Hive)
-		if err != nil {
-			return nil, nil, nil, nil, nil, fmt.Errorf("init hive identity: %w", err)
-		}
-		identityProvider = adapter
-		hiveAgentClient = adapter
-		agentSwitches = adapter
-		dir, err := hiveinfra.NewDirectory(cfg.Hive)
-		if err != nil {
-			return nil, nil, nil, nil, nil, fmt.Errorf("init hive principal directory: %w", err)
-		}
-		principals = dir
-		log.Info("hive identity enabled", "mtls", cfg.Hive.ClientCert != "",
-			"token", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile == "" && strings.TrimSpace(cfg.Hive.Token) != "",
-			"token_file", cfg.Hive.ClientCert == "" && cfg.Hive.TokenFile != "")
-	}
-
-	// Pylon is asked only for the services not addressed directly.
-	if cfg.PylonURL != "" && (cfg.Hive.BaseURL == "" || cfg.Sharkfin.BaseURL == "") {
-		pylonClient := pylonclient.New(cfg.PylonURL, cfg.ServiceToken)
+	principals := cfg.Hive.Principals
+	chat := cfg.Sharkfin
+	if chat != nil {
 		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer startupCancel()
-
-		if cfg.Hive.BaseURL == "" {
-			if hiveSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Hive); err == nil {
-				pylonHiveURL = hiveSvc.BaseURL
-				adapter := hiveinfra.New(hiveSvc.BaseURL, cfg.ServiceToken)
-				identityProvider = adapter
-				hiveAgentClient = adapter
-				agentSwitches = adapter
-				if dir, err := hiveinfra.NewDirectory(svcclient.Config{BaseURL: hiveSvc.BaseURL, Token: cfg.ServiceToken}); err == nil {
-					principals = dir
-				}
-			} else {
-				log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
-			}
-		}
-
-		if cfg.Sharkfin.BaseURL == "" {
-			if sharkfinSvc, err := pylonClient.ServiceByName(startupCtx, cfg.PylonServices.Sharkfin); err == nil {
-				chatAdapter = sharkfininfra.New(sharkfinSvc.BaseURL, cfg.ServiceToken)
-				watchSharkfin(cfg, chatAdapter)
-				registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
-			} else {
-				log.Warn("sharkfin not found in Pylon, chat disabled", "err", err)
-				if cfg.Health != nil {
-					// Flow asks Pylon only once. A Pylon that has no
-					// Sharkfin is a valid setup, one that fails is not.
-					res := CheckResult{Severity: SeverityOK, Message: "not registered in Pylon when Flow started; chat is off"}
-					if !errors.Is(err, pylonclient.ErrNotFound) {
-						res = CheckResult{Severity: SeverityWarning, Message: "Pylon did not answer when Flow started; chat is off until Flow restarts"}
-					}
-					cfg.Health.RegisterBootCheck("sharkfin", func(context.Context) CheckResult { return res })
-				}
-			}
-		}
-	}
-	if cfg.Sharkfin.BaseURL != "" {
-		startupCtx, startupCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer startupCancel()
-		chatAdapter = sharkfininfra.NewWithConfig(cfg.Sharkfin)
-		watchSharkfin(cfg, chatAdapter)
-		registerSharkfin(startupCtx, chatAdapter, cfg.WebhookBaseURL)
-		log.Info("sharkfin chat enabled", "mtls", cfg.Sharkfin.ClientCertFile != "", "api_key", cfg.Sharkfin.APIKey != "")
+		watchSharkfin(cfg, chat)
+		registerSharkfin(startupCtx, chat, cfg.WebhookBaseURL)
+		startupCancel()
 	}
 
 	if p, ok := cfg.Workers.(domain.RuntimeProber); ok && cfg.Health != nil {
 		cfg.Health.RegisterBackgroundCheck("nexus", nexusCheck(p))
 	}
 
-	svc := workflow.New(cfg.Store, identityProvider).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel).
+	svc := workflow.New(cfg.Store, cfg.Hive.Identity, cfg.Evaluators).WithDefaultNotifyChannel(cfg.DefaultNotifyChannel).
 		WithMetrics(cfg.Metrics).WithLoops(cfg.Loops)
 	if principals != nil {
 		svc = svc.WithPrincipals(principals)
 	}
 	cfg.reserved.setDirectory(principals)
-	if chatAdapter != nil {
-		svc = svc.WithChat(chatAdapter)
+	if chat != nil {
+		svc = svc.WithChat(chat)
 	}
 	svc = svc.WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
 	var actions domain.WorkflowActions
@@ -380,7 +326,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithForges(cfg.Forges)
 		if f, ok := cfg.Forges.Get("combine"); ok {
 			if r, ok := f.(domain.GateSubjectResolver); ok {
-				svc = svc.WithGateSubjectResolver(combineinfra.BundleReleaseKind, r)
+				svc = svc.WithGateSubjectResolver(domain.GateKindBundleRelease, r)
 			}
 			if ad, ok := f.(interface {
 				WorkflowActions() domain.WorkflowActions
@@ -407,26 +353,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	// Before anything starts workers: agents that wait for room go first.
 	if cfg.AgentWaker == nil && cfg.LocalAgentWake && svc.RunsAgents() {
-		specs := cfg.AgentWakeSpecs
-		if specs == nil && pylonHiveURL != "" {
-			if c, err := hiveinfra.NewWakeSpecClient(svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}); err == nil {
-				specs = c
-			}
-		}
-		if specs == nil {
+		if cfg.AgentWakeSpecs == nil {
 			log.Warn("local agent wake: Hive is not configured; only existing agent containers are started")
 		}
-		cfg.AgentWaker = svc.LocalAgentWaker(specs)
-	}
-	if waker, err := resolveAgentWaker(cfg, pylonHiveURL); err != nil {
-		log.Warn("agents are not woken", "err", err)
-	} else {
-		cfg.AgentWaker = waker
+		cfg.AgentWaker = svc.LocalAgentWaker(cfg.AgentWakeSpecs)
 	}
 	if cfg.AgentWaker != nil {
 		cfg.AgentWaker = heldWaker{next: cfg.AgentWaker, svc: svc}
 	}
-	pending, err := newPendingWakes(cfg, svc, chatAdapter)
+	pending, err := newPendingWakes(cfg, svc, chat)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
@@ -443,20 +378,14 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunHoldStopPoller(cfg.BackgroundCtx)
 	}
 
-	if issues := modelIssueSource(cfg, pylonHiveURL); issues != nil {
-		svc = svc.WithModelIssues(issues)
+	if cfg.ModelIssues != nil {
+		svc = svc.WithModelIssues(cfg.ModelIssues)
 	}
-	if hiveCfg := hiveReadConfig(cfg, pylonHiveURL); hiveCfg.BaseURL != "" {
-		if teams, err := hiveinfra.NewTeamClient(hiveCfg); err != nil {
-			log.Warn("hive team directory disabled", "err", err)
-		} else {
-			svc = svc.WithTeamDirectory(teams)
-		}
-		if memory, err := hiveinfra.NewMemoryClient(hiveCfg); err != nil {
-			log.Warn("hive agent memory disabled", "err", err)
-		} else {
-			svc = svc.WithAgentMemory(memory)
-		}
+	if cfg.Hive.Teams != nil {
+		svc = svc.WithTeamDirectory(cfg.Hive.Teams)
+	}
+	if cfg.Hive.Memory != nil {
+		svc = svc.WithAgentMemory(cfg.Hive.Memory)
 	}
 	if cfg.Nexus != nil {
 		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
@@ -482,7 +411,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 
 	if cfg.BackgroundCtx != nil {
-		if ctrl, err := newWakeController(cfg, chatAdapter); err != nil {
+		if ctrl, err := newWakeController(cfg, chat); err != nil {
 			log.Warn("wake controller disabled", "err", err)
 		} else if ctrl != nil {
 			go ctrl.Run(cfg.BackgroundCtx)
@@ -492,18 +421,18 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 
-	if cfg.Dispatcher == nil && chatAdapter != nil {
-		cfg.Dispatcher = botpkg.New(cfg.Store, chatAdapter).WithChannel(cfg.ProjectChatChannel)
+	if cfg.Dispatcher == nil && chat != nil {
+		cfg.Dispatcher = botpkg.New(cfg.Store, chat).WithChannel(cfg.ProjectChatChannel)
 	}
 
-	if cfg.Chat == nil && chatAdapter != nil {
-		cfg.Chat = chatAdapter
+	if cfg.Chat == nil && chat != nil {
+		cfg.Chat = chat
 	}
 
 	var sch *scheduler.Scheduler
-	if hiveAgentClient != nil {
+	if cfg.Hive.Agents != nil {
 		sch = scheduler.New(scheduler.Config{
-			Hive:         hiveAgentClient,
+			Hive:         cfg.Hive.Agents,
 			Audit:        cfg.Store,
 			Projects:     cfg.Store,
 			Vocabularies: cfg.Store,
@@ -547,7 +476,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerProjectRoutes(api, cfg.Store, cfg.BotKeysDir, cfg.Chat, cfg.ProjectChatChannel == "", authz)
 	registerBotKeyRoutes(api, cfg.Store, cfg.BotKeysDir, authz)
 	registerKeyRoutes(api, cfg.Store, authz)
-	registerAgentRoutes(api, hiveAgentClient, authz)
+	registerAgentRoutes(api, cfg.Hive.Agents, authz)
 	registerAuditRoutes(api, cfg.Store, authz)
 	registerRefRoutes(api, cfg.Store, authz)
 	registerWorkItemSearchRoutes(api, cfg.Store, svc, authz)
@@ -577,14 +506,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerE2ERoutes(mux, svc)
 
 	scheduleCfg := schedules.Config{
-		Store:         cfg.Store,
-		Switches:      agentSwitches,
-		Waker:         cfg.AgentWaker,
-		WakeTTL:       cfg.WakeTTL,
-		TickInterval:  cfg.ScheduleTickInterval,
-		WebhookSigner: cfg.ScheduleWebhookSigner,
-		Metrics:       cfg.Metrics,
-		Loops:         cfg.Loops,
+		Store:        cfg.Store,
+		Evaluators:   cfg.Evaluators,
+		Switches:     cfg.Hive.Switches,
+		Waker:        cfg.AgentWaker,
+		WakeTTL:      cfg.WakeTTL,
+		TickInterval: cfg.ScheduleTickInterval,
+		Webhooks:     cfg.ScheduleWebhooks,
+		Metrics:      cfg.Metrics,
+		Loops:        cfg.Loops,
 	}
 	if cfg.Store != nil {
 		scheduleCfg.Items = scheduleWorkItems{Store: cfg.Store, svc: svc}
@@ -617,7 +547,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
-	startAutoSwitch(cfg, scheduleSvc, chatAdapter, func(ctx context.Context, agentID string) bool {
+	startAutoSwitch(cfg, scheduleSvc, chat, func(ctx context.Context, agentID string) bool {
 		_, held := svc.AgentHeld(ctx, agentID)
 		return held
 	}, svc.FirePoolResets)
@@ -636,7 +566,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if notifyHub != nil {
 		part := NewFlowPart(cfg.Store, svc, authz)
 		registerFlowPartRoutes(mux, cfg.Store, authz, part)
-		engine := newProvisioningEngine(cfg, hiveReadConfig(cfg, pylonHiveURL), authz, part, notifyHub)
+		engine := newProvisioningEngine(cfg, authz, part, notifyHub)
 		registerProvisioningRoutes(mux, engine)
 		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead, mayReadCeremony(authz))
 		if cfg.BackgroundCtx != nil {
@@ -645,7 +575,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
 	registerPublicationRoutes(mux, cfg.Store, authz, pub)
-	mux.Handle("POST "+sharkfininfra.WebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
+	mux.Handle("POST "+domain.SharkfinWebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,
 	})))
@@ -691,7 +621,7 @@ func logFlowCommand(cmd *FlowCommand) {
 }
 
 // watchSharkfin checks and counts Sharkfin outages.
-func watchSharkfin(cfg ServerConfig, a *sharkfininfra.Adapter) {
+func watchSharkfin(cfg ServerConfig, a Sharkfin) {
 	a.OnPostFailed(func() { cfg.Metrics.NotificationFailed(domain.NotifySharkfin) })
 	if cfg.Health != nil {
 		cfg.Health.RegisterBackgroundCheck("sharkfin", sharkfinCheck(a.Probe))
@@ -700,12 +630,12 @@ func watchSharkfin(cfg ServerConfig, a *sharkfininfra.Adapter) {
 
 // registerSharkfin registers Flow as a Sharkfin service bot and, when Flow
 // is reachable, its webhook. Failures only disable inbound chat events.
-func registerSharkfin(ctx context.Context, a *sharkfininfra.Adapter, webhookBaseURL string) {
+func registerSharkfin(ctx context.Context, a Sharkfin, webhookBaseURL string) {
 	if err := a.Register(ctx); err != nil {
 		log.Warn("sharkfin register failed", "err", err)
 	}
 	if webhookBaseURL != "" {
-		callbackURL := strings.TrimRight(webhookBaseURL, "/") + sharkfininfra.WebhookPath
+		callbackURL := strings.TrimRight(webhookBaseURL, "/") + domain.SharkfinWebhookPath
 		// Registered once: a webhook kept from an earlier start is reused,
 		// so answers and messages are not delivered twice. Those of an
 		// earlier address are removed.
@@ -724,17 +654,16 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Port:                    cfg.Port,
 		Version:                 cfg.Version,
 		OIDCValidator:           cfg.OIDCValidator,
+		Evaluators:              cfg.Evaluators,
 		OIDCIssuer:              cfg.OIDCIssuer,
-		CombineAPI:              cfg.CombineAPI,
+		CeremonyOrigins:         cfg.CeremonyOrigins,
+		Provisioning:            cfg.Provisioning,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
 		ExternalIssuers:         cfg.ExternalIssuers,
 		ServicePrincipals:       cfg.ServicePrincipals,
 		Policy:                  cfg.Policy,
 		RequireAuth:             cfg.RequireAuth,
 		RequirePolicy:           cfg.RequirePolicy,
-		ServiceToken:            cfg.ServiceToken,
-		PylonURL:                cfg.PylonURL,
-		PylonServices:           cfg.PylonServices,
 		Sharkfin:                cfg.Sharkfin,
 		Hive:                    cfg.Hive,
 		DefaultNotifyChannel:    cfg.DefaultNotifyChannel,
@@ -756,13 +685,12 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		ScheduleTickInterval:    cfg.ScheduleTickInterval,
 		WakeTTL:                 cfg.WakeTTL,
 		WakeKeepAlive:           cfg.WakeKeepAlive,
-		ScheduleWebhookSigner:   cfg.ScheduleWebhookSigner,
+		ScheduleWebhooks:        cfg.ScheduleWebhooks,
 		WakeController:          cfg.WakeController,
 		WakeCooldown:            cfg.WakeCooldown,
 		WakeMaxAge:              cfg.WakeMaxAge,
 		WakeMaxHold:             cfg.WakeMaxHold,
 		AgentWaker:              cfg.AgentWaker,
-		WakeHiveFallback:        cfg.WakeHiveFallback,
 
 		AdvertiseNotificationPath: cfg.AdvertiseNotificationPath,
 		Media:                     cfg.Media,
@@ -859,31 +787,4 @@ func ListenAndServeTLS(srv *http.Server) error {
 	}
 	fmt.Printf("Flow mTLS listener listening on %s\n", ln.Addr())
 	return srv.Serve(ln)
-}
-
-// hiveReadConfig is the Hive Flow addresses, else the one Pylon discovered; its
-// BaseURL is empty without one.
-func hiveReadConfig(cfg ServerConfig, pylonHiveURL string) svcclient.Config {
-	if cfg.Hive.BaseURL == "" && pylonHiveURL != "" {
-		return svcclient.Config{BaseURL: pylonHiveURL, Token: cfg.ServiceToken}
-	}
-	return cfg.Hive
-}
-
-// modelIssueSource returns where Hive's model issues are read: cfg.ModelIssues,
-// else the Hive Flow addresses, else the one Pylon discovered; nil without one.
-func modelIssueSource(cfg ServerConfig, pylonHiveURL string) domain.ModelIssueSource {
-	if cfg.ModelIssues != nil {
-		return cfg.ModelIssues
-	}
-	hiveCfg := hiveReadConfig(cfg, pylonHiveURL)
-	if hiveCfg.BaseURL == "" {
-		return nil
-	}
-	c, err := hiveinfra.NewModelIssueClient(hiveCfg)
-	if err != nil {
-		log.Warn("hive model issues disabled", "err", err)
-		return nil
-	}
-	return c
 }

@@ -18,12 +18,10 @@ import (
 	"strings"
 	"time"
 
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	pylonv1 "github.com/Work-Fort/Proto/gen/go/workfort/pylon/v1"
 	"github.com/charmbracelet/log"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -41,39 +39,41 @@ const SweepInterval = 15 * time.Second
 const gateRetry = time.Hour
 
 const (
-	pending    = flowv1.CeremonyState_CEREMONY_STATE_PENDING
-	inProgress = flowv1.CeremonyState_CEREMONY_STATE_IN_PROGRESS
-	ready      = flowv1.CeremonyState_CEREMONY_STATE_READY
-	failed     = flowv1.CeremonyState_CEREMONY_STATE_FAILED
-	expired    = flowv1.CeremonyState_CEREMONY_STATE_EXPIRED
-	cancelled  = flowv1.CeremonyState_CEREMONY_STATE_CANCELLED
-	unknown    = flowv1.CeremonyState_CEREMONY_STATE_UNKNOWN_OUTCOME
+	pending    = domain.CeremonyStatePending
+	inProgress = domain.CeremonyStateInProgress
+	ready      = domain.CeremonyStateReady
+	failed     = domain.CeremonyStateFailed
+	expired    = domain.CeremonyStateExpired
+	cancelled  = domain.CeremonyStateCancelled
+	unknown    = domain.CeremonyStateUnknownOutcome
 )
 
 const (
-	none         = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNSPECIFIED
-	errPRF       = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_PRF_UNSUPPORTED
-	errCancelled = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_CANCELLED
-	errWrongKey  = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_WRONG_KEY
-	errExpired   = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_EXPIRED
-	errBinding   = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_BINDING_MISMATCH
-	errOrigin    = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_ORIGIN_MISMATCH
-	errReplay    = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_REPLAY_REJECTED
-	errUnready   = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_RECIPIENT_UNREADY
-	errClaim     = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_CLAIM_CONFLICT
-	errStale     = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_STALE_REGISTRATION
-	errService   = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNAUTHORIZED_SERVICE
-	errOperator  = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNAUTHORIZED_OPERATOR
-	errDelivery  = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_DELIVERY_FAILED
-	errUnknown   = flowv1.CeremonyErrorCode_CEREMONY_ERROR_CODE_UNKNOWN_OUTCOME
+	none         = domain.CeremonyErrorNone
+	errPRF       = domain.CeremonyErrorPRFUnsupported
+	errCancelled = domain.CeremonyErrorCancelled
+	errWrongKey  = domain.CeremonyErrorWrongKey
+	errExpired   = domain.CeremonyErrorExpired
+	errBinding   = domain.CeremonyErrorBindingMismatch
+	errOrigin    = domain.CeremonyErrorOriginMismatch
+	errReplay    = domain.CeremonyErrorReplayRejected
+	errUnready   = domain.CeremonyErrorRecipientUnready
+	errClaim     = domain.CeremonyErrorClaimConflict
+	errStale     = domain.CeremonyErrorStaleRegistration
+	errService   = domain.CeremonyErrorUnauthorizedService
+	errOperator  = domain.CeremonyErrorUnauthorizedOperator
+	errDelivery  = domain.CeremonyErrorDeliveryFailed
+	errUnknown   = domain.CeremonyErrorUnknownOutcome
 )
 
 // Refused is a call that the contract refuses with a code.
-type Refused struct{ Code flowv1.CeremonyErrorCode }
+type Refused struct{ Code domain.CeremonyErrorCode }
 
-func (e *Refused) Error() string { return "ceremony refused: " + e.Code.String() }
+func (e *Refused) Error() string {
+	return "ceremony refused: " + flowv1.CeremonyErrorCode(e.Code).String()
+}
 
-func refuse(code flowv1.CeremonyErrorCode) error { return &Refused{Code: code} }
+func refuse(code domain.CeremonyErrorCode) error { return &Refused{Code: code} }
 
 // ErrUnavailable means that a registration couldn't be read. Nothing changed.
 var ErrUnavailable = errors.New("a registration that the ceremony depends on can't be read now")
@@ -97,21 +97,21 @@ func (c Caller) person(issuer, subject string) bool {
 	return c.Issuer != "" && c.Subject != "" && c.Issuer == issuer && c.Subject == subject
 }
 
-func (c Caller) requested(r *flowv1.CeremonyRequest) bool {
-	q := r.GetRequester()
-	return c.Subject != "" && c.Issuer == q.GetIssuer() && c.Subject == q.GetSubject()
+func (c Caller) requested(r *domain.CeremonyRequest) bool {
+	q := r.Requester
+	return c.Subject != "" && c.Issuer == q.Issuer && c.Subject == q.Subject
 }
 
-func (c Caller) operates(r *flowv1.CeremonyRequest) bool {
-	return c.person(r.GetBinding().GetOperatorIssuer(), r.GetBinding().GetOperatorSubject())
+func (c Caller) operates(r *domain.CeremonyRequest) bool {
+	return c.person(r.Binding.OperatorIssuer, r.Binding.OperatorSubject)
 }
 
-func (c Caller) delivers(r *flowv1.CeremonyRequest) bool {
-	return c.Service && c.Subject != "" && c.Subject == r.GetBinding().GetDeliveryServiceId()
+func (c Caller) delivers(r *domain.CeremonyRequest) bool {
+	return c.Service && c.Subject != "" && c.Subject == r.Binding.DeliveryServiceID
 }
 
 // MayRead is the one rule for reads, lists, counts and stream frames.
-func (c Caller) MayRead(r *flowv1.CeremonyRequest) bool {
+func (c Caller) MayRead(r *domain.CeremonyRequest) bool {
 	return c.ReadAll || c.requested(r) || c.operates(r) || c.delivers(r)
 }
 
@@ -125,7 +125,7 @@ type Config struct {
 	Issuer     string
 	FortID     string
 	// Publish tells the streams of a new or changed ceremony.
-	Publish func(*flowv1.CeremonyRequest)
+	Publish func(*domain.CeremonyRequest)
 	// Advance moves an item whose gate waited for a ceremony.
 	Advance func(ctx context.Context, workItemID, stepID string) error
 	Now     func() time.Time
@@ -152,14 +152,22 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// claimID is the ID of the winning claim, or empty.
+func claimID(r *domain.CeremonyRequest) string {
+	if r.Claim == nil {
+		return ""
+	}
+	return r.Claim.ClaimID
+}
+
 func digest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Service) publish(r *flowv1.CeremonyRequest) {
+func (s *Service) publish(r *domain.CeremonyRequest) {
 	if s.cfg.Publish != nil {
-		s.cfg.Publish(proto.Clone(r).(*flowv1.CeremonyRequest))
+		s.cfg.Publish(r.Clone())
 	}
 }
 
@@ -212,40 +220,40 @@ func (s *Service) read(ctx context.Context, originID, issuer, subject string) (l
 
 // current reports why b is not, or no longer, what the registrations, the linked
 // gate and the policy allow ("What may be asked for" and "Current bindings").
-func current(b *flowv1.CeremonyBinding, f *domain.CeremonyFacts, l live) flowv1.CeremonyErrorCode {
-	rcp := f.Registry.Recipient(b.GetTargetNodeId(), b.GetRecipientId())
+func current(b *domain.CeremonyBinding, f *domain.CeremonyFacts, l live) domain.CeremonyErrorCode {
+	rcp := f.Registry.Recipient(b.TargetNodeID, b.RecipientID)
 	switch {
-	case l.origin == nil || l.origin.GetRevision() != b.GetCeremonyRegistrationRevision(),
-		rcp == nil || rcp.KeyFingerprint != b.GetRecipientKeyFingerprint() || rcp.DeliveryServiceID != b.GetDeliveryServiceId():
+	case l.origin == nil || l.origin.GetRevision() != b.CeremonyRegistrationRevision,
+		rcp == nil || rcp.KeyFingerprint != b.RecipientKeyFingerprint || rcp.DeliveryServiceID != b.DeliveryServiceID:
 		return errStale
 	case !l.operator:
 		return errOperator
 	}
-	if b.GetLinkedWorkItemId() != "" {
+	if b.LinkedWorkItemID != "" {
 		g := f.Gate
 		if g == nil || g.Kind != domain.GateKindCeremony || g.Digest != g.ComputeDigest() ||
-			g.Action[domain.CeremonyGateRevision] != b.GetLinkedGateRevision() ||
-			g.Action[domain.CeremonyGateAction] != b.GetAction() ||
-			g.Action[domain.CeremonyGateNode] != b.GetTargetNodeId() ||
-			g.Action[domain.CeremonyGateReceiver] != b.GetRecipientId() ||
-			g.Action[domain.CeremonyGateSource] != b.GetSourceRevisionDigest() ||
-			g.Action[domain.CeremonyGateService] != b.GetDeliveryServiceId() {
+			g.Action[domain.CeremonyGateRevision] != b.LinkedGateRevision ||
+			g.Action[domain.CeremonyGateAction] != b.Action ||
+			g.Action[domain.CeremonyGateNode] != b.TargetNodeID ||
+			g.Action[domain.CeremonyGateReceiver] != b.RecipientID ||
+			g.Action[domain.CeremonyGateSource] != b.SourceRevisionDigest ||
+			g.Action[domain.CeremonyGateService] != b.DeliveryServiceID {
 			return errBinding
 		}
-		if g.Action[domain.CeremonyGateOrigin] != b.GetCeremonyOriginId() {
+		if g.Action[domain.CeremonyGateOrigin] != b.CeremonyOriginID {
 			return errOrigin
 		}
-		if g.Action[domain.CeremonyGateIssuer] != b.GetOperatorIssuer() || g.Action[domain.CeremonyGateSubject] != b.GetOperatorSubject() {
+		if g.Action[domain.CeremonyGateIssuer] != b.OperatorIssuer || g.Action[domain.CeremonyGateSubject] != b.OperatorSubject {
 			return errOperator
 		}
 	}
-	allowed := f.Registry.Action(b.GetAction(), b.GetTargetNodeId(), b.GetRecipientId())
+	allowed := f.Registry.Action(b.Action, b.TargetNodeID, b.RecipientID)
 	switch {
 	case allowed == nil:
 		return errBinding
-	case !slices.Contains(allowed.OriginIDs, b.GetCeremonyOriginId()):
+	case !slices.Contains(allowed.OriginIDs, b.CeremonyOriginID):
 		return errOrigin
-	case !slices.Contains(allowed.Operators, domain.CeremonyPerson{Issuer: b.GetOperatorIssuer(), Subject: b.GetOperatorSubject()}):
+	case !slices.Contains(allowed.Operators, domain.CeremonyPerson{Issuer: b.OperatorIssuer, Subject: b.OperatorSubject}):
 		return errOperator
 	}
 	return none
@@ -253,7 +261,7 @@ func current(b *flowv1.CeremonyBinding, f *domain.CeremonyFacts, l live) flowv1.
 
 // Create stores a new request and answers with its handoff. The caller has the
 // right to ask, and the right to link the gate if req names one.
-func (s *Service) Create(ctx context.Context, c Caller, req *flowv1.CreateCeremonyRequest) (*flowv1.CeremonyRequest, error) {
+func (s *Service) Create(ctx context.Context, c Caller, req *flowv1.CreateCeremonyRequest) (*domain.CeremonyRequest, error) {
 	ttl, err := checkCreate(req)
 	if err != nil {
 		return nil, err
@@ -277,26 +285,23 @@ func (s *Service) Create(ctx context.Context, c Caller, req *flowv1.CreateCeremo
 		return nil, refuse(errStale)
 	}
 	now := s.cfg.Now().UTC().Truncate(time.Millisecond)
-	b := &flowv1.CeremonyBinding{
-		FortId: s.cfg.FortID, RequestId: s.cfg.NewID(),
-		CeremonyOriginId: req.GetCeremonyOriginId(), CeremonyRegistrationRevision: l.origin.GetRevision(),
-		DeliveryServiceId: rcp.DeliveryServiceID, TargetNodeId: rcp.TargetNodeID, RecipientId: rcp.RecipientID,
+	b := domain.CeremonyBinding{
+		FortID: s.cfg.FortID, RequestID: s.cfg.NewID(),
+		CeremonyOriginID: req.GetCeremonyOriginId(), CeremonyRegistrationRevision: l.origin.GetRevision(),
+		DeliveryServiceID: rcp.DeliveryServiceID, TargetNodeID: rcp.TargetNodeID, RecipientID: rcp.RecipientID,
 		RecipientKeyFingerprint: rcp.KeyFingerprint, Action: req.GetAction(), SourceRevisionDigest: req.GetSourceRevisionDigest(),
 		OperatorIssuer: req.GetOperatorIssuer(), OperatorSubject: req.GetOperatorSubject(),
-		ExpiresAt:        &timestamppb.Timestamp{Seconds: now.Add(ttl).Unix()},
-		LinkedWorkItemId: req.GetLinkedWorkItemId(), LinkedGateStepId: req.GetLinkedGateStepId(), LinkedGateRevision: req.GetLinkedGateRevision(),
+		ExpiresAt:        time.Unix(now.Add(ttl).Unix(), 0).UTC(),
+		LinkedWorkItemID: req.GetLinkedWorkItemId(), LinkedGateStepID: req.GetLinkedGateStepId(), LinkedGateRevision: req.GetLinkedGateRevision(),
 	}
-	r := &flowv1.CeremonyRequest{Binding: b, SubjectDigest: domain.CeremonyDigest(b), State: pending,
-		Requester: &commonv1.ActorRef{Id: c.Subject, Subject: c.Subject, Username: c.Username, Kind: c.Kind},
-		Handoff: &flowv1.CeremonyHandoff{TransactionId: b.RequestId, CeremonyOriginId: b.CeremonyOriginId,
+	r := &domain.CeremonyRequest{Binding: b, SubjectDigest: domain.CeremonyDigest(&b), State: pending,
+		Requester: domain.CeremonyRequester{ID: c.Subject, Subject: c.Subject, Username: c.Username, Kind: c.Kind, Issuer: c.Issuer},
+		Handoff: &domain.CeremonyHandoff{TransactionID: b.RequestID, CeremonyOriginID: b.CeremonyOriginID,
 			CeremonyRegistrationRevision: b.CeremonyRegistrationRevision},
-		CreatedAt: timestamppb.New(now), UpdatedAt: timestamppb.New(now)}
-	if c.Issuer != "" {
-		r.Requester.Issuer = proto.String(c.Issuer)
-	}
+		CreatedAt: now, UpdatedAt: now}
 	rec := &domain.CeremonyRecord{Request: r, Audit: auditEvent(domain.AuditEventCeremonyCreated, c.actor(), r, none, now)}
 	err = s.cfg.Store.CreateCeremony(ctx, rec, func(f *domain.CeremonyFacts) error {
-		if code := current(b, f, l); code != none {
+		if code := current(&b, f, l); code != none {
 			return refuse(code)
 		}
 		return nil
@@ -311,31 +316,31 @@ func (s *Service) Create(ctx context.Context, c Caller, req *flowv1.CreateCeremo
 func (c Caller) actor() string { return c.Subject }
 
 // auditEvent describes r. It names no text that a caller could choose freely.
-func auditEvent(typ domain.AuditEventType, actor string, r *flowv1.CeremonyRequest, end flowv1.CeremonyErrorCode, at time.Time) *domain.AuditEvent {
-	b := r.GetBinding()
+func auditEvent(typ domain.AuditEventType, actor string, r *domain.CeremonyRequest, end domain.CeremonyErrorCode, at time.Time) *domain.AuditEvent {
+	b := &r.Binding
 	m := map[string]any{
-		"request_id": b.GetRequestId(), "state": r.GetState().String(), "subject_digest": r.GetSubjectDigest(), "action": b.GetAction(),
-		"target_node_id": b.GetTargetNodeId(), "recipient_id": b.GetRecipientId(), "delivery_service_id": b.GetDeliveryServiceId(),
-		"ceremony_origin_id": b.GetCeremonyOriginId(), "ceremony_registration_revision": b.GetCeremonyRegistrationRevision(),
-		"operator_issuer": b.GetOperatorIssuer(), "operator_subject": b.GetOperatorSubject(),
+		"request_id": b.RequestID, "state": flowv1.CeremonyState(r.State).String(), "subject_digest": r.SubjectDigest, "action": b.Action,
+		"target_node_id": b.TargetNodeID, "recipient_id": b.RecipientID, "delivery_service_id": b.DeliveryServiceID,
+		"ceremony_origin_id": b.CeremonyOriginID, "ceremony_registration_revision": b.CeremonyRegistrationRevision,
+		"operator_issuer": b.OperatorIssuer, "operator_subject": b.OperatorSubject,
 	}
-	if r.GetErrorCode() != none {
-		m["error_code"] = r.GetErrorCode().String()
+	if r.ErrorCode != none {
+		m["error_code"] = flowv1.CeremonyErrorCode(r.ErrorCode).String()
 	}
 	if end != none {
-		m["ended_by"] = end.String()
+		m["ended_by"] = flowv1.CeremonyErrorCode(end).String()
 	}
-	if b.GetLinkedWorkItemId() != "" {
-		m["work_item_id"], m["step_id"] = b.GetLinkedWorkItemId(), b.GetLinkedGateStepId()
+	if b.LinkedWorkItemID != "" {
+		m["work_item_id"], m["step_id"] = b.LinkedWorkItemID, b.LinkedGateStepID
 	}
 	payload, _ := json.Marshal(m) // strings and numbers only
 	return &domain.AuditEvent{Type: typ, AgentID: actor, OccurredAt: at, Payload: payload}
 }
 
 // move changes the state of rec.
-func move(rec *domain.CeremonyRecord, to flowv1.CeremonyState, code flowv1.CeremonyErrorCode, actor string, now time.Time) {
+func move(rec *domain.CeremonyRecord, to domain.CeremonyState, code domain.CeremonyErrorCode, actor string, now time.Time) {
 	r := rec.Request
-	r.State, r.ErrorCode, r.Handoff, r.UpdatedAt = to, code, nil, timestamppb.New(now)
+	r.State, r.ErrorCode, r.Handoff, r.UpdatedAt = to, code, nil, now
 	typ := domain.AuditEventCeremonyEnded
 	switch to {
 	case inProgress:
@@ -348,10 +353,10 @@ func move(rec *domain.CeremonyRecord, to flowv1.CeremonyState, code flowv1.Cerem
 
 // end is what Flow itself does with an open request that can't go on: after a
 // claim nobody can tell whether the action was carried out.
-func end(rec *domain.CeremonyRecord, code flowv1.CeremonyErrorCode, now time.Time) {
+func end(rec *domain.CeremonyRecord, code domain.CeremonyErrorCode, now time.Time) {
 	rec.EndCode = code
 	switch {
-	case rec.Request.GetState() == inProgress:
+	case rec.Request.State == inProgress:
 		move(rec, unknown, errUnknown, "system:ceremony", now)
 	case code == errExpired:
 		move(rec, expired, errExpired, "system:ceremony", now)
@@ -362,7 +367,7 @@ func end(rec *domain.CeremonyRecord, code flowv1.CeremonyErrorCode, now time.Tim
 
 // expire ends rec if its time ran out.
 func expire(rec *domain.CeremonyRecord, now time.Time) {
-	if rec.Open() && !now.Before(rec.Request.GetBinding().GetExpiresAt().AsTime()) {
+	if rec.Open() && !now.Before(rec.Request.Binding.ExpiresAt) {
 		end(rec, errExpired, now)
 	}
 }
@@ -381,7 +386,7 @@ func (s *Service) update(ctx context.Context, id, receiptKey string, decide func
 }
 
 // Get returns a request that the caller may read.
-func (s *Service) Get(ctx context.Context, c Caller, id string) (*flowv1.CeremonyRequest, error) {
+func (s *Service) Get(ctx context.Context, c Caller, id string) (*domain.CeremonyRequest, error) {
 	rec, err := s.cfg.Store.GetCeremony(ctx, id)
 	if err != nil {
 		return nil, err
@@ -389,7 +394,7 @@ func (s *Service) Get(ctx context.Context, c Caller, id string) (*flowv1.Ceremon
 	if !c.MayRead(rec.Request) {
 		return nil, fmt.Errorf("%w: ceremony", domain.ErrNotFound)
 	}
-	if rec.Open() && !s.cfg.Now().Before(rec.Request.GetBinding().GetExpiresAt().AsTime()) {
+	if rec.Open() && !s.cfg.Now().Before(rec.Request.Binding.ExpiresAt) {
 		if rec, err = s.update(ctx, id, "", func(*domain.CeremonyRecord, *domain.CeremonyFacts, time.Time) error { return nil }); err != nil {
 			return nil, err
 		}
@@ -398,7 +403,7 @@ func (s *Service) Get(ctx context.Context, c Caller, id string) (*flowv1.Ceremon
 }
 
 // List returns one page of the requests that the caller may read.
-func (s *Service) List(ctx context.Context, c Caller, f domain.CeremonyFilter) ([]*flowv1.CeremonyRequest, error) {
+func (s *Service) List(ctx context.Context, c Caller, f domain.CeremonyFilter) ([]*domain.CeremonyRequest, error) {
 	if err := s.Expire(ctx); err != nil {
 		return nil, err
 	}
@@ -410,7 +415,7 @@ func (s *Service) List(ctx context.Context, c Caller, f domain.CeremonyFilter) (
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*flowv1.CeremonyRequest, 0, len(list))
+	out := make([]*domain.CeremonyRequest, 0, len(list))
 	for _, rec := range list {
 		if c.MayRead(rec.Request) {
 			out = append(out, rec.Request)
@@ -436,7 +441,7 @@ func (s *Service) CheckCancel(ctx context.Context, c Caller, id string) error {
 }
 
 // Cancel ends a request that nobody claimed yet.
-func (s *Service) Cancel(ctx context.Context, c Caller, id string, req *flowv1.CancelCeremonyRequest) (*flowv1.CeremonyRequest, error) {
+func (s *Service) Cancel(ctx context.Context, c Caller, id string, req *flowv1.CancelCeremonyRequest) (*domain.CeremonyRequest, error) {
 	if err := s.CheckCancel(ctx, c, id); err != nil {
 		return nil, err
 	}
@@ -447,7 +452,7 @@ func (s *Service) Cancel(ctx context.Context, c Caller, id string, req *flowv1.C
 		return nil, refuse(errBinding)
 	}
 	rec, err := s.update(ctx, id, "", func(rec *domain.CeremonyRecord, _ *domain.CeremonyFacts, now time.Time) error {
-		if rec.Request.GetState() != pending {
+		if rec.Request.State != pending {
 			return refuse(errClaim)
 		}
 		move(rec, cancelled, errCancelled, c.actor(), now)
@@ -476,7 +481,7 @@ func (s *Service) CheckService(ctx context.Context, c Caller, id string) error {
 }
 
 // Claim gives the one winning claim to the bound delivery service.
-func (s *Service) Claim(ctx context.Context, c Caller, id string, req *flowv1.ClaimCeremonyRequest) (*flowv1.CeremonyRequest, error) {
+func (s *Service) Claim(ctx context.Context, c Caller, id string, req *flowv1.ClaimCeremonyRequest) (*domain.CeremonyRequest, error) {
 	if err := s.CheckService(ctx, c, id); err != nil {
 		return nil, err
 	}
@@ -485,18 +490,18 @@ func (s *Service) Claim(ctx context.Context, c Caller, id string, req *flowv1.Cl
 	}
 	check := func(rec *domain.CeremonyRecord) error {
 		r := rec.Request
-		b := r.GetBinding()
+		b := &r.Binding
 		switch {
 		case !c.delivers(r):
 			return refuse(errService)
-		case req.GetOperatorIssuer() != b.GetOperatorIssuer() || req.GetOperatorSubject() != b.GetOperatorSubject():
+		case req.GetOperatorIssuer() != b.OperatorIssuer || req.GetOperatorSubject() != b.OperatorSubject:
 			return refuse(errOperator)
-		case req.GetRequestId() != id || req.GetSubjectDigest() != r.GetSubjectDigest() || req.GetCeremonyOriginId() != b.GetCeremonyOriginId() ||
-			req.GetCeremonyRegistrationRevision() != b.GetCeremonyRegistrationRevision():
+		case req.GetRequestId() != id || req.GetSubjectDigest() != r.SubjectDigest || req.GetCeremonyOriginId() != b.CeremonyOriginID ||
+			req.GetCeremonyRegistrationRevision() != b.CeremonyRegistrationRevision:
 			return refuse(errBinding)
 		case rec.EndCode == errExpired:
 			return refuse(errExpired)
-		case r.GetState() != pending:
+		case r.State != pending:
 			return refuse(errClaim)
 		}
 		return nil
@@ -513,14 +518,14 @@ func (s *Service) Claim(ctx context.Context, c Caller, id string, req *flowv1.Cl
 		if err := check(rec); err != nil {
 			return err
 		}
-		if code := current(rec.Request.GetBinding(), f, l); code != none {
+		if code := current(&rec.Request.Binding, f, l); code != none {
 			end(rec, code, now)
 			return refuse(code)
 		}
 		if req.GetOrigin() != l.origin.GetOrigin() || req.GetRpId() != l.origin.GetRpId() {
 			return refuse(errOrigin)
 		}
-		rec.Request.Claim = &flowv1.CeremonyClaim{ClaimId: req.GetClaimId(), ClaimedAt: timestamppb.New(now)}
+		rec.Request.Claim = &domain.CeremonyClaim{ClaimID: req.GetClaimId(), ClaimedAt: now}
 		move(rec, inProgress, none, c.actor(), now)
 		return nil
 	})
@@ -531,7 +536,7 @@ func (s *Service) Claim(ctx context.Context, c Caller, id string, req *flowv1.Cl
 }
 
 // Receipt records what the delivery service reports.
-func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.RecordCeremonyReceiptRequest) (*flowv1.CeremonyRequest, error) {
+func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.RecordCeremonyReceiptRequest) (*domain.CeremonyRequest, error) {
 	if err := s.CheckService(ctx, c, id); err != nil {
 		return nil, err
 	}
@@ -544,10 +549,11 @@ func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.
 	}
 	// Only digests are kept: the key is the caller's own text.
 	key, body := digest([]byte(req.GetIdempotencyKey())), digest(raw)
+	outcome, code := domain.CeremonyState(req.GetOutcome()), domain.CeremonyErrorCode(req.GetErrorCode())
 	replay := false
 	check := func(rec *domain.CeremonyRecord, f *domain.CeremonyFacts) error {
 		r := rec.Request
-		b := r.GetBinding()
+		b := &r.Binding
 		switch {
 		case !c.delivers(r):
 			return refuse(errService)
@@ -556,18 +562,18 @@ func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.
 			return nil
 		case rec.ReceiptKey != "" || f.ReceiptKeyOwner != "":
 			return refuse(errReplay)
-		case req.GetRequestId() != id || req.GetSubjectDigest() != r.GetSubjectDigest() || req.GetRecipientId() != b.GetRecipientId(),
-			req.GetOutcome() == ready && req.GetInstalledRevision() != b.GetSourceRevisionDigest():
+		case req.GetRequestId() != id || req.GetSubjectDigest() != r.SubjectDigest || req.GetRecipientId() != b.RecipientID,
+			outcome == ready && req.GetInstalledRevision() != b.SourceRevisionDigest:
 			return refuse(errBinding)
 		case rec.EndCode == errExpired:
 			return refuse(errExpired)
-		case !rec.Open(), req.GetClaimId() != r.GetClaim().GetClaimId(), r.GetState() == pending && req.GetOutcome() != failed:
+		case !rec.Open(), req.GetClaimId() != claimID(r), r.State == pending && outcome != failed:
 			return refuse(errClaim)
 		}
 		return nil
 	}
 	var l live
-	if req.GetOutcome() == ready {
+	if outcome == ready {
 		rec, err := s.update(ctx, id, key, func(rec *domain.CeremonyRecord, f *domain.CeremonyFacts, _ time.Time) error { return check(rec, f) })
 		if err != nil {
 			return nil, err
@@ -575,8 +581,8 @@ func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.
 		if replay {
 			return rec.Request, nil
 		}
-		b := rec.Request.GetBinding()
-		if l, err = s.read(ctx, b.GetCeremonyOriginId(), b.GetOperatorIssuer(), b.GetOperatorSubject()); err != nil {
+		b := &rec.Request.Binding
+		if l, err = s.read(ctx, b.CeremonyOriginID, b.OperatorIssuer, b.OperatorSubject); err != nil {
 			return nil, err
 		}
 	}
@@ -585,18 +591,18 @@ func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.
 			return err
 		}
 		r := rec.Request
-		if req.GetOutcome() == ready {
-			if code := current(r.GetBinding(), f, l); code != none {
-				end(rec, code, now)
-				return refuse(code)
+		if outcome == ready {
+			if stale := current(&r.Binding, f, l); stale != none {
+				end(rec, stale, now)
+				return refuse(stale)
 			}
 			// The state itself unblocks the gate: see Store.CeremonyGateReady.
-			rec.GatePending = r.GetBinding().GetLinkedWorkItemId() != ""
+			rec.GatePending = r.Binding.LinkedWorkItemID != ""
 		}
 		rec.ReceiptKey, rec.ReceiptBody = key, body
-		r.Receipt = &flowv1.CeremonyReceipt{RequestId: id, ClaimId: req.GetClaimId(), SubjectDigest: r.GetSubjectDigest(), Outcome: req.GetOutcome(),
-			ErrorCode: req.GetErrorCode(), RecipientId: req.GetRecipientId(), InstalledRevision: req.GetInstalledRevision(), RecordedAt: timestamppb.New(now)}
-		move(rec, req.GetOutcome(), req.GetErrorCode(), c.actor(), now)
+		r.Receipt = &domain.CeremonyReceipt{RequestID: id, ClaimID: req.GetClaimId(), SubjectDigest: r.SubjectDigest, Outcome: outcome,
+			ErrorCode: code, RecipientID: req.GetRecipientId(), InstalledRevision: req.GetInstalledRevision(), RecordedAt: now}
+		move(rec, outcome, code, c.actor(), now)
 		return nil
 	})
 	if errors.Is(err, domain.ErrCeremonyExists) {
@@ -614,18 +620,18 @@ func (s *Service) Receipt(ctx context.Context, c Caller, id string, req *flowv1.
 // advance moves the linked item if nothing else is missing at its gate. Run tries
 // again after an error.
 func (s *Service) advance(ctx context.Context, rec *domain.CeremonyRecord) {
-	b := rec.Request.GetBinding()
+	b := &rec.Request.Binding
 	if s.cfg.Advance == nil {
 		return
 	}
-	if err := s.cfg.Advance(ctx, b.GetLinkedWorkItemId(), b.GetLinkedGateStepId()); err != nil {
-		log.Warn("the ceremony is ready, but its work item didn't move", "work_item", b.GetLinkedWorkItemId(), "request", b.GetRequestId(), "err", err)
-		if s.cfg.Now().Sub(rec.Request.GetUpdatedAt().AsTime()) < gateRetry {
+	if err := s.cfg.Advance(ctx, b.LinkedWorkItemID, b.LinkedGateStepID); err != nil {
+		log.Warn("the ceremony is ready, but its work item didn't move", "work_item", b.LinkedWorkItemID, "request", b.RequestID, "err", err)
+		if s.cfg.Now().Sub(rec.Request.UpdatedAt) < gateRetry {
 			return
 		}
 	}
-	if err := s.cfg.Store.ClearCeremonyGate(ctx, b.GetRequestId()); err != nil {
-		log.Warn("could not note that the item of a ceremony moved", "request", b.GetRequestId(), "err", err)
+	if err := s.cfg.Store.ClearCeremonyGate(ctx, b.RequestID); err != nil {
+		log.Warn("could not note that the item of a ceremony moved", "request", b.RequestID, "err", err)
 	}
 }
 

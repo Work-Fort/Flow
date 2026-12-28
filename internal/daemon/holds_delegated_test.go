@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -108,7 +109,7 @@ func newDelegation(t *testing.T) *delegation {
 	guests := flowauth.Namespace{SubjectPrefix: "guest:", UsernamePrefix: "g-", GroupsPrefix: "guest:"}
 	authz := NewAuthzService(store, d.policy, "boot").WithMainIssuer(mainIss).WithKnownPrincipals(dir, services).
 		WithExternalNamespaces([]flowauth.Namespace{guests}).WithExternalIssuers(map[string]flowauth.Namespace{otherIss: guests})
-	d.HoldControl = NewHoldControl(workflow.New(store, nil), authz, names)
+	d.HoldControl = NewHoldControl(workflow.New(store, nil, evaluators.New()), authz, names)
 	return d
 }
 

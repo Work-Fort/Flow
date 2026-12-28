@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 const rulesYAML = `
@@ -164,7 +165,7 @@ func TestRuleActionAliases(t *testing.T) {
 		{Post: &RulePost{Text: "hi"}},
 		{Link: &RuleLink{To: "{{created.id}}"}},
 	}}
-	if err := domain.ValidateRules([]domain.InstanceRule{r}); err != nil {
+	if err := evaluators.New().ValidateRules([]domain.InstanceRule{r}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -186,7 +187,7 @@ func TestLoad_DeployHandoffExample(t *testing.T) {
 	if sdlc.Key != "example-sdlc" || len(sdlc.Rules) != 2 {
 		t.Fatalf("sdlc = %+v", sdlc)
 	}
-	if err := domain.ValidateRules(sdlc.Rules); err != nil {
+	if err := evaluators.New().ValidateRules(sdlc.Rules); err != nil {
 		t.Fatal(err)
 	}
 	rules := map[string]domain.InstanceRule{}

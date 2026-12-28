@@ -79,6 +79,7 @@ func checkClaim(q *flowv1.ClaimCeremonyRequest) error {
 
 // checkReceipt is the table of RecordCeremonyReceiptRequest, without the state.
 func checkReceipt(q *flowv1.RecordCeremonyReceiptRequest) error {
+	outcome := domain.CeremonyState(q.GetOutcome())
 	if !token.MatchString(q.GetIdempotencyKey()) {
 		return malformed("idempotency_key")
 	}
@@ -88,23 +89,23 @@ func checkReceipt(q *flowv1.RecordCeremonyReceiptRequest) error {
 	if !name(q.GetRequestId()) || !name(q.GetSubjectDigest()) || !name(q.GetRecipientId()) {
 		return malformed("request_id, subject_digest or recipient_id")
 	}
-	if (q.GetInstalledRevision() != "") != (q.GetOutcome() == ready) {
+	if (q.GetInstalledRevision() != "") != (outcome == ready) {
 		return malformed("installed_revision")
 	}
-	var codes []flowv1.CeremonyErrorCode
-	switch q.GetOutcome() {
+	var codes []domain.CeremonyErrorCode
+	switch outcome {
 	case ready:
-		codes = []flowv1.CeremonyErrorCode{none}
+		codes = []domain.CeremonyErrorCode{none}
 	case unknown:
-		codes = []flowv1.CeremonyErrorCode{errUnknown}
+		codes = []domain.CeremonyErrorCode{errUnknown}
 	case failed:
-		if codes = []flowv1.CeremonyErrorCode{errUnready, errDelivery}; q.GetClaimId() == "" {
-			codes = []flowv1.CeremonyErrorCode{errPRF, errCancelled, errWrongKey, errBinding, errOrigin}
+		if codes = []domain.CeremonyErrorCode{errUnready, errDelivery}; q.GetClaimId() == "" {
+			codes = []domain.CeremonyErrorCode{errPRF, errCancelled, errWrongKey, errBinding, errOrigin}
 		}
 	default:
 		return malformed("outcome")
 	}
-	if !slices.Contains(codes, q.GetErrorCode()) {
+	if !slices.Contains(codes, domain.CeremonyErrorCode(q.GetErrorCode())) {
 		return malformed("error_code")
 	}
 	return nil

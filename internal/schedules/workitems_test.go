@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -41,8 +42,8 @@ func newItemEnv(t *testing.T, cfg schedules.Config, tw *domain.StepTimedWake) *i
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	e := &env{store: store, now: time.Now().UTC().Truncate(time.Second)}
-	wf := workflow.New(store, nil)
-	cfg.Store, cfg.Now, cfg.Items = store, e.clock, items{Store: store, svc: wf}
+	wf := workflow.New(store, nil, evaluators.New())
+	cfg.Store, cfg.Now, cfg.Evaluators, cfg.Items = store, e.clock, evaluators.New(), items{Store: store, svc: wf}
 	e.svc = schedules.New(cfg)
 	t.Cleanup(e.svc.WaitDeliveries)
 

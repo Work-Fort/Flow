@@ -13,13 +13,13 @@ import (
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/charmbracelet/log"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/publication"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -169,7 +169,7 @@ func (a publicationAPI) getPublicationPolicy(w http.ResponseWriter, r *http.Requ
 		writeProvisioningErr(w, err)
 		return
 	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.PublicationPolicyToProto(p))
 }
 
 func (a publicationAPI) setPublicationPolicy(w http.ResponseWriter, r *http.Request) {
@@ -187,17 +187,17 @@ func (a publicationAPI) setPublicationPolicy(w http.ResponseWriter, r *http.Requ
 		writeProvisioningErr(w, err)
 		return
 	}
-	next := &flowv1.PublicationPolicy{ApprovalMode: req.ApprovalMode, Target: req.Target,
-		PublishGrantId: req.PublishGrantId, PublishGrantRevision: req.PublishGrantRevision}
+	next := &domain.PublicationPolicy{ApprovalMode: domain.PublicationApprovalMode(req.ApprovalMode), Target: wiremap.PublicationTargetFromProto(req.Target),
+		PublishGrantID: req.PublishGrantId, PublishGrantRevision: req.PublishGrantRevision}
 	if req.ApprovalMode == flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED {
-		next.ConsentedByIssuer, next.ConsentedBySubject, next.ConsentedAt = person.Issuer, person.Subject, timestamppb.Now()
+		next.ConsentedByIssuer, next.ConsentedBySubject, next.ConsentedAt = person.Issuer, person.Subject, time.Now().UTC()
 	}
 	p, err := a.store.SetPublicationPolicy(r.Context(), id, req.GetExpectedRevision(), next)
 	if err != nil {
 		writeProvisioningErr(w, err)
 		return
 	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.PublicationPolicyToProto(p))
 }
 
 // checkPublicationPolicy checks what doesn't depend on the stored policies.
@@ -252,7 +252,7 @@ func (a publicationAPI) revoke(w http.ResponseWriter, r *http.Request) {
 		writeProvisioningErr(w, err)
 		return
 	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.PublicationPolicyToProto(p))
 }
 
 func (a publicationAPI) getMergePolicy(w http.ResponseWriter, r *http.Request) {
@@ -266,10 +266,7 @@ func (a publicationAPI) getMergePolicy(w http.ResponseWriter, r *http.Request) {
 		writeProvisioningErr(w, err)
 		return
 	}
-	if p == nil {
-		p = &flowv1.InstanceMergePolicy{}
-	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.InstanceMergePolicyToProto(p))
 }
 
 func (a publicationAPI) setMergePolicy(w http.ResponseWriter, r *http.Request) {
@@ -293,12 +290,12 @@ func (a publicationAPI) setMergePolicy(w http.ResponseWriter, r *http.Request) {
 		writeProvisioningErr(w, provisioning.Errorf(codeInvalidContext, "expected_revision is required"))
 		return
 	}
-	p, err := a.store.SetMergePolicy(r.Context(), id, req.GetExpectedRevision(), req.MergePolicy)
+	p, err := a.store.SetMergePolicy(r.Context(), id, req.GetExpectedRevision(), domain.MergePolicy(req.MergePolicy))
 	if err != nil {
 		writeProvisioningErr(w, err)
 		return
 	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.InstanceMergePolicyToProto(p))
 }
 
 func (a publicationAPI) getItem(w http.ResponseWriter, r *http.Request) {
@@ -313,13 +310,13 @@ func (a publicationAPI) getItem(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _, err := a.store.GetItemPublication(ctx, id)
 	if errors.Is(err, domain.ErrNotFound) {
-		p, err = &flowv1.WorkItemPublication{WorkItemId: id, State: flowv1.PublicationState_PUBLICATION_STATE_WAITING_FOR_APPROVAL}, nil
+		p, err = &domain.WorkItemPublication{WorkItemID: id, State: domain.PublicationStateWaitingForApproval}, nil
 	}
 	if err != nil {
 		writeProvisioningErr(w, err)
 		return
 	}
-	writeProvisioning(w, http.StatusOK, p)
+	writeProvisioning(w, http.StatusOK, wiremap.WorkItemPublicationToProto(p))
 }
 
 // publicationInterval is how often pending revocations are repeated.

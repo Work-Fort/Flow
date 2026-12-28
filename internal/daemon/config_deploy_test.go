@@ -12,6 +12,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
@@ -52,7 +53,7 @@ func newConfigDeployFixture(t *testing.T, withPolicy bool) *configDeployFixture 
 			t.Fatal(err)
 		}
 	}
-	cfg := ServerConfig{Store: store, Health: NewHealthService()}
+	cfg := ServerConfig{Evaluators: evaluators.New(), Store: store, Health: NewHealthService()}
 	if withPolicy {
 		cfg.Policy = mgr
 	}

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-package domain
+package domain_test
 
 import (
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	. "github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func TestRuleTemplate(t *testing.T) {
@@ -43,25 +46,25 @@ func TestRuleTemplate(t *testing.T) {
 func TestRuleFilter(t *testing.T) {
 	r := &InstanceRule{Key: "r", On: TriggerReleaseReady, Vars: map[string]string{"tag_pattern": "v*"},
 		When: `tag.glob(tag_pattern) && !event.backfill && vars.tag_pattern == "v*" && item.fields.kind == "x"`}
-	if err := ValidateRuleFilter(r); err != nil {
+	if err := evaluators.New().ValidateRuleFilter(r); err != nil {
 		t.Fatal(err)
 	}
 	scope := func(tag string) map[string]any {
 		return map[string]any{"tag": tag, "event": map[string]any{"backfill": false}, "vars": map[string]any{"tag_pattern": "v*"},
 			"tag_pattern": "v*", "item": map[string]any{"fields": map[string]any{"kind": "x"}}}
 	}
-	if ok, err := EvaluateRuleFilter(r, scope("v1.0.0")); err != nil || !ok {
+	if ok, err := evaluators.New().EvaluateRuleFilter(r, scope("v1.0.0")); err != nil || !ok {
 		t.Errorf("v1.0.0 = %v, %v", ok, err)
 	}
-	if ok, err := EvaluateRuleFilter(r, scope("client/v1")); err != nil || ok {
+	if ok, err := evaluators.New().EvaluateRuleFilter(r, scope("client/v1")); err != nil || ok {
 		t.Errorf("client/v1 = %v, %v", ok, err)
 	}
 	// Event fields missing from the scope are empty strings.
-	if ok, err := EvaluateRuleFilter(&InstanceRule{When: `branch == ""`}, nil); err != nil || !ok {
+	if ok, err := evaluators.New().EvaluateRuleFilter(&InstanceRule{When: `branch == ""`}, nil); err != nil || !ok {
 		t.Errorf("missing field = %v, %v", ok, err)
 	}
 	for _, bad := range []string{`tag ==`, `"text"`, `unknown_var == 1`} {
-		if err := ValidateRuleFilter(&InstanceRule{When: bad}); !errors.Is(err, ErrValidation) {
+		if err := evaluators.New().ValidateRuleFilter(&InstanceRule{When: bad}); !errors.Is(err, ErrValidation) {
 			t.Errorf("when %q = %v", bad, err)
 		}
 	}
@@ -70,7 +73,7 @@ func TestRuleFilter(t *testing.T) {
 func TestValidateRules(t *testing.T) {
 	create := RuleAction{CreateItem: &RuleCreateItem{Title: "x"}}
 	ok := InstanceRule{Key: "ok", On: TriggerItemCreated, Do: []RuleAction{create, {Link: &RuleLink{}}, {Transition: &RuleTransition{Item: "created", Transition: "start"}}}}
-	if err := ValidateRules([]InstanceRule{ok, {Key: "cron", On: TriggerSchedule, Schedule: "*/5 * * * *", Do: []RuleAction{create}}}); err != nil {
+	if err := evaluators.New().ValidateRules([]InstanceRule{ok, {Key: "cron", On: TriggerSchedule, Schedule: "*/5 * * * *", Do: []RuleAction{create}}}); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]InstanceRule{
@@ -90,11 +93,11 @@ func TestValidateRules(t *testing.T) {
 		"bad instance key":  {Key: "r", On: TriggerItemCreated, Do: []RuleAction{{CreateItem: &RuleCreateItem{Title: "x", Instance: "No Way"}}}},
 	}
 	for name, r := range cases {
-		if err := ValidateRules([]InstanceRule{r}); !errors.Is(err, ErrValidation) {
+		if err := evaluators.New().ValidateRules([]InstanceRule{r}); !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: %v, want a validation error", name, err)
 		}
 	}
-	if err := ValidateRules([]InstanceRule{ok, ok}); err == nil || !strings.Contains(err.Error(), "twice") {
+	if err := evaluators.New().ValidateRules([]InstanceRule{ok, ok}); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("duplicate keys: %v", err)
 	}
 }
@@ -126,7 +129,7 @@ func TestValidateWakeRules(t *testing.T) {
 		{Key: "off", Disabled: true},
 		{Key: "off_full", Disabled: true, On: TriggerItemCreated, Do: post},
 	}
-	if err := ValidateRules(good); err != nil {
+	if err := evaluators.New().ValidateRules(good); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]InstanceRule{
@@ -143,7 +146,7 @@ func TestValidateWakeRules(t *testing.T) {
 		"restart and post both": {Key: "r", On: TriggerItemStale, After: "1h", Do: []RuleAction{{RestartWorker: &RuleRestartWorker{}, Post: &RulePost{Text: "x"}}}},
 	}
 	for name, r := range cases {
-		if err := ValidateRules([]InstanceRule{r}); !errors.Is(err, ErrValidation) {
+		if err := evaluators.New().ValidateRules([]InstanceRule{r}); !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: %v, want a validation error", name, err)
 		}
 	}

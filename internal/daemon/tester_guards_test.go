@@ -14,6 +14,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/media"
@@ -127,9 +128,10 @@ func TestExternalCallersCannotCopySharkfinAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux, _, _, _, _, err := buildMux(ServerConfig{
-		Store: e.store, Health: NewHealthService(),
+		Evaluators: evaluators.New(),
+		Store:      e.store, Health: NewHealthService(),
 		Policy:   mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["work_item:write", "work_item:read"]}]}`),
-		Sharkfin: sharkfininfra.Config{BaseURL: newTestServer(t, e.sf), APIKey: "sfk_test"},
+		Sharkfin: sharkfininfra.New(newTestServer(t, e.sf), "sfk_test"),
 		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
 	})
 	if err != nil {
@@ -333,7 +335,7 @@ func TestExternalCallersCannotChangeSchedules(t *testing.T) {
 	if err := e.store.CreateSchedule(context.Background(), &domain.Schedule{ID: "sch_old", Name: "old", AgentID: "x-tester", Interval: 3600e9}); err != nil {
 		t.Fatal(err)
 	}
-	mux, _, _, _, _, err := buildMux(ServerConfig{Store: e.store, Health: NewHealthService(),
+	mux, _, _, _, _, err := buildMux(ServerConfig{Evaluators: evaluators.New(), Store: e.store, Health: NewHealthService(),
 		Policy: mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["schedule:write", "schedule:read"]}]}`)})
 	if err != nil {
 		t.Fatal(err)

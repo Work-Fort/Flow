@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -98,7 +99,7 @@ func seedUnanimousGate(t *testing.T) unanimousGateFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return unanimousGateFixture{
-		Store: store, Svc: workflow.New(store, nil),
+		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
 		TemplateID: tplID, StepA: stepA, GateStep: gateStep, StepC: stepC,
 		InstanceID: instID,
 	}
@@ -223,7 +224,7 @@ func TestAutoAdvance_WrongBranch_RejectionTransitionFirst(t *testing.T) {
 			},
 		}
 		instID := seedInstance(t, store, tmpl)
-		svc := workflow.New(store, nil)
+		svc := workflow.New(store, nil, evaluators.New())
 
 		item := createItem(t, store, instID, gateStep)
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
@@ -273,7 +274,7 @@ func TestAutoAdvance_WrongBranch_RejectionTransitionFirst(t *testing.T) {
 			},
 		}
 		instID := seedInstance(t, store, tmpl)
-		svc := workflow.New(store, nil)
+		svc := workflow.New(store, nil, evaluators.New())
 
 		item := createItem(t, store, instID, gateStep)
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{

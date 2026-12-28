@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 func postAction(text string) []domain.RuleAction {
@@ -328,7 +329,7 @@ func TestWake_RestartWorkerAtMostOncePerStep(t *testing.T) {
 func TestWake_PresetsOfDualForgeInstances(t *testing.T) {
 	inst := &domain.WorkflowInstance{ID: "ins_1", Key: "flow", TemplateID: BuiltinDualForgeSDLCTemplateID}
 	presets := wakePresets(inst)
-	if err := domain.ValidateRules(presets); err != nil {
+	if err := evaluators.New().ValidateRules(presets); err != nil {
 		t.Fatalf("presets don't validate: %v", err)
 	}
 	keys := func(trigger string) []string {
@@ -345,7 +346,7 @@ func TestWake_PresetsOfDualForgeInstances(t *testing.T) {
 		{Key: PresetStaleGate, Disabled: true},
 		{Key: PresetIdleBacklog, On: domain.TriggerInstanceIdle, Do: postAction("mine")},
 	}
-	if err := domain.ValidateRules(inst.Rules); err != nil {
+	if err := evaluators.New().ValidateRules(inst.Rules); err != nil {
 		t.Fatal(err)
 	}
 	if got := keys(domain.TriggerItemStale); !slices.Equal(got, []string{PresetWorkerExited}) {
@@ -374,7 +375,7 @@ func TestWake_PresetStaleGateFilter(t *testing.T) {
 		{"local_review", "", true}, {"publish_gate", "", true}, {"github_pr_open", "passed", true},
 		{"github_pr_open", "failed", false}, {"github_pr_open", "", false}, {"in_progress", "", false},
 	} {
-		ok, err := domain.EvaluateRuleFilter(&gate, map[string]any{"reason": "step", "step": c.step, "ci": c.ci})
+		ok, err := evaluators.New().EvaluateRuleFilter(&gate, map[string]any{"reason": "step", "step": c.step, "ci": c.ci})
 		if err != nil || ok != c.want {
 			t.Errorf("%s ci=%q: %v, %v; want %v", c.step, c.ci, ok, err, c.want)
 		}

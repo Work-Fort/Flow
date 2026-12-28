@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // unblockFixture has an instance with a given runtime config and a launcher
@@ -337,7 +338,7 @@ func TestUnblocked_Post(t *testing.T) {
 }
 
 func TestAutoStartMode_Config(t *testing.T) {
-	svc := New(nil, nil)
+	svc := New(nil, nil, evaluators.New())
 	for cfg, want := range map[string]autoStartMode{
 		`{}`: autoStartOff, `{"auto_start":null}`: autoStartOff, `{"auto_start":false}`: autoStartOff,
 		`{"auto_start":true}`: autoStartAll, `{"auto_start":"unblocked"}`: autoStartUnblocked,

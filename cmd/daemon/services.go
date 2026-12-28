@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	pylonclient "github.com/Work-Fort/Pylon/client/go"
+	"github.com/charmbracelet/log"
+
+	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/infra/provisioncaller"
+	pyloninfra "github.com/Work-Fort/Flow/internal/infra/pylon"
+	sharkfininfra "github.com/Work-Fort/Flow/internal/infra/sharkfin"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
+	"github.com/Work-Fort/Flow/internal/provisioning"
+)
+
+// peers is how Flow reaches the services it works with. Hive and Sharkfin are
+// asked for at Pylon unless they are addressed directly (BaseURL is set).
+type peers struct {
+	serviceToken string
+
+	pylonURL string
+	// pylon has the credentials for reading the ceremony origins at pylonURL.
+	pylon svcclient.Config
+	// pylonHive and pylonSharkfin are the names of the services in Pylon.
+	pylonHive, pylonSharkfin string
+
+	hive     svcclient.Config
+	sharkfin sharkfininfra.Config
+	combine  svcclient.Config
+
+	// wakeViaPylon makes the Hive that Pylon finds the waker of agents.
+	wakeViaPylon bool
+}
+
+// connect sets the ports of cfg that the services implement. Only a broken
+// configuration of a directly addressed Hive is an error; otherwise a service
+// that can't be reached turns off what needs it.
+func (p peers) connect(cfg *flowDaemon.ServerConfig) error {
+	hive := p.hive
+	if hive.BaseURL != "" {
+		adapter, err := hiveinfra.NewWithConfig(hive)
+		if err != nil {
+			return fmt.Errorf("init hive identity: %w", err)
+		}
+		setHive(cfg, adapter)
+		dir, err := hiveinfra.NewDirectory(hive)
+		if err != nil {
+			return fmt.Errorf("init hive principal directory: %w", err)
+		}
+		cfg.Hive.Principals = dir
+		log.Info("hive identity enabled", "mtls", hive.ClientCert != "",
+			"token", hive.ClientCert == "" && hive.TokenFile == "" && strings.TrimSpace(hive.Token) != "",
+			"token_file", hive.ClientCert == "" && hive.TokenFile != "")
+	}
+	if p.sharkfin.BaseURL != "" {
+		cfg.Sharkfin = sharkfininfra.NewWithConfig(p.sharkfin)
+		log.Info("sharkfin chat enabled", "mtls", p.sharkfin.ClientCertFile != "", "api_key", p.sharkfin.APIKey != "")
+	}
+	if p.pylonURL != "" {
+		if found := p.discover(cfg); found.BaseURL != "" {
+			hive = found
+		}
+		p.setCeremonyOrigins(cfg)
+	}
+	if hive.BaseURL != "" {
+		setHiveReaders(cfg, hive)
+	}
+	cfg.Provisioning = provisioncaller.New(map[string]svcclient.Config{
+		provisioning.ServiceHive:    hive,
+		provisioning.ServiceCombine: p.combine,
+		provisioning.ServiceSharkfin: {
+			BaseURL: p.sharkfin.BaseURL, Token: p.sharkfin.APIKey,
+			ClientCert: p.sharkfin.ClientCertFile, ClientKey: p.sharkfin.ClientKeyFile, CACert: p.sharkfin.CACertFile,
+		},
+	})
+	return nil
+}
+
+// discover asks Pylon, once, for the services that aren't addressed directly.
+// It returns how to reach the Hive it found.
+func (p peers) discover(cfg *flowDaemon.ServerConfig) (hive svcclient.Config) {
+	if p.hive.BaseURL != "" && p.sharkfin.BaseURL != "" {
+		return hive
+	}
+	pylon := pylonclient.New(p.pylonURL, p.serviceToken)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if p.hive.BaseURL == "" {
+		if found, err := pylon.ServiceByName(ctx, p.pylonHive); err != nil {
+			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
+		} else {
+			hive = svcclient.Config{Name: "hive", BaseURL: found.BaseURL, Token: p.serviceToken}
+			setHive(cfg, hiveinfra.New(hive.BaseURL, hive.Token))
+			if dir, err := hiveinfra.NewDirectory(hive); err == nil {
+				cfg.Hive.Principals = dir
+			}
+			p.setWaker(cfg, hive)
+		}
+	}
+	if p.sharkfin.BaseURL == "" {
+		if found, err := pylon.ServiceByName(ctx, p.pylonSharkfin); err != nil {
+			log.Warn("sharkfin not found in Pylon, chat disabled", "err", err)
+			reportNoSharkfin(cfg.Health, err)
+		} else {
+			cfg.Sharkfin = sharkfininfra.New(found.BaseURL, p.serviceToken)
+		}
+	}
+	return hive
+}
+
+func setHive(cfg *flowDaemon.ServerConfig, a *hiveinfra.Adapter) {
+	cfg.Hive.Identity, cfg.Hive.Agents, cfg.Hive.Switches = a, a, a
+}
+
+// setWaker lets the Hive that Pylon found wake agents, or tell how the local
+// runtime starts them, when the flags name no other.
+func (p peers) setWaker(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
+	if cfg.AgentWaker != nil || hive.BaseURL == "" {
+		return
+	}
+	if cfg.LocalAgentWake && cfg.AgentWakeSpecs == nil {
+		if c, err := hiveinfra.NewWakeSpecClient(hive); err == nil {
+			cfg.AgentWakeSpecs = c
+		}
+	}
+	if p.wakeViaPylon {
+		if c, err := hiveinfra.NewWakeClient(hive); err != nil {
+			log.Warn("agents are not woken", "err", fmt.Errorf("hive wake client: %w", err))
+		} else {
+			cfg.AgentWaker = c
+		}
+	}
+}
+
+// setHiveReaders sets what Flow only reads from Hive. Without one of them, just
+// its feature is off.
+func setHiveReaders(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
+	if cfg.ModelIssues == nil {
+		if c, err := hiveinfra.NewModelIssueClient(hive); err != nil {
+			log.Warn("hive model issues disabled", "err", err)
+		} else {
+			cfg.ModelIssues = c
+		}
+	}
+	if c, err := hiveinfra.NewTeamClient(hive); err != nil {
+		log.Warn("hive team directory disabled", "err", err)
+	} else {
+		cfg.Hive.Teams = c
+	}
+	if c, err := hiveinfra.NewMemoryClient(hive); err != nil {
+		log.Warn("hive agent memory disabled", "err", err)
+	} else {
+		cfg.Hive.Memory = c
+	}
+}
+
+func (p peers) setCeremonyOrigins(cfg *flowDaemon.ServerConfig) {
+	pc := p.pylon
+	if pc.BaseURL = p.pylonURL; pc.ClientCert == "" && pc.Token == "" {
+		pc.Token = p.serviceToken
+	}
+	origins, err := pyloninfra.NewOrigins(pc)
+	if err != nil {
+		log.Error("hardware-key ceremonies are off: Pylon can't be addressed", "err", err)
+		return
+	}
+	cfg.CeremonyOrigins = origins
+}
+
+// reportNoSharkfin shows in the health why chat is off. Flow asks Pylon only
+// once. A Pylon that has no Sharkfin is a valid setup, one that fails is not.
+func reportNoSharkfin(health *flowDaemon.HealthService, err error) {
+	if health == nil {
+		return
+	}
+	res := flowDaemon.CheckResult{Severity: flowDaemon.SeverityOK, Message: "not registered in Pylon when Flow started; chat is off"}
+	if !errors.Is(err, pylonclient.ErrNotFound) {
+		res = flowDaemon.CheckResult{Severity: flowDaemon.SeverityWarning, Message: "Pylon did not answer when Flow started; chat is off until Flow restarts"}
+	}
+	health.RegisterBootCheck("sharkfin", func(context.Context) flowDaemon.CheckResult { return res })
+}

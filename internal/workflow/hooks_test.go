@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 func TestTransitionItem_FiresChatHook(t *testing.T) {
 	store := newTestStore(t)
 	chat := &stubChat{}
-	svc := workflow.New(store, nil).WithChat(chat)
+	svc := workflow.New(store, nil, evaluators.New()).WithChat(chat)
 
 	tmpl := &domain.WorkflowTemplate{
 		ID:   "tmpl_hook",
@@ -86,7 +87,7 @@ func TestTransitionItem_FiresChatHook(t *testing.T) {
 func TestTransitionItem_NilChat_NoNotification(t *testing.T) {
 	store := newTestStore(t)
 	// No chat provider — must not panic.
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	tmpl := &domain.WorkflowTemplate{
 		ID:   "tmpl_nilchat",

@@ -15,6 +15,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
@@ -125,7 +126,7 @@ func TestListBoards(t *testing.T) {
 	pol, err := policy.NewReloader(ctx, polPath, time.Minute)
 	must(err)
 	defer pol.Close()
-	srv, _ := NewServer(ServerConfig{Store: store, Policy: pol, Health: NewHealthService()})
+	srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Policy: pol, Health: NewHealthService()})
 
 	get := func(who, query string) []boardSummary {
 		t.Helper()

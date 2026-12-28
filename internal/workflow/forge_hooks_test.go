@@ -12,6 +12,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/combine"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	ghadapter "github.com/Work-Fort/Flow/internal/infra/github"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
@@ -49,7 +50,7 @@ func TestAccessRequest_NoSelfApprovalAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := New(store, nil)
+	svc := New(store, nil, evaluators.New())
 	if _, err := svc.TransitionItem(ctx, TransitionRequest{
 		WorkItemID: wi.ID, TransitionID: "trn_ar_submit", ActorAgentID: "agent-alice", ActorRoleID: "dev",
 	}); err != nil {
@@ -189,7 +190,7 @@ func TestDualForgeSDLC_PublishOpenPRIdempotencyAndSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := New(store, nil).WithForges(reg)
+	svc := New(store, nil, evaluators.New()).WithForges(reg)
 	afterApprove, err := svc.ApproveItem(ctx, ApproveRequest{WorkItemID: wi.ID, AgentID: "reviewer", Comment: "ship"})
 	if err != nil {
 		t.Fatalf("ApproveItem: %v", err)

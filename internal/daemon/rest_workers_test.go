@@ -17,6 +17,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
@@ -80,7 +81,7 @@ func newWorkersEnv(t *testing.T) *workersEnv {
 	}
 	t.Cleanup(pol.Close)
 
-	svc := workflow.New(store, nil).WithWorkers(drv, workflow.WorkerDefaults{Image: "img"})
+	svc := workflow.New(store, nil, evaluators.New()).WithWorkers(drv, workflow.WorkerDefaults{Image: "img"})
 	mux := http.NewServeMux()
 	registerWorkerRoutes(humago.New(mux, huma.DefaultConfig("test", "1")), svc, NewAuthzService(store, pol))
 	return &workersEnv{mux: mux, drv: drv, svc: svc}

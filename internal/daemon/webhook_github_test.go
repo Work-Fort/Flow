@@ -18,6 +18,7 @@ import (
 
 	daemon "github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -62,7 +63,7 @@ func TestGitHubWebhook_FailClosedAuthAndPRMergeCloseout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := workflow.New(store, nil)
+	svc := workflow.New(store, nil, evaluators.New())
 
 	// Empty secret -> fail closed 401.
 	hNoSecret := daemon.HandleGitHubWebhook(daemon.GitHubWebhookConfig{Store: store, Service: svc})
@@ -200,7 +201,7 @@ func TestGitHubWebhook_MergeFiresWakeRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat := &noticeChat{}
-	svc := workflow.New(store, nil).WithChat(chat)
+	svc := workflow.New(store, nil, evaluators.New()).WithChat(chat)
 	if err := svc.LinkItems(ctx, "wi_next", "wi_merged", domain.LinkTypeBlockedBy); err != nil {
 		t.Fatal(err)
 	}

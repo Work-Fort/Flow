@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -30,8 +28,8 @@ type PublicationChange struct {
 // ChangePublisher publishes approved changes under the publication policy of
 // their instance (package publication).
 type ChangePublisher interface {
-	Approve(ctx context.Context, actor ActionActor, c PublicationChange) (*flowv1.WorkItemPublication, error)
-	Publish(ctx context.Context, workItemID string) (*flowv1.WorkItemPublication, error)
+	Approve(ctx context.Context, actor ActionActor, c PublicationChange) (*domain.WorkItemPublication, error)
+	Publish(ctx context.Context, workItemID string) (*domain.WorkItemPublication, error)
 	// UpdateText changes the title and body of the open pull request.
 	UpdateText(ctx context.Context, actor ActionActor, workItemID, title, body string) error
 }
@@ -53,7 +51,7 @@ func (s *Service) hasPublicationPolicy(ctx context.Context, instanceID string) (
 		return false, err
 	}
 	m, err := s.store.GetMergePolicy(ctx, instanceID)
-	return p.GetRevision() > 0 || m != nil, err
+	return p.Revision > 0 || m != nil, err
 }
 
 // publishReviewed is the publish_branch and the open_pr hook of an instance
@@ -92,14 +90,16 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 		if err != nil {
 			return err
 		}
-		target = policy.GetTarget().GetUpstreamBaseRef()
+		target = policy.TargetOrEmpty().UpstreamBaseRef
 	}
 
 	p, _, err := s.store.GetItemPublication(ctx, item.ID)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrNotFound) {
+		p = &domain.WorkItemPublication{WorkItemID: item.ID}
+	} else if err != nil {
 		return err
 	}
-	if p.GetState() == flowv1.PublicationState_PUBLICATION_STATE_UNKNOWN_OUTCOME {
+	if p.State == domain.PublicationStateUnknownOutcome {
 		if p, err = s.changes.Publish(ctx, item.ID); err != nil { // finds out what happened
 			return err
 		}
@@ -122,7 +122,7 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 		return err
 	}
 	if !published(p, head, target) {
-		return fmt.Errorf("publish %s: not finished: %s", branch, firstNonEmpty(p.GetDetail(), "try again"))
+		return fmt.Errorf("publish %s: not finished: %s", branch, firstNonEmpty(p.Detail, "try again"))
 	}
 	return nil
 }
@@ -134,11 +134,11 @@ func HandedInBranch(item *domain.WorkItem) string {
 
 // published reports whether head is pushed to branch and has an open pull
 // request, which the first commit of a default branch never has.
-func published(p *flowv1.WorkItemPublication, head, branch string) bool {
-	if p.GetPublishedSha() != head || p.GetApproval().GetHeadBranch() != branch {
+func published(p *domain.WorkItemPublication, head, branch string) bool {
+	if p.PublishedSHA != head || p.ApprovalOrEmpty().HeadBranch != branch {
 		return false
 	}
-	return p.GetApproval().GetCreateDefaultBranch() || p.GetState() == flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN && p.PrNumber != nil
+	return p.ApprovalOrEmpty().CreateDefaultBranch || p.State == domain.PublicationStatePROpen && p.PRNumber != nil
 }
 
 // updatePublished changes the text of a published pull request as actor, under
@@ -226,21 +226,21 @@ func (s *Service) reviewedCommit(ctx context.Context, inst *domain.WorkflowInsta
 }
 
 // savePublished records on the item what of p is already outside.
-func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, p *flowv1.WorkItemPublication, repo, branch string) error {
-	head := p.GetPublishedSha()
+func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, p *domain.WorkItemPublication, repo, branch string) error {
+	head := p.PublishedSHA
 	if head == "" {
 		return nil
 	}
-	upstreamBranch := p.GetApproval().GetHeadBranch()
+	upstreamBranch := p.ApprovalOrEmpty().HeadBranch
 	fields := decodeFieldsMap(item.Fields)
 	first := fields["published_commit"] != head
 	fields["combine_repo"], fields["combine_branch"] = repo, branch
 	fields["upstream_branch"], fields["published_commit"] = upstreamBranch, head
 	upstream := firstNonEmpty(stringField(item.Fields, "github_repo"), instanceConfig(inst, "github").Repo)
 	opened := false
-	if p.PrNumber != nil {
-		opened = fields["github_pr_url"] != p.GetPrUrl()
-		fields["github_pr_number"], fields["github_pr_url"] = p.GetPrNumber(), p.GetPrUrl()
+	if p.PRNumber != nil {
+		opened = fields["github_pr_url"] != p.PRURL
+		fields["github_pr_number"], fields["github_pr_url"] = *p.PRNumber, p.PRURL
 		fields["github_pr_state"], fields["github_pr_merged"], fields["github_pr_head_sha"] = "open", false, head
 		if upstream != "" {
 			fields["github_repo"] = upstream
@@ -253,9 +253,9 @@ func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstan
 		return fmt.Errorf("record approved commit: %w", err)
 	}
 	item.ApprovedCommit = head
-	if p.PrNumber != nil && upstream != "" && strings.EqualFold(p.GetProvider(), "github") {
+	if p.PRNumber != nil && upstream != "" && strings.EqualFold(p.Provider, "github") {
 		if err := s.store.UpsertExternalLink(ctx, &domain.ExternalLink{WorkItemID: item.ID, ServiceType: "pull_request", Adapter: "github",
-			ExternalID: fmt.Sprintf("%s#%d", upstream, p.GetPrNumber()), URL: p.GetPrUrl()}); err != nil {
+			ExternalID: fmt.Sprintf("%s#%d", upstream, *p.PRNumber), URL: p.PRURL}); err != nil {
 			return fmt.Errorf("link the pull request: %w", err)
 		}
 	}
@@ -265,7 +265,7 @@ func (s *Service) savePublished(ctx context.Context, inst *domain.WorkflowInstan
 	}
 	if opened {
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventForgePROpened, WorkflowID: item.InstanceID,
-			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "adapter": p.GetProvider(), "repo": upstream, "pr_number": p.GetPrNumber(), "url": p.GetPrUrl()})})
+			Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "adapter": p.Provider, "repo": upstream, "pr_number": *p.PRNumber, "url": p.PRURL})})
 	}
 	return nil
 }

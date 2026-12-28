@@ -24,6 +24,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -94,7 +95,8 @@ func TestProviderTest_OutlivesServerTimeouts(t *testing.T) {
 	tester := &slowTester{Driver: stub.New(), take: take, ended: make(chan error, 10)}
 	pem := writeTestCert(t)
 	main, mtls, _, err := NewServers(ServerConfig{
-		Store: store, Health: NewHealthService(), Workers: tester,
+		Evaluators: evaluators.New(),
+		Store:      store, Health: NewHealthService(), Workers: tester,
 		WorkerDefaults: workflow.WorkerDefaults{AgentProviders: &workflow.AgentProviderConfig{APIImage: "img"}},
 		MTLSConfig:     &flowauth.MTLSConfig{Addr: "127.0.0.1:0", CertFile: pem, KeyFile: pem, ClientCAFile: pem},
 	})

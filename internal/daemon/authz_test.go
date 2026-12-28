@@ -15,6 +15,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
@@ -64,9 +65,10 @@ func TestDaemon_PolicyAndScopedKeyAuthz(t *testing.T) {
 	defer rel.Close()
 
 	srv, _ := NewServer(ServerConfig{
-		Store:  store,
-		Policy: rel,
-		Health: NewHealthService(),
+		Evaluators: evaluators.New(),
+		Store:      store,
+		Policy:     rel,
+		Health:     NewHealthService(),
 	})
 
 	doReq := func(method, path, token string, body any) *httptest.ResponseRecorder {
@@ -165,7 +167,7 @@ func TestPolicyProjectNamedLikeAnID(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	srv, _ := NewServer(ServerConfig{Store: store, Policy: mgr, Health: NewHealthService()})
+	srv, _ := NewServer(ServerConfig{Evaluators: evaluators.New(), Store: store, Policy: mgr, Health: NewHealthService()})
 
 	tokens := map[string]string{}
 	// "own" holds a key scoped to the second project by its ID-like name.

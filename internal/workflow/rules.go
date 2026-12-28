@@ -201,7 +201,7 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 			continue
 		}
 		scope := s.ruleScope(ctx, inst, &r, ev)
-		ok, err := domain.EvaluateRuleFilter(&r, scope)
+		ok, err := s.evaluators.EvaluateRuleFilter(&r, scope)
 		if err != nil {
 			// Such as a field the item doesn't have; has() guards those.
 			log.Warn("rules: filter failed; rule not run", "instance", inst.ID, "rule", r.Key, "event", ev.ID, "err", err)
@@ -1017,7 +1017,7 @@ func (s *Service) FireRuleSchedules(ctx context.Context, from, to time.Time) {
 			if r.On != domain.TriggerSchedule || r.Disabled {
 				continue
 			}
-			sch, err := domain.ParseCron(r.Schedule)
+			sch, err := s.evaluators.ParseCron(r.Schedule)
 			if err != nil {
 				continue
 			}
@@ -1057,7 +1057,7 @@ func (s *Service) FireRuleSchedules(ctx context.Context, from, to time.Time) {
 // --- validation ---
 
 // CheckInstanceRules checks an instance's rules and accepts_items_from
-// before they are stored: the rules on their own (domain.ValidateRules), and
+// before they are stored: the rules on their own (domain.Evaluators.ValidateRules), and
 // that every other instance they create items in exists and lists inst in
 // its accepts_items_from. inst.Key must be the key the instance will have.
 func (s *Service) CheckInstanceRules(ctx context.Context, inst *domain.WorkflowInstance) error {
@@ -1071,7 +1071,7 @@ func (s *Service) CheckInstanceRules(ctx context.Context, inst *domain.WorkflowI
 		}
 		seen[k] = true
 	}
-	if err := domain.ValidateRules(inst.Rules); err != nil {
+	if err := s.evaluators.ValidateRules(inst.Rules); err != nil {
 		return err
 	}
 	for _, key := range domain.CreateTargets(inst.Rules) {

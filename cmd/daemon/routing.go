@@ -138,19 +138,6 @@ func configured(key string) bool {
 	return ok
 }
 
-// injectHive addresses Hive directly for identity, agent pool and agent
-// switches when --hive-url is set (overriding Pylon discovery of Hive).
-func injectHive(cfg *flowDaemon.ServerConfig, serviceToken string) error {
-	hiveCfg, err := serviceClientConfig("hive", serviceToken)
-	if err != nil {
-		return err
-	}
-	if hiveCfg.BaseURL != "" {
-		cfg.Hive = hiveCfg
-	}
-	return nil
-}
-
 // allotHubURLEnv is the worker env var Adjutant's allot-push post-turn hook
 // reads to report usage to Allot.
 const allotHubURLEnv = "ALLOT_HUB_URL"

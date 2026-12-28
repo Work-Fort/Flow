@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -113,7 +114,7 @@ func humanActionItem(t *testing.T, s domain.Store, instConfig, fields string) (*
 		t.Fatal(err)
 	}
 	chat := &recordingChat{}
-	return New(s, nil).WithChat(chat), chat, w
+	return New(s, nil, evaluators.New()).WithChat(chat), chat, w
 }
 
 func TestHumanAction_OutcomeNoticeMentionsRequester(t *testing.T) {
@@ -236,9 +237,9 @@ func TestApproveItem_ApproverRoleByCallerKind(t *testing.T) {
 			s := openHumanStore(t)
 			w := gateFixture(t, s, "", false)
 			id := &roleIdentity{roles: map[string][]string{"agent-r": {"reviewers"}, "agent-x": {"devs"}}, err: notFound}
-			svc := New(s, nil)
+			svc := New(s, nil, evaluators.New())
 			if tc.identity {
-				svc = New(s, id)
+				svc = New(s, id, evaluators.New())
 			}
 			req := tc.req
 			req.WorkItemID = w.ID
@@ -263,7 +264,7 @@ func TestApproveItem_ApproverRoleByCallerKind(t *testing.T) {
 func TestApproveItem_GuardSeesActorGroups(t *testing.T) {
 	s := openHumanStore(t)
 	w := gateFixture(t, s, `"leads" in actor.groups`, false)
-	svc := New(s, nil)
+	svc := New(s, nil, evaluators.New())
 	ctx := context.Background()
 	_, err := svc.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: "ann", AuthMethod: "oidc", Groups: []string{"reviewers"}})
 	if !errors.Is(err, domain.ErrGuardDenied) {
@@ -274,7 +275,7 @@ func TestApproveItem_GuardSeesActorGroups(t *testing.T) {
 		t.Fatalf("item = %+v, err = %v", got, err)
 	}
 	// A guard on actor.groups evaluates (to false) when no groups are known.
-	if err := domain.EvaluateGuard(`"x" in actor.groups`, domain.GuardContext{}); !errors.Is(err, domain.ErrGuardDenied) {
+	if err := evaluators.New().EvaluateGuard(`"x" in actor.groups`, domain.GuardContext{}); !errors.Is(err, domain.ErrGuardDenied) {
 		t.Errorf("nil groups: err = %v", err)
 	}
 }
@@ -295,7 +296,7 @@ func TestTransitionItem_GuardSeesCallerGroups(t *testing.T) {
 	if err := s.UpdateTemplate(ctx, tpl); err != nil {
 		t.Fatal(err)
 	}
-	svc := New(s, nil)
+	svc := New(s, nil, evaluators.New())
 	if _, err := svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_t", TransitionID: "submit", CallerGroups: []string{"dev"}}); !errors.Is(err, domain.ErrGuardDenied) {
 		t.Fatalf("err = %v, want guard denied", err)
 	}
@@ -347,9 +348,9 @@ func TestActionChecker_AwaitsApproval(t *testing.T) {
 			}
 			var svc *Service
 			if tc.identity {
-				svc = New(s, &roleIdentity{roles: map[string][]string{"agent-r": {"reviewers"}}})
+				svc = New(s, &roleIdentity{roles: map[string][]string{"agent-r": {"reviewers"}}}, evaluators.New())
 			} else {
-				svc = New(s, nil)
+				svc = New(s, nil, evaluators.New())
 			}
 			tpl, _ := s.GetTemplate(ctx, "tpl_g")
 			got, err := svc.NewActionChecker(tc.caller).AwaitsApproval(ctx, tpl, w)
@@ -373,7 +374,7 @@ func TestActionChecker_UnassignedGateWithoutRoleTargetsNobody(t *testing.T) {
 			gate = &tpl.Steps[i]
 		}
 	}
-	c := New(s, nil).NewActionChecker(ActionCaller{IDs: []string{"kaz"}, AuthMethod: "oidc", Groups: []string{"admins", "reviewers"}})
+	c := New(s, nil, evaluators.New()).NewActionChecker(ActionCaller{IDs: []string{"kaz"}, AuthMethod: "oidc", Groups: []string{"admins", "reviewers"}})
 	if c.TargetsCaller(ctx, gate, &domain.WorkItem{CurrentStepID: gate.ID}) {
 		t.Error("publish gate targets the caller")
 	}

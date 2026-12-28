@@ -6,10 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	combinev1 "github.com/Work-Fort/Proto/gen/go/workfort/combine/v1"
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
@@ -17,26 +14,26 @@ import (
 
 type fakeActions struct {
 	domain.WorkflowActions
-	merges []*combinev1.WorkflowMergeRequest
+	merges []*domain.WorkflowMergeRequest
 	err    error
 	// onRepo runs when the repository is read, which is before each merge.
 	onRepo func()
 }
 
-func (f *fakeActions) Repo(context.Context, string) (*combinev1.Repo, error) {
+func (f *fakeActions) Repo(context.Context, string) (*domain.CombineRepoRef, error) {
 	if f.onRepo != nil {
 		f.onRepo()
 	}
-	return &combinev1.Repo{Id: "102", MergePolicyRevision: 7}, nil
+	return &domain.CombineRepoRef{ID: "102", MergePolicyRevision: 7}, nil
 }
 
-func (f *fakeActions) Merge(_ context.Context, r *combinev1.WorkflowMergeRequest) (*combinev1.WorkflowMergeResponse, error) {
+func (f *fakeActions) Merge(_ context.Context, r *domain.WorkflowMergeRequest) (*domain.WorkflowMergeResult, error) {
 	f.merges = append(f.merges, r)
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &combinev1.WorkflowMergeResponse{MergeSha: "m3rg3d",
-		Operation: &combinev1.ForgeOperation{State: commonv1.ProvisioningStepState_PROVISIONING_STEP_STATE_SUCCEEDED}}, nil
+	return &domain.WorkflowMergeResult{MergeSHA: "m3rg3d",
+		Operation: domain.ForgeOperation{State: domain.ForgeOperationSucceeded}}, nil
 }
 
 var (
@@ -44,9 +41,9 @@ var (
 	leadActor   = &ActionActor{Issuer: "urn:workfort:hive:agents", Subject: "lead-1"}
 )
 
-func managedPolicy() *flowv1.PublicationPolicy {
-	return &flowv1.PublicationPolicy{PublishGrantId: "grant-1", PublishGrantRevision: 2,
-		Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-950", UpstreamBaseRef: "main"}}
+func managedPolicy() *domain.PublicationPolicy {
+	return &domain.PublicationPolicy{PublishGrantID: "grant-1", PublishGrantRevision: 2,
+		Target: &domain.PublicationTarget{Provider: "github", UpstreamRepoID: "gh-950", UpstreamBaseRef: "main"}}
 }
 
 // inProject puts the instance into a project that Hive knows, with these Leads,
@@ -83,11 +80,11 @@ func (f *commitFixture) mergeAs(actor *ActionActor, authorize func(context.Conte
 // Vectors merge-human-only-ceiling, merge-human-only-background-lead and
 // upstream-only-no-merge-or-trunk-push, on Flow's side.
 func TestMergePolicyIsACeiling(t *testing.T) {
-	const human, upstream, lead = commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY, commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY, commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES
+	const human, upstream, lead = domain.MergePolicyHumanOnly, domain.MergePolicyUpstreamOnly, domain.MergePolicyLeadApproves
 	allow := func(context.Context, string) error { return nil } // has forge:merge
 	for _, tc := range []struct {
 		name    string
-		policy  commonv1.MergePolicy
+		policy  domain.MergePolicy
 		actor   *ActionActor
 		allowed bool
 	}{
@@ -116,7 +113,7 @@ func TestMergePolicyIsACeiling(t *testing.T) {
 				if err != nil || len(f.forge.merged) != 0 || len(a.merges) != 1 {
 					t.Fatalf("err = %v, merged %v %v", err, f.forge.merged, a.merges)
 				}
-				if c := a.merges[0].Context; c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != tc.actor.Subject || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
+				if c := a.merges[0].Context; c.ActorIssuer != "urn:workfort:hive:agents" || c.ActorSubject != tc.actor.Subject || c.ActorKind != domain.ActingPrincipalAgent {
 					t.Errorf("merged as %v", c)
 				}
 				return
@@ -157,7 +154,7 @@ func TestMergeNeedsAVerifiedActor(t *testing.T) {
 			f.svc.WithWorkflowActions(a)
 			f.inProject(t, "lead-1")
 			id := f.item(t).InstanceID
-			if _, err := f.store.SetMergePolicy(t.Context(), id, 0, commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES); err != nil {
+			if _, err := f.store.SetMergePolicy(t.Context(), id, 0, domain.MergePolicyLeadApproves); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.store.SetPublicationPolicy(t.Context(), id, 0, managedPolicy()); err != nil {
@@ -167,7 +164,7 @@ func TestMergeNeedsAVerifiedActor(t *testing.T) {
 				t.Fatalf("err = %v, merges %v %v", err, a.merges, f.forge.merged)
 			}
 			for _, m := range a.merges {
-				if m.Context.ActorIssuer != leadActor.Issuer || m.Context.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_AGENT {
+				if m.Context.ActorIssuer != leadActor.Issuer || m.Context.ActorKind != domain.ActingPrincipalAgent {
 					t.Errorf("sent as %v", m.Context)
 				}
 			}
@@ -181,7 +178,7 @@ func TestMergeNeedsAVerifiedActor(t *testing.T) {
 // Vector merge-policy-is-no-grant, on Flow's side.
 func TestMergePolicyIsNoGrant(t *testing.T) {
 	f := newCommitFixture(t)
-	if _, err := f.store.SetMergePolicy(t.Context(), f.item(t).InstanceID, 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY); err != nil {
+	if _, err := f.store.SetMergePolicy(t.Context(), f.item(t).InstanceID, 0, domain.MergePolicyHumanOnly); err != nil {
 		t.Fatal(err)
 	}
 	err := f.mergeAs(personActor, func(_ context.Context, c string) error {
@@ -202,7 +199,7 @@ func TestMergePolicyChanges(t *testing.T) {
 	f, a := newCommitFixture(t), &fakeActions{}
 	f.svc.WithWorkflowActions(a)
 	id := f.item(t).InstanceID
-	for i, p := range []commonv1.MergePolicy{commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY} {
+	for i, p := range []domain.MergePolicy{domain.MergePolicyLeadApproves, domain.MergePolicyHumanOnly} {
 		if _, err := f.store.SetMergePolicy(t.Context(), id, int64(i), p); err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +215,7 @@ func TestPersonMergesThroughCombine(t *testing.T) {
 	f, a := newCommitFixture(t), &fakeActions{}
 	f.svc.WithWorkflowActions(a)
 	id := f.item(t).InstanceID
-	if _, err := f.store.SetMergePolicy(t.Context(), id, 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY); err != nil {
+	if _, err := f.store.SetMergePolicy(t.Context(), id, 0, domain.MergePolicyHumanOnly); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.mergeAs(personActor, nil); provisioning.CodeOf(err) != commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING || len(a.merges) != 0 {
@@ -240,9 +237,9 @@ func TestPersonMergesThroughCombine(t *testing.T) {
 	}
 	r := a.merges[1]
 	c := r.Context
-	if c.ActorSubject != "person-1" || c.ActorKind != commonv1.ActingPrincipalKind_ACTING_PRINCIPAL_KIND_HUMAN || c.PolicyRevision != 7 || c.WorkItemId != "wi_pr" ||
-		c.Target.Provider != "github" || c.Target.RepoId != "gh-950" || c.Target.ExpectedHeadSha != sha1Approved || c.Target.PrNumber == nil ||
-		r.RepoId != "102" || r.ForgeGrantId != "grant-1" || r.ExpectedGrantRevision != 2 {
+	if c.ActorSubject != "person-1" || c.ActorKind != domain.ActingPrincipalHuman || c.PolicyRevision != 7 || c.WorkItemID != "wi_pr" ||
+		c.Target.Provider != "github" || c.Target.RepoID != "gh-950" || c.Target.ExpectedHeadSHA != sha1Approved || c.Target.PRNumber == nil ||
+		r.RepoID != "102" || r.ForgeGrantID != "grant-1" || r.ExpectedGrantRevision != 2 {
 		t.Errorf("request = %v", r)
 	}
 }
@@ -260,13 +257,13 @@ func TestMergePolicyOfBranchPush(t *testing.T) {
 		}
 	}
 	check("main", nil, false) // no policy: as before
-	if _, err := f.store.SetMergePolicy(t.Context(), inst.ID, 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY); err != nil {
+	if _, err := f.store.SetMergePolicy(t.Context(), inst.ID, 0, domain.MergePolicyHumanOnly); err != nil {
 		t.Fatal(err)
 	}
 	check("refs/heads/main", leadActor, true)
 	check("main", personActor, false)
 	check("feat/x", nil, false)
-	if _, err := f.store.SetMergePolicy(t.Context(), inst.ID, 1, commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY); err != nil {
+	if _, err := f.store.SetMergePolicy(t.Context(), inst.ID, 1, domain.MergePolicyUpstreamOnly); err != nil {
 		t.Fatal(err)
 	}
 	check("feat/x", personActor, true)
@@ -275,11 +272,11 @@ func TestMergePolicyOfBranchPush(t *testing.T) {
 // Vectors upstream-event-duplicate and upstream-merge-squash-or-rebase.
 func TestFollowPublication(t *testing.T) {
 	f := newCommitFixture(t)
-	if err := f.store.PutItemPublication(t.Context(), &flowv1.WorkItemPublication{WorkItemId: "wi_pr", State: flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN,
-		Provider: "github", UpstreamRepoId: "gh-900", PrNumber: proto.Int64(42), PublishedSha: sha1Approved}, 0); err != nil {
+	if err := f.store.PutItemPublication(t.Context(), &domain.WorkItemPublication{WorkItemID: "wi_pr", State: domain.PublicationStatePROpen,
+		Provider: "github", UpstreamRepoID: "gh-900", PRNumber: new(int64(42)), PublishedSHA: sha1Approved}, 0); err != nil {
 		t.Fatal(err)
 	}
-	send := func(action, repoID string) (*flowv1.WorkItemPublication, int64) {
+	send := func(action, repoID string) (*domain.WorkItemPublication, int64) {
 		t.Helper()
 		if err := f.svc.followPublication(t.Context(), &domain.UpstreamEvent{Type: "pull_request", Action: action, Source: "github", UpstreamRepo: "renamed/orbit",
 			UpstreamRepoID: repoID, Number: 42, Branch: "another-name", MergeSHA: "3333333333333333333333333333333333333333"}); err != nil {
@@ -291,11 +288,11 @@ func TestFollowPublication(t *testing.T) {
 		}
 		return p, v
 	}
-	if p, _ := send("merged", "gh-other"); p.State != flowv1.PublicationState_PUBLICATION_STATE_PR_OPEN {
+	if p, _ := send("merged", "gh-other"); p.State != domain.PublicationStatePROpen {
 		t.Fatalf("another repository: %v", p)
 	}
 	p, v := send("merged", "gh-900")
-	if p.State != flowv1.PublicationState_PUBLICATION_STATE_MERGED || p.MergeSha != "3333333333333333333333333333333333333333" || p.PublishedSha != sha1Approved {
+	if p.State != domain.PublicationStateMerged || p.MergeSHA != "3333333333333333333333333333333333333333" || p.PublishedSHA != sha1Approved {
 		t.Fatalf("merged: %v", p)
 	}
 	for _, again := range []string{"merged", "closed"} {

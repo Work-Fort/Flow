@@ -18,6 +18,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -76,7 +77,7 @@ func newFlowPartFixture(t *testing.T, store domain.Store) *flowPartFixture {
 		{"project": "*", "principals": ["service-flow"], "capabilities": ["provisioning:delegate"]},
 		{"project": "*", "principals": ["service-all"], "capabilities": ["*"]}]}`)
 	f.authz = NewAuthzService(store, pol).WithTeamDirectory(f.dir).WithMainIssuer(testIssuer)
-	f.part = NewFlowPart(store, workflow.New(store, nil), f.authz)
+	f.part = NewFlowPart(store, workflow.New(store, nil, evaluators.New()), f.authz)
 	registerFlowPartRoutes(f.mux, store, f.authz, f.part)
 	return f
 }

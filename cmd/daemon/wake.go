@@ -30,47 +30,47 @@ func addWakeFlags(flags *pflag.FlagSet) {
 // injectWorkerRuntime: in local mode the container engine wakes agents, and
 // creates missing agent containers from their Hive wake specs; in
 // cluster mode Hive does, at --hive-url (with the --hive-* credentials) or
-// else where Pylon finds it.
-func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
+// else where Pylon finds it; viaPylon then tells that peers.connect has to add
+// the waker.
+func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) (viaPylon bool, err error) {
 	cfg.WakeController = viper.GetBool("wake-controller")
 	cfg.WakeCooldown = viper.GetDuration("wake-cooldown")
 	cfg.WakeMaxAge = viper.GetDuration("wake-max-age")
 	cfg.WakeMaxHold = viper.GetDuration("wake-max-hold")
 	if !cfg.WakeController {
-		return nil
+		return false, nil
 	}
 	if cfg.WakeCooldown < 0 {
-		return errors.New("--wake-cooldown must not be negative")
+		return false, errors.New("--wake-cooldown must not be negative")
 	}
 	if cfg.WakeMaxAge < 0 || cfg.WakeMaxHold < 0 {
-		return errors.New("--wake-max-age and --wake-max-hold must not be negative")
+		return false, errors.New("--wake-max-age and --wake-max-hold must not be negative")
 	}
 	if viperTrimmed("worker-runtime") == workerRuntimeLocal {
 		if _, ok := cfg.Workers.(domain.AgentRuntime); !ok {
 			log.Warn("wake controller: the local worker runtime cannot wake agents; disabled")
-			return nil
+			return false, nil
 		}
 		specs, err := localWakeSpecSource(serviceToken, stored)
 		if err != nil {
-			return err
+			return false, err
 		}
 		cfg.LocalAgentWake, cfg.AgentWakeSpecs = true, specs
-		return nil
+		return false, nil
 	}
 	hiveCfg, err := serviceClientConfig("hive", serviceToken)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if hiveCfg.BaseURL == "" {
-		cfg.WakeHiveFallback = true
-		return nil
+		return true, nil
 	}
 	wc, err := hiveinfra.NewWakeClient(hiveCfg)
 	if err != nil {
-		return fmt.Errorf("init hive wake client: %w", err)
+		return false, fmt.Errorf("init hive wake client: %w", err)
 	}
 	cfg.AgentWaker = wc
-	return nil
+	return false, nil
 }
 
 // localWakeSpecSource reads wake specs from the Hive at --hive-url (with the

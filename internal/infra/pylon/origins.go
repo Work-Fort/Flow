@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package pylon reads what Flow needs from Pylon beyond the addresses of
-// services, which daemon/server.go looks up with Pylon's own client.
+// services, which cmd/daemon/services.go looks up with Pylon's own client.
 package pylon
 
 import (

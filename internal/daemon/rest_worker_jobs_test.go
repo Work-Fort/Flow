@@ -21,6 +21,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -114,7 +115,7 @@ func newWorkerJobsServer(t *testing.T) (*http.ServeMux, *server.MCPServer) {
 	authz := NewAuthzService(store, pol)
 	reg := domain.NewForgeRegistry()
 	reg.Register(tipForge{})
-	svc := workflow.New(store, nil).WithNexus(jobNexus{}, "wh_1").WithForges(reg)
+	svc := workflow.New(store, nil, evaluators.New()).WithNexus(jobNexus{}, "wh_1").WithForges(reg)
 
 	mux := http.NewServeMux()
 	registerWorkerJobRoutes(humago.New(mux, huma.DefaultConfig("test", "1")), svc, authz)

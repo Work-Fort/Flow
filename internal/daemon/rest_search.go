@@ -256,9 +256,6 @@ type itemSearcher struct {
 }
 
 func newItemSearcher(store domain.Store, svc *workflow.Service, authz *AuthzService) *itemSearcher {
-	if svc == nil {
-		svc = workflow.New(store, nil)
-	}
 	return &itemSearcher{store: store, svc: svc, r: newRefResolver(store, authz)}
 }
 

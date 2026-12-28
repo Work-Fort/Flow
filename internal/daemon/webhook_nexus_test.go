@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/daemon"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -63,7 +64,7 @@ func nexusWebhookServerFor(t *testing.T, subs []daemon.NexusSubscription) (*http
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	cfg := daemon.NexusWebhookConfig{Store: store, Subscriptions: subs, Service: workflow.New(store, nil).WithNexus(idleNexus{})}
+	cfg := daemon.NexusWebhookConfig{Store: store, Subscriptions: subs, Service: workflow.New(store, nil, evaluators.New()).WithNexus(idleNexus{})}
 	srv := httptest.NewServer(daemon.HandleNexusWebhook(cfg))
 	t.Cleanup(srv.Close)
 	return srv, store

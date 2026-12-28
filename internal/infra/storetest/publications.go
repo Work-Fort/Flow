@@ -4,19 +4,18 @@ package storetest
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 )
 
-const leadReviewed = flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED
+const leadReviewed = domain.PublicationApprovalLeadReviewed
 
 // RunPublications runs the PublicationStore contract tests.
 func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
@@ -42,9 +41,9 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		denied  = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_MERGE_POLICY_DENIED
 		consent = commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_CONSENT_MISSING
 	)
-	withGrant := func(grant string) *flowv1.PublicationPolicy {
-		return &flowv1.PublicationPolicy{ApprovalMode: leadReviewed, PublishGrantId: grant, PublishGrantRevision: 2,
-			Target: &flowv1.PublicationTarget{Provider: "github", UpstreamRepoId: "gh-900"}}
+	withGrant := func(grant string) *domain.PublicationPolicy {
+		return &domain.PublicationPolicy{ApprovalMode: leadReviewed, PublishGrantID: grant, PublishGrantRevision: 2,
+			Target: &domain.PublicationTarget{Provider: "github", UpstreamRepoID: "gh-900"}}
 	}
 	revocation := func(key string, at time.Time) domain.PublicationRevocation {
 		return domain.PublicationRevocation{InstanceID: "ins_pub", IdempotencyKey: key, CombineKey: "c-" + key,
@@ -56,7 +55,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		s := setup(t)
 		p, err := s.GetPublicationPolicy(ctx, "ins_pub")
 		must(t, err)
-		if p.Revision != 0 || p.Target != nil || p.ApprovalMode != flowv1.PublicationApprovalMode_PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE {
+		if p.Revision != 0 || p.Target != nil || p.ApprovalMode != domain.PublicationApprovalHumanEachChange {
 			t.Fatalf("default = %v", p)
 		}
 		m, err := s.GetMergePolicy(ctx, "ins_pub")
@@ -64,7 +63,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		if m != nil {
 			t.Fatalf("merge policy without a row = %v", m)
 		}
-		_, err = s.SetMergePolicy(ctx, "ins_nope", 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY)
+		_, err = s.SetMergePolicy(ctx, "ins_nope", 0, domain.MergePolicyHumanOnly)
 		if !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("unknown instance: %v", err)
 		}
@@ -73,7 +72,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		errs := make([]error, 6)
 		for i := range errs {
 			wg.Go(func() {
-				_, errs[i] = s.SetMergePolicy(ctx, "ins_pub", 0, commonv1.MergePolicy_MERGE_POLICY_HUMAN_ONLY)
+				_, errs[i] = s.SetMergePolicy(ctx, "ins_pub", 0, domain.MergePolicyHumanOnly)
 			})
 		}
 		wg.Wait()
@@ -95,7 +94,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		wantCode(t, err, stale)
 		got, err := s.GetPublicationPolicy(ctx, "ins_pub")
 		must(t, err)
-		if !proto.Equal(got, p) {
+		if !reflect.DeepEqual(got, p) {
 			t.Fatalf("got %v, want %v", got, p)
 		}
 	})
@@ -103,14 +102,14 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 	t.Run("a fork needs upstream only", func(t *testing.T) {
 		s := setup(t)
 		fork := withGrant("g1")
-		fork.Target.ForkRepoId, fork.Target.ForkVerified = "gh-901", true
+		fork.Target.ForkRepoID, fork.Target.ForkVerified = "gh-901", true
 		_, err := s.SetPublicationPolicy(ctx, "ins_pub", 0, fork)
 		wantCode(t, err, denied)
-		_, err = s.SetMergePolicy(ctx, "ins_pub", 0, commonv1.MergePolicy_MERGE_POLICY_UPSTREAM_ONLY)
+		_, err = s.SetMergePolicy(ctx, "ins_pub", 0, domain.MergePolicyUpstreamOnly)
 		must(t, err)
 		_, err = s.SetPublicationPolicy(ctx, "ins_pub", 0, fork)
 		must(t, err)
-		_, err = s.SetMergePolicy(ctx, "ins_pub", 1, commonv1.MergePolicy_MERGE_POLICY_LEAD_APPROVES)
+		_, err = s.SetMergePolicy(ctx, "ins_pub", 1, domain.MergePolicyLeadApproves)
 		wantCode(t, err, denied)
 	})
 
@@ -121,7 +120,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		for range 2 { // the second is a replay
 			p, err := s.RevokePublicationConsent(ctx, revocation("k1", at))
 			must(t, err)
-			if p.Revision != 2 || p.ApprovalMode == leadReviewed || !p.ConsentRevokedAt.AsTime().Equal(at) || p.RevocationConfirmedAt != nil || p.PublishGrantId != "g1" {
+			if p.Revision != 2 || p.ApprovalMode == leadReviewed || !p.ConsentRevokedAt.Equal(at) || !p.RevocationConfirmedAt.IsZero() || p.PublishGrantID != "g1" {
 				t.Fatalf("revoked = %v", p)
 			}
 		}
@@ -132,7 +131,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		// A late replay doesn't touch the new consent.
 		p, err := s.RevokePublicationConsent(ctx, revocation("k1", at.Add(time.Hour)))
 		must(t, err)
-		if p.ApprovalMode != leadReviewed || p.ConsentRevokedAt != nil {
+		if p.ApprovalMode != leadReviewed || !p.ConsentRevokedAt.IsZero() {
 			t.Fatalf("replay revoked the new grant: %v", p)
 		}
 		pending, err := s.ListPendingRevocations(ctx)
@@ -153,7 +152,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		must(t, s.ConfirmRevocation(ctx, pending[0], at.Add(time.Minute)))
 		p, err = s.GetPublicationPolicy(ctx, "ins_pub")
 		must(t, err)
-		if p.RevocationConfirmedAt != nil || p.PublishGrantId != "g2" || p.Revision != 3 {
+		if !p.RevocationConfirmedAt.IsZero() || p.PublishGrantID != "g2" || p.Revision != 3 {
 			t.Fatalf("policy after the old grant was confirmed = %v", p)
 		}
 		if pending, err = s.ListPendingRevocations(ctx); err != nil || len(pending) != 0 {
@@ -172,7 +171,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		must(t, s.ConfirmRevocation(ctx, pending[0], at.Add(time.Minute)))
 		p, err := s.GetPublicationPolicy(ctx, "ins_pub")
 		must(t, err)
-		if p.Revision != 2 || !p.RevocationConfirmedAt.AsTime().Equal(at.Add(time.Minute)) {
+		if p.Revision != 2 || !p.RevocationConfirmedAt.Equal(at.Add(time.Minute)) {
 			t.Fatalf("confirmed = %v", p)
 		}
 	})
@@ -182,7 +181,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 		_, err := s.SetPublicationPolicy(ctx, "ins_pub", 0, withGrant("g1"))
 		must(t, err)
 		op := domain.PublicationOperation{ActionID: "act1", WorkItemID: "wi_p1", InstanceID: "ins_pub", Kind: domain.PublicationPush, Request: "{}"}
-		allow := func(p *flowv1.PublicationPolicy, m *flowv1.InstanceMergePolicy) error {
+		allow := func(p *domain.PublicationPolicy, m *domain.InstanceMergePolicy) error {
 			if p.Revision != 1 || m != nil {
 				t.Errorf("check saw %v, %v", p, m)
 			}
@@ -194,7 +193,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 			t.Fatalf("begin = %+v, %v", got, created)
 		}
 		refuse := errors.New("refused")
-		no := func(*flowv1.PublicationPolicy, *flowv1.InstanceMergePolicy) error { return refuse }
+		no := func(*domain.PublicationPolicy, *domain.InstanceMergePolicy) error { return refuse }
 		if _, created, err = s.BeginPublicationOperation(ctx, op, no); err != nil || created {
 			t.Fatalf("second begin: %v, %v", created, err)
 		}
@@ -221,21 +220,21 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 
 	t.Run("item publications", func(t *testing.T) {
 		s := setup(t)
-		p := &flowv1.WorkItemPublication{WorkItemId: "wi_p1", Provider: "github", UpstreamRepoId: "gh-900"}
-		q := &flowv1.WorkItemPublication{WorkItemId: "wi_p2", Provider: "github", UpstreamRepoId: "gh-900"}
+		p := &domain.WorkItemPublication{WorkItemID: "wi_p1", Provider: "github", UpstreamRepoID: "gh-900"}
+		q := &domain.WorkItemPublication{WorkItemID: "wi_p2", Provider: "github", UpstreamRepoID: "gh-900"}
 		must(t, s.PutItemPublication(ctx, p, 0))
 		must(t, s.PutItemPublication(ctx, q, 0)) // no number yet: no conflict
 		if err := s.PutItemPublication(ctx, p, 0); !errors.Is(err, domain.ErrStaleWrite) {
 			t.Fatalf("second create: %v", err)
 		}
-		p.PrNumber = proto.Int64(42)
+		p.PRNumber = new(int64(42))
 		must(t, s.PutItemPublication(ctx, p, 1))
 		if err := s.PutItemPublication(ctx, p, 1); !errors.Is(err, domain.ErrStaleWrite) {
 			t.Fatalf("stale write: %v", err)
 		}
 		got, version, err := s.FindItemPublication(ctx, "github", "gh-900", 42)
 		must(t, err)
-		if version != 2 || !proto.Equal(got, p) {
+		if version != 2 || !reflect.DeepEqual(got, p) {
 			t.Fatalf("found %v at %d", got, version)
 		}
 		for _, k := range []struct {
@@ -246,7 +245,7 @@ func RunPublications(t *testing.T, open func(t *testing.T) domain.Store) {
 				t.Fatalf("%+v: %v", k, err)
 			}
 		}
-		q.PrNumber = proto.Int64(42)
+		q.PRNumber = new(int64(42))
 		if err := s.PutItemPublication(ctx, q, 1); err == nil {
 			t.Fatal("two items have the same pull request")
 		}

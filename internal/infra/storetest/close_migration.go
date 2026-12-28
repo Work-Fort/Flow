@@ -15,6 +15,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -119,7 +120,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	if err := again.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_closed", InstanceID: "ins", Title: "x", CurrentStepID: "stp_df_publish_gate"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflow.New(again, nil).TransitionItem(ctx, workflow.TransitionRequest{
+	if _, err := workflow.New(again, nil, evaluators.New()).TransitionItem(ctx, workflow.TransitionRequest{
 		WorkItemID: "wi_closed", TransitionID: "trn_df_gate_close", ActorAgentID: "lead", CallerIDs: []string{"lead"}, Reason: "Superseded",
 	}); err != nil {
 		t.Fatal(err)
@@ -183,7 +184,7 @@ func approveGatePublishes(t *testing.T, s domain.Store, itemID string) {
 	reg := domain.NewForgeRegistry()
 	reg.Register(combine)
 	reg.Register(github)
-	w, err := workflow.New(s, nil).WithForges(reg).ApproveItem(ctx, workflow.ApproveRequest{WorkItemID: itemID, AgentID: "lead"})
+	w, err := workflow.New(s, nil, evaluators.New()).WithForges(reg).ApproveItem(ctx, workflow.ApproveRequest{WorkItemID: itemID, AgentID: "lead"})
 	if err != nil {
 		t.Fatal(err)
 	}

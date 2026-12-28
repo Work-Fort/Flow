@@ -21,6 +21,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/schedules"
@@ -58,7 +59,7 @@ func newSchedulesEnv(t *testing.T) *schedulesEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pol.Close)
-	svc := schedules.New(schedules.Config{Store: store, Items: scheduleWorkItems{Store: store}})
+	svc := schedules.New(schedules.Config{Evaluators: evaluators.New(), Store: store, Items: scheduleWorkItems{Store: store}})
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1"))
 	registerScheduleRoutes(api, mux, svc, NewAuthzService(store, pol), 50*time.Millisecond)

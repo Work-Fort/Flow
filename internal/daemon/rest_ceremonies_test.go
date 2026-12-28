@@ -30,7 +30,9 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/wiremap"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -111,12 +113,16 @@ func newCeremonyEnv(t *testing.T, approvers int) *ceremonyEnv {
 			t.Fatal(err)
 		}
 	}
-	e.svc = workflow.New(store, nil).WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
+	e.svc = workflow.New(store, nil, evaluators.New()).WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
 	dir := fixedDirectory{list: []domain.Principal{{Kind: "user", Principal: cerPerson, Enabled: true}, {Kind: "user", Principal: "248289761002", Enabled: true},
 		{Kind: "user", Principal: "248289761003", Enabled: true}, {Kind: "agent", Principal: "agt-1", Enabled: true}}}
 	e.cer = ceremony.New(ceremony.Config{Store: store, Origins: e, Principals: dir, Issuer: cerIssuer, FortID: "fort-1", Advance: e.svc.AdvanceCeremonyGate,
 		Now: func() time.Time { e.mu.Lock(); defer e.mu.Unlock(); return e.now }, NewID: func() string { return e.nextID },
-		Publish: func(r *flowv1.CeremonyRequest) { e.mu.Lock(); defer e.mu.Unlock(); e.frames = append(e.frames, r) }})
+		Publish: func(r *domain.CeremonyRequest) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.frames = append(e.frames, wiremap.CeremonyToProto(r))
+		}})
 	e.authz = NewAuthzService(store, mustPolicy(t, `{"flow": [
 		{"project": "*", "principals": ["248289761001", "248289761002", "248289761003"], "capabilities": ["ceremony:request", "work_item:read"]},
 		{"project": "*", "principals": ["248289761002"], "capabilities": ["ceremony:link"]},
@@ -388,10 +394,11 @@ func TestCeremonySubjectDigests(t *testing.T) {
 		if err := protojson.Unmarshal(d.Binding, b); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(domain.CeremonyCanonical(b)); got != d.Canonical {
+		bound := wiremap.CeremonyBindingFromProto(b)
+		if got := string(domain.CeremonyCanonical(&bound)); got != d.Canonical {
 			t.Errorf("%s: canonical %q, want %q", d.ID, got, d.Canonical)
 		}
-		if got := domain.CeremonyDigest(b); got != d.Digest {
+		if got := domain.CeremonyDigest(&bound); got != d.Digest {
 			t.Errorf("%s: digest %s, want %s", d.ID, got, d.Digest)
 		}
 	}
@@ -621,7 +628,7 @@ func TestCeremonyKeepsNoCallerText(t *testing.T) {
 	e.mustCall("service-delivery", "POST /v1/ceremonies/cer_1/claim", claimRequest(r, "clm-1"), 200)
 	e.mustCall("service-delivery", "POST /v1/ceremonies/cer_1/receipt", readyReceipt(r, "clm-1", "my-own-key"), 200)
 	rec, err := e.store.GetCeremony(t.Context(), "cer_1")
-	if err != nil || strings.Contains(rec.Request.String()+rec.ReceiptKey+rec.ReceiptBody, "my-own-key") {
+	if err != nil || strings.Contains(wiremap.CeremonyToProto(rec.Request).String()+rec.ReceiptKey+rec.ReceiptBody, "my-own-key") {
 		t.Errorf("stored %v, %v", rec, err)
 	}
 	var types []string

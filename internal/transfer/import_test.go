@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/transfer"
 )
@@ -43,12 +44,12 @@ func TestImportTemplateFromFile_DuplicateName(t *testing.T) {
 	tf := minimalTemplate("MyWorkflow")
 
 	// First import — should succeed.
-	if _, err := transfer.ImportTemplateFromFile(ctx, store, tf, nil); err != nil {
+	if _, err := transfer.ImportTemplateFromFile(ctx, store, evaluators.New(), tf, nil); err != nil {
 		t.Fatalf("first import: %v", err)
 	}
 
 	// Second import with same name — should fail.
-	_, err := transfer.ImportTemplateFromFile(ctx, store, tf, nil)
+	_, err := transfer.ImportTemplateFromFile(ctx, store, evaluators.New(), tf, nil)
 	if err == nil {
 		t.Fatal("want error for duplicate name, got nil")
 	}
@@ -82,7 +83,7 @@ func TestImportTemplateFromFile_InvalidGuard(t *testing.T) {
 		},
 	}
 
-	_, err := transfer.ImportTemplateFromFile(ctx, store, tf, nil)
+	_, err := transfer.ImportTemplateFromFile(ctx, store, evaluators.New(), tf, nil)
 	if err == nil {
 		t.Fatal("want error for invalid guard expression, got nil")
 	}
@@ -117,7 +118,7 @@ func TestImportTemplateFromFile_UnknownRejectionStep(t *testing.T) {
 		},
 	}
 
-	_, err := transfer.ImportTemplateFromFile(ctx, store, tf, nil)
+	_, err := transfer.ImportTemplateFromFile(ctx, store, evaluators.New(), tf, nil)
 	if err == nil {
 		t.Fatal("want error for unknown rejection step, got nil")
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // watchedLauncher is an inspectingLauncher whose runtime also takes
@@ -65,7 +66,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 }
 
 func (f *watchFixture) newWatchedService() *Service {
-	svc := New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.wl, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	svc := New(f.store, nil, evaluators.New()).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.wl, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	svc.workers.sync, svc.workers.lastLogSettle = true, time.Millisecond
 	svc.workers.now = func() time.Time { return f.now }
 	return svc

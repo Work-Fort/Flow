@@ -20,7 +20,9 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
@@ -249,11 +251,19 @@ func newCrossTeamServer(t *testing.T, main, tester *testIdP, hive *teamHive, edi
 		provider(flowauth.OIDCConfig{Issuer: tester.url, ClientID: "flow-testers", Namespace: &ns}),
 	)
 	must(err)
+	hiveCfg := svcclient.Config{Name: "hive", BaseURL: hive.url, Token: "test"}
+	adapter, err := hiveinfra.NewWithConfig(hiveCfg)
+	must(err)
+	dir, err := hiveinfra.NewDirectory(hiveCfg)
+	must(err)
+	teams, err := hiveinfra.NewTeamClient(hiveCfg)
+	must(err)
 	srv, _ := NewServer(ServerConfig{
-		Store: store, Policy: mgr, Health: NewHealthService(),
+		Evaluators: evaluators.New(),
+		Store:      store, Policy: mgr, Health: NewHealthService(),
 		OIDCValidator: validator, OIDCIssuer: main.url,
 		ExternalNamespaces: []flowauth.Namespace{ns}, ExternalIssuers: map[string]flowauth.Namespace{tester.url: ns},
-		Hive: svcclient.Config{Name: "hive", BaseURL: hive.url, Token: "test"},
+		Hive: Hive{Identity: adapter, Agents: adapter, Switches: adapter, Principals: dir, Teams: teams},
 	})
 	return &crossTeamServer{t: t, store: store, handler: srv.Handler}
 }
@@ -455,4 +465,14 @@ func TestHTTP_CrossTeamWorkItemAuthz(t *testing.T) {
 			s.wantUntouched("a")
 		})
 	})
+}
+
+func hiveTestStore(t *testing.T) domain.Store {
+	t.Helper()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
 }

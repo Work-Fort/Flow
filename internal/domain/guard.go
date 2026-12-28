@@ -4,8 +4,6 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
-
-	"github.com/google/cel-go/cel"
 )
 
 type GuardContext struct {
@@ -42,29 +40,18 @@ type GuardApproval struct {
 	Rejections int `json:"rejections"`
 }
 
-func celEnv() (*cel.Env, error) {
-	return cel.NewEnv(
-		cel.Variable("item", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("actor", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Variable("approval", cel.MapType(cel.StringType, cel.DynType)),
-	)
-}
+// guardEnv has the maps guards see: the fields of GuardContext.
+var guardEnv = ExpressionEnv{Variables: map[string]ExpressionType{
+	"item": ExpressionMap, "actor": ExpressionMap, "approval": ExpressionMap,
+}}
 
 // EvaluateGuard returns nil if expression is empty or evaluates true.
 // Returns ErrGuardDenied for false, ErrInvalidGuard for compile/eval errors.
-func EvaluateGuard(expression string, ctx GuardContext) error {
+func (e Evaluators) EvaluateGuard(expression string, ctx GuardContext) error {
 	if expression == "" {
 		return nil
 	}
-	env, err := celEnv()
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidGuard, err)
-	}
-	ast, issues := env.Compile(expression)
-	if issues != nil && issues.Err() != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidGuard, issues.Err())
-	}
-	prg, err := env.Program(ast)
+	guard, err := e.compileExpression(guardEnv, expression)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidGuard, err)
 	}
@@ -74,28 +61,23 @@ func EvaluateGuard(expression string, ctx GuardContext) error {
 	data, _ := json.Marshal(ctx)
 	var vars map[string]any
 	json.Unmarshal(data, &vars) //nolint:errcheck
-	out, _, err := prg.Eval(vars)
+	out, err := guard.Evaluate(vars)
 	if err != nil {
 		return fmt.Errorf("%w: eval: %v", ErrInvalidGuard, err)
 	}
-	if result, ok := out.Value().(bool); !ok || !result {
+	if result, ok := out.(bool); !ok || !result {
 		return ErrGuardDenied
 	}
 	return nil
 }
 
 // ValidateGuard compiles the expression and returns ErrInvalidGuard if it fails.
-func ValidateGuard(expression string) error {
+func (e Evaluators) ValidateGuard(expression string) error {
 	if expression == "" {
 		return nil
 	}
-	env, err := celEnv()
-	if err != nil {
+	if _, err := e.checkExpression(guardEnv, expression); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidGuard, err)
-	}
-	_, issues := env.Compile(expression)
-	if issues != nil && issues.Err() != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidGuard, issues.Err())
 	}
 	return nil
 }

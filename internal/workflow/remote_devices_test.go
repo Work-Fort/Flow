@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 type staticPrincipals []domain.Principal
@@ -61,7 +62,7 @@ func newDeviceFixture(t *testing.T, runtimeCfg, fields string, dir domain.Princi
 	t.Helper()
 	lf := newLivenessFixture(t, runtimeCfg, fields)
 	f := &deviceFixture{livenessFixture: lf, dl: &deviceLauncher{inspectingLauncher: lf.l, errs: errs}, clock: time.Now()}
-	f.svc = New(f.store, nil).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.dl, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
+	f.svc = New(f.store, nil, evaluators.New()).WithForges(f.forges).WithChat(f.chat).WithWorkers(f.dl, WorkerDefaults{Image: "img"}).WithWorkerLiveness(time.Second, 0)
 	if dir != nil {
 		f.svc.WithPrincipals(dir)
 	}

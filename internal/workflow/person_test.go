@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
 )
 
 // people is a principal directory; err, when set, is its answer.
@@ -45,7 +46,7 @@ func assign(t *testing.T, svc *Service, id, who string) {
 }
 
 func TestAssignedPerson(t *testing.T) {
-	svc := New(nil, nil).WithPrincipals(&people{})
+	svc := New(nil, nil, evaluators.New()).WithPrincipals(&people{})
 	for who, want := range map[string]string{"": "", "sub-kaz": "Kaz W", "KAZ": "Kaz W", "ag-dev": "", "flow-dev": "", "sub-twin": "twin"} {
 		if got, err := svc.assignedPerson(context.Background(), &domain.WorkItem{AssignedAgentID: who}); err != nil || got != want {
 			t.Errorf("%q: %q, %v, want %q", who, got, err, want)
@@ -63,8 +64,8 @@ func TestAssignedPerson(t *testing.T) {
 	}
 	unknown("not in the directory", svc, "nobody")
 	unknown("ambiguous name", svc, "twin")
-	unknown("hive down", New(nil, nil).WithPrincipals(&people{err: errors.New("down")}), "sub-kaz")
-	unknown("no directory", New(nil, nil), "sub-kaz")
+	unknown("hive down", New(nil, nil, evaluators.New()).WithPrincipals(&people{err: errors.New("down")}), "sub-kaz")
+	unknown("no directory", New(nil, nil, evaluators.New()), "sub-kaz")
 }
 
 // Auto start passes a person's item over with one notice and starts the next
