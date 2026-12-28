@@ -270,7 +270,7 @@ func (d *Driver) AccountSignedIn(ctx context.Context, image string, account doma
 	name := "workfort-account-check-" + strings.ToLower(rand.Text())
 	d.tests.Store(name, nil) // the sweep of provider tests removes leftovers
 	defer d.cleanUpTest(ctx, name, false)
-	body := d.baseBody(domain.WorkerSpec{}, image, nil, []mount{d.accountMount(&account)},
+	body := d.baseBody(domain.WorkerSpec{}, image, runtimeEnv(nil, accountRuntime(&account)), []mount{d.accountMount(&account)},
 		map[string]string{labelLocal: "1", labelProviderTest: name})
 	id, err := d.createContainer(ctx, name, body)
 	if err == nil {

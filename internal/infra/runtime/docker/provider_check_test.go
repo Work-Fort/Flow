@@ -19,7 +19,7 @@ import (
 
 func providerTestSpec() domain.WorkerSpec {
 	return domain.WorkerSpec{
-		Image: testImage, HostGateway: true, NetworkID: "custom",
+		Image: testImage, HostGateway: true, NetworkID: "custom", AgentProvider: "work",
 		Env: map[string]string{"ADJUTANT_PROVIDER": "openai-compatible", "ADJUTANT_PROXY_FILE": "/run/workfort/network/proxy.env"},
 		Secrets: []domain.WorkerSecret{
 			{Path: "/run/workfort/provider/api-key", Data: "sk-provider"},
@@ -75,7 +75,7 @@ func TestProviderTest_Container(t *testing.T) {
 	if !slices.Equal(c.body.Cmd, []string{"--check"}) || c.body.Image != testImage || c.status != "running" {
 		t.Errorf("cmd = %v, image = %s, status = %s", c.body.Cmd, c.body.Image, c.status)
 	}
-	if want := []string{"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_PROXY_FILE=/run/workfort/network/proxy.env"}; !slices.Equal(c.body.Env, want) {
+	if want := []string{"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_PROXY_FILE=/run/workfort/network/proxy.env", "ADJUTANT_RUNTIME=adjutant-native"}; !slices.Equal(c.body.Env, want) {
 		t.Errorf("env = %v", c.body.Env)
 	}
 	if want := map[string]string{labelLocal: "1", labelProviderTest: name}; !maps.Equal(c.body.Labels, want) {

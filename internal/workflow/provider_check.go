@@ -107,7 +107,7 @@ func (s *Service) providerTestSpec(ctx context.Context, p *domain.AgentProvider)
 		}
 	}
 	return s.withNetwork(ctx, domain.WorkerSpec{
-		Image: image, Env: env, Secrets: files,
+		Image: image, Env: env, Secrets: files, AgentProvider: p.Name,
 		NetworkID: d.NetworkID, HostGateway: true, WorkerSizing: d.WorkerSizing,
 		// Before anyone has signed in, the isolated subfolders' parents do not
 		// exist, and no worker runs that could share session records anyway.

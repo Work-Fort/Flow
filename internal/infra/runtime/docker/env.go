@@ -8,11 +8,23 @@ import (
 	"strings"
 )
 
-// workerEnv adds to a spec's environment where the worker's keys are, as paths
-// only, and how Sharkfin's and Git's own tools use them. Whatever the spec
-// already sets wins. There is one key per minter, so the variables match the
+// envRuntime tells Adjutant's unified image, which holds both runners, which one
+// to start. Images with a single runner ignore it.
+const envRuntime = "ADJUTANT_RUNTIME"
+
+// runtimeEnv returns a copy of env that names runtime (one of the runtime
+// constants), unless env already chooses one.
+func runtimeEnv(env map[string]string, runtime string) map[string]string {
+	out := map[string]string{envRuntime: "adjutant-" + runtime}
+	maps.Copy(out, env)
+	return out
+}
+
+// workerEnv adds to a spec's environment which runtime to start, where the
+// worker's keys are, as paths only, and how Sharkfin's and Git's own tools use
+// them. Whatever the spec already sets wins. There is one key per minter, so the variables match the
 // files that mintKeys delivers.
-func (d *Driver) workerEnv(spec map[string]string) map[string]string {
+func (d *Driver) workerEnv(spec map[string]string, runtime string) map[string]string {
 	env := map[string]string{}
 	for _, m := range d.cfg.Minters {
 		env[strings.ToUpper(m.Service())+"_TOKEN_FILE"] = keyPath(m.Service())
@@ -24,7 +36,7 @@ func (d *Driver) workerEnv(spec map[string]string) map[string]string {
 		env["SHARKFIN_DAEMON"] = u // the Sharkfin CLI's name for it
 	}
 	maps.Copy(env, spec)
-	return env
+	return runtimeEnv(env, runtime)
 }
 
 // gitCredentialEnv makes git sign in at combineURL, and nowhere else, with the

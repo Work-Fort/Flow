@@ -75,6 +75,9 @@ func TestProviderTest(t *testing.T) {
 	if !slices.Contains(first.Env, "ADJUTANT_NATIVE_MODEL=qwen") || !slices.Contains(second.Env, "ADJUTANT_NATIVE_MODEL=other") {
 		t.Errorf("env = %v and %v", first.Env, second.Env)
 	}
+	if !slices.Contains(first.Env, "ADJUTANT_RUNTIME=adjutant-native") {
+		t.Errorf("env = %v", first.Env)
+	}
 	for _, v := range first.Env {
 		if !strings.HasPrefix(v, "ADJUTANT_") || strings.Contains(v, key) {
 			t.Errorf("unexpected variable %s", v)

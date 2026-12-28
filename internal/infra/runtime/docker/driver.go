@@ -498,7 +498,7 @@ func (d *Driver) containerBody(spec domain.WorkerSpec, image, workspace string, 
 	if spec.Account != nil {
 		mounts = append(mounts, d.accountMount(spec.Account))
 	}
-	env := d.workerEnv(spec.Env)
+	env := d.workerEnv(spec.Env, workerRuntime(spec))
 	if spec.RunID != "" && spec.SignIn == nil && domain.TranscriptsIsolated(env, sharedTargets(mounts, workspace, spec.KeepWorkspace)) {
 		env[domain.EnvIsolatedTranscripts] = "1"
 	}

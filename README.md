@@ -62,6 +62,9 @@ With `local`, each worker gets a container `workfort-adjutant-<work item>`, a wo
 | `--local-auth-keeper-dir` | The account keeper's folder on the host (`FLOW_LOCAL_AUTH_KEEPER_DIR`). Turns on [accounts from Hive](#accounts-from-hive), except Claude, Antigravity and Copilot. |
 | `--local-login-keeper-dir` | The login keeper's folder on the host (`FLOW_LOCAL_LOGIN_KEEPER_DIR`), only for Claude, Antigravity and Copilot accounts from Hive. Workers run the `--local-worker-image`. Must not be, or lie inside or around, `--local-auth-keeper-dir`. |
 
+Both image settings may name Adjutant's unified image (`ghcr.io/work-fort/adjutant`): Flow sets `ADJUTANT_RUNTIME` to
+`adjutant-native` or `adjutant-acp` on every worker, agent and provider test, unless its environment already has one.
+
 Run `flow daemon --help` for the network, image, sizing and concurrency settings. The worker image must already
 be present on the engine, because Flow does not pull it.
 

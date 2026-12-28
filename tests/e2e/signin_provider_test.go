@@ -112,7 +112,7 @@ func TestLocalWorker_SignInProvider(t *testing.T) {
 		return engine.tests[len(engine.tests)-1]
 	}
 	c := providerTest(77, "sign_in_rejected", "sign_in_required")
-	if c.Image != signInWorkerImg || !slices.Contains(c.Env, "ADJUTANT_ACP_MODE=claude") || !slices.Contains(c.Env, "ANTHROPIC_MODEL=opus") || len(c.HostConfig.Mounts) != 2 {
+	if c.Image != signInWorkerImg || !slices.Contains(c.Env, "ADJUTANT_RUNTIME=adjutant-acp") || !slices.Contains(c.Env, "ADJUTANT_ACP_MODE=claude") || !slices.Contains(c.Env, "ANTHROPIC_MODEL=opus") || len(c.HostConfig.Mounts) != 2 {
 		t.Errorf("test container = %+v", c)
 	}
 
@@ -128,7 +128,7 @@ func TestLocalWorker_SignInProvider(t *testing.T) {
 	if image != signInWorkerImg {
 		t.Errorf("image = %s", image)
 	}
-	for _, want := range []string{"ADJUTANT_ACP_MODE=claude", "ANTHROPIC_MODEL=opus", "ADJUTANT_LOCAL_MODE=true"} {
+	for _, want := range []string{"ADJUTANT_RUNTIME=adjutant-acp", "ADJUTANT_ACP_MODE=claude", "ANTHROPIC_MODEL=opus", "ADJUTANT_LOCAL_MODE=true"} {
 		if !slices.Contains(workerEnv, want) {
 			t.Errorf("env lacks %s: %v", want, workerEnv)
 		}

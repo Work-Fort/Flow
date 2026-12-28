@@ -198,7 +198,7 @@ func TestSignIn_ProviderTest(t *testing.T) {
 	}
 	f.wantStatus(t, p, domain.AgentProviderSignInRequired)
 	s := ft.specs[0]
-	if s.Image != "acp" || s.SignIn == nil || s.SignIn.Volume != p.SignInVolumeName() || s.SignIn.Mount != "/state/gemini" || len(s.SignIn.IsolatedSubfolders) != 0 {
+	if s.Image != "acp" || s.AgentProvider != "agy" || s.SignIn == nil || s.SignIn.Volume != p.SignInVolumeName() || s.SignIn.Mount != "/state/gemini" || len(s.SignIn.IsolatedSubfolders) != 0 {
 		t.Fatalf("spec = %+v, sign-in %+v", s, s.SignIn)
 	}
 	if want := map[string]string{"ADJUTANT_ACP_MODE": "agy", "AGY_CLI_MODEL": "model-agy", "ADJUTANT_LOCAL_MODE": "true", proxyFileVar: proxyFilePath}; !maps.Equal(s.Env, want) {

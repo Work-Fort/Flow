@@ -85,6 +85,7 @@ func TestCreateAgent(t *testing.T) {
 		t.Errorf("mounts = %+v", hc.Mounts)
 	}
 	if want := []string{
+		"ADJUTANT_RUNTIME=adjutant-acp",
 		"FLOW_TOKEN_FILE=/run/workfort/keys/flow", "FLOW_URL=http://flow:17200", "HIVE_TOKEN_FILE=/run/workfort/keys/hive", "ROLE=onboarding",
 	}; !slices.Equal(c.body.Env, want) {
 		t.Errorf("env = %v", c.body.Env)

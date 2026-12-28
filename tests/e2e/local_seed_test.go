@@ -619,6 +619,7 @@ func TestLocalSeed_FirstStartToWorker(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		"ADJUTANT_RUNTIME=adjutant-native",
 		"ADJUTANT_PROVIDER=openai-compatible", "ADJUTANT_NATIVE_BASE_URL=http://localhost:11434/v1", "ADJUTANT_NATIVE_MODEL=qwen",
 		"ADJUTANT_NATIVE_API_KEY_FILE=/run/workfort/provider/api-key", "ADJUTANT_LOCAL_MODE=true",
 		"ADJUTANT_PROXY_FILE=/run/workfort/network/proxy.env", "ADJUTANT_EXTRA_CA_FILE=/run/workfort/network/extra-ca.pem",

@@ -26,6 +26,7 @@ func TestReplaceStaleAgent(t *testing.T) {
 		"secret content": {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.Secrets[0].Data = "other" }, false},
 		"image ID":       {func(f *fakeEngine, _ *domain.AgentContainerSpec) { f.imageID = "sha256:new" }, true},
 		"env":            {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.Env["ROLE"] = "dev" }, true},
+		"runtime":        {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.Env[envRuntime] = "adjutant-acp" }, true},
 		"size":           {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.Cores = 3 }, true},
 		"share":          {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.Shares = []string{"team"} }, true},
 		"restart policy": {func(_ *fakeEngine, s *domain.AgentContainerSpec) { s.RestartPolicy = "no" }, true},
