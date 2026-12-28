@@ -224,13 +224,14 @@ type workerState struct {
 	// so nobody knows what a start may use.
 	importPending atomic.Bool
 
-	// inspector, watcher, heartbeater, releaser, stopper and tester are the launcher's
+	// inspector, watcher, heartbeater, releaser, stopper, cleaner and tester are the launcher's
 	// optional extensions (nil when it does not implement them).
 	inspector   domain.WorkerInspector
 	watcher     domain.WorkerEventWatcher
 	heartbeater domain.WorkerHeartbeater
 	releaser    domain.WorkerReleaser
 	stopper     domain.WorkerStopper
+	cleaner     domain.WorkerCleanupReporter
 	tester      domain.ProviderTester
 
 	testLimits providerTestLimits
@@ -282,6 +283,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	w.heartbeater, _ = launcher.(domain.WorkerHeartbeater)
 	w.releaser, _ = launcher.(domain.WorkerReleaser)
 	w.stopper, _ = launcher.(domain.WorkerStopper)
+	w.cleaner, _ = launcher.(domain.WorkerCleanupReporter)
 	w.tester, _ = launcher.(domain.ProviderTester)
 	_, w.limitsResources = launcher.(domain.WorkerDriveResolver)
 	s.workers = w
@@ -599,13 +601,22 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 		s.stopAndSaveLog(ctx, inst, rec)
 	}
 	s.workers.dropWatch(rec.WorkItemID)
-	err := remove(ctx, rec.WorkItemID, rec.NodeURL)
+	var clone *domain.SecretsClone
+	var err error
+	if c := s.workers.cleaner; c != nil {
+		clone, err = c.RemoveWorker(ctx, rec.WorkItemID, rec.NodeURL, rec.KeepWorkspace)
+	} else {
+		err = remove(ctx, rec.WorkItemID, rec.NodeURL)
+	}
 	if !countOutage && errors.Is(err, domain.ErrRuntimeUnavailable) {
 		log.Debug("worker teardown for a queued start failed", "work_item", rec.WorkItemID, "err", err)
 		return err
 	}
 	rec.Attempts++
 	payload := map[string]any{"work_item_id": rec.WorkItemID, "attempts": rec.Attempts}
+	if clone != nil {
+		addSecretsClone(payload, *clone)
+	}
 	if rec.KeepWorkspace && s.workers.releaser != nil {
 		payload["workspace_kept"] = true
 	}
@@ -934,6 +945,19 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 		"work_item_id":  spec.WorkItemID, "transition_id": transitionID,
 		"vm_name": h.VMName, "vm_id": h.VMID, "node": h.Node, "image": spec.Image,
 	}
+	if h.SecretsDrive != "" {
+		payload["secrets_source_drive"], payload["secrets_clone_drive"] = spec.SecretsDrive, h.SecretsDrive
+		// Left out if unknown, such as the source of an adopted worker.
+		if h.SecretsSourceDriveID != "" {
+			payload["secrets_source_drive_id"] = h.SecretsSourceDriveID
+		}
+		if h.SecretsCloneDriveID != "" {
+			payload["secrets_clone_drive_id"] = h.SecretsCloneDriveID
+		}
+	}
+	if len(h.RolledBackClones) > 0 {
+		payload["rolled_back_secrets_clones"] = h.RolledBackClones
+	}
 	if adopted {
 		payload["adopted"] = true
 	}
@@ -959,6 +983,42 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	s.recordRemoteDeviceAttach(ctx, inst, spec.WorkItemID, spec.InstanceID, "", h.VMName, h.RemoteDevices)
 }
 
+// addSecretsClone adds a secrets clone and the outcome of its removal to an audit
+// payload.
+func addSecretsClone(payload map[string]any, c domain.SecretsClone) {
+	payload["secrets_clone_drive"], payload["secrets_clone_deleted"] = c.Drive, c.Deleted
+	for k, v := range map[string]string{
+		"secrets_source_drive_id": c.SourceDriveID, "secrets_clone_drive_id": c.DriveID,
+		"node": c.Node, "vm_name": c.VMName, "vm_id": c.VMID,
+	} {
+		if v != "" {
+			payload[k] = v
+		}
+	}
+}
+
+// addRolledBackClones adds the secrets clones of a failed start to its audit
+// payload. If there are several, the payload itself describes one that may be
+// left, if any.
+func addRolledBackClones(payload map[string]any, source string, err error) {
+	var failed *domain.WorkerSpawnError
+	if !errors.As(err, &failed) || len(failed.Clones) == 0 {
+		return
+	}
+	clones := failed.Clones
+	main := clones[len(clones)-1]
+	if i := slices.IndexFunc(clones, func(c domain.SecretsClone) bool { return !c.Deleted }); i >= 0 {
+		main = clones[i]
+	}
+	if source != "" {
+		payload["secrets_source_drive"] = source
+	}
+	addSecretsClone(payload, main)
+	if len(clones) > 1 {
+		payload["rolled_back_secrets_clones"] = clones
+	}
+}
+
 // spawnNotPossible handles an error from currentSpec: a start without a usable
 // agent provider waits for one, and any other start has failed.
 func (s *Service) spawnNotPossible(ctx context.Context, inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string, err error) {
@@ -979,6 +1039,10 @@ func (s *Service) spawnFailed(ctx context.Context, inst *domain.WorkflowInstance
 	log.Warn("worker spawn failed", "work_item", spec.WorkItemID, "err", err)
 	s.endPendingRun(ctx, spec.WorkItemID, spec.RunID, domain.WorkerRunEnd{Outcome: domain.WorkerRunFailed, Reason: truncate(err.Error(), 400)})
 	payload := map[string]any{"work_item_id": spec.WorkItemID, "transition_id": transitionID, "error": err.Error()}
+	if spec.RunID != "" {
+		payload["worker_run_id"] = spec.RunID
+	}
+	addRolledBackClones(payload, spec.SecretsDrive, err)
 	item, ierr := s.store.GetWorkItem(context.WithoutCancel(ctx), spec.WorkItemID)
 	channel := ""
 	if ierr == nil {

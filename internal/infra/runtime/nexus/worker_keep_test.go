@@ -62,7 +62,7 @@ func TestWorker_KeptDriveIsReused(t *testing.T) {
 	if err != nil || h.Node != b.srv.URL {
 		t.Fatalf("handle = %+v, %v; want the node with the drive", h, err)
 	}
-	if !slices.Equal(b.cloned, []string{"flow-secrets"}) || len(a.cloned) != 0 || a.drives[keptWork] != nil {
+	if !slices.Equal(b.cloned, []string{"d_flow-secrets"}) || len(a.cloned) != 0 || a.drives[keptWork] != nil {
 		t.Errorf("cloned %v and %v, drives of the other node %v", a.cloned, b.cloned, a.drives)
 	}
 	checkLabels(t, b)

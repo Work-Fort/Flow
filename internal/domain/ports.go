@@ -769,6 +769,14 @@ type WorkerHandle struct {
 	Node         string `json:"node"`
 	WorkDrive    string `json:"work_drive"`
 	SecretsDrive string `json:"secrets_drive"`
+	// SecretsSourceDriveID is the drive that SecretsDrive was cloned from, and
+	// SecretsCloneDriveID the ID of SecretsDrive. Either is empty if unknown: a
+	// worker that was already running does not tell its source.
+	SecretsSourceDriveID string `json:"secrets_source_drive_id,omitempty"`
+	SecretsCloneDriveID  string `json:"secrets_clone_drive_id,omitempty"`
+	// RolledBackClones are the secrets clones of tries on other nodes that
+	// failed before this worker started.
+	RolledBackClones []SecretsClone `json:"rolled_back_clones,omitempty"`
 	// WorkerRoot is what the VM was created with.
 	WorkerRoot
 	// RemoteDevices are the leases Nexus reported for the worker's remote
@@ -780,6 +788,30 @@ type WorkerHandle struct {
 	CandidateID   string `json:"candidate_id,omitempty"`
 	CredentialRef string `json:"credential_ref,omitempty"`
 }
+
+// SecretsClone is a worker's private clone of a secrets drive, and what became
+// of it. IDs and the VM are empty if unknown.
+type SecretsClone struct {
+	SourceDriveID string `json:"secrets_source_drive_id,omitempty"`
+	Drive         string `json:"secrets_clone_drive"`
+	DriveID       string `json:"secrets_clone_drive_id,omitempty"`
+	Node          string `json:"node,omitempty"`
+	VMName        string `json:"vm_name,omitempty"`
+	VMID          string `json:"vm_id,omitempty"`
+	// Deleted means that the runtime confirmed the clone deleted or already
+	// gone. Otherwise it may still exist.
+	Deleted bool `json:"secrets_clone_deleted"`
+}
+
+// WorkerSpawnError is a failed start that had cloned the secrets drive. Clones
+// has one entry per node on which it did.
+type WorkerSpawnError struct {
+	Clones []SecretsClone
+	Err    error
+}
+
+func (e *WorkerSpawnError) Error() string { return e.Err.Error() }
+func (e *WorkerSpawnError) Unwrap() error { return e.Err }
 
 // WorkerLauncher spawns and tears down ephemeral per-work-item workers. It is
 // deliberately separate from the seven-method RuntimeDriver port so the agent
@@ -805,6 +837,14 @@ type WorkerDriveResolver interface {
 // remove a worker without its workspace. ReleaseWorker is idempotent.
 type WorkerReleaser interface {
 	ReleaseWorker(ctx context.Context, workItemID, nodeURL string) error
+}
+
+// WorkerCleanupReporter is an optional WorkerLauncher extension for runtimes that
+// clone the secrets drive. RemoveWorker is TeardownWorker or, with keepWorkspace,
+// ReleaseWorker, and also reports on the removal of the clone. The report is
+// valid with an error too, and nil only without a work item.
+type WorkerCleanupReporter interface {
+	RemoveWorker(ctx context.Context, workItemID, nodeURL string, keepWorkspace bool) (*SecretsClone, error)
 }
 
 // WorkerStopGrace is how long a worker may take to end after it was asked to

@@ -177,6 +177,18 @@ again as soon as it is back:
 - If the item has left its worker steps meanwhile, or an operator stopped the worker, the start is dropped and its VM
   and clones are removed.
 
+Every Nexus worker has its own clone of the secrets drive (`sec-<item>`). The audit trail tells which one, and that it was
+removed:
+
+- `worker_spawned` has `secrets_source_drive` (as configured), `secrets_source_drive_id`, `secrets_clone_drive` and
+  `secrets_clone_drive_id`, next to `node`, `vm_id` and `worker_run_id`. The source's ID is missing for an adopted worker.
+- `worker_torn_down`, `worker_teardown_failed` and `worker_teardown_wedged` have the clone, its `node` and
+  `secrets_clone_deleted`. That is `true` only if Nexus confirmed that the clone is deleted or already gone.
+- `worker_spawn_failed` and `worker_spawn_queued` have the same if the start had made a clone before it failed. A start that
+  tried several nodes lists the clones of its failed tries in `rolled_back_secrets_clones`. Repeated tries of a queued start
+  are not audited one by one; Flow logs what became of each clone.
+- A start is refused if Nexus does not clearly identify the secrets drive on the worker's node.
+
 `flow items worker inspect` and `flow workers list` show such a start as `start_pending`, from the moment it is
 requested until Flow has stored its outcome. If a worker has not started 5 minutes after it was requested, and does not
 wait for a free slot (`waiting_for_slot`), an agent provider (`waiting_for_provider`) or a sign-in (`waiting_for_sign_in`), Flow posts one notice in the
