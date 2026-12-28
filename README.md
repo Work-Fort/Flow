@@ -404,6 +404,11 @@ says about it: no worker starts on any of its candidates until then. `worker_exi
 waits (`waiting_for_budget`) at most until the first cooldown ends. `flow items worker restart`
 ends the cooldowns so far for that item only. Persistent agents are not held back.
 
+With `--allot-url`, Flow also reports the used-up account to Supply Depot (`POST /v1/ingest`, one entry in `limits`, code
+`worker_exit_80`), which then holds it for everything that asks there, until 15 minutes after the worker's exit. Flow's
+identity needs the capability `allot:limits:push` in Supply Depot. If the report fails or is refused, Flow logs a warning
+and goes on: its own cooldown and the failover do not depend on it. A failed report is not sent again.
+
 **The kept workspace** on Nexus is the worker's work drive, `wrk-<item>`. Only the VM and the clone of the secrets drive
 are removed, and the next worker gets the same drive instead of a new clone of the master drive.
 
