@@ -12,7 +12,12 @@ import (
 	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
-const defaultRetentionInterval = time.Hour
+const (
+	defaultRetentionInterval = time.Hour
+	// firstPruneDelay keeps the first pass out of the daemon's start, when many
+	// loops write at once, and apart from the first passes of other cleanups.
+	firstPruneDelay = 2 * time.Minute
+)
 
 // RetentionConfig configures a RetentionPruner.
 type RetentionConfig struct {
@@ -100,12 +105,20 @@ func (p *RetentionPruner) PruneOnce(ctx context.Context) (int64, error) {
 	return total, nil
 }
 
-// Run runs an initial prune pass (when Tick == nil) and continues on each
-// interval or manual test tick until ctx is cancelled.
+// Run runs a first prune pass after firstPruneDelay, or after the interval if
+// that is shorter, and continues on each interval until ctx is cancelled. With
+// Tick set it runs a pass on each manual test tick only.
 func (p *RetentionPruner) Run(ctx context.Context) {
 	p.loops.Add(liveness.AuditRetention, p.interval, 10*time.Minute)
 	tickCh := p.tick
 	if tickCh == nil {
+		first := time.NewTimer(min(p.interval, firstPruneDelay))
+		defer first.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-first.C:
+		}
 		p.runPass(ctx)
 		t := time.NewTicker(p.interval)
 		defer t.Stop()

@@ -34,7 +34,8 @@ func forbidden(code string, err error) error {
 }
 
 // mapDomainErr converts a domain error to a Huma error with the appropriate
-// HTTP status code. Returns nil if err is nil.
+// HTTP status code. Returns nil if err is nil. An error it doesn't know becomes
+// a 500 without details, and is logged.
 func mapDomainErr(err error) error {
 	if err == nil {
 		return nil
@@ -97,6 +98,8 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrRuntimeUnavailable):
 		return huma.NewError(http.StatusBadGateway, err.Error())
 	default:
+		// The caller only learns that it failed, so the log must say why.
+		log.Error("request failed with an unexpected error", "err", err)
 		return huma.NewError(http.StatusInternalServerError, "internal error")
 	}
 }

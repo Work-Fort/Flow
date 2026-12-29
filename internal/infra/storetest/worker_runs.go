@@ -275,7 +275,7 @@ func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *tes
 	if !ok {
 		t.Fatal("migration 072 has no down part")
 	}
-	if _, err := db.Exec(strings.Join(slices.Concat(forget076, forget075, forget074, forget073), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
+	if _, err := db.Exec(strings.Join(slices.Concat(forget077, forget076, forget075, forget074, forget073), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`SELECT project_id FROM worker_runs`); err == nil {

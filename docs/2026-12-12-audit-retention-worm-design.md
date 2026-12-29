@@ -13,7 +13,7 @@ All target locations and credentials are configured via CLI flags, `FLOW_*` envi
   - Implemented identically for SQLite and PostgreSQL using the existing `(project, occurred_at)` index.
 - **Periodic Pruner (`audit.RetentionPruner`):**
   - Driven by `--audit-retention-interval` (`FLOW_AUDIT_RETENTION_INTERVAL`, default `1h`; `0` disables).
-  - Runs an initial pass at daemon startup (after store init) and periodically thereafter until shutdown.
+  - Runs its first pass two minutes after daemon startup (or after the interval, if that is shorter), so that it does not compete with the startup writes, and then on each interval.
   - On each tick, lists projects from `ProjectStore`, skips projects where `RetentionDays == nil` or `<= 0` (permanent retention), computes `cutoff = now.UTC().Add(-time.Duration(*p.RetentionDays) * 24 * time.Hour)`, and prunes events older than `cutoff`.
   - Local SQL pruning manages database size for operational queries; permanent compliance history lives in the external WORM sink.
 

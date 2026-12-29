@@ -2,11 +2,15 @@
 package daemon
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -59,5 +63,30 @@ func TestMapDomainErr(t *testing.T) {
 				t.Errorf("status: got %d, want %d", humaErr.GetStatus(), tc.wantStatus)
 			}
 		})
+	}
+}
+
+// An unexpected error is logged with its cause, while the caller gets none of it.
+func TestMapDomainErrLogsUnexpectedErrors(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	got := mapDomainErr(fmt.Errorf("update instance: %w", errors.New("database is locked (5) (SQLITE_BUSY)")))
+	var problem *huma.ErrorModel
+	if !errors.As(got, &problem) {
+		t.Fatalf("got %T: %v", got, got)
+	}
+	if problem.Status != http.StatusInternalServerError || problem.Detail != "internal error" || len(problem.Errors) != 0 {
+		t.Errorf("the caller gets %+v, want a 500 that says only \"internal error\"", problem)
+	}
+	if !strings.Contains(logs.String(), "ERRO") || !strings.Contains(logs.String(), "update instance: database is locked") {
+		t.Errorf("the log lacks the error: %q", logs.String())
+	}
+
+	logs.Reset()
+	_ = mapDomainErr(domain.ErrNotFound)
+	if logs.Len() != 0 {
+		t.Errorf("an expected error was logged: %q", logs.String())
 	}
 }

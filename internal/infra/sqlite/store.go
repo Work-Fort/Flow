@@ -20,7 +20,11 @@ import (
 var embedMigrations embed.FS
 
 // connParams are the driver parameters every Flow SQLite connection uses.
-const connParams = "?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)&_txlock=immediate"
+// SQLite lets one connection write at a time; busy_timeout is how long (ms) the
+// others wait for their turn before they fail with "database is locked". Waiting
+// writers don't queue, so an unlucky one can wait much longer than one write
+// takes. Large deletes go through deleteInBatches to keep the lock short.
+const connParams = "?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(15000)&_txlock=immediate"
 
 // Store implements domain.Store using SQLite.
 type Store struct {

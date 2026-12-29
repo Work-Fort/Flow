@@ -43,6 +43,10 @@ type Auditor interface {
 	RecordAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 }
 
+// firstPruneDelay is how long after the start the outbox is first pruned, unless
+// PruneEvery is shorter.
+const firstPruneDelay = 3 * time.Minute
+
 // Config configures a Sender.
 type Config struct {
 	Store       domain.WebhookOutboxStore
@@ -177,9 +181,10 @@ func (s *Sender) Wake() {
 func (s *Sender) Run(ctx context.Context) {
 	t := time.NewTicker(s.cfg.Poll)
 	defer t.Stop()
-	p := time.NewTicker(s.cfg.PruneEvery)
+	// The first one waits less, but not nothing: many loops write while the
+	// daemon starts.
+	p := time.NewTimer(min(s.cfg.PruneEvery, firstPruneDelay))
 	defer p.Stop()
-	s.Prune(ctx)
 	for {
 		s.drain(ctx)
 		select {
@@ -189,6 +194,7 @@ func (s *Sender) Run(ctx context.Context) {
 		case <-s.wake:
 		case <-p.C:
 			s.Prune(ctx)
+			p.Reset(s.cfg.PruneEvery)
 		}
 	}
 }
