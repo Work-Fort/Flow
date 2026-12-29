@@ -13,7 +13,7 @@ import (
 
 func TestAgentProviders(t *testing.T) {
 	storetest.RunAgentProviders(t, func(t *testing.T) domain.Store {
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -19,13 +20,24 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/postgres"
 )
 
+// dsn returns FLOW_DB with synchronous_commit off. Nearly every test migrates
+// an empty schema, and each migration commits on its own; not waiting for the
+// disk each time saves about a fifth of the run. Only what survives a server
+// crash changes, which no test here covers.
 func dsn(t *testing.T) string {
 	t.Helper()
 	v := os.Getenv("FLOW_DB")
 	if v == "" {
 		t.Fatal("FLOW_DB not set — the mise test runner sets a default; if you're running `go test` directly, set FLOW_DB=postgres://postgres@127.0.0.1/flow_test?sslmode=disable")
 	}
-	return v
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" {
+		t.Fatal("FLOW_DB is not a Postgres URL")
+	}
+	q := u.Query()
+	q.Set("synchronous_commit", "off")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func resetSchema(t *testing.T, dsn string) {

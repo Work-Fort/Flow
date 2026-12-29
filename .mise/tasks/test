@@ -25,4 +25,6 @@ if ! psql "$FLOW_DB" -c 'SELECT 1' >/dev/null 2>&1; then
   exit 1
 fi
 
-go test -v -race -coverprofile="$BUILD_DIR/coverage.out" ./...
+# -race runs of the store packages can pass Go's default 10m per-package
+# timeout on shared CI runners.
+go test -v -race -timeout 20m -coverprofile="$BUILD_DIR/coverage.out" ./...
