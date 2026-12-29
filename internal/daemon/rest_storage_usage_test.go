@@ -67,7 +67,7 @@ func newStorageEnv(t *testing.T, store domain.Store, authz *AuthzService) *stora
 	}
 	h := &storageUsage{store: store, authz: authz, key: []byte("key"), now: time.Now}
 	mux := http.NewServeMux()
-	mux.Handle("GET /v1/storage/usage", h)
+	mux.HandleFunc("GET /v1/storage/usage", h.get)
 	return &storageEnv{T: t, store: store, mux: mux, h: h}
 }
 

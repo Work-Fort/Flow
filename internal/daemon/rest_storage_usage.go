@@ -51,10 +51,11 @@ func registerStorageUsageRoutes(mux *http.ServeMux, store domain.Store, authz *A
 		key = make([]byte, sha256.Size)
 		_, _ = rand.Read(key) // never fails
 	}
-	mux.Handle("GET /v1/storage/usage", &storageUsage{store: store, authz: authz, key: key, now: time.Now})
+	s := &storageUsage{store: store, authz: authz, key: key, now: time.Now}
+	mux.HandleFunc("GET /v1/storage/usage", s.get)
 }
 
-func (s *storageUsage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *storageUsage) get(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if err := s.authz.RequireIdentity(r.Context()); err != nil {
 		writeProblem(w, http.StatusForbidden, "missing authenticated identity")
