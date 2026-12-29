@@ -105,7 +105,7 @@ func TestPlainExternalUsername_NoInternalGrants(t *testing.T) {
 
 func TestPlainExternalUsername_GateResponder(t *testing.T) {
 	pol := mustPolicy(t, `{"groups": {"admins": ["both"]}, "flow": [
-		{"project": "*", "principals": ["kazw", "kevin", "unknown", "robot", "sub-two", "tester:sub-two", "group:admins"], "capabilities": ["work_item:transition"]},
+		{"project": "*", "principals": ["kazw", "kevin", "unknown", "robot", "shared", "sub-shared", "sub-two", "tester:sub-two", "group:admins"], "capabilities": ["work_item:transition"]},
 		{"project": "*", "principals": ["tester:sub-9", "tester:sub-both"], "capabilities": ["work_item:transition"]}]}`)
 	dir := fixedDirectory{list: []domain.Principal{
 		{Kind: "user", Principal: "sub-kaz", Username: "kazw", Enabled: true},
@@ -116,11 +116,13 @@ func TestPlainExternalUsername_GateResponder(t *testing.T) {
 		{Kind: "user", Principal: "tester:sub-both", Username: "Both", Enabled: true},
 		{Kind: "user", Principal: "tester:sub-two", Username: "two", Enabled: true},
 		{Kind: "user", Principal: "tester:sub-2", Username: "two", Enabled: true},
+		{Kind: "user", Principal: "sub-shared", Username: "shared", Enabled: true},
+		{Kind: "agent", Principal: "agt-off", Username: "Shared"}, // without access, but it still has the name
 	}}
 	authz := NewAuthzService(nil, pol, "kevin").WithExternalNamespaces(plainTesters)
 	for handle, want := range map[string]bool{
 		"kazw": true, "robot": true, "named": true,
-		"kevin": false, "Kevin": false, "both": false, "Both": false, "two": false,
+		"kevin": false, "Kevin": false, "both": false, "Both": false, "two": false, "shared": false,
 		"tester:sub-9": false, // a handle is a username, not a subject
 		"unknown":      false, // may be an external person that Hive doesn't list
 	} {

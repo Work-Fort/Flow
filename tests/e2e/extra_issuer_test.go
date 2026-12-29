@@ -66,7 +66,7 @@ func TestExtraIssuer(t *testing.T) {
 			"--oidc-extra-issuers", fmt.Sprintf(`[{"issuer":%q,"client_id":"flow-testers","username_prefix":"t-"}]`, testers.Issuer())),
 	)
 	t.Cleanup(func() { env.Cleanup(t) })
-	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "flow-dev", Username: "flow-dev"})
+	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "flow-dev", Username: "flow-dev", AgentAccessState: harness.AgentActive})
 
 	tester := func(sub, name string, groups ...string) string {
 		return testers.SignClaims(map[string]any{"sub": sub, "aud": "flow-testers", "preferred_username": name, "type": "agent", "groups": groups})
@@ -374,7 +374,7 @@ func TestSignIn_AgentName(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	env.Hive.SetPrincipals(
 		harness.HivePrincipal{Kind: "user", Principal: "sub-dana", Username: "dana"},
-		harness.HivePrincipal{Kind: "agent", Principal: "flow-dev", Username: "flow-dev"},
+		harness.HivePrincipal{Kind: "agent", Principal: "flow-dev", Username: "flow-dev", AgentAccessState: harness.AgentActive},
 	)
 	admin := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-admin", "admin", "Admin", "user"))
 	keyFor := func(principal string) string {

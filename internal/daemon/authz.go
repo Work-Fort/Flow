@@ -249,7 +249,7 @@ func (a *AuthzService) AuthorizeGateResponder(ctx context.Context, dir domain.Pr
 type handleOwner struct {
 	subject   string // of the one enabled person with exactly this username
 	external  bool
-	ambiguous bool // several enabled principals have it, ignoring case
+	ambiguous bool // several principals have it, ignoring case; disabled people don't count, disabled agents do
 }
 
 func (a *AuthzService) handleOwner(ctx context.Context, dir domain.PrincipalDirectory, handle string) handleOwner {
@@ -262,7 +262,7 @@ func (a *AuthzService) handleOwner(ctx context.Context, dir domain.PrincipalDire
 			list = nil
 		}
 	}
-	enabled := map[string]bool{}
+	owners := map[string]bool{}
 	internal := false
 	for _, p := range list {
 		if !strings.EqualFold(p.Username, handle) && !strings.EqualFold(p.Principal, handle) {
@@ -273,16 +273,18 @@ func (a *AuthzService) handleOwner(ctx context.Context, dir domain.PrincipalDire
 		} else {
 			internal = true
 		}
-		if !p.Enabled {
+		// An agent without access still has its name, so it must not pass for
+		// the person who shares it.
+		if !p.Enabled && !strings.EqualFold(p.Kind, "agent") {
 			continue
 		}
-		enabled[p.Principal] = true
+		owners[p.Principal] = true
 		if p.Username == handle && strings.EqualFold(p.Kind, "user") {
 			out.subject = p.Principal
 		}
 	}
 	out.external = out.external || !internal && a.unprefixedUsernames()
-	out.ambiguous = len(enabled) > 1
+	out.ambiguous = len(owners) > 1
 	return out
 }
 

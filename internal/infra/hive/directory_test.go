@@ -3,9 +3,15 @@ package hive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +22,7 @@ import (
 
 const directoryBody = `{"principals":[
 	{"kind":"user","principal":"sub-kaz","username":"Kaz","display_name":"Kaz W","teams":["core"],"team_id":"tm_1","is_lead":true},
-	{"kind":"agent","principal":"agt_flow","username":"flow-lead","teams":["flow"]},
+	{"kind":"agent","principal":"agt_flow","username":"flow-lead","teams":["flow"],"agent_access_state":"AGENT_ACCESS_STATE_ACTIVE"},
 	{"kind":"user","principal":"","username":"ghost"}
 ]}`
 
@@ -86,6 +92,63 @@ func TestDirectory_DecodeAndCache(t *testing.T) {
 	}
 }
 
+// Only an explicitly active agent is enabled. These are the vectors of Proto's
+// contract-tests/hive_directory_access_state.json.
+func TestDirectory_AgentAccessState(t *testing.T) {
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Work-Fort/Proto").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "contract-tests", "hive_directory_access_state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type vector struct {
+		ID      string          `json:"id"`
+		Allowed []string        `json:"allowed"`
+		Body    json.RawMessage `json:"body"`
+	}
+	var vectors struct {
+		Directories []vector `json:"directories"`
+		Unknown     []vector `json:"unknown_directories"`
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if len(vectors.Directories) == 0 || len(vectors.Unknown) == 0 {
+		t.Fatal("no vectors")
+	}
+	check := func(v vector, mayRefuse bool) {
+		t.Run(v.ID, func(t *testing.T) {
+			list, _, err := decodeDirectory(v.Body)
+			if err != nil {
+				if !mayRefuse {
+					t.Fatal(err)
+				}
+				return
+			}
+			allowed := []string{}
+			for _, p := range list {
+				switch {
+				case p.Kind == "agent" && p.Enabled:
+					allowed = append(allowed, p.Principal)
+				case p.Kind == "user" && !p.Enabled:
+					t.Errorf("person %s is disabled", p.Principal)
+				}
+			}
+			if !slices.Equal(allowed, v.Allowed) && len(allowed)+len(v.Allowed) > 0 {
+				t.Errorf("allowed = %q, want %q", allowed, v.Allowed)
+			}
+		})
+	}
+	for _, v := range vectors.Directories {
+		check(v, false)
+	}
+	for _, v := range vectors.Unknown {
+		check(v, true)
+	}
+}
+
 func TestDirectory_BareListAndStaleOnOutage(t *testing.T) {
 	var down atomic.Bool
 	d, now := newTestDirectory(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -93,7 +156,7 @@ func TestDirectory_BareListAndStaleOnOutage(t *testing.T) {
 			http.Error(w, "boom", http.StatusBadGateway)
 			return
 		}
-		_, _ = w.Write([]byte(`[{"kind":"agent","principal":"agt_1","username":"a1"}]`))
+		_, _ = w.Write([]byte(`[{"kind":"agent","principal":"agt_1","username":"a1","agent_access_state":"AGENT_ACCESS_STATE_ACTIVE"}]`))
 	})
 	ctx := context.Background()
 	got, err := d.ListPrincipals(ctx)

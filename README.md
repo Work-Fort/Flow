@@ -2341,7 +2341,10 @@ revalidated with its ETag). While a policy is active, the caller needs `agent:re
 on at least one project; others get 403, and the assignee picker of Flow's UI then
 offers no directory:
 `{"principals": [{"kind", "principal", "username", "display_name", "teams",
-"team_id", "is_lead", "enabled"}], "available": true}`. Without Hive, or while
+"team_id", "is_lead", "enabled"}], "available": true}`. An agent is `enabled`
+only while Hive gives its `agent_access_state` as `AGENT_ACCESS_STATE_ACTIVE`;
+a disabled agent, or one without a state (an older Hive), is not, and its worker
+gets no lease. People are always `enabled`. Without Hive, or while
 it is unreachable, the list is empty and `available` is false. Creating or
 updating a work item with an `assigned_agent_id` that is the username of
 exactly one directory entry (case-insensitively) stores that entry's

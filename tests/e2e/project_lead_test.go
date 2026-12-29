@@ -196,7 +196,7 @@ func TestProjectLeadMerges(t *testing.T) {
 	defer env.Cleanup(t)
 	ann := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("person-1", "ann", "Ann", nil))
 	root := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("person-2", "root", "Root", nil))
-	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "orbit-lead"}, harness.HivePrincipal{Kind: "agent", Principal: "comet-lead"})
+	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "orbit-lead", AgentAccessState: harness.AgentActive}, harness.HivePrincipal{Kind: "agent", Principal: "comet-lead", AgentAccessState: harness.AgentActive})
 	agent := func(id string) *harness.Client {
 		var key struct {
 			Plaintext string `json:"plaintext_api_key"`

@@ -80,7 +80,7 @@ func TestBuildOwner(t *testing.T) {
 	env := harness.NewEnv(t, harness.WithEnvExtraArgs("--combine-url", combineSrv.URL, "--github-api-url", githubSrv.URL,
 		"--schedule-tick-interval=100ms", "--nexus-jobs-url", nexusURL, "--nexus-webhook-id", "wh_flow", "--nexus-webhook-secret-file", secretFile))
 	t.Cleanup(func() { env.Cleanup(t) })
-	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "agt-builder", Username: "builder"},
+	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "agt-builder", Username: "builder", AgentAccessState: harness.AgentActive},
 		harness.HivePrincipal{Kind: "user", Principal: "usr-dev", Username: "dev"})
 	client := func(id, name, typ string) *harness.Client {
 		return harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT(id, name, name, typ))
