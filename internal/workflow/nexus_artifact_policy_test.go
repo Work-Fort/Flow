@@ -355,3 +355,51 @@ func TestNexusArtifacts_AttachToWorkItem(t *testing.T) {
 		t.Fatalf("attached without the flag: %+v", atts)
 	}
 }
+
+// Flow stores its copy of an artifact, from the moment it is made until it is
+// deleted, whatever happens to the artifact in Nexus.
+func TestNexusArtifacts_StorageLifecycle(t *testing.T) {
+	ctx := context.Background()
+	const job = "flow-wi_abc123-1"
+	content := []byte("all tests passed\n")
+	f := newNexusFixture(t, policyHook(`{"attach_to_work_item":true}`))
+	withTestMedia(t, f.svc, 1<<20)
+	stored := func(when string, want int) {
+		t.Helper()
+		list, err := f.store.ListStoredAttachments(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live, complete := domain.NewStoredObjects(list, nil).LiveBytes(); live == nil || *live != int64(want) || !complete {
+			t.Fatalf("%s: stored %+v, want %d bytes", when, list, want)
+		}
+	}
+
+	f.move(t, "trn_start")
+	art := f.nexus.artifact(job, "report.txt", content)
+	stored("only in Nexus", 0)
+	f.event(t, NexusEventArtifactsReady, job, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{art}})
+	stored("copied", len(content))
+
+	f.nexus.mu.Lock()
+	delete(f.nexus.files, job+"/report.txt")
+	f.nexus.mu.Unlock()
+	if _, err := f.nexus.OpenArtifact(ctx, job, "report.txt"); err == nil {
+		t.Fatal("the artifact is still in Nexus")
+	}
+	atts, err := f.store.ListWorkItemAttachments(ctx, f.item.ID)
+	if err != nil || len(atts) != 1 {
+		t.Fatalf("attachments = %v, %v", atts, err)
+	}
+	rc, err := f.svc.media.Store.Open(ctx, atts[0].StorageKey)
+	if err != nil {
+		t.Fatalf("the copy went with the original: %v", err)
+	}
+	_ = rc.Close()
+	stored("expired in Nexus", len(content))
+
+	if err := f.svc.DeleteAttachment(ctx, f.item.ID, atts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	stored("copy deleted", 0)
+}

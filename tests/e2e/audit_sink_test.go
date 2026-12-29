@@ -2,6 +2,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"os/exec"
@@ -44,6 +45,17 @@ func TestAuditSink_FileAndCLIVerify(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "audit chain OK") {
 		t.Errorf("unexpected verify output: %q", string(out))
+	}
+
+	// The totals of storage usage say that they lack the audit archive.
+	var usage struct {
+		Incomplete       bool            `json:"incomplete"`
+		IncompleteReason string          `json:"incomplete_reason"`
+		FortTotals       json.RawMessage `json:"fort_totals"`
+	}
+	if status, body, err := c.GetJSON("/v1/storage/usage", &usage); err != nil || status != http.StatusOK ||
+		!usage.Incomplete || usage.IncompleteReason != "STORAGE_INCOMPLETE_REASON_NOT_MEASURED" || usage.FortTotals == nil {
+		t.Errorf("storage usage: status=%d err=%v body=%s", status, err, body)
 	}
 
 	raw, err := os.ReadFile(sinkPath)

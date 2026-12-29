@@ -61,6 +61,14 @@ func (s *Signer) WithClock(now func() time.Time) *Signer {
 // Now is the signer's clock.
 func (s *Signer) Now() time.Time { return s.now() }
 
+// DeriveKey returns a key for another purpose than playback URLs, which stays
+// the same as long as the secret does.
+func (s *Signer) DeriveKey(purpose string) []byte {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte("flow-key/v1\n" + purpose))
+	return mac.Sum(nil)
+}
+
 // payload is what the signature covers: the attachment, the expiry and the
 // disposition, so none can be changed without the secret.
 func payload(id string, exp int64, disposition string) []byte {

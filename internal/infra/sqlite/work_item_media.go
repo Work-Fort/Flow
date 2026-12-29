@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/sqlquery"
 )
 
 const workItemAttachmentColumns = `id, work_item_id, filename, content_type, size_bytes, storage_key,
@@ -86,10 +87,7 @@ func (s *Store) DeleteWorkItemAttachment(ctx context.Context, id string) error {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, q(`DELETE FROM work_item_attachments WHERE id = ? AND NOT EXISTS (
-		SELECT 1 FROM gate_subjects g WHERE g.work_item_id = work_item_attachments.work_item_id AND (
-			g.ref = work_item_attachments.sha256 OR g.ref = 'sha256:' || work_item_attachments.sha256
-			OR (work_item_attachments.sha256 = '' AND length(g.ref) >= 64)))`), id)
+	res, err := tx.ExecContext(ctx, q(`DELETE FROM work_item_attachments WHERE id = ? AND `+sqlquery.AttachmentUnused), id)
 	if err != nil {
 		return fmt.Errorf("delete work item attachment: %w", err)
 	}

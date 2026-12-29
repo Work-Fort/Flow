@@ -13,7 +13,7 @@ const (
 	AttachmentSourceUpload = "upload"
 	// AttachmentSourceSharkfin is a copy of a Sharkfin attachment.
 	AttachmentSourceSharkfin = "sharkfin"
-	// AttachmentSourceNexus is an artifact of a Nexus job.
+	// AttachmentSourceNexus is a copy of an artifact of a Nexus job.
 	AttachmentSourceNexus = "nexus"
 )
 
