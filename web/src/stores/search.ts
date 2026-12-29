@@ -28,7 +28,12 @@ export interface ActionSummary {
   assigned_count: number;
   approval_count: number;
   total_count: number;
+  /** The items of total_count within the caller's badge window; only while they set one. */
+  due_soon_count?: number;
 }
+
+/** The number on the action badge. */
+export const badgeCount = (s: ActionSummary | undefined): number => s?.due_soon_count ?? s?.total_count ?? 0;
 
 /** Query of GET /v1/items; unset or empty values are left out. */
 export type SearchQuery = Record<string, string | number | boolean | undefined>;

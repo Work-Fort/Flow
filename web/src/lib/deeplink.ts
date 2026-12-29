@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Screen = 'inbox' | 'projects' | 'boards' | 'work-items' | 'milestones' | 'agents' | 'audit';
+export type Screen = 'inbox' | 'projects' | 'boards' | 'work-items' | 'milestones' | 'agents' | 'audit' | 'settings';
 
 /**
  * Facets of the cross-project issue queue (`/flow/inbox`, `/flow/work-items`),
@@ -111,6 +111,7 @@ export interface FlowNavigationTarget {
  *   - `/flow/milestones/<id>`
  *   - `/flow/agents`
  *   - `/flow/audit` (optional `?project=<id>` or `?project_id=<id>`)
+ *   - `/flow/settings`
  */
 export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTarget | null {
   const trimmed = raw?.trim();
@@ -187,6 +188,8 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
       return { screen: 'agents' };
     case 'audit':
       return { screen: 'audit', projectId: queryProject };
+    case 'settings':
+      return { screen: 'settings' };
     default:
       return null;
   }
@@ -252,5 +255,7 @@ export function formatFlowRoute(base: string, target: FlowNavigationTarget): str
       return `${base}/agents`;
     case 'audit':
       return withQuery(`${base}/audit`, [['project_id', target.projectId]]);
+    case 'settings':
+      return `${base}/settings`;
   }
 }

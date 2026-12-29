@@ -66,6 +66,12 @@ describe('parseFlowRoute', () => {
     expect(parseFlowRoute('/flow/audit?project_id=proj-7')).toEqual({ screen: 'audit', projectId: 'proj-7' });
   });
 
+  it('parses the settings route', () => {
+    expect(parseFlowRoute('/flow/settings')).toEqual({ screen: 'settings' });
+    expect(parseFlowRoute('/forts/prod/flow/settings')).toEqual({ screen: 'settings' });
+    expect(parseDeepLinkEvent({ serviceRoute: '/flow', path: '/flow/settings' })).toEqual({ screen: 'settings' });
+  });
+
   it('returns null for non-flow or invalid routes', () => {
     expect(parseFlowRoute('')).toBeNull();
     expect(parseFlowRoute(undefined)).toBeNull();
@@ -131,6 +137,7 @@ describe('formatFlowRoute', () => {
     [{ screen: 'milestones', scopeType: 'org', scopeId: 'acme' }, '/milestones?scope_type=org&scope_id=acme'],
     [{ screen: 'agents' }, '/agents'],
     [{ screen: 'audit' }, '/audit'],
+    [{ screen: 'settings' }, '/settings'],
     [{ screen: 'audit', projectId: 'prj_1' }, '/audit?project_id=prj_1'],
   ];
 

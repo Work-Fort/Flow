@@ -12,7 +12,7 @@ import {
   type Screen,
 } from '../lib/deeplink';
 import { createResource } from '../lib/resource';
-import { searchAPI, type SearchEntry } from '../stores/search';
+import { badgeCount, searchAPI, type SearchEntry } from '../stores/search';
 import { createProjectsStore, type Project } from '../stores/projects';
 import { createVocabulariesStore } from '../stores/vocabularies';
 import type { WorkItem } from '../stores/work-items';
@@ -25,6 +25,7 @@ import { MilestonesView, type MilestoneScope } from './milestones-view';
 import { ProjectCreateDialog } from './project-create-dialog';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
+import { SettingsView } from './settings-view';
 import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
 
@@ -36,6 +37,7 @@ const NAV: { screen: Screen; label: string; path: string }[] = [
   { screen: 'milestones', label: 'Milestones', path: 'milestones' },
   { screen: 'agents', label: 'Agents', path: 'agents' },
   { screen: 'audit', label: 'Audit', path: 'audit' },
+  { screen: 'settings', label: 'Settings', path: 'settings' },
 ];
 
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
@@ -106,6 +108,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         return { screen: s, milestoneId: v.id ?? undefined, scopeType: scope?.scope_type, scopeId: scope?.scope_id };
       }
       case 'agents':
+      case 'settings':
         return { screen: s };
       case 'audit':
         return { screen: s, projectId };
@@ -191,7 +194,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     } else if (target.screen === 'projects') {
       openWorkItem(null);
     }
-    if (target.screen === 'agents') return;
+    if (target.screen === 'agents' || target.screen === 'settings') return;
     if (!target.projectId) {
       setSelectedProject(null);
       return;
@@ -315,9 +318,9 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 }}
               >
                 {n.label}
-                <Show when={n.screen === 'inbox' && (summary()?.total_count ?? 0) > 0}>
+                <Show when={n.screen === 'inbox' && badgeCount(summary()) > 0}>
                   {' '}
-                  <void-badge size="sm" color="notice" data-count="nav">{summary()!.total_count}</void-badge>
+                  <void-badge size="sm" color="notice" data-count="nav">{badgeCount(summary())}</void-badge>
                 </Show>
               </a>
             )}
@@ -455,6 +458,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
 
         <Show when={screen() === 'audit'}>
           <AuditLogView project={selectedProject()} />
+        </Show>
+
+        <Show when={screen() === 'settings'}>
+          <SettingsView onBadgeWindowSaved={() => void refetchSummary()} />
         </Show>
       </void-page>
     </>

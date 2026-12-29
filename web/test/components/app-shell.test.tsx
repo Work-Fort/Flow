@@ -335,6 +335,7 @@ describe('AppShell action queue routing', () => {
       'milestones',
       'agents',
       'audit',
+      'settings',
     ]);
     expect(push).not.toHaveBeenCalled();
   });
