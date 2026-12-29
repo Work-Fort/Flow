@@ -2657,6 +2657,34 @@ Pylon's opt-in usage report. It answers with ranges only, never exact counts, ID
 - It needs `usage:read` in a rule for all projects (`"project": "*"`), which gives no access to work items. Bootstrap
   admins may read it too. A Flow that runs without a policy refuses everyone. Flow records nothing extra for it.
 
+### Storage usage
+
+`GET /v1/storage/usage` tells how much Flow stores, for Scope's Fort Storage page. It is the same read-only route on every
+service that stores objects, and answers with a `workfort.common.v1.StorageUsage` as ProtoJSON (byte counts are strings):
+
+```json
+{
+  "service": "flow",
+  "as_of": "2026-12-29T10:00:00Z",
+  "fort_totals": {"live_bytes": "630", "estimated_reclaimable_bytes": "530"},
+  "visible_live_bytes": "630",
+  "buckets": [{"kind": "project", "id": "prj_1a2b3c4d", "name": "website", "live_bytes": "500", "estimated_reclaimable_bytes": "400"}]
+}
+```
+
+- It counts work item attachments: uploads and copies of Sharkfin attachments. Attachments with source `nexus` are left out,
+  because Nexus reports the storage of job artifacts, although Flow keeps a copy of those attached to an item.
+- `buckets` are projects and instances (`kind` `project` or `instance`, chosen with `?bucket_kind=`), the largest first.
+  They overlap, so don't add them up. Both they and `visible_live_bytes` have only what the caller may read with
+  `work_item:read`. Someone who may read only some instances of a project gets those, not the project.
+- `fort_totals` needs `policy:super_admin` in a rule for all projects; others get `fort_totals_withheld`.
+- `estimated_reclaimable_bytes` is what deleting every attachment that no gate subject names would free. In a bucket it
+  needs `work_item:transition` there and `policy:super_admin`; without both it is always left out.
+- An absent count is unknown, never 0. If Flow doesn't know the size of an attachment, the answer is `incomplete` and has the
+  sum of the known ones. `pending_gc_bytes` and `locked_backup_bytes` are always absent: Flow doesn't record them.
+- `page_size` is 50 by default and at most 200. A `page_token` works for an hour, and only for the same caller and
+  `bucket_kind`; otherwise it gets 400.
+
 ### Worker leases
 
 `GET /v1/worker-attempts/{attempt_id}/lease` tells whether a worker attempt (`FLOW_SPAWN_ATTEMPT_ID`) still runs. Hive asks

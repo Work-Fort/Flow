@@ -235,6 +235,10 @@ func (s *minimalFakeStore) ClaimedProjects(context.Context) (map[string]string, 
 	return nil, nil
 }
 
+func (s *minimalFakeStore) ListStoredAttachments(context.Context) ([]domain.StoredAttachment, error) {
+	return nil, nil
+}
+
 func (s *minimalFakeStore) CountUsage(context.Context, time.Time, time.Time) (domain.UsageCounts, error) {
 	return domain.UsageCounts{}, nil
 }

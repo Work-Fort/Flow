@@ -63,6 +63,15 @@ func (s *Service) WithMedia(cfg MediaConfig) *Service {
 // MediaEnabled reports whether work item attachments are configured.
 func (s *Service) MediaEnabled() bool { return s.media != nil }
 
+// MediaKey derives a key for purpose from the media signing secret, or returns
+// nil when attachments aren't configured.
+func (s *Service) MediaKey(purpose string) []byte {
+	if s.media == nil {
+		return nil
+	}
+	return s.media.Signer.DeriveKey(purpose)
+}
+
 // MaxAttachmentBytes is the size limit of one attachment (0 when disabled).
 func (s *Service) MaxAttachmentBytes() int64 {
 	if s.media == nil {

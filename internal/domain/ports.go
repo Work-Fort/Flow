@@ -304,6 +304,7 @@ type Store interface {
 	PublicationStore
 	CeremonyStore
 	UsageStore
+	StorageUsageStore
 	Ping(ctx context.Context) error
 	io.Closer
 }

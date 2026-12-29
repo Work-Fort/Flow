@@ -162,6 +162,10 @@ func (f *fakeStore) ClaimedProjects(context.Context) (map[string]string, error) 
 	return nil, nil
 }
 
+func (f *fakeStore) ListStoredAttachments(context.Context) ([]domain.StoredAttachment, error) {
+	return nil, nil
+}
+
 func (f *fakeStore) CountUsage(context.Context, time.Time, time.Time) (domain.UsageCounts, error) {
 	return domain.UsageCounts{}, nil
 }
