@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/publication"
+	"github.com/Work-Fort/Flow/internal/pushwake"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
@@ -204,6 +205,10 @@ type ServerConfig struct {
 	// that Scope subscribes to GET /v1/notifications/subscribe. The stream
 	// is served either way.
 	AdvertiseNotificationPath bool
+
+	// Push enables waking mobile devices; nil disables it. Requires
+	// BackgroundCtx.
+	Push *PushConfig
 
 	// Media stores work item attachments and signs their /media playback
 	// URLs; a zero value disables attachments.
@@ -570,8 +575,15 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerFlowPartRoutes(mux, cfg.Store, authz, part)
 		engine := newProvisioningEngine(cfg, authz, part, notifyHub)
 		registerProvisioningRoutes(mux, engine)
-		registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead, mayReadCeremony(authz))
+		notify := registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead, mayReadCeremony(authz))
+		push := registerPushRoutes(mux, notify, cfg.Push)
 		if cfg.BackgroundCtx != nil {
+			if cfg.Push != nil {
+				go pushwake.New(pushwake.Config{
+					Store: cfg.Store, Hub: notifyHub, Sender: cfg.Push.sender, Eligible: push.eligible,
+					Metrics: cfg.Metrics, Loops: cfg.Loops, Timing: cfg.Push.Timing,
+				}).Run(cfg.BackgroundCtx)
+			}
 			go engine.Run(cfg.BackgroundCtx)
 		}
 	}

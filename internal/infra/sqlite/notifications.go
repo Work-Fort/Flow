@@ -94,6 +94,18 @@ func (s *Store) ListNotifications(ctx context.Context, nq domain.NotificationQue
 		where = append(where, "work_item_id = ?")
 		args = append(args, nq.WorkItemID)
 	}
+	if len(nq.Recipients)+len(nq.Roles) > 0 {
+		var to []string
+		for _, p := range nq.Recipients {
+			to = append(to, "LOWER(recipient_principal) = ?")
+			args = append(args, strings.ToLower(p))
+		}
+		for _, r := range nq.Roles {
+			to = append(to, "target_role = ?")
+			args = append(args, r)
+		}
+		where = append(where, "("+strings.Join(to, " OR ")+")")
+	}
 	query := `SELECT ` + notificationColumns + ` FROM notifications WHERE ` + strings.Join(where, " AND ") + ` ORDER BY id`
 	if nq.Limit > 0 {
 		query += ` LIMIT ?`
@@ -122,4 +134,13 @@ func (s *Store) ListNotifications(ctx context.Context, nq domain.NotificationQue
 		out = append(out, &n)
 	}
 	return out, rows.Err()
+}
+
+// LatestNotificationID returns the greatest ID, 0 without rows.
+func (s *Store) LatestNotificationID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM notifications`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("latest notification: %w", err)
+	}
+	return id, nil
 }

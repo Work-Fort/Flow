@@ -24,6 +24,7 @@ import (
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
 	domain.ProvisionedStore
+	domain.PushStore // unused
 	domain.PublicationStore
 	domain.CeremonyStore
 	domain.PendingWakeStore // unused
@@ -638,3 +639,5 @@ func (*minimalFakeStore) ExternallyEdited(context.Context, ...string) (bool, err
 func (s *minimalFakeStore) LatestGateSubject(context.Context, string, string) (*domain.GateSubject, error) {
 	return nil, domain.ErrNotFound
 }
+
+func (*minimalFakeStore) LatestNotificationID(context.Context) (int64, error) { return 0, nil }

@@ -287,6 +287,7 @@ type Store interface {
 	RuleRunStore
 	GateCardStore
 	NotificationStore
+	PushStore
 	WorkItemMediaStore
 	PolicyStore
 	LocalSeedStore

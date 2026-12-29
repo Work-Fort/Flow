@@ -61,6 +61,12 @@ var nonJSONRoutes = []string{
 	"sample-not-a-stream",
 }
 
+// noBodyRoutes are plain handlers that neither read a body nor answer a success
+// with one.
+var noBodyRoutes = []string{
+	"DELETE /v1/me/push-registrations/{registration_id}", // 204
+}
+
 // typedRequests are the packages whose request bodies all have a Proto type.
 // There, only the listed functions may make a request with a body, and nothing
 // may write JSON by hand. A finding can't go in untyped.txt. A body that has no
@@ -367,6 +373,9 @@ func (s *scanner) route(in ast.Decl, call *ast.CallExpr) {
 	case isFunc(o, "net/http", "Handle", "HandleFunc") && len(call.Args) == 2:
 		if reads, writes := s.usesWire(call.Args[1]); !reads && !writes {
 			pattern := s.constant(call.Args[0])
+			if slices.Contains(noBodyRoutes, pattern) {
+				return
+			}
 			if pattern == "" {
 				pattern = s.dir + "." + declName(in)
 			}

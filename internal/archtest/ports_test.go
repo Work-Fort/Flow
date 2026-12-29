@@ -28,7 +28,7 @@ const (
 // appPackages may use ports only. Their subpackages count too.
 var appPackages = []string{
 	"autoswitch", "bot", "ceremony", "daemon", "notifications", "pendingwakes", "policy", "provisioning",
-	"publication", "scheduler", "schedules", "wakecontroller", "workflow",
+	"publication", "pushwake", "scheduler", "schedules", "wakecontroller", "workflow",
 }
 
 // domainForbiddenStd are the packages of the standard library that belong in

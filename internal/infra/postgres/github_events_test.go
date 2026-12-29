@@ -52,6 +52,10 @@ func TestNotifications(t *testing.T) {
 	storetest.RunNotifications(t, openTestStore)
 }
 
+func TestPush(t *testing.T) {
+	storetest.RunPush(t, openTestStore)
+}
+
 func TestWorkItemMedia(t *testing.T) {
 	storetest.RunWorkItemMedia(t, openTestStore)
 }
