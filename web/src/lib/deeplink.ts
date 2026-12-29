@@ -71,6 +71,10 @@ export interface DeepLinkDetail {
 export interface FlowNavigationTarget {
   screen: Screen;
   projectId?: string;
+  /** Projects: the wizard for a new project. */
+  newProject?: boolean;
+  /** New project: the setup it shows. */
+  runId?: string;
   workItemId?: string;
   instanceId?: string;
   milestoneId?: string;
@@ -95,6 +99,8 @@ export interface FlowNavigationTarget {
  *   - `/flow` | `/flow/inbox` (Action Queue, the landing screen; queue facets
  *     and `?item=<id>` for the open drawer)
  *   - `/flow/projects`
+ *   - `/flow/projects/new` (the project wizard, optional `?run=<id>` for a
+ *     setup that was started)
  *   - `/flow/projects/<id>`
  *   - `/flow/projects/<id>/work-items` (the project's board)
  *   - `/flow/boards` (all boards, optional `?q=<name>`)
@@ -152,6 +158,9 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
     case 'inbox':
       return queue('inbox');
     case 'projects': {
+      if (segments[2] === 'new' && !segments[3]) {
+        return { screen: 'projects', newProject: true, runId: params.get('run')?.trim() || undefined };
+      }
       const projectId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
       if (projectId && segments[3] === 'work-items') {
         return { screen: 'work-items', board: true, projectId };
@@ -229,6 +238,7 @@ export function formatFlowRoute(base: string, target: FlowNavigationTarget): str
     case 'inbox':
       return queue(`${base}/inbox`);
     case 'projects':
+      if (target.newProject) return withQuery(`${base}/projects/new`, [['run', target.runId]]);
       return target.projectId ? `${base}/projects/${enc(target.projectId)}` : `${base}/projects`;
     case 'boards':
       return withQuery(`${base}/boards`, [['q', target.boardQuery?.trim()]]);

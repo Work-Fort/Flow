@@ -113,6 +113,8 @@ describe('formatFlowRoute', () => {
   const targets: [FlowNavigationTarget, string][] = [
     [{ screen: 'projects' }, '/projects'],
     [{ screen: 'projects', projectId: 'prj 1' }, '/projects/prj%201'],
+    [{ screen: 'projects', newProject: true }, '/projects/new'],
+    [{ screen: 'projects', newProject: true, runId: 'run_1' }, '/projects/new?run=run_1'],
     [{ screen: 'inbox', filters: {} }, '/inbox'],
     [{ screen: 'inbox', filters: { action_kind: 'approval', sort: 'due_asc' } }, '/inbox?action_kind=approval&sort=due_asc'],
     [{ screen: 'inbox', filters: { assignee: 'me' }, drawerItemId: 'wi_7' }, '/inbox?assignee=me&item=wi_7'],
