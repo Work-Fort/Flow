@@ -11,6 +11,7 @@ import {
   PublicationApprovalMode,
   RepoVisibility,
   type CreateForgeGrantRequestSchema,
+  type CreateImportSourceResponse,
   type EffectiveAudience,
   type ForgeGrant,
   type PlanProjectRequestSchema,
@@ -23,6 +24,8 @@ import {
 
 export type RepositorySource = 'none' | 'empty' | 'github' | 'fork' | 'create';
 export type Audience = 'members' | 'team' | 'fort';
+/** Combine can't limit a repository to named members. */
+export type RepositoryAudience = Exclude<Audience, 'members'>;
 export type Merge = 'human' | 'lead' | 'upstream';
 
 export interface Draft {
@@ -50,7 +53,9 @@ export interface Draft {
   visibility: 'private' | 'public';
   /** `github` and `create`. A fork is always published from; see {@link publishes}. */
   publish: boolean;
-  repositoryAudience: Audience;
+  /** As ticked; see {@link standingConsent}. */
+  leadPublishes: boolean;
+  repositoryAudience: RepositoryAudience;
   /** As chosen; see {@link mergeOf}. */
   merge: Merge;
 }
@@ -65,7 +70,7 @@ export const emptyDraft = (): Draft => ({
   channelAudience: 'team',
   leadRole: '',
   assignLead: false,
-  addDev: false,
+  addDev: true,
   devRole: '',
   source: 'empty',
   repository: '',
@@ -74,6 +79,7 @@ export const emptyDraft = (): Draft => ({
   owner: '',
   visibility: 'private',
   publish: false,
+  leadPublishes: false,
   repositoryAudience: 'team',
   merge: 'human',
 });
@@ -104,6 +110,10 @@ const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 /** The source is on GitHub, so that pull requests can be opened there. */
 export const onGitHub = (d: Draft) => d.source === 'github' || d.source === 'fork' || d.source === 'create';
 export const publishes = (d: Draft) => d.source === 'fork' || (onGitHub(d) && d.publish);
+/** Standing consent can be given: something is published, and the project has a Lead to do it. */
+export const consentAllowed = (d: Draft) => publishes(d) && d.assignLead;
+/** The Lead publishes what it reviewed, without a person approving each change. */
+export const standingConsent = (d: Draft) => consentAllowed(d) && d.leadPublishes;
 /** Combine can't do it without the person's token. Only a public repository can be read without one. */
 export const needsToken = (d: Draft) => d.source === 'fork' || d.source === 'create' || publishes(d);
 
@@ -137,18 +147,19 @@ export type GrantRequest = Omit<MessageInitShape<typeof CreateForgeGrantRequestS
 
 /** The access that the choices need, and no more. Null when they need none. */
 export function grantFor(d: Draft, teamId: string): GrantRequest | null {
+  // A Lead that publishes or merges by itself uses the grant too.
+  const leads = standingConsent(d) || (publishes(d) && mergeOf(d) === 'lead');
+  const userEligibility = leads ? ForgeGrantEligibility.PROJECT_LEADS : ForgeGrantEligibility.OWNER_ONLY;
   const { SYNC, PUSH_BRANCH, OPEN_PULL_REQUEST, MERGE, CREATE_REPOSITORY } = ForgeGrantAction;
   if (d.source === 'fork') {
     return {
       teamId,
       target: { case: 'fork', value: { upstreamUrl: githubURL(d.repository) ?? '', forkUrl: githubURL(d.fork) ?? '' } },
       allowedActions: [SYNC, PUSH_BRANCH, OPEN_PULL_REQUEST],
-      userEligibility: ForgeGrantEligibility.OWNER_ONLY,
+      userEligibility,
     };
   }
   const write = publishes(d) ? [PUSH_BRANCH, OPEN_PULL_REQUEST, MERGE] : [];
-  // A Lead that merges, merges on GitHub too.
-  const userEligibility = publishes(d) && mergeOf(d) === 'lead' ? ForgeGrantEligibility.PROJECT_LEADS : ForgeGrantEligibility.OWNER_ONLY;
   if (d.source === 'create') {
     return {
       teamId,
@@ -200,7 +211,7 @@ function targetFor(d: Draft, grant: ForgeGrant | undefined): Omit<PublicationTar
 /** What Combine gave for the choices. Neither has a token in it. */
 export interface Access {
   /** Stands for a repository that Combine read with the person's token. */
-  importRef?: string;
+  source?: CreateImportSourceResponse;
   grant?: ForgeGrant;
 }
 
@@ -216,7 +227,7 @@ export function choicesFor(d: Draft, teamId: string, access: Access): Choices {
   const source = (): NonNullable<Choices['repository']>['source'] => {
     if (d.source === 'empty') return { case: 'empty', value: {} };
     if (d.source === 'create') return { case: 'empty', value: { upstream: `${d.owner.trim()}/${slug}` } };
-    return access.importRef ? { case: 'importRef', value: access.importRef } : { case: 'publicUrl', value: githubURL(d.repository) ?? '' };
+    return access.source ? { case: 'importRef', value: access.source.importRef } : { case: 'publicUrl', value: githubURL(d.repository) ?? '' };
   };
   const agents = [
     { agentId: `${slug}-lead`, name: `${slug}-lead`, roleId: d.leadRole, isProjectLead: d.assignLead },
@@ -236,8 +247,7 @@ export function choicesFor(d: Draft, teamId: string, access: Access): Choices {
             audience: AUDIENCE[d.repositoryAudience],
             mergePolicy: MERGE[mergeOf(d)],
             publicationTarget: targetFor(d, access.grant),
-            // The wizard doesn't ask for standing consent, so a person approves each change.
-            publicationApprovalMode: PublicationApprovalMode.HUMAN_EACH_CHANGE,
+            publicationApprovalMode: standingConsent(d) ? PublicationApprovalMode.LEAD_REVIEWED : PublicationApprovalMode.HUMAN_EACH_CHANGE,
             forgeGrantId: access.grant?.grantId ?? '',
           },
         }),
@@ -258,6 +268,21 @@ export function cannotPublish(plan: PlanProjectResponse): boolean {
   const repository = plan.components.find((c) => c.kind === 'repository');
   // A repository that the setup creates has no ID yet, so nobody can write to it now.
   return !!plan.choices?.repository?.publicationTarget?.upstreamRepoId && !!repository && !repository.canPublish;
+}
+
+export type Exposure = 'fort' | 'public';
+
+/** What more people will see than now. The person has to allow each of them before the start. */
+export function exposures(plan: PlanProjectResponse, source: CreateImportSourceResponse | undefined): Exposure[] {
+  const repository = plan.choices?.repository;
+  const out: Exposure[] = [];
+  // Anything that Combine didn't find to be public counts as private.
+  if (source && source.source?.visibility !== RepoVisibility.PUBLIC && repository?.audience === AudienceScope.FORT) out.push('fort');
+  const t = repository?.publicationTarget;
+  // The branches of a pull request are in the fork. An unknown visibility may be public.
+  const open = (visibility: string) => visibility === 'public' || visibility === '';
+  if (t && (open(t.visibility) || (t.forkRepoId !== '' && open(t.forkVisibility)))) out.push('public');
+  return out;
 }
 
 const SCOPE: Partial<Record<AudienceScope, string>> = {

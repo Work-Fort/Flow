@@ -86,7 +86,10 @@ describe('project wizard: choices and plan', () => {
       },
       channel: { name: 'tide-map', audience: 'AUDIENCE_SCOPE_TEAM', handle: 'tide-map' },
       board: { name: 'Tide Map', template_id: 'tpl_a' },
-      agents: [{ agent_id: 'tide-map-lead', name: 'tide-map-lead', role_id: 'role-dev' }],
+      agents: [
+        { agent_id: 'tide-map-lead', name: 'tide-map-lead', role_id: 'role-dev' },
+        { agent_id: 'tide-map-dev', name: 'tide-map-dev', role_id: 'role-dev' },
+      ],
     } }]);
     expect(heading()).toBe('Review');
     expect(el.textContent).toContain('Check the plan below before starting.');
@@ -105,7 +108,7 @@ describe('project wizard: choices and plan', () => {
     pick('repository-audience', 'fort');
     await press('Next');
     expect(sent('POST', PLANS)[0].choices).toMatchObject({
-      board: { template_id: 'tpl_b' }, agents: [{ role_id: 'role-lead' }], repository: { audience: 'AUDIENCE_SCOPE_FORT' },
+      board: { template_id: 'tpl_b' }, agents: [{ role_id: 'role-lead' }, { role_id: 'role-dev' }], repository: { audience: 'AUDIENCE_SCOPE_FORT' },
     });
     await press('Back');
     pick('source', 'none');
@@ -236,14 +239,23 @@ describe('project wizard: agents and audiences', () => {
     pick('team', 'team-1');
   }
 
-  it('assigns the project Lead and adds a dev agent', async () => {
+  it('adds a dev agent unless that is switched off', async () => {
+    await toTeam();
+    expect($('void-checkbox[name="add-dev"]')?.hasAttribute('checked')).toBe(true);
+    expect(($('select[name="dev-role"]') as HTMLSelectElement).value).toBe('role-dev');
+    check($('void-checkbox[name="add-dev"]'), false);
+    expect($('select[name="dev-role"]')).toBeNull();
+    await press('Next');
+    await press('Next');
+    expect(sent('POST', PLANS)[0].choices.agents).toEqual([{ agent_id: 'tide-map-lead', name: 'tide-map-lead', role_id: 'role-lead' }]);
+  });
+
+  it('assigns the project Lead', async () => {
     await toTeam();
     expect($('[data-agents] h2')?.textContent).toBe('Agents');
     expect(caption('assign-lead')).toBe('Gives the lead agent oversight of this project.');
     expect(caption('add-dev')).toBe('Runs automated worker tasks on the board.');
-    expect($('select[name="dev-role"]')).toBeNull();
     check($('void-checkbox[name="assign-lead"]'));
-    check($('void-checkbox[name="add-dev"]'));
     await press('Next');
     pick('merge', 'lead');
     await press('Next');
@@ -260,25 +272,24 @@ describe('project wizard: agents and audiences', () => {
   it('needs a role for the dev agent', async () => {
     fake.override['GET /hive/v1/roles'] = () => ({ status: 200, body: [{ ID: 'role-lead', Name: 'Project Lead' }] });
     await toTeam();
-    check($('void-checkbox[name="add-dev"]'));
     expect(disabled(button('Next'))).toBe(true);
     pick('dev-role', 'role-lead');
     expect(disabled(button('Next'))).toBe(false);
   });
 
-  it.each([['members', 'MEMBERS'], ['team', 'TEAM'], ['fort', 'FORT']])('sends the audience %s for the channel and the repository', async (value, scope) => {
+  it.each([['members', 'MEMBERS', 'team', 'TEAM'], ['team', 'TEAM', 'fort', 'FORT'], ['fort', 'FORT', 'team', 'TEAM']])('sends the audience %s for the channel and its own for the repository', async (value, scope, repositoryValue, repositoryScope) => {
     await toTeam();
     const options = ['Only project members', 'Whole team', 'Everyone in the Fort'];
     expect(texts('channel-audience')).toEqual(options);
     pick('channel-audience', value);
     await press('Next');
-    expect(texts('repository-audience')).toEqual(options);
-    pick('repository-audience', value);
+    expect(texts('repository-audience')).toEqual(options.slice(1));
+    pick('repository-audience', repositoryValue);
     await press('Next');
     const { channel, repository } = sent('POST', PLANS)[0].choices;
-    expect([channel.audience, repository.audience]).toEqual([`AUDIENCE_SCOPE_${scope}`, `AUDIENCE_SCOPE_${scope}`]);
+    expect([channel.audience, repository.audience]).toEqual([`AUDIENCE_SCOPE_${scope}`, `AUDIENCE_SCOPE_${repositoryScope}`]);
     // Flow refuses named members for a wider channel.
-    expect(channel.members).toEqual(value === 'members' ? ['tide-map-lead'] : undefined);
+    expect(channel.members).toEqual(value === 'members' ? ['tide-map-lead', 'tide-map-dev'] : undefined);
   });
 
   it('lets only a person merge once the project has no Lead', async () => {
@@ -349,7 +360,7 @@ describe('project wizard: GitHub grants', () => {
       publication_approval_mode: 'PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE',
       publication_target: {
         provider: 'github', upstream_repo_id: '11', fork_repo_id: '22', fork_verified: true, upstream_base_ref: 'trunk',
-        publishing_account_id: '7', publishing_account_login: 'ada', visibility: 'private', upstream_name: 'sea/map', fork_name: 'ada/map', fork_visibility: 'public',
+        publishing_account_id: '7', publishing_account_login: 'ada', visibility: 'private', upstream_name: 'sea/map', fork_name: 'ada/map', fork_visibility: 'private',
       },
     });
     expect($('[data-publishing]')?.textContent).toContain('sea/map · @ada');
@@ -432,7 +443,139 @@ describe('project wizard: GitHub grants', () => {
     await toFork();
     await press('Next');
     expect($('[data-publishing]')?.textContent).toContain('Failed');
+    expect($('[data-publishing] [role="alert"]')?.textContent).toBe('This GitHub account cannot push to that repository.');
     expect(disabled(button('Create project'))).toBe(true);
+  });
+
+  describe('visibility', () => {
+    const { PRIVATE, PUBLIC, UNSPECIFIED } = RepoVisibility;
+    const box = (what: string) => $(`void-checkbox[name="allow-${what}"]`);
+    const boxes = () => Array.from(el.querySelectorAll('[data-review] void-checkbox')).map((b) => b.textContent?.trim());
+    const FORT_BOX = 'Allow everyone in the Fort to see this private import';
+    const PUBLIC_BOX = 'Allow pull requests to be published publicly on GitHub';
+    async function toImport() {
+      await choose('github');
+      type('repository', 'sea/map');
+      type('token', TOKEN);
+    }
+
+    it('asks before a private import is shown to the whole Fort, and again for a new plan', async () => {
+      await toImport();
+      pick('repository-audience', 'fort');
+      await press('Next');
+      expect(boxes()).toEqual([FORT_BOX]);
+      expect(disabled(button('Create project'))).toBe(true);
+      check(box('fort'));
+      expect(disabled(button('Create project'))).toBe(false);
+      check(box('fort'), false);
+      expect(disabled(button('Create project'))).toBe(true);
+      check(box('fort'));
+      await press('Back');
+      await press('Next');
+      expect(box('fort')?.hasAttribute('checked')).toBe(false);
+      expect(disabled(button('Create project'))).toBe(true);
+      check(box('fort'));
+      await press('Create project');
+      expect(heading()).toBe('Progress');
+    });
+
+    it('needs both when a private upstream is shown to the Fort and its fork is public', async () => {
+      fake.github.forkVisibility = PUBLIC;
+      await toFork();
+      pick('repository-audience', 'fort');
+      await press('Next');
+      expect(boxes()).toEqual([FORT_BOX, PUBLIC_BOX]);
+      check(box('fort'));
+      expect(disabled(button('Create project'))).toBe(true);
+      check(box('public'));
+      expect(disabled(button('Create project'))).toBe(false);
+    });
+
+    it.each([['public', PUBLIC, [PUBLIC_BOX]], ['unknown', UNSPECIFIED, [PUBLIC_BOX]], ['private', PRIVATE, []]])('asks about pull requests in a repository that is %s', async (_, visibility, expected) => {
+      fake.github.visibility = visibility;
+      await toImport();
+      check($('void-checkbox[name="publish"]'));
+      await press('Next');
+      expect(boxes()).toEqual(expected);
+      expect(disabled(button('Create project'))).toBe(expected.length > 0);
+    });
+
+    it('does not ask for a team-only import, nor for a public one without pull requests', async () => {
+      await toImport();
+      await press('Next');
+      expect(boxes()).toEqual([]);
+      await press('Back');
+      fake.github.visibility = PUBLIC;
+      pick('repository-audience', 'fort');
+      type('token', `${TOKEN}-2`);
+      await press('Next');
+      expect(boxes()).toEqual([]);
+      expect(disabled(button('Create project'))).toBe(false);
+    });
+
+    it('does not send a failed start again once the permission is taken back', async () => {
+      await toImport();
+      pick('repository-audience', 'fort');
+      await press('Next');
+      check(box('fort'));
+      fake.override['POST /flow/v1/project-provisionings'] = () => ({ status: 502, body: {} });
+      await press('Create project');
+      expect(disabled(button('Try again'))).toBe(false);
+      check(box('fort'), false);
+      expect(disabled(button('Try again'))).toBe(true);
+    });
+  });
+
+  describe('standing consent', () => {
+    const consent = () => $('void-checkbox[name="lead-publishes"]');
+    async function toLedRepository(source: string) {
+      await open();
+      input($('void-input[name="name"]'), 'Tide Map');
+      await press('Next');
+      pick('team', 'team-1');
+      check($('void-checkbox[name="assign-lead"]'));
+      await press('Next');
+      pick('source', source);
+    }
+
+    it('is only offered with a project Lead and publishing, and is never kept without them', async () => {
+      await toLedRepository('github');
+      expect(consent()).toBeNull();
+      check($('void-checkbox[name="publish"]'));
+      expect(consent()?.textContent?.trim()).toBe('Let the lead agent publish without asking each time');
+      expect(consent()?.hasAttribute('checked')).toBe(false);
+      check(consent());
+      check($('void-checkbox[name="publish"]'), false);
+      expect(consent()).toBeNull();
+      check($('void-checkbox[name="publish"]'));
+      expect(consent()?.hasAttribute('checked')).toBe(false);
+      check(consent());
+      await press('Back');
+      check($('void-checkbox[name="assign-lead"]'), false);
+      await press('Next');
+      expect(consent()).toBeNull();
+      await press('Back');
+      check($('void-checkbox[name="assign-lead"]'));
+      await press('Next');
+      expect(consent()?.hasAttribute('checked')).toBe(false);
+    });
+
+    it.each(['github', 'fork', 'create'])('lets the Lead use the grant for %s only once it is given', async (source) => {
+      await toLedRepository(source);
+      if (source === 'create') type('owner', 'sea');
+      else type('repository', 'sea/map');
+      if (source === 'fork') type('fork', 'ada/map');
+      else check($('void-checkbox[name="publish"]'));
+      type('token', TOKEN);
+      await press('Next');
+      await press('Back');
+      check(consent());
+      await press('Next');
+      expect(sent('POST', GRANTS).map((g) => g.user_eligibility)).toEqual(['FORGE_GRANT_ELIGIBILITY_OWNER_ONLY', 'FORGE_GRANT_ELIGIBILITY_PROJECT_LEADS']);
+      expect(revoked('grant_1')).toHaveLength(1);
+      expect(sent('POST', PLANS).map((p) => p.choices.repository.publication_approval_mode)).toEqual(['PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE', 'PUBLICATION_APPROVAL_MODE_LEAD_REVIEWED']);
+      expect($('[data-review]')?.textContent).toContain('Let the lead agent publish without asking each time');
+    });
   });
 
   it('asks for the same grant again after a lost answer', async () => {
@@ -663,7 +806,7 @@ describe('project setup: progress', () => {
     await press('Cancel');
     expect(dialog.hasAttribute('open')).toBe(true);
     expect($('void-dialog-title')?.textContent).toBe('Cancel project setup?');
-    expect($('void-dialog-description')?.textContent).toBe('Stops remaining steps. Resources already created stay in place.');
+    expect($('void-dialog-description')?.textContent).toBe('Stops remaining steps and removes untouched resources created so far.');
     await press('Keep running');
     expect(dialog.hasAttribute('open')).toBe(false);
     expect(cancels()).toHaveLength(0);

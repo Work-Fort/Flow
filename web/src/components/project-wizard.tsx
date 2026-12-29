@@ -13,7 +13,9 @@ import {
   basicsReady,
   cannotPublish,
   choicesFor,
+  consentAllowed,
   emptyDraft,
+  exposures,
   githubURL,
   grantFor,
   mergeAllowed,
@@ -24,10 +26,13 @@ import {
   repositoryReady,
   runStatus,
   slugify,
+  standingConsent,
   teamReady,
   type Audience,
   type Draft,
+  type Exposure,
   type Merge,
+  type RepositoryAudience,
   type RepositorySource,
 } from '../lib/project-setup';
 import { createResource } from '../lib/resource';
@@ -72,6 +77,11 @@ const AUDIENCES: { value: Audience; label: string }[] = [
   { value: 'team', label: 'Whole team' },
   { value: 'fort', label: 'Everyone in the Fort' },
 ];
+const REPOSITORY_AUDIENCES = AUDIENCES.filter((a) => a.value !== 'members');
+const EXPOSURES: Record<Exposure, string> = {
+  fort: 'Allow everyone in the Fort to see this private import',
+  public: 'Allow pull requests to be published publicly on GitHub',
+};
 const VISIBILITIES: { value: Draft['visibility']; label: string }[] = [
   { value: 'private', label: 'Private' },
   { value: 'public', label: 'Public' },
@@ -113,7 +123,9 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
   const [working, setWorking] = createSignal<'' | 'plan' | 'start' | 'revoke'>('');
   const [failure, setFailure] = createSignal<Failure | null>(null);
   // `key` stays the same when the start of this plan is sent again.
-  const [planned, setPlanned] = createSignal<{ plan: PlanProjectResponse; key: string } | null>(null);
+  const [planned, setPlanned] = createSignal<{ plan: PlanProjectResponse; key: string; exposes: Exposure[] } | null>(null);
+  // Belongs to the plan: a new one asks again.
+  const [allowed, setAllowed] = createSignal<Exposure[]>([]);
   // Flow won't start this plan any more: it needs a new one.
   const [stale, setStale] = createSignal(false);
   let root: HTMLElement | undefined;
@@ -152,7 +164,11 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
   });
 
   function change(part: Partial<Draft>) {
-    setDraft((d) => ({ ...d, ...part }));
+    setDraft((d) => {
+      const next = { ...d, ...part };
+      // Consent never comes back by itself with the choices that it was given for.
+      return consentAllowed(next) ? next : { ...next, leadPublishes: false };
+    });
     setEdited(true);
     setFailure(null);
   }
@@ -227,13 +243,19 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
       const target = grant?.target;
       const open = (d.source === 'fork' ? target?.upstreamVisibility : target?.visibility) === RepoVisibility.PUBLIC;
       const sourceUrl = (d.source === 'github' || d.source === 'fork') && !open ? githubURL(d.repository) : null;
-      const importRef = await access.ensure(sourceUrl && secret ? { sourceUrl, teamId, token: secret } : null);
-      const answer = await api.planProject(choicesFor(d, teamId, { importRef, grant }));
+      const source = await access.ensure(sourceUrl && secret ? { sourceUrl, teamId, token: secret } : null);
+      const answer = await api.planProject(choicesFor(d, teamId, { source, grant }));
       if (aborter.signal.aborted) return;
-      setPlanned({ plan: answer, key: newKey() });
+      setPlanned({ plan: answer, key: newKey(), exposes: exposures(answer, source) });
+      setAllowed([]);
       setStale(false);
       goTo('review');
     });
+
+  const startable = () => {
+    const now = planned();
+    return !!now && !stale() && now.plan.canStart && !cannotPublish(now.plan) && now.exposes.every((e) => allowed().includes(e));
+  };
 
   const start = () =>
     work('start', 'Could not start project setup.', async () => {
@@ -262,7 +284,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
     work('revoke', 'Could not revoke GitHub grant.', async () => {
       await grants.revoke();
       setToken('');
-      setDraft((d) => ({ ...d, publish: false }));
+      setDraft((d) => ({ ...d, publish: false, leadPublishes: false }));
     });
 
   function tryAgain() {
@@ -413,7 +435,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                   options={SOURCES}
                   onChange={(source) => {
                     setToken('');
-                    change({ source: source as RepositorySource });
+                    change({ source: source as RepositorySource, leadPublishes: false });
                   }}
                 />
                 <Show when={draft().source === 'create'}>
@@ -462,6 +484,15 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                     disabled={draft().source === 'fork'}
                     onChange={(publish) => change({ publish })}
                   />
+                  <Show when={consentAllowed(draft())}>
+                    <void-checkbox
+                      name="lead-publishes"
+                      checked={draft().leadPublishes}
+                      ref={listen('void-change', (e: Event) => change({ leadPublishes: eventChecked(e) }))}
+                    >
+                      Let the lead agent publish without asking each time
+                    </void-checkbox>
+                  </Show>
                   <TokenField token={token()} required={needsToken(draft())} onToken={changeToken} />
                   <Show when={granted()}>
                     <void-actions>
@@ -476,8 +507,8 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                     label="Who can see the repository"
                     name="repository-audience"
                     value={draft().repositoryAudience}
-                    options={AUDIENCES}
-                    onChange={(v) => change({ repositoryAudience: v as Audience })}
+                    options={REPOSITORY_AUDIENCES}
+                    onChange={(v) => change({ repositoryAudience: v as RepositoryAudience })}
                   />
                   <Choice
                     label="Who can merge"
@@ -495,6 +526,9 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
             {(p) => (
               <Review
                 plan={p().plan}
+                exposes={p().exposes}
+                allowed={allowed()}
+                onAllow={(what, on) => setAllowed((all) => (on ? [...all.filter((e) => e !== what), what] : all.filter((e) => e !== what)))}
                 draft={draft()}
                 team={o().teams.find((t) => t.id === draft().teamId)}
                 template={o().templates.find((t) => t.id === draft().templateId)?.name ?? ''}
@@ -511,7 +545,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                   <void-banner-description>{f().detail}</void-banner-description>
                 </void-banner>
                 <void-actions>
-                  <void-button variant="outline" onClick={tryAgain}>Try again</void-button>
+                  <void-button variant="outline" disabled={page() === 'review' && !stale() && !startable()} onClick={tryAgain}>Try again</void-button>
                 </void-actions>
               </>
             )}
@@ -529,7 +563,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
             >
               <void-button
                 variant="filled"
-                disabled={working() !== '' || stale() || !planned()?.plan.canStart || cannotPublish(planned()!.plan)}
+                disabled={working() !== '' || !startable()}
                 onClick={() => void start()}
               >
                 {working() === 'start' ? 'Starting…' : working() === 'plan' ? 'Planning…' : 'Create project'}
@@ -568,7 +602,18 @@ function Choice(props: ChoiceProps) {
   );
 }
 
-function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRecord; template: string; role: (id: string) => string }) {
+interface ReviewProps {
+  plan: PlanProjectResponse;
+  exposes: Exposure[];
+  allowed: Exposure[];
+  onAllow: (what: Exposure, on: boolean) => void;
+  draft: Draft;
+  team?: TeamRecord;
+  template: string;
+  role: (id: string) => string;
+}
+
+function Review(props: ReviewProps) {
   const target = () => props.plan.choices?.repository?.publicationTarget;
   const facts = (): [string, string][] => {
     const d = props.draft;
@@ -593,6 +638,7 @@ function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRec
     const visibility = d.source === 'create' ? d.visibility : t?.visibility;
     if (visibility) out.push(['GitHub visibility', labelOf(VISIBILITIES, visibility)]);
     out.push(['Who can see the repository', labelOf(AUDIENCES, d.repositoryAudience)], ['Who can merge', labelOf(MERGES, mergeOf(d))]);
+    if (standingConsent(d)) out.push(['Let the lead agent publish without asking each time', `${slug}-lead`]);
     return out;
   };
   return (
@@ -626,6 +672,9 @@ function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRec
                 <void-row-text>
                   <span data-void-type="caption">Publish pull requests to GitHub</span>
                   <span>{[t().upstreamName, t().publishingAccountLogin && `@${t().publishingAccountLogin}`].filter(Boolean).join(' · ')}</span>
+                  <Show when={cannotPublish(props.plan)}>
+                    <span data-void-type="caption" role="alert">This GitHub account cannot push to that repository.</span>
+                  </Show>
                 </void-row-text>
                 <Show when={cannotPublish(props.plan)}>
                   <void-badge size="sm" color="error">Failed</void-badge>
@@ -655,6 +704,17 @@ function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRec
             )}
           </For>
         </void-rows>
+        <For each={props.exposes}>
+          {(what) => (
+            <void-checkbox
+              name={`allow-${what}`}
+              checked={props.allowed.includes(what)}
+              ref={listen('void-change', (e: Event) => props.onAllow(what, eventChecked(e)))}
+            >
+              {EXPOSURES[what]}
+            </void-checkbox>
+          )}
+        </For>
       </void-stack>
     </void-section>
   );

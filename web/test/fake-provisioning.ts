@@ -63,7 +63,7 @@ export class FakeProvisioning {
   /** Answers instead of the usual ones, by `METHOD path`. Undefined: the usual one after all. */
   override: Record<string, () => Answer | undefined> = {};
   /** What GitHub says about the repositories of a grant. */
-  github = { visibility: RepoVisibility.PRIVATE, forkVerified: true };
+  github = { visibility: RepoVisibility.PRIVATE, forkVisibility: RepoVisibility.PRIVATE, forkVerified: true };
   /** The board publishes, until this is revoked. */
   publishing = false;
   private revokedAt?: number;
@@ -95,7 +95,9 @@ export class FakeProvisioning {
       }
       case 'POST /combine/api/v1/import-sources':
         read(CreateImportSourceRequestSchema);
-        return answer(CreateImportSourceResponseSchema, { importRef: `imp_${this.next++}`, expiresAt: timestampFromMs(Date.now() + 3_600_000) }, 201);
+        return answer(CreateImportSourceResponseSchema, {
+          importRef: `imp_${this.next++}`, expiresAt: timestampFromMs(Date.now() + 3_600_000), source: { provider: 'github', visibility: this.github.visibility },
+        }, 201);
       case 'POST /combine/api/v1/forge-grants':
         return this.grant(read(CreateForgeGrantRequestSchema));
       case 'GET /flow/v1/instances/ins_1/publication-policy':
@@ -165,13 +167,13 @@ export class FakeProvisioning {
   }
 
   private grant({ target, teamId, allowedActions, userEligibility }: CreateForgeGrantRequest): Answer {
-    const { visibility, forkVerified } = this.github;
+    const { visibility, forkVisibility, forkVerified } = this.github;
     const name = (url: string) => url.replace('https://github.com/', '');
     const found = () => {
       switch (target.case) {
         case 'fork':
           return {
-            forgeRepoId: '22', name: name(target.value.forkUrl), visibility: RepoVisibility.PUBLIC, defaultBranch: 'trunk',
+            forgeRepoId: '22', name: name(target.value.forkUrl), visibility: forkVisibility, defaultBranch: 'trunk',
             upstreamRepoId: '11', upstreamName: name(target.value.upstreamUrl), upstreamVisibility: visibility, forkVerified,
           };
         case 'newRepository':

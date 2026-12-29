@@ -186,7 +186,7 @@ export function ProjectRun(props: Props) {
               {/* It closes by itself when the setup ends meanwhile. */}
               <void-dialog open={(askingCancel() && isOpen(r())) || undefined} size="sm" ref={listen('void-close', () => setAskingCancel(false))}>
                 <void-dialog-title>Cancel project setup?</void-dialog-title>
-                <void-dialog-description>Stops remaining steps. Resources already created stay in place.</void-dialog-description>
+                <void-dialog-description>Stops remaining steps and removes untouched resources created so far.</void-dialog-description>
                 <void-dialog-actions>
                   <void-button variant="ghost" onClick={() => setAskingCancel(false)}>Keep running</void-button>
                   <void-button variant="filled" color="error" disabled={acting()} onClick={() => void cancel()}>Cancel setup</void-button>
@@ -304,7 +304,7 @@ function Confirmation(props: ConfirmationProps) {
     setFailure(null);
     setFound(undefined);
     try {
-      const replacementImportRef = await access.ensure(renew);
+      const replacementImportRef = (await access.ensure(renew))?.importRef;
       const answer = await api.refreshConfirmation(runId, stepId, {
         idempotencyKey: newKey(),
         ...(replacementImportRef ? { proposedInputs: { audience: scope, members, replacementImportRef } } : {}),

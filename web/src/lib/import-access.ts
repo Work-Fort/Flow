@@ -19,15 +19,15 @@ export class ImportAccess {
 
   constructor(private readonly api: Pick<ProvisioningAPI, 'createImportSource' | 'dropImportSource'>) {}
 
-  /** A reference for `request`: the one it has when that still fits, else a new one. Empty without a request. */
-  async ensure(request: ImportRequest | null): Promise<string> {
+  /** A reference for `request`: the one it has when that still fits, else a new one. None without a request. */
+  async ensure(request: ImportRequest | null): Promise<CreateImportSourceResponse | undefined> {
     const held = this.held;
-    if (request && held && same(held.request, request) && lasts(held.source)) return held.source.importRef;
+    if (request && held && same(held.request, request) && lasts(held.source)) return held.source;
     this.abandon();
-    if (!request) return '';
+    if (!request) return undefined;
     const source = await this.api.createImportSource(request);
     this.held = { request, source };
-    return source.importRef;
+    return source;
   }
 
   /** The setup uses the reference now. */
