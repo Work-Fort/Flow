@@ -20,8 +20,8 @@ import (
 )
 
 // TestWorkerJobs follows a job of an item's worker: only that worker starts it,
-// only on the pushed commit, a repeated request starts no second one, and the
-// result, log and artifact are readable while the item stays where it is. The
+// only on the pushed commit, a repeated request starts no second one, and only
+// the outcome is readable while the item stays where it is. The
 // worker is up before Nexus has answered Flow's start of its VM.
 func TestWorkerJobs(t *testing.T) {
 	vms := &holdNexus{vmNexus: &vmNexus{vms: map[string]string{}}, starting: make(chan struct{})}
@@ -122,7 +122,7 @@ func TestWorkerJobs(t *testing.T) {
 
 	id := "flow-" + item.ID + "-1"
 	for range 2 {
-		if status, j, body := run(worker, nil); status != http.StatusCreated || j.GetJobId() != id || j.GetProfile() != "app-test-xl" || j.GetCommit() != tip || j.GetEnded() {
+		if status, j, body := run(worker, nil); status != http.StatusCreated || j.GetJobId() != id || j.GetProfile() != "" || j.GetCommit() != "" || j.GetEnded() {
 			t.Fatalf("run: %d %s", status, body)
 		}
 	}
@@ -153,20 +153,30 @@ func TestWorkerJobs(t *testing.T) {
 	jobs.with(func() { jobs.states[id] = "done" })
 	status, _, body := call(worker, http.MethodGet, "/"+id+"?wait_seconds=5", nil)
 	var j flowv1.WorkerJob
-	if err := wire.Unmarshal(body, &j); err != nil || status != http.StatusOK || !j.GetEnded() || !j.GetSucceeded() || !j.GetArtifactsKnown() ||
-		len(j.GetArtifacts()) != 1 || j.GetArtifacts()[0].GetBytes() != 10 {
+	if err := wire.Unmarshal(body, &j); err != nil || status != http.StatusOK || !j.GetEnded() || !j.GetSucceeded() ||
+		len(j.GetArtifacts()) != 0 || strings.Contains(string(body), "report.txt") || strings.Contains(string(body), "app-test") {
 		t.Fatalf("job: %d %s, %v", status, body, err)
 	}
 	var list flowv1.ListWorkerJobsResponse
 	if status, _, body := call(worker, http.MethodGet, "", nil); status != http.StatusOK || wire.Unmarshal(body, &list) != nil || len(list.GetJobs()) != 1 || list.GetJobs()[0].GetJobId() != id {
 		t.Fatalf("list: %d %s", status, body)
 	}
-	if status, h, body := call(worker, http.MethodGet, "/"+id+"/log?tail=7", nil); status != http.StatusOK || string(body) != "log of last, tail 7\n" || !strings.HasPrefix(h.Get("Content-Type"), "text/plain") {
-		t.Fatalf("log: %d %v %s", status, h, body)
+	// The instance has no project, so nobody's access can be checked: neither the
+	// worker nor a person gets more than the outcome, and Nexus is not asked.
+	jobs.with(func() { jobs.readers = []string{"usr-dev", "app-dev"} })
+	person := env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")
+	for _, token := range []string{worker, person} {
+		for _, path := range []string{"/details", "/log?tail=7", "/artifact?name=report.txt"} {
+			if status, _, body := call(token, http.MethodGet, "/"+id+path, nil); status != http.StatusForbidden || strings.Contains(string(body), "sig=") {
+				t.Errorf("%s: %d %s, want 403", path, status, body)
+			}
+		}
 	}
-	if status, h, body := call(worker, http.MethodGet, "/"+id+"/artifact?name=report.txt", nil); status != http.StatusOK || string(body) != "12 passed\n" || h.Get("X-Flow-Artifact-Sha256") != j.GetArtifacts()[0].GetSha256() {
-		t.Fatalf("artifact: %d %v %s", status, h, body)
-	}
+	jobs.with(func() {
+		if len(jobs.reads) != 0 {
+			t.Errorf("delegated reads = %v", jobs.reads)
+		}
+	})
 
 	if status := deliverNexusEvent(t, env.Daemon.BaseURL(), nexusSecret, "msg_flow_000000000001", "job.finished",
 		map[string]any{"job_id": id, "state": "done", "error": "", "error_detail": ""}); status != http.StatusNoContent {
@@ -227,6 +237,7 @@ func TestWorkerJobs_Broker(t *testing.T) {
 	projectA, projectB := project("project-a"), project("project-b")
 	// The daemon's arguments name the project, so it must exist first.
 	env.Daemon.Restart(t, "--nexus-jobs-url", defURL, "--nexus-jobs-url", brokerURL+"/="+projectA,
+		"--nexus-hive-projects", projectA+"=prj_hive_a", "--nexus-hive-projects", projectB+"=prj_hive_b",
 		"--nexus-webhook-id", "wh_def", "--nexus-webhook-id", "wh_broker",
 		"--nexus-webhook-secret-file", write("def", nexusSecret), "--nexus-webhook-secret-file", "wh_broker="+write("broker", brokerSecret))
 
@@ -321,14 +332,52 @@ func TestWorkerJobs_Broker(t *testing.T) {
 	}
 	var j flowv1.WorkerJob
 	if status, body, err := worker.GetJSON(jobs+"/"+id+"?wait_seconds=5", nil); err != nil || status != http.StatusOK ||
-		wire.Unmarshal(body, &j) != nil || !j.GetSucceeded() || len(j.GetArtifacts()) != 1 {
+		wire.Unmarshal(body, &j) != nil || !j.GetSucceeded() || len(j.GetArtifacts()) != 0 {
 		t.Fatalf("job: %d %s %v", status, body, err)
 	}
-	if status, body, err := worker.GetJSON(jobs+"/"+id+"/artifact?name=report.txt", nil); err != nil || status != http.StatusOK || string(body) != "12 passed\n" {
-		t.Fatalf("artifact: %d %s %v", status, body, err)
+	broker.with(func() {
+		if got := broker.submitted[0]["hive_project_id"]; got != "prj_hive_a" {
+			t.Fatalf("submitted for Hive project %v", got)
+		}
+	})
+	// Nexus decides who reads more, for each person and each call.
+	peer := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-peer", "peer", "Peer", "user"))
+	allow := func(subjects ...string) { broker.with(func() { broker.readers = subjects }) }
+	details := func(who *harness.Client, want int) {
+		t.Helper()
+		for path, text := range map[string]string{"/details": "report.txt", "/log?tail=7": "log of last, tail 7\n", "/artifact?name=report.txt": "sig=signed-e2e"} {
+			status, body, err := who.GetJSON(jobs+"/"+id+path, nil)
+			if err != nil || status != want || strings.Contains(string(body), text) != (want == http.StatusOK) {
+				t.Fatalf("%s: %d %s %v, want %d", path, status, body, err, want)
+			}
+		}
 	}
-	if status, body, err := worker.GetJSON(jobs+"/"+id+"/log?tail=7", nil); err != nil || status != http.StatusOK || string(body) != "log of last, tail 7\n" {
-		t.Fatalf("log: %d %s %v", status, body, err)
+	allow("usr-dev")
+	details(c, http.StatusOK)
+	details(peer, http.StatusForbidden)
+	details(worker, http.StatusForbidden) // an agent's OIDC token is no agent credential
+	// The lead changes: the next call counts.
+	allow("usr-peer")
+	details(c, http.StatusForbidden)
+	details(peer, http.StatusOK)
+	// A Nexus without the routes: refused, and Flow reads nothing itself.
+	broker.with(func() { broker.noDelegated = true })
+	details(peer, http.StatusForbidden)
+	broker.with(func() {
+		broker.noDelegated = false
+		if slices.ContainsFunc(broker.reads, func(r string) bool { return strings.HasSuffix(r, " app-dev") }) {
+			t.Fatalf("delegated reads = %v", broker.reads)
+		}
+	})
+	// Another item's path does not lead to the job.
+	var foreign struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{"title": "Other"}, &foreign); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: %d %s %v", status, body, err)
+	}
+	if status, body, err := peer.GetJSON("/v1/items/"+foreign.ID+"/jobs/"+id+"/details", nil); err != nil || status != http.StatusNotFound {
+		t.Fatalf("job of another item: %d %s %v", status, body, err)
 	}
 
 	// The job's place is stored: it is still readable after a restart, when
@@ -340,9 +389,7 @@ func TestWorkerJobs_Broker(t *testing.T) {
 		broker.with(func() { b = slices.Clone(broker.replays) })
 		return slices.Equal(a, []string{"wh_def@"}) && slices.Equal(b, []string{"wh_broker@msg_broker_000000000001"})
 	})
-	if status, body, err := worker.GetJSON(jobs+"/"+id+"/artifact?name=report.txt", nil); err != nil || status != http.StatusOK || string(body) != "12 passed\n" {
-		t.Fatalf("artifact after a restart: %d %s %v", status, body, err)
-	}
+	details(peer, http.StatusOK)
 
 	// A template's hook is shared: it runs at the broker for the broker's
 	// project only.

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -323,6 +322,7 @@ func TestWorkerJob_LeavesTheItemAlone(t *testing.T) {
 
 func TestWorkerJob_WaitLogAndArtifacts(t *testing.T) {
 	f, _ := newWorkerJobFixture(t)
+	f.route(t)
 	ctx := context.Background()
 	j, err := f.svc.RunWorkerJob(ctx, f.jobRequest())
 	if err != nil {
@@ -354,30 +354,24 @@ func TestWorkerJob_WaitLogAndArtifacts(t *testing.T) {
 		t.Fatal("the event did not wake the waiting request")
 	}
 
-	if l, err := f.svc.WorkerJobLog(ctx, f.item.ID, j.JobID, "", 5); err != nil || l.Text != j.JobID+" last 5" {
+	if l, err := f.svc.JobLog(ctx, jobLead, f.item.ID, j.JobID, "", 5); err != nil || l.Text != j.JobID+" last 5" {
 		t.Fatalf("log = %+v, %v", l, err)
 	}
-	if _, err := f.svc.WorkerJobLog(ctx, f.item.ID, j.JobID, "../x", 5); !errors.Is(err, domain.ErrValidation) {
+	if _, err := f.svc.JobLog(ctx, jobLead, f.item.ID, j.JobID, "../x", 5); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("log of step ../x: %v", err)
 	}
-	a, rc, err := f.svc.OpenWorkerJobArtifact(ctx, f.item.ID, j.JobID, "out/report.txt")
-	if err != nil {
-		t.Fatal(err)
+	if l, err := f.svc.JobArtifactLink(ctx, jobLead, f.item.ID, j.JobID, "out/report.txt"); err != nil || l.SHA256 != art.SHA256 {
+		t.Fatalf("link = %+v, %v", l, err)
 	}
-	b, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(b) != "ok" || a.SHA256 != art.SHA256 {
-		t.Fatalf("artifact = %q, %+v", b, a)
-	}
-	if _, _, err := f.svc.OpenWorkerJobArtifact(ctx, f.item.ID, j.JobID, "nope"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := f.svc.JobArtifactLink(ctx, jobLead, f.item.ID, j.JobID, "nope"); !errors.Is(err, domain.ErrPermissionDenied) {
 		t.Fatalf("unknown artifact: %v", err)
 	}
-	// Neither another item's name nor a transition's job gives access.
+	// Another item's name gives no access.
 	if _, err := f.svc.GetWorkerJob(ctx, "wi_other", j.JobID, 0); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("job of another item: %v", err)
 	}
 	f.move(t, "trn_start")
-	if _, err := f.svc.WorkerJobLog(ctx, f.item.ID, "flow-wi_abc123-2", "", 5); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("log of a transition's job: %v", err)
+	if _, err := f.svc.GetWorkerJob(ctx, f.item.ID, "flow-wi_abc123-2", 0); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a transition's job as a worker's: %v", err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
@@ -50,7 +51,10 @@ func newJobsCmd() *cobra.Command {
 
 For workers that Flow started: Flow submits the job with its own Nexus key. The
 work item is $FLOW_WORK_ITEM_ID unless --item names another one, whose jobs can
-only be read.`,
+only be read.
+
+Whoever may read the work item sees a job's progress and outcome. Its details,
+log and artifacts need access to the job itself, which Nexus checks each time.`,
 	}
 	opts.bindPersistentFlags(cmd)
 	cmd.PersistentFlags().StringVar(&item, "item", "", "Work item (default $FLOW_WORK_ITEM_ID)")
@@ -64,7 +68,7 @@ only be read.`,
 		}
 		return id, nil
 	}
-	cmd.AddCommand(newJobsRunCmd(opts, itemID), newJobsListCmd(opts, itemID), newJobsGetCmd(opts, itemID),
+	cmd.AddCommand(newJobsRunCmd(opts, itemID), newJobsListCmd(opts, itemID), newJobsGetCmd(opts, itemID), newJobsDetailsCmd(opts, itemID),
 		newJobsWaitCmd(opts, itemID), newJobsLogsCmd(opts, itemID), newJobsArtifactsCmd(opts, itemID))
 	return cmd
 }
@@ -268,14 +272,10 @@ func waitForJob(c *cobra.Command, opts *cliOptions, client *flowclient.APIClient
 }
 
 func jobError(j *flowv1.WorkerJob) error {
-	switch {
-	case j.Succeeded:
+	if j.Succeeded {
 		return nil
-	case j.Error != "":
-		return fmt.Errorf("job %s %s: %s", j.JobId, j.State, j.Error)
-	default:
-		return fmt.Errorf("job %s %s", j.JobId, j.State)
 	}
+	return fmt.Errorf("job %s %s; with access to the job, see why: flow jobs details %s", j.JobId, j.State, j.JobId)
 }
 
 func printJobLog(c *cobra.Command, client *flowclient.APIClient, itemID, jobID, step string, tail int) error {
@@ -298,16 +298,8 @@ func writeProtoJSON(w io.Writer, m proto.Message) error {
 
 func printJob(w io.Writer, j *flowv1.WorkerJob) error {
 	tw := newTabWriter(w)
-	_, _ = fmt.Fprintf(tw, "Job:\t%s\nState:\t%s\nProfile:\t%s\nCommit:\t%s\n", j.JobId, j.State, j.Profile, j.Commit)
-	if j.Error != "" {
-		_, _ = fmt.Fprintf(tw, "Error:\t%s\n", j.Error)
-	}
-	if j.WebUrl != "" {
-		_, _ = fmt.Fprintf(tw, "Nexus:\t%s\n", j.WebUrl)
-	}
-	for _, a := range j.Artifacts {
-		_, _ = fmt.Fprintf(tw, "Artifact:\t%s (%d bytes)\n", a.Name, a.Bytes)
-	}
+	_, _ = fmt.Fprintf(tw, "Job:\t%s\nState:\t%s\nCreated:\t%s\nUpdated:\t%s\n", j.JobId, j.State,
+		j.CreatedAt.AsTime().Format(time.RFC3339), j.UpdatedAt.AsTime().Format(time.RFC3339))
 	return tw.Flush()
 }
 
@@ -333,9 +325,9 @@ func newJobsListCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return writeProtoJSON(c.OutOrStdout(), jobs)
 			}
 			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintln(tw, "JOB\tSTATE\tPROFILE\tCOMMIT\tCREATED\tERROR")
+			_, _ = fmt.Fprintln(tw, "JOB\tSTATE\tCREATED\tUPDATED")
 			for _, j := range jobs.GetJobs() {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%.12s\t%s\t%s\n", j.JobId, j.State, j.Profile, j.Commit, j.CreatedAt.AsTime().Format(time.RFC3339), oneLine(j.Error, 80))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", j.JobId, j.State, j.CreatedAt.AsTime().Format(time.RFC3339), j.UpdatedAt.AsTime().Format(time.RFC3339))
 			}
 			return tw.Flush()
 		},
@@ -345,7 +337,7 @@ func newJobsListCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 func newJobsGetCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <job-id>",
-		Short: "Show a job's state, error and artifacts",
+		Short: "Show a job's progress and outcome",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			id, err := itemID()
@@ -364,6 +356,29 @@ func newJobsGetCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return writeProtoJSON(c.OutOrStdout(), j)
 			}
 			return printJob(c.OutOrStdout(), j)
+		},
+	}
+}
+
+func newJobsDetailsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
+	return &cobra.Command{
+		Use:   "details <job-id>",
+		Short: "Print a job as Nexus shows it to you, as JSON (needs access to the job)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			id, err := itemID()
+			if err != nil {
+				return err
+			}
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			_, raw, err := client.JobDetails(c.Context(), id, args[0])
+			if err != nil {
+				return err
+			}
+			return writeJSONValue(c.OutOrStdout(), raw)
 		},
 	}
 }
@@ -427,7 +442,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "artifacts <job-id>",
-		Short: "Download a job's artifacts and check their checksums",
+		Short: "Download a job's artifacts and check their checksums (needs access to the job)",
 		Example: `  flow jobs artifacts flow-wi_123-1 -o /tmp/shots
   flow jobs artifacts flow-wi_123-1 -o /tmp/out --name report.html`,
 		Args: cobra.ExactArgs(1),
@@ -440,7 +455,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			j, err := client.GetWorkerJob(c.Context(), id, args[0], 0)
+			j, _, err := client.JobDetails(c.Context(), id, args[0])
 			if err != nil {
 				return err
 			}
@@ -449,7 +464,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				return err
 			}
 			for _, a := range arts {
-				path, err := downloadJobArtifact(c.Context(), client, id, j.JobId, dir, a)
+				path, err := downloadJobArtifact(c.Context(), client, id, args[0], dir, a)
 				if err != nil {
 					return err
 				}
@@ -458,7 +473,7 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 				}
 			}
 			if opts.JSON {
-				return writeProtoJSON(c.OutOrStdout(), &flowv1.WorkerJob{JobId: j.JobId, Artifacts: arts})
+				return writeProtoJSON(c.OutOrStdout(), &flowv1.WorkerJob{JobId: args[0], Artifacts: arts})
 			}
 			return nil
 		},
@@ -470,22 +485,34 @@ func newJobsArtifactsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 }
 
 // pickArtifacts returns j's artifacts, or those called names.
-func pickArtifacts(j *flowv1.WorkerJob, names []string) ([]*flowv1.JobArtifact, error) {
-	if len(j.Artifacts) == 0 {
-		return nil, fmt.Errorf("job %s has no artifacts (%s)", j.JobId, j.State)
+func pickArtifacts(j *nexusv1.Job, names []string) ([]*flowv1.JobArtifact, error) {
+	var all []*flowv1.JobArtifact
+	for _, v := range j.GetRun().GetFields()["build"].GetStructValue().GetFields()["artifacts"].GetListValue().GetValues() {
+		raw, err := v.MarshalJSON()
+		if err != nil {
+			return nil, err
+		}
+		var a nexusv1.ArtifactRef
+		if err := wire.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("read the artifacts of job %s: %w", j.Id, err)
+		}
+		all = append(all, &flowv1.JobArtifact{Name: a.Name, Bytes: a.Bytes, Sha256: a.Sha256})
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("job %s has no artifacts (%s)", j.Id, j.State)
 	}
 	if len(names) == 0 {
-		return j.Artifacts, nil
+		return all, nil
 	}
 	byName := map[string]*flowv1.JobArtifact{}
-	for _, a := range j.Artifacts {
+	for _, a := range all {
 		byName[a.Name] = a
 	}
 	var out []*flowv1.JobArtifact
 	for _, n := range names {
 		a, ok := byName[n]
 		if !ok {
-			return nil, fmt.Errorf("job %s has no artifact %q", j.JobId, n)
+			return nil, fmt.Errorf("job %s has no artifact %q", j.Id, n)
 		}
 		out = append(out, a)
 	}
@@ -503,7 +530,14 @@ func downloadJobArtifact(ctx context.Context, client *flowclient.APIClient, item
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	body, err := client.OpenWorkerJobArtifact(ctx, itemID, jobID, a.Name)
+	link, err := client.JobArtifactLink(ctx, itemID, jobID, a.Name)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(link.GetSha256(), a.Sha256) {
+		return "", fmt.Errorf("download %s: the link is to a file with another checksum", a.Name)
+	}
+	body, err := flowclient.OpenArtifactLink(ctx, link)
 	if err != nil {
 		return "", err
 	}

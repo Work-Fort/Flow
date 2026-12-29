@@ -9,8 +9,8 @@ import (
 	"time"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
-	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -20,23 +20,18 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// ArtifactSHA256Header carries the checksum Nexus recorded of an artifact.
-const ArtifactSHA256Header = "X-Flow-Artifact-Sha256"
-
-// workerJobArtifactTimeout bounds the download of one artifact.
-const workerJobArtifactTimeout = 30 * time.Minute
-
+// workerJobToProto is the summary of j: whoever may read the item sees it. Details
+// only come from Nexus, for the viewer (see registerJobDetailRoutes).
 func workerJobToProto(j *domain.NexusJob) *flowv1.WorkerJob {
-	out := &flowv1.WorkerJob{
-		JobId: j.JobID, WorkItemId: j.WorkItemID, State: j.State,
-		Ended: workflow.WorkerJobEnded(j), Succeeded: j.State == domain.NexusJobDone,
-		Error: j.Error, Commit: j.Commit, WebUrl: j.WebURL, Profile: j.Profile, ArtifactsKnown: j.ArtifactsKnown,
-		CreatedAt: timestamppb.New(j.CreatedAt), UpdatedAt: timestamppb.New(j.UpdatedAt),
+	sum := j.Summary()
+	return &flowv1.WorkerJob{
+		JobId: sum.JobID, WorkItemId: sum.WorkItemID, State: sum.State, Ended: sum.Ended, Succeeded: sum.Succeeded,
+		CreatedAt: timestamppb.New(sum.CreatedAt), UpdatedAt: timestamppb.New(sum.UpdatedAt),
 	}
-	for _, a := range j.Artifacts {
-		out.Artifacts = append(out.Artifacts, &flowv1.JobArtifact{Name: a.Name, Bytes: a.Bytes, Sha256: a.SHA256})
-	}
-	return out
+}
+
+func artifactLinkToProto(l *domain.NexusArtifactLink) *nexusv1.DelegatedJobArtifactLinkResponse {
+	return &nexusv1.DelegatedJobArtifactLinkResponse{Name: l.Name, Sha256: l.SHA256, Bytes: l.Bytes, Url: l.URL, ExpiresAt: timestamppb.New(l.ExpiresAt)}
 }
 
 func workerJobsToProto(jobs []*domain.NexusJob) *flowv1.ListWorkerJobsResponse {
@@ -63,8 +58,9 @@ type runWorkerJobInput struct {
 
 // workerJobOutput is a workfort.flow.v1 message as ProtoJSON.
 type workerJobOutput struct {
-	ContentType string `header:"Content-Type"`
-	Body        []byte
+	ContentType  string `header:"Content-Type"`
+	CacheControl string `header:"Cache-Control"`
+	Body         []byte
 }
 
 func newWorkerJobOutput(m proto.Message) (*workerJobOutput, error) {
@@ -81,6 +77,11 @@ type getWorkerJobInput struct {
 	WaitSeconds int    `query:"wait_seconds" minimum:"0" maximum:"50" doc:"Answer when the job has ended, or after this many seconds"`
 }
 
+type jobDetailsInput struct {
+	ID    string `path:"id" doc:"Work item ID"`
+	JobID string `path:"job_id" doc:"Job ID"`
+}
+
 type workerJobLogInput struct {
 	ID    string `path:"id" doc:"Work item ID"`
 	JobID string `path:"job_id" doc:"Job ID"`
@@ -91,12 +92,12 @@ type workerJobLogInput struct {
 type workerJobArtifactInput struct {
 	ID    string `path:"id" doc:"Work item ID"`
 	JobID string `path:"job_id" doc:"Job ID"`
-	Name  string `query:"name" required:"true" doc:"The artifact's name, as the job lists it"`
+	Name  string `query:"name" required:"true" doc:"The artifact's name, as the job's details list it"`
 }
 
 // registerWorkerJobRoutes registers the jobs that an item's own worker runs.
 // Running one is for that worker only (see workflow.RunWorkerJob); whoever may
-// read the item may read its jobs.
+// read the item sees the progress and outcome of its jobs, and nothing else.
 func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
 	mayRead := func(ctx context.Context, itemID string) error {
 		return requireAuthz(ctx, authz, "work_item:read", authz.ResolveWorkItemProject(ctx, itemID))
@@ -178,23 +179,73 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		return newWorkerJobOutput(workerJobToProto(j))
 	})
 
+	registerJobDetailRoutes(api, svc, authz, mayRead)
+}
+
+// registerJobDetailRoutes registers what needs access to a job itself: Nexus
+// checks the caller's own on every request, against the project the job was
+// submitted for. Flow's access never counts, and there is no other way to the
+// data when Nexus refuses. They are for every Nexus job of the item, also those of
+// its transitions.
+func registerJobDetailRoutes(api huma.API, svc *workflow.Service, authz *AuthzService, mayRead func(context.Context, string) error) {
+	viewer := func(ctx context.Context, itemID string) (domain.JobViewer, error) {
+		if err := mayRead(ctx, itemID); err != nil {
+			return domain.JobViewer{}, err
+		}
+		v, err := authz.jobViewer(ctx)
+		if err != nil {
+			return v, mapDomainErr(err)
+		}
+		extendDeadlines(ctx, workflow.WorkerJobSubmitBudget)
+		return v, nil
+	}
+	const access = "Nexus checks that the caller may read the job itself; reading the work item is not enough. 403 for everyone else, " +
+		"for a restricted or project-scoped credential, and for a job without a recorded project."
+	answer := func(message string) map[string]*huma.Response {
+		return map[string]*huma.Response{"200": {
+			Description: "workfort.nexus.v1." + message + " as ProtoJSON",
+			Content:     map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: huma.TypeObject}}},
+		}}
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-job-details",
+		Method:      http.MethodGet,
+		Path:        "/v1/items/{id}/jobs/{job_id}/details",
+		Summary:     "Get a Nexus job of the item as Nexus shows it to the caller",
+		Description: access,
+		Tags:        []string{"Workers"},
+		Responses:   answer("Job"),
+		Middlewares: huma.Middlewares{withResponseController},
+	}, func(ctx context.Context, input *jobDetailsInput) (*workerJobOutput, error) {
+		v, err := viewer(ctx, input.ID)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := svc.JobDetails(ctx, v, input.ID, input.JobID)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return &workerJobOutput{ContentType: "application/json", CacheControl: "no-store", Body: raw}, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID: "get-worker-job-log",
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/jobs/{job_id}/log",
-		Summary:     "Read the log of a job of the item's worker, also while it runs",
-		Description: "404 while the job has no output yet.",
+		Summary:     "Read the log of a Nexus job of the item, also while it runs",
+		Description: access + " Also 403 while the job has no output yet: Nexus doesn't tell that apart.",
 		Tags:        []string{"Workers"},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Log text", Content: map[string]*huma.MediaType{"text/plain": {}}},
 		},
 		Middlewares: huma.Middlewares{withResponseController},
 	}, func(ctx context.Context, input *workerJobLogInput) (*huma.StreamResponse, error) {
-		if err := mayRead(ctx, input.ID); err != nil {
+		v, err := viewer(ctx, input.ID)
+		if err != nil {
 			return nil, err
 		}
-		extendDeadlines(ctx, workflow.WorkerJobSubmitBudget)
-		l, err := svc.WorkerJobLog(ctx, input.ID, input.JobID, input.Step, input.Tail)
+		l, err := svc.JobLog(ctx, v, input.ID, input.JobID, input.Step, input.Tail)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -210,33 +261,25 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		OperationID: "get-worker-job-artifact",
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/jobs/{job_id}/artifact",
-		Summary:     "Download an artifact of a job of the item's worker",
-		Description: ArtifactSHA256Header + " is the checksum Nexus recorded.",
+		Summary:     "Get a short-lived link to an artifact of a Nexus job of the item, straight to its storage",
+		Description: access + " Flow never serves the file itself. Whoever has the URL can download the file until expires_at, so treat it like a password. Ask again for a new one.",
 		Tags:        []string{"Workers"},
-		Responses: map[string]*huma.Response{
-			"200": {Description: "The file", Content: map[string]*huma.MediaType{"application/octet-stream": {}}},
-		},
+		Responses:   answer("DelegatedJobArtifactLinkResponse"),
 		Middlewares: huma.Middlewares{withResponseController},
-	}, func(ctx context.Context, input *workerJobArtifactInput) (*huma.StreamResponse, error) {
-		if err := mayRead(ctx, input.ID); err != nil {
+	}, func(ctx context.Context, input *workerJobArtifactInput) (*workerJobOutput, error) {
+		v, err := viewer(ctx, input.ID)
+		if err != nil {
 			return nil, err
 		}
-		extendDeadlines(ctx, workerJobArtifactTimeout)
-		a, rc, err := svc.OpenWorkerJobArtifact(ctx, input.ID, input.JobID, input.Name)
+		l, err := svc.JobArtifactLink(ctx, v, input.ID, input.JobID, input.Name)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			defer rc.Close()
-			// Built from the branch's code: never shown as a page of Flow.
-			hctx.SetHeader("Content-Type", "application/octet-stream")
-			hctx.SetHeader("Content-Disposition", "attachment")
-			hctx.SetHeader("X-Content-Type-Options", "nosniff")
-			hctx.SetHeader("Content-Length", strconv.FormatInt(a.Bytes, 10))
-			hctx.SetHeader(ArtifactSHA256Header, a.SHA256)
-			if _, err := io.Copy(hctx.BodyWriter(), rc); err != nil {
-				log.Debug("worker job artifact copy", "job", input.JobID, "err", err)
-			}
-		}}, nil
+		out, err := newWorkerJobOutput(artifactLinkToProto(l))
+		if err != nil {
+			return nil, err
+		}
+		out.CacheControl = "no-store"
+		return out, nil
 	})
 }

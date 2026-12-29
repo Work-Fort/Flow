@@ -458,8 +458,10 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 
 	// Roll back to the first release, as its item names it: no job runs.
 	old := read(first).Fields
-	receipt, _ := old["nexus_sink_receipt"].(map[string]any)
-	fill["<bundle-digest>"], _ = receipt["digest"].(string)
+	if old["nexus_sink_receipt"] != nil {
+		t.Fatalf("the item shows the job's receipt: %v", old)
+	}
+	fill["<bundle-digest>"] = digestOf(shaA)
 	rollback := create(rollBack, old["source_sha"].(string))
 	waitStep(rollback, "approval")
 	if g := gate(rollback); !strings.Contains(g, "REF "+shaA) || !strings.Contains(g, "REPLACES REVISION 3") {
@@ -513,7 +515,7 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	eventually(t, "the job", func() bool { return len(jobs(fourth)) == 1 })
 	nexus.with(func() { nexus.states[job(fourth, 1)] = "failed" })
 	deliver("job.finished", map[string]any{"job_id": job(fourth, 1), "state": "failed", "error": "step_failed"})
-	if w := waitStep(fourth, "failed"); w.Fields["nexus_job_error"] != "step_failed" {
+	if w := waitStep(fourth, "failed"); w.Fields["nexus_job_error"] != nil {
 		t.Fatalf("failed item = %+v", w)
 	}
 	run(retry, "flow items transition")

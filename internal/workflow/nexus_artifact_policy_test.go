@@ -111,14 +111,28 @@ func mixedArtifacts(t *testing.T) map[string][]byte {
 	}
 }
 
-func TestNexusArtifacts_LegacyDefaults(t *testing.T) {
+// TestNexusArtifacts_NoPolicy: without a policy, nobody chose to publish the
+// artifacts, so none is copied or named.
+func TestNexusArtifacts_NoPolicy(t *testing.T) {
+	const job = "flow-wi_abc123-1"
 	f := newNexusFixture(t, policyHook(""))
+	withTestMedia(t, f.svc, 1<<20)
+	f.move(t, "trn_start")
+	f.event(t, NexusEventArtifactsReady, job, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{f.nexus.artifact(job, "report.txt", []byte("ok"))}})
+	atts, err := f.store.ListWorkItemAttachments(context.Background(), f.item.ID)
+	if err != nil || len(atts) != 0 || len(f.chat.all()) != 0 || len(f.nexus.opened) != 0 || !f.job(t, job).ArtifactsPosted {
+		t.Fatalf("attachments %v, notices %v, opened %v, %v", atts, f.chat.all(), f.nexus.opened, err)
+	}
+}
+
+func TestNexusArtifacts_Defaults(t *testing.T) {
+	f := newNexusFixture(t, policyHook(`{"include_defaults":true}`))
 	run := f.runArtifacts(t, mixedArtifacts(t))
 	want := []string{"doc.pdf", "report.txt", "result.json", "shot.png"}
 	if !slices.Equal(run.attached, want) {
 		t.Fatalf("attached = %v, want %v", run.attached, want)
 	}
-	if !strings.Contains(run.notice.Content, "`dist/app-debug.apk`") || !strings.Contains(run.notice.Content, "nexus artifacts flow-wi_abc123-1 -o DIR") {
+	if strings.Contains(run.notice.Content, "app-debug.apk") || !strings.Contains(run.notice.Content, "3 not attached") {
 		t.Fatalf("notice = %s", run.notice.Content)
 	}
 }
@@ -148,7 +162,7 @@ func TestNexusArtifacts_GlobOptIn(t *testing.T) {
 			if got := run.types["app-debug.apk"]; got != "application/vnd.android.package-archive" {
 				t.Fatalf("apk content type = %q", got)
 			}
-			if !strings.Contains(run.notice.Content, "`out/report.txt`: 17 bytes") {
+			if strings.Contains(run.notice.Content, "report.txt") || !strings.Contains(run.notice.Content, " not attached") {
 				t.Fatalf("notice = %s", run.notice.Content)
 			}
 		})
@@ -334,7 +348,7 @@ func TestNexusArtifacts_AttachToWorkItem(t *testing.T) {
 	}
 
 	// Without the flag, nothing is attached to the work item.
-	g := newNexusFixture(t, policyHook(""))
+	g := newNexusFixture(t, policyHook(`{"include_defaults":true}`))
 	withTestMedia(t, g.svc, 1<<20)
 	g.runArtifacts(t, mixedArtifacts(t))
 	if atts, _ := g.store.ListWorkItemAttachments(ctx, g.item.ID); len(atts) != 0 {

@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/proto"
 )
@@ -88,17 +90,53 @@ func (c *APIClient) WorkerJobLog(ctx context.Context, itemID, jobID, step string
 	return resp.Body, nil
 }
 
-// OpenWorkerJobArtifact opens an artifact of a job. The caller closes the
-// reader and checks the artifact's size and checksum.
-func (c *APIClient) OpenWorkerJobArtifact(ctx context.Context, itemID, jobID, name string) (io.ReadCloser, error) {
-	q := url.Values{"name": {name}}
-	resp, err := c.Stream(ctx, workerJobPath(itemID, jobID, "/artifact?"+q.Encode()), "*/*")
+// JobDetails returns a Nexus job of the item as Nexus shows it to the caller, who
+// needs access to the job itself.
+func (c *APIClient) JobDetails(ctx context.Context, itemID, jobID string) (*nexusv1.Job, json.RawMessage, error) {
+	raw, err := c.DoJSON(ctx, http.MethodGet, workerJobPath(itemID, jobID, "/details"), nil, nil)
 	if err != nil {
+		return nil, nil, err
+	}
+	var j nexusv1.Job
+	if err := wire.Unmarshal(raw, &j); err != nil {
+		return nil, nil, fmt.Errorf("the answer is not a Job: %w", err)
+	}
+	return &j, raw, nil
+}
+
+// JobArtifactLink returns a new short-lived link to an artifact of a job. Its URL
+// works like a password until it expires: don't log or store it.
+func (c *APIClient) JobArtifactLink(ctx context.Context, itemID, jobID, name string) (*nexusv1.DelegatedJobArtifactLinkResponse, error) {
+	q := url.Values{"name": {name}}
+	var l nexusv1.DelegatedJobArtifactLinkResponse
+	if err := c.protoCall(ctx, http.MethodGet, workerJobPath(itemID, jobID, "/artifact?"+q.Encode()), nil, &l); err != nil {
 		return nil, err
+	}
+	return &l, nil
+}
+
+// OpenArtifactLink downloads from the storage that l points to, without any
+// credential of Flow. The caller closes the reader and checks the file's size and
+// checksum. Errors never have the URL.
+func OpenArtifactLink(ctx context.Context, l *nexusv1.DelegatedJobArtifactLinkResponse) (io.ReadCloser, error) {
+	fail := func(err error) error {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("download artifact %s: %w", l.GetName(), err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.GetUrl(), nil)
+	if err != nil {
+		return nil, fail(err)
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return nil, fail(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("download artifact %s: unexpected status %d", name, resp.StatusCode)
+		return nil, fail(fmt.Errorf("unexpected status %d", resp.StatusCode))
 	}
 	return resp.Body, nil
 }

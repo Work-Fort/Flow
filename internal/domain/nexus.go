@@ -237,6 +237,14 @@ type NexusJob struct {
 	// NexusURL is the Nexus the job was submitted to, one of the daemon's
 	// --nexus-jobs-url; empty is the default one. It never changes.
 	NexusURL string `json:"nexus_url,omitempty"`
+	// HiveProjectID is the Hive project that the job was submitted for, taken
+	// from Flow's protected record of the instance's project. It never changes,
+	// also when the instance moves. Empty: the instance had no project, or the
+	// job is from before Flow recorded it; nobody can read its details then.
+	HiveProjectID string `json:"-"`
+	// Attempt is the first attempt of the job that Nexus reported, or 0 while
+	// none is known. Once set, it never changes.
+	Attempt int `json:"-"`
 	// IdempotencyKey is the caller's key of the request for a worker's job,
 	// unique per item unless empty. RequestHash tells whether a request that
 	// repeats the key asks for the same job. Neither changes.
@@ -318,6 +326,78 @@ type NexusJobStatus struct {
 	Commit string
 	// SinkReceipt is set once the job's output sink took its outputs.
 	SinkReceipt *NexusSinkReceipt
+	// HiveProjectID is the project Nexus verified at submit, or empty.
+	HiveProjectID string
+	// Attempt is the job's current attempt, from 1; 0 is unknown.
+	Attempt int
+}
+
+// NexusJobSummary is all that a reader of a work item sees of its Nexus jobs:
+// progress and outcome. It is an allowlist; details need access to the job
+// itself (DelegatedNexusJobs).
+type NexusJobSummary struct {
+	JobID      string    `json:"job_id"`
+	WorkItemID string    `json:"work_item_id"`
+	State      string    `json:"state"`
+	Ended      bool      `json:"ended"`
+	Succeeded  bool      `json:"succeeded"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Summary returns the part of j that a reader of its work item may see.
+func (j *NexusJob) Summary() NexusJobSummary {
+	return NexusJobSummary{
+		JobID: j.JobID, WorkItemID: j.WorkItemID, State: j.State,
+		Ended: NexusJobTerminal(j.State) || j.State == NexusJobSubmitFailed, Succeeded: j.State == NexusJobDone,
+		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt,
+	}
+}
+
+// JobViewer is the verified principal that a job is read for: a person by the
+// issuer and subject of their token, or an agent by its Hive ID.
+type JobViewer struct {
+	Agent   bool
+	Issuer  string
+	Subject string
+}
+
+// DelegatedJobRead names who reads which job. All fields but the viewer come
+// from Flow's own record of the job.
+type DelegatedJobRead struct {
+	Viewer        JobViewer
+	JobID         string
+	Attempt       int
+	HiveProjectID string
+	WorkItemID    string
+	InstanceID    string
+}
+
+// NexusArtifactLink is a short-lived link to one artifact in its storage. The
+// URL works like a credential: never log or store it.
+type NexusArtifactLink struct {
+	Name      string
+	SHA256    string
+	Bytes     int64
+	URL       string
+	ExpiresAt time.Time
+}
+
+// DelegatedNexusJobs reads a job for a viewer. Nexus decides, on every call,
+// whether the viewer may; Flow's own access to the job never counts. A refusal
+// is ErrPermissionDenied, also when Nexus is too old to have these calls.
+// Everything else that goes wrong is ErrRuntimeUnavailable. There is no other
+// way to read a job for somebody.
+type DelegatedNexusJobs interface {
+	// ReadJobFor returns the job as Nexus shows it to the viewer (ProtoJSON of
+	// workfort.nexus.v1.Job).
+	ReadJobFor(ctx context.Context, r DelegatedJobRead) (json.RawMessage, error)
+	// StepLogFor returns the last tail lines (0: the whole log up to Nexus's
+	// cap) of a job step's log. step is a step's name, its number from 1, or
+	// "last".
+	StepLogFor(ctx context.Context, r DelegatedJobRead, step string, tail int) (*NexusStepLog, error)
+	// ArtifactLinkFor returns a new link to the artifact called name.
+	ArtifactLinkFor(ctx context.Context, r DelegatedJobRead, name string) (*NexusArtifactLink, error)
 }
 
 // NexusStepLog is a job step's log, or the end of it.
@@ -338,9 +418,6 @@ type NexusJobs interface {
 	JobRemoteDevices(ctx context.Context, jobID string) ([]RemoteDeviceLease, error)
 	// OpenArtifact streams one artifact of a build job.
 	OpenArtifact(ctx context.Context, jobID, name string) (io.ReadCloser, error)
-	// StepLog reads the last tail lines (0: the whole log up to Nexus's cap)
-	// of a job step's log. step is a step's name, its number from 1, or "last".
-	StepLog(ctx context.Context, jobID, step string, tail int) (*NexusStepLog, error)
 	// ReplayWebhook asks Nexus to send again every kept event of the
 	// subscription after the webhook-id after ("" for all of them), and
 	// returns how many it queued.

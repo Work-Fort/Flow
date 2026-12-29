@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -31,6 +36,14 @@ type nexusJobsFake struct {
 	artifacts map[string][]map[string]any
 	files     map[string][]byte
 	replays   []string
+	// projects has the hive_project_id each job was submitted with.
+	projects map[string]string
+	// readers are the subjects who may read jobs over the delegated routes;
+	// reads are the delegated reads asked for, as "<operation> <subject>".
+	readers []string
+	reads   []string
+	// noDelegated answers the delegated routes like a Nexus that lacks them.
+	noDelegated bool
 	// webhook, when set, is the only subscription this node has.
 	webhook string
 	// refuse is the statuses the next job submits answer with, in order,
@@ -41,7 +54,7 @@ type nexusJobsFake struct {
 }
 
 func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
-	f := &nexusJobsFake{states: map[string]string{}, artifacts: map[string][]map[string]any{}, files: map[string][]byte{}}
+	f := &nexusJobsFake{states: map[string]string{}, artifacts: map[string][]map[string]any{}, files: map[string][]byte{}, projects: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/jobs", func(w http.ResponseWriter, r *http.Request) {
 		var doc map[string]any
@@ -65,8 +78,10 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 		}
 		f.submitted = append(f.submitted, doc)
 		f.states[id] = "pending"
+		f.projects[id], _ = doc["hive_project_id"].(string)
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": "pending", "spec": doc, "run": map[string]any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": "pending", "spec": doc, "run": map[string]any{},
+			"hive_project_id": f.projects[id], "attempt": 1})
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -85,12 +100,14 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 			run["error_detail"] = "02-compile exited 2"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": st, "error": map[bool]string{true: "step_failed"}[st == "failed"],
-			"spec": map[string]any{"build": map[string]any{"profile": "go"}}, "run": run})
+			"spec": map[string]any{"build": map[string]any{"profile": "go"}}, "run": run,
+			"hive_project_id": f.projects[id], "attempt": 1})
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}/steps/{step}/log", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = fmt.Fprintf(w, "log of %s, tail %s\n", r.PathValue("step"), r.URL.Query().Get("tail"))
+		t.Errorf("Flow read the log of %s with its own access", r.PathValue("id"))
+		http.Error(w, "not found", http.StatusNotFound)
 	})
+	f.delegatedRoutes(mux)
 	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -116,6 +133,56 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return f, srv.URL
+}
+
+// delegatedRoutes are the reads Nexus answers for a viewer that Flow names.
+func (f *nexusJobsFake) delegatedRoutes(mux *http.ServeMux) {
+	handle := func(op string, in proto.Message, answer func(w http.ResponseWriter, id string)) {
+		mux.HandleFunc("POST /v1/delegated/jobs/{id}/"+op, func(w http.ResponseWriter, r *http.Request) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			body, err := io.ReadAll(r.Body)
+			proto.Reset(in)
+			if err != nil || wire.Unmarshal(body, in) != nil {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			dc := in.(interface {
+				GetContext() *nexusv1.DelegatedJobReadContext
+			}).GetContext()
+			id := r.PathValue("id")
+			f.reads = append(f.reads, op+" "+dc.GetActorSubject())
+			switch {
+			case f.noDelegated:
+				http.Error(w, "404 page not found", http.StatusNotFound)
+			case dc.GetJobId() != id || dc.GetHiveProjectId() == "" || dc.GetHiveProjectId() != f.projects[id] || dc.GetAttempt() != 1 ||
+				dc.GetActorIssuer() == "" || !slices.Contains(f.readers, dc.GetActorSubject()):
+				http.Error(w, "forbidden", http.StatusForbidden)
+			default:
+				answer(w, id)
+			}
+		})
+	}
+	handle("read", &nexusv1.DelegatedJobReadRequest{}, func(w http.ResponseWriter, id string) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": f.states[id], "hive_project_id": f.projects[id], "attempt": 1,
+			"run": map[string]any{"build": map[string]any{"collected": true, "artifacts": f.artifacts[id]}}})
+	})
+	logReq := &nexusv1.DelegatedJobLogRequest{}
+	handle("log", logReq, func(w http.ResponseWriter, _ string) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "log of %s, tail %d\n", logReq.GetStep(), logReq.GetTail())
+	})
+	artReq := &nexusv1.DelegatedJobArtifactLinkRequest{}
+	handle("artifact", artReq, func(w http.ResponseWriter, id string) {
+		for _, a := range f.artifacts[id] {
+			if a["name"] == artReq.GetName() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": a["name"], "sha256": a["sha256"], "bytes": fmt.Sprint(a["bytes"]),
+					"url": "https://storage.example/" + id + "?sig=signed-e2e", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+				return
+			}
+		}
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
 }
 
 func (f *nexusJobsFake) with(fn func()) {
@@ -194,7 +261,7 @@ func setupNexusInstance(t *testing.T, c *harness.Client, name string) (instID st
 			"id": p("hook"), "transition_id": p("start"), "event": "transition", "adapter_type": "nexus", "action": "submit_job",
 			"config": map[string]any{
 				"job":        map[string]any{"build": map[string]any{"profile": "go", "repo": "app", "ref": "{{field.combine_branch}}"}},
-				"on_success": "build_ok", "on_failure": "build_failed",
+				"on_success": "build_ok", "on_failure": "build_failed", "artifacts": map[string]any{"include_defaults": true},
 			},
 		}},
 	}
@@ -310,12 +377,12 @@ func TestNexusJobs_RunAndDeliver(t *testing.T) {
 		t.Fatalf("messages = %+v, uploads = %+v", msgs, ups)
 	}
 	if m := msgs[0]; m.Channel != "builds" || !slices.Equal(m.AttachmentIDs, []string{ups[0].ID}) ||
-		!strings.Contains(m.Body, fmt.Sprintf("`bin/app`: 104 bytes, sha256 %s", binary["sha256"])) ||
-		!strings.Contains(m.Body, "`nexus artifacts "+job+" -o DIR`") || strings.Contains(m.Body, "/media/") {
+		!strings.Contains(m.Body, "1 not attached") || !strings.Contains(m.Body, "`flow jobs artifacts "+job+" --item "+itemID+" -o DIR`") ||
+		strings.Contains(m.Body, "bin/app") || strings.Contains(m.Body, "/media/") {
 		t.Fatalf("artifacts message = %+v", m)
 	}
 	if m := msgs[1]; m.Channel != "builds" || !slices.Equal(m.Mentions, []string{"app-lead"}) ||
-		!strings.Contains(m.Body, "✅ Nexus job "+job+" (https://nexus.example/#/job/"+job+") for "+itemID) {
+		!strings.Contains(m.Body, "✅ Nexus job "+job+" for "+itemID) || strings.Contains(m.Body, "nexus.example") {
 		t.Fatalf("result message = %+v", m)
 	}
 
@@ -336,14 +403,14 @@ func TestNexusJobs_RunAndDeliver(t *testing.T) {
 		NexusJobs    []struct {
 			JobID string `json:"job_id"`
 			State string `json:"state"`
-			Error string `json:"error"`
 		} `json:"nexus_jobs"`
 	}
-	if status, body, err := c.PostJSON("/v1/items/"+item2+"/sync", nil, &res); err != nil || status != http.StatusOK {
+	status, body, err := c.PostJSON("/v1/items/"+item2+"/sync", nil, &res)
+	if err != nil || status != http.StatusOK {
 		t.Fatalf("sync: %d %s %v", status, body, err)
 	}
-	if !res.Transitioned || len(res.NexusJobs) != 1 || res.NexusJobs[0].State != "failed" || res.NexusJobs[0].Error != "step_failed: 02-compile exited 2" {
-		t.Fatalf("sync = %+v", res)
+	if !res.Transitioned || len(res.NexusJobs) != 1 || res.NexusJobs[0].State != "failed" || strings.Contains(string(body), "step_failed") || strings.Contains(string(body), "02-compile") {
+		t.Fatalf("sync = %s", body)
 	}
 	if step, _ := itemStepKey(t, c, item2); step != "bad" {
 		t.Fatalf("item2 at %s, want bad", step)

@@ -37,6 +37,9 @@ type Service struct {
 	// rules runs instance rules (see rules.go).
 	rules ruleEngine
 	nexus *nexusState
+	// hiveProjects are the operator's Hive projects of Flow projects (see
+	// WithHiveProjects).
+	hiveProjects map[string]string
 	// defaultNotifyChannel: see WithDefaultNotifyChannel.
 	defaultNotifyChannel string
 	// principals: see WithPrincipals.

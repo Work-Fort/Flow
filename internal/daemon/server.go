@@ -167,6 +167,9 @@ type ServerConfig struct {
 	// configure the receiver of its events, one per Nexus node.
 	Nexus              domain.NexusJobs
 	NexusSubscriptions []NexusSubscription
+	// NexusHiveProjects are the operator's Hive projects of Flow projects that
+	// no provisioning run made, by Flow project ID.
+	NexusHiveProjects map[string]string
 	// HoldWebhooks, when set, sends hold state changes to the configured
 	// subscribers as Standard Webhooks. Requires BackgroundCtx.
 	HoldWebhooks *webhookout.Sender
@@ -393,7 +396,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithAgentMemory(cfg.Hive.Memory)
 	}
 	if cfg.Nexus != nil {
-		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay)
+		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay).
+			WithHiveProjects(cfg.NexusHiveProjects)
 	}
 	svc = svc.WithMedia(cfg.Media)
 	pub := publication.New(cfg.Store, actions, svc.TeamDirectory())
