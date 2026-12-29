@@ -35,12 +35,14 @@ func newJobsServer(t *testing.T, states ...string) *jobsServer {
 	t.Helper()
 	s := &jobsServer{states: states, artifact: "hello", name: "out/report.txt"}
 	job := func(state string) string {
+		return fmt.Sprintf(`{"job_id":"flow-wi_1-1","state":%q,"ended":%t,"succeeded":%t}`, state, state == "done" || state == "failed", state == "done")
+	}
+	artifact := func() string {
 		sum := sha256.Sum256([]byte(s.artifact))
 		if s.badSum {
 			sum[0]++
 		}
-		return fmt.Sprintf(`{"job_id":"flow-wi_1-1","state":%q,"ended":%t,"succeeded":%t,"commit":"abc","profile":"web-xl","artifacts":[{"name":%q,"bytes":"%d","sha256":%q}]}`,
-			state, state == "done" || state == "failed", state == "done", s.name, len(s.artifact), hex.EncodeToString(sum[:]))
+		return fmt.Sprintf(`"name":%q,"bytes":"%d","sha256":%q`, s.name, len(s.artifact), hex.EncodeToString(sum[:]))
 	}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -75,6 +77,13 @@ func newJobsServer(t *testing.T, states ...string) *jobsServer {
 		case "GET /v1/items/wi_1/jobs/flow-wi_1-1/log":
 			_, _ = io.WriteString(w, "log "+r.URL.RawQuery+"\n")
 		case "GET /v1/items/wi_1/jobs/flow-wi_1-1/artifact":
+			_, _ = fmt.Fprintf(w, `{%s,"url":"%s/storage?sig=1","expires_at":"2100-01-01T00:00:00Z"}`, artifact(), s.URL)
+		case "GET /v1/items/wi_1/jobs/flow-wi_1-1/details":
+			_, _ = fmt.Fprintf(w, `{"id":"flow-wi_1-1","state":"done","run":{"build":{"artifacts":[{%s}]}}}`, artifact())
+		case "GET /storage":
+			if r.Header.Get("Authorization") != "" {
+				t.Error("the storage got Flow's credential")
+			}
 			_, _ = io.WriteString(w, s.artifact)
 		default:
 			http.NotFound(w, r)
@@ -122,7 +131,7 @@ func TestCLI_JobsRun(t *testing.T) {
 	if fmt.Sprint(s.posted) != fmt.Sprint(want) {
 		t.Fatalf("posted %v, want %v", s.posted, want)
 	}
-	if !strings.Contains(out, "log tail=100") || !strings.Contains(out, "out/report.txt (5 bytes)") ||
+	if !strings.Contains(out, "log tail=100") || !strings.Contains(out, "flow-wi_1-1") ||
 		!strings.Contains(errOut, "flow-wi_1-1: running") || strings.Contains(errOut, "warning") {
 		t.Fatalf("out:\n%s\nerr:\n%s", out, errOut)
 	}
@@ -185,8 +194,9 @@ func TestCLI_JobsRead(t *testing.T) {
 	for _, tc := range []struct{ args, prints string }{
 		{"jobs run --detach --commit HEAD x", "flow jobs wait flow-wi_1-1"},
 		{"jobs list", "flow-wi_1-1"},
-		{"jobs list --json", `"bytes": "5"`},
-		{"jobs get flow-wi_1-1", "web-xl"},
+		{"jobs list --json", `"succeeded": true`},
+		{"jobs get flow-wi_1-1", "done"},
+		{"jobs details flow-wi_1-1", "out/report.txt"},
 		{"jobs get flow-wi_1-1 --json", `"succeeded": true`},
 		{"jobs logs flow-wi_1-1 --step 2 --tail 7", "log step=2&tail=7"},
 		{"jobs artifacts flow-wi_1-1 -o " + dir, "saved"},

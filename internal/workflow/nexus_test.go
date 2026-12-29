@@ -39,6 +39,52 @@ type fakeNexus struct {
 	// leases are the remote device leases by job; leasesErr fails their read.
 	leases    map[string][]domain.RemoteDeviceLease
 	leasesErr error
+	// mayRead stands for Nexus's own check of a viewer and a Hive project;
+	// delegated are the calls it got.
+	mayRead   func(v domain.JobViewer, project string) bool
+	delegated []domain.DelegatedJobRead
+	// dropProject makes submits ignore hive_project_id.
+	dropProject bool
+}
+
+// delegatedJob checks a delegated read as Nexus does.
+func (f *fakeNexus) delegatedJob(r domain.DelegatedJobRead) (*domain.NexusJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delegated = append(f.delegated, r)
+	st, ok := f.jobs[r.JobID]
+	if !ok || st.HiveProjectID != r.HiveProjectID || st.Attempt != r.Attempt || f.mayRead == nil || !f.mayRead(r.Viewer, st.HiveProjectID) {
+		return nil, domain.ErrPermissionDenied
+	}
+	return st, nil
+}
+
+func (f *fakeNexus) ReadJobFor(_ context.Context, r domain.DelegatedJobRead) (json.RawMessage, error) {
+	st, err := f.delegatedJob(r)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(fmt.Sprintf(`{"id":%q,"state":%q}`, st.ID, st.State)), nil
+}
+
+func (f *fakeNexus) StepLogFor(_ context.Context, r domain.DelegatedJobRead, step string, tail int) (*domain.NexusStepLog, error) {
+	if _, err := f.delegatedJob(r); err != nil {
+		return nil, err
+	}
+	return &domain.NexusStepLog{Text: fmt.Sprintf("%s %s %d", r.JobID, step, tail)}, nil
+}
+
+func (f *fakeNexus) ArtifactLinkFor(_ context.Context, r domain.DelegatedJobRead, name string) (*domain.NexusArtifactLink, error) {
+	st, err := f.delegatedJob(r)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range st.Artifacts {
+		if a.Name == name {
+			return &domain.NexusArtifactLink{Name: name, SHA256: a.SHA256, Bytes: a.Bytes, URL: "https://storage.example/" + name + "?sig=s3cret", ExpiresAt: time.Now().Add(time.Minute)}, nil
+		}
+	}
+	return nil, domain.ErrPermissionDenied
 }
 
 func newFakeNexus() *fakeNexus {
@@ -65,7 +111,10 @@ func (f *fakeNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.
 	}
 	f.submitted = append(f.submitted, doc)
 	_, build := doc["build"]
-	f.jobs[id] = &domain.NexusJobStatus{ID: id, State: "pending", Build: build}
+	f.jobs[id] = &domain.NexusJobStatus{ID: id, State: "pending", Build: build, Attempt: 1}
+	if !f.dropProject {
+		f.jobs[id].HiveProjectID, _ = doc["hive_project_id"].(string)
+	}
 	return f.jobs[id], nil
 }
 
@@ -99,10 +148,6 @@ func (f *fakeNexus) OpenArtifact(_ context.Context, id, name string) (io.ReadClo
 		return nil, domain.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
-}
-
-func (f *fakeNexus) StepLog(_ context.Context, id, step string, tail int) (*domain.NexusStepLog, error) {
-	return &domain.NexusStepLog{Text: fmt.Sprintf("%s %s %d", id, step, tail)}, nil
 }
 
 func (f *fakeNexus) ReplayWebhook(_ context.Context, sub, after string) (int, error) {
@@ -278,6 +323,9 @@ func newNexusFixture(t *testing.T, hookCfg string) *nexusFixture {
 const buildHook = `{"job":{"build":{"profile":"go","repo":"app","ref":"{{field.combine_branch}}"},"labels":{"team":"x"}},
 	"on_success":"build_ok","on_failure":"build_failed"}`
 
+// attachHook is buildHook with a policy that attaches the default types.
+var attachHook = strings.Replace(buildHook, `"on_success"`, `"artifacts":{"include_defaults":true},"on_success"`, 1)
+
 func (f *nexusFixture) move(t *testing.T, transition string) {
 	t.Helper()
 	if _, err := f.svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: f.item.ID, TransitionID: transition, ActorAgentID: "dev"}); err != nil {
@@ -343,7 +391,7 @@ func TestNexus_SubmitsJobOnTransition(t *testing.T) {
 }
 
 func TestNexus_BuildDoneCopiesArtifactsAndMovesOn(t *testing.T) {
-	f := newNexusFixture(t, buildHook)
+	f := newNexusFixture(t, attachHook)
 	f.move(t, "trn_start")
 	const job = "flow-wi_abc123-1"
 	f.event(t, NexusEventStarted, job, "running", NexusEventData{})
@@ -363,11 +411,9 @@ func TestNexus_BuildDoneCopiesArtifactsAndMovesOn(t *testing.T) {
 	}
 	n := notices[0]
 	if n.Channel != "app" || len(n.AttachmentIDs) != 1 || len(n.Mentions) != 0 ||
-		!strings.Contains(n.Content, "`out/report.txt`: 17 bytes, sha256 "+text.SHA256+" (attached)") ||
-		!strings.Contains(n.Content, "`bin/tool`: 72 bytes, sha256 "+bin.SHA256+"\n") ||
-		!strings.Contains(n.Content, "`big.log`: 2048 bytes") ||
-		!strings.Contains(n.Content, "`nexus artifacts "+job+" -o DIR`") ||
-		!strings.Contains(n.Content, "https://nexus.example/#/job/"+job) {
+		!strings.Contains(n.Content, "- `out/report.txt` (attached)\n") ||
+		!strings.Contains(n.Content, "2 not attached") || !strings.Contains(n.Content, "`flow jobs artifacts "+job+" --item wi_abc123 -o DIR`") ||
+		strings.Contains(n.Content, "bin/tool") || strings.Contains(n.Content, "big.log") || strings.Contains(n.Content, "https://") {
 		t.Fatalf("artifacts notice = %+v", n)
 	}
 	if got := f.chat.uploads[n.AttachmentIDs[0]]; string(got) != "all tests passed\n" {
@@ -388,11 +434,8 @@ func TestNexus_BuildDoneCopiesArtifactsAndMovesOn(t *testing.T) {
 		t.Fatalf("job = %+v", j)
 	}
 	fields := decodeFieldsMap(f.itemNow(t).Fields)
-	if fields["nexus_job_state"] != "done" || fields["nexus_job_url"] != "https://nexus.example/#/job/"+job {
+	if fields["nexus_job_state"] != "done" || fields["nexus_job_url"] != nil || fields["nexus_artifacts"] != nil {
 		t.Fatalf("fields = %v", fields)
-	}
-	if list, _ := fields["nexus_artifacts"].([]any); len(list) != 3 {
-		t.Fatalf("nexus_artifacts = %v", fields["nexus_artifacts"])
 	}
 }
 
@@ -422,11 +465,6 @@ func TestNexus_RelativeJobLinkResolvesAgainstNexusURL(t *testing.T) {
 	if got := f.job(t, job).WebURL; got != want {
 		t.Fatalf("job web URL = %q, want %q", got, want)
 	}
-	f.event(t, NexusEventFinished, job, "done", NexusEventData{})
-	notices := f.chat.all()
-	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1].Content, want) {
-		t.Fatalf("result notice has no Nexus link: %+v", notices)
-	}
 }
 
 func TestNexus_FailedJobTakesFailureTransition(t *testing.T) {
@@ -437,7 +475,7 @@ func TestNexus_FailedJobTakesFailureTransition(t *testing.T) {
 		t.Fatalf("item at %s, want %s", w.CurrentStepID, stepBad)
 	}
 	notices := f.chat.all()
-	if len(notices) != 1 || !strings.Contains(notices[0].Content, "failed: step_failed: 02-compile exited 2.") {
+	if len(notices) != 1 || !strings.Contains(notices[0].Content, "failed.") || strings.Contains(notices[0].Content, "step_failed") {
 		t.Fatalf("notices = %+v", notices)
 	}
 	if f.nexus.getCalls != 0 {
@@ -451,7 +489,7 @@ func TestNexus_FailedJobTakesFailureTransition(t *testing.T) {
 }
 
 func TestNexus_FinishedBeforeArtifactsReadyReadsTheJob(t *testing.T) {
-	f := newNexusFixture(t, buildHook)
+	f := newNexusFixture(t, attachHook)
 	f.move(t, "trn_start")
 	const job = "flow-wi_abc123-1"
 	a := f.nexus.artifact(job, "notes.md", []byte("# notes\n"))
@@ -469,14 +507,14 @@ func TestNexus_FinishedBeforeArtifactsReadyReadsTheJob(t *testing.T) {
 }
 
 func TestNexus_ChecksumMismatchIsAReference(t *testing.T) {
-	f := newNexusFixture(t, buildHook)
+	f := newNexusFixture(t, attachHook)
 	f.move(t, "trn_start")
 	const job = "flow-wi_abc123-1"
 	a := f.nexus.artifact(job, "a.txt", []byte("hello"))
 	a.SHA256 = strings.Repeat("0", 64)
 	f.event(t, NexusEventArtifactsReady, job, "collecting", NexusEventData{Artifacts: []domain.NexusArtifact{a}})
 	n := f.chat.all()
-	if len(n) != 1 || len(n[0].AttachmentIDs) != 0 || !strings.Contains(n[0].Content, "(copy did not match its sha256)") {
+	if len(n) != 1 || len(n[0].AttachmentIDs) != 0 || !strings.Contains(n[0].Content, "1 not attached") {
 		t.Fatalf("notices = %+v", n)
 	}
 }
@@ -735,7 +773,7 @@ func TestNexus_SyncSettlesSupersededSubmitFailures(t *testing.T) {
 }
 
 func TestNexus_SyncSettleOutlivesTheCaller(t *testing.T) {
-	f := newNexusFixture(t, buildHook)
+	f := newNexusFixture(t, attachHook)
 	f.move(t, "trn_start")
 	const job = "flow-wi_abc123-1"
 	a := f.nexus.artifact(job, "app.apk", bytes.Repeat([]byte("x"), 1024))
@@ -898,8 +936,8 @@ func TestNexus_SubmitFailurePostsOneNotice(t *testing.T) {
 		hook, want, hint string
 		err              error
 	}{
-		"refused":       {buildHook, "422 bad spec", "flow items sync wi_abc123", errors.New("422 bad spec")},
-		"unreachable":   {buildHook, "connection refused", "flow items sync wi_abc123", errors.New("dial tcp: connection refused")},
+		"refused":       {buildHook, "Nexus refused the job as not valid", "flow items sync wi_abc123", fmt.Errorf("%w: 422 bad spec", domain.ErrValidation)},
+		"unreachable":   {buildHook, "Nexus could not be reached", "flow items sync wi_abc123", errors.New("dial tcp: connection refused")},
 		"missing field": {`{"job":{"build":{"ref":"{{field.nope}}"}},"on_success":"build_ok","on_failure":"build_failed"}`, "field.nope", "take the transition again", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

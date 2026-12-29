@@ -187,7 +187,9 @@ A rollback releases a build that Combine still has. Nothing is built, but it nee
 flow items get <item-id> --json
 ```
 
-Take `source_sha` and `nexus_sink_receipt.digest` from its `fields`, and create an item with both:
+Take `source_sha` and `nexus_job_id` from its `fields`. The bundle digest is in the upload receipt of that job, `run.sink_receipt.digest` in what `flow jobs details <nexus-job-id> --item <item-id>` prints; you need access to the job.
+
+Create an item with the commit and the digest:
 
 ```sh
 flow items create docs-site-releases --title "Roll back docs-site" \
@@ -209,7 +211,7 @@ Combine could not be reached or refused, and the reason is in the item's `last_h
 
 ### The item is at `failed`
 
-After a failed build, `nexus_job_error` says why. Build the same commit again:
+After a failed build, `flow jobs details <nexus-job-id> --item <item-id>` says why, if you have access to the job. Build the same commit again:
 
 ```sh
 flow items transition <item-id> --transition retry

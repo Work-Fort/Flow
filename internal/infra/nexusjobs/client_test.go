@@ -233,35 +233,6 @@ func TestClient_SinkReceipt(t *testing.T) {
 	}
 }
 
-func TestClient_StepLog(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.RequestURI() {
-		case "/v1/jobs/j1/steps/last/log?tail=5":
-			w.Header().Set("X-Output-Truncated", "true")
-			_, _ = w.Write([]byte("a\xffb\n"))
-		case "/v1/jobs/j1/steps/go%20test/log":
-			_, _ = w.Write([]byte("all\n"))
-		default:
-			http.Error(w, "no log", http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	c, err := New(Config{BaseURL: srv.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if l, err := c.StepLog(ctx, "j1", "last", 5); err != nil || l.Text != "a\uFFFDb\n" || !l.Truncated {
-		t.Fatalf("log = %+v, %v", l, err)
-	}
-	if l, err := c.StepLog(ctx, "j1", "go test", 0); err != nil || l.Text != "all\n" || l.Truncated {
-		t.Fatalf("whole log = %+v, %v", l, err)
-	}
-	if _, err := c.StepLog(ctx, "j2", "last", 5); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("no log yet: %v", err)
-	}
-}
-
 func TestClient_JobStatus(t *testing.T) {
 	art := []domain.NexusArtifact{{Name: "a", Bytes: 10737418240, SHA256: "ff"}}
 	for name, tc := range map[string]struct {
@@ -374,15 +345,12 @@ func TestClient_ForURL(t *testing.T) {
 		if _, err := r.GetJob(ctx, "j1"); err != nil {
 			t.Fatal(err)
 		}
-		if l, err := r.StepLog(ctx, "j1", "last", 0); err != nil || l.Text != "from "+want {
-			t.Fatalf("log = %+v, %v", l, err)
-		}
 		rc, err := r.OpenArtifact(ctx, "j1", "a")
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = rc.Close()
-		if len(seen) != 4 {
+		if len(seen) != 3 {
 			t.Fatalf("requests = %q", seen)
 		}
 		for _, s := range seen {

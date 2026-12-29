@@ -77,22 +77,22 @@ func (s *Service) nexusDeviceBusy(ctx context.Context, inst *domain.WorkflowInst
 	if first {
 		log.Info("nexus job waits for its remote device", "work_item", item.ID, "job", job.JobID, "err", msg)
 		s.recordNexusOnItem(ctx, item, updated)
-		s.postNexusDeviceWaitNotice(ctx, inst, item, msg)
+		s.postNexusDeviceWaitNotice(ctx, inst, item)
 	}
 	s.retryNexusDeviceJob(job.JobID)
 }
 
 // postNexusDeviceWaitNotice posts the item's device-wait notice once: its
 // idempotency key names the item, not the job or the attempt.
-func (s *Service) postNexusDeviceWaitNotice(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem, reason string) {
+func (s *Service) postNexusDeviceWaitNotice(ctx context.Context, inst *domain.WorkflowInstance, item *domain.WorkItem) {
 	channel := s.nexusChannel(ctx, inst, item)
 	if s.chat == nil || channel == "" {
 		log.Info("nexus device-wait notice not posted (no chat provider or channel)", "work_item", item.ID)
 		return
 	}
 	text := fmt.Sprintf(
-		"⏳ Nexus job for %s is waiting: its remote device is leased to someone else (%s). Flow tries again automatically; this notice is not repeated.\nStatus: `flow items show %s`",
-		itemLabel(item), truncate(reason, 300), item.ID)
+		"⏳ Nexus job for %s is waiting: its remote device is leased to someone else. Flow tries again automatically; this notice is not repeated.\nStatus: `flow items show %s`",
+		itemLabel(item), item.ID)
 	if _, err := s.postNotice(context.WithoutCancel(ctx), inst, domain.ChatNotice{
 		Channel: channel, Content: text, Mentions: notifyMentions(inst, item),
 		IdempotencyKey: noticeKey("nexus:"+item.ID+":device-wait", channel),

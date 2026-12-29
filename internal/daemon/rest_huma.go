@@ -1445,7 +1445,9 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			out := &SyncWorkItemOutput{}
 			out.Body.WorkItem = workItemToResponse(updated)
 			out.Body.Transitioned = transitioned
-			out.Body.NexusJobs = jobs
+			for _, j := range jobs {
+				out.Body.NexusJobs = append(out.Body.NexusJobs, j.Summary())
+			}
 			if err != nil {
 				out.Body.NexusErrors = err.Error()
 			}

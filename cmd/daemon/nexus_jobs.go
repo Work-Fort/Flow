@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/viper"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/nexusjobs"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
@@ -18,7 +19,7 @@ import (
 
 // nexusJobsKeys are the flags of the Nexus job integration.
 var nexusJobsKeys = []string{
-	"nexus-jobs-url", "nexus-jobs-token-file", "nexus-webhook-id", "nexus-webhook-secret-file", "nexus-webhook-tolerance",
+	"nexus-jobs-url", "nexus-hive-projects", "nexus-jobs-token-file", "nexus-webhook-id", "nexus-webhook-secret-file", "nexus-webhook-tolerance",
 }
 
 // readSecret returns the trimmed content of file, or value when file is empty.
@@ -140,6 +141,26 @@ func nexusJobURLs() (base string, brokers []nexusjobs.Broker, err error) {
 	return base, brokers, nil
 }
 
+// nexusHiveProjects reads --nexus-hive-projects.
+func nexusHiveProjects() (map[string]string, error) {
+	const flag = "--nexus-hive-projects"
+	out := map[string]string{}
+	for _, entry := range listValue("nexus-hive-projects") {
+		flow, hive, _ := strings.Cut(entry, "=")
+		flow, hive = strings.TrimSpace(flow), strings.TrimSpace(hive)
+		for _, id := range []string{flow, hive} {
+			if rest, ok := strings.CutPrefix(id, domain.ProjectIDPrefix); !ok || rest == "" || strings.Contains(rest, "=") {
+				return nil, fmt.Errorf("%s: %q: write <Flow project ID>=<Hive project ID>, both prj_...", flag, entry)
+			}
+		}
+		if have, ok := out[flow]; ok && have != hive {
+			return nil, fmt.Errorf("%s: %s has two Hive projects", flag, flow)
+		}
+		out[flow] = hive
+	}
+	return out, nil
+}
+
 // injectNexusJobs connects the Nexus job API (--nexus-jobs-url) and the
 // receiver of its webhook events (--nexus-webhook-id and the secrets). The
 // first URL is the default one; the others are where the nexus_url of the
@@ -185,6 +206,12 @@ func injectNexusJobs(cfg *flowDaemon.ServerConfig, serviceToken string) error {
 		return err
 	}
 	cfg.Nexus = client
+	if cfg.NexusHiveProjects, err = nexusHiveProjects(); err != nil {
+		return err
+	}
+	for flow, hive := range cfg.NexusHiveProjects {
+		log.Info("operator's hive project for nexus jobs", "project", flow, "hive_project", hive)
+	}
 
 	cfg.NexusSubscriptions, err = nexusSubscriptions()
 	if err != nil {

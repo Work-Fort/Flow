@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"regexp"
 	"slices"
@@ -133,6 +132,9 @@ func (s *Service) CheckInstanceNexusURLs(inst *domain.WorkflowInstance, configs 
 				return err
 			}
 		case strings.EqualFold(ic.AdapterType, "nexus"):
+			if err := checkConfigJob(ic.Config); err != nil {
+				return fmt.Errorf("nexus config: %w", err)
+			}
 			if err := checkNexusURL(ic.Config, func(u string) error {
 				_, err := s.nexus.submitClientFor(u, inst)
 				return err
@@ -154,6 +156,9 @@ func (s *Service) CheckTemplateNexusURLs(hooks []domain.IntegrationHook) error {
 	for _, h := range hooks {
 		if h.AdapterType != "nexus" || h.Action != "submit_job" {
 			continue
+		}
+		if err := checkConfigJob(h.Config); err != nil {
+			return fmt.Errorf("submit_job hook: %w", err)
 		}
 		if err := checkNexusURL(h.Config, func(u string) error {
 			_, err := s.nexus.clientFor(u)
@@ -405,6 +410,10 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	if _, err := s.nexus.submitClientFor(nexusURL, inst); err != nil {
 		return nil, fmt.Errorf("profile %q: %w", profile, err)
 	}
+	project, _, err := s.jobHiveProject(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
 	params, err := jobScriptParameters(req.Commands, req.Env)
 	if err != nil {
 		return nil, err
@@ -427,10 +436,13 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	job, err := s.createWorkerJob(ctx, domain.NexusJob{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
 		Commit: commit, Profile: profile, NexusURL: nexusURL, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
+		HiveProjectID: project,
 	}, &nexusv1.SubmitJobRequest{
 		Owner:  strings.TrimSpace(nexusInstance(inst).Owner),
 		Labels: map[string]string{domain.NexusLabelItem: item.ID, domain.NexusLabelInstance: item.InstanceID},
 		Build:  &nexusv1.JobBuild{Profile: profile, Repo: path.Base(repo), Ref: commit, Params: params},
+
+		HiveProjectId: project,
 	})
 	if err != nil {
 		return nil, err
@@ -491,18 +503,23 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 	ctx = context.WithoutCancel(ctx)
 	sctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
 	defer cancel()
-	audit := map[string]any{"work_item_id": job.WorkItemID, "job_id": job.JobID, "worker_run": true, "profile": job.Profile, "commit": job.Commit}
-	if job.NexusURL != "" {
-		audit["nexus_url"] = job.NexusURL
-	}
+	audit := map[string]any{"work_item_id": job.WorkItemID, "job_id": job.JobID, "worker_run": true}
 	var st *domain.NexusJobStatus
 	client, err := s.nexus.submitClientFor(job.NexusURL, inst)
 	outOfScope := errors.Is(err, domain.ErrPermissionDenied)
+	if err == nil {
+		if err = checkJobScope(job, inst); err != nil {
+			err = flowError{err}
+		}
+	}
 	if err == nil {
 		st, err = client.SubmitJob(sctx, job.Spec)
 	}
 	if errors.Is(err, domain.ErrAlreadyExists) {
 		st, err = client.GetJob(sctx, job.JobID)
+	}
+	if err == nil {
+		err = checkConfirmedScope(job, st)
 	}
 	if err != nil {
 		msg := truncate(err.Error(), 600)
@@ -513,7 +530,7 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 		}); uerr != nil {
 			log.Warn("failed worker job not recorded", "job", job.JobID, "err", uerr)
 		}
-		audit["error"] = msg
+		audit["error"] = publicJobError(err)
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventNexusJobSubmitFailed, WorkflowID: job.InstanceID, Payload: mustMarshalJSON(audit)})
 		if outOfScope {
 			return nil, err
@@ -559,9 +576,7 @@ func (s *Service) workerJob(ctx context.Context, workItemID, jobID string) (*dom
 }
 
 // WorkerJobEnded reports whether nothing about j will change any more.
-func WorkerJobEnded(j *domain.NexusJob) bool {
-	return domain.NexusJobTerminal(j.State) || j.State == domain.NexusJobSubmitFailed
-}
+func WorkerJobEnded(j *domain.NexusJob) bool { return j.Summary().Ended }
 
 // workerJobCurrent reports whether Nexus has nothing to add to the record.
 func workerJobCurrent(j *domain.NexusJob) bool {
@@ -626,56 +641,4 @@ func (s *Service) GetWorkerJob(ctx context.Context, workItemID, jobID string, wa
 // must not look like one of the caller.
 func nexusReadError(err error) error {
 	return fmt.Errorf("%w: %v", domain.ErrRuntimeUnavailable, err)
-}
-
-// WorkerJobLog reads the end of a job step's log (step "" is the running or
-// latest step).
-func (s *Service) WorkerJobLog(ctx context.Context, workItemID, jobID, step string, tail int) (*domain.NexusStepLog, error) {
-	j, err := s.workerJob(ctx, workItemID, jobID)
-	if err != nil {
-		return nil, err
-	}
-	step = firstNonEmpty(strings.TrimSpace(step), "last")
-	if strings.Contains(step, "/") || step == "." || step == ".." {
-		return nil, fmt.Errorf("%w: %q is not a step name", domain.ErrValidation, step)
-	}
-	client, err := s.nexus.clientFor(j.NexusURL)
-	if err != nil {
-		return nil, nexusReadError(err)
-	}
-	l, err := client.StepLog(ctx, jobID, step, tail)
-	if errors.Is(err, domain.ErrNotFound) {
-		// Nexus has no log file before a pool job's task writes to it.
-		return nil, fmt.Errorf("%w: job %s has no output of step %q yet", domain.ErrNotFound, jobID, step)
-	}
-	if err != nil {
-		return nil, nexusReadError(err)
-	}
-	return l, nil
-}
-
-// OpenWorkerJobArtifact streams an artifact of a job. The caller closes it.
-func (s *Service) OpenWorkerJobArtifact(ctx context.Context, workItemID, jobID, name string) (*domain.NexusArtifact, io.ReadCloser, error) {
-	j, err := s.workerJob(ctx, workItemID, jobID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !j.ArtifactsKnown {
-		if j, err = s.refreshWorkerJob(ctx, j); err != nil {
-			return nil, nil, err
-		}
-	}
-	i := slices.IndexFunc(j.Artifacts, func(a domain.NexusArtifact) bool { return a.Name == name })
-	if i < 0 {
-		return nil, nil, fmt.Errorf("%w: job %s has no artifact %q", domain.ErrNotFound, jobID, name)
-	}
-	client, err := s.nexus.clientFor(j.NexusURL)
-	if err != nil {
-		return nil, nil, nexusReadError(err)
-	}
-	rc, err := client.OpenArtifact(ctx, jobID, name)
-	if err != nil {
-		return nil, nil, nexusReadError(err)
-	}
-	return &j.Artifacts[i], rc, nil
 }

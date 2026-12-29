@@ -55,9 +55,8 @@ var notServices = []string{
 // JSON, so there is nothing to type (Proto's docs/service-calls.md, "None: not
 // JSON"). Each must return a huma.StreamResponse; its request is still checked.
 var nonJSONRoutes = []string{
-	"get-worker-job-artifact", // the file
-	"get-worker-job-log",      // text/plain
-	"sample-stream",           // testdata/sample
+	"get-worker-job-log", // text/plain
+	"sample-stream",      // testdata/sample
 	"sample-not-a-stream",
 }
 

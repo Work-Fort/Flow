@@ -79,14 +79,6 @@ func checkSinkOwner(owner Approver, triggeredBy string) error {
 	return fmt.Errorf("%s, but %q is neither (%s)", rule, triggeredBy, owner.Kind)
 }
 
-// typedOwner is the owner of j as Nexus gets it, or "".
-func typedOwner(j *domain.NexusJob) string {
-	if j.OwnerKind == "" {
-		return ""
-	}
-	return j.OwnerKind + ":" + j.Owner
-}
-
 // auditJobOwner adds the owner Flow named on j to an audit payload.
 func auditJobOwner(payload map[string]any, j *domain.NexusJob) map[string]any {
 	if j.OwnerKind != "" {

@@ -10,6 +10,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
 )
 
@@ -21,6 +22,12 @@ const mcpJobMaxWait = 10 * time.Second
 func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 	mayRead := func(ctx context.Context, itemID string) error {
 		return deps.Authz.Authorize(ctx, "work_item:read", deps.Authz.ResolveWorkItemProject(ctx, itemID))
+	}
+	viewer := func(ctx context.Context, itemID string) (domain.JobViewer, error) {
+		if err := mayRead(ctx, itemID); err != nil {
+			return domain.JobViewer{}, err
+		}
+		return deps.Authz.jobViewer(ctx)
 	}
 	s.AddTool(
 		mcp.NewTool("run_worker_job",
@@ -84,7 +91,7 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 	)
 	s.AddTool(
 		mcp.NewTool("get_worker_job",
-			mcp.WithDescription("Get a job of a work item's worker: state, error and artifacts. To wait minutes for a job, use flow jobs wait instead."),
+			mcp.WithDescription("Get the progress and outcome of a job of a work item's worker. For its error, artifacts and everything else, use get_worker_job_details. To wait minutes for a job, use flow jobs wait instead."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
 			mcp.WithNumber("wait_seconds", mcp.Description("Answer when the job has ended, or after this many seconds (at most 10)")),
@@ -104,7 +111,7 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 	)
 	s.AddTool(
 		mcp.NewTool("get_worker_job_log",
-			mcp.WithDescription("Read the end of the log of a job of a work item's worker, also while it runs. Returns {text, truncated}."),
+			mcp.WithDescription("Read the end of the log of a Nexus job of a work item, also while it runs. Needs access to the job itself, which Nexus checks. Returns {text, truncated}."),
 			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
 			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
 			mcp.WithString("step", mcp.Description("Step name or number from 1 (default: the running or latest step)")),
@@ -112,18 +119,58 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
-			if err := mayRead(ctx, id); err != nil {
+			v, err := viewer(ctx, id)
+			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			tail := req.GetInt("tail", 200)
 			if tail < 1 {
 				return mcp.NewToolResultError("tail must be at least 1"), nil
 			}
-			l, err := deps.Svc.WorkerJobLog(ctx, id, req.GetString("job_id", ""), req.GetString("step", ""), tail)
+			l, err := deps.Svc.JobLog(ctx, v, id, req.GetString("job_id", ""), req.GetString("step", ""), tail)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return jsonResult(l)
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("get_worker_job_details",
+			mcp.WithDescription("Get a Nexus job of a work item with its error, steps and artifacts, as Nexus shows it to you. Needs access to the job itself, which Nexus checks."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			v, err := viewer(ctx, id)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			raw, err := deps.Svc.JobDetails(ctx, v, id, req.GetString("job_id", ""))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return mcp.NewToolResultText(string(raw)), nil
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("get_worker_job_artifact_link",
+			mcp.WithDescription("Get a short-lived download link to an artifact of a Nexus job of a work item: {name, sha256, bytes, url, expires_at}. Needs access to the job itself, which Nexus checks. Whoever has the URL can download the file: never post or store it."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("Work item ID")),
+			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("The artifact's name, as get_worker_job_details lists it")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			v, err := viewer(ctx, id)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			l, err := deps.Svc.JobArtifactLink(ctx, v, id, req.GetString("job_id", ""), req.GetString("name", ""))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return protoResult(artifactLinkToProto(l))
 		},
 	)
 }

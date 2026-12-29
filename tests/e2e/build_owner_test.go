@@ -163,10 +163,6 @@ func TestBuildOwner(t *testing.T) {
 		seen[event] = len(out.Events)
 		return true
 	}
-	type job struct {
-		Owner string `json:"owner"`
-		Kind  string `json:"owner_kind"`
-	}
 	owned := func(id, kind, principal string) {
 		t.Helper()
 		doc := submitted(id)
@@ -182,20 +178,18 @@ func TestBuildOwner(t *testing.T) {
 		}
 		// No client can change what was recorded.
 		expect(t, dev, http.StatusOK, "PATCH", "/v1/items/"+id, map[string]any{"fields_patch": map[string]any{
-			"principal": "usr-mallory", "principal_kind": "user", "owner": "usr-mallory", "nexus_job_owner": "user:usr-mallory"}}, nil)
+			"principal": "usr-mallory", "principal_kind": "user", "owner": "usr-mallory"}}, nil)
 		expect(t, dev, http.StatusOK, "GET", "/v1/items/"+id+"/history", nil, &hist)
 		if h := hist[len(hist)-1]; h.Kind != kind || h.Principal != principal {
 			t.Errorf("history = %+v", hist)
 		}
+		// The readers of the item are not told who owns the job.
 		var res struct {
-			Jobs []job `json:"nexus_jobs"`
+			Jobs []map[string]any `json:"nexus_jobs"`
 		}
 		expect(t, dev, http.StatusOK, "POST", "/v1/items/"+id+"/sync", nil, &res)
-		if len(res.Jobs) != 1 || res.Jobs[0] != (job{principal, kind}) {
+		if len(res.Jobs) != 1 || res.Jobs[0]["job_id"] != doc["id"] || res.Jobs[0]["owner"] != nil || res.Jobs[0]["owner_kind"] != nil {
 			t.Errorf("jobs = %+v", res.Jobs)
-		}
-		if _, fields := itemStepKey(t, dev, id); fields["nexus_job_owner"] != kind+":"+principal {
-			t.Errorf("nexus_job_owner = %v", fields["nexus_job_owner"])
 		}
 	}
 	refused := func(id string) {

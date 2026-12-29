@@ -4,6 +4,7 @@ package daemon
 import (
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -179,6 +180,33 @@ func TestInjectNexusJobs_URLs(t *testing.T) {
 				if _, err := router.ForURLFor(u, "prj_1", "ins_1"); !errors.Is(err, domain.ErrValidation) {
 					t.Errorf("ForURLFor(%q) = %v, want ErrValidation", u, err)
 				}
+			}
+		})
+	}
+}
+
+func TestNexusHiveProjects(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   []string
+		want map[string]string // nil: refused
+	}{
+		"none":         {nil, map[string]string{}},
+		"two":          {[]string{"prj_a=prj_ha", " prj_b = prj_hb "}, map[string]string{"prj_a": "prj_ha", "prj_b": "prj_hb"}},
+		"same twice":   {[]string{"prj_a=prj_ha", "prj_a=prj_ha"}, map[string]string{"prj_a": "prj_ha"}},
+		"conflict":     {[]string{"prj_a=prj_ha", "prj_a=prj_hb"}, nil},
+		"no hive ID":   {[]string{"prj_a"}, nil},
+		"empty ID":     {[]string{"prj_a=prj_"}, nil},
+		"an instance":  {[]string{"ins_a=prj_ha"}, nil},
+		"two equals":   {[]string{"prj_a=prj_b=prj_c"}, nil},
+		"not a prefix": {[]string{"a=b"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.Set("nexus-hive-projects", tc.in)
+			got, err := nexusHiveProjects()
+			if (err != nil) != (tc.want == nil) || err == nil && !maps.Equal(got, tc.want) {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
 			}
 		})
 	}

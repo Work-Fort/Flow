@@ -755,9 +755,6 @@ GitHub pull request is read.`,
 				NexusJobs    []struct {
 					JobID string `json:"job_id"`
 					State string `json:"state"`
-					Error string `json:"error"`
-					Owner string `json:"owner"`
-					Kind  string `json:"owner_kind"`
 				} `json:"nexus_jobs"`
 				NexusErrors string `json:"nexus_errors"`
 			}
@@ -773,14 +770,7 @@ GitHub pull request is read.`,
 				return err
 			}
 			for _, j := range res.NexusJobs {
-				line := fmt.Sprintf("nexus job %s state=%s", j.JobID, j.State)
-				if j.Kind != "" {
-					line += " owner=" + j.Kind + ":" + j.Owner
-				}
-				if j.Error != "" {
-					line += " error=" + oneLine(j.Error, 300)
-				}
-				if _, err := fmt.Fprintln(out, line); err != nil {
+				if _, err := fmt.Fprintf(out, "nexus job %s state=%s\n", j.JobID, j.State); err != nil {
 					return err
 				}
 			}

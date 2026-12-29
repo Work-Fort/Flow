@@ -4,6 +4,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,7 +32,7 @@ import (
 type jobNexus struct{}
 
 func (jobNexus) status(id string) *domain.NexusJobStatus {
-	return &domain.NexusJobStatus{ID: id, State: "done", Build: true, ArtifactsCollected: true,
+	return &domain.NexusJobStatus{ID: id, State: "done", Error: "s3cret", Build: true, ArtifactsCollected: true, HiveProjectID: "prj_hive", Attempt: 1,
 		Artifacts: []domain.NexusArtifact{{Name: "out/a b.html", Bytes: 4, SHA256: "ff"}}}
 }
 func (n jobNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.NexusJobStatus, error) {
@@ -39,7 +40,7 @@ func (n jobNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.Ne
 		ID string `json:"id"`
 	}
 	err := json.Unmarshal(spec, &doc)
-	return &domain.NexusJobStatus{ID: doc.ID, State: "pending", Build: true}, err
+	return &domain.NexusJobStatus{ID: doc.ID, State: "pending", Build: true, HiveProjectID: "prj_hive", Attempt: 1}, err
 }
 func (n jobNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
 	return n.status(id), nil
@@ -52,14 +53,25 @@ func (jobNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDevice
 func (jobNexus) OpenArtifact(context.Context, string, string) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("<b/>")), nil
 }
-func (jobNexus) StepLog(_ context.Context, id, step string, tail int) (*domain.NexusStepLog, error) {
-	switch step {
-	case "none":
-		return nil, domain.ErrNotFound
-	case "refused":
-		return nil, domain.ErrPermissionDenied
+
+// Nexus lets only the agent alpha-lead and the person usr-lead read jobs of
+// prj_hive.
+func (jobNexus) check(r domain.DelegatedJobRead) error {
+	agent := domain.JobViewer{Agent: true, Issuer: flowauth.AgentIssuer, Subject: "alpha-lead"}
+	person := domain.JobViewer{Issuer: "https://id.example", Subject: "usr-lead"}
+	if r.Viewer != agent && r.Viewer != person || r.HiveProjectID != "prj_hive" || r.Attempt != 1 || r.WorkItemID != "wi_1" || r.InstanceID != "ins_1" {
+		return domain.ErrPermissionDenied
 	}
-	return &domain.NexusStepLog{Text: fmt.Sprintf("%s %s %d\n", id, step, tail), Truncated: true}, nil
+	return nil
+}
+func (n jobNexus) ReadJobFor(_ context.Context, r domain.DelegatedJobRead) (json.RawMessage, error) {
+	return json.RawMessage(`{"id":"` + r.JobID + `","error":"s3cret"}`), n.check(r)
+}
+func (n jobNexus) StepLogFor(_ context.Context, r domain.DelegatedJobRead, step string, tail int) (*domain.NexusStepLog, error) {
+	return &domain.NexusStepLog{Text: fmt.Sprintf("%s %s %d\n", r.JobID, step, tail), Truncated: true}, n.check(r)
+}
+func (n jobNexus) ArtifactLinkFor(_ context.Context, r domain.DelegatedJobRead, name string) (*domain.NexusArtifactLink, error) {
+	return &domain.NexusArtifactLink{Name: name, SHA256: "ff", Bytes: 4, URL: "https://storage.example/x?sig=1", ExpiresAt: time.Unix(4e9, 0)}, n.check(r)
 }
 
 type tipForge struct{ domain.GitForge }
@@ -106,22 +118,32 @@ func newWorkerJobsServer(t *testing.T) (*http.ServeMux, *server.MCPServer) {
 
 	path := filepath.Join(t.TempDir(), "permissions.hujson")
 	must(os.WriteFile(path, []byte(`{"flow": [
-		{"project": "alpha", "principals": ["alpha-dev", "lead"], "capabilities": ["work_item:read", "work_item:write"]},
+		{"project": "alpha", "principals": ["alpha-dev", "lead", "alpha-lead", "usr-lead"], "capabilities": ["work_item:read", "work_item:write"]},
 		{"project": "alpha", "principals": ["reader"], "capabilities": ["work_item:read"]}
 	]}`), 0o600))
 	pol, err := policy.NewReloader(ctx, path, time.Second)
 	must(err)
 	t.Cleanup(pol.Close)
-	authz := NewAuthzService(store, pol)
+	authz := NewAuthzService(store, pol).WithKnownPrincipals(agentDirectory{"alpha-lead", "alpha-dev"}, nil)
 	reg := domain.NewForgeRegistry()
 	reg.Register(tipForge{})
-	svc := workflow.New(store, nil, evaluators.New()).WithNexus(jobNexus{}, "wh_1").WithForges(reg)
+	svc := workflow.New(store, nil, evaluators.New()).WithNexus(jobNexus{}, "wh_1").WithHiveProjects(map[string]string{"prj_alpha": "prj_hive"}).WithForges(reg)
 
 	mux := http.NewServeMux()
 	registerWorkerJobRoutes(humago.New(mux, huma.DefaultConfig("test", "1")), svc, authz)
 	tools := server.NewMCPServer("test", "1")
 	RegisterTools(tools, MCPDeps{Store: store, Svc: svc, Authz: authz})
 	return mux, tools
+}
+
+type agentDirectory []string
+
+func (d agentDirectory) ListPrincipals(context.Context) ([]domain.Principal, error) {
+	var out []domain.Principal
+	for _, id := range d {
+		out = append(out, domain.Principal{Kind: "agent", Principal: id, Enabled: true})
+	}
+	return out, nil
 }
 
 func asUser(ctx context.Context, user string) context.Context {
@@ -154,7 +176,7 @@ func TestWorkerJobs_REST(t *testing.T) {
 		{"alpha-dev", "POST", jobs, run("spa_0"), 403, "FLOW_SPAWN_ATTEMPT_ID"},
 		{"alpha-dev", "POST", jobs, `{"commands":[],"commit":"x","spawn_attempt_id":"spa_1"}`, 400, "at least one command"},
 		{"alpha-dev", "POST", jobs, `{"commands":"make"}`, 400, "RunWorkerJobRequest"},
-		{"alpha-dev", "POST", jobs, keyed("make"), 201, `"profile":"go"`},
+		{"alpha-dev", "POST", jobs, keyed("make"), 201, `"state":"pending"`},
 		{"alpha-dev", "POST", jobs, keyed("make"), 201, `"job_id":"flow-wi_1-1"`},
 		{"alpha-dev", "POST", jobs, keyed("make all"), 409, "idempotency_key"},
 		{"reader", "GET", jobs, "", 200, `{"jobs":[{"job_id":"flow-wi_1-1"`},
@@ -165,28 +187,100 @@ func TestWorkerJobs_REST(t *testing.T) {
 		{"mallory", "GET", job + "/log", "", 403, ""},
 		{"mallory", "GET", job + "/artifact?name=out/a+b.html", "", 403, ""},
 		{"reader", "GET", job + "?wait_seconds=5", "", 200, `"succeeded":true,`},
-		{"reader", "GET", job, "", 200, `"artifacts":[{"name":"out/a b.html","bytes":"4","sha256":"ff"}]`},
-		{"reader", "GET", job, "", 200, `"artifacts_known":true`},
 		{"reader", "GET", job + "?wait_seconds=51", "", 422, ""},
 		{"reader", "GET", "/v1/items/wi_1/jobs/flow-wi_1-9", "", 404, ""},
-		{"reader", "GET", job + "/log?tail=7", "", 200, "flow-wi_1-1 last 7"},
-		{"reader", "GET", job + "/log?step=none", "", 404, "no output"},
-		{"reader", "GET", job + "/log?step=refused", "", 502, ""},
-		{"reader", "GET", job + "/artifact?name=nope", "", 404, ""},
-		{"reader", "GET", job + "/artifact?name=out/a+b.html", "", 200, "<b/>"},
+		{"reader", "GET", job + "/details", "", 403, ""},
+		{"reader", "GET", job + "/log?tail=7", "", 403, ""},
+		{"reader", "GET", job + "/artifact?name=out/a+b.html", "", 403, ""},
 	} {
 		rec := do(tc.user, tc.method, tc.path, tc.body)
 		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.contains) {
 			t.Errorf("%s %s %s: %d %s", tc.user, tc.method, tc.path, rec.Code, rec.Body)
 		}
-		if strings.Contains(tc.path, "a+b.html") && rec.Code == 200 {
-			h := rec.Header()
-			if h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Disposition") != "attachment" || h.Get(ArtifactSHA256Header) != "ff" {
-				t.Errorf("artifact headers = %v", h)
+		for _, hidden := range []string{"s3cret", "artifacts", "a b.html", workerJobTip, "profile", "url"} {
+			if tc.method == "GET" && strings.Contains(rec.Body.String(), hidden) {
+				t.Errorf("%s %s shows %q: %s", tc.user, tc.path, hidden, rec.Body)
 			}
 		}
 	}
 }
+
+// TestJobDetails_Viewers: Nexus is asked for the verified caller, and a
+// credential that it can't be told all about is refused.
+func TestJobDetails_Viewers(t *testing.T) {
+	mux, _ := newWorkerJobsServer(t)
+	get := func(id flowauth.Identity, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req.WithContext(flowauth.ContextWithIdentity(req.Context(), id)))
+		return rec
+	}
+	key := flowauth.Identity{Subject: "alpha-lead", Username: "alpha-lead", AuthMethod: "key", AgentKey: true}
+	cert := flowauth.Identity{Subject: "alpha-lead", Username: "alpha-lead", AuthMethod: "mtls"}
+	person := flowauth.Identity{Issuer: "https://id.example", Subject: "usr-lead", Username: "usr-lead", AuthMethod: "oidc"}
+	with := func(id flowauth.Identity, change func(*flowauth.Identity)) flowauth.Identity {
+		change(&id)
+		return id
+	}
+	if rec := get(flowauth.Identity{Subject: "alpha-dev", Username: "alpha-dev", AuthMethod: "mtls"}, "POST", "/v1/items/wi_1/jobs",
+		fmt.Sprintf(`{"commands":["make"],"commit":%q,"spawn_attempt_id":"spa_1"}`, workerJobTip)); rec.Code != 201 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	const job = "/v1/items/wi_1/jobs/flow-wi_1-1"
+	want := map[string]string{"/details": `"error":"s3cret"`, "/log?tail=7": "flow-wi_1-1 last 7", "/artifact?name=a": `"url":"https://storage.example/x?sig=1"`}
+	for name, tc := range map[string]struct {
+		id     flowauth.Identity
+		status int
+	}{
+		"agent with a certificate": {cert, 200},
+		"agent with its key":       {key, 200},
+		"person":                   {person, 200},
+		"the job's own worker":     {with(cert, func(id *flowauth.Identity) { id.Subject, id.Username = "alpha-dev", "alpha-dev" }), 403},
+		"project key":              {with(key, func(id *flowauth.Identity) { id.Project = "alpha" }), 403},
+		"a person's key":           {with(key, func(id *flowauth.Identity) { id.AgentKey = false }), 403},
+		"restricted scope":         {with(key, func(id *flowauth.Identity) { id.RestrictedScope = "x" }), 403},
+		"restricted person":        {with(person, func(id *flowauth.Identity) { id.RestrictedScope = "x" }), 403},
+		"external":                 {with(person, func(id *flowauth.Identity) { id.External = true }), 403},
+		"no issuer":                {with(person, func(id *flowauth.Identity) { id.Issuer = "" }), 403},
+		"another issuer":           {with(person, func(id *flowauth.Identity) { id.Issuer = "https://evil.example" }), 403},
+		"agent with a token":       {with(person, func(id *flowauth.Identity) { id.Agent = true }), 403},
+		"agent issuer in a token":  {with(person, func(id *flowauth.Identity) { id.Issuer = flowauth.AgentIssuer }), 403},
+		"unknown agent":            {with(cert, func(id *flowauth.Identity) { id.Subject, id.Username = "lead", "lead" }), 403},
+	} {
+		for path, text := range want {
+			rec := get(tc.id, "GET", job+path, "")
+			if rec.Code != tc.status || tc.status == 200 && (!strings.Contains(rec.Body.String(), text) || rec.Header().Get("Cache-Control") != "no-store") {
+				t.Errorf("%s %s: %d %s", name, path, rec.Code, rec.Body)
+			}
+			if tc.status != 200 && strings.Contains(rec.Body.String(), "s3cret") {
+				t.Errorf("%s %s shows the job: %s", name, path, rec.Body)
+			}
+		}
+	}
+	if rec := get(key, "GET", "/v1/items/wi_2/jobs/flow-wi_1-1/details", ""); rec.Code == 200 {
+		t.Errorf("job through another item: %s", rec.Body)
+	}
+}
+
+// TestJobViewer_DisabledAgent: an agent that Hive no longer marks as active is
+// refused before Nexus is asked.
+func TestJobViewer_DisabledAgent(t *testing.T) {
+	ctx := flowauth.ContextWithIdentity(context.Background(), flowauth.Identity{Subject: "alpha-lead", Username: "alpha-lead", AuthMethod: "mtls"})
+	for _, enabled := range []bool{true, false} {
+		dir := principalList{{Kind: "agent", Principal: "alpha-lead", Enabled: enabled}}
+		viewer, err := NewAuthzService(nil, nil).WithKnownPrincipals(dir, nil).jobViewer(ctx)
+		if enabled && (err != nil || !viewer.Agent || viewer.Subject != "alpha-lead") {
+			t.Errorf("active agent: %+v, %v", viewer, err)
+		}
+		if !enabled && (!errors.Is(err, domain.ErrMissingRight) || viewer != domain.JobViewer{}) {
+			t.Errorf("disabled agent: %+v, %v", viewer, err)
+		}
+	}
+}
+
+type principalList []domain.Principal
+
+func (l principalList) ListPrincipals(context.Context) ([]domain.Principal, error) { return l, nil }
 
 func TestWorkerJobs_MCP(t *testing.T) {
 	_, tools := newWorkerJobsServer(t)
@@ -220,12 +314,23 @@ func TestWorkerJobs_MCP(t *testing.T) {
 		t.Fatalf("run with a number in env = %s", out)
 	}
 	job := map[string]any{"id": "wi_1", "job_id": "flow-wi_1-1", "wait_seconds": 1, "tail": 3}
-	for name, want := range map[string]string{"get_worker_job": `"succeeded":true`, "list_worker_jobs": "flow-wi_1-1", "get_worker_job_log": "last 3"} {
+	for name, want := range map[string]string{"get_worker_job": `"succeeded":true`, "list_worker_jobs": "flow-wi_1-1"} {
 		if out, failed := call("reader", name, job); failed || !strings.Contains(out, want) {
 			t.Errorf("%s = %s", name, out)
 		}
 		if out, failed := call("mallory", name, job); !failed {
 			t.Errorf("%s as mallory = %s", name, out)
+		}
+	}
+	job["name"] = "a"
+	for name, want := range map[string]string{"get_worker_job_details": "s3cret", "get_worker_job_log": "last 3", "get_worker_job_artifact_link": "sig=1"} {
+		if out, failed := call("reader", name, job); !failed || strings.Contains(out, want) {
+			t.Errorf("%s as reader = %s", name, out)
+		}
+		lead := flowauth.ContextWithIdentity(context.Background(), flowauth.Identity{Subject: "alpha-lead", Username: "alpha-lead", AuthMethod: "mtls"})
+		res, err := tools.GetTool(name).Handler(lead, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: name, Arguments: job}})
+		if err != nil || res.IsError || !strings.Contains(res.Content[0].(mcp.TextContent).Text, want) {
+			t.Errorf("%s as lead = %+v, %v", name, res, err)
 		}
 	}
 }

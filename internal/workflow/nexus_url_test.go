@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 
@@ -56,8 +55,10 @@ func (f *nexusFixture) route(t *testing.T) *routedNexus {
 			t.Fatal(err)
 		}
 	}
+	f.svc.WithHiveProjects(map[string]string{"prj_a": hiveA, "prj_b": hiveB})
 	f.moveTo(t, "prj_a")
 	r := &routedNexus{fakeNexus: f.nexus, broker: &brokerNexus{newFakeNexus()}}
+	r.broker.mayRead, f.nexus.mayRead = isJobLead, isJobLead
 	f.svc.nexus.client = r
 	return r
 }
@@ -131,17 +132,14 @@ func TestWorkerJob_BrokerProfile(t *testing.T) {
 	if got, err := f.svc.GetWorkerJob(ctx, f.item.ID, j.JobID, 0); err != nil || got.State != "done" || len(got.Artifacts) != 1 {
 		t.Fatalf("job = %+v, %v", got, err)
 	}
-	if l, err := f.svc.WorkerJobLog(ctx, f.item.ID, j.JobID, "", 5); err != nil || l.Text != j.JobID+" last 5" {
+	if l, err := f.svc.JobLog(ctx, jobLead, f.item.ID, j.JobID, "", 5); err != nil || l.Text != j.JobID+" last 5" {
 		t.Fatalf("log = %+v, %v", l, err)
 	}
-	_, rc, err := f.svc.OpenWorkerJobArtifact(ctx, f.item.ID, j.JobID, "report.txt")
-	if err != nil {
-		t.Fatal(err)
+	if l, err := f.svc.JobArtifactLink(ctx, jobLead, f.item.ID, j.JobID, "report.txt"); err != nil || l.SHA256 != art.SHA256 {
+		t.Fatalf("link = %+v, %v", l, err)
 	}
-	b, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(b) != "ok" || f.nexus.getCalls != calls || len(f.nexus.opened) != 0 {
-		t.Fatalf("artifact = %q; the default Nexus was asked", b)
+	if f.nexus.getCalls != calls || len(f.nexus.delegated) != 0 {
+		t.Fatal("the default Nexus was asked")
 	}
 	f.event(t, NexusEventFinished, j.JobID, "done", NexusEventData{Links: map[string]string{"web": "/#/job/x"}})
 	if got := f.job(t, j.JobID); got.WebURL != brokerURL+"/#/job/x" || !got.Settled {
@@ -150,13 +148,13 @@ func TestWorkerJob_BrokerProfile(t *testing.T) {
 
 	// Once the daemon no longer lists the broker, nothing goes elsewhere.
 	r.broker = nil
-	if _, err := f.svc.WorkerJobLog(ctx, f.item.ID, j.JobID, "", 5); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+	if _, err := f.svc.JobLog(ctx, jobLead, f.item.ID, j.JobID, "", 5); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Errorf("log without the broker: %v", err)
 	}
-	if _, _, err := f.svc.OpenWorkerJobArtifact(ctx, f.item.ID, j.JobID, "report.txt"); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+	if _, err := f.svc.JobArtifactLink(ctx, jobLead, f.item.ID, j.JobID, "report.txt"); !errors.Is(err, domain.ErrRuntimeUnavailable) {
 		t.Errorf("artifact without the broker: %v", err)
 	}
-	if f.nexus.getCalls != calls || len(f.nexus.opened) != 0 {
+	if f.nexus.getCalls != calls || len(f.nexus.delegated) != 0 {
 		t.Error("the default Nexus was asked for a job of the broker")
 	}
 }
@@ -231,7 +229,7 @@ func TestCheckInstanceNexusURLs(t *testing.T) {
 	}
 }
 
-const brokerHook = `{"nexus_url":"https://broker.example/","job":{"build":{"profile":"go","repo":"app","ref":"{{field.combine_branch}}"}},
+const brokerHook = `{"artifacts":{"include_defaults":true},"nexus_url":"https://broker.example/","job":{"build":{"profile":"go","repo":"app","ref":"{{field.combine_branch}}"}},
 	"on_success":"build_ok","on_failure":"build_failed"}`
 
 // TestNexus_BrokerHook: a submit_job hook's job goes to its nexus_url, and so
@@ -320,7 +318,7 @@ func TestWorkerJob_DeniesOtherProject(t *testing.T) {
 	if jobs, err := f.svc.ListWorkerJobs(ctx, f.item.ID); err != nil || len(jobs) != 2 {
 		t.Fatalf("jobs = %v, %v; want no new one", jobs, err)
 	}
-	if _, err := f.svc.WorkerJobLog(ctx, f.item.ID, ran.JobID, "", 5); err != nil {
+	if _, err := f.svc.JobLog(ctx, jobLead, f.item.ID, ran.JobID, "", 5); err != nil {
 		t.Errorf("log of the job it has: %v", err)
 	}
 	req.Profile = "app-web"

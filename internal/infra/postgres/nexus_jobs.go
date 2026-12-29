@@ -15,7 +15,7 @@ import (
 const nexusJobColumns = `job_id, work_item_id, instance_id, seq, wait_step_id, on_success, on_failure,
 	build, spec, state, error, web_url, artifacts, artifacts_known, artifacts_posted,
 	result_posted, transitioned, settled, created_at, updated_at, artifact_policy, commit_sha, sink_receipt, owner, owner_kind, worker_run,
-	profile, idempotency_key, request_hash, nexus_url`
+	profile, idempotency_key, request_hash, nexus_url, hive_project_id, attempt`
 
 func nexusArtifactsText(j *domain.NexusJob) (string, error) {
 	if !j.ArtifactsKnown {
@@ -60,11 +60,11 @@ func (s *Store) CreateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 		return fmt.Errorf("create nexus job: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO nexus_jobs (`+nexusJobColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)`,
 		j.JobID, j.WorkItemID, j.InstanceID, j.Seq, j.WaitStepID, j.OnSuccess, j.OnFailure,
 		j.Build, string(j.Spec), j.State, j.Error, j.WebURL, arts, j.ArtifactsKnown, j.ArtifactsPosted,
 		j.ResultPosted, j.Transitioned, j.Settled, domain.NormalizeTimestamp(j.CreatedAt), j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.Owner, j.OwnerKind, j.WorkerRun,
-		j.Profile, j.IdempotencyKey, j.RequestHash, j.NexusURL)
+		j.Profile, j.IdempotencyKey, j.RequestHash, j.NexusURL, j.HiveProjectID, j.Attempt)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: nexus job %q", domain.ErrAlreadyExists, j.JobID)
 	}
@@ -90,11 +90,12 @@ func (s *Store) UpdateNexusJob(ctx context.Context, j *domain.NexusJob) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE nexus_jobs SET
 		on_success = $1, on_failure = $2, build = $3, spec = $4, state = $5, error = $6, web_url = $7,
 		artifacts = $8, artifacts_known = $9, artifacts_posted = $10, result_posted = $11,
-		transitioned = $12, settled = $13, updated_at = $14, artifact_policy = $15, commit_sha = $16, sink_receipt = $17
-		WHERE job_id = $18`,
+		transitioned = $12, settled = $13, updated_at = $14, artifact_policy = $15, commit_sha = $16, sink_receipt = $17,
+		attempt = CASE WHEN attempt = 0 THEN $18 ELSE attempt END
+		WHERE job_id = $19`,
 		j.OnSuccess, j.OnFailure, j.Build, string(j.Spec), j.State, j.Error, j.WebURL,
 		arts, j.ArtifactsKnown, j.ArtifactsPosted, j.ResultPosted,
-		j.Transitioned, j.Settled, j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.JobID)
+		j.Transitioned, j.Settled, j.UpdatedAt, policy, j.Commit, nexusReceiptText(j), j.Attempt, j.JobID)
 	if err != nil {
 		return fmt.Errorf("update nexus job: %w", err)
 	}
@@ -110,7 +111,7 @@ func scanNexusJob(r rowScanner) (*domain.NexusJob, error) {
 	if err := r.Scan(&j.JobID, &j.WorkItemID, &j.InstanceID, &j.Seq, &j.WaitStepID, &j.OnSuccess, &j.OnFailure,
 		&j.Build, &spec, &j.State, &j.Error, &j.WebURL, &arts, &j.ArtifactsKnown, &j.ArtifactsPosted,
 		&j.ResultPosted, &j.Transitioned, &j.Settled, &j.CreatedAt, &j.UpdatedAt, &policy, &j.Commit, &receipt, &j.Owner, &j.OwnerKind, &j.WorkerRun,
-		&j.Profile, &j.IdempotencyKey, &j.RequestHash, &j.NexusURL); err != nil {
+		&j.Profile, &j.IdempotencyKey, &j.RequestHash, &j.NexusURL, &j.HiveProjectID, &j.Attempt); err != nil {
 		return nil, err
 	}
 	if spec != "" {

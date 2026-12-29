@@ -194,3 +194,44 @@ func RunNexusJobURLMigration(t *testing.T, db *sql.DB, open func(t *testing.T) d
 		t.Fatalf("job from before the migration = %+v, %v", got, err)
 	}
 }
+
+// RunNexusJobScopeMigration checks that migration 076 invents no project or
+// attempt for the jobs from before it, and takes out of the items what earlier
+// versions copied from their jobs, and nothing else.
+func RunNexusJobScopeMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store, down func(version int64) error) {
+	s, ctx := open(t), context.Background()
+	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl", Name: "t", Version: 1,
+		Steps: []domain.Step{{ID: "stp", TemplateID: "tpl", Key: "build", Name: "B", Type: domain.StepTypeTask}}}))
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins", TemplateID: "tpl", TemplateVersion: 1, TeamID: "t", Name: "i"}))
+	for id, fields := range map[string]string{
+		"wi_1": `{"keep":"x","nexus_job_id":"flow-wi_1-1","nexus_job_state":"failed","nexus_job_error":"s3cret","nexus_job_url":"https://n/1","nexus_job_owner":"user:u",
+			"nexus_artifacts":[{"name":"a"}],"nexus_sink_receipt":{"digest":"d"},"last_hook_error":"nexus submit_job: s3cret"}`,
+		"wi_2": `{"last_hook_error":"combine merge_pr: conflict"}`,
+	} {
+		must(t, s.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins", Title: "x", CurrentStepID: "stp", Priority: domain.PriorityNormal, Fields: json.RawMessage(fields)}))
+	}
+	must(t, s.CreateNexusJob(ctx, &domain.NexusJob{JobID: "flow-wi_1-1", WorkItemID: "wi_1", InstanceID: "ins", Seq: 1,
+		WaitStepID: "stp", State: domain.NexusJobFailed, Error: "s3cret", HiveProjectID: "prj_h", Attempt: 1}))
+
+	must(t, down(75))
+	if _, err := db.Exec(`SELECT hive_project_id FROM nexus_jobs`); err == nil {
+		t.Fatal("hive_project_id is still there after the migration was undone")
+	}
+	s = open(t)
+	j, err := s.GetNexusJob(ctx, "flow-wi_1-1")
+	if err != nil || j.HiveProjectID != "" || j.Attempt != 0 || j.Error != "s3cret" {
+		t.Fatalf("job from before the migration = %+v, %v", j, err)
+	}
+	for id, want := range map[string]map[string]any{
+		"wi_1": {"keep": "x", "nexus_job_id": "flow-wi_1-1", "nexus_job_state": "failed"},
+		"wi_2": {"last_hook_error": "combine merge_pr: conflict"},
+	} {
+		w, err := s.GetWorkItem(ctx, id)
+		must(t, err)
+		var got map[string]any
+		must(t, json.Unmarshal(w.Fields, &got))
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("fields of %s = %v, want %v", id, got, want)
+		}
+	}
+}

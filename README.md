@@ -1228,22 +1228,29 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
   transition (`principal_kind`, `principal` in the history); no client can change it. Without a person or agent the job
   is not submitted, with the reason in `last_hook_error` and the audit log: rules, schedules, chained jobs, pull
   requests merged outside Flow, answered gate cards, services, and people of an additional OIDC issuer. The owner is in
-  `nexus_job_owner` on the item, in the output of `flow items sync`, and as `owner` and `owner_kind` in the audit events.
+  the audit events as `owner` and `owner_kind`, not on the item.
+- **The job's Hive project** decides who may read the job in Nexus. Flow sets `hive_project_id` itself, from its record of
+  the Hive project that the instance's project was provisioned for, else from `--nexus-hive-projects`. A job document or
+  config that names it is refused, and so is an `output_sink.project_id` of another project. If the project has no known
+  Hive project, or it can't be looked up, the job is not submitted. The project stays with the job when the instance
+  moves; a retry with `flow items sync` checks it again. Instances without a project submit jobs without one, and nobody
+  can read the details of those jobs through Flow.
 - The job is submitted after the transition commits; the item waits in the transition's target step.
   `on_success` (job `done`) and `on_failure` (`failed` or `cancelled`) name transitions by key; one is taken only
   while the item still waits there. A refused submit or transition is recorded in `last_hook_error` and the audit
   log (`nexus_job_submit_failed`, `nexus_transition_skipped`). A job that could not be submitted also gets one notice
   in the item's notify channel, pinging `notify_mentions`; the item stays where it waits (not `on_failure`), so that
   `flow items sync` can submit the same job again.
-- The item's fields show `nexus_job_id`, `nexus_job_state`, `nexus_job_error`, `nexus_job_url` and
-  `nexus_artifacts`, and the job is linked (`nexus_job`).
-- When the artifacts are ready, Flow copies them to the item's notify channel (see Hand-in notices; never the
+- The item's fields show `nexus_job_id` and `nexus_job_state`, and the job is linked (`nexus_job`, without a URL). Whoever
+  may read the item sees no more than that: see "Reading a job" below for errors, logs and artifacts.
+- With an `artifacts` policy (below), Flow copies the artifacts to the item's notify channel (see Hand-in notices; never the
   worker), streaming each one and checking its sha256: files within Sharkfin's upload limit
-  (`GET /api/v1/media/config`) that are text, images, JSON or PDF are attached; others get a reference (name, bytes,
-  sha256) to fetch with `nexus artifacts <job> -o DIR`. When the job ends, Flow posts the result with the item ID,
-  the job ID and its Nexus link (when Nexus has a `public_url`), pinging `notify_mentions`.
+  (`GET /api/v1/media/config`) that are text, images, JSON or PDF are attached; of the others the message
+  gives only the number. Without a policy nothing is copied or posted. Everybody in the channel can read what is attached,
+  so a policy publishes those files. When the job ends, Flow posts the outcome with the item ID and the job ID, pinging
+  `notify_mentions`.
 - `artifacts` (in the hook's config, or as a default for every hook in the instance's `nexus` config; the hook's
-  replaces the instance's) changes which artifacts are attached, for binaries such as an APK:
+  replaces the instance's) says which artifacts are attached, also binaries such as an APK:
 
   ```json
   "artifacts": {"attach": ["*.apk", "dist/*.aab"], "allow_types": ["application/pdf", "image/*"],
@@ -1270,14 +1277,54 @@ item's project or instance; otherwise the job is not submitted (`submit_failed`)
 Saving an instance (or moving it to a project) whose own config names a URL listed only for others is refused with 403,
 and a URL that is not listed at all with 422, in instances and hooks. These checks need `--nexus-jobs-url` to be set.
 
-Flow records the URL with the job (`nexus_url` in the item's `nexus_jobs`) and reads its state, logs and artifacts from
+Flow records the URL with the job and reads its state, logs and artifacts from
 there, also after the config or the instance's project has changed. If the daemon no longer lists the URL, these reads fail;
 they never go to another Nexus.
+
+##### Reading a job
+
+`work_item:read` shows a job's ID, state, outcome and times, nothing else. Its error, build, log and artifacts need access
+to the job itself:
+
+| REST, below `/v1/items/{id}/jobs/{job_id}` | CLI | MCP |
+|---|---|---|
+| `/details` | `flow jobs details <job-id>` | `get_worker_job_details` |
+| `/log?step=&tail=` | `flow jobs logs <job-id>` | `get_worker_job_log` |
+| `/artifact?name=` | `flow jobs artifacts <job-id> -o DIR` | `get_worker_job_artifact_link` |
+
+- Flow checks that the job belongs to the item, then asks Nexus on behalf of the caller (`POST /v1/delegated/jobs/...`), with
+  the Hive project and the attempt it recorded for the job. Nexus decides, for every call. Flow's own access never counts,
+  and Flow doesn't try another way when Nexus refuses, fails or lacks these routes.
+- The caller must be a person who signed in directly, or an agent with its certificate or a key made for it. Outside
+  accounts and restricted or project-bound credentials are refused.
+- `/artifact` answers with a short-lived link (`name`, `sha256`, `bytes`, `url`, `expires_at`), not the file. The URL works
+  like a password until it expires: don't log or store it. Ask again for a new one.
+- A job that Nexus requeued, and jobs from before Flow recorded their project, can't be read this way.
+
+##### Before you upgrade to this version
+
+1. Upgrade every Nexus in `--nexus-jobs-url` first: it must take and return `hive_project_id` and have the
+   `/v1/delegated/jobs/` routes. Otherwise submits fail and nobody can read details.
+2. Find the projects whose jobs would be refused, and list each in `--nexus-hive-projects` once you have checked which Hive
+   project it is:
+
+   ```sql
+   SELECT i.id, i.project_id FROM workflow_instances i
+   WHERE i.project_id <> '' AND NOT EXISTS
+     (SELECT 1 FROM provisioned_resources r WHERE r.kind = 'project' AND r.id = i.project_id);
+   ```
+
+   Flow also logs these instances when it starts.
+3. The upgrade removes `nexus_job_error`, `nexus_job_url`, `nexus_job_owner`, `nexus_artifacts` and `nexus_sink_receipt`
+   from all items. Change rules and scripts that read them. Audit events from before keep their text.
+
+##### Configuration
 
 Configure Flow with:
 
 | Flag | |
 |---|---|
+| `--nexus-hive-projects` | `<Flow project ID>=<Hive project ID>`, both `prj_...`; repeat the flag or separate entries with commas. The Hive projects of projects that were not provisioned from Hive. It decides who can read their jobs. A recorded Hive project always counts first. |
 | `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no API call or instance config widens this. Flow does not start when a further URL has no scope, or the first one has one. |
 | `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
 | `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
@@ -1308,12 +1355,13 @@ submits them with its own Nexus key (`--nexus-jobs-url`); the worker needs no Ne
 flow jobs run 'go vet ./...' 'go test ./...'   # one job; waits, prints the end of the log, fails when the job does
 flow jobs run --large --env GOFLAGS=-race 'go test ./...'
 flow jobs run --profile web --detach 'pnpm install' 'pnpm test'; flow jobs wait <job-id>
-flow jobs list | get <job-id> | logs <job-id> | artifacts <job-id> -o DIR
+flow jobs list | get <job-id> | details <job-id> | logs <job-id> | artifacts <job-id> -o DIR
 ```
 
 - **Whose jobs:** only the item's current worker can run them: it signs in as one of the instance's `worker_identity`
   names, and its `FLOW_SPAWN_ATTEMPT_ID` must be the item's latest. It also needs `work_item:write`. Whoever may read
-  the item may read its jobs, logs and artifacts.
+  the item sees the outcome of its jobs. Logs and artifacts need access to the job in Nexus, also for the worker that
+  started it (see "Reading a job"); without it `flow jobs run` prints only the outcome.
 - **What is built:** one pushed commit. HEAD must be the tip of the branch in Combine, or the call is refused.
   Uncommitted changes are never in a job; the command warns about them.
 - **Commands** run in order in one shell, from the root of the checkout, and the job stops at the first that fails.
@@ -1326,12 +1374,11 @@ flow jobs list | get <job-id> | logs <job-id> | artifacts <job-id> -o DIR
   request on the same item returns the first one's job instead of starting another, and asks Nexus again for a job that
   it did not confirm. The same key with a different request is refused (409). `flow jobs run` makes a key for each run and
   tries up to 3 times when it gets no answer or a server error.
-- A job shows the `profile` it runs with (the larger one with `--large`), and `artifacts_known` once Flow has read its
-  artifacts: until then an ended job may have some that are not listed.
-- REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50), `/log`
-  and `/artifact?name=` below it. MCP: `run_worker_job`, `list_worker_jobs`, `get_worker_job`, `get_worker_job_log`.
+- REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50), and
+  `/details`, `/log` and `/artifact?name=` below it. MCP: `run_worker_job`, `list_worker_jobs`, `get_worker_job`,
+  `get_worker_job_details`, `get_worker_job_log`, `get_worker_job_artifact_link`.
   Bodies are `workfort.flow.v1` messages as ProtoJSON (`RunWorkerJobRequest`, `WorkerJob`, `ListWorkerJobsResponse`), so
-  empty and `false` fields are left out; the log is text and an artifact is the file itself.
+  empty and `false` fields are left out; details are a `workfort.nexus.v1` `Job` and the log is text.
 
 The instance's `runtime` config lists the Nexus build profiles its workers may use. The first is the default. An entry
 is a name, or an object that also names the profile that is its larger size (`--large`). Without `job_profiles`, workers
