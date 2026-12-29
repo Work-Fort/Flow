@@ -25,6 +25,7 @@ const (
 	AuditRetention   = "audit-retention"
 	OIDCRefresh      = "oidc-refresh"
 	PendingWakes     = "pending-wakes"
+	PushWakes        = "push-wakes"
 )
 
 const (

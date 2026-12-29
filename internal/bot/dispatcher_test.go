@@ -17,6 +17,7 @@ import (
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
 	domain.ProvisionedStore
+	domain.PushStore // unused
 	domain.PublicationStore
 	domain.CeremonyStore
 	domain.PendingWakeStore
@@ -561,3 +562,5 @@ func (*fakeStore) ExternallyEdited(context.Context, ...string) (bool, error) {
 func (f *fakeStore) LatestGateSubject(context.Context, string, string) (*domain.GateSubject, error) {
 	return nil, domain.ErrNotFound
 }
+
+func (*fakeStore) LatestNotificationID(context.Context) (int64, error) { return 0, nil }

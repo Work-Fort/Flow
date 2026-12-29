@@ -176,6 +176,7 @@ func NewCmd() *cobra.Command {
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
 	flags.Bool("advertise-notification-path", false, "Advertise the notification stream (GET /v1/notifications/subscribe) as notification_path in /ui/health, so Scope subscribes to it; the stream is served either way (or set FLOW_ADVERTISE_NOTIFICATION_PATH)")
+	flags.String("push-relay-url", "", "Origin (https) of the push relay that wakes mobile devices, such as https://push.example.com; empty turns the relay off (or set FLOW_PUSH_RELAY_URL)")
 	addScheduleFlags(flags)
 	addWebhookFlags(flags)
 	addMediaFlags(flags)
@@ -209,7 +210,7 @@ func NewCmd() *cobra.Command {
 		"audit-s3-lock-mode", "audit-s3-retain-days", "audit-s3-ca-cert", "audit-s3-credentials-file",
 		"combine-url", "combine-token-file", "combine-client-cert", "combine-client-key", "combine-ca-cert",
 		"github-api-url", "github-token-file", "github-org-token-file", "github-ca-cert", "github-webhook-secret-file", "github-sync-interval",
-		"github-events-interval", "rule-schedule-interval", "stale-sweep-interval", "model-issue-interval", "advertise-notification-path",
+		"github-events-interval", "rule-schedule-interval", "stale-sweep-interval", "model-issue-interval", "advertise-notification-path", "push-relay-url",
 	}
 	bindKeys = append(bindKeys, nexusJobsKeys...)
 	bindKeys = append(bindKeys, scheduleKeys...)
@@ -561,6 +562,9 @@ func run() error {
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 
 		AdvertiseNotificationPath: viper.GetBool("advertise-notification-path"),
+	}
+	if serverCfg.Push, err = pushConfig(activeStore, viperTrimmed("push-relay-url")); err != nil {
+		return err
 	}
 	if err := injectNexusJobs(&serverCfg, serviceToken); err != nil {
 		return err

@@ -1,0 +1,478 @@
+{
+  "version": 1,
+  "description": "RFC 9449 DPoP proofs for POST /v1/wake of the push relay (proto/workfort/pushrelay/v1/relay.proto). Everything here is synthetic: the keys are published RFC test keys. Never use them outside of tests.",
+  "notes": [
+    "proof_header and proof_payload are the exact JSON texts that were signed. Ed25519 is deterministic: signing base64url(proof_header) + '.' + base64url(proof_payload) with the key signed_with gives the signature of dpop, byte for byte. Member order is not part of the contract; a sender may write another one.",
+    "In the case tampered, dpop has another payload than the signed one.",
+    "The steps of a case run in order against one relay, which starts each case without any used jti. now is the relay's clock in Unix seconds.",
+    "max_age_seconds and max_future_skew_seconds are the limits that these cases assume."
+  ],
+  "keys": [
+    {
+      "id": "fort",
+      "source": "RFC 8037 appendix A.1",
+      "private_key_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    },
+    {
+      "id": "other-fort",
+      "source": "RFC 8032 section 7.1, TEST 2",
+      "private_key_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "d": "TM0Imyj_ltqdtsNG7BFOD1uKMZ81q6Yk2oz27U-4pvs",
+        "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "jkt": "FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk"
+    }
+  ],
+  "registration": {
+    "wake_token": "test-wake-token-not-a-secret",
+    "ath": "TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus",
+    "bound_key": "fort"
+  },
+  "relay": {
+    "method": "POST",
+    "url": "https://push.example.com/v1/wake",
+    "max_age_seconds": 60,
+    "max_future_skew_seconds": 5
+  },
+  "cases": [
+    {
+      "id": "valid",
+      "title": "A fresh proof of the bound key is accepted",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0001\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDAxIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.5dKUTkUNGihwGxdyVDIY1mjGYsE3kzf57yZbdyKjtD4Pzc-WDyWISZJSoRCMwVnCFKNajgtiqVp5kW8OYnDPDQ",
+          "expect": {
+            "http_status": 202
+          }
+        }
+      ]
+    },
+    {
+      "id": "valid-oldest",
+      "title": "A proof is accepted up to max_age_seconds",
+      "steps": [
+        {
+          "now": 1798448460,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0002\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDAyIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.UM5JzX9AD4E4mLUR9N5Tz0e39YrihKwCrgQ8E-opAOoKhVlwKPJGoZi8hYuyTUFR4lWqd87sIBc6NC8bWHghBA",
+          "expect": {
+            "http_status": 202
+          }
+        }
+      ]
+    },
+    {
+      "id": "valid-clock-ahead",
+      "title": "A sender clock that is slightly ahead is tolerated",
+      "steps": [
+        {
+          "now": 1798448395,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0003\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDAzIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.zqjA89R23UYv1rBqkaDLsQGsK0un1aSM9HWDFcuL9k4yiqqasHtjLvbE0NqrVwzCidbDdy7YhChobBjwbAAEAw",
+          "expect": {
+            "http_status": 202
+          }
+        }
+      ]
+    },
+    {
+      "id": "expired",
+      "title": "A proof older than max_age_seconds is refused",
+      "steps": [
+        {
+          "now": 1798448461,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0004\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA0IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.mk7q9rhchQvW1iYKrJrsutcGC4KEqUc92Jx1ZDwwVTBTrhvfybPYbvdYhNLhqxKALGczLVWpo0CabEeQRgqfCg",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "from-the-future",
+      "title": "A proof further ahead than max_future_skew_seconds is refused",
+      "steps": [
+        {
+          "now": 1798448394,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0005\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA1IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.eRi0PimhGA2TFzMRYtgNVTxMueeLYNxPDG-9Ikg8vi3VYFPu43_JF-gRdRm53046eGFwiSQ__QpGsB5UNxLRCQ",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-htu-host",
+      "title": "A proof for another relay is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0006\",\"htm\":\"POST\",\"htu\":\"https://push.example.net/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA2IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLm5ldC92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.H9BruoBpH-3Z81-7FP2TNqrxdLsLxzeH_kltn1anclaqeVsbbFGLX5Gd0OZk3goMWPbs4KeBAXtO4OBLZWClAQ",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-htu-path",
+      "title": "A proof for another path of the relay is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0007\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/registrations\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA3IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS9yZWdpc3RyYXRpb25zIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.uLApgzNccfIjdYknI6E_kFwtb-wXb7rV1ndWCvAcTnoHR28SOTAPcu9YHE-Eh4rqGyu5XAGehsMlihTTmrSfAg",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-htm",
+      "title": "A proof for another method is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0008\",\"htm\":\"GET\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA4IiwiaHRtIjoiR0VUIiwiaHR1IjoiaHR0cHM6Ly9wdXNoLmV4YW1wbGUuY29tL3YxL3dha2UiLCJpYXQiOjE3OTg0NDg0MDAsImF0aCI6IlRWY2RoSDVYVnd5QzhEcjV2V21tSXhLenRUekpEVFNTeGIyY1VidWxadXMifQ.8ELhodJJnmA6zKaVIdVDbRWREgFgKCRyh_MBEkpVeN2qnDoDqG21cVAkAyDk7ZkaOKm90rKiXCs6gz5gJTWlAg",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-ath",
+      "title": "A proof made for another wake token is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0009\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"QUE9FqX_k72BHX0S_L26q7TtOmIlgAhN7_F2eUG4XJ0\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDA5IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJRVUU5RnFYX2s3MkJIWDBTX0wyNnE3VHRPbUlsZ0FoTjdfRjJlVUc0WEowIn0.E8Tz5x7YoMuTTt9h8ozKJMHnp5n_VfbAZDsCpxx6yaPwQ_zHnqfMWiFKAuXVrGMICY1y4CnSYaiGYX6qHEfLCQ",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "missing-ath",
+      "title": "A proof without ath is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0010\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDEwIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwfQ.cuJUxyeIgcyruHruEfO0ruNrycj1gypQpdvEFUMqYVGRI-twEEXCqur1-QH1KDeDtJV9GVt5Ov1EDFDMx7C4BA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "missing-jti",
+      "title": "A proof without jti is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9wdXNoLmV4YW1wbGUuY29tL3YxL3dha2UiLCJpYXQiOjE3OTg0NDg0MDAsImF0aCI6IlRWY2RoSDVYVnd5QzhEcjV2V21tSXhLenRUekpEVFNTeGIyY1VidWxadXMifQ.4FNWLMV0SCBVf-Lg8fk6IR0-4Xo2f_6xXT3_qXM1JYKA-y1OuOPb4hs_sTHgzxVR5DwPTzmTJseTHuDIHTl3BQ",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "replayed-jti",
+      "title": "The same proof is accepted only once",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0012\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDEyIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.RFlNQc1c5lZnOSphK1_56Xa6E2DcEDPJ2sTk_ai2ekJtaKJ34w594PaUZ2zzrwVkUzjGuCo55lbeC6ie4ZvyBA",
+          "expect": {
+            "http_status": 202
+          }
+        },
+        {
+          "now": 1798448401,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0012\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDEyIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.RFlNQc1c5lZnOSphK1_56Xa6E2DcEDPJ2sTk_ai2ekJtaKJ34w594PaUZ2zzrwVkUzjGuCo55lbeC6ie4ZvyBA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "reused-jti",
+      "title": "A new proof with a used jti is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-reused\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS1yZXVzZWQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9wdXNoLmV4YW1wbGUuY29tL3YxL3dha2UiLCJpYXQiOjE3OTg0NDg0MDAsImF0aCI6IlRWY2RoSDVYVnd5QzhEcjV2V21tSXhLenRUekpEVFNTeGIyY1VidWxadXMifQ.FNrTGU61LtE5EiEUnv3vjYF6EGyGgrTY-aey7TQI9TaIEJq0SVPyXMl5qpu7MYmpFDOrHO0ZiB2pF0wuqfOfDg",
+          "expect": {
+            "http_status": 202
+          }
+        },
+        {
+          "now": 1798448401,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-reused\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448401,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS1yZXVzZWQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9wdXNoLmV4YW1wbGUuY29tL3YxL3dha2UiLCJpYXQiOjE3OTg0NDg0MDEsImF0aCI6IlRWY2RoSDVYVnd5QzhEcjV2V21tSXhLenRUekpEVFNTeGIyY1VidWxadXMifQ.2WKEx2PD2Fjag7bixNl1BTLieNYq2vK97n51yl5UQb6z8kiXJGMEOyhpW1M5CFtFf-ZjI4uxVTsgyi654jQNDw",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "retry",
+      "title": "A retry has a new proof and the same Idempotency-Key",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0015\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDE1IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.byowopb33XmIO1ubGaicXssoccRblyV34sFYjxPkmvzKhJEF4QqdgLKuHHYe3d7YELuGgrhWhUxdT40apKkCBA",
+          "expect": {
+            "http_status": 202
+          }
+        },
+        {
+          "now": 1798448402,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0016\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448402,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDE2IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAyLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.ZT8uf07VObeswPU2gRvmGRx7rKxp_8ANHIWwTyjaHURCp4MFTWODm7cvHphty6zWJsaITBi5IBSl_oauClFzDw",
+          "expect": {
+            "http_status": 202
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-key",
+      "title": "A valid proof of another Fort's key is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "other-fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0017\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiUFVBWHctaERpVnFTdHdxblRSdC12SnlZTE04dXhKYU13TTFWOFNyMFpndyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDE3IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.9cJ4Ewh9wOKnJz1GObM1LvauCy1wgsKP88kfMIt2YiFGlLAJF7-9rzuyPdCR4NeJjM8rWlW1XelsXjHZoyuRCA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_token"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-signature",
+      "title": "A proof signed with another key than its jwk is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "other-fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0018\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDE4IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.4Y0ax54ixAFFqq5p5hpbTTx89lx8Qsb7gSyQyuoSvrCJdYmSI_IS8YWF4rlz7TQ178HCHwWG2pzW0vOjU2W2CA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tampered",
+      "title": "A payload changed after signing is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0019\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798447800,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDE5IiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.SB3D7HThTmDk30dCDqTnBVA9cLRKvXk9zkPv2xx3Rh3aac8kgtVS_ApqApAHPnbNl6m52u0UCf_5r8UbDaoGAA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-typ",
+      "title": "A JWT that isn't a DPoP proof is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"JWT\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0020\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSIsImp3ayI6eyJrdHkiOiJPS1AiLCJjcnYiOiJFZDI1NTE5IiwieCI6IjExcVlBWUt4Q3JmVlNfN1R5V1FIT2c3aGN2UGFwaU1scndJYWFQY0hVUm8ifX0.eyJqdGkiOiJ0ZXN0LWp0aS0wMDIwIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.ez6gpK76jec-dSf4ZAF41_bpjeNlHT9b2WyT1bbHT1uOgCWWql4jpAff78Nj2N_trKxXc0RTftuIKmfoCJMPAA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wrong-alg",
+      "title": "An alg that isn't EdDSA is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"none\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0021\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6Im5vbmUiLCJqd2siOnsia3R5IjoiT0tQIiwiY3J2IjoiRWQyNTUxOSIsIngiOiIxMXFZQVlLeENyZlZTXzdUeVdRSE9nN2hjdlBhcGlNbHJ3SWFhUGNIVVJvIn19.eyJqdGkiOiJ0ZXN0LWp0aS0wMDIxIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.trmQfY3joj2psq6k9HYB5Jph2RcwPRPqti7KVnvNld9SWTd01dsc3onHBkEDlBZoC5WV2XES4QXXAyZmi6mWCw",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "private-jwk",
+      "title": "A proof with the private key in its jwk is refused",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "DPoP test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"d\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0022\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJkIjoibldHeG5lXzlXbUM2aEVyMGt1d3N4RVJKeFdsN01ta1pjRHVzQXh5dWYyQSIsIngiOiIxMXFZQVlLeENyZlZTXzdUeVdRSE9nN2hjdlBhcGlNbHJ3SWFhUGNIVVJvIn19.eyJqdGkiOiJ0ZXN0LWp0aS0wMDIyIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.xq_s4TATKyRgNCgJZylALcnc4rMrkW_2PaNuMT6YvB2UPAlVGrZLqynzHm5dd8gHgisWEK3ulIAOw2BnyWQTCw",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_dpop_proof"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bearer",
+      "title": "The wake token is never accepted as a Bearer token",
+      "steps": [
+        {
+          "now": 1798448400,
+          "authorization": "Bearer test-wake-token-not-a-secret",
+          "idempotency_key": "wake-1",
+          "signed_with": "fort",
+          "proof_header": "{\"typ\":\"dpop+jwt\",\"alg\":\"EdDSA\",\"jwk\":{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}}",
+          "proof_payload": "{\"jti\":\"test-jti-0023\",\"htm\":\"POST\",\"htu\":\"https://push.example.com/v1/wake\",\"iat\":1798448400,\"ath\":\"TVcdhH5XVwyC8Dr5vWmmIxKztTzJDTSSxb2cUbulZus\"}",
+          "dpop": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiJ0ZXN0LWp0aS0wMDIzIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vcHVzaC5leGFtcGxlLmNvbS92MS93YWtlIiwiaWF0IjoxNzk4NDQ4NDAwLCJhdGgiOiJUVmNkaEg1WFZ3eUM4RHI1dldtbUl4S3p0VHpKRFRTU3hiMmNVYnVsWnVzIn0.90NcNqZgmIdGE7e-TN_8a0P7IVikIONH4GrfluTeybRSx2EbHHhv0Hlui6eSfYBPVmXA0uzUYNS4-nkrUK9gDA",
+          "expect": {
+            "http_status": 401,
+            "error": "invalid_token"
+          }
+        }
+      ]
+    }
+  ]
+}

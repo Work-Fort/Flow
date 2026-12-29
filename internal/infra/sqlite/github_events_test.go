@@ -99,6 +99,17 @@ func TestNotifications(t *testing.T) {
 	})
 }
 
+func TestPush(t *testing.T) {
+	storetest.RunPush(t, func(t *testing.T) domain.Store {
+		s, err := sqlite.Open("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+}
+
 func TestWorkItemMedia(t *testing.T) {
 	storetest.RunWorkItemMedia(t, func(t *testing.T) domain.Store {
 		s, err := sqlite.Open("")

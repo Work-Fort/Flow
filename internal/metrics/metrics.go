@@ -90,7 +90,7 @@ func New(cfg Config) *Metrics {
 		store: cfg.Store, loops: cfg.Loops, registry: prometheus.NewRegistry(), exits: map[exitKey]int{},
 		ruleRuns:     counter("rule_runs_total", "Runs of instance rules by result", "result", domain.RunSucceeded, domain.RunFailed, domain.RunSkipped),
 		scheduleRuns: counter("schedule_runs_total", "Runs of schedules by result", "result", domain.RunSucceeded, domain.RunFailed, domain.RunSkipped),
-		notifyFailed: counter("notifications_failed_total", "Failed attempts to deliver a notification", "adapter", domain.NotifySharkfin, domain.NotifyWebhook),
+		notifyFailed: counter("notifications_failed_total", "Failed attempts to deliver a notification", "adapter", domain.NotifySharkfin, domain.NotifyWebhook, domain.NotifyPush),
 	}
 	up := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "flow", Name: "up", Help: "Always 1 while Flow runs"})
 	up.Set(1)

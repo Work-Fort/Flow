@@ -53,6 +53,7 @@ const (
 // Adapters that deliver notifications, as counted in metrics.
 const (
 	NotifySharkfin = "sharkfin"
+	NotifyPush     = "push"
 	NotifyWebhook  = "webhook"
 )
 

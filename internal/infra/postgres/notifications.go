@@ -24,11 +24,24 @@ func (s *Store) CreateNotification(ctx context.Context, n *domain.Notification) 
 	if n.DismissedAt != nil {
 		dismissed = domain.NormalizeTimestamp(*n.DismissedAt)
 	}
-	err := s.db.QueryRowContext(ctx, q(`INSERT INTO notifications (kind, recipient_principal, target_role, project_id, instance_id,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("create notification: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// One insert at a time, so that rows become visible in the order of their
+	// IDs: a reader whose cursor passed an ID never looks for it again.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flow-notifications', 0))`); err != nil {
+		return fmt.Errorf("create notification: %w", err)
+	}
+	err = tx.QueryRowContext(ctx, q(`INSERT INTO notifications (kind, recipient_principal, target_role, project_id, instance_id,
 		work_item_id, channel, title, body, urgency, route, action, step_id, up_to_id, sent_at, dismissed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`),
 		n.Kind, n.RecipientPrincipal, n.TargetRole, n.ProjectID, n.InstanceID, n.WorkItemID, n.Channel,
 		n.Title, n.Body, n.Urgency, n.Route, n.Action, n.StepID, n.UpToID, n.SentAt, dismissed).Scan(&n.ID)
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		return fmt.Errorf("create notification: %w", err)
 	}
@@ -94,6 +107,18 @@ func (s *Store) ListNotifications(ctx context.Context, nq domain.NotificationQue
 		where = append(where, "work_item_id = ?")
 		args = append(args, nq.WorkItemID)
 	}
+	if len(nq.Recipients)+len(nq.Roles) > 0 {
+		var to []string
+		for _, p := range nq.Recipients {
+			to = append(to, "LOWER(recipient_principal) = ?")
+			args = append(args, strings.ToLower(p))
+		}
+		for _, r := range nq.Roles {
+			to = append(to, "target_role = ?")
+			args = append(args, r)
+		}
+		where = append(where, "("+strings.Join(to, " OR ")+")")
+	}
 	query := `SELECT ` + notificationColumns + ` FROM notifications WHERE ` + strings.Join(where, " AND ") + ` ORDER BY id`
 	if nq.Limit > 0 {
 		query += ` LIMIT ?`
@@ -122,4 +147,13 @@ func (s *Store) ListNotifications(ctx context.Context, nq domain.NotificationQue
 		out = append(out, &n)
 	}
 	return out, rows.Err()
+}
+
+// LatestNotificationID returns the greatest ID, 0 without rows.
+func (s *Store) LatestNotificationID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM notifications`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("latest notification: %w", err)
+	}
+	return id, nil
 }

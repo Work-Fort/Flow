@@ -2398,6 +2398,55 @@ The stream is always served. `--advertise-notification-path`
 `"notification_path": "/v1/notifications/subscribe"` to `/ui/health`, which
 makes Scope subscribe (never to `ws_paths`).
 
+### Mobile push
+
+A phone whose app is closed is woken through a push relay (`--push-relay-url`,
+`FLOW_PUSH_RELAY_URL`, an `https` origin; off by default) or its own
+[UnifiedPush](https://unifiedpush.org) distributor. The bodies are the types of
+`workfort/flow/v1/push_api.proto`. A wake says only that there may be something
+new: no title, item, person or count. It approves nothing. The device then reads
+`GET /v1/me/notifications` with the user's own session.
+
+All routes are for people who signed in directly (`401` without an identity,
+`403` for agents, services, API keys, people of an additional issuer,
+`refs`-only tokens and accounts that Hive disabled), and answer with
+`Cache-Control: no-store`.
+
+| Route | What it does |
+|-------|--------------|
+| `GET /v1/push/sender-info` | Flow's public key, for which the device creates a grant at the relay, and the relay's origin (absent when it is off). |
+| `POST /v1/me/push-registrations` | Registers a grant (`{"relay":{"registration_id","generation","wake_token","expires_at","device_label"}}`) or an endpoint (`{"unifiedpush":{"endpoint_url","device_label"}}`). `409` when that transport is off, a newer generation is stored, or the person has 32 devices. |
+| `GET /v1/me/push-registrations` | The caller's registrations, never with the wake token or the endpoint. |
+| `DELETE /v1/me/push-registrations/{registration_id}` | Removes one of the caller's; `204`, also when there is none. |
+| `GET /v1/me/notifications?surface=mobile&since=<cursor>&limit=<n>` | One page (50, at most 200) of what still waits for the caller, with the IDs and cursor of the notification stream. |
+
+- **Wakes** come from the stored notifications of the stream, whether or not
+  anyone is connected, and survive a restart. Several notifications share one
+  wake, so the device reads pages until `has_more` is false. A notification that
+  comes after a wake was begun gets another one. A dismissal alone wakes nobody.
+- **Rights** are checked before every attempt, with the groups of the person's
+  latest sign-in that Flow saw on these routes, and again on every read. While
+  Hive has a directory of people, nobody is woken who is disabled in it or
+  missing from it.
+- **The page** has only what is pending at that moment. `dismissals` names what
+  isn't any more (decided, moved on, reassigned, or no longer theirs), up to an
+  ID that is never at or above a pending notification of the same item. Someone
+  who lost an approver role gets the dismissal of a gate's notification only
+  when the item leaves the gate.
+- **Relay answers:** `410` removes the registration if its generation is still
+  the stored one. `401` with `invalid_token` stops wakes with that token and
+  keeps the registration. Another `401`, `429`, `5xx` and network errors are
+  tried again after 1 s to 5 min (or `Retry-After`), with the same
+  `Idempotency-Key` and a new proof, for as long as something is pending.
+- **UnifiedPush endpoints** must be `https` and resolve to public addresses only,
+  which is checked again on every connection; redirects are not followed.
+- **The key** signs a proof for each request to the relay (DPoP, RFC 9449). Flow
+  makes it on first use, keeps it in its database and shares it with no other
+  service. The database therefore holds secrets: this key, wake tokens and
+  UnifiedPush endpoints.
+
+Failed attempts count in `flow_notifications_failed_total{adapter="push"}`.
+
 ## Scope UI
 
 `web/` is the Flow remote for Scope (`@workfort/flow-ui`, SolidJS on
@@ -2488,7 +2537,7 @@ the log has the cause whenever a check changes state.
 
 The checks of dependencies run in the background every `--health-check-interval` (env `FLOW_HEALTH_CHECK_INTERVAL`,
 default `30s`), each with a 5 second limit. The loops are `schedules`, `rule-schedules`, `stale-sweep`, `github-events`,
-`github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention` and `oidc-refresh`. A loop
+`github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention`, `push-wakes` and `oidc-refresh`. A loop
 that is switched off (interval 0) counts as healthy. Event streams (the Wake Controller, Nexus worker events) have no
 ticks and are not covered.
 
@@ -2508,7 +2557,7 @@ only.
 | `flow_worker_exits_total{instance,reason}` | workers that stopped while their item still needed them |
 | `flow_schedule_runs_total{result}`, `flow_rule_runs_total{result}` | runs by result: `succeeded`, `failed`, `skipped` |
 | `flow_loop_last_tick_timestamp_seconds{loop}`, `flow_loop_interval_seconds{loop}` | last tick (0 before the first) and interval of each background loop that is on |
-| `flow_notifications_failed_total{adapter}` | failed attempts to post to `sharkfin` (messages, notices, question cards) or to deliver a schedule's `webhook`; each retry counts |
+| `flow_notifications_failed_total{adapter}` | failed attempts to post to `sharkfin` (messages, notices, question cards) to deliver a schedule's `webhook` or to wake a device (`push`); each retry counts |
 
 There are also the standard `go_*` and `process_*` metrics. `instance` and `step` are keys (the ID where an object has
 no key), never titles, people or channels. `reason` is one of `exit_0`, `exit_255`, `exit_other`, `sign_in_rejected`,

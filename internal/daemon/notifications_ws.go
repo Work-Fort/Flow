@@ -66,9 +66,10 @@ type notificationAPI struct {
 	mayReadCeremony func(ctx context.Context, r *domain.CeremonyRequest) bool
 }
 
-func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub, mayReadRun func(context.Context, provisioning.Person, *domain.ProvisioningRun) bool, mayReadCeremony func(context.Context, *domain.CeremonyRequest) bool) {
+func registerNotificationRoutes(mux *http.ServeMux, store domain.Store, svc *workflow.Service, authz *AuthzService, hub *notifications.Hub, mayReadRun func(context.Context, provisioning.Person, *domain.ProvisioningRun) bool, mayReadCeremony func(context.Context, *domain.CeremonyRequest) bool) *notificationAPI {
 	a := &notificationAPI{mayReadRun: mayReadRun, mayReadCeremony: mayReadCeremony, store: store, svc: svc, authz: authz, hub: hub, minInterval: notifyMinInterval}
 	mux.HandleFunc("GET "+NotificationPath, a.subscribe)
+	return a
 }
 
 // subscribeParams are the query parameters of the stream.
@@ -274,7 +275,7 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 				}
 			}
 			sent := false
-			f := s.newFilter()
+			f := s.api.newFilter(s.caller)
 			for _, n := range batch {
 				if n.Kind == notifications.KindRefresh {
 					sent = sent || s.refreshes(n)
@@ -329,7 +330,7 @@ func (s *notifyStream) run(ctx context.Context, cancel context.CancelFunc) error
 // greatest ID it read.
 func (s *notifyStream) replay(ctx context.Context) (int64, error) {
 	last := s.params.since
-	f := s.newFilter()
+	f := s.api.newFilter(s.caller)
 	for {
 		rows, err := s.api.store.ListNotifications(ctx, domain.NotificationQuery{
 			AfterID: last, ActiveOnly: s.params.since == 0, Limit: notifyReplayPage,
@@ -442,12 +443,24 @@ func badgeFrame(count int32) ([]byte, error) {
 // notificationFrame encodes n as a workfort.common.v1 frame.
 func notificationFrame(n *domain.Notification) ([]byte, error) {
 	if n.Kind == domain.NotificationKindDismiss {
-		return wire.Marshal(&commonv1.NotificationDismissed{
-			Type:    domain.NotificationKindDismiss,
-			Channel: n.Channel,
-			UpToId:  strconv.FormatInt(n.UpToID, 10),
-		})
+		return wire.Marshal(dismissalToProto(n))
 	}
+	m, err := notificationToProto(n)
+	if err != nil {
+		return nil, err
+	}
+	return wire.Marshal(m)
+}
+
+func dismissalToProto(n *domain.Notification) *commonv1.NotificationDismissed {
+	return &commonv1.NotificationDismissed{
+		Type:    domain.NotificationKindDismiss,
+		Channel: n.Channel,
+		UpToId:  strconv.FormatInt(n.UpToID, 10),
+	}
+}
+
+func notificationToProto(n *domain.Notification) (*commonv1.Notification, error) {
 	meta := map[string]any{"work_item_id": n.WorkItemID}
 	for k, v := range map[string]string{"project_id": n.ProjectID, "instance_id": n.InstanceID, "action": n.Action, "step_id": n.StepID} {
 		if v != "" {
@@ -458,7 +471,7 @@ func notificationFrame(n *domain.Notification) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return wire.Marshal(&commonv1.Notification{
+	return &commonv1.Notification{
 		Id:       strconv.FormatInt(n.ID, 10),
 		Channel:  n.Channel,
 		Title:    n.Title,
@@ -467,22 +480,24 @@ func notificationFrame(n *domain.Notification) ([]byte, error) {
 		Route:    n.Route,
 		SentAt:   timestamppb.New(n.SentAt),
 		Metadata: md,
-	})
+	}, nil
 }
 
-// notifyFilter decides which rows are for the subscriber. It caches role
+// notifyFilter decides which rows are for a caller. It caches role
 // and policy lookups, so use one per batch of rows.
 type notifyFilter struct {
-	s     *notifyStream
-	check *workflow.ActionChecker
-	r     *refResolver
+	api    *notificationAPI
+	caller workflow.ActionCaller
+	check  *workflow.ActionChecker
+	r      *refResolver
 }
 
-func (s *notifyStream) newFilter() *notifyFilter {
+func (a *notificationAPI) newFilter(caller workflow.ActionCaller) *notifyFilter {
 	return &notifyFilter{
-		s:     s,
-		check: s.api.svc.NewActionChecker(s.caller),
-		r:     newRefResolver(s.api.store, s.api.authz),
+		api:    a,
+		caller: caller,
+		check:  a.svc.NewActionChecker(caller),
+		r:      newRefResolver(a.store, a.authz),
 	}
 }
 
@@ -494,7 +509,7 @@ func (s *notifyStream) newFilter() *notifyFilter {
 func (f *notifyFilter) allows(ctx context.Context, n *domain.Notification) (bool, error) {
 	switch {
 	case n.RecipientPrincipal != "":
-		if !f.s.caller.Is(n.RecipientPrincipal) {
+		if !f.caller.Is(n.RecipientPrincipal) {
 			return false, nil
 		}
 	case n.TargetRole != "":
@@ -524,7 +539,7 @@ func (f *notifyFilter) allows(ctx context.Context, n *domain.Notification) (bool
 	if ok, err := f.permitted(ctx, policy.CapWorkItemTransition, project); !ok || err != nil {
 		return false, err
 	}
-	w, err := f.s.api.store.GetWorkItem(ctx, n.WorkItemID)
+	w, err := f.api.store.GetWorkItem(ctx, n.WorkItemID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return false, nil
 	}

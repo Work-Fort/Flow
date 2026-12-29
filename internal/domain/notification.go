@@ -88,6 +88,10 @@ type NotificationQuery struct {
 	ActiveOnly bool
 	// WorkItemID, when set, returns only rows of that work item.
 	WorkItemID string
+	// Recipients and Roles, when either is set, return only rows to one of these
+	// principals (compared case-insensitively) or to the holders of one of these
+	// roles.
+	Recipients, Roles []string
 	// Limit caps the rows returned (<= 0: no cap).
 	Limit int
 }
@@ -101,4 +105,7 @@ type NotificationStore interface {
 	DismissNotifications(ctx context.Context, f NotificationDismissFilter, at time.Time) (int64, error)
 	// ListNotifications returns the rows q selects, ascending by ID.
 	ListNotifications(ctx context.Context, q NotificationQuery) ([]*Notification, error)
+	// LatestNotificationID returns the greatest ID, 0 without rows. Rows become
+	// visible in the order of their IDs, so none up to it can still appear.
+	LatestNotificationID(ctx context.Context) (int64, error)
 }

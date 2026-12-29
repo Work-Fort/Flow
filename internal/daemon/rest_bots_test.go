@@ -21,6 +21,7 @@ import (
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
 	domain.ProvisionedStore
+	domain.PushStore // unused
 	domain.PublicationStore
 	domain.CeremonyStore
 	domain.PendingWakeStore // unused
@@ -411,3 +412,5 @@ func (*minimalBotStore) ExternallyEdited(context.Context, ...string) (bool, erro
 func (s *minimalBotStore) LatestGateSubject(context.Context, string, string) (*domain.GateSubject, error) {
 	return nil, domain.ErrNotFound
 }
+
+func (*minimalBotStore) LatestNotificationID(context.Context) (int64, error) { return 0, nil }
