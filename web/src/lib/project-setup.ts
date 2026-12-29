@@ -3,18 +3,27 @@
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import {
   AudienceScope,
+  ForgeGrantAction,
+  ForgeGrantEligibility,
   MergePolicy,
   ProvisioningRunState,
   ProvisioningStepState,
   PublicationApprovalMode,
+  RepoVisibility,
+  type CreateForgeGrantRequestSchema,
   type EffectiveAudience,
+  type ForgeGrant,
   type PlanProjectRequestSchema,
+  type PlanProjectResponse,
   type ProjectProvisioningProgressEvent,
   type ProjectProvisioningRun,
   type ProvisionedResource,
+  type PublicationTarget,
 } from '@workfort/proto';
 
-export type RepositorySource = 'none' | 'empty' | 'github';
+export type RepositorySource = 'none' | 'empty' | 'github' | 'fork' | 'create';
+export type Audience = 'members' | 'team' | 'fort';
+export type Merge = 'human' | 'lead' | 'upstream';
 
 export interface Draft {
   name: string;
@@ -23,12 +32,27 @@ export interface Draft {
   teamId: string;
   newTeam: boolean;
   teamName: string;
+  channelAudience: Audience;
   leadRole: string;
+  /** Hive's explicit assignment. The role alone never stands for it. */
+  assignLead: boolean;
+  addDev: boolean;
+  devRole: string;
   source: RepositorySource;
-  /** As typed; see {@link githubURL}. */
+  /** `github`: what is imported. `fork`: the upstream. As typed; see {@link githubURL}. */
   repository: string;
-  /** Only the team sees the repository. Otherwise everyone in the fort. */
-  keepPrivate: boolean;
+  /** `fork`: where branches are pushed. As typed. */
+  fork: string;
+  /** `fork`: empty for the upstream's default branch. */
+  upstreamBranch: string;
+  /** `create` */
+  owner: string;
+  visibility: 'private' | 'public';
+  /** `github` and `create`. A fork is always published from; see {@link publishes}. */
+  publish: boolean;
+  repositoryAudience: Audience;
+  /** As chosen; see {@link mergeOf}. */
+  merge: Merge;
 }
 
 export const emptyDraft = (): Draft => ({
@@ -38,10 +62,20 @@ export const emptyDraft = (): Draft => ({
   teamId: '',
   newTeam: false,
   teamName: '',
+  channelAudience: 'team',
   leadRole: '',
+  assignLead: false,
+  addDev: false,
+  devRole: '',
   source: 'empty',
   repository: '',
-  keepPrivate: true,
+  fork: '',
+  upstreamBranch: '',
+  owner: '',
+  visibility: 'private',
+  publish: false,
+  repositoryAudience: 'team',
+  merge: 'human',
 });
 
 /** The project's name for the repository, the channel, its handle and the Lead agent. */
@@ -65,20 +99,129 @@ export function githubURL(typed: string): string | null {
   return `https://github.com/${match[1]}/${match[2]}`;
 }
 
+const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+
+/** The source is on GitHub, so that pull requests can be opened there. */
+export const onGitHub = (d: Draft) => d.source === 'github' || d.source === 'fork' || d.source === 'create';
+export const publishes = (d: Draft) => d.source === 'fork' || (onGitHub(d) && d.publish);
+/** Combine can't do it without the person's token. Only a public repository can be read without one. */
+export const needsToken = (d: Draft) => d.source === 'fork' || d.source === 'create' || publishes(d);
+
+/** Who can be chosen to merge: nobody here for a fork, and a Lead only where the project has one. */
+export const mergeAllowed = (d: Draft, merge: Merge) =>
+  d.source === 'fork' ? merge === 'upstream' : merge === 'human' || (merge === 'lead' && d.assignLead);
+/** Who merges. A choice that no longer fits the others gives way to the strictest one. */
+export const mergeOf = (d: Draft): Merge => (d.source === 'fork' ? 'upstream' : mergeAllowed(d, d.merge) ? d.merge : 'human');
+
 export const basicsReady = (d: Draft) => slugify(d.name) !== '' && d.templateId !== '';
-export const teamReady = (d: Draft) => (d.newTeam ? d.teamName.trim() !== '' : d.teamId !== '') && d.leadRole !== '';
-export const repositoryReady = (d: Draft) => d.source !== 'github' || githubURL(d.repository) !== null;
+export const teamReady = (d: Draft) =>
+  (d.newTeam ? d.teamName.trim() !== '' : d.teamId !== '') && d.leadRole !== '' && (!d.addDev || d.devRole !== '');
+export function repositoryReady(d: Draft, hasToken: boolean): boolean {
+  if (needsToken(d) && !hasToken) return false;
+  switch (d.source) {
+    case 'github':
+      return githubURL(d.repository) !== null;
+    case 'fork': {
+      const [upstream, fork] = [githubURL(d.repository), githubURL(d.fork)];
+      return upstream !== null && fork !== null && upstream.toLowerCase() !== fork.toLowerCase();
+    }
+    case 'create':
+      return OWNER.test(d.owner.trim());
+    default:
+      return true;
+  }
+}
+
+/** What Combine is asked to allow. The token is added where it is sent. */
+export type GrantRequest = Omit<MessageInitShape<typeof CreateForgeGrantRequestSchema>, '$typeName' | '$unknown' | 'token' | 'idempotencyKey'>;
+
+/** The access that the choices need, and no more. Null when they need none. */
+export function grantFor(d: Draft, teamId: string): GrantRequest | null {
+  const { SYNC, PUSH_BRANCH, OPEN_PULL_REQUEST, MERGE, CREATE_REPOSITORY } = ForgeGrantAction;
+  if (d.source === 'fork') {
+    return {
+      teamId,
+      target: { case: 'fork', value: { upstreamUrl: githubURL(d.repository) ?? '', forkUrl: githubURL(d.fork) ?? '' } },
+      allowedActions: [SYNC, PUSH_BRANCH, OPEN_PULL_REQUEST],
+      userEligibility: ForgeGrantEligibility.OWNER_ONLY,
+    };
+  }
+  const write = publishes(d) ? [PUSH_BRANCH, OPEN_PULL_REQUEST, MERGE] : [];
+  // A Lead that merges, merges on GitHub too.
+  const userEligibility = publishes(d) && mergeOf(d) === 'lead' ? ForgeGrantEligibility.PROJECT_LEADS : ForgeGrantEligibility.OWNER_ONLY;
+  if (d.source === 'create') {
+    return {
+      teamId,
+      target: {
+        case: 'newRepository',
+        value: {
+          forgeUrl: 'https://github.com',
+          namespace: d.owner.trim(),
+          name: slugify(d.name),
+          visibility: d.visibility === 'public' ? RepoVisibility.PUBLIC : RepoVisibility.PRIVATE,
+        },
+      },
+      allowedActions: [CREATE_REPOSITORY, SYNC, ...write],
+      userEligibility,
+    };
+  }
+  if (!publishes(d)) return null;
+  return { teamId, target: { case: 'repositoryUrl', value: githubURL(d.repository) ?? '' }, allowedActions: [SYNC, ...write], userEligibility };
+}
+
+const VISIBILITY: Partial<Record<RepoVisibility, string>> = {
+  [RepoVisibility.PRIVATE]: 'private',
+  [RepoVisibility.INTERNAL]: 'internal',
+  [RepoVisibility.PUBLIC]: 'public',
+};
+const visibilityName = (v: RepoVisibility) => VISIBILITY[v] ?? '';
+
+/** Where pull requests go, as Combine verified it. */
+function targetFor(d: Draft, grant: ForgeGrant | undefined): Omit<PublicationTarget, '$typeName' | '$unknown'> | undefined {
+  const t = grant?.target;
+  if (!grant || !t || !publishes(d)) return undefined;
+  const fork = d.source === 'fork';
+  return {
+    provider: t.provider,
+    // Empty for a repository that the setup creates.
+    upstreamRepoId: fork ? t.upstreamRepoId : t.forgeRepoId,
+    forkRepoId: fork ? t.forgeRepoId : '',
+    forkVerified: fork && t.forkVerified,
+    upstreamBaseRef: (fork && d.upstreamBranch.trim()) || t.defaultBranch || 'main',
+    publishingAccountId: grant.accountId,
+    publishingAccountLogin: grant.accountLogin,
+    visibility: visibilityName(fork ? t.upstreamVisibility : t.visibility),
+    upstreamName: fork ? t.upstreamName : t.name,
+    forkName: fork ? t.name : '',
+    forkVisibility: fork ? visibilityName(t.visibility) : '',
+  };
+}
+
+/** What Combine gave for the choices. Neither has a token in it. */
+export interface Access {
+  /** Stands for a repository that Combine read with the person's token. */
+  importRef?: string;
+  grant?: ForgeGrant;
+}
 
 type Choices = NonNullable<MessageInitShape<typeof PlanProjectRequestSchema>['choices']>;
 
-/** The request for a plan. `importRef` stands for a repository that Combine read with the person's token. */
-export function choicesFor(d: Draft, teamId: string, importRef: string): Choices {
+const AUDIENCE = { members: AudienceScope.MEMBERS, team: AudienceScope.TEAM, fort: AudienceScope.FORT } as const;
+const MERGE = { human: MergePolicy.HUMAN_ONLY, lead: MergePolicy.LEAD_APPROVES, upstream: MergePolicy.UPSTREAM_ONLY } as const;
+
+/** The request for a plan. */
+export function choicesFor(d: Draft, teamId: string, access: Access): Choices {
   const slug = slugify(d.name);
   const name = d.name.trim();
   const source = (): NonNullable<Choices['repository']>['source'] => {
     if (d.source === 'empty') return { case: 'empty', value: {} };
-    return importRef ? { case: 'importRef', value: importRef } : { case: 'publicUrl', value: githubURL(d.repository) ?? '' };
+    if (d.source === 'create') return { case: 'empty', value: { upstream: `${d.owner.trim()}/${slug}` } };
+    return access.importRef ? { case: 'importRef', value: access.importRef } : { case: 'publicUrl', value: githubURL(d.repository) ?? '' };
   };
+  const agents = [
+    { agentId: `${slug}-lead`, name: `${slug}-lead`, roleId: d.leadRole, isProjectLead: d.assignLead },
+    ...(d.addDev ? [{ agentId: `${slug}-dev`, name: `${slug}-dev`, roleId: d.devRole }] : []),
+  ];
   return {
     teamId,
     displayName: name,
@@ -90,16 +233,31 @@ export function choicesFor(d: Draft, teamId: string, importRef: string): Choices
           repository: {
             name: slug,
             source: source(),
-            audience: d.keepPrivate ? AudienceScope.TEAM : AudienceScope.FORT,
-            // The wizard asks for neither publishing nor merging by agents, so it allows neither.
-            mergePolicy: MergePolicy.HUMAN_ONLY,
+            audience: AUDIENCE[d.repositoryAudience],
+            mergePolicy: MERGE[mergeOf(d)],
+            publicationTarget: targetFor(d, access.grant),
+            // The wizard doesn't ask for standing consent, so a person approves each change.
             publicationApprovalMode: PublicationApprovalMode.HUMAN_EACH_CHANGE,
+            forgeGrantId: access.grant?.grantId ?? '',
           },
         }),
-    channel: { name: slug, handle: slug, audience: AudienceScope.TEAM },
+    channel: {
+      name: slug,
+      handle: slug,
+      audience: AUDIENCE[d.channelAudience],
+      // The person is always a member.
+      members: d.channelAudience === 'members' ? agents.map((a) => a.agentId) : [],
+    },
     board: { name, templateId: d.templateId },
-    agents: [{ agentId: `${slug}-lead`, name: `${slug}-lead`, roleId: d.leadRole }],
+    agents,
   };
+}
+
+/** Pull requests are wanted, but the account can't write there. Flow doesn't block such a plan. */
+export function cannotPublish(plan: PlanProjectResponse): boolean {
+  const repository = plan.components.find((c) => c.kind === 'repository');
+  // A repository that the setup creates has no ID yet, so nobody can write to it now.
+  return !!plan.choices?.repository?.publicationTarget?.upstreamRepoId && !!repository && !repository.canPublish;
 }
 
 const SCOPE: Partial<Record<AudienceScope, string>> = {
@@ -121,6 +279,7 @@ export interface Status {
 const STARTING: Status = { text: 'Starting…', color: 'info' };
 const RUNNING: Status = { text: 'Running', color: 'info' };
 const WAITING: Status = { text: 'Waiting for confirmation', color: 'warning' };
+export const CANCELLING: Status = { text: 'Cancelling…', color: 'info' };
 const DONE: Status = { text: 'Done', color: 'success' };
 const FAILED: Status = { text: 'Failed', color: 'error' };
 const CANCELLED: Status = { text: 'Cancelled', color: 'default' };
@@ -131,7 +290,7 @@ const RUN: Partial<Record<ProvisioningRunState, Status>> = {
   [ProvisioningRunState.WAITING_FOR_USER]: WAITING,
   // A step failed and the others are done. It goes on after a retry.
   [ProvisioningRunState.PARTIAL]: FAILED,
-  [ProvisioningRunState.CANCEL_REQUESTED]: RUNNING,
+  [ProvisioningRunState.CANCEL_REQUESTED]: CANCELLING,
   [ProvisioningRunState.SUCCEEDED]: DONE,
   [ProvisioningRunState.FAILED]: FAILED,
   [ProvisioningRunState.CANCELLED]: CANCELLED,

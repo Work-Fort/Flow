@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project setup that runs in Flow: its steps, what the person has to do, and
 // links to what it made.
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import {
   AudienceScope,
   ProvisioningErrorCode,
+  ProvisioningRunState,
   ProvisioningStepState,
   type ProjectProvisioningRun,
   type ProjectProvisioningStep,
   type ProjectStepConfirmation,
+  type PublicationPolicy,
 } from '@workfort/proto';
 import { eventValue, listen } from '../lib/events';
 import { followRun } from '../lib/follow-run';
 import { ImportAccess } from '../lib/import-access';
-import { audienceText, completionLinks, githubURL, isOpen, runStatus, stepStatus, type CompletionLink } from '../lib/project-setup';
+import { audienceText, CANCELLING, completionLinks, githubURL, isOpen, runStatus, stepStatus, type CompletionLink } from '../lib/project-setup';
 import { failureText, fortPrefix, newKey, ProvisioningFailure, type ProvisioningAPI } from '../stores/provisioning';
 import { StatusBadge, TokenField } from './project-setup-parts';
 
@@ -30,6 +32,8 @@ export function ProjectRun(props: Props) {
   // Null: no failure. Empty: one that the service didn't explain.
   const [failure, setFailure] = createSignal<string | null>(null);
   const [acting, setActing] = createSignal(false);
+  const [askingCancel, setAskingCancel] = createSignal(false);
+  const [cancelling, setCancelling] = createSignal(false);
 
   // One key for each thing the person does: a click after a lost answer repeats it and doesn't do it twice.
   const keys = new Map<string, string>();
@@ -66,6 +70,20 @@ export function ProjectRun(props: Props) {
     }
   }
 
+  async function cancel() {
+    setAskingCancel(false);
+    setCancelling(true);
+    await act(() => api.cancelRun(runId, keyOf('cancel')));
+    setCancelling(false);
+  }
+
+  /** The board that this setup made, once it is done. */
+  const boardId = () => {
+    const r = run();
+    if (r?.state !== ProvisioningRunState.SUCCEEDED) return undefined;
+    return r.steps.flatMap((s) => s.resources).find((made) => made.service === 'flow' && made.kind === 'board')?.id;
+  };
+
   function open(link: CompletionLink) {
     if (link.kind === 'board') props.onOpenBoard(link.instanceId);
     else window.dispatchEvent(new CustomEvent('workfort:open-route', { detail: `${fortPrefix(props.fort)}${link.path}` }));
@@ -75,7 +93,7 @@ export function ProjectRun(props: Props) {
     <void-section data-run={runId}>
       <void-section-head>
         <h2 tabindex="-1">Progress</h2>
-        <Show when={run()}>{(r) => <StatusBadge status={runStatus(r().state)} name="run" />}</Show>
+        <Show when={run()}>{(r) => <StatusBadge status={cancelling() ? CANCELLING : runStatus(r().state)} name="run" />}</Show>
       </void-section-head>
       <void-stack>
         <Show when={failure() !== null}>
@@ -147,6 +165,7 @@ export function ProjectRun(props: Props) {
                   )}
                 </For>
               </void-rows>
+              <Show when={boardId()} keyed>{(id) => <Publishing api={api} instanceId={id} />}</Show>
               <void-actions>
                 <For each={completionLinks(r())} keyed={(l) => l.kind}>
                   {(l) => (
@@ -158,17 +177,90 @@ export function ProjectRun(props: Props) {
                     variant="ghost"
                     data-action="cancel"
                     disabled={acting()}
-                    onClick={() => void act(() => api.cancelRun(runId, keyOf('cancel')))}
+                    onClick={() => setAskingCancel(true)}
                   >
                     Cancel
                   </void-button>
                 </Show>
               </void-actions>
+              {/* It closes by itself when the setup ends meanwhile. */}
+              <void-dialog open={(askingCancel() && isOpen(r())) || undefined} size="sm" ref={listen('void-close', () => setAskingCancel(false))}>
+                <void-dialog-title>Cancel project setup?</void-dialog-title>
+                <void-dialog-description>Stops remaining steps. Resources already created stay in place.</void-dialog-description>
+                <void-dialog-actions>
+                  <void-button variant="ghost" onClick={() => setAskingCancel(false)}>Keep running</void-button>
+                  <void-button variant="filled" color="error" disabled={acting()} onClick={() => void cancel()}>Cancel setup</void-button>
+                </void-dialog-actions>
+              </void-dialog>
             </>
           )}
         </Show>
       </void-stack>
     </void-section>
+  );
+}
+
+/** Where the new board may open pull requests, and the way to take that back. Nothing when it may not. */
+function Publishing(props: { api: ProvisioningAPI; instanceId: string }) {
+  const { api, instanceId } = props;
+  const aborter = new AbortController();
+  const key = newKey();
+  const [policy, setPolicy] = createSignal<PublicationPolicy | undefined>(undefined);
+  const [failure, setFailure] = createSignal<{ label: string; detail: string } | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  onCleanup(() => aborter.abort());
+
+  async function work(label: string, call: () => Promise<PublicationPolicy>) {
+    if (busy()) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const next = await call();
+      if (!aborter.signal.aborted) setPolicy(next);
+    } catch (e) {
+      if (!aborter.signal.aborted) setFailure({ label, detail: failureText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const load = () => work('Failed', () => api.getPublicationPolicy(instanceId, aborter.signal));
+  const revoke = () => work('Could not revoke GitHub grant.', () => api.revokePublication(instanceId, key));
+  onSettled(() => void load());
+
+  const target = () => (policy()?.consentRevokedAt ? undefined : policy()?.target);
+  return (
+    <>
+      <Show when={failure()}>
+        {(f) => (
+          <>
+            <void-banner color="error" role="alert" data-error="publishing">
+              <void-banner-title>{f().label}</void-banner-title>
+              <void-banner-description>{f().detail}</void-banner-description>
+            </void-banner>
+            <Show when={!policy()}>
+              <void-actions>
+                <void-button variant="outline" onClick={() => void load()}>Try again</void-button>
+              </void-actions>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={target()}>
+        {(t) => (
+          <void-rows>
+            <void-row data-publishing>
+              <void-row-text>
+                <span data-void-type="caption">Publish pull requests to GitHub</span>
+                <span>{t().upstreamName}</span>
+              </void-row-text>
+              <void-button size="sm" variant="outline" color="error" data-action="revoke-grant" disabled={busy()} onClick={() => void revoke()}>
+                Revoke grant
+              </void-button>
+            </void-row>
+          </void-rows>
+        )}
+      </Show>
+    </>
   );
 }
 

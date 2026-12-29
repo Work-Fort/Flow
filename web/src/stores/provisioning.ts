@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Setting up a project: Flow's plans and runs, and what the person does
 // directly before there is a plan: a new team in Hive, and reading a private
-// repository in Combine. A GitHub token goes to Combine only; Flow gets the
-// reference that Combine answers with.
+// repository or a grant to publish in Combine. A GitHub token goes to Combine
+// only; Flow gets the reference or the grant's ID that Combine answers with.
 import type { DescMessage, MessageInitShape, MessageShape } from '@bufbuild/protobuf';
 import {
   CancelProjectProvisioningRequestSchema,
   CancelProjectProvisioningResponseSchema,
   ConfirmProjectStepRequestSchema,
   ConfirmProjectStepResponseSchema,
+  CreateForgeGrantRequestSchema,
+  CreateForgeGrantResponseSchema,
   CreateImportSourceRequestSchema,
   CreateImportSourceResponseSchema,
   GetProjectProvisioningResponseSchema,
@@ -19,19 +21,24 @@ import {
   ProvisioningErrorSchema,
   ProvisionTeamRequestSchema,
   ProvisionTeamResponseSchema,
+  PublicationPolicySchema,
   RefreshProjectStepConfirmationRequestSchema,
   RefreshProjectStepConfirmationResponseSchema,
   RetryProjectStepRequestSchema,
   RetryProjectStepResponseSchema,
+  RevokeForgeGrantRequestSchema,
+  RevokePublicationConsentRequestSchema,
   RoleRecordSchema,
   StartProjectProvisioningRequestSchema,
   StartProjectProvisioningResponseSchema,
   TeamRecordSchema,
   WorkflowTemplateSchema,
   type CreateImportSourceResponse,
+  type ForgeGrant,
   type PlanProjectResponse,
   type ProjectProvisioningRun,
   type ProjectStepConfirmation,
+  type PublicationPolicy,
   type RoleRecord,
   type TeamRecord,
   type WorkflowTemplate,
@@ -132,13 +139,31 @@ export function createProvisioningAPI(fort: string | undefined) {
         ).team
       ),
 
-    /** The one request with the GitHub token. */
+    // Only these two requests have the GitHub token.
     createImportSource: (input: MessageInitShape<typeof CreateImportSourceRequestSchema>): Promise<CreateImportSourceResponse> =>
       send(CreateImportSourceResponseSchema, `${combine}/import-sources`, CreateImportSourceRequestSchema, input),
 
     dropImportSource: async (importRef: string): Promise<void> => {
       await request('DELETE', `${combine}/import-sources/${enc(importRef)}`);
     },
+
+    createGrant: async (input: MessageInitShape<typeof CreateForgeGrantRequestSchema>): Promise<ForgeGrant> =>
+      must((await send(CreateForgeGrantResponseSchema, `${combine}/forge-grants`, CreateForgeGrantRequestSchema, input)).grant),
+
+    revokeGrant: async (grantId: string, idempotencyKey: string): Promise<void> => {
+      const body = encodeWire(RevokeForgeGrantRequestSchema, { idempotencyKey, reason: '' });
+      await request('POST', `${combine}/forge-grants/${enc(grantId)}/revoke`, body);
+    },
+
+    // --- What the board may publish, after the setup ---
+    getPublicationPolicy: async (instanceId: string, signal?: AbortSignal): Promise<PublicationPolicy> =>
+      decodeWire(PublicationPolicySchema, await request('GET', `${flow}/instances/${enc(instanceId)}/publication-policy`, undefined, signal)),
+
+    /** Flow stops at once, and has Combine revoke the grant. */
+    revokePublication: (instanceId: string, idempotencyKey: string): Promise<PublicationPolicy> =>
+      send(PublicationPolicySchema, `${flow}/instances/${enc(instanceId)}/publication-policy/revoke`, RevokePublicationConsentRequestSchema, {
+        idempotencyKey,
+      }),
 
     // --- Plans and runs ---
     planProject: (choices: MessageInitShape<typeof PlanProjectRequestSchema>['choices']): Promise<PlanProjectResponse> =>

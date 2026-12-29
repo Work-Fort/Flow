@@ -2,27 +2,38 @@
 // `/flow/projects/new`: set up a team, board, repository and channel, or come
 // back to a setup that isn't finished (`?run=<id>`).
 import { createSignal, flush, For, onCleanup, Show } from 'solid-js';
-import { ComponentAvailability, ProvisioningErrorCode, type PlanProjectResponse, type RoleRecord, type TeamRecord } from '@workfort/proto';
+import { ComponentAvailability, ProvisioningErrorCode, RepoVisibility, type PlanProjectResponse, type RoleRecord, type TeamRecord } from '@workfort/proto';
 import { timestampMs } from '@bufbuild/protobuf/wkt';
 import { useBusy } from '../lib/busy';
 import { eventChecked, eventValue, listen } from '../lib/events';
+import { GrantAccess } from '../lib/grant-access';
 import { ImportAccess } from '../lib/import-access';
 import {
   audienceText,
   basicsReady,
+  cannotPublish,
   choicesFor,
   emptyDraft,
   githubURL,
+  grantFor,
+  mergeAllowed,
+  mergeOf,
+  needsToken,
+  onGitHub,
+  publishes,
   repositoryReady,
   runStatus,
+  slugify,
   teamReady,
+  type Audience,
   type Draft,
+  type Merge,
   type RepositorySource,
 } from '../lib/project-setup';
 import { createResource } from '../lib/resource';
 import { createProvisioningAPI, failureText, newKey, ProvisioningFailure, type ProvisioningAPI } from '../stores/provisioning';
 import { ProjectRun } from './project-run';
-import { StatusBadge, TokenField } from './project-setup-parts';
+import { CaptionedCheckbox, StatusBadge, TokenField } from './project-setup-parts';
 
 interface Props {
   fort?: string;
@@ -53,7 +64,24 @@ const SOURCES: { value: RepositorySource; label: string }[] = [
   { value: 'none', label: 'No repository' },
   { value: 'empty', label: 'New empty repository' },
   { value: 'github', label: 'Import from GitHub' },
+  { value: 'fork', label: 'Contribute through a fork' },
+  { value: 'create', label: 'Create on GitHub' },
 ];
+const AUDIENCES: { value: Audience; label: string }[] = [
+  { value: 'members', label: 'Only project members' },
+  { value: 'team', label: 'Whole team' },
+  { value: 'fort', label: 'Everyone in the Fort' },
+];
+const VISIBILITIES: { value: Draft['visibility']; label: string }[] = [
+  { value: 'private', label: 'Private' },
+  { value: 'public', label: 'Public' },
+];
+const MERGES: { value: Merge; label: string }[] = [
+  { value: 'human', label: 'Humans only' },
+  { value: 'lead', label: 'Lead approves' },
+  { value: 'upstream', label: 'Upstream only' },
+];
+const labelOf = <T extends string>(list: { value: T; label: string }[], value: string) => list.find((e) => e.value === value)?.label ?? value;
 
 const teamLabel = (t: TeamRecord) => t.displayName || t.name || t.slug;
 /** A first suggestion, which the person sees and can change. */
@@ -63,20 +91,26 @@ type Page = 'basics' | 'team' | 'repository' | 'review';
 const PAGES: Page[] = ['basics', 'team', 'repository', 'review'];
 
 interface Failure {
-  label: 'Could not build project plan.' | 'Could not start project setup.';
+  label:
+    | 'Could not build project plan.'
+    | 'Could not start project setup.'
+    | 'Could not save GitHub grant.'
+    | 'Could not revoke GitHub grant.';
   detail: string;
 }
 
 function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; onBack: () => void }) {
   const { api } = props;
   const access = new ImportAccess(api);
+  const [granted, setGranted] = createSignal(false, { ownedWrite: true });
+  const grants = new GrantAccess(api, setGranted);
   const aborter = new AbortController();
   const [draft, setDraft] = createSignal<Draft>(emptyDraft());
   // Only in memory, and only until the setup starts or the wizard closes.
   const [token, setToken] = createSignal('');
   const [edited, setEdited] = createSignal(false);
   const [page, setPage] = createSignal<Page>('basics');
-  const [working, setWorking] = createSignal<'' | 'plan' | 'start'>('');
+  const [working, setWorking] = createSignal<'' | 'plan' | 'start' | 'revoke'>('');
   const [failure, setFailure] = createSignal<Failure | null>(null);
   // `key` stays the same when the start of this plan is sent again.
   const [planned, setPlanned] = createSignal<{ plan: PlanProjectResponse; key: string } | null>(null);
@@ -85,9 +119,18 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
   let root: HTMLElement | undefined;
   let askedTeam = { name: '', key: '' };
 
+  const abandon = () => {
+    access.abandon();
+    grants.abandon();
+  };
+  /** The setup may use them from now on, so closing the wizard must not withdraw them. */
+  const handOver = () => {
+    access.started();
+    grants.started();
+  };
   onCleanup(() => {
     aborter.abort();
-    access.abandon();
+    abandon();
   });
   useBusy(() => edited());
 
@@ -103,12 +146,19 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
       ...d,
       templateId: d.templateId || suggest(templates, (t) => /sdlc/i.test(t.key)),
       leadRole: d.leadRole || suggest(roles, (r) => /\blead\b/i.test(r.name)),
+      devRole: d.devRole || suggest(roles, (r) => /\bdev(eloper)?\b/i.test(r.name)),
     }));
     return { templates, roles, teams, runs };
   });
 
   function change(part: Partial<Draft>) {
     setDraft((d) => ({ ...d, ...part }));
+    setEdited(true);
+    setFailure(null);
+  }
+
+  function changeToken(value: string) {
+    setToken(value);
     setEdited(true);
     setFailure(null);
   }
@@ -121,8 +171,9 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
   }
 
   const ready = () => {
-    const check = { basics: basicsReady, team: teamReady, repository: repositoryReady, review: () => false }[page()];
-    return check(draft());
+    const d = draft();
+    const hasToken = token().trim() !== '';
+    return { basics: basicsReady(d), team: teamReady(d), repository: repositoryReady(d, hasToken), review: false }[page()];
   };
 
   function back() {
@@ -137,18 +188,19 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
     else goTo(PAGES[PAGES.indexOf(page()) + 1]!);
   }
 
-  async function work(what: 'plan' | 'start', label: Failure['label'], call: () => Promise<void>) {
+  /** `during` names another failure for the part that comes next. */
+  async function work(what: 'plan' | 'start' | 'revoke', label: Failure['label'], call: (during: (label: Failure['label']) => void) => Promise<void>) {
     if (working()) return;
     setWorking(what);
     setFailure(null);
     try {
-      await call();
+      await call((next) => { label = next; });
     } catch (e) {
       setFailure({ label, detail: failureText(e) });
     } finally {
       setWorking('');
       // The wizard closed meanwhile: withdraw what was made for it.
-      if (aborter.signal.aborted) access.abandon();
+      if (aborter.signal.aborted) abandon();
     }
   }
 
@@ -164,13 +216,19 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
   }
 
   const plan = () =>
-    work('plan', 'Could not build project plan.', async () => {
+    work('plan', 'Could not build project plan.', async (during) => {
       const d = draft();
       const secret = token().trim();
       const teamId = await ensureTeam(d);
-      const sourceUrl = d.source === 'github' ? githubURL(d.repository) : null;
+      during('Could not save GitHub grant.');
+      const grant = await grants.ensure(grantFor(d, teamId), secret);
+      during('Could not build project plan.');
+      // The content of a fork comes from its upstream. A public one is read without the token.
+      const target = grant?.target;
+      const open = (d.source === 'fork' ? target?.upstreamVisibility : target?.visibility) === RepoVisibility.PUBLIC;
+      const sourceUrl = (d.source === 'github' || d.source === 'fork') && !open ? githubURL(d.repository) : null;
       const importRef = await access.ensure(sourceUrl && secret ? { sourceUrl, teamId, token: secret } : null);
-      const answer = await api.planProject(choicesFor(d, teamId, importRef));
+      const answer = await api.planProject(choicesFor(d, teamId, { importRef, grant }));
       if (aborter.signal.aborted) return;
       setPlanned({ plan: answer, key: newKey() });
       setStale(false);
@@ -187,20 +245,31 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
       }
       try {
         const run = await api.startRun(now.plan.planId, now.key);
-        access.started();
+        handOver();
         setToken('');
         setEdited(false);
         if (!aborter.signal.aborted) props.onRun(run.runId);
       } catch (e) {
         const { PLAN_EXPIRED, PLAN_CONSUMED, CONFIRMATION_REQUIRED } = ProvisioningErrorCode;
-        // It may have started although the answer got lost: then the setup uses the reference.
-        if (!(e instanceof ProvisioningFailure) || e.status === 0 || e.status >= 500) access.started();
+        // It may have started although the answer got lost: then the setup uses what Combine gave.
+        if (!(e instanceof ProvisioningFailure) || e.status === 0 || e.status >= 500) handOver();
         if (e instanceof ProvisioningFailure && [PLAN_EXPIRED, PLAN_CONSUMED, CONFIRMATION_REQUIRED].includes(e.code)) setStale(true);
         throw e;
       }
     });
 
-  const tryAgain = () => void (page() === 'review' && !stale() ? start() : plan());
+  const revoke = () =>
+    work('revoke', 'Could not revoke GitHub grant.', async () => {
+      await grants.revoke();
+      setToken('');
+      setDraft((d) => ({ ...d, publish: false }));
+    });
+
+  function tryAgain() {
+    if (failure()?.label === 'Could not revoke GitHub grant.') void revoke();
+    else if (page() === 'review' && !stale()) void start();
+    else void plan();
+  }
 
   return (
     <Show
@@ -288,12 +357,47 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                   </void-field>
                 </Show>
                 <Choice
+                  label="Who can see the channel"
+                  name="channel-audience"
+                  value={draft().channelAudience}
+                  options={AUDIENCES}
+                  onChange={(v) => change({ channelAudience: v as Audience })}
+                />
+              </void-stack>
+            </void-section>
+            <void-section data-agents>
+              <void-section-head><h2>Agents</h2></void-section-head>
+              <void-stack gap="inside">
+                <Choice
                   label="Lead role"
                   name="lead-role"
                   value={draft().leadRole}
                   options={o().roles.map((r: RoleRecord) => ({ value: r.id, label: r.name }))}
                   onChange={(leadRole) => change({ leadRole })}
                 />
+                <CaptionedCheckbox
+                  label="Assign project lead"
+                  caption="Gives the lead agent oversight of this project."
+                  name="assign-lead"
+                  checked={draft().assignLead}
+                  onChange={(assignLead) => change({ assignLead })}
+                />
+                <CaptionedCheckbox
+                  label="Add dev agent"
+                  caption="Runs automated worker tasks on the board."
+                  name="add-dev"
+                  checked={draft().addDev}
+                  onChange={(addDev) => change({ addDev })}
+                />
+                <Show when={draft().addDev}>
+                  <Choice
+                    label="Dev role"
+                    name="dev-role"
+                    value={draft().devRole}
+                    options={o().roles.map((r: RoleRecord) => ({ value: r.id, label: r.name }))}
+                    onChange={(devRole) => change({ devRole })}
+                  />
+                </Show>
               </void-stack>
             </void-section>
           </Show>
@@ -312,7 +416,19 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                     change({ source: source as RepositorySource });
                   }}
                 />
-                <Show when={draft().source === 'github'}>
+                <Show when={draft().source === 'create'}>
+                  <void-field label="GitHub owner" required>
+                    <void-input name="owner" placeholder="owner" value={draft().owner} required ref={listen('void-input', (e: Event) => change({ owner: eventValue(e) }))} />
+                  </void-field>
+                  <Choice
+                    label="GitHub visibility"
+                    name="visibility"
+                    value={draft().visibility}
+                    options={VISIBILITIES}
+                    onChange={(v) => change({ visibility: v as Draft['visibility'] })}
+                  />
+                </Show>
+                <Show when={draft().source === 'github' || draft().source === 'fork'}>
                   <void-field label="GitHub repository" required>
                     <void-input
                       name="repository"
@@ -322,16 +438,54 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                       ref={listen('void-input', (e: Event) => change({ repository: eventValue(e) }))}
                     />
                   </void-field>
-                  <TokenField token={token()} onToken={(value) => { setToken(value); setEdited(true); setFailure(null); }} />
+                </Show>
+                <Show when={draft().source === 'fork'}>
+                  <void-field label="Fork repository" required>
+                    <void-input name="fork" placeholder="your-user/repo" value={draft().fork} required ref={listen('void-input', (e: Event) => change({ fork: eventValue(e) }))} />
+                  </void-field>
+                  <void-field label="Upstream branch">
+                    <void-input
+                      name="upstream-branch"
+                      placeholder="main"
+                      value={draft().upstreamBranch}
+                      ref={listen('void-input', (e: Event) => change({ upstreamBranch: eventValue(e) }))}
+                    />
+                  </void-field>
+                </Show>
+                <Show when={onGitHub(draft())}>
+                  {/* A fork is only there to open pull requests from, so that can't be switched off. */}
+                  <CaptionedCheckbox
+                    label="Publish pull requests to GitHub"
+                    caption="Lets Flow open pull requests on GitHub using your Combine grant."
+                    name="publish"
+                    checked={publishes(draft())}
+                    disabled={draft().source === 'fork'}
+                    onChange={(publish) => change({ publish })}
+                  />
+                  <TokenField token={token()} required={needsToken(draft())} onToken={changeToken} />
+                  <Show when={granted()}>
+                    <void-actions>
+                      <void-button variant="outline" color="error" data-action="revoke-grant" disabled={working() !== ''} onClick={() => void revoke()}>
+                        Revoke grant
+                      </void-button>
+                    </void-actions>
+                  </Show>
                 </Show>
                 <Show when={draft().source !== 'none'}>
-                  <void-checkbox
-                    name="keep-private"
-                    checked={draft().keepPrivate}
-                    ref={listen('void-change', (e: Event) => change({ keepPrivate: eventChecked(e) }))}
-                  >
-                    Keep private
-                  </void-checkbox>
+                  <Choice
+                    label="Who can see the repository"
+                    name="repository-audience"
+                    value={draft().repositoryAudience}
+                    options={AUDIENCES}
+                    onChange={(v) => change({ repositoryAudience: v as Audience })}
+                  />
+                  <Choice
+                    label="Who can merge"
+                    name="merge"
+                    value={mergeOf(draft())}
+                    options={MERGES.map((m) => ({ ...m, disabled: !mergeAllowed(draft(), m.value) }))}
+                    onChange={(v) => change({ merge: v as Merge })}
+                  />
                 </Show>
               </void-stack>
             </void-section>
@@ -344,7 +498,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                 draft={draft()}
                 team={o().teams.find((t) => t.id === draft().teamId)}
                 template={o().templates.find((t) => t.id === draft().templateId)?.name ?? ''}
-                role={o().roles.find((r) => r.id === draft().leadRole)?.name ?? ''}
+                role={(id) => o().roles.find((r) => r.id === id)?.name ?? ''}
               />
             )}
           </Show>
@@ -375,7 +529,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
             >
               <void-button
                 variant="filled"
-                disabled={working() !== '' || stale() || !planned()?.plan.canStart}
+                disabled={working() !== '' || stale() || !planned()?.plan.canStart || cannotPublish(planned()!.plan)}
                 onClick={() => void start()}
               >
                 {working() === 'start' ? 'Starting…' : working() === 'plan' ? 'Planning…' : 'Create project'}
@@ -392,7 +546,7 @@ interface ChoiceProps {
   label: string;
   name: string;
   value: string;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; disabled?: boolean }[];
   onChange: (value: string) => void;
 }
 
@@ -406,7 +560,7 @@ function Choice(props: ChoiceProps) {
             <option value="" selected></option>
           </Show>
           <For each={props.options} keyed={(o) => o.value}>
-            {(o) => <option value={o().value} selected={o().value === props.value}>{o().label}</option>}
+            {(o) => <option value={o().value} selected={o().value === props.value} disabled={o().disabled}>{o().label}</option>}
           </For>
         </select>
       </void-select>
@@ -414,17 +568,32 @@ function Choice(props: ChoiceProps) {
   );
 }
 
-function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRecord; template: string; role: string }) {
+function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRecord; template: string; role: (id: string) => string }) {
+  const target = () => props.plan.choices?.repository?.publicationTarget;
   const facts = (): [string, string][] => {
     const d = props.draft;
-    return [
+    const slug = slugify(d.name);
+    const out: [string, string][] = [
       ['Project name', d.name.trim()],
-      ['Team', props.team ? teamLabel(props.team) : d.teamId],
       ['Workflow template', props.template],
-      ['Lead role', props.role],
-      ['Repository source', SOURCES.find((s) => s.value === d.source)!.label],
-      ...(d.source === 'github' ? [['GitHub repository', githubURL(d.repository) ?? ''] as [string, string]] : []),
+      ['Team', props.team ? teamLabel(props.team) : d.teamId],
+      ['Who can see the channel', labelOf(AUDIENCES, d.channelAudience)],
+      ['Lead role', props.role(d.leadRole)],
     ];
+    if (d.assignLead) out.push(['Assign project lead', `${slug}-lead`]);
+    if (d.addDev) out.push(['Dev role', props.role(d.devRole)]);
+    out.push(['Repository source', labelOf(SOURCES, d.source)]);
+    if (d.source === 'none') return out;
+    const t = target();
+    if (d.source === 'create') out.push(['GitHub repository', `${d.owner.trim()}/${slug}`]);
+    else if (onGitHub(d)) out.push(['GitHub repository', githubURL(d.repository) ?? '']);
+    if (d.source === 'fork') out.push(['Fork repository', githubURL(d.fork) ?? '']);
+    if (t && d.source === 'fork') out.push(['Upstream branch', t.upstreamBaseRef]);
+    // What Combine found out about an existing repository: who sees what is published there.
+    const visibility = d.source === 'create' ? d.visibility : t?.visibility;
+    if (visibility) out.push(['GitHub visibility', labelOf(VISIBILITIES, visibility)]);
+    out.push(['Who can see the repository', labelOf(AUDIENCES, d.repositoryAudience)], ['Who can merge', labelOf(MERGES, mergeOf(d))]);
+    return out;
   };
   return (
     <void-section data-review>
@@ -451,6 +620,19 @@ function Review(props: { plan: PlanProjectResponse; draft: Draft; team?: TeamRec
               </void-row>
             )}
           </For>
+          <Show when={target()}>
+            {(t) => (
+              <void-row data-publishing>
+                <void-row-text>
+                  <span data-void-type="caption">Publish pull requests to GitHub</span>
+                  <span>{[t().upstreamName, t().publishingAccountLogin && `@${t().publishingAccountLogin}`].filter(Boolean).join(' · ')}</span>
+                </void-row-text>
+                <Show when={cannotPublish(props.plan)}>
+                  <void-badge size="sm" color="error">Failed</void-badge>
+                </Show>
+              </void-row>
+            )}
+          </Show>
         </void-rows>
         <void-rows data-components>
           <For each={props.plan.components} keyed={(c) => c.componentId}>

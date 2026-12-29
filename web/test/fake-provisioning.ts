@@ -11,8 +11,11 @@ import {
   ComponentAvailability,
   ConfirmProjectStepRequestSchema,
   ConfirmProjectStepResponseSchema,
+  CreateForgeGrantRequestSchema,
+  CreateForgeGrantResponseSchema,
   CreateImportSourceRequestSchema,
   CreateImportSourceResponseSchema,
+  ForgeGrantState,
   fromWireJson,
   GetProjectProvisioningResponseSchema,
   ListProjectProvisioningsResponseSchema,
@@ -24,15 +27,21 @@ import {
   ProvisioningErrorSchema,
   ProvisioningRunState,
   ProvisioningStepState,
+  PublicationApprovalMode,
+  PublicationPolicySchema,
   ProvisionTeamRequestSchema,
   ProvisionTeamResponseSchema,
   RefreshProjectStepConfirmationRequestSchema,
   RefreshProjectStepConfirmationResponseSchema,
+  RepoVisibility,
   RetryProjectStepRequestSchema,
   RetryProjectStepResponseSchema,
+  RevokeForgeGrantRequestSchema,
+  RevokePublicationConsentRequestSchema,
   StartProjectProvisioningRequestSchema,
   StartProjectProvisioningResponseSchema,
   toWireJson,
+  type CreateForgeGrantRequest,
   type PlanProjectResponse,
   type ProjectProvisioningRun,
 } from '@workfort/proto';
@@ -53,6 +62,11 @@ export class FakeProvisioning {
   runs: ProjectProvisioningRun[] = [];
   /** Answers instead of the usual ones, by `METHOD path`. Undefined: the usual one after all. */
   override: Record<string, () => Answer | undefined> = {};
+  /** What GitHub says about the repositories of a grant. */
+  github = { visibility: RepoVisibility.PRIVATE, forkVerified: true };
+  /** The board publishes, until this is revoked. */
+  publishing = false;
+  private revokedAt?: number;
   onPlan: (plan: PlanProjectResponse) => void = () => {};
   private plans = new Map<string, PlanProjectResponse>();
   private next = 1;
@@ -82,6 +96,14 @@ export class FakeProvisioning {
       case 'POST /combine/api/v1/import-sources':
         read(CreateImportSourceRequestSchema);
         return answer(CreateImportSourceResponseSchema, { importRef: `imp_${this.next++}`, expiresAt: timestampFromMs(Date.now() + 3_600_000) }, 201);
+      case 'POST /combine/api/v1/forge-grants':
+        return this.grant(read(CreateForgeGrantRequestSchema));
+      case 'GET /flow/v1/instances/ins_1/publication-policy':
+        return this.policy();
+      case 'POST /flow/v1/instances/ins_1/publication-policy/revoke':
+        read(RevokePublicationConsentRequestSchema);
+        this.revokedAt = Date.now();
+        return this.policy();
       case 'POST /flow/v1/project-plans':
         return this.plan(read(PlanProjectRequestSchema).choices!);
       case 'POST /flow/v1/project-provisionings': {
@@ -92,6 +114,11 @@ export class FakeProvisioning {
         return answer(ListProjectProvisioningsResponseSchema, { runs: this.runs });
     }
     if (method === 'DELETE' && path.startsWith('/combine/api/v1/import-sources/')) return { status: 200, body: {} };
+
+    if (method === 'POST' && /^\/combine\/api\/v1\/forge-grants\/[^/]+\/revoke$/.test(path)) {
+      read(RevokeForgeGrantRequestSchema);
+      return { status: 200, body: {} };
+    }
 
     const run = this.runs.find((r) => path.startsWith(`/flow/v1/project-provisionings/${r.runId}`));
     if (!run) return undefined;
@@ -129,6 +156,38 @@ export class FakeProvisioning {
     return undefined;
   }
 
+  private policy(): Answer {
+    return answer(PublicationPolicySchema, {
+      approvalMode: PublicationApprovalMode.HUMAN_EACH_CHANGE,
+      ...(this.publishing ? { target: { provider: 'github', upstreamName: 'sea/map' }, publishGrantId: 'grant_1' } : {}),
+      ...(this.revokedAt ? { consentRevokedAt: timestampFromMs(this.revokedAt) } : {}),
+    });
+  }
+
+  private grant({ target, teamId, allowedActions, userEligibility }: CreateForgeGrantRequest): Answer {
+    const { visibility, forkVerified } = this.github;
+    const name = (url: string) => url.replace('https://github.com/', '');
+    const found = () => {
+      switch (target.case) {
+        case 'fork':
+          return {
+            forgeRepoId: '22', name: name(target.value.forkUrl), visibility: RepoVisibility.PUBLIC, defaultBranch: 'trunk',
+            upstreamRepoId: '11', upstreamName: name(target.value.upstreamUrl), upstreamVisibility: visibility, forkVerified,
+          };
+        case 'newRepository':
+          return { name: `${target.value.namespace}/${target.value.name}`, visibility: target.value.visibility };
+        default:
+          return { forgeRepoId: '11', name: name(target.value ?? ''), visibility, defaultBranch: 'trunk' };
+      }
+    };
+    return answer(CreateForgeGrantResponseSchema, {
+      grant: {
+        grantId: `grant_${this.next++}`, teamId, allowedActions, userEligibility, accountId: '7', accountLogin: 'ada',
+        state: ForgeGrantState.PENDING, pendingUntil: timestampFromMs(Date.now() + 3_600_000), target: { provider: 'github', ...found() },
+      },
+    }, 201);
+  }
+
   private plan(c: NonNullable<PlanProjectResponse['choices']>): Answer {
     const part = (componentId: string, service: string, kind: string, name: string) => ({
       componentId, service, kind, name, availability: ComponentAvailability.AVAILABLE,
@@ -141,7 +200,7 @@ export class FakeProvisioning {
       canStart: true,
       components: [
         part('project', 'hive', 'project', c.slug),
-        ...(c.repository ? [part('repository', 'combine', 'repository', c.repository.name)] : []),
+        ...(c.repository ? [{ ...part('repository', 'combine', 'repository', c.repository.name), canPublish: !!c.repository.publicationTarget }] : []),
         part('channel', 'sharkfin', 'channel', c.channel!.name),
         part('board', 'flow', 'board', c.board!.name),
       ],

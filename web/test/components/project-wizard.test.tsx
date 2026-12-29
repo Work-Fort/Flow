@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flush } from 'solid-js';
-import { ProvisioningErrorCode, ProvisioningRunState, ProvisioningStepState } from '@workfort/proto';
+import { ProvisioningErrorCode, ProvisioningRunState, ProvisioningStepState, RepoVisibility } from '@workfort/proto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from '../../src/index';
 import { BUSY_ATTR } from '../../src/lib/busy';
@@ -13,6 +13,7 @@ const PLANS = `${FORT}/api/flow/v1/project-plans`;
 const RUNS = `${FORT}/api/flow/v1/project-provisionings`;
 const TEAMS = `${FORT}/api/hive/v1/provisioning/teams`;
 const SOURCES = `${FORT}/api/combine/api/v1/import-sources`;
+const GRANTS = `${FORT}/api/combine/api/v1/forge-grants`;
 
 let el: HTMLElement;
 let fake: FakeProvisioning;
@@ -74,7 +75,7 @@ describe('project wizard: choices and plan', () => {
     await press('Next');
 
     expect(heading()).toBe('Repository');
-    expect(Array.from(el.querySelectorAll('select[name="source"] option')).map((o) => o.textContent)).toEqual(['No repository', 'New empty repository', 'Import from GitHub']);
+    expect(Array.from(el.querySelectorAll('select[name="source"] option')).map((o) => o.textContent)).toEqual(['No repository', 'New empty repository', 'Import from GitHub', 'Contribute through a fork', 'Create on GitHub']);
     await press('Next');
 
     expect(sent('POST', PLANS)).toEqual([{ choices: {
@@ -101,14 +102,15 @@ describe('project wizard: choices and plan', () => {
   it('suggests the workflow and the role, and can leave out the repository or share it with the fort', async () => {
     await open();
     await toRepository();
-    check($('void-checkbox[name="keep-private"]'), false);
+    pick('repository-audience', 'fort');
     await press('Next');
     expect(sent('POST', PLANS)[0].choices).toMatchObject({
       board: { template_id: 'tpl_b' }, agents: [{ role_id: 'role-lead' }], repository: { audience: 'AUDIENCE_SCOPE_FORT' },
     });
     await press('Back');
     pick('source', 'none');
-    expect($('void-checkbox[name="keep-private"]')).toBeNull();
+    expect($('select[name="repository-audience"]')).toBeNull();
+    expect($('select[name="merge"]')).toBeNull();
     await press('Next');
     expect(sent('POST', PLANS)[1].choices.repository).toBeUndefined();
   });
@@ -220,6 +222,265 @@ describe('project wizard: GitHub token', () => {
     pick('source', 'github');
     await press('Next');
     expect(withToken()).toHaveLength(0);
+  });
+});
+
+describe('project wizard: agents and audiences', () => {
+  const texts = (name: string) => Array.from(el.querySelectorAll(`select[name="${name}"] option`)).map((o) => o.textContent);
+  const caption = (name: string) => $(`void-checkbox[name="${name}"]`)?.closest('void-field')?.getAttribute('helper');
+
+  async function toTeam() {
+    await open();
+    input($('void-input[name="name"]'), 'Tide Map');
+    await press('Next');
+    pick('team', 'team-1');
+  }
+
+  it('assigns the project Lead and adds a dev agent', async () => {
+    await toTeam();
+    expect($('[data-agents] h2')?.textContent).toBe('Agents');
+    expect(caption('assign-lead')).toBe('Gives the lead agent oversight of this project.');
+    expect(caption('add-dev')).toBe('Runs automated worker tasks on the board.');
+    expect($('select[name="dev-role"]')).toBeNull();
+    check($('void-checkbox[name="assign-lead"]'));
+    check($('void-checkbox[name="add-dev"]'));
+    await press('Next');
+    pick('merge', 'lead');
+    await press('Next');
+    expect(sent('POST', PLANS)[0].choices).toMatchObject({
+      repository: { merge_policy: 'MERGE_POLICY_LEAD_APPROVES' },
+      agents: [
+        { agent_id: 'tide-map-lead', name: 'tide-map-lead', role_id: 'role-lead', is_project_lead: true },
+        { agent_id: 'tide-map-dev', name: 'tide-map-dev', role_id: 'role-dev' },
+      ],
+    });
+    expect($('[data-review]')?.textContent).toContain('Lead approves');
+  });
+
+  it('needs a role for the dev agent', async () => {
+    fake.override['GET /hive/v1/roles'] = () => ({ status: 200, body: [{ ID: 'role-lead', Name: 'Project Lead' }] });
+    await toTeam();
+    check($('void-checkbox[name="add-dev"]'));
+    expect(disabled(button('Next'))).toBe(true);
+    pick('dev-role', 'role-lead');
+    expect(disabled(button('Next'))).toBe(false);
+  });
+
+  it.each([['members', 'MEMBERS'], ['team', 'TEAM'], ['fort', 'FORT']])('sends the audience %s for the channel and the repository', async (value, scope) => {
+    await toTeam();
+    const options = ['Only project members', 'Whole team', 'Everyone in the Fort'];
+    expect(texts('channel-audience')).toEqual(options);
+    pick('channel-audience', value);
+    await press('Next');
+    expect(texts('repository-audience')).toEqual(options);
+    pick('repository-audience', value);
+    await press('Next');
+    const { channel, repository } = sent('POST', PLANS)[0].choices;
+    expect([channel.audience, repository.audience]).toEqual([`AUDIENCE_SCOPE_${scope}`, `AUDIENCE_SCOPE_${scope}`]);
+    // Flow refuses named members for a wider channel.
+    expect(channel.members).toEqual(value === 'members' ? ['tide-map-lead'] : undefined);
+  });
+
+  it('lets only a person merge once the project has no Lead', async () => {
+    await toTeam();
+    check($('void-checkbox[name="assign-lead"]'));
+    await press('Next');
+    expect(texts('merge')).toEqual(['Humans only', 'Lead approves', 'Upstream only']);
+    pick('merge', 'lead');
+    await press('Back');
+    check($('void-checkbox[name="assign-lead"]'), false);
+    await press('Next');
+    expect(($('select[name="merge"] option[value="lead"]') as HTMLOptionElement).disabled).toBe(true);
+    expect(($('select[name="merge"] option[value="upstream"]') as HTMLOptionElement).disabled).toBe(true);
+    await press('Next');
+    expect(sent('POST', PLANS)[0].choices.repository.merge_policy).toBe('MERGE_POLICY_HUMAN_ONLY');
+  });
+});
+
+describe('project wizard: GitHub grants', () => {
+  const type = (name: string, value: string) => input($(`void-input[name="${name}"]`), value);
+  const revoked = (id: string) => sent('POST', `${GRANTS}/${id}/revoke`);
+  /** The token was sent, to Combine only, and is nowhere in the browser. */
+  function tokenOnlyIn(...urls: string[]) {
+    expect(calls.filter((c) => JSON.stringify([c.url, c.body ?? null]).includes(TOKEN)).map((c) => c.url)).toEqual(urls);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href, el.innerHTML])).not.toContain(TOKEN);
+  }
+  async function choose(source: string) {
+    await open();
+    await toRepository();
+    pick('source', source);
+  }
+  async function toFork() {
+    await choose('fork');
+    type('repository', 'sea/map');
+    type('fork', 'ada/map');
+    type('token', TOKEN);
+  }
+  async function toCreate() {
+    await choose('create');
+    type('owner', 'sea');
+    type('token', TOKEN);
+  }
+
+  it('contributes through a fork, where only the upstream merges', async () => {
+    await choose('fork');
+    const publish = $('void-checkbox[name="publish"]')!;
+    expect(publish.closest('void-field')?.getAttribute('helper')).toBe('Lets Flow open pull requests on GitHub using your Combine grant.');
+    expect(['checked', 'disabled'].every((a) => publish.hasAttribute(a))).toBe(true);
+    expect(($('select[name="merge"]') as HTMLSelectElement).value).toBe('upstream');
+    type('repository', 'sea/map');
+    type('fork', 'https://github.com/Sea/map');
+    type('token', TOKEN);
+    expect(disabled(button('Next'))).toBe(true); // the upstream itself
+    type('fork', 'ada/map');
+    type('token', '');
+    expect(disabled(button('Next'))).toBe(true);
+    type('token', TOKEN);
+    await press('Next');
+
+    expect(sent('POST', GRANTS)).toEqual([{
+      idempotency_key: expect.any(String), token: TOKEN, team_id: 'team-1',
+      fork: { upstream_url: 'https://github.com/sea/map', fork_url: 'https://github.com/ada/map' },
+      allowed_actions: ['FORGE_GRANT_ACTION_SYNC', 'FORGE_GRANT_ACTION_PUSH_BRANCH', 'FORGE_GRANT_ACTION_OPEN_PULL_REQUEST'],
+      user_eligibility: 'FORGE_GRANT_ELIGIBILITY_OWNER_ONLY',
+    }]);
+    expect(sent('POST', PLANS)[0].choices.repository).toMatchObject({
+      import_ref: 'imp_2', merge_policy: 'MERGE_POLICY_UPSTREAM_ONLY', forge_grant_id: 'grant_1',
+      publication_approval_mode: 'PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE',
+      publication_target: {
+        provider: 'github', upstream_repo_id: '11', fork_repo_id: '22', fork_verified: true, upstream_base_ref: 'trunk',
+        publishing_account_id: '7', publishing_account_login: 'ada', visibility: 'private', upstream_name: 'sea/map', fork_name: 'ada/map', fork_visibility: 'public',
+      },
+    });
+    expect($('[data-publishing]')?.textContent).toContain('sea/map · @ada');
+    await press('Create project');
+    expect(heading()).toBe('Progress');
+    tokenOnlyIn(GRANTS, SOURCES);
+    unmount(el);
+    expect(revoked('grant_1')).toHaveLength(0);
+  });
+
+  it('reads a public upstream without the token, and uses the chosen branch', async () => {
+    fake.github.visibility = RepoVisibility.PUBLIC;
+    await toFork();
+    type('upstream-branch', 'next');
+    await press('Next');
+    expect(sent('POST', PLANS)[0].choices.repository).toMatchObject({
+      public_url: 'https://github.com/sea/map', publication_target: { upstream_base_ref: 'next', visibility: 'public' },
+    });
+    expect($('[data-review]')?.textContent).toContain('GitHub visibilityPublic');
+    tokenOnlyIn(GRANTS);
+  });
+
+  it('does not use a fork that Combine could not verify', async () => {
+    fake.github.forkVerified = false;
+    await toFork();
+    await press('Next');
+    expect($('[data-error="setup"]')?.textContent).toBe('Could not save GitHub grant.');
+    expect(revoked('grant_1')).toHaveLength(1);
+    expect(sent('POST', PLANS)).toHaveLength(0);
+  });
+
+  it('creates the repository on GitHub, and publishes only when asked to', async () => {
+    await toCreate();
+    pick('visibility', 'public');
+    await press('Next');
+    expect(sent('POST', GRANTS)[0]).toMatchObject({
+      new_repository: { forge_url: 'https://github.com', namespace: 'sea', name: 'tide-map', visibility: 'REPO_VISIBILITY_PUBLIC' },
+      allowed_actions: ['FORGE_GRANT_ACTION_CREATE_REPOSITORY', 'FORGE_GRANT_ACTION_SYNC'],
+    });
+    const repository = sent('POST', PLANS)[0].choices.repository;
+    expect(repository).toMatchObject({ empty: { upstream: 'sea/tide-map' }, forge_grant_id: 'grant_1' });
+    expect(repository.publication_target).toBeUndefined();
+
+    await press('Back');
+    check($('void-checkbox[name="publish"]'));
+    await press('Next');
+    expect(revoked('grant_1')).toHaveLength(1);
+    expect(sent('POST', GRANTS)[1].allowed_actions).toContain('FORGE_GRANT_ACTION_OPEN_PULL_REQUEST');
+    // It has no ID and no branch before it is created.
+    const target = sent('POST', PLANS)[1].choices.repository.publication_target;
+    expect(target).toMatchObject({ upstream_name: 'sea/tide-map', upstream_base_ref: 'main', visibility: 'public' });
+    expect(target.upstream_repo_id).toBeUndefined();
+    tokenOnlyIn(GRANTS, GRANTS);
+  });
+
+  it('publishes from an imported repository, where a Lead may merge', async () => {
+    await open();
+    input($('void-input[name="name"]'), 'Tide Map');
+    await press('Next');
+    pick('team', 'team-1');
+    check($('void-checkbox[name="assign-lead"]'));
+    await press('Next');
+    pick('source', 'github');
+    type('repository', 'sea/map');
+    check($('void-checkbox[name="publish"]'));
+    expect(disabled(button('Next'))).toBe(true); // needs a token
+    type('token', TOKEN);
+    pick('merge', 'lead');
+    await press('Next');
+    expect(sent('POST', GRANTS)[0]).toMatchObject({
+      repository_url: 'https://github.com/sea/map', user_eligibility: 'FORGE_GRANT_ELIGIBILITY_PROJECT_LEADS',
+      allowed_actions: ['FORGE_GRANT_ACTION_SYNC', 'FORGE_GRANT_ACTION_PUSH_BRANCH', 'FORGE_GRANT_ACTION_OPEN_PULL_REQUEST', 'FORGE_GRANT_ACTION_MERGE'],
+    });
+    expect(sent('POST', PLANS)[0].choices.repository).toMatchObject({ merge_policy: 'MERGE_POLICY_LEAD_APPROVES', publication_target: { upstream_repo_id: '11' } });
+    tokenOnlyIn(GRANTS, SOURCES);
+  });
+
+  it('does not start when the account can not publish there', async () => {
+    fake.onPlan = (p) => { p.components.find((c) => c.kind === 'repository')!.canPublish = false; };
+    await toFork();
+    await press('Next');
+    expect($('[data-publishing]')?.textContent).toContain('Failed');
+    expect(disabled(button('Create project'))).toBe(true);
+  });
+
+  it('asks for the same grant again after a lost answer', async () => {
+    await toCreate();
+    fake.override['POST /combine/api/v1/forge-grants'] = () => { delete fake.override['POST /combine/api/v1/forge-grants']; return refuse(503, ProvisioningErrorCode.UNAVAILABLE, 'GitHub is away.'); };
+    await press('Next');
+    expect($('[data-error="setup"]')?.textContent).toBe('Could not save GitHub grant.GitHub is away.');
+    await press('Try again');
+    const [first, second] = sent('POST', GRANTS);
+    expect(second).toEqual(first);
+    expect(heading()).toBe('Review');
+  });
+
+  it('keeps a grant that still fits, and revokes it on request', async () => {
+    await toCreate();
+    expect(button('Revoke grant')).toBeUndefined();
+    await press('Next');
+    await press('Back');
+    await press('Next');
+    expect(sent('POST', GRANTS)).toHaveLength(1);
+    await press('Back');
+    const path = 'POST /combine/api/v1/forge-grants/grant_1/revoke';
+    fake.override[path] = () => { delete fake.override[path]; return { status: 502, body: {} }; };
+    await press('Revoke grant');
+    expect($('[data-error="setup"]')?.textContent).toBe('Could not revoke GitHub grant.');
+    await press('Try again');
+    const [first, second] = revoked('grant_1');
+    expect(second).toEqual(first);
+    expect($('[data-error="setup"]')).toBeNull();
+    expect(button('Revoke grant')).toBeUndefined();
+    // The token is gone too.
+    expect(disabled(button('Next'))).toBe(true);
+    unmount(el);
+    expect(revoked('grant_1')).toHaveLength(2);
+  });
+
+  it('revokes the grant when the wizard closes, also one that arrives later', async () => {
+    await toCreate();
+    await press('Next');
+    unmount(el);
+    expect(revoked('grant_1')).toHaveLength(1);
+
+    calls.length = 0;
+    await toCreate();
+    click(button('Next'));
+    unmount(el);
+    await tick();
+    expect(calls.filter((c) => c.url.startsWith(`${GRANTS}/`) && c.url.endsWith('/revoke'))).toHaveLength(1);
   });
 });
 
@@ -383,12 +644,75 @@ describe('project setup: progress', () => {
     const path = `POST /flow/v1/project-provisionings/${run.runId}/cancel`;
     fake.override[path] = () => { delete fake.override[path]; return refuse(403, ProvisioningErrorCode.UNSPECIFIED, 'Not yours.'); };
     await press('Cancel');
+    await press('Cancel setup');
     expect($('[data-error="run"]')?.textContent).toBe('Not yours.');
     await press('Cancel');
+    await press('Cancel setup');
     const [first, second] = sent('POST', `${RUNS}/${run.runId}/cancel`);
     expect(second).toEqual(first);
     expect(runBadge()).toBe('Cancelled');
     expect(button('Open repository')).toBeUndefined();
+  });
+
+  it('asks before it cancels, and shows that it is cancelling', async () => {
+    const run = fake.addRun();
+    await open(`${WIZARD}?run=${run.runId}`);
+    const dialog = $('void-dialog')!;
+    const cancels = () => sent('POST', `${RUNS}/${run.runId}/cancel`);
+    expect(dialog.hasAttribute('open')).toBe(false);
+    await press('Cancel');
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect($('void-dialog-title')?.textContent).toBe('Cancel project setup?');
+    expect($('void-dialog-description')?.textContent).toBe('Stops remaining steps. Resources already created stay in place.');
+    await press('Keep running');
+    expect(dialog.hasAttribute('open')).toBe(false);
+    expect(cancels()).toHaveLength(0);
+
+    await press('Cancel');
+    click(button('Cancel setup'));
+    flush();
+    expect(runBadge()).toBe('Cancelling…');
+    await settle();
+    expect(cancels()).toHaveLength(1);
+    expect(runBadge()).toBe('Cancelled');
+  });
+
+  it('shows Cancelling… while Flow cancels, and closes the question when the setup ends', async () => {
+    const run = fake.addRun();
+    await open(`${WIZARD}?run=${run.runId}`);
+    await press('Cancel');
+    FakeSocket.last.frame(fake.set(run, {}, ProvisioningRunState.CANCEL_REQUESTED));
+    flush();
+    expect(runBadge()).toBe('Cancelling…');
+    expect($('void-dialog')?.hasAttribute('open')).toBe(false);
+    expect(button('Cancel')).toBeUndefined();
+  });
+
+  it('takes back what the board may publish', async () => {
+    fake.publishing = true;
+    const run = fake.addRun();
+    fake.finish(run);
+    await open(`${WIZARD}?run=${run.runId}`);
+    const POLICY = `${FORT}/api/flow/v1/instances/ins_1/publication-policy`;
+    expect($('[data-publishing]')?.textContent).toContain('sea/map');
+    const path = 'POST /flow/v1/instances/ins_1/publication-policy/revoke';
+    fake.override[path] = () => { delete fake.override[path]; return { status: 502, body: {} }; };
+    await press('Revoke grant');
+    expect($('[data-error="publishing"]')?.textContent).toBe('Could not revoke GitHub grant.');
+    await press('Revoke grant');
+    const [first, second] = sent('POST', `${POLICY}/revoke`);
+    expect(first).toEqual({ idempotency_key: expect.any(String) });
+    expect(second).toEqual(first);
+    expect($('[data-publishing]')).toBeNull();
+    expect($('[data-error="publishing"]')).toBeNull();
+  });
+
+  it('shows nothing about publishing for a board that may not', async () => {
+    const run = fake.addRun();
+    fake.finish(run);
+    await open(`${WIZARD}?run=${run.runId}`);
+    expect(button('Revoke grant')).toBeUndefined();
+    expect($('[data-error]')).toBeNull();
   });
 
   it('says that a setup can not be read, and tries again', async () => {
