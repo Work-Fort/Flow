@@ -268,7 +268,8 @@ func TestPushRegistrations(t *testing.T) {
 func TestPushRoutesArePersonsOnly(t *testing.T) {
 	e := newPushEnv(t)
 	with := func(f func(*flowauth.Identity)) flowauth.Identity { id := annPerson; f(&id); return id }
-	e.dir.list = append(e.dir.list, domain.Principal{Kind: "user", Principal: "sub-gone", Username: "gone"})
+	e.dir.list = append(e.dir.list, domain.Principal{Kind: "user", Principal: "sub-gone", Username: "gone"},
+		domain.Principal{Kind: "agent", Principal: "agt-1", Username: "bot", Enabled: true})
 	for name, c := range map[string]struct {
 		id   flowauth.Identity
 		want int
@@ -279,6 +280,7 @@ func TestPushRoutesArePersonsOnly(t *testing.T) {
 		"restricted": {with(func(id *flowauth.Identity) { id.RestrictedScope = flowauth.RestrictedScopeRefs }), http.StatusForbidden},
 		"api key":    {leadIdentity, http.StatusForbidden},
 		"mtls":       {with(func(id *flowauth.Identity) { id.AuthMethod = "mtls" }), http.StatusForbidden},
+		"unmarked":   {with(func(id *flowauth.Identity) { id.Subject = "agt-1" }), http.StatusForbidden},
 		"disabled":   {with(func(id *flowauth.Identity) { id.Subject = "sub-gone" }), http.StatusForbidden},
 	} {
 		for _, route := range [][2]string{

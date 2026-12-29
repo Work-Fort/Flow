@@ -2445,7 +2445,7 @@ All routes are for people who signed in directly (`401` without an identity,
   service. The database therefore holds secrets: this key, wake tokens and
   UnifiedPush endpoints.
 
-Failed attempts count in `notifications_failed_total{adapter="push"}`.
+Failed attempts count in `flow_notifications_failed_total{adapter="push"}`.
 
 ## Scope UI
 
@@ -2557,7 +2557,7 @@ only.
 | `flow_worker_exits_total{instance,reason}` | workers that stopped while their item still needed them |
 | `flow_schedule_runs_total{result}`, `flow_rule_runs_total{result}` | runs by result: `succeeded`, `failed`, `skipped` |
 | `flow_loop_last_tick_timestamp_seconds{loop}`, `flow_loop_interval_seconds{loop}` | last tick (0 before the first) and interval of each background loop that is on |
-| `flow_notifications_failed_total{adapter}` | failed attempts to post to `sharkfin` (messages, notices, question cards) or to deliver a schedule's `webhook`; each retry counts |
+| `flow_notifications_failed_total{adapter}` | failed attempts to post to `sharkfin` (messages, notices, question cards) to deliver a schedule's `webhook` or to wake a device (`push`); each retry counts |
 
 There are also the standard `go_*` and `process_*` metrics. `instance` and `step` are keys (the ID where an object has
 no key), never titles, people or channels. `reason` is one of `exit_0`, `exit_255`, `exit_other`, `sign_in_rejected`,

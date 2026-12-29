@@ -97,8 +97,8 @@ func (a *pushAPI) person(next func(http.ResponseWriter, *http.Request, domain.Pu
 			writeProblem(w, http.StatusForbidden, "only a person who is signed in directly may do this")
 			return
 		}
-		if standing, err := a.standing(r.Context(), id.Subject); err == nil && standing == personDisabled {
-			writeProblem(w, http.StatusForbidden, "this account is disabled")
+		if standing, err := a.standing(r.Context(), id.Subject); err == nil && standing == personBlocked {
+			writeProblem(w, http.StatusForbidden, "this account is disabled or not a person's")
 			return
 		}
 		next(w, r, domain.PushOwner{Issuer: id.Issuer, Subject: id.Subject, Username: id.Username, Project: id.Project, Groups: id.Groups})
@@ -110,7 +110,8 @@ type personStanding int
 
 const (
 	personActive personStanding = iota
-	personDisabled
+	// personBlocked is disabled, or an agent whatever their token says.
+	personBlocked
 	// personUnknown is not in a directory that does list people.
 	personUnknown
 )
@@ -129,16 +130,14 @@ func (a *pushAPI) standing(ctx context.Context, subject string) (personStanding,
 	}
 	people := false
 	for _, p := range list {
-		if !strings.EqualFold(p.Kind, "user") {
-			continue
-		}
-		people = true
+		person := strings.EqualFold(p.Kind, "user")
 		if p.Principal == subject {
-			if p.Enabled {
+			if person && p.Enabled {
 				return personActive, nil
 			}
-			return personDisabled, nil
+			return personBlocked, nil
 		}
+		people = people || person
 	}
 	if people {
 		return personUnknown, nil

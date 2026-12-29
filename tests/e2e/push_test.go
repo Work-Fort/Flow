@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -137,9 +136,16 @@ func TestPush_WakeSurvivesCrash(t *testing.T) {
 	if _, _, err := kaz.GetJSON("/v1/push/sender-info", &after); err != nil || after.KeyID != before.KeyID {
 		t.Fatalf("the sender key changed: %s, then %s (%v)", before.KeyID, after.KeyID, err)
 	}
-	if code, _, err := agent.GetJSON("/v1/me/push-registrations", nil); err != nil || !slices.Contains([]int{http.StatusOK, http.StatusForbidden}, code) {
-		t.Fatalf("agent: %d %v", code, err)
+	var key struct {
+		RawKey string `json:"plaintext_api_key"`
 	}
+	if code, body, err := kaz.PostJSON("/v1/keys", map[string]any{"name": "ci", "principal": "ci-bot", "project": "flow"}, &key); err != nil || code != http.StatusCreated || key.RawKey == "" {
+		t.Fatalf("create key: %d %s %v", code, body, err)
+	}
+	if code, _, err := harness.NewClient(env.Daemon.BaseURL(), key.RawKey).GetJSON("/v1/me/push-registrations", nil); err != nil || code != http.StatusForbidden {
+		t.Fatalf("API key: %d %v", code, err)
+	}
+
 	if out := env.Daemon.LogText(); strings.Contains(out, token) {
 		t.Fatal("the daemon logged a wake token")
 	}
