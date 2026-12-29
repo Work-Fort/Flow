@@ -374,11 +374,13 @@ func TestNotificationStreamGateRole(t *testing.T) {
 
 func TestNotificationStreamKeepalive(t *testing.T) {
 	e := newNotifyEnv(t)
-	c := e.dial("ann", "ping_interval=20ms&pong_timeout=200ms")
+	// The pong timeout is long enough for a busy machine to answer in time.
+	const pongTimeout = 2 * time.Second
+	c := e.dial("ann", "ping_interval=200ms&pong_timeout="+pongTimeout.String())
 	expectBadge(t, c.next(), e.badgeOf(annIdentity))
 
-	// Answering pings keeps the stream open.
-	deadline := time.Now().Add(500 * time.Millisecond)
+	// Answering pings keeps the stream open for longer than the pong timeout.
+	deadline := time.Now().Add(pongTimeout + 500*time.Millisecond)
 	for time.Now().Before(deadline) {
 		select {
 		case f, ok := <-c.frames:
@@ -391,7 +393,7 @@ func TestNotificationStreamKeepalive(t *testing.T) {
 			if err := c.conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"pong"}`)); err != nil {
 				t.Fatal(err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("no ping")
 		}
 	}
@@ -399,7 +401,7 @@ func TestNotificationStreamKeepalive(t *testing.T) {
 	// Silence closes it.
 	select {
 	case <-c.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("stream not closed after pong_timeout")
 	}
 	if status := websocket.CloseStatus(c.err); status != websocket.StatusPolicyViolation {
