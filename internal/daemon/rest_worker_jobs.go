@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -226,7 +227,16 @@ func registerJobDetailRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &workerJobOutput{ContentType: "application/json", CacheControl: "no-store", Body: raw}, nil
+		var j nexusv1.Job
+		if err := wire.Unmarshal(raw, &j); err != nil {
+			return nil, mapDomainErr(fmt.Errorf("%w: Nexus's answer is not a job", domain.ErrRuntimeUnavailable))
+		}
+		out, err := newWorkerJobOutput(&j)
+		if err != nil {
+			return nil, err
+		}
+		out.CacheControl = "no-store"
+		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{
