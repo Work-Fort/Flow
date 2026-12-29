@@ -2537,7 +2537,7 @@ the log has the cause whenever a check changes state.
 
 The checks of dependencies run in the background every `--health-check-interval` (env `FLOW_HEALTH_CHECK_INTERVAL`,
 default `30s`), each with a 5 second limit. The loops are `schedules`, `rule-schedules`, `stale-sweep`, `github-events`,
-`github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention` and `oidc-refresh`. A loop
+`github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention`, `push-wakes` and `oidc-refresh`. A loop
 that is switched off (interval 0) counts as healthy. Event streams (the Wake Controller, Nexus worker events) have no
 ticks and are not covered.
 
