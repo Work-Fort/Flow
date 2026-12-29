@@ -83,7 +83,12 @@ func TestCommands_Discovery(t *testing.T) {
 		EntityPrefixes []string `json:"entity_prefixes"`
 		Icon           string   `json:"icon"`
 	}
-	if _, _, err := anon.GetJSON("/ui/health", &manifest); err != nil {
+	// 503 without the embedded UI, with the same body.
+	_, body, err := anon.GetJSON("/ui/health", nil)
+	if err == nil {
+		err = json.Unmarshal(body, &manifest)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if manifest.CommandsPath != "/v1/commands" || len(manifest.EntityPrefixes) != 4 || manifest.Icon == "" {

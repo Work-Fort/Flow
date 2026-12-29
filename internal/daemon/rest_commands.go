@@ -106,47 +106,55 @@ func registerCommandRoutes(api huma.API, store domain.Store, svc *workflow.Servi
 		return &commandOutput{ContentType: "application/json", CacheControl: "no-cache", Body: body}, nil
 	})
 
-	completions := func(id, path, summary, description string,
-		complete func(ctx context.Context, q string, limit int) ([]*commonv1.SlashCommandCompletion, error)) {
-		huma.Register(api, huma.Operation{
-			OperationID: id,
-			Method:      http.MethodGet,
-			Path:        path,
-			Summary:     summary,
-			Description: description + " What the caller may not read is left out. " +
-				"400 when q is longer than 256 bytes or limit is outside 1 to 15.",
-			Tags:      []string{"Commands"},
-			Responses: commandResponses("SlashCommandCompletionsResponse"),
-		}, func(ctx context.Context, input *CompletionsInput) (*commandOutput, error) {
-			if err := requireIdentity(ctx, authz); err != nil {
-				return nil, err
-			}
-			q, err := input.query()
-			if err != nil {
-				return nil, err
-			}
-			items, err := complete(ctx, q, input.Limit)
-			if err != nil {
-				return nil, mapDomainErr(err)
-			}
-			body, err := wire.Marshal(&commonv1.SlashCommandCompletionsResponse{Items: items})
-			if err != nil {
-				return nil, err
-			}
-			// The items depend on what the caller may read.
-			return &commandOutput{ContentType: "application/json", CacheControl: "no-store", Body: body}, nil
+	huma.Register(api, completionsOperation("complete-command-workitem", workItemCompletionsPath, "Complete the /workitem slash command",
+		"Work items as GET /v1/items ranks them for q, an exact ID first. A q that starts with wi_ matches only IDs."),
+		func(ctx context.Context, input *CompletionsInput) (*commandOutput, error) {
+			return answerCompletions(ctx, authz, input, func(q string) ([]*commonv1.SlashCommandCompletion, error) {
+				return completeWorkItems(ctx, newItemSearcher(store, svc, authz), q, input.Limit)
+			})
 		})
+
+	huma.Register(api, completionsOperation("complete-command-milestone", milestoneCompletionsPath, "Complete the /milestone slash command",
+		"Milestones whose ID, key or name matches q, an exact ID first. A q that starts with mst_ matches only IDs."),
+		func(ctx context.Context, input *CompletionsInput) (*commandOutput, error) {
+			return answerCompletions(ctx, authz, input, func(q string) ([]*commonv1.SlashCommandCompletion, error) {
+				return completeMilestones(ctx, store, newMilestoneReader(store, authz), q, input.Limit)
+			})
+		})
+}
+
+func completionsOperation(id, path, summary, description string) huma.Operation {
+	return huma.Operation{
+		OperationID: id,
+		Method:      http.MethodGet,
+		Path:        path,
+		Summary:     summary,
+		Description: description + " What the caller may not read is left out. " +
+			"400 when q is longer than 256 bytes or limit is outside 1 to 15.",
+		Tags:      []string{"Commands"},
+		Responses: commandResponses("SlashCommandCompletionsResponse"),
 	}
-	completions("complete-command-workitem", workItemCompletionsPath, "Complete the /workitem slash command",
-		"Work items as GET /v1/items ranks them for q, an exact ID first. A q that starts with wi_ matches only IDs.",
-		func(ctx context.Context, q string, limit int) ([]*commonv1.SlashCommandCompletion, error) {
-			return completeWorkItems(ctx, newItemSearcher(store, svc, authz), q, limit)
-		})
-	completions("complete-command-milestone", milestoneCompletionsPath, "Complete the /milestone slash command",
-		"Milestones whose ID, key or name matches q, an exact ID first. A q that starts with mst_ matches only IDs.",
-		func(ctx context.Context, q string, limit int) ([]*commonv1.SlashCommandCompletion, error) {
-			return completeMilestones(ctx, store, newMilestoneReader(store, authz), q, limit)
-		})
+}
+
+func answerCompletions(ctx context.Context, authz *AuthzService, input *CompletionsInput,
+	complete func(q string) ([]*commonv1.SlashCommandCompletion, error)) (*commandOutput, error) {
+	if err := requireIdentity(ctx, authz); err != nil {
+		return nil, err
+	}
+	q, err := input.query()
+	if err != nil {
+		return nil, err
+	}
+	items, err := complete(q)
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	body, err := wire.Marshal(&commonv1.SlashCommandCompletionsResponse{Items: items})
+	if err != nil {
+		return nil, err
+	}
+	// The items depend on what the caller may read.
+	return &commandOutput{ContentType: "application/json", CacheControl: "no-store", Body: body}, nil
 }
 
 func completeWorkItems(ctx context.Context, x *itemSearcher, q string, limit int) ([]*commonv1.SlashCommandCompletion, error) {
