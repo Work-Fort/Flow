@@ -4,6 +4,7 @@ package sqlite_test
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -21,10 +22,45 @@ func openSQLite(t *testing.T, path string) domain.Store {
 	return s
 }
 
+// migratedFile is the content of a freshly migrated database file, built on
+// first use: migrating takes seconds under -race.
+var migratedFile = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "flow-sqlite-template")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "flow.db")
+	s, err := sqlite.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// Closing the last connection moves the write-ahead log into the file.
+	if err := s.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+// openFileStore opens a fresh on-disk store, for tests that need one but do
+// not test the migrations.
+func openFileStore(t *testing.T) domain.Store {
+	t.Helper()
+	b, err := migratedFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "flow.db")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return openSQLite(t, path)
+}
+
 func TestLocalSeed(t *testing.T) {
 	storetest.RunLocalSeed(t, func(t *testing.T) domain.Store {
 		// On disk, so that concurrent imports use separate connections.
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }
 

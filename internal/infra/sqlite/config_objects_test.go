@@ -2,7 +2,6 @@
 package sqlite_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -11,18 +10,18 @@ import (
 
 func TestConfigObjects(t *testing.T) {
 	storetest.RunConfigObjects(t, func(t *testing.T) domain.Store {
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }
 
 func TestProtected(t *testing.T) {
 	storetest.RunProtected(t, func(t *testing.T) domain.Store {
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }
 
 func TestMaxWIP(t *testing.T) {
 	storetest.RunMaxWIP(t, func(t *testing.T) domain.Store {
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }

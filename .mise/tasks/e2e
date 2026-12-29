@@ -63,4 +63,6 @@ export FLOW_E2E_BACKEND="$BACKEND"
 
 # -p 1: every daemon start on Postgres resets the one shared database, so the
 # test packages must not run at the same time.
-exec go test -race -count=1 -p 1 "$@" ./...
+#
+# -timeout: the suite can pass Go's default 10m on a slow machine.
+exec go test -race -timeout 20m -count=1 -p 1 "$@" ./...

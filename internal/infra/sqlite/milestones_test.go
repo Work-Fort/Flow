@@ -13,7 +13,7 @@ import (
 func TestMilestones(t *testing.T) {
 	// On disk, so that concurrent writers use separate connections.
 	storetest.RunMilestones(t, func(t *testing.T) domain.Store {
-		return openSQLite(t, filepath.Join(t.TempDir(), "flow.db"))
+		return openFileStore(t)
 	})
 }
 
