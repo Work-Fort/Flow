@@ -13,6 +13,7 @@ import (
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -21,7 +22,14 @@ const (
 	uiLabel   = "Flow"
 	uiRoute   = "/flow"
 	uiDisplay = "nav"
+	// uiIcon is a symbolic key; a shell that doesn't know it shows its generic icon.
+	uiIcon = "workflow"
 )
+
+// refPrefixes are the prefixes of the IDs that POST /v1/refs resolves. The shell
+// asks Flow about every ID with one of them, so milestones (mst_), which that
+// route doesn't resolve, are not among them.
+var refPrefixes = []string{"wi_", "stp_", "trn_", "ins_"}
 
 // registerUIRoutes mounts /ui/health and the static file server at
 // /ui/* against fsys. fsys must be rooted at the Vite output dir
@@ -61,6 +69,10 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		Display: uiDisplay,
 		Version: &ver,
 		Status:  &status,
+
+		CommandsPath:   proto.String(commandsPath),
+		EntityPrefixes: refPrefixes,
+		Icon:           uiIcon,
 	}
 	if uiHash != "" {
 		m.UiHash = &uiHash

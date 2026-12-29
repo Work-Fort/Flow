@@ -2538,6 +2538,27 @@ more steps (`list` otherwise).
 cd web && pnpm install && pnpm test && pnpm typecheck && pnpm build
 ```
 
+### Discovery and slash commands
+
+`GET /ui/health` tells the shell which service owns what: `entity_prefixes` (the
+ID prefixes that `POST /v1/refs` resolves: `wi_`, `stp_`, `trn_`, `ins_`), a
+symbolic `icon` key (`workflow`) and `commands_path` (`/v1/commands`).
+
+`GET /v1/commands` answers a `workfort.common.v1.SlashCommandManifest`:
+
+| Command | Aliases | Completions |
+|---------|---------|-------------|
+| `/workitem <id or query>` | `/wi` | `GET /v1/commands/workitem/completions` |
+| `/milestone <id or name>` | `/ms`, `/mst` | `GET /v1/commands/milestone/completions` |
+
+The completions take `q` (at most 256 bytes of UTF-8) and `limit` (1 to 15,
+default 15; otherwise `400`), and answer a `SlashCommandCompletionsResponse`
+with only what the caller may read, as in `GET /v1/items` and
+`GET /v1/milestones`. An exact ID comes first, because the shell opens the first
+item when the user presses Enter without selecting one. For the same reason a
+`q` that starts with `wi_` or `mst_` matches only IDs, never an item that
+mentions one. Each `route` is relative to `/flow`.
+
 ## Quick start
 
 ### Prerequisites
