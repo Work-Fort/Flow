@@ -70,3 +70,47 @@ func TestHealth_UIHealthReturnsManifest(t *testing.T) {
 		t.Errorf("ui_hash len = %d (%q), want 16 when embedded UI is served", len(manifest.UIHash), manifest.UIHash)
 	}
 }
+
+// TestCommands_Discovery follows /ui/health to the slash commands and their
+// completions, which need a sign-in.
+func TestCommands_Discovery(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+
+	anon := harness.NewClientNoAuth(env.Daemon.BaseURL())
+	var manifest struct {
+		CommandsPath   string   `json:"commands_path"`
+		EntityPrefixes []string `json:"entity_prefixes"`
+		Icon           string   `json:"icon"`
+	}
+	// 503 without the embedded UI, with the same body.
+	_, body, err := anon.GetJSON("/ui/health", nil)
+	if err == nil {
+		err = json.Unmarshal(body, &manifest)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.CommandsPath != "/v1/commands" || len(manifest.EntityPrefixes) != 4 || manifest.Icon == "" {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-001", "tester", "Tester", "user"))
+	var commands struct {
+		Commands []struct {
+			Name                string `json:"name"`
+			CompletionsEndpoint string `json:"completions_endpoint"`
+		} `json:"commands"`
+	}
+	if status, body, err := c.GetJSON(manifest.CommandsPath, &commands); err != nil || status != http.StatusOK || len(commands.Commands) != 2 {
+		t.Fatalf("commands: status=%d body=%s err=%v", status, body, err)
+	}
+	for _, cmd := range commands.Commands {
+		path := cmd.CompletionsEndpoint + "?q=x&limit=5"
+		if status, body, err := c.GetJSON(path, nil); err != nil || status != http.StatusOK {
+			t.Errorf("%s: status=%d body=%s err=%v", path, status, body, err)
+		}
+		if status, _, err := anon.GetJSON(path, nil); err != nil || status != http.StatusUnauthorized {
+			t.Errorf("anonymous %s: status=%d err=%v, want 401", path, status, err)
+		}
+	}
+}
