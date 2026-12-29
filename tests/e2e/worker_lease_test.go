@@ -26,6 +26,73 @@ type workerAttemptLease struct {
 	LeaseExpiresAt  time.Time `json:"lease_expires_at"`
 }
 
+// Only the worker of an agent that Hive gives as active gets a lease. The others
+// run without one, so Hive finds none to issue certificates for.
+func TestWorkerLease_AgentAccessState(t *testing.T) {
+	for name, c := range map[string]struct {
+		state string
+		want  int
+	}{
+		"active":   {harness.AgentActive, http.StatusOK},
+		"disabled": {harness.AgentDisabled, http.StatusNotFound},
+		"absent":   {"", http.StatusNotFound}, // an older Hive
+	} {
+		t.Run(name, func(t *testing.T) {
+			nexus := newStatefulNexus("")
+			attempts := make(chan string, 8)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/vms" {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					if m := spawnAttemptRe.FindSubmatch(body); m != nil {
+						select {
+						case attempts <- string(m[1]):
+						default:
+						}
+					}
+				}
+				nexus.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			repo := harness.NewGitRepo(t, "app")
+			repo.Branch(t, "feat/w", true)
+			combine := httptest.NewServer(repo.Handler(t))
+			t.Cleanup(combine.Close)
+			env := harness.NewEnv(t,
+				harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL, "FLOW_BOOTSTRAP_ADMIN=kazw"),
+				harness.WithEnvExtraArgs("--combine-url", combine.URL))
+			t.Cleanup(func() { env.Cleanup(t) })
+			env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "app-dev", Username: "app-dev", AgentAccessState: c.state})
+			as := func(name string) *harness.Client {
+				return harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("id-"+name, name, name, nil))
+			}
+			dev, hive := as("dev"), as("service-hive")
+			expect(t, as("kazw"), http.StatusOK, "POST", "/v1/policy/import", map[string]any{"flow": []any{
+				map[string]any{"project": "*", "principals": []string{"dev"}, "capabilities": []string{"*"}},
+				map[string]any{"project": "*", "principals": []string{"service-hive"}, "capabilities": []string{"worker_lease:read"}},
+			}}, nil)
+			var inst, item struct {
+				ID string `json:"id"`
+			}
+			expect(t, dev, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+				"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "workers",
+				"integration_configs": []map[string]any{
+					{"adapter_type": "runtime", "config": map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": "app-dev"}},
+				},
+			}, &inst)
+			expect(t, dev, http.StatusCreated, "POST", "/v1/instances/"+inst.ID+"/items", map[string]any{
+				"title": "w", "fields": map[string]any{"combine_repo": "app", "combine_branch": "feat/w", "base_branch": "master"},
+			}, &item)
+			moveItem(t, dev, item.ID, "trn_df_start")
+			eventually(t, "a running worker", func() bool {
+				vms, _, _ := nexus.snapshot()
+				return vms["worker-"+strings.ReplaceAll(item.ID, "_", "-")] == "running"
+			})
+			expect(t, hive, c.want, "GET", "/v1/worker-attempts/"+<-attempts+"/lease", nil, nil)
+		})
+	}
+}
+
 // Hive can verify the lease of a running worker, also after Flow restarted, and
 // sees it end as soon as the item leaves the worker's step. The right to do so
 // gives nothing else, and no other right gives it.
@@ -63,7 +130,7 @@ func TestWorkerLease(t *testing.T) {
 		harness.WithEnvExtraArgs("--combine-url", combine.URL, "--nexus-teardown-reconcile-interval", "100ms"))
 	t.Cleanup(func() { env.Cleanup(t) })
 	t.Cleanup(letStop) // before the daemon stops
-	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "app-dev", Username: "app-dev", Enabled: true})
+	env.Hive.SetPrincipals(harness.HivePrincipal{Kind: "agent", Principal: "app-dev", Username: "app-dev", AgentAccessState: harness.AgentActive})
 	as := func(name string) *harness.Client {
 		return harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWTWithGroups("id-"+name, name, name, nil))
 	}

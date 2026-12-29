@@ -35,7 +35,7 @@ func TestMemoryReview(t *testing.T) {
 	t.Cleanup(allot.Close)
 	hive := harness.NewFakeHive()
 	agent := func(name string, lead bool) harness.HivePrincipal {
-		return harness.HivePrincipal{Kind: "agent", Principal: name, Username: name, IsLead: lead}
+		return harness.HivePrincipal{Kind: "agent", Principal: name, Username: name, IsLead: lead, AgentAccessState: harness.AgentActive}
 	}
 	aLead, aDev, bLead, bDev := agent("a-lead", true), agent("a-dev", false), agent("b-lead", true), agent("b-dev", false)
 	old, gone := agent("a-old", false), agent("a-gone", false) // no memory; no principal

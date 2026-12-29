@@ -117,8 +117,8 @@ func TestAgentActsThroughCombine(t *testing.T) {
 		harness.WithEnvMTLS(harness.MTLSOpts{CertFile: srvCert, KeyFile: srvKey, ClientCAFile: caPath, SANSuffix: suffix}))
 	t.Cleanup(func() { env.Cleanup(t) })
 	// Somebody's login is spelled like the ID of the agent lead-2.
-	lead1 := harness.HivePrincipal{Kind: "agent", Principal: "lead-1", Username: "lead"}
-	lead2 := harness.HivePrincipal{Kind: "agent", Principal: "lead-2"}
+	lead1 := harness.HivePrincipal{Kind: "agent", Principal: "lead-1", Username: "lead", AgentAccessState: harness.AgentActive}
+	lead2 := harness.HivePrincipal{Kind: "agent", Principal: "lead-2", AgentAccessState: harness.AgentActive}
 	person2 := harness.HivePrincipal{Kind: "user", Principal: "usr-2", Username: "lead-2"}
 	env.Hive.SetPrincipals(lead1, lead2, person2)
 

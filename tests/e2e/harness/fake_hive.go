@@ -135,13 +135,21 @@ func (h *FakeHive) SetModelIssues(code int, issues []map[string]any) {
 	h.modelIssues = map[string]any{"issues": append([]map[string]any{}, issues...)}
 }
 
+// The states of HivePrincipal.AgentAccessState.
+const (
+	AgentActive   = "AGENT_ACCESS_STATE_ACTIVE"
+	AgentDisabled = "AGENT_ACCESS_STATE_DISABLED"
+)
+
 // HivePrincipal is an entry of GET /v1/directory/principals.
 type HivePrincipal struct {
 	Kind      string `json:"kind"`
 	Principal string `json:"principal"`
 	Username  string `json:"username"`
 	IsLead    bool   `json:"is_lead"`
-	Enabled   bool   `json:"enabled,omitempty"`
+	// AgentAccessState is AgentActive, AgentDisabled or, as from an older Hive,
+	// empty. People have none.
+	AgentAccessState string `json:"agent_access_state,omitempty"`
 }
 
 // HiveTeam is an entry of GET /v1/directory/teams.

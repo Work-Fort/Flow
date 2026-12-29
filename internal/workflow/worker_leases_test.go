@@ -4,11 +4,16 @@ package workflow
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/hive"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
 type agentDirectory []domain.Principal
@@ -146,6 +151,41 @@ func TestWorkerLease_FailedStart(t *testing.T) {
 			t.Errorf("lease = %+v, want an inactive one", l)
 		}
 	})
+}
+
+// Only an agent that Hive's directory gives as active gets a lease.
+func TestWorkerLease_AgentAccessState(t *testing.T) {
+	for name, c := range map[string]struct {
+		state string
+		lease bool
+	}{
+		"active":      {`,"agent_access_state":"AGENT_ACCESS_STATE_ACTIVE"`, true},
+		"disabled":    {`,"agent_access_state":"AGENT_ACCESS_STATE_DISABLED"`, false},
+		"unspecified": {`,"agent_access_state":"AGENT_ACCESS_STATE_UNSPECIFIED"`, false},
+		"absent":      {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothStores(t, func(t *testing.T, store domain.Store) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, `{"principals":[{"kind":"agent","principal":"ag-dev","username":"flow-dev"`+c.state+`}]}`)
+				}))
+				t.Cleanup(srv.Close)
+				dir, err := hive.NewDirectory(svcclient.Config{BaseURL: srv.URL, Token: "tok"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := leaseFixture(t, store)
+				f.svc.WithPrincipals(dir)
+				f.transition(t, "trn_df_start")
+				if len(f.l.spawns) != 1 {
+					t.Fatalf("spawns = %d, want 1", len(f.l.spawns))
+				}
+				if l := f.lease(t); (l != nil) != c.lease {
+					t.Errorf("lease = %+v, want one: %v", l, c.lease)
+				}
+			})
+		})
+	}
 }
 
 // Without everything a lease binds there is none, and the worker still starts.

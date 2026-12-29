@@ -112,6 +112,13 @@ func (d *Directory) warnStale(err error) {
 	log.Warn("hive principal directory unavailable, using the last copy", "age", d.now().Sub(d.fetchedAt).Round(time.Second), "err", err)
 }
 
+// principalEnabled reports whether a principal may act. An agent needs an explicit
+// active state: a disabled, missing or unknown one denies. Hive gives no such
+// state for people.
+func principalEnabled(e *hivev1.DirectoryPrincipal) bool {
+	return e.GetKind() != "agent" || e.GetAgentAccessState() == hivev1.AgentAccessState_AGENT_ACCESS_STATE_ACTIVE
+}
+
 // decodeDirectory reads workfort.hive.v1.PrincipalDirectory, or a bare list of
 // its principals.
 func decodeDirectory(body []byte) ([]domain.Principal, string, error) {
@@ -131,7 +138,7 @@ func decodeDirectory(body []byte) ([]domain.Principal, string, error) {
 		out = append(out, domain.Principal{
 			Kind: e.GetKind(), Principal: e.GetPrincipal(), Username: e.GetUsername(), DisplayName: e.GetDisplayName(),
 			Teams: append([]string{}, e.GetTeams()...), TeamID: e.GetTeamId(), IsLead: e.GetIsLead(),
-			Enabled: true, // the directory has no such field
+			Enabled: principalEnabled(e),
 		})
 	}
 	return out, etag, nil
