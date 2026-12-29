@@ -27,7 +27,6 @@ function routes(opts: { bot?: boolean; patchStatus?: number } = {}) {
     if (path === '/v1/projects/prj_1/bot' || path === '/v1/projects/prj_1/bot/rotate-key') {
       return { body: { bot, plaintext_api_key: 'one-time-key' } };
     }
-    if (path === '/v1/vocabularies') return { body: [] };
     if (path === '/v1/instances') return { body: [instance] };
     if (path === '/v1/instances/ins_1') return { body: instance };
     if (path === '/v1/instances/ins_1/items') return { status: c.method === 'POST' ? 201 : 200, body: c.method === 'POST' ? item : [item] };
@@ -145,27 +144,6 @@ describe('busy flag: work item detail', () => {
 });
 
 describe('busy flag: dialogs', () => {
-  it('covers project create: cancel, dismiss and submit', async () => {
-    routes();
-    await open('/flow/projects');
-    click(buttons('New Project')[0]);
-    expect(isBusy()).toBe(true);
-    click(inDialog('Create Project', 'Cancel'));
-    expect(isBusy()).toBe(false);
-
-    click(buttons('New Project')[0]);
-    dialog('Create Project').dispatchEvent(new CustomEvent('void-close'));
-    flush();
-    expect(isBusy()).toBe(false);
-
-    click(buttons('New Project')[0]);
-    input(dialog('Create Project').querySelector('void-input') as never, 'P');
-    click(inDialog('Create Project', 'Create'));
-    expect(isBusy()).toBe(true);
-    await tick();
-    expect(isBusy()).toBe(false);
-  });
-
   it('covers quick-create', async () => {
     routes();
     await open('/flow/work-items?view=board');

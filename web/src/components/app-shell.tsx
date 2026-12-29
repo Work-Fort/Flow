@@ -13,8 +13,7 @@ import {
 } from '../lib/deeplink';
 import { createResource } from '../lib/resource';
 import { badgeCount, searchAPI, type SearchEntry } from '../stores/search';
-import { createProjectsStore, type Project } from '../stores/projects';
-import { createVocabulariesStore } from '../stores/vocabularies';
+import type { Project } from '../stores/projects';
 import type { WorkItem } from '../stores/work-items';
 import type { Instance } from '../stores/instances';
 import { ActionQueue, type QueueNavigation } from './action-queue';
@@ -22,9 +21,9 @@ import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
 import { BoardsView } from './boards-view';
 import { MilestonesView, type MilestoneScope } from './milestones-view';
-import { ProjectCreateDialog } from './project-create-dialog';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
+import { ProjectWizard } from './project-wizard';
 import { SettingsView } from './settings-view';
 import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
@@ -73,10 +72,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     openWorkItem(id, item);
     syncUrl('push');
   }
-  const [createOpen, setCreateOpen] = createSignal(false);
-
-  const { reload: reloadProjects, createProject } = createProjectsStore();
-  const { vocabularies } = createVocabulariesStore();
+  // The project wizard, and the setup it shows once one runs.
+  const [wizard, setWizard] = createSignal<{ runId?: string } | null>(null);
 
   const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
   const itemHref = (wi: Pick<WorkItem, 'id'>) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
@@ -93,7 +90,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       case 'inbox':
         return { screen: s, filters: queueFilters(), drawerItemId: drawerItemId() ?? undefined };
       case 'projects':
-        return { screen: s, projectId };
+        return wizard() ? { screen: s, newProject: true, runId: wizard()!.runId } : { screen: s, projectId };
       case 'work-items': {
         const workItemId = selectedWorkItemId() ?? undefined;
         if (workItemId) return { screen: s, projectId, workItemId };
@@ -193,6 +190,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       openWorkItem(target.workItemId ?? null);
     } else if (target.screen === 'projects') {
       openWorkItem(null);
+      setWizard(target.newProject ? { runId: target.runId } : null);
+      if (target.newProject) return;
     }
     if (target.screen === 'agents' || target.screen === 'settings') return;
     if (!target.projectId) {
@@ -312,6 +311,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                     setQueueFilters(p ? { project_id: p } : {});
                     setDrawerItemId(null);
                   }
+                  if (n.screen === 'projects') setWizard(null);
                   if (n.screen === 'boards') setBoardQuery('');
                   if (n.screen === 'milestones') resetMilestones();
                   syncUrl('push');
@@ -335,7 +335,19 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           </void-banner>
         </Show>
 
-        <Show when={screen() === 'projects'}>
+        <Show when={screen() === 'projects' && wizard()}>
+          {(w) => (
+            <ProjectWizard
+              fort={props.fort}
+              runId={w().runId}
+              onRun={(runId) => { setWizard({ runId }); syncUrl('replace'); }}
+              onBack={() => { setWizard(null); setSelectedProject(null); syncUrl('push'); }}
+              onOpenBoard={openBoard}
+            />
+          )}
+        </Show>
+
+        <Show when={screen() === 'projects' && !wizard()}>
           <Show
             when={selectedProject()}
             fallback={
@@ -343,19 +355,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 <void-page-head>
                   <h1>Projects</h1>
                   <void-actions>
-                    <void-button variant="filled" onClick={() => setCreateOpen(true)}>New Project</void-button>
+                    <void-button variant="filled" onClick={() => { setWizard({}); syncUrl('push'); }}>New project</void-button>
                   </void-actions>
                 </void-page-head>
                 <ProjectList onSelect={(p) => { setSelectedProject(p); syncUrl('push'); }} />
-                <ProjectCreateDialog
-                  open={createOpen()}
-                  vocabularies={vocabularies() ?? []}
-                  onSubmit={async (body) => {
-                    await createProject(body);
-                    setCreateOpen(false);
-                  }}
-                  onClose={() => setCreateOpen(false)}
-                />
               </>
             }
           >
@@ -363,8 +366,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               project={selectedProject()!}
               onBack={() => { setSelectedProject(null); syncUrl('push'); }}
               backHref={`${base()}/projects`}
-              onUpdated={(p) => { setSelectedProject(p); reloadProjects(); }}
-              onDeleted={() => { setSelectedProject(null); reloadProjects(); syncUrl('replace'); }}
+              onUpdated={(p) => setSelectedProject(p)}
+              onDeleted={() => { setSelectedProject(null); syncUrl('replace'); }}
             />
           </Show>
         </Show>

@@ -15,11 +15,15 @@ vi.mock('../../src/client', () => ({
     },
   },
 }));
-vi.mock('../../src/stores/projects', () => ({
-  createProjectsStore: () => ({ projects: () => [], reload: () => {}, createProject: async () => {} }),
+vi.mock('../../src/components/project-wizard', () => ({
+  ProjectWizard: (p: { fort?: string; runId?: string; onRun: (id: string) => void; onBack: () => void; onOpenBoard: (id: string) => void }) => (
+    <div data-view="wizard" data-fort={p.fort ?? ''} data-run={p.runId ?? ''}>
+      <button data-action="run" onClick={() => p.onRun('run_1')} />
+      <button data-action="back" onClick={() => p.onBack()} />
+      <button data-action="board" onClick={() => p.onOpenBoard('ins_9')} />
+    </div>
+  ),
 }));
-vi.mock('../../src/stores/vocabularies', () => ({ createVocabulariesStore: () => ({ vocabularies: () => [] }) }));
-vi.mock('../../src/components/project-create-dialog', () => ({ ProjectCreateDialog: () => null }));
 vi.mock('../../src/components/agent-pool-view', () => ({ AgentPoolView: () => <div data-view="agents" /> }));
 vi.mock('../../src/components/audit-log-view', () => ({
   AuditLogView: (p: { project: { id: string } | null }) => <div data-view="audit" data-project={p.project?.id ?? ''} />,
@@ -205,6 +209,35 @@ describe('AppShell route sync', () => {
     act(el, 'delete');
     expect(url()).toBe('/flow/projects');
     expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the project wizard from the list, keeps its run in the URL and returns', async () => {
+    const el = mount('/forts/main/flow/projects', { route: '/forts/main/flow/projects', fort: 'main' });
+    await tick();
+    click(Array.from(el.querySelectorAll('void-button')).find((b) => b.textContent === 'New project'));
+    expect(url()).toBe('/forts/main/flow/projects/new');
+    expect(view(el).getAttribute('data-view')).toBe('wizard');
+    expect(view(el).getAttribute('data-fort')).toBe('main');
+    act(el, 'run');
+    expect(url()).toBe('/forts/main/flow/projects/new?run=run_1');
+    expect(view(el).getAttribute('data-run')).toBe('run_1');
+    act(el, 'back');
+    expect(url()).toBe('/forts/main/flow/projects');
+    expect(view(el).getAttribute('data-view')).toBe('project-list');
+    await back();
+    expect(view(el).getAttribute('data-run')).toBe('run_1');
+    act(el, 'board');
+    expect(url()).toBe('/forts/main/flow/work-items?view=board&instance_id=ins_9');
+  });
+
+  it('restores the project wizard from a deep link, and the nav leaves it', async () => {
+    const el = mount('/flow/projects/new?run=run_4', { route: '/flow/projects/new?run=run_4' });
+    await tick();
+    expect(view(el).getAttribute('data-run')).toBe('run_4');
+    expect(push).not.toHaveBeenCalled();
+    nav(el, 'projects');
+    expect(view(el).getAttribute('data-view')).toBe('project-list');
+    expect(url()).toBe('/flow/projects');
   });
 
   it('syncs work item open/back and replaces on instance switch', async () => {
