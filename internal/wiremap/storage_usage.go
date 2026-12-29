@@ -18,7 +18,7 @@ type StorageTotals struct {
 type StorageUsage struct {
 	Service string
 	AsOf    time.Time
-	// Complete is whether every size that the answer is made from is known.
+	// Complete is whether the answer has every count, of all it should cover.
 	Complete bool
 	// Totals is nil when the caller may not read them.
 	Totals           *StorageTotals

@@ -25,8 +25,7 @@ const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 const storedAttachmentsSQL = `SELECT storage_key, COALESCE(w.instance_id, ''),
 	CASE WHEN size_bytes > 0 OR (size_bytes = 0 AND sha256 = '` + emptySHA256 + `') THEN size_bytes END,
 	CASE WHEN ` + AttachmentUnused + ` THEN 1 ELSE 0 END
-	FROM work_item_attachments LEFT JOIN work_items w ON w.id = work_item_attachments.work_item_id
-	WHERE source <> '` + domain.AttachmentSourceNexus + `'`
+	FROM work_item_attachments LEFT JOIN work_items w ON w.id = work_item_attachments.work_item_id`
 
 // ListStoredAttachments implements domain.StorageUsageStore for both backends.
 func ListStoredAttachments(ctx context.Context, db *sql.DB) ([]domain.StoredAttachment, error) {

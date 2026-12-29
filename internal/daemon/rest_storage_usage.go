@@ -41,17 +41,21 @@ type storageUsage struct {
 	store domain.Store
 	authz *AuthzService
 	key   []byte
-	now   func() time.Time
+	// auditArchive is whether Flow also writes audit archives, which it doesn't
+	// measure.
+	auditArchive bool
+	now          func() time.Time
 }
 
 // registerStorageUsageRoutes adds the route. key signs page tokens; without
-// one, tokens last until Flow restarts.
-func registerStorageUsageRoutes(mux *http.ServeMux, store domain.Store, authz *AuthzService, key []byte) {
+// one, tokens last until Flow restarts. auditArchive is whether Flow also writes
+// audit archives.
+func registerStorageUsageRoutes(mux *http.ServeMux, store domain.Store, authz *AuthzService, key []byte, auditArchive bool) {
 	if len(key) == 0 {
 		key = make([]byte, sha256.Size)
 		_, _ = rand.Read(key) // never fails
 	}
-	s := &storageUsage{store: store, authz: authz, key: key, now: time.Now}
+	s := &storageUsage{store: store, authz: authz, key: key, auditArchive: auditArchive, now: time.Now}
 	mux.HandleFunc("GET /v1/storage/usage", s.get)
 }
 
@@ -125,10 +129,11 @@ func (s *storageUsage) usage(ctx context.Context, req *commonv1.GetStorageUsageR
 		live, complete := all.LiveBytes()
 		out.Totals = &wiremap.StorageTotals{LiveBytes: live}
 		if live != nil {
-			n := all.ReclaimableBytes(all)
-			out.Totals.ReclaimableBytes = &n
+			out.Totals.ReclaimableBytes = all.ReclaimableBytes(all)
 		}
-		out.Complete = complete
+		// The totals are of all that Flow stores, so they lack the archives. Only
+		// who reads the totals learns of that.
+		out.Complete = complete && !s.auditArchive
 	}
 
 	byInstance := map[string][]domain.StoredAttachment{}
@@ -144,8 +149,7 @@ func (s *storageUsage) usage(ctx context.Context, req *commonv1.GetStorageUsageR
 		b := domain.StorageBucket{Kind: kind, ID: id, Name: name}
 		b.LiveBytes, _ = objects.LiveBytes()
 		if fortWide && b.LiveBytes != nil && s.authz.Authorize(ctx, policy.CapWorkItemTransition, target) == nil {
-			n := objects.ReclaimableBytes(all)
-			b.ReclaimableBytes = &n
+			b.ReclaimableBytes = objects.ReclaimableBytes(all)
 		}
 		buckets = append(buckets, b)
 	}

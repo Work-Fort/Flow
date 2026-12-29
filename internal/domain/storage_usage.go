@@ -4,6 +4,7 @@ package domain
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 )
 
@@ -27,9 +28,9 @@ type StoredAttachment struct {
 
 // StorageUsageStore reads what Flow stores.
 type StorageUsageStore interface {
-	// ListStoredAttachments returns the attachments whose storage Flow owns, as
-	// they were at one moment. Artifacts of Nexus jobs are left out: Nexus
-	// reports them.
+	// ListStoredAttachments returns the attachments in Flow's media store, as
+	// they were at one moment. Copies of Nexus artifacts are among them; the
+	// artifacts that only Nexus has are not.
 	ListStoredAttachments(ctx context.Context) ([]StoredAttachment, error)
 }
 
@@ -80,14 +81,27 @@ func objectSize(refs []StoredAttachment) *int64 {
 	return size
 }
 
+// addBytes returns a+b, or false when an int64 can't hold it. Neither is
+// negative.
+func addBytes(a, b int64) (int64, bool) {
+	if a > math.MaxInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
 // LiveBytes adds up the known sizes, each object once. The sum is nil when
-// there are objects but no size is known. complete is whether all are known.
+// there are objects but no size is known, or when an int64 can't hold it.
+// complete is whether the sum is there and has every size.
 func (o StoredObjects) LiveBytes() (sum *int64, complete bool) {
 	var total int64
 	known := 0
 	for _, refs := range o {
 		if size := objectSize(refs); size != nil {
-			total += *size
+			var ok bool
+			if total, ok = addBytes(total, *size); !ok {
+				return nil, false
+			}
 			known++
 		}
 	}
@@ -99,8 +113,9 @@ func (o StoredObjects) LiveBytes() (sum *int64, complete bool) {
 
 // ReclaimableBytes adds up the known sizes of the objects of o that nothing
 // would refer to once every deletable attachment in o is deleted. all has every
-// reference there is, those outside of o included.
-func (o StoredObjects) ReclaimableBytes(all StoredObjects) int64 {
+// reference there is, those outside of o included. The sum is nil when an int64
+// can't hold it.
+func (o StoredObjects) ReclaimableBytes(all StoredObjects) *int64 {
 	var total int64
 	for key, refs := range o {
 		size := objectSize(refs)
@@ -108,7 +123,10 @@ func (o StoredObjects) ReclaimableBytes(all StoredObjects) int64 {
 			slices.ContainsFunc(refs, func(r StoredAttachment) bool { return !r.Deletable }) {
 			continue
 		}
-		total += *size
+		var ok bool
+		if total, ok = addBytes(total, *size); !ok {
+			return nil
+		}
 	}
-	return total
+	return &total
 }

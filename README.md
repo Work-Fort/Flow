@@ -2672,8 +2672,9 @@ service that stores objects, and answers with a `workfort.common.v1.StorageUsage
 }
 ```
 
-- It counts work item attachments: uploads and copies of Sharkfin attachments. Attachments with source `nexus` are left out,
-  because Nexus reports the storage of job artifacts, although Flow keeps a copy of those attached to an item.
+- It counts the work item attachments in Flow's media store: uploads, and copies of Sharkfin attachments and Nexus artifacts.
+  A copy is Flow's own file, which stays when the original is deleted. Artifacts that weren't copied to an item are only in
+  Nexus, which reports them.
 - `buckets` are projects and instances (`kind` `project` or `instance`, chosen with `?bucket_kind=`), the largest first.
   They overlap, so don't add them up. Both they and `visible_live_bytes` have only what the caller may read with
   `work_item:read`. Someone who may read only some instances of a project gets those, not the project.
@@ -2681,7 +2682,10 @@ service that stores objects, and answers with a `workfort.common.v1.StorageUsage
 - `estimated_reclaimable_bytes` is what deleting every attachment that no gate subject names would free. In a bucket it
   needs `work_item:transition` there and `policy:super_admin`; without both it is always left out.
 - An absent count is unknown, never 0. If Flow doesn't know the size of an attachment, the answer is `incomplete` and has the
-  sum of the known ones. `pending_gc_bytes` and `locked_backup_bytes` are always absent: Flow doesn't record them.
+  sum of the known ones. A sum too large for a signed 64-bit number is left out, also as `incomplete`.
+- Audit archives (`--audit-sink-file`, `--audit-s3-bucket`) aren't measured. While one is configured, an answer with
+  `fort_totals` is always `incomplete`, and its totals have only the attachments.
+- `pending_gc_bytes` and `locked_backup_bytes` are always absent: Flow doesn't record them.
 - `page_size` is 50 by default and at most 200. A `page_token` works for an hour, and only for the same caller and
   `bucket_kind`; otherwise it gets 400.
 

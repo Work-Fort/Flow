@@ -555,6 +555,7 @@ func run() error {
 		WebhookBaseURL:          webhookBaseURL,
 		Health:                  health,
 		Store:                   activeStore,
+		AuditArchive:            auditSink != nil,
 		Metrics:                 recorder,
 		Loops:                   loops,
 		BotKeysDir:              botKeysDir,

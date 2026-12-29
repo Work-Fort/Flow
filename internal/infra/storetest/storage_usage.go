@@ -50,7 +50,7 @@ func RunStorageUsage(t *testing.T, open func(t *testing.T) domain.Store) {
 	attach("unsized-old", "wi_2", domain.AttachmentSourceUpload, "", 0)
 	attach("negative", "wi_2", domain.AttachmentSourceUpload, other, -1)
 	attach("orphan", "wi_gone", domain.AttachmentSourceUpload, other, 5)
-	attach("artifact", "wi_1", domain.AttachmentSourceNexus, other, 1000) // Nexus owns it
+	attach("artifact", "wi_1", domain.AttachmentSourceNexus, other, 1000) // a copy, which outlives the one in Nexus
 	e.must(e.move("wi_1", "stored"))
 
 	known := func(n int64) *int64 { return &n }
@@ -64,6 +64,7 @@ func RunStorageUsage(t *testing.T, open func(t *testing.T) domain.Store) {
 		"unsized-old": {InstanceID: "ins_g", Deletable: true},
 		"negative":    {InstanceID: "ins_g", Deletable: true},
 		"orphan":      {SizeBytes: known(5), Deletable: true},
+		"artifact":    {InstanceID: "ins_g", SizeBytes: known(1000), Deletable: true},
 	}
 	got := list()
 	if len(got) != len(want) {

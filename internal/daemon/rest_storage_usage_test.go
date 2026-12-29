@@ -4,6 +4,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -82,11 +83,11 @@ func (e *storageEnv) attach(id, instance, key, source string, size int64) {
 
 func (e *storageEnv) seed() {
 	e.Helper()
-	e.attach("a1", "ins_a1", "a1", domain.AttachmentSourceUpload, 100)
+	e.attach("a1", "ins_a1", "a1", domain.AttachmentSourceUpload, 60)
 	e.attach("a2", "ins_a2", "a2", domain.AttachmentSourceSharkfin, 30)
 	e.attach("b", "ins_b", "b", domain.AttachmentSourceUpload, 500)
 	e.attach("none", "ins_none", "none", domain.AttachmentSourceUpload, 7)
-	e.attach("nexus", "ins_a1", "nexus", domain.AttachmentSourceNexus, 100000)
+	e.attach("nexus", "ins_a1", "nexus", domain.AttachmentSourceNexus, 40)
 }
 
 func (e *storageEnv) request(who, query string) *httptest.ResponseRecorder {
@@ -224,6 +225,57 @@ func TestStorageUsageIncomplete(t *testing.T) {
 	})
 }
 
+// A sum that an int64 can't hold is left out, not wrapped, and those who can't
+// read all of it don't learn of it.
+func TestStorageUsageOverflow(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		e := newStorageEnv(t, store, NewAuthzService(store, mustPolicy(t, storageTestPolicy)))
+		e.attach("max", "ins_a1", "max", domain.AttachmentSourceUpload, math.MaxInt64)
+		const most = "9223372036854775807"
+		if u := e.get("admin", ""); u.GetIncomplete() || totals(u) != most+"/"+most {
+			t.Errorf("largest sum: %v", u)
+		}
+		e.attach("one", "ins_a2", "one", domain.AttachmentSourceUpload, 1)
+		u := e.get("admin", "")
+		if !u.GetIncomplete() || u.GetIncompleteReason() != commonv1.StorageIncompleteReason_STORAGE_INCOMPLETE_REASON_NOT_MEASURED ||
+			totals(u) != "?/?" || u.VisibleLiveBytes != nil || rows(u) != "ins_a1="+most+"/"+most+" ins_a2=1/1 prj_alpha=?/?" {
+			t.Errorf("admin: %v", u)
+		}
+		if u := e.get("member", ""); !u.GetIncomplete() || u.VisibleLiveBytes != nil || rows(u) != "ins_a1="+most+"/? ins_a2=1/? prj_alpha=?/?" {
+			t.Errorf("member: %v", u)
+		}
+		if u := e.get("tester", ""); u.GetIncomplete() || rows(u) != "ins_a2=1/?" {
+			t.Errorf("tester: %v", u)
+		}
+	})
+}
+
+// Audit archives aren't measured, so the totals lack them. Whoever can't read
+// the totals gets the same answer as without archives.
+func TestStorageUsageAuditArchive(t *testing.T) {
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	authz := NewAuthzService(store, mustPolicy(t, storageTestPolicy))
+	e := newStorageEnv(t, store, authz)
+	e.seed()
+	e.mux = http.NewServeMux()
+	registerStorageUsageRoutes(e.mux, store, authz, nil, true)
+	for _, who := range []string{"admin", "billing", "auditor"} {
+		u := e.get(who, "")
+		if !u.GetIncomplete() || u.GetIncompleteReason() != commonv1.StorageIncompleteReason_STORAGE_INCOMPLETE_REASON_NOT_MEASURED || totals(u) != "637/637" {
+			t.Errorf("%s: %v", who, u)
+		}
+	}
+	for _, who := range []string{"reader", "member", "guest"} {
+		if u := e.get(who, ""); u.GetIncomplete() || totals(u) != "withheld" {
+			t.Errorf("%s: %v", who, u)
+		}
+	}
+}
+
 // Only a caller with rights over all of Flow learns that a hidden project
 // refers to the same object. Everyone else gets the same answer either way.
 func TestStorageUsageHiddenReference(t *testing.T) {
@@ -247,7 +299,7 @@ func TestStorageUsageHiddenReference(t *testing.T) {
 		if u := e.get("operator", ""); rows(u) != "prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30" {
 			t.Errorf("operator before: %s", rows(u))
 		}
-		e.attach("shared", "ins_b", "a1", domain.AttachmentSourceUpload, 100)
+		e.attach("shared", "ins_b", "a1", domain.AttachmentSourceUpload, 60)
 		after := answers()
 		for _, who := range []string{"member", "maintainer", "tester", "guest"} {
 			if before[who] != after[who] || strings.Contains(after[who], "reclaimable") {
@@ -255,7 +307,7 @@ func TestStorageUsageHiddenReference(t *testing.T) {
 			}
 		}
 		// The object counts once in the totals and isn't freed by one project.
-		if u := e.get("operator", ""); totals(u) != "637/637" || itoa(u.VisibleLiveBytes) != "130" || rows(u) != "prj_alpha=130/30 ins_a1=100/0 ins_a2=30/30" {
+		if u := e.get("operator", ""); totals(u) != "637/637" || itoa(u.VisibleLiveBytes) != "130" || rows(u) != "prj_alpha=130/70 ins_a1=100/40 ins_a2=30/30" {
 			t.Errorf("operator after: %s %s", totals(u), rows(u))
 		}
 		if u := e.get("admin", ""); itoa(u.VisibleLiveBytes) != "637" {
