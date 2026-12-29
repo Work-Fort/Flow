@@ -5,7 +5,7 @@ description: Run Nexus jobs (builds, renders, other batch work) as Flow work ite
 
 # Nexus Jobs as Work Items
 
-A work item can run a Nexus job: Flow submits the job when the item takes a transition, the item waits while the job runs, and Flow moves it on when the job ends. Artifacts and the result are posted to chat. The example below renders voice takes from a script with a Nexus build profile; change the names to yours. To build a web app and release it after an approval, see `flow skills show flow-web-bundles`.
+A work item can run a Nexus job: Flow submits the job when the item takes a transition, the item waits while the job runs, and Flow moves it on when the job ends. The result is posted to chat, with the artifacts you choose. The example below renders voice takes from a script with a Nexus build profile; change the names to yours. To build a web app and release it after an approval, see `flow skills show flow-web-bundles`.
 
 ## Plain job run or worker item?
 
@@ -26,7 +26,9 @@ A work item can run a Nexus job: Flow submits the job when the item takes a tran
 | create, change, move or sync items (run jobs) | `work_item:write` on the instance's project |
 | read the template, instance, items | `template:read`, `instance:read`, `work_item:read` |
 
-You need no Nexus account: Flow submits the job with its own.
+You need no Nexus account to run jobs: Flow submits them with its own. To read a job's error, log and artifacts you need access to the job in Nexus.
+
+The instance's project must belong to a Hive project that Flow knows; otherwise its jobs are refused. Flow sets the job's `hive_project_id` itself, so don't put it in a config.
 
 ## 1. The template
 
@@ -113,7 +115,7 @@ flow instances create --template nexus-build --team <team-id> --project <project
 - `nexus_url`: the Nexus for the instance's hooks that name none. Saving one that the daemon lists only for other projects is refused with 403.
 - `job`: the Nexus job document. A hook's own `job` replaces it key by key at the top level, so a hook with a `build` replaces the whole `build`. Flow sets `id` to `flow-<item-id>-<n>` (`n` counts the item's jobs) and the labels `flow.item` and `flow.instance`.
 - `job.build`: `profile` (the Nexus build profile), `repo` and `ref` (what to check out; a build that a release gate approves needs a full commit SHA here, such as `{{field.published_commit}}`, not a branch), `params` (the profile's parameters) and `timeout_min`.
-- `artifacts`: which of the job's files are attached to the chat message. Files that are not attached are listed with size and sha256.
+- `artifacts`: which of the job's files are attached to the chat message, where everybody in the channel can read them. Without it, none are. Of files that are not attached, the message gives only the number.
   - `attach`: globs. One with a `/` matches the full name, others the base name.
   - `allow_types`: media types, `application/pdf` or `image/*`.
   - `include_defaults`: also attach text, images, JSON and PDF. Default: true only without `attach` and `allow_types`.
@@ -172,19 +174,21 @@ flow items get <item-id> --json
 |---|---|
 | `nexus_job_id` | the latest job, `flow-<item-id>-<n>` |
 | `nexus_job_state` | `submitting`, then Nexus's states (`pending`, `running`, `collecting`, ...), at the end `done`, `failed` or `cancelled`. `submit_failed`: see below. `waiting_for_device`: the job's remote device is in use, and Flow tries again by itself |
-| `nexus_job_error` | why it failed |
-| `nexus_job_url` | the job's page in Nexus, if known |
-| `nexus_job_owner` | who owns the upload of a job with an `output_sink`, `user:<subject>` or `agent:<id>` |
-| `nexus_artifacts` | the files: `name`, `bytes`, `sha256` |
 | `last_hook_error` | why a job was not submitted, or a transition not taken |
 
-Don't poll: Flow posts the artifacts and the result to the channel, mentioning `notify_mentions`. With the Nexus CLI and access to the job, `nexus artifacts <nexus_job_id> -o DIR` downloads all files.
+Don't poll: Flow posts the result to the channel, mentioning `notify_mentions`.
+
+The item says nothing about why a job failed or what it made. With access to the job, which Nexus checks each time:
+
+- `flow jobs details <nexus_job_id> --item <item-id>`: the job with its error, as JSON
+- `flow jobs logs <nexus_job_id> --item <item-id>`
+- `flow jobs artifacts <nexus_job_id> --item <item-id> -o DIR`: download its files
 
 ## When something fails
 
 ### The job failed
 
-The item is at `failed`, and the message and `nexus_job_error` say why. Run it again, after changing fields if needed:
+The item is at `failed`. `flow jobs details` and `flow jobs logs` say why, if you have access to the job. Run it again, after changing fields if needed:
 
 ```sh
 flow items update <item-id> --fields-patch '{"takes": "2"}'
@@ -214,6 +218,8 @@ Flow posts one message about it to the item's notify channel, pinging `notify_me
   ```
 
 - **`nexus_url` is not one of the daemon's `--nexus-jobs-url`, or does not take jobs of this instance or its project.** Correct the hook or the instance's `nexus` config, or have the operator add `<url>=<project ID>`, then go by way of `failed` as above.
+
+- **`last_hook_error` says the project has no verified Hive project.** Have the operator add it to `--nexus-hive-projects`, then go by way of `failed` as above.
 
 - **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The daemon runs without `--nexus-jobs-url`. Once it has it, go by way of `failed` as above.
 
