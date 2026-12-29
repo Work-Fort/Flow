@@ -4,6 +4,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -260,6 +261,26 @@ func TestJobDetails_Viewers(t *testing.T) {
 		t.Errorf("job through another item: %s", rec.Body)
 	}
 }
+
+// TestJobViewer_DisabledAgent: an agent that Hive no longer marks as active is
+// refused before Nexus is asked.
+func TestJobViewer_DisabledAgent(t *testing.T) {
+	ctx := flowauth.ContextWithIdentity(context.Background(), flowauth.Identity{Subject: "alpha-lead", Username: "alpha-lead", AuthMethod: "mtls"})
+	for _, enabled := range []bool{true, false} {
+		dir := principalList{{Kind: "agent", Principal: "alpha-lead", Enabled: enabled}}
+		viewer, err := NewAuthzService(nil, nil).WithKnownPrincipals(dir, nil).jobViewer(ctx)
+		if enabled && (err != nil || !viewer.Agent || viewer.Subject != "alpha-lead") {
+			t.Errorf("active agent: %+v, %v", viewer, err)
+		}
+		if !enabled && (!errors.Is(err, domain.ErrMissingRight) || viewer != domain.JobViewer{}) {
+			t.Errorf("disabled agent: %+v, %v", viewer, err)
+		}
+	}
+}
+
+type principalList []domain.Principal
+
+func (l principalList) ListPrincipals(context.Context) ([]domain.Principal, error) { return l, nil }
 
 func TestWorkerJobs_MCP(t *testing.T) {
 	_, tools := newWorkerJobsServer(t)
