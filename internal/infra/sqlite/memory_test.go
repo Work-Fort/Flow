@@ -106,8 +106,8 @@ func TestOpenMemory_Pragmas(t *testing.T) {
 	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil {
 		t.Fatal(err)
 	}
-	if busy != 5000 {
-		t.Errorf("busy_timeout = %d, want 5000", busy)
+	if busy != 15000 {
+		t.Errorf("busy_timeout = %d, want 15000", busy)
 	}
 	// A step pointing at a template that does not exist breaks a foreign key.
 	if _, err := s.db.Exec(`INSERT INTO steps (id, template_id, key, name, type, position) VALUES ('stp_x', 'tpl_missing', 'x', 'X', 'task', 0)`); err == nil {

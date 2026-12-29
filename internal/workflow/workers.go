@@ -59,6 +59,10 @@ var teardownRetryDelays = []time.Duration{
 // DefaultTeardownReconcileInterval is how often due teardowns are looked for.
 const DefaultTeardownReconcileInterval = 15 * time.Second
 
+// firstWorkerPruneDelay is how long after the start old worker logs and traces
+// are first deleted.
+const firstWorkerPruneDelay = 4 * time.Minute
+
 // workerLoopGrace is how long one pass of the worker reconciler may take.
 const workerLoopGrace = 10 * time.Minute
 
@@ -690,8 +694,10 @@ func (s *Service) RunWorkerReconciler(ctx context.Context, interval time.Duratio
 	s.loops.Add(liveness.WorkerReconciler, interval, workerLoopGrace)
 	s.loops.Add(liveness.WorkerLiveness, s.workers.livenessInterval, workerLoopGrace)
 	s.sweepProviderTests(ctx)
-	s.pruneLastLogs(ctx)
-	s.pruneTraces(ctx)
+	// The first deletions wait: many loops write while the daemon starts.
+	now := s.workers.now()
+	s.workers.lastLogsPruned = now.Add(firstWorkerPruneDelay - lastLogPruneInterval)
+	s.workers.tracesPruned = now.Add(firstWorkerPruneDelay - tracePruneInterval)
 	s.ReconcileWorkerTeardowns(ctx, true)
 	s.retryQueuedSpawns(spawnWake{all: true})
 	t := time.NewTicker(interval)

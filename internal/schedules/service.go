@@ -249,7 +249,8 @@ func (s *Service) Run(ctx context.Context) {
 	defer tick.Stop()
 	s.cfg.Loops.Add(liveness.Schedules, s.cfg.TickInterval, 2*liveness.DefaultGrace)
 	s.recoverStarts(ctx)
-	var lastPurge time.Time
+	// Not at once: many loops write while the daemon starts.
+	lastPurge := s.cfg.Now()
 	for {
 		s.Tick(ctx)
 		s.CheckStarts(ctx)

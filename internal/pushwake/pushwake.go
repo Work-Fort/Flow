@@ -78,6 +78,10 @@ func (t Timing) withDefaults() Timing {
 	return t
 }
 
+// firstSweepDelay is how long after the start the first sweep runs, unless Sweep
+// is shorter.
+const firstSweepDelay = 90 * time.Second
+
 // parallel is how many attempts run at the same time.
 const parallel = 16
 
@@ -116,7 +120,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	d.wg.Go(func() { d.listen(ctx) })
 	poll := time.NewTicker(t.Poll)
 	defer poll.Stop()
-	var swept time.Time
+	// The first sweep waits: many loops write while the daemon starts. Nothing
+	// depends on it, because expired registrations are never woken.
+	swept := time.Now().Add(min(t.Sweep, firstSweepDelay) - t.Sweep)
 	for {
 		if now := time.Now(); now.Sub(swept) >= t.Sweep {
 			swept = now

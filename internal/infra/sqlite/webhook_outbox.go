@@ -88,14 +88,10 @@ func (s *Store) RetryWebhook(ctx context.Context, seq int64, attempts int, next 
 
 // PruneWebhooks implements domain.WebhookOutboxStore.
 func (s *Store) PruneWebhooks(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM webhook_outbox WHERE status IN ('delivered', 'failed') AND created_at < ?`,
+	n, err := s.deleteInBatches(ctx, "webhook_outbox", `status IN ('delivered', 'failed') AND created_at < ?`,
 		domain.NormalizeTimestamp(before))
 	if err != nil {
-		return 0, fmt.Errorf("prune webhooks: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("prune webhooks: %w", err)
+		return n, fmt.Errorf("prune webhooks: %w", err)
 	}
 	return n, nil
 }

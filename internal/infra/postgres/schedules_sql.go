@@ -2,8 +2,13 @@
 package postgres
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 // q numbers the ? placeholders of query for Postgres ($1, $2, ...). The
@@ -20,4 +25,15 @@ func q(query string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// PurgeAgentWakes implements domain.ScheduleStore.
+func (s *Store) PurgeAgentWakes(ctx context.Context, now, ackedBefore time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, q(`DELETE FROM agent_wakes WHERE expires_at <= ? OR (acked_at IS NOT NULL AND acked_at < ?)`),
+		domain.NormalizeTimestamp(now), domain.NormalizeTimestamp(ackedBefore))
+	if err != nil {
+		return 0, fmt.Errorf("purge wakes: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
