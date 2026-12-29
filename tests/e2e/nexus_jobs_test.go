@@ -283,6 +283,19 @@ func setupNexusInstance(t *testing.T, c *harness.Client, name string) (instID st
 	return inst.ID
 }
 
+// createHiveProject creates a project and restarts the daemon with a Hive project
+// for it: without one, Flow submits none of its Nexus jobs.
+func createHiveProject(t *testing.T, env *harness.Env, c *harness.Client, key string) {
+	t.Helper()
+	var p struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/projects", map[string]any{"name": key, "key": key, "channel_name": "#" + key}, &p); err != nil || status != http.StatusCreated {
+		t.Fatalf("create project: %d %s %v", status, body, err)
+	}
+	env.Daemon.Restart(t, "--nexus-hive-projects", p.ID+"=prj_hive_"+key)
+}
+
 func createNexusItem(t *testing.T, c *harness.Client, instID string) string {
 	t.Helper()
 	var item struct {

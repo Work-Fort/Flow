@@ -148,9 +148,7 @@ func TestWebBundlesSkill_FollowedLiterally(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	dev := env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user")
 	c := harness.NewClient(env.Daemon.BaseURL(), dev)
-	if status, body, err := c.PostJSON("/v1/projects", map[string]any{"name": "web", "key": "web", "channel_name": "#web"}, nil); err != nil || status != http.StatusCreated {
-		t.Fatalf("create project: %d %s %v", status, body, err)
-	}
+	createHiveProject(t, env, c, "web")
 
 	// A shell with the flow executable and nothing else of Flow.
 	bin := filepath.Join(dir, "bin")

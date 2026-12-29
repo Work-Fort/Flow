@@ -34,9 +34,7 @@ func TestNexusJobsSkill_FollowedLiterally(t *testing.T) {
 	t.Cleanup(func() { env.Cleanup(t) })
 	jwt := env.Daemon.SignJWT("usr-dev", "dev", "Dev", "user")
 	c := harness.NewClient(env.Daemon.BaseURL(), jwt)
-	if status, body, err := c.PostJSON("/v1/projects", map[string]any{"name": "audio", "key": "audio", "channel_name": "#audio"}, nil); err != nil || status != http.StatusCreated {
-		t.Fatalf("create project: %d %s %v", status, body, err)
-	}
+	createHiveProject(t, env, c, "audio")
 
 	// A shell with the flow executable and nothing else of Flow.
 	bin := filepath.Join(dir, "bin")
