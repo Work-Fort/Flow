@@ -494,6 +494,7 @@ func (e *settingsEnv) step(s settingsStep) {
 	var body []byte
 	switch s.Do {
 	case "start":
+		e.at = time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
 		seed, nexus := e.seedOf(s)
 		key, jobs := []domain.NexusCredential{domain.NexusCredentialWorkerKey}, []domain.NexusCredential{domain.NexusCredentialJobsKey}
 		if c := s.Credentials["NEXUS_PURPOSE_WORKERS"]; c != nil {
