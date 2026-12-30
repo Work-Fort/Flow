@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/liveness"
 )
@@ -83,7 +84,7 @@ type Config struct {
 // Service manages schedules and agent wakes.
 type Service struct {
 	cfg       Config
-	deliverWG sync.WaitGroup
+	deliverWG background.Group
 	hooksMu   sync.Mutex
 	onFired   []func(context.Context, FiredRun)
 	starts    agentStarts
@@ -465,9 +466,7 @@ func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time
 		return
 	}
 	target, schedID, agentID := sc.Target, sc.ID, sc.AgentID
-	s.deliverWG.Add(1)
-	go func() {
-		defer s.deliverWG.Done()
+	s.deliverWG.Go(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryTimeout)
 		defer cancel()
 		if err := s.cfg.Webhooks.DeliverWebhook(ctx, target, newID("msg"), time.Now(), body); err != nil {
@@ -478,7 +477,7 @@ func (s *Service) deliver(ctx context.Context, sc *domain.Schedule, firedAt time
 				Type: domain.AuditEventScheduleDeliveryFailed, AgentID: agentID, Payload: payload,
 			})
 		}
-	}()
+	})
 }
 
 // WaitDeliveries waits for the webhook deliveries under way.

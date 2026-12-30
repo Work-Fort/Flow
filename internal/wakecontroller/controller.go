@@ -20,6 +20,7 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -111,7 +112,7 @@ type Controller struct {
 	targets map[string]*targetState
 	notices map[string]time.Time
 
-	wg sync.WaitGroup
+	wg background.Group
 }
 
 // New builds a Controller.
@@ -248,11 +249,7 @@ func (c *Controller) Handle(ctx context.Context, ev domain.OfflineMentionEvent) 
 	st.inFlight = true
 	c.mu.Unlock()
 
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		c.wake(ctx, target, ev)
-	}()
+	c.wg.Go(func() { c.wake(ctx, target, ev) })
 }
 
 func eventLogger(ev domain.OfflineMentionEvent) *log.Logger {
@@ -369,11 +366,7 @@ func (c *Controller) reactAsync(ctx context.Context, ev domain.OfflineMentionEve
 	if c.cfg.Chat == nil {
 		return
 	}
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		c.react(ctx, ev)
-	}()
+	c.wg.Go(func() { c.react(ctx, ev) })
 }
 
 // react adds the waiting reaction to the mention, best effort.
