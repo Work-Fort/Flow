@@ -389,3 +389,77 @@ func TestListRetryStopsWithContext(t *testing.T) {
 		t.Fatalf("lists = %d, calls = %+v", hive.lists, hive.calls)
 	}
 }
+
+// switchOne moves flow-lead from claude-personal, as Allot reports it in p, to
+// claude-work and returns who was woken and what was logged.
+func switchOne(t *testing.T, p Pool, set func(*Config)) ([]string, string) {
+	t.Helper()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	pools, s, hive, w, _ := tuesday(t0.Add(2 * time.Minute))
+	p.Account = "claude-personal"
+	s.cfg.Pools = &fakePools{pools: []Pool{pools[0], p}}
+	hive.agents = hive.agents[:1]
+	set(&s.cfg)
+	s.Pass(context.Background())
+	hive.finished["rol_claude-work"] = true
+	hive.agents[0].Account = "claude-work"
+	s.Pass(context.Background())
+	if len(hive.calls) != 1 || hive.calls[0].agents != "a1" {
+		t.Fatalf("calls = %+v, want one switch", hive.calls)
+	}
+	return w.woken, logs.String()
+}
+
+func TestOnlyAgentsThatNeedItAreWoken(t *testing.T) {
+	now := t0.Add(2 * time.Minute)
+	healthy := Pool{Fresh: true, Known: true, Remaining: 40, ReadAt: now}
+	exhausted := Pool{Fresh: true, Known: true, BackAt: at(5 * time.Hour), ReadAt: now}
+	backSoon := Pool{Fresh: true, Known: true, BackAt: at(20 * time.Minute), ReadAt: now}
+	refused := Pool{Fresh: true, Known: true, Remaining: 40, Refused: true, ReadAt: now}
+	down := errors.New("down")
+	for name, tc := range map[string]struct {
+		pool              Pool
+		waits, work, held bool
+		waitsErr, workErr error
+		woken             bool
+	}{
+		"healthy, idle":                    {pool: healthy},
+		"healthy, has work":                {pool: healthy, work: true, woken: true},
+		"healthy, has work, a wake waits":  {pool: healthy, work: true, waits: true},
+		"healthy, work unknown":            {pool: healthy, workErr: down, woken: true},
+		"healthy, idle, wakes unknown":     {pool: healthy, waitsErr: down},
+		"exhausted":                        {pool: exhausted, woken: true},
+		"exhausted, has work":              {pool: exhausted, work: true, woken: true},
+		"exhausted, a wake waits":          {pool: exhausted, work: true, waits: true},
+		"exhausted, wakes unknown":         {pool: exhausted, waitsErr: down, woken: true},
+		"exhausted, back soon":             {pool: backSoon, woken: true},
+		"refused":                          {pool: refused, woken: true},
+		"healthy, has work, but is held":   {pool: healthy, work: true, held: true},
+		"exhausted, has work, but is held": {pool: exhausted, work: true, held: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			heldCalls := 0
+			woken, logs := switchOne(t, tc.pool, func(c *Config) {
+				// The hold is placed while the rollout runs.
+				c.Held = func(context.Context, string) bool { heldCalls++; return tc.held && heldCalls > 1 }
+				c.WakeWaits = func(context.Context, string) (bool, error) { return tc.waits, tc.waitsErr }
+				c.HasWork = func(context.Context, string) (bool, error) { return tc.work, tc.workErr }
+			})
+			if got := len(woken) == 1; got != tc.woken || len(woken) > 1 {
+				t.Fatalf("woken = %v, want a wake: %v", woken, tc.woken)
+			}
+			want := "switched silently (idle)"
+			switch {
+			case tc.held:
+				want = "the agent is held; not woken"
+			case tc.woken:
+				want = "switched and woken"
+			}
+			if !strings.Contains(logs, want) {
+				t.Errorf("logs lack %q: %s", want, logs)
+			}
+		})
+	}
+}
