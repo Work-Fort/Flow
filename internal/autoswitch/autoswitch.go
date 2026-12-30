@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package autoswitch moves agents that allow it to the first account on their
-// list that has quota, and wakes them once the switch is done (#hive#852).
+// list that has quota, and wakes them once the switch is done (#hive#852),
+// unless nothing waits for them (#true-king#703).
 //
 // Allot says how much each account has left and when it resets; Hive lists
 // the agents with auto switch on and switches one agent at a time with its
@@ -143,6 +144,13 @@ type Config struct {
 	// Held reports whether an agent has an open hold. A held agent is
 	// neither switched nor woken. Optional.
 	Held func(ctx context.Context, agentID string) bool
+	// WakeWaits reports whether an unacknowledged wake waits for an agent. It
+	// reaches the agent by itself, so Flow adds none. Optional.
+	WakeWaits func(ctx context.Context, agentID string) (bool, error)
+	// HasWork reports whether an agent has work under way in Flow or items
+	// that wait for its review. Optional; without it every agent counts as
+	// having work.
+	HasWork func(ctx context.Context, agentID string) (bool, error)
 	// OnPools gets the pools of every successful read of Allot, also while a
 	// rollout runs or Hive can't be read. Optional.
 	OnPools func(ctx context.Context, pools []Pool)
@@ -173,6 +181,9 @@ type rollout struct {
 	// off says, for the agents that were outside their list, what they were
 	// moved off and why.
 	off map[string]string
+	// blocked says why the agents that couldn't work on their old account
+	// couldn't. The others were moved off a working account.
+	blocked map[string]string
 }
 
 // New builds a Service; it fills in defaults.
@@ -247,7 +258,13 @@ func (s *Service) Target(a Agent, pools map[string]Pool, now time.Time) (Choice,
 // dead returns why nobody can work on p, or "" when they can, when Allot can't
 // tell, or when p is back within ResetSoon.
 func (s *Service) dead(p Pool, now time.Time) string {
-	if p.BackAt != nil && !p.BackAt.After(now.Add(s.cfg.ResetSoon)) {
+	return blocked(p, now.Add(s.cfg.ResetSoon))
+}
+
+// blocked returns why nobody can work on p, or "" when they can, when Allot
+// can't tell, or when p is back by backBy.
+func blocked(p Pool, backBy time.Time) string {
+	if p.BackAt != nil && !p.BackAt.After(backBy) {
 		return ""
 	}
 	switch {
@@ -329,6 +346,7 @@ func (s *Service) Pass(ctx context.Context) {
 	groups := map[group][]string{}
 	keys := map[string]string{}
 	off := map[string]string{}
+	stuck := map[string]string{}
 	var order []group
 	for _, a := range agents {
 		c, key, ok := s.Target(a, pools, now)
@@ -365,6 +383,8 @@ func (s *Service) Pass(ctx context.Context) {
 		}
 		groups[g] = append(groups[g], a.ID)
 		keys[a.ID] = tk
+		// Also when the account is back soon: the agent is cut off until then.
+		stuck[a.ID] = blocked(pools[a.Account], now)
 		if why != "" {
 			off[a.ID] = why
 		}
@@ -386,9 +406,12 @@ func (s *Service) Pass(ctx context.Context) {
 		return
 	}
 	log.Info("auto switch: rollout started", "rollout", id, "account", g.account, "model", g.model, "agents", ids)
-	r := &rollout{id: id, account: g.account, agents: map[string]string{}, off: map[string]string{}}
+	r := &rollout{id: id, account: g.account, agents: map[string]string{}, off: map[string]string{}, blocked: map[string]string{}}
 	for _, a := range ids {
 		r.agents[a] = keys[a]
+		if why := stuck[a]; why != "" {
+			r.blocked[a] = why
+		}
 		if why := off[a]; why != "" {
 			r.off[a] = why
 		}
@@ -398,8 +421,39 @@ func (s *Service) Pass(ctx context.Context) {
 	s.mu.Unlock()
 }
 
-// settle wakes the agents the finished rollout moved and counts a failed try
-// for the others.
+// needsWake reports whether a switched agent needs a wake, and why or why not.
+// An agent that couldn't work on its old account may have been cut off in the
+// middle of something Flow can't see, such as a chat request, so it is woken
+// even without work in Flow. When Flow can't tell, it wakes the agent: a wake
+// too many costs less than work that stays undone.
+func (s *Service) needsWake(ctx context.Context, run *rollout, id string) (bool, string) {
+	if s.cfg.WakeWaits != nil {
+		waits, err := s.cfg.WakeWaits(ctx, id)
+		if err != nil {
+			log.Warn("auto switch: can't read the agent's waiting wakes", "agent", id, "err", err)
+		} else if waits {
+			return false, "a wake already waits for it"
+		}
+	}
+	if why := run.blocked[id]; why != "" {
+		return true, "its old account didn't work: " + why
+	}
+	if s.cfg.HasWork == nil {
+		return true, "its work is unknown"
+	}
+	work, err := s.cfg.HasWork(ctx, id)
+	if err != nil {
+		log.Warn("auto switch: can't read the agent's work", "agent", id, "err", err)
+		return true, "its work is unknown"
+	}
+	if work {
+		return true, "it has work"
+	}
+	return false, "its old account worked and it has no work"
+}
+
+// settle wakes the agents the finished rollout moved, if they need it, and
+// counts a failed try for the others.
 func (s *Service) settle(ctx context.Context, run *rollout, agents []Agent) {
 	s.mu.Lock()
 	s.run = nil
@@ -422,13 +476,18 @@ func (s *Service) settle(ctx context.Context, run *rollout, agents []Agent) {
 			log.Info("auto switch: switched, but the agent is held; not woken", "agent", id)
 			continue
 		}
+		wake, why := s.needsWake(ctx, run, id)
+		if !wake {
+			log.Info("auto switch: switched silently (idle)", "agent", id, "to", run.account, "rollout", run.id, "reason", why)
+			continue
+		}
 		prompt := fmt.Sprintf("Flow switched your account to %s because %s (%s). Read your Hive handoff and continue with your work.",
 			run.account, because, s.cfg.Now().UTC().Format(time.RFC3339))
 		if err := s.cfg.Waker.Wake(ctx, id, "auto-switch", prompt); err != nil {
 			log.Warn("auto switch: switched, but the wake failed", "agent", id, "err", err)
 			continue
 		}
-		log.Info("auto switch: switched and woken", "agent", id, "to", run.account, "rollout", run.id)
+		log.Info("auto switch: switched and woken", "agent", id, "to", run.account, "rollout", run.id, "reason", why)
 	}
 }
 

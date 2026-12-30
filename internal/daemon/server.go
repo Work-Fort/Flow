@@ -563,10 +563,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
-	startAutoSwitch(cfg, scheduleSvc, chat, func(ctx context.Context, agentID string) bool {
-		_, held := svc.AgentHeld(ctx, agentID)
-		return held
-	}, svc.FirePoolResets)
+	startAutoSwitch(cfg, scheduleSvc, chat, svc)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {

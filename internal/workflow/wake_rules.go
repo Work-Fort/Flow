@@ -337,9 +337,6 @@ func (s *Service) readyItems(ctx context.Context, tmpl *domain.WorkflowTemplate,
 		if _, ok := groups[group]; !ok {
 			groups[group] = len(groups)
 		}
-		if waitingOnHuman(w) {
-			continue
-		}
 		open, err := s.openBlockers(ctx, g, f, w.ID)
 		if err != nil {
 			return nil, err
@@ -347,11 +344,11 @@ func (s *Service) readyItems(ctx context.Context, tmpl *domain.WorkflowTemplate,
 		if len(open) > 0 {
 			continue
 		}
-		cards, err := s.store.ListGateCardsByWorkItem(ctx, w.ID)
+		waits, err := s.pausedOnHuman(ctx, w)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(cards, func(c *domain.GateCard) bool { return c.Status == domain.GateCardOpen }) {
+		if waits {
 			continue
 		}
 		out = append(out, ranked{w: w, group: groups[group], pos: i})
