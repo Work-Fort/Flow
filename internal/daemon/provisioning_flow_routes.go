@@ -81,10 +81,9 @@ type delegationGuard struct {
 
 // serve authorizes a delegated call and runs it: the caller must be a service
 // that has capability on exactly the team of the context, from the policy or from a
-// setup grant, and the person of
-// the context must have the right to set up projects. hiveProject, if not nil,
-// names the Hive project, which must belong to the team. A replay is checked
-// like a first call.
+// setup grant, and the person of the context must have the right to set up
+// projects. hiveProject, if not nil, names the Hive project, which must belong to
+// the team. A replay is checked like a first call.
 func (g delegationGuard) serve(w http.ResponseWriter, r *http.Request, capability string, req delegatedRequest, hiveProject func() string, status int, run func(ctx context.Context, caller string) (proto.Message, error)) {
 	ctx := r.Context()
 	id, _ := flowauth.IdentityFromContext(ctx)
