@@ -104,6 +104,27 @@ func (s *Store) AppendPolicyRevision(ctx context.Context, expectedRevision int64
 	return out, nil
 }
 
+// CreateFirstPolicyRevision implements domain.PolicyStore.
+func (s *Store) CreateFirstPolicyRevision(ctx context.Context, rev *domain.PolicyRevision, event *domain.AuditEvent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin first policy revision: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// First, so that the loser of a race stops here.
+	if _, err := insertPolicyRevision(ctx, tx, 0, rev); err != nil {
+		return err
+	}
+	if err := insertAuditEvent(ctx, tx, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit first policy revision: %w", err)
+	}
+	return nil
+}
+
 func insertPolicyRevision(ctx context.Context, tx *sql.Tx, expectedRevision int64, rev *domain.PolicyRevision) (*domain.PolicyRevision, error) {
 	var latest int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM policy_revisions`).Scan(&latest); err != nil {

@@ -65,8 +65,8 @@ func (p *Policy) globErrors() []error {
 	return errs
 }
 
-// ValidateForWrite is Validate plus the checks that stored policies and policy
-// files are exempt from, so that ones written by older versions still load.
+// ValidateForWrite is Validate plus the checks that stored policies are exempt
+// from, so that ones written by older versions still load.
 func (p *Policy) ValidateForWrite() error {
 	if err := p.Validate(); err != nil {
 		return err

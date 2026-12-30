@@ -3194,13 +3194,17 @@ checks once an hour and at start. Pending events are never deleted.
 ## Authorization policy
 
 Policy (`groups` and `flow` capability rules) lives in Flow's database as
-immutable revisions. `--policy-file` still works while the database holds none,
-with hot reload and SIGHUP; the first import switches the running daemon to the
-database, and the flag can then be removed.
+immutable revisions. `--policy-file` only seeds it: if the database holds no policy
+at startup, Flow imports the file once as revision 1 (source `policy_file_seed`),
+with its comments and unknown keys, and refuses to start if the file is missing or
+not valid. The checks are those of `flow policy import`. From then on Flow never
+reads the file again, not even on SIGHUP, and the flag can be removed. A local-mode
+seed comes first.
 
 - `--bootstrap-admin` / `FLOW_BOOTSTRAP_ADMIN`: comma-separated principals that
-  always hold every capability. Set it before cutover so no import can lock you
-  out.
+  always hold every capability, whatever the policy in the database says. Set it
+  so that no import can lock you out. Flow logs them at every start and never
+  writes them to the policy.
 - `--require-policy` / `FLOW_REQUIRE_POLICY`: while no policy is active, deny
   everything except to bootstrap admins, instead of allowing everything. Set it on
   servers that people outside the team can reach. `/v1/health` then has a `policy`
@@ -3212,7 +3216,7 @@ database, and the flag can then be removed.
   `*` includes it.
 
 ```sh
-flow policy import permissions.hujson      # live cutover
+flow policy import permissions.hujson      # replaces the whole policy
 flow policy groups add-member <group> <principal>
 flow policy eval work_item:write --username <name> --project <project>
 flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
@@ -3277,7 +3281,7 @@ or key, both exact. Without it the rule covers every instance, as before.
   rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
   `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
 - Saving or importing a policy replaces each key by the instance's ID, so the rule stays with the instance when its key
-  changes. A key that names no instance stays as written, with a warning. Policy files (`--policy-file`) and policies
+  changes. A key that names no instance stays as written, with a warning. Policies
   saved by older versions keep their keys until the next save; there, a key can be given to another instance later, by
   whoever has `instance:write` there. `GET /v1/policy/shared` always lists the grants of existing instances by ID.
 - `flow policy rules add --instance <id-or-key>` and `flow policy eval <capability> --instance <id-or-key>` take
@@ -3372,7 +3376,7 @@ The offline `flow admin policy import` writes to the database directly; send the
 running daemon SIGHUP (or restart it) afterwards. A single daemon per database is
 assumed.
 
-With no policy file, no revision and no bootstrap admin, policy is inactive:
+With no revision, no policy file to seed one and no bootstrap admin, policy is inactive:
 authenticated callers have full access, as before, unless `--require-policy` is set.
 
 ### Webhook permissions
@@ -3396,8 +3400,7 @@ Flow serves `workfort.policy.v1`, the policy API that all WorkFort services shar
 `/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving needs `policy:operate`,
 and rolling back `policy:super_admin`.
 A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, within the same limits
-as in `/v1/policy`, and add tests. Changing or removing a test or another key is refused with `403`. Nor may they replace
-a policy that is still served from `--policy-file`.
+as in `/v1/policy`, and add tests. Changing or removing a test or another key is refused with `403`.
 
 | Route | Returns |
 | --- | --- |
