@@ -45,17 +45,20 @@ const (
 	TraceIsolationVerified   TraceIsolationStatus = "verified"
 )
 
-// TraceImage is an allowlisted worker image: a digest-pinned image reference
-// and the kernel it passed the isolation canary with (empty: any).
+// TraceImage is an allowlisted combination that passed the isolation canary: a
+// digest-pinned worker image, the kernel and the launch policy.
 type TraceImage struct {
-	Image  string `json:"image"`
-	Kernel string `json:"kernel,omitempty"`
+	Image        string `json:"image"`
+	Kernel       string `json:"kernel,omitempty"`
+	LaunchPolicy string `json:"launch_policy,omitempty"`
 }
 
-// Valid reports whether the image reference is pinned to a digest.
+// Valid reports whether the image reference is pinned to a digest, and the
+// kernel and the launch policy are named. An entry without all three allows
+// nothing: a canary run only covers the combination it ran in.
 func (i TraceImage) Valid() bool {
 	_, digest, ok := strings.Cut(i.Image, "@sha256:")
-	return ok && len(digest) == 64
+	return ok && len(digest) == 64 && i.Kernel != "" && i.LaunchPolicy != ""
 }
 
 // WorkerTracePolicy turns worker trace capture on for one approved instance,
@@ -75,10 +78,11 @@ type WorkerTracePolicy struct {
 	UpdatedAt               time.Time
 }
 
-// Allows reports whether a worker with this image and kernel passed the canary.
-func (p *WorkerTracePolicy) Allows(image, kernel string) bool {
+// Allows reports whether a worker with this image, kernel and launch policy
+// passed the canary.
+func (p *WorkerTracePolicy) Allows(image, kernel, launchPolicy string) bool {
 	for _, i := range p.Images {
-		if i.Valid() && i.Image == image && (i.Kernel == "" || i.Kernel == kernel) {
+		if i.Valid() && i == (TraceImage{Image: image, Kernel: kernel, LaunchPolicy: launchPolicy}) {
 			return true
 		}
 	}
@@ -90,8 +94,8 @@ type WorkerTraceAttempt struct {
 	AttemptID  string
 	WorkItemID string
 	InstanceID string
-	// CapabilityHash is the sha256 (hex) of the append capability; empty until
-	// an issuer sets one. The capability itself is never stored.
+	// CapabilityHash is the sha256 (hex) of the append capability that the
+	// attempt's worker got. The capability itself is never stored.
 	CapabilityHash string
 	Isolation      TraceIsolationStatus
 	MaxBytes       int64

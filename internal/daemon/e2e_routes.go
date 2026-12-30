@@ -14,8 +14,8 @@ import (
 )
 
 // registerE2ERoutes adds the routes that only the e2e build has: the stand-ins
-// for what production does elsewhere (the database policy row) or does not do
-// yet (a worker trace capability issuer).
+// for what production does elsewhere (the database policy row, the worker trace
+// capability that a spawn issues).
 func registerE2ERoutes(mux *http.ServeMux, svc *workflow.Service) {
 	mux.HandleFunc("PUT /v1/_e2e/trace-policy/{instance}", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

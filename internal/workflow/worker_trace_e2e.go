@@ -13,9 +13,9 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// IssueTraceCapability is the test-only issuer of append capabilities. Flow v1
-// has no production issuer: it cannot yet tell which spawn is calling, so the
-// capability cannot reach a worker. This exists only in e2e builds.
+// IssueTraceCapability replaces the capability of the item's open attempt, for
+// tests that do not read the one that the worker got. Production issues one only
+// at a spawn (see beginTrace); this exists only in e2e builds.
 func (s *Service) IssueTraceCapability(ctx context.Context, itemID string) (string, error) {
 	att, err := s.store.LiveWorkerTraceAttempt(ctx, itemID)
 	if err != nil {

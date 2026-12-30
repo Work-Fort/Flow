@@ -2,6 +2,9 @@
 package e2e_test
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -22,11 +25,15 @@ const (
 	secret = "sfk_syntheticsecret0123456789"
 )
 
-// recordingNexus is workerNexus that keeps the bodies of VM creations.
+// recordingNexus is workerNexus that keeps the bodies of VM creations. A Nexus
+// that refuses secret files answers like one that does not know the field: with
+// a validation error that quotes the request.
 type recordingNexus struct {
 	*workerNexus
-	mu  sync.Mutex
-	vms []string
+	mu            sync.Mutex
+	vms           []string
+	starts        int
+	refuseSecrets bool
 }
 
 func (n *recordingNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,16 +41,63 @@ func (n *recordingNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(b)))
 		n.mu.Lock()
+		refuse := n.refuseSecrets && strings.Contains(string(b), "secret_files")
 		n.vms = append(n.vms, string(b))
+		n.mu.Unlock()
+		if refuse {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"detail":"validation failed","errors":[{"message":"unexpected property","location":"body.secret_files","value":` + string(b) + `}]}`))
+			return
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/vms/") && strings.HasSuffix(r.URL.Path, "/start") {
+		n.mu.Lock()
+		n.starts++
 		n.mu.Unlock()
 	}
 	n.workerNexus.ServeHTTP(w, r)
 }
 
-func (n *recordingNexus) vmCount() int {
+// startCount is how many VMs were started. Flow stores a VM's trace attempt
+// before it starts the VM.
+func (n *recordingNexus) startCount() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return len(n.vms)
+	return n.starts
+}
+
+// createBody is the body of the creation of the nth VM.
+func (n *recordingNexus) createBody(i int) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.vms[i]
+}
+
+// capabilityOf returns the capability in the nth VM's secret files.
+func (n *recordingNexus) capabilityOf(t *testing.T, i int) string {
+	t.Helper()
+	var body struct {
+		SecretFiles []struct {
+			Name       string `json:"name"`
+			ContentB64 []byte `json:"content_b64"`
+			Mode       int    `json:"mode"`
+			UID        int    `json:"uid"`
+			GID        int    `json:"gid"`
+		} `json:"secret_files"`
+		OnRestart *string `json:"secret_files_on_restart"`
+	}
+	if err := json.Unmarshal([]byte(n.createBody(i)), &body); err != nil {
+		t.Fatalf("vm body: %v", err)
+	}
+	if len(body.SecretFiles) != 1 || body.OnRestart != nil {
+		t.Fatalf("secret files = %d, on restart %v", len(body.SecretFiles), body.OnRestart)
+	}
+	f := body.SecretFiles[0]
+	if f.Name != "flow-trace-capability" || f.Mode != 0o400 || f.UID != 999 || f.GID != 999 || len(f.ContentB64) != 43 {
+		t.Fatalf("secret file %s mode %o owner %d:%d with %d bytes", f.Name, f.Mode, f.UID, f.GID, len(f.ContentB64))
+	}
+	return string(f.ContentB64)
 }
 
 // traceConfigOf returns the attempt ID in the trace env variable of the nth VM
@@ -133,7 +187,8 @@ func newTraceEnv(t *testing.T, image string, policy bool) *traceEnv {
 	var inst, item struct {
 		ID string `json:"id"`
 	}
-	runtime := map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"dev"}}
+	runtime := map[string]any{"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "worker_identity": []string{"dev"},
+		"kernel": "k1", "launch_policy": "lp1"}
 	if image != "" {
 		runtime["image"] = image
 	}
@@ -151,7 +206,7 @@ func newTraceEnv(t *testing.T, image string, policy bool) *traceEnv {
 	e.instance, e.item = inst.ID, item.ID
 	if policy {
 		e.setPolicy(t, map[string]any{"enabled": true, "repo": "app", "work_item_id": item.ID,
-			"images": []map[string]any{{"image": traceImage}}})
+			"images": []map[string]any{{"image": traceImage, "kernel": "k1", "launch_policy": "lp1"}}})
 	}
 	e.reader = harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-reader", "trace-reader", "Reader", "user"))
 	return e
@@ -183,18 +238,16 @@ func (e *traceEnv) waitTornDown(t *testing.T) {
 func (e *traceEnv) start(t *testing.T, vms int) {
 	t.Helper()
 	e.transition(t, "trn_df_start")
-	eventually(t, "spawn", func() bool { return e.nexus.vmCount() >= vms })
+	eventually(t, "spawn", func() bool { return e.nexus.startCount() >= vms })
 }
 
+// capability returns the capability that the newest worker got.
 func (e *traceEnv) capability(t *testing.T) string {
 	t.Helper()
-	var out struct {
-		Capability string `json:"capability"`
-	}
-	if st, raw, err := e.lead.Do("POST", "/v1/_e2e/items/"+e.item+"/trace-capability", nil, &out); err != nil || st != http.StatusOK {
-		t.Fatalf("issue capability: status=%d body=%s err=%v", st, raw, err)
-	}
-	return out.Capability
+	e.nexus.mu.Lock()
+	last := len(e.nexus.vms) - 1
+	e.nexus.mu.Unlock()
+	return e.nexus.capabilityOf(t, last)
 }
 
 func (e *traceEnv) post(c *harness.Client, capability string, body any) (int, string) {
@@ -259,6 +312,9 @@ func TestWorkerTrace_DisabledSetsNothingAndRefusesAppends(t *testing.T) {
 			e.start(t, 1)
 			if got := e.nexus.traceConfigOf(t, 0); got != "" {
 				t.Fatalf("the worker got a trace config: %s", got)
+			}
+			if strings.Contains(e.nexus.createBody(0), "secret_files") {
+				t.Fatal("the VM create request has secret_files")
 			}
 			for _, capability := range []string{"", "made-up"} {
 				if st, body := e.post(e.worker, capability, map[string]any{"attempt_id": "x", "events": []any{}}); st != http.StatusForbidden {
@@ -400,7 +456,7 @@ func TestWorkerTrace_CrashIsIncompleteAndRetryGetsANewAttempt(t *testing.T) {
 	if st, body, err := reviewer.PostJSON("/v1/items/"+e.item+"/reject", map[string]any{"comment": "again"}, nil); err != nil || st != http.StatusOK {
 		t.Fatalf("reject: status=%d body=%s err=%v", st, body, err)
 	}
-	eventually(t, "respawn", func() bool { return e.nexus.vmCount() >= 2 })
+	eventually(t, "respawn", func() bool { return e.nexus.startCount() >= 2 })
 	second := e.nexus.traceConfigOf(t, 1)
 	if second == "" || second == first {
 		t.Fatalf("attempt ids: %q then %q", first, second)
@@ -498,5 +554,89 @@ func TestWorkerTrace_LimitsAndTypedErrors(t *testing.T) {
 	}
 	if page := e.list(t, "?page_size=500"); len(page.Events) != 10 || page.Complete {
 		t.Fatalf("trace: %d events, complete=%v", len(page.Events), page.Complete)
+	}
+}
+
+// The capability goes to Nexus and nowhere else.
+func TestWorkerTrace_CapabilityIsInNoOutput(t *testing.T) {
+	e := newTraceEnv(t, traceImage, true)
+	e.start(t, 1)
+	attempt, capability := e.nexus.traceConfigOf(t, 0), e.capability(t)
+	if st, body := e.post(e.worker, capability, map[string]any{"attempt_id": attempt, "events": failFixPass(attempt, true)}); st != http.StatusOK {
+		t.Fatalf("append: status=%d body=%s", st, body)
+	}
+	if body := e.nexus.createBody(0); strings.Contains(body, capability) {
+		t.Fatal("the capability is in the VM create request outside secret_files")
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, path := range []string{"/v1/items/" + e.item, "/v1/items/" + e.item + "/history", "/v1/items/" + e.item + "/worker",
+			"/v1/instances/" + e.instance, "/v1/instances/" + e.instance + "/items", "/v1/audit/_diag/by-workflow/" + e.instance} {
+			st, raw, err := e.lead.Do("GET", path, nil, nil)
+			if err != nil || st != http.StatusOK || leaks(string(raw), capability) {
+				t.Fatalf("%s: GET %s holds the capability or failed: status=%d %v", when, path, st, err)
+			}
+		}
+		if _, raw, err := e.reader.Do("GET", "/v1/items/"+e.item+"/traces", nil, nil); err != nil || leaks(string(raw), capability) {
+			t.Fatalf("%s: the trace holds the capability or failed: %v", when, err)
+		}
+		if leaks(e.env.Daemon.LogText(), capability) {
+			t.Fatalf("%s: the log holds the capability", when)
+		}
+	}
+	check("while it runs")
+	e.transition(t, "trn_df_review")
+	e.waitTornDown(t)
+	check("after teardown")
+}
+
+// leaks reports whether text holds the capability, its base64 or its hash.
+func leaks(text, capability string) bool {
+	sum := sha256.Sum256([]byte(capability))
+	return strings.Contains(text, capability) || strings.Contains(text, base64.StdEncoding.EncodeToString([]byte(capability))) ||
+		strings.Contains(text, hex.EncodeToString(sum[:]))
+}
+
+// A Nexus without secret files still starts the worker, without a trace, and
+// what it quotes from the request goes nowhere.
+func TestWorkerTrace_NexusWithoutSecretFilesStartsTheWorkerUntraced(t *testing.T) {
+	e := newTraceEnv(t, traceImage, true)
+	e.nexus.mu.Lock()
+	e.nexus.refuseSecrets = true
+	e.nexus.mu.Unlock()
+	e.start(t, 1)
+	capability := e.nexus.capabilityOf(t, 0) // of the refused create
+	if strings.Contains(e.nexus.createBody(1), "secret_files") || e.nexus.traceConfigOf(t, 1) != "" {
+		t.Fatal("the second create still has the trace")
+	}
+	if st, body := e.post(e.worker, capability, map[string]any{"attempt_id": "x", "events": []any{}}); st != http.StatusForbidden {
+		t.Fatalf("append: status=%d body=%s", st, body)
+	}
+	var audit string
+	eventually(t, "spawn audit", func() bool {
+		_, raw, _ := e.lead.Do("GET", "/v1/audit/_diag/by-workflow/"+e.instance, nil, nil)
+		audit = string(raw)
+		return strings.Contains(audit, `"worker_spawned"`)
+	})
+	if log := e.env.Daemon.LogText(); leaks(audit, capability) || leaks(log, capability) || !strings.Contains(log, "trace capability") {
+		t.Fatal("the audit or the log holds the capability, or the log does not say that there is no trace")
+	}
+}
+
+// The test-only issuer replaces the capability: the one before stops at once.
+func TestWorkerTrace_ReissueRevokesTheEarlierCapability(t *testing.T) {
+	e := newTraceEnv(t, traceImage, true)
+	e.start(t, 1)
+	attempt, first := e.nexus.traceConfigOf(t, 0), e.capability(t)
+	var out struct {
+		Capability string `json:"capability"`
+	}
+	expect(t, e.lead, http.StatusOK, "POST", "/v1/_e2e/items/"+e.item+"/trace-capability", nil, &out)
+	body := map[string]any{"attempt_id": attempt, "events": failFixPass(attempt, false)[:1]}
+	if st, raw := e.post(e.worker, first, body); st != http.StatusForbidden {
+		t.Fatalf("earlier capability: status=%d body=%s", st, raw)
+	}
+	if st, raw := e.post(e.worker, out.Capability, body); st != http.StatusOK {
+		t.Fatalf("new capability: status=%d body=%s", st, raw)
 	}
 }

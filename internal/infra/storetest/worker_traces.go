@@ -31,7 +31,7 @@ func RunWorkerTraces(t *testing.T, open func(t *testing.T) domain.Store) {
 	if _, err := s.GetWorkerTracePolicy(ctx, "ins"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("policy without a row: %v", err)
 	}
-	img := domain.TraceImage{Image: "img@sha256:" + strings.Repeat("0", 64), Kernel: "k1"}
+	img := domain.TraceImage{Image: "img@sha256:" + strings.Repeat("0", 64), Kernel: "k1", LaunchPolicy: "lp1"}
 	must(s.PutWorkerTracePolicy(ctx, &domain.WorkerTracePolicy{InstanceID: "ins", Enabled: true, Repo: "r", WorkItemID: "wi_t",
 		Images: []domain.TraceImage{img}, MaxBytes: 1000, RetentionDays: 3, IncompleteRetentionDays: 1}))
 	p, err := s.GetWorkerTracePolicy(ctx, "ins")
@@ -39,7 +39,7 @@ func RunWorkerTraces(t *testing.T, open func(t *testing.T) domain.Store) {
 	if !p.Enabled || p.Repo != "r" || p.WorkItemID != "wi_t" || len(p.Images) != 1 || p.Images[0] != img || p.MaxBytes != 1000 || p.RetentionDays != 3 {
 		t.Fatalf("policy = %+v", p)
 	}
-	if !p.Allows(img.Image, "k1") || p.Allows(img.Image, "k2") || p.Allows("other", "k1") {
+	if !p.Allows(img.Image, "k1", "lp1") || p.Allows(img.Image, "k2", "lp1") || p.Allows(img.Image, "k1", "lp2") || p.Allows("other", "k1", "lp1") {
 		t.Fatal("allowlist match is wrong")
 	}
 

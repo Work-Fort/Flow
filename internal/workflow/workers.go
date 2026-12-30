@@ -151,6 +151,10 @@ type runtimeInstanceConfig struct {
 	// trace policy's allowlist pairs an image digest with it; Flow cannot see
 	// the kernel itself, so this is the operator's statement.
 	Kernel string `json:"kernel,omitempty"`
+	// LaunchPolicy names the launch policy of the instance's worker VMs, as in
+	// the reports of Adjutant's isolation canary. Like Kernel it is the
+	// operator's statement, and only the worker trace policy uses it.
+	LaunchPolicy string `json:"launch_policy,omitempty"`
 	// WorkerIdentity lists the names workers authenticate to Flow with. These
 	// callers may never override the require_commits check.
 	WorkerIdentity handleList `json:"worker_identity,omitempty"`
@@ -619,6 +623,9 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	if rec.Attempts == 0 {
 		s.stopAndSaveLog(ctx, inst, rec)
 	}
+	// The worker had its grace to send the rest. Its capability ends here, even
+	// if the removal fails and is tried again later.
+	s.closeTraces(ctx, rec.WorkItemID)
 	s.workers.dropWatch(rec.WorkItemID)
 	var clone *domain.SecretsClone
 	var err error
@@ -654,7 +661,6 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	storeCtx := context.WithoutCancel(ctx)
 
 	if err == nil {
-		s.closeTraces(storeCtx, rec.WorkItemID)
 		s.endLostRun(storeCtx, rec.WorkItemID)        // normally ended already
 		derr := s.endLeases(storeCtx, rec.WorkItemID) // without the record, only this keeps the lease inactive
 		if derr == nil {
