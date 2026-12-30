@@ -126,12 +126,13 @@ export function QuickCreateDialog(props: Props) {
                   </select>
                 </void-select>
               </void-field>
-              <void-field label="Tags" helper="Up to 10, separated by commas: letters, digits and hyphens">
+              <void-field label="Tags">
                 <void-input
                   name="tags"
                   value={tags()}
                   ref={listen('void-input', (e: Event) => setTags(eventValue(e)))}
                 ></void-input>
+                <void-field-helper>Up to 10, separated by commas: letters, digits and hyphens</void-field-helper>
               </void-field>
               <void-field label="Assignee">
                 <AssigneePicker value={assignee()} directory={principals()} onChange={setAssignee} />

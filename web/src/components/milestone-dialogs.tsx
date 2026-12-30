@@ -108,7 +108,7 @@ export function MilestoneEditDialog(props: EditProps) {
               <void-field label="Name" required>
                 <void-input name="name" required autofocus value={name()} ref={listen('void-input', (e: Event) => setName(eventValue(e)))}></void-input>
               </void-field>
-              <void-field label="Key" helper="Lowercase letters, digits, '.', '_' or '-'.">
+              <void-field label="Key">
                 <void-input
                   name="key"
                   value={effectiveKey()}
@@ -117,6 +117,7 @@ export function MilestoneEditDialog(props: EditProps) {
                     setKey(eventValue(e));
                   })}
                 ></void-input>
+                <void-field-helper>Lowercase letters, digits, '.', '_' or '-'.</void-field-helper>
               </void-field>
               <void-field label="Description">
                 <void-textarea name="description" rows={3} autosize value={description()} ref={listen('void-input', (e: Event) => setDescription(eventValue(e)))}></void-textarea>

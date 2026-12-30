@@ -204,8 +204,10 @@ describe('WorkItemDetail', () => {
     const el = await mount();
     const reason = () => el.querySelector('void-input[data-action="comment"]');
     const confirm = () => button(el, '[data-action="confirm-move"]');
+    const helper = () => el.querySelector('[data-testid="move-panel"] > void-field > void-field-helper');
     expect(reason()).toBeNull();
     click(button(el, '[data-transition="trn_close"]'));
+    expect(helper()!.textContent).toBe('Closing without publishing needs a reason.');
     expect(calls.some((c) => c.method === 'POST')).toBe(false);
     expect(disabled(confirm())).toBe(true);
     input(reason(), '  ');
@@ -219,6 +221,7 @@ describe('WorkItemDetail', () => {
     expect(reason()!.getAttribute('value')).toBe('');
 
     input(reason(), 'Superseded');
+    expect(helper()).toBeNull();
     expect(disabled(confirm())).toBe(false);
     click(confirm());
     await tick();

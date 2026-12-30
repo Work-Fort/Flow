@@ -202,7 +202,7 @@ describe('Gate approval fields', () => {
     click(button(el, '[data-action="approve"]'));
     const wakeInput = el.querySelector('void-input[name="approval-wake_at"]');
     expect(wakeInput!.getAttribute('value')).toBe('2026-12-20T09:00:00Z');
-    expect(el.querySelector('[data-wake-field="wake_at"]')!.getAttribute('helper')).toContain('YYYY-MM-DD');
+    expect(el.querySelector('[data-wake-field="wake_at"] > void-field-helper')!.textContent).toContain('YYYY-MM-DD');
     const before = scheduleGets(calls);
     click(button(el, '[data-action="confirm-move"]'));
     await tick();

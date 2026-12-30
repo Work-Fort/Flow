@@ -81,12 +81,12 @@ export function StackedSections(props: StackedSectionsProps) {
                   <Show when={s.count !== undefined}>
                     <void-badge size="sm" variant="outline" data-section-count>{s.count}</void-badge>
                   </Show>
+                  {/* The theme hangs a trailing ghost button past the edge; the zero margin keeps it on the edge. */}
                   <Show when={s.collapsible}>
                     <void-button
                       variant="ghost"
                       size="sm"
                       data-section-toggle
-                      // The theme hangs a trailing ghost button past the edge; keep it on the edge.
                       style={{ 'margin-inline-end': '0' }}
                       aria-expanded={isCollapsed(s) ? 'false' : 'true'}
                       aria-controls={`section-${s.id}`}
