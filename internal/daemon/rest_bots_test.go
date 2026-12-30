@@ -21,6 +21,7 @@ import (
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
 	domain.RuntimeSettingsStore
+	domain.SetupGrantStore
 	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused

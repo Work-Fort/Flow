@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,7 +101,9 @@ type FakeHive struct {
 
 	// teamsUnchanged counts the reads of the team directory that got a 304.
 	teamsUnchanged int
-	provisioning   hiveProvisioning
+	// teamDigests are the digests of the creation history, from sequence number 0.
+	teamDigests  []string
+	provisioning hiveProvisioning
 }
 
 // SetWakeRoom makes wakes of agent id answer capacity_exceeded, with a long
@@ -160,6 +163,9 @@ type HiveTeam struct {
 	Slug     string          `json:"slug"`
 	Members  []HivePrincipal `json:"members"`
 	Projects []HiveProject   `json:"projects"`
+	// Set by CreateTeam.
+	CreatedSeq    uint64 `json:"created_seq,omitempty,string"`
+	HistoryDigest string `json:"creation_history_digest,omitempty"`
 }
 
 // HiveProject is a project of a HiveTeam.
@@ -174,6 +180,32 @@ func (h *FakeHive) SetTeams(t ...HiveTeam) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.teams = t
+}
+
+// teamEpoch is the directory_epoch of the history that CreateTeam makes.
+const teamEpoch = "7c1f0b6de2a94835b0c4d7e8f1a26394"
+
+func teamHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+// CreateTeam adds a team to the directory and to its creation history. Teams from
+// SetTeams have no history, as with an older Hive.
+func (h *FakeHive) CreateTeam(t HiveTeam) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.teamDigests == nil {
+		h.teamDigests = []string{teamHash("workfort-hive-team-history-v1:" + teamEpoch + ":0")}
+	}
+	n := len(h.teamDigests)
+	t.CreatedSeq, t.HistoryDigest = uint64(n), teamHash(fmt.Sprintf("%s:%d:%s", h.teamDigests[n-1], n, t.ID))
+	h.teamDigests = append(h.teamDigests, t.HistoryDigest)
+	h.teams = append(slices.Clone(h.teams), t)
+}
+
+// DeleteTeam removes a team from the directory. Its place in the history stays.
+func (h *FakeHive) DeleteTeam(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.teams = slices.DeleteFunc(slices.Clone(h.teams), func(t HiveTeam) bool { return t.ID == id })
 }
 
 // SetPrincipals sets the principal directory.
@@ -283,13 +315,13 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 
 	mux.HandleFunc("GET /v1/directory/teams", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.RLock()
-		list := h.teams
+		list, digests := h.teams, h.teamDigests
 		h.mu.RUnlock()
 		if list == nil {
 			writeHiveError(w, http.StatusNotFound, "not found")
 			return
 		}
-		raw, _ := json.Marshal(list)
+		raw, _ := json.Marshal([]any{list, digests})
 		etag := fmt.Sprintf("dir-%x", sha256.Sum256(raw))
 		w.Header().Set("ETag", strconv.Quote(etag))
 		if r.Header.Get("If-None-Match") == strconv.Quote(etag) {
@@ -299,7 +331,26 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"etag": etag, "teams": list, "team_count": len(list)})
+		dir := map[string]any{"etag": etag, "teams": list, "team_count": len(list)}
+		if n := len(digests); n > 0 {
+			dir["directory_epoch"], dir["team_creation_watermark"], dir["team_creation_digest"] = teamEpoch, strconv.Itoa(n-1), digests[n-1]
+		}
+		writeJSON(w, http.StatusOK, dir)
+	})
+	mux.HandleFunc("GET /v1/directory/teams/history-checkpoint", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		digests := h.teamDigests
+		h.mu.RUnlock()
+		seq, err := strconv.Atoi(r.URL.Query().Get("seq"))
+		if err != nil || seq < 0 || seq >= len(digests) {
+			writeHiveError(w, http.StatusNotFound, "not found")
+			return
+		}
+		tip := len(digests) - 1
+		writeJSON(w, http.StatusOK, map[string]any{
+			"directory_epoch": teamEpoch, "team_creation_watermark": strconv.Itoa(tip), "seq": strconv.Itoa(seq),
+			"history_digest": digests[seq], "team_creation_digest": digests[tip],
+		})
 	})
 
 	h.provisioningRoutes(mux)

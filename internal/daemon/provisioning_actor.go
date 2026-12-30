@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
@@ -37,19 +38,29 @@ func (a *AuthzService) AuthorizeProvisioningActor(ctx context.Context, issuer, s
 }
 
 // provisioningActor is AuthorizeProvisioningActor, and returns the person as
-// the policy sees them. Groups of their sign-in token are unknown here: only
-// groups of the policy count.
+// the policy sees them.
 func (a *AuthzService) provisioningActor(ctx context.Context, issuer, subject, teamID string) (flowauth.Identity, error) {
-	none := flowauth.Identity{}
-	// The policy names people of the main issuer. The same subject from another
-	// one is somebody else.
-	if a == nil || issuer == "" || issuer == flowauth.AgentIssuer || subject == "" || teamID == "" || issuer != a.issuer || a.isExternalName(subject) {
-		return none, delegationDenied()
+	if !a.namesMainPerson(issuer, subject) || teamID == "" {
+		return flowauth.Identity{}, delegationDenied()
 	}
 	team, err := a.directoryTeam(ctx, teamID)
 	if err != nil {
-		return none, err
+		return flowauth.Identity{}, err
 	}
+	return a.memberOf(ctx, team, issuer, subject)
+}
+
+// namesMainPerson reports whether the policy can name the person. It names people
+// of the main issuer: the same subject from another one is somebody else.
+func (a *AuthzService) namesMainPerson(issuer, subject string) bool {
+	return a != nil && issuer != "" && issuer != flowauth.AgentIssuer && subject != "" && issuer == a.issuer && !a.isExternalName(subject)
+}
+
+// memberOf returns the person if they are a member of team and may set up projects
+// now. Groups of their sign-in token are unknown here: only groups of the policy
+// count.
+func (a *AuthzService) memberOf(ctx context.Context, team *domain.DirectoryTeam, issuer, subject string) (flowauth.Identity, error) {
+	none := flowauth.Identity{}
 	i := slices.IndexFunc(team.Members, func(m domain.DirectoryMember) bool {
 		return m.Kind == "user" && m.Principal == subject
 	})
@@ -66,6 +77,32 @@ func (a *AuthzService) provisioningActor(ctx context.Context, issuer, subject, t
 	return id, nil
 }
 
+// readDirectory reads Hive's team directory, with the proof of its history if the
+// source has one. a.teams must be set.
+func (a *AuthzService) readDirectory(ctx context.Context, fresh bool) (*domain.DirectorySnapshot, error) {
+	if h, ok := a.teams.(domain.TeamHistory); ok {
+		return h.ReadDirectory(ctx, fresh)
+	}
+	teams, err := a.teams.ListTeams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.DirectorySnapshot{Teams: teams}, nil
+}
+
+func (a *AuthzService) readCheckpoint(ctx context.Context, seq uint64) (*domain.TeamCheckpoint, error) {
+	h, ok := a.teams.(domain.TeamHistory)
+	if !ok {
+		return nil, errors.New("the team directory has no history")
+	}
+	return h.ReadTeamCheckpoint(ctx, seq)
+}
+
+func directoryUnreadable(err error) error {
+	log.Warn("provisioning call refused: hive's team directory can't be read", "err", err)
+	return provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_UNAVAILABLE, "the team directory can't be read now, try again")
+}
+
 // directoryTeam returns a team by its ID. A team that is missing is looked up
 // once more, since it may be new.
 func (a *AuthzService) directoryTeam(ctx context.Context, teamID string) (*domain.DirectoryTeam, error) {
@@ -79,22 +116,6 @@ func (a *AuthzService) directoryTeam(ctx context.Context, teamID string) (*domai
 	return teams, nil
 }
 
-// checkTeamProject checks that a Hive project belongs to a team.
-func (a *AuthzService) checkTeamProject(ctx context.Context, teamID, hiveProjectID string) error {
-	owner, err := a.findInDirectory(ctx, func(t domain.DirectoryTeam) bool {
-		return slices.ContainsFunc(t.Projects, func(p domain.DirectoryProject) bool { return p.ID == hiveProjectID })
-	})
-	switch {
-	case err != nil:
-		return err
-	case owner == nil:
-		return directoryUnavailable("project")
-	case owner.ID != teamID:
-		return delegationDenied()
-	}
-	return nil
-}
-
 // findInDirectory returns the first team that match accepts, or nil if there is
 // none after reading the directory a second time.
 func (a *AuthzService) findInDirectory(ctx context.Context, match func(domain.DirectoryTeam) bool) (*domain.DirectoryTeam, error) {
@@ -104,8 +125,7 @@ func (a *AuthzService) findInDirectory(ctx context.Context, match func(domain.Di
 	for range 2 {
 		teams, err := a.teams.ListTeams(ctx)
 		if err != nil {
-			log.Warn("provisioning call refused: hive's team directory can't be read", "err", err)
-			return nil, provisioning.Errorf(commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_UNAVAILABLE, "the team directory can't be read now, try again")
+			return nil, directoryUnreadable(err)
 		}
 		if i := slices.IndexFunc(teams, match); i >= 0 {
 			return &teams[i], nil

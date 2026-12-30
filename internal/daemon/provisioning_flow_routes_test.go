@@ -370,11 +370,17 @@ func TestProvisioningDelegates(t *testing.T) {
 			f.want("create without a team", "service-flow", projectsPath, create, nil, 400, badContext)
 			f.want("cleanup without a team", "service-flow", boardPath, remove, nil, 400, badContext)
 		}
-		for _, team := range []string{"*", "a", "team-*", "team:team-a", "team-a "} {
+		for _, team := range []string{"*", "team-*", "team:team-a", "team-a "} {
 			req := projectRequest("k", "h-1", "orbit")
 			req.Context.TeamId = team
 			f.want("team "+team, "service-flow", projectsPath, req, nil, 403, denied)
 		}
+		// A slug is no ID. For a service that may set up projects somewhere it is a team
+		// that Hive doesn't show yet; any other caller learns nothing.
+		slug := projectRequest("k", "h-1", "orbit")
+		slug.Context.TeamId = "a"
+		f.want("team by its slug", "service-flow", projectsPath, slug, nil, 503, unavailable)
+		f.want("team by its slug, no grant", "service-x", projectsPath, slug, nil, 403, denied)
 
 		events, err := store.ListAuditEventsFiltered(ctx, domain.AuditFilter{})
 		if err != nil {

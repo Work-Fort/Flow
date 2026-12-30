@@ -9,3 +9,13 @@ const (
 	// AuditEventProvisioningRefused records a call that was not allowed.
 	AuditEventProvisioningRefused AuditEventType = "provisioning_call_refused"
 )
+
+// Audit events of setup grants. AgentID is the administrator, or the person of the
+// call that a grant was issued for.
+const (
+	AuditEventSetupGrantsEnabled   AuditEventType = "setup_grants_enabled"
+	AuditEventSetupGrantsDisabled  AuditEventType = "setup_grants_disabled"
+	AuditEventSetupGrantsSuspended AuditEventType = "setup_grants_suspended"
+	AuditEventSetupGrantIssued     AuditEventType = "setup_grant_issued"
+	AuditEventSetupGrantsRevoked   AuditEventType = "setup_grants_revoked"
+)

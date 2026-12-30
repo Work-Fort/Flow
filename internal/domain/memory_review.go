@@ -29,6 +29,10 @@ type DirectoryTeam struct {
 	Slug     string             `json:"slug"`
 	Members  []DirectoryMember  `json:"members"`
 	Projects []DirectoryProject `json:"projects"`
+	// CreatedSeq and HistoryDigest are the team's place in Hive's creation history;
+	// zero and empty prove nothing.
+	CreatedSeq    uint64 `json:"created_seq,omitempty"`
+	HistoryDigest string `json:"creation_history_digest,omitempty"`
 }
 
 // DirectoryMember is a member of a DirectoryTeam.

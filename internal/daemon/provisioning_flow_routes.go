@@ -80,10 +80,10 @@ type delegationGuard struct {
 }
 
 // serve authorizes a delegated call and runs it: the caller must be a service
-// that is given capability on exactly the team of the context, and the person of
-// the context must have the right to set up projects. hiveProject, if not nil,
-// names the Hive project, which must belong to the team. A replay is checked
-// like a first call.
+// that has capability on exactly the team of the context, from the policy or from a
+// setup grant, and the person of the context must have the right to set up
+// projects. hiveProject, if not nil, names the Hive project, which must belong to
+// the team. A replay is checked like a first call.
 func (g delegationGuard) serve(w http.ResponseWriter, r *http.Request, capability string, req delegatedRequest, hiveProject func() string, status int, run func(ctx context.Context, caller string) (proto.Message, error)) {
 	ctx := r.Context()
 	id, _ := flowauth.IdentityFromContext(ctx)
@@ -109,14 +109,12 @@ func (g delegationGuard) serve(w http.ResponseWriter, r *http.Request, capabilit
 	}
 	c := req.GetContext()
 	err = checkExecution(c, req.GetIdempotencyKey())
-	if err == nil && !g.authz.mayDelegateFor(service, capability, c.GetTeamId()) {
-		err = delegationDenied()
-	}
 	if err == nil {
-		err = g.authz.AuthorizeProvisioningActor(ctx, c.GetActorIssuer(), c.GetActorSubject(), c.GetTeamId())
-	}
-	if err == nil && hiveProject != nil && hiveProject() != "" { // an empty one is refused later
-		err = g.authz.checkTeamProject(ctx, c.GetTeamId(), hiveProject())
+		project := ""
+		if hiveProject != nil {
+			project = hiveProject() // an empty one is refused later
+		}
+		err = g.authorize(ctx, service, capability, c, project)
 	}
 	var resp proto.Message
 	if err == nil {
@@ -127,6 +125,11 @@ func (g delegationGuard) serve(w http.ResponseWriter, r *http.Request, capabilit
 		return
 	}
 	writeProvisioning(w, status, resp)
+}
+
+// delegatesSomewhere reports whether a rule gives service capability on any team.
+func (a *AuthzService) delegatesSomewhere(service flowauth.Identity, capability string) bool {
+	return a.current().CanAnywhere(service.Subject, "", nil, capability, policy.ProjectRef{})
 }
 
 // mayDelegateFor reports whether a rule gives service capability on exactly the
