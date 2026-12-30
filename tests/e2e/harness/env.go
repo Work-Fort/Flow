@@ -3,7 +3,11 @@ package harness
 
 import (
 	"cmp"
+	"crypto/rand"
+	"database/sql"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +16,7 @@ type EnvOption func(*envCfg)
 
 type envCfg struct {
 	backend     string // "sqlite" (default) or "postgres"
+	ownDB       bool
 	stubRuntime bool
 	nexusURL    string
 	policyFile  string
@@ -23,6 +28,13 @@ type envCfg struct {
 // WithBackend selects the daemon's storage backend.
 func WithBackend(b string) EnvOption {
 	return func(c *envCfg) { c.backend = b }
+}
+
+// WithEnvOwnDB gives the daemon a Postgres database of its own instead of the
+// shared one, so that several daemons can run in one test. SQLite daemons always
+// have their own.
+func WithEnvOwnDB() EnvOption {
+	return func(c *envCfg) { c.ownDB = true }
 }
 
 // WithStubRuntimeEnv injects stub.Driver as the daemon's RuntimeDriver.
@@ -65,6 +77,37 @@ func DefaultBackend() string { return defaultBackend }
 // SetDefaultBackend overrides DefaultBackend. Wired from main_test.go's
 // -backend flag.
 func SetDefaultBackend(b string) { defaultBackend = b }
+
+func postgresDSN() string {
+	return cmp.Or(os.Getenv("FLOW_E2E_PG_DSN"), "postgres://postgres@127.0.0.1/flow_test?sslmode=disable")
+}
+
+// newPostgresDB creates an empty database next to the shared one and drops it when
+// the test ends. It returns its DSN.
+func newPostgresDB(t testing.TB) string {
+	t.Helper()
+	// Errors leave out the DSN, which may have a password.
+	u, err := url.Parse(postgresDSN())
+	if err != nil {
+		t.Fatal("FLOW_E2E_PG_DSN is not a URL")
+	}
+	name := strings.TrimPrefix(u.Path, "/") + "_" + strings.ToLower(rand.Text()[:12])
+	run := func(query string) {
+		t.Helper()
+		db, err := sql.Open("pgx", postgresDSN())
+		if err != nil {
+			t.Fatal("open FLOW_E2E_PG_DSN")
+		}
+		defer db.Close()
+		if _, err := db.Exec(query); err != nil {
+			t.Errorf("%s: %v", query, err)
+		}
+	}
+	run(`CREATE DATABASE "` + name + `"`)
+	t.Cleanup(func() { run(`DROP DATABASE "` + name + `" WITH (FORCE)`) })
+	u.Path = "/" + name
+	return u.String()
+}
 
 // Env is the all-in-one harness construction.
 type Env struct {
@@ -126,9 +169,9 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 		daemonOpts = append(daemonOpts, WithExtraArgs(cfg.extraArgs...))
 	}
 	if cfg.backend == "postgres" {
-		dsn := os.Getenv("FLOW_E2E_PG_DSN")
-		if dsn == "" {
-			dsn = "postgres://postgres@127.0.0.1/flow_test?sslmode=disable"
+		dsn := postgresDSN()
+		if cfg.ownDB {
+			dsn = newPostgresDB(t)
 		}
 		daemonOpts = append(daemonOpts, WithDB(dsn))
 	}
