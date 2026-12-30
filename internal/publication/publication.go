@@ -229,12 +229,10 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 	if p.Approval == nil || p.State == domain.PublicationStateMerged || p.State == domain.PublicationStateClosed {
 		return p, nil
 	}
-	if s.check != nil {
-		if err := s.check(ctx, workItemID); err != nil {
+	if p.PublishedSHA != p.Approval.HeadSHA {
+		if err := s.checkItem(ctx, workItemID); err != nil {
 			return nil, err
 		}
-	}
-	if p.PublishedSHA != p.Approval.HeadSHA {
 		if p, err = s.run(ctx, p, domain.PublicationPush); err != nil {
 			return nil, err
 		}
@@ -242,7 +240,17 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 	if a := p.ApprovalOrEmpty(); p.PublishedSHA == "" || p.PublishedSHA != a.HeadSHA || p.PRNumber != nil || a.CreateDefaultBranch {
 		return p, nil
 	}
+	if err := s.checkItem(ctx, workItemID); err != nil {
+		return nil, err
+	}
 	return s.run(ctx, p, domain.PublicationPullRequest)
+}
+
+func (s *Service) checkItem(ctx context.Context, workItemID string) error {
+	if s.check == nil {
+		return nil
+	}
+	return s.check(ctx, workItemID)
 }
 
 // actionID names one operation of one approval, the same for every try.
