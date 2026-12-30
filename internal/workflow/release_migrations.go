@@ -25,7 +25,7 @@ const (
 	maxListedMigrations = 20
 	// migrationsUnknown is what deploy_changes says when the releases could
 	// not be compared, so that nobody reads a failure as "none".
-	migrationsUnknown = "new database migrations unknown (the release could not be compared with the previous one, check by hand)"
+	migrationsUnknown = "new database migrations unknown (the release could not be compared with the last deployed or previous one, check by hand)"
 )
 
 // migrationDirs are where a repository keeps its migrations, per database.
@@ -54,7 +54,13 @@ func (s *Service) deployChanges(ctx context.Context, inst *domain.WorkflowInstan
 	repo, _ := j.scope["repo"].(string)
 	tag, _ := j.scope["tag"].(string)
 	var parts []string
-	text, err := s.migrationChanges(ctx, inst, repo, tag)
+	// Without the deployed releases the comparison could hide migrations, so
+	// a failure to read them makes the migrations unknown.
+	deployed, err := s.deployedTags(ctx, inst, j)
+	var text string
+	if err == nil {
+		text, err = s.migrationChanges(ctx, inst, repo, tag, deployed)
+	}
 	if err != nil {
 		log.Error("rules: could not list the new migrations of a release", "repo", repo, "tag", tag, "rule", j.rule.Key, "event", j.ev.ID, "err", err)
 		text = migrationsUnknown
@@ -77,11 +83,12 @@ func (s *Service) deployChanges(ctx context.Context, inst *domain.WorkflowInstan
 // another attempt.
 var errTagMissing = errors.New("the forge does not have the release tag")
 
-// migrationChanges names the migrations that tag has and the release before
-// it lacks; "" when there are none. repo is the GitHub repository. It is read
+// migrationChanges names the migrations that tag has and the last deployed
+// release lacks; "" when there are none. deployed are the deployed tags, the
+// latest first; without a usable one, the release before tag counts. repo is the GitHub repository. It is read
 // through the instance's Combine repository; GitHub is only asked when there
 // is none, or when Combine doesn't get the tag.
-func (s *Service) migrationChanges(ctx context.Context, inst *domain.WorkflowInstance, repo, tag string) (string, error) {
+func (s *Service) migrationChanges(ctx context.Context, inst *domain.WorkflowInstance, repo, tag string, deployed []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deployChangesTimeout)
 	defer cancel()
 	var gh releaseSource
@@ -93,7 +100,7 @@ func (s *Service) migrationChanges(ctx context.Context, inst *domain.WorkflowIns
 	if combineRepo := strings.TrimSpace(instanceConfig(inst, "combine").Repo); combineRepo != "" {
 		if forge, ok := s.forges.Get("combine"); ok {
 			if c, ok := forge.(domain.RefComparer); ok {
-				text, err := s.compareRelease(ctx, comparedFiles{c}, combineRepo, tag)
+				text, err := s.compareRelease(ctx, comparedFiles{c}, combineRepo, tag, deployed)
 				if gh == nil || !errors.Is(err, errTagMissing) {
 					return text, err
 				}
@@ -104,13 +111,13 @@ func (s *Service) migrationChanges(ctx context.Context, inst *domain.WorkflowIns
 	if gh == nil {
 		return "", fmt.Errorf("%w: neither combine nor github can read the release", domain.ErrInvalidState)
 	}
-	return s.compareRelease(ctx, gh, repo, tag)
+	return s.compareRelease(ctx, gh, repo, tag, deployed)
 }
 
 // compareRelease describes the new migrations of tag, with retries.
-func (s *Service) compareRelease(ctx context.Context, src releaseSource, repo, tag string) (string, error) {
+func (s *Service) compareRelease(ctx context.Context, src releaseSource, repo, tag string, deployed []string) (string, error) {
 	for attempt := 1; ; attempt++ {
-		prev, found, err := newMigrations(ctx, src, repo, tag)
+		prev, found, err := newMigrations(ctx, src, repo, tag, deployed)
 		if err == nil {
 			return describeMigrations(prev, found), nil
 		}
@@ -203,9 +210,9 @@ func (m newMigration) additive() bool {
 	return !slices.ContainsFunc(m.dbs, func(d migrationDB) bool { return !d.additive })
 }
 
-// newMigrations returns the release before tag ("" for the first one) and the
-// migration files that only tag has, by name.
-func newMigrations(ctx context.Context, src releaseSource, repo, tag string) (string, []newMigration, error) {
+// newMigrations returns the release that tag is compared with (see
+// baselineRelease) and the migration files that only tag has, by name.
+func newMigrations(ctx context.Context, src releaseSource, repo, tag string, deployed []string) (string, []newMigration, error) {
 	tags, err := src.ListTags(ctx, repo)
 	if err != nil {
 		return "", nil, fmt.Errorf("list tags: %w", err)
@@ -213,7 +220,7 @@ func newMigrations(ctx context.Context, src releaseSource, repo, tag string) (st
 	if !slices.Contains(tags, tag) {
 		return "", nil, fmt.Errorf("%w: %s", errTagMissing, tag)
 	}
-	prev, err := previousRelease(tags, tag)
+	prev, err := baselineRelease(tags, deployed, tag)
 	if err != nil {
 		return "", nil, err
 	}

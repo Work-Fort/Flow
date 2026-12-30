@@ -102,7 +102,7 @@ func TestReleaseRules_TagArrivesLate(t *testing.T) {
 	src.arrive = func() {
 		f.feed.refs["v5.0.0"] = map[string]string{postgresMigrations + "002_a.sql": "DROP TABLE a;"}
 	}
-	got, err := f.svc.compareRelease(t.Context(), comparedFiles{src}, "pub", "v5.0.0")
+	got, err := f.svc.compareRelease(t.Context(), comparedFiles{src}, "pub", "v5.0.0", nil)
 	if want := "new database migrations since v4.0.0: `002_a.sql` (postgres: not additive)"; err != nil || got != want {
 		t.Errorf("got %q, %v; want %q", got, err, want)
 	}
