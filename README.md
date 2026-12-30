@@ -1468,7 +1468,7 @@ agent's current turn, so the prompt also names the step and says to skip the rev
 **Sleeping agents.** When a wake is queued and the agent has no open wake stream, Flow asks Hive (the container engine
 in local mode) to start it, once for the wakes waiting; the agent's runner then replays them. A held agent, missing
 capacity and errors are tried again with backoff while a wake waits; `not_wakeable` and `disabled` are not.
-`--wake-controller=false` turns this off, and a negative `--schedule-tick-interval` turns off the retries.
+The `wake_controller` [runtime setting](#runtime-settings) turns this on and off, and a negative `--schedule-tick-interval` turns off the retries.
 
 **Refused wakes.** Flow stores a wake (from a mention or for waiting work) that found no capacity or failed, and tries
 it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or `--wake-max-age`
@@ -1645,6 +1645,7 @@ daemon start.
 | `list_my_work_items` | The caller's assigned items; with `agent_id`, another agent's, limited to projects where the caller has `work_item:read` |
 | `get_my_project` | The project the caller is claimed for, and its vocabulary; with `agent_id`, another agent's, if the caller has `project:read` on that project |
 | `search_work_items` | Search work items across projects with the `GET /v1/items` filters (`needs_my_action` is the caller's inbox) |
+| `get_runtime_settings`, `update_runtime_settings` | Read or change the [runtime settings](#runtime-settings) |
 | `get_my_preferences` | The caller's preferences (`GET /v1/me/preferences`), such as the action badge's due window and which notices tag them |
 | `comment_work_item` | Comment on a work item; by default a compact notice wakes an assigned agent and the `@handles` in the body in Sharkfin |
 | `list_work_item_comments` | List a work item's discussion, oldest first |
@@ -2536,10 +2537,51 @@ then the badge. Every frame is checked against the caller's
 `work_item:read` on the item's project. A client that falls far behind is
 closed with status 1013; it reconnects with the last `id` it saw.
 
-The stream is always served. `--advertise-notification-path`
-(`FLOW_ADVERTISE_NOTIFICATION_PATH=true`, default off) adds
+The stream is always served. The `advertise_notification_path`
+[runtime setting](#runtime-settings) (default off) adds
 `"notification_path": "/v1/notifications/subscribe"` to `/ui/health`, which
 makes Scope subscribe (never to `ws_paths`).
+
+### Runtime settings
+
+Three settings change while Flow runs, without a restart. They are stored in the database:
+
+| Setting | Flag that seeds it | |
+| --- | --- | --- |
+| `auto_switch` | `--auto-switch` (`FLOW_AUTO_SWITCH`, default `off`) | `off`, `dry-run` or `on`: move agents to a model account that has quota left. Needs `--allot-url` and `--hive-url`. |
+| `wake_controller` | `--wake-controller` (`FLOW_WAKE_CONTROLLER`, default `true`) | Start sleeping agents that have a wake waiting. Needs Hive or the local runtime. |
+| `advertise_notification_path` | `--advertise-notification-path` (`FLOW_ADVERTISE_NOTIFICATION_PATH`, default `false`) | Name the [notification stream](#notification-stream) in `/ui/health`. |
+
+The flags are read only at the first start on a database, also the first one after an upgrade. After that Flow ignores
+them, even if every setting is off. A flag with a bad value stops that first start and stores nothing.
+
+```sh
+flow settings runtime get
+flow settings runtime set --auto-switch=dry-run --wake-controller=false
+```
+
+| Endpoint | |
+| --- | --- |
+| `GET /v1/settings/runtime` | The settings, `saved_revision`, `applied_revision` and `apply_error`. |
+| `PATCH /v1/settings/runtime` | Change the settings in the body; the others stay. `expected_revision` must be the saved revision, else the answer is 409 (`stale_revision`). |
+
+MCP has `get_runtime_settings` and `update_runtime_settings`. The bodies are the types of
+`workfort/flow/v1/runtime_settings.proto`. Every change is recorded as a `runtime_settings_updated` audit event with the
+old and new values.
+
+- **Saved but not in effect:** if a part is missing, such as Allot for the auto switch, the change is still saved.
+  `applied_revision` then stays below `saved_revision`, `apply_error` says what is missing, and `/v1/health` is degraded,
+  without the reason. Flow tries again every 30 seconds, and starts in any case. `flow settings runtime set` fails then.
+- **`dry-run` is not free of effects:** it only reports the switches it would make, but instance rules with
+  `on: allot.pool_reset` still fire.
+- **Wake controller off:** Flow starts no agents by itself, for mentions, schedules, waiting work or retries. Wakes are
+  still queued, delivered to connected agents, acknowledged and expired. Switched on again, Flow starts each agent that
+  still has a valid wake waiting, once. Mentions in Sharkfin made while it was off are not replayed.
+
+**Rights.** Reading takes `settings:read`, changing takes `settings:read` and `settings:write`. Only a rule for all
+projects (`"project": "*"`, without `instances`) can give them, by name or with `*`. Bootstrap admins, services,
+`policy:operate` and `policy:super_admin` don't have them without such a rule. Only `policy:super_admin` may add, change
+or remove these grants, or the members of a group that has them.
 
 ### Mobile push
 
@@ -2855,7 +2897,9 @@ gets a worker, also not after rework. The template needs:
 Give fix offers an instance of their own: only their items can enter such a gate. Before an item enters the gate, someone
 promotes the import in Combine to a review branch. Flow reads the import and the tip of that branch again on entry and
 right before publishing. If anything differs from what was accepted, or the approval is for something else, it stops with
-409 `revision_mismatch`, or with 503 `combine_unavailable` if Combine can't be read.
+409 `revision_mismatch`, or with 503 `combine_unavailable` if Combine can't be read. `publish_branch` pushes such an item
+only to the upstream branch with the name of its review branch: an `upstream_branch` field with another name, such as the
+trunk, is a `revision_mismatch` too.
 
 ### Connect via MCP
 
@@ -3234,7 +3278,7 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
+`worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), [`settings:read` and `settings:write`](#runtime-settings) (only in rules for all projects), `agent_control:delegate_hold`, `agent_control:delegate_release`
 (these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `provisioning:delegate_create`, `provisioning:delegate_cleanup` (never given by `*`, see [Project setup and publishing](#project-setup-and-publishing)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave

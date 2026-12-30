@@ -174,6 +174,12 @@ func TestEvaluatorAgreesWithCan(t *testing.T) {
 			if rng.IntN(4) == 0 {
 				r.Instances, r.Capabilities = some("ins_1", "one", "ins_9"), some(instanceCapabilities()...)
 			}
+			if !r.everyProject() { // refused by Validate
+				r.Capabilities = slices.DeleteFunc(r.Capabilities, globalOnly)
+				if len(r.Capabilities) == 0 {
+					r.Capabilities = []string{"*"}
+				}
+			}
 			p.Flow = append(p.Flow, r)
 		}
 		if err := p.Validate(); err != nil {

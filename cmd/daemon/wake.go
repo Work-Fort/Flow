@@ -20,26 +20,23 @@ import (
 var wakeKeys = []string{"wake-controller", "wake-cooldown", "wake-max-age", "wake-max-hold"}
 
 func addWakeFlags(flags *pflag.FlagSet) {
-	flags.Bool("wake-controller", true, "Start sleeping persistent agents when they are mentioned (Sharkfin wake events) or have a queued wake (schedules, waiting work, POST /v1/wakes; Hive in cluster mode, the container engine with --worker-runtime=local)")
+	flags.Bool("wake-controller", true, "Start sleeping persistent agents when they are mentioned (Sharkfin wake events) or have a queued wake (schedules, waiting work, POST /v1/wakes; Hive in cluster mode, the container engine with --worker-runtime=local)."+onlySeeds)
 	flags.Duration("wake-cooldown", wakecontroller.DefaultCooldown, "How long after waking an agent further mentions of it start no new wake")
 	flags.Duration("wake-max-age", pendingwakes.DefaultMaxAge, "How long Flow keeps trying to wake an agent whose wake was refused")
 	flags.Duration("wake-max-hold", pendingwakes.DefaultMaxHold, "How long new workers wait for an agent that cannot be woken for lack of capacity; the wake is tried on after that")
 }
 
-// injectWakeController picks the Wake Controller's waker. It runs after
+// injectWakeController picks the Wake Controller's waker, whether or not it is on:
+// the runtime settings can switch it on later. It runs after
 // injectWorkerRuntime: in local mode the container engine wakes agents, and
 // creates missing agent containers from their Hive wake specs; in
 // cluster mode Hive does, at --hive-url (with the --hive-* credentials) or
 // else where Pylon finds it; viaPylon then tells that peers.connect has to add
 // the waker.
 func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) (viaPylon bool, err error) {
-	cfg.WakeController = viper.GetBool("wake-controller")
 	cfg.WakeCooldown = viper.GetDuration("wake-cooldown")
 	cfg.WakeMaxAge = viper.GetDuration("wake-max-age")
 	cfg.WakeMaxHold = viper.GetDuration("wake-max-hold")
-	if !cfg.WakeController {
-		return false, nil
-	}
 	if cfg.WakeCooldown < 0 {
 		return false, errors.New("--wake-cooldown must not be negative")
 	}
@@ -48,7 +45,7 @@ func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, sto
 	}
 	if viperTrimmed("worker-runtime") == workerRuntimeLocal {
 		if _, ok := cfg.Workers.(domain.AgentRuntime); !ok {
-			log.Warn("wake controller: the local worker runtime cannot wake agents; disabled")
+			log.Warn("wake controller: the local worker runtime cannot wake agents")
 			return false, nil
 		}
 		specs, err := localWakeSpecSource(serviceToken, stored)

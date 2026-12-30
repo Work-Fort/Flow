@@ -17,6 +17,15 @@ go build -tags e2e \
   -o "$FLOW_BINARY" \
   "$REPO_ROOT"
 
+# The two-Fort tests run a real Combine. Set COMBINE_BINARY to test another build.
+if [[ -z "${COMBINE_BINARY:-}" ]]; then
+  COMBINE_VERSION=v0.98.1
+  export COMBINE_BINARY="$BUILD_DIR/combine"
+  if [[ "$("$COMBINE_BINARY" --version 2>/dev/null)" != "combine version $COMBINE_VERSION" ]]; then
+    GOBIN="$BUILD_DIR" go install "github.com/Work-Fort/Combine/cmd/combine@$COMBINE_VERSION"
+  fi
+fi
+
 # --backend sqlite|postgres selects which storage layer the spawned
 # daemon uses. SQLite is the default; CI runs both as parallel jobs.
 BACKEND=sqlite

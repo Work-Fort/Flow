@@ -939,5 +939,6 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 	registerHoldTools(s, deps)
 	registerWorkerJobTools(s, deps)
 	registerWorkerResourceTools(s, deps)
+	registerRuntimeSettingsTools(s, deps)
 	registerPreferenceTools(s, deps)
 }

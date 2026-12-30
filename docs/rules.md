@@ -54,7 +54,7 @@ lists the latest runs. Without `work_item:read`, their `event_id`, `error`,
 | `item.unblocked` | the last open item blocking an item (a `blocks`/`blocked_by` link) reaches a final step, in any instance | the unblocked item |
 | `item.stale` | Flow's stale sweep (`--stale-sweep-interval`, default 5m): an active item without activity for the rule's `after`, or whose worker exited and wasn't started again for `after` | the stale item |
 | `hive.model_issue` | a Hive model issue: a model that agents or teams use and an account no longer offers (Flow reads Hive's `GET /v1/model-issues` every `--model-issue-interval`, default 5m, 0 turns it off) | – |
-| `allot.pool_reset` | the primary quota window of an account has reset, as the auto switch reads it from Allot (needs `--auto-switch` `dry-run` or `on`) | – |
+| `allot.pool_reset` | the primary quota window of an account has reset, as the auto switch reads it from Allot (needs the runtime setting `auto_switch` to be `dry-run` or `on`; `dry-run` fires these rules too) | – |
 
 When several items match an upstream event, the source is one of the
 instance's own items, the most recently updated (then the greatest ID). An

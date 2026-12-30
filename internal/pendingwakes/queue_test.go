@@ -448,3 +448,35 @@ func TestUnreadableWakeIsNotReplaced(t *testing.T) {
 		t.Fatalf("replaced:\n%+v\n%+v", before, after)
 	}
 }
+
+// Paused, the queue tries nothing and holds back no workers; its wakes stay and
+// are tried when it goes on.
+func TestPausedQueueKeepsItsWakes(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	f.want(t, "refused", 1, 1, 1, 0, "a")
+	f.q.SetPaused(ctx, true)
+	f.want(t, "paused", 1, 1, 1, 1)
+	f.tick(5 * time.Minute)
+	f.q.RetryForRoom(ctx)
+	f.q.Wait()
+	f.want(t, "tick while paused", 1, 1, 1, 1)
+	f.answer(domain.WakeStatusWaking, nil)
+	f.q.SetPaused(ctx, false)
+	f.q.SetPaused(ctx, false)
+	f.q.Wait()
+	f.want(t, "resumed", 0, 2, 2, f.released)
+}
+
+func TestPausedQueueStillExpiresWakes(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	f.q.SetPaused(context.Background(), true)
+	f.tick(3 * time.Hour)
+	if list, err := f.store.ListPendingWakes(context.Background()); err != nil || len(list) != 0 || len(f.calls) != 1 {
+		t.Fatalf("pending %v, %v, %d calls", list, err, len(f.calls))
+	}
+}

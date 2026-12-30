@@ -36,14 +36,14 @@ var refPrefixes = []string{"wi_", "stp_", "trn_", "ins_"}
 // (the caller passes fs.Sub(web.Dist, "dist") for the embedded
 // case, or a testing fs in tests). When fsys has no remoteEntry.js,
 // /ui/health returns 503 — Scope's ServiceTracker treats that as
-// "service reachable, UI not built". advertiseNotifications sets the
-// manifest's notification_path to Flow's notification stream (never one of
+// "service reachable, UI not built". advertiseNotifications says,
+// on every request, whether to set the manifest's notification_path to Flow's notification stream (never one of
 // its ws_paths: Pylon and Scope connect to it themselves). The manifest lists
 // workfort.policy.v1 when Flow serves it. When authz requires a
 // policy, the manifest's metadata says whether one is active, and its status is
 // "degraded" while none is. pendingWakes, when set, counts the agents that wait
 // to be woken, for the metadata's pending_agent_wakes.
-func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications bool, authz *AuthzService, pendingWakes func(context.Context) (int, error)) {
+func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseNotifications func() bool, authz *AuthzService, pendingWakes func(context.Context) (int, error)) {
 	hasRemoteEntry := fileExists(fsys, "remoteEntry.js")
 	ver := strings.TrimSpace(version)
 	if ver == "" {
@@ -56,8 +56,9 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 
 	// /ui/health serves the shared workfort.common.v1.ServiceManifest as
 	// snake_case ProtoJSON (wire.Marshal) so Scope and Pylon decode every
-	// service with one code path. Only the policy state and the pending wakes can
-	// change after registration; without wakes to count, the body is one of two.
+	// service with one code path. Only the policy state, the notification
+	// path and the pending wakes can change after registration; without wakes to
+	// count, the body is one of four.
 	status, code := "unavailable", http.StatusServiceUnavailable
 	if hasRemoteEntry {
 		status, code = "ok", http.StatusOK
@@ -77,10 +78,6 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 	if uiHash != "" {
 		m.UiHash = &uiHash
 	}
-	if advertiseNotifications {
-		path := NotificationPath
-		m.NotificationPath = &path
-	}
 	if authz.servesPolicy() {
 		m.Capabilities = []string{sharedPolicyContract}
 		m.CapabilityBasePaths = map[string]string{sharedPolicyContract: sharedPolicyBasePath}
@@ -88,14 +85,19 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 	if authz != nil {
 		m.Capabilities = append(m.Capabilities, delegationContract)
 	}
-	encode := func() []byte {
-		body, err := wire.Marshal(m)
-		if err != nil {
-			// Only reachable on a programming error (invalid UTF-8 in a
-			// constant); fail loudly at startup rather than serve bad JSON.
-			panic("ui/health: marshal service manifest: " + err.Error())
+	// encode returns the body without and with the notification path.
+	encode := func() (bodies [2][]byte) {
+		for i, path := range []*string{nil, proto.String(NotificationPath)} {
+			m.NotificationPath = path
+			body, err := wire.Marshal(m)
+			if err != nil {
+				// Only reachable on a programming error (invalid UTF-8 in a
+				// constant); fail loudly at startup rather than serve bad JSON.
+				panic("ui/health: marshal service manifest: " + err.Error())
+			}
+			bodies[i] = body
 		}
-		return body
+		return bodies
 	}
 	// capabilities lets clients check once what this Flow accepts; "report":
 	// transitions carry a report (see TransitionWorkItemInput).
@@ -115,21 +117,25 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 	if required {
 		m.Metadata = policyMetadata(true)
 	}
-	body := encode()
-	noPolicyBody := body
+	bodies := encode()
+	noPolicyBodies := bodies
 	if required {
 		m.Metadata = policyMetadata(false)
 		if hasRemoteEntry {
 			degraded := string(StatusDegraded)
 			m.Status = &degraded
 		}
-		noPolicyBody = encode()
+		noPolicyBodies = encode()
 	}
 
 	mux.HandleFunc("GET /ui/health", func(w http.ResponseWriter, r *http.Request) {
-		body := body
+		bodies := bodies
 		if authz.PolicyMissing() {
-			body = noPolicyBody
+			bodies = noPolicyBodies
+		}
+		body := bodies[0]
+		if advertiseNotifications != nil && advertiseNotifications() {
+			body = bodies[1]
 		}
 		if pendingWakes != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)

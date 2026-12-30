@@ -294,6 +294,7 @@ type Store interface {
 	AgentProviderStore
 	AgentNetworkStore
 	WorkerResourceStore
+	RuntimeSettingsStore
 	ScheduleStore
 	MilestoneStore
 	ConfigObjectStore

@@ -85,6 +85,9 @@ var KnownCapabilities = map[string]struct{}{
 	CapAgentControlDelegateRelease: {},
 	CapAgentControlDelegate:        {},
 	CapAgentControlRead:            {},
+	// Reading and changing the runtime settings (global: see globalOnly).
+	CapSettingsRead:  {},
+	CapSettingsWrite: {},
 	// Runtime policy administration (global: only project "*" rules grant
 	// these). super_admin implies operate, and operate implies read.
 	CapPolicyRead:       {},
@@ -206,6 +209,22 @@ const (
 	CapAgentControlDelegate = "agent_control:delegate"
 	CapAgentControlRead     = "agent_control:read"
 )
+
+// Capabilities for the runtime settings (/v1/settings/runtime). Neither includes
+// the other, and nothing else includes them but "*" in a rule for all projects.
+// Without an active policy nobody has them, and a bootstrap admin has them only
+// from the policy.
+const (
+	CapSettingsRead = "settings:read"
+	// CapSettingsWrite allows changing the settings, together with CapSettingsRead.
+	CapSettingsWrite = "settings:write"
+)
+
+// globalOnly reports whether only a rule for all projects, without instances,
+// gives capability. A rule that names it and is none is refused.
+func globalOnly(capability string) bool {
+	return capability == CapSettingsRead || capability == CapSettingsWrite
+}
 
 // deprecatedCapabilities are known but give nothing.
 var deprecatedCapabilities = []string{CapWebhookReceive, CapAgentControlDelegate, CapProvisioningDelegate}
@@ -472,6 +491,9 @@ func (p *Policy) Validate() error {
 			}
 		}
 		for j, capName := range rule.Capabilities {
+			if globalOnly(capName) && !rule.everyProject() {
+				return problemf(codeGlobalOnly, fmt.Sprintf("rules[%d]", i), "flow[%d].capabilities[%d]: only a rule for all projects (\"*\"), without instances, can grant %q", i, j, capName)
+			}
 			if rule.limited() && !sharedByCapability[capName].byInstance {
 				return problemf(codeUnknownScopeKey, fmt.Sprintf("rules[%d]", i), "flow[%d].capabilities[%d]: a rule with instances cannot grant %q, only %s", i, j, capName, strings.Join(instanceCapabilities(), ", "))
 			}
@@ -760,6 +782,9 @@ func (r Rule) matchInstance(target InstanceRef) bool {
 // only in a rule without instances. See mustBeNamed and delegates for what "*" never gives.
 func (r Rule) gives(want string) bool {
 	if delegates(want) && !r.exactTarget(want) {
+		return false
+	}
+	if globalOnly(want) && !r.everyProject() {
 		return false
 	}
 	if r.limited() {

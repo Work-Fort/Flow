@@ -176,7 +176,7 @@ func NewCmd() *cobra.Command {
 	flags.String("github-ca-cert", "", "Path to PEM CA bundle for GitHub Enterprise HTTPS")
 	flags.String("github-webhook-secret-file", "", "Path to GitHub webhook HMAC-SHA256 secret file (or set FLOW_GITHUB_WEBHOOK_SECRET)")
 	flags.Duration("github-sync-interval", 0, "Periodic polling interval for open GitHub PR reconciliation (0 disables)")
-	flags.Bool("advertise-notification-path", false, "Advertise the notification stream (GET /v1/notifications/subscribe) as notification_path in /ui/health, so Scope subscribes to it; the stream is served either way (or set FLOW_ADVERTISE_NOTIFICATION_PATH)")
+	flags.Bool("advertise-notification-path", false, "Advertise the notification stream (GET /v1/notifications/subscribe) as notification_path in /ui/health, so Scope subscribes to it; the stream is served either way (or set FLOW_ADVERTISE_NOTIFICATION_PATH)."+onlySeeds)
 	flags.String("push-relay-url", "", "Origin (https) of the push relay that wakes mobile devices, such as https://push.example.com; empty turns the relay off (or set FLOW_PUSH_RELAY_URL)")
 	addScheduleFlags(flags)
 	addWebhookFlags(flags)
@@ -563,7 +563,7 @@ func run() error {
 		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 
-		AdvertiseNotificationPath: viper.GetBool("advertise-notification-path"),
+		RuntimeSeed: runtimeSeed,
 	}
 	if serverCfg.Push, err = pushConfig(activeStore, viperTrimmed("push-relay-url")); err != nil {
 		return err
@@ -595,9 +595,7 @@ func run() error {
 	if err := injectRouting(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
-	if err := injectAutoSwitch(&serverCfg, serviceToken); err != nil {
-		return err
-	}
+	injectAutoSwitch(&serverCfg, serviceToken)
 	if services.wakeViaPylon, err = injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}

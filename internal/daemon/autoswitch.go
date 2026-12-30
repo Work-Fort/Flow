@@ -5,8 +5,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/charmbracelet/log"
-
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 
 	"github.com/Work-Fort/Flow/internal/autoswitch"
@@ -17,8 +15,6 @@ import (
 
 // AutoSwitchConfig configures the auto switch (#hive#859).
 type AutoSwitchConfig struct {
-	// Mode is autoswitch.ModeOff, ModeDryRun or ModeOn; empty is off.
-	Mode       string
 	Pools      autoswitch.PoolReader
 	Switcher   autoswitch.Switcher
 	Channel    string
@@ -26,22 +22,21 @@ type AutoSwitchConfig struct {
 	MinPercent float64
 }
 
-// startAutoSwitch runs the auto switch in the background when it is on.
-func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.ChatProvider, svc *workflow.Service) {
+// newAutoSwitch builds the auto switch, switched off, or says what is missing.
+func newAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.ChatProvider, svc *workflow.Service) (sw *autoswitch.Service, missing string) {
 	a := cfg.AutoSwitch
-	if a.Mode == "" || a.Mode == autoswitch.ModeOff || cfg.BackgroundCtx == nil || cfg.Store == nil {
-		return
-	}
-	if a.Pools == nil || a.Switcher == nil {
-		log.Warn("auto switch is on, but Allot or Hive isn't configured; it stays off", "allot", a.Pools != nil, "hive", a.Switcher != nil)
-		return
+	switch {
+	case a.Pools == nil:
+		return nil, "no usage source (Allot) is configured"
+	case a.Switcher == nil:
+		return nil, "no agent directory (Hive) is configured"
 	}
 	var poster autoswitch.Poster
 	if chat != nil {
 		poster = chatPoster{chat}
 	}
-	sw := autoswitch.New(autoswitch.Config{
-		Mode: a.Mode, Pools: a.Pools, Switcher: a.Switcher, Waker: wakeQueue{wakes}, Poster: poster,
+	return autoswitch.New(autoswitch.Config{
+		Mode: autoswitch.ModeOff, Pools: a.Pools, Switcher: a.Switcher, Waker: wakeQueue{wakes}, Poster: poster,
 		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent,
 		Held: func(ctx context.Context, agentID string) bool {
 			_, held := svc.AgentHeld(ctx, agentID)
@@ -55,8 +50,7 @@ func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.Cha
 		OnPools: func(ctx context.Context, pools []autoswitch.Pool) {
 			svc.FirePoolResets(ctx, poolResets(pools, time.Now()))
 		},
-	})
-	go sw.Run(cfg.BackgroundCtx)
+	}), ""
 }
 
 // poolResets returns the pools whose primary window has reset by now. Allot

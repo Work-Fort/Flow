@@ -20,6 +20,8 @@ type MCPDeps struct {
 	Svc   *workflow.Service
 	Authz *AuthzService
 	Holds *HoldControl
+	// RuntimeSettings is nil without a store.
+	RuntimeSettings *runtimeSettingsAPI
 }
 
 // NewMCPHandler creates the mcp-go StreamableHTTPServer and returns it as

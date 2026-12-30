@@ -901,7 +901,15 @@ func TestPeerRevisionNeedsItsApproval(t *testing.T) {
 		if status, body := f.transition(item, "local_review-publish_gate"); status != http.StatusOK {
 			t.Fatalf("%d %s", status, body)
 		}
-		if _, err := store.PatchWorkItem(ctx, item, &domain.WorkItemPatch{FieldsPatch: map[string]json.RawMessage{"combine_branch": json.RawMessage(`"other"`), "combine_repo": json.RawMessage(`"org/other"`)}}); err != nil {
+		// No field sends it to another upstream branch, such as the trunk.
+		if _, err := store.PatchWorkItem(ctx, item, &domain.WorkItemPatch{FieldsPatch: map[string]json.RawMessage{"upstream_branch": json.RawMessage(`"main"`)}}); err != nil {
+			t.Fatal(err)
+		}
+		status, body = f.approve(item)
+		if code, _ := problemOf(t, body); status != http.StatusConflict || code != "revision_mismatch" || f.pushed() != 0 || f.step(item) != "publish_gate" {
+			t.Fatalf("published to the trunk: %d %s", status, body)
+		}
+		if _, err := store.PatchWorkItem(ctx, item, &domain.WorkItemPatch{FieldsPatch: map[string]json.RawMessage{"upstream_branch": json.RawMessage(`""`), "combine_branch": json.RawMessage(`"other"`), "combine_repo": json.RawMessage(`"org/other"`)}}); err != nil {
 			t.Fatal(err)
 		}
 		f.combine.mu.Lock()

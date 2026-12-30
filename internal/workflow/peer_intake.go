@@ -593,6 +593,15 @@ func (p *peerPin) checkBranch(repo, branch string) error {
 	return nil
 }
 
+// checkUpstream refuses to push to an upstream branch with another name, such as the
+// trunk: the approval doesn't show where the revision goes. A nil pin allows all.
+func (p *peerPin) checkUpstream(branch string) error {
+	if p != nil && branch != p.branch {
+		return revisionMismatch("upstream_branch is %q, but the approval is only for the review branch %q. Clear the field", branch, p.branch)
+	}
+	return nil
+}
+
 // checkHead refuses any other commit. A nil pin allows all.
 func (p *peerPin) checkHead(commit string) error {
 	if p != nil && normalizeSHA(commit) != p.head {
