@@ -154,7 +154,7 @@ func (s *Service) readGitHubEvents(ctx context.Context, inst *domain.WorkflowIns
 				continue
 			}
 			recorded := domain.NormalizeTimestamp(ev.RecordedAt)
-			silent := ev.Backfill || !cur.Primed || (!ev.RecordedAt.IsZero() && !recorded.After(cur.BaselineAt))
+			silent := ev.Backfill || !cur.Primed || (!ev.RecordedAt.IsZero() && !recorded.After(cur.BaselineAt)) || staleRun(ev, cur.BaselineAt)
 			if err := s.handleGitHubEvent(ctx, inst, repo, ev, silent); err != nil {
 				return fmt.Errorf("event %d (%s): %w", ev.Seq, cleanText(ev.ID, 100), err)
 			}
@@ -183,6 +183,28 @@ func (s *Service) readGitHubEvents(ctx context.Context, inst *domain.WorkflowIns
 		}
 	}
 	return nil
+}
+
+// staleRun reports whether ev is about a CI or release run that ended before
+// the instance's baseline, or more than failedRunWindow before Combine recorded
+// it. Combine can record such old runs late without marking them as backfill.
+//
+// Other events are never stale: issues and pull requests change work items, and
+// that must happen however late they arrive.
+func staleRun(ev *domain.UpstreamEvent, baseline time.Time) bool {
+	switch ev.Type {
+	case "ci", "workflow_run", "release":
+	default:
+		return false
+	}
+	if ev.OccurredAt.IsZero() {
+		return false
+	}
+	recorded := ev.RecordedAt
+	if recorded.IsZero() {
+		recorded = time.Now()
+	}
+	return ev.OccurredAt.Before(baseline) || recorded.Sub(ev.OccurredAt) > failedRunWindow
 }
 
 func (s *Service) auditFeed(ctx context.Context, inst *domain.WorkflowInstance, typ domain.AuditEventType, payload map[string]any) {
