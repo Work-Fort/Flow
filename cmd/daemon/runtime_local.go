@@ -42,7 +42,7 @@ func viperTrimmed(key string) string { return strings.TrimSpace(viper.GetString(
 
 // injectWorkerRuntime sets up the runtime chosen by --worker-runtime. stored
 // holds the settings of a local-mode seed, or nil.
-func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) error {
+func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, access nexusAccess, stored *domain.LocalSettings) error {
 	nexusConfigured := viperTrimmed("nexus-url") != "" || viperTrimmed("nexus-urls") != "" || viperTrimmed("nexus-config-dir") != ""
 
 	// Checked for every runtime, so that a mistake never goes unnoticed.
@@ -52,13 +52,8 @@ func injectWorkerRuntime(cfg *flowDaemon.ServerConfig, serviceToken string, stor
 	}
 
 	switch rt := viperTrimmed("worker-runtime"); rt {
-	case "":
-		return injectNexusRuntime(cfg, serviceToken)
-	case workerRuntimeNexus:
-		if !nexusConfigured {
-			return errors.New("--worker-runtime=nexus needs --nexus-url, --nexus-urls or --nexus-config-dir")
-		}
-		return injectNexusRuntime(cfg, serviceToken)
+	case "", workerRuntimeNexus:
+		return injectNexusRuntime(cfg, access)
 	case workerRuntimeLocal:
 		if nexusConfigured {
 			return errors.New("--worker-runtime=local conflicts with --nexus-url, --nexus-urls and --nexus-config-dir; configure only one runtime")

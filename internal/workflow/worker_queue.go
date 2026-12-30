@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -98,7 +97,7 @@ func (w spawnWake) covers(q *domain.QueuedSpawn, others []string) bool {
 	return slices.ContainsFunc(q.Nodes, woken) || slices.ContainsFunc(others, woken)
 }
 
-func normalizeNode(node string) string { return strings.TrimRight(strings.TrimSpace(node), "/") }
+func normalizeNode(node string) string { return domain.NormalizeNexusURL(node) }
 
 // spawnOutcome is the result of one attempt to start a queued worker.
 type spawnOutcome int

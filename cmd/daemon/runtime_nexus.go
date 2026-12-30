@@ -17,20 +17,12 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// splitCSV splits a comma-separated flag into trimmed, non-empty values.
-func splitCSV(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // injectStubRuntime is a no-op in production builds — the e2e build
 // tag overrides this with the env-gated stub injector.
 func injectStubRuntime(_ *flowDaemon.ServerConfig) {}
+
+// overrideNexusSeed is for e2e builds only.
+func overrideNexusSeed(_ *domain.NexusSettings) {}
 
 // defaultNexusWorkerEnv returns a fresh base env for Nexus worker VMs. A
 // worker's work drive is a clone of a Lead's live <project>-state drive, so
@@ -47,52 +39,17 @@ func defaultNexusWorkerEnv() map[string]string {
 	}
 }
 
-// injectNexusRuntime constructs the Nexus RuntimeDriver when one or more Nexus
-// endpoints (or --nexus-config-dir) are configured. When empty, cfg.Runtime
-// remains nil and /v1/runtime/_diag/* returns 503 (operator opt-in).
-func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error {
+// injectNexusRuntime constructs the Nexus RuntimeDriver. Its nodes and image come from
+// the runtime settings; without a node it starts nothing.
+func injectNexusRuntime(cfg *flowDaemon.ServerConfig, access nexusAccess) error {
 	if cfg.Runtime != nil {
 		return nil // already populated
 	}
-
-	rawURLs := []string{
-		viper.GetString("nexus-url"),
-		viper.GetString("nexus-urls"),
-	}
-	configDir := strings.TrimSpace(viper.GetString("nexus-config-dir"))
-	tokenFile := strings.TrimSpace(viper.GetString("nexus-token-file"))
-	explicitToken := strings.TrimSpace(viper.GetString("nexus-token"))
-
-	hasExplicitEndpoint := false
-	for _, u := range rawURLs {
-		if strings.TrimSpace(u) != "" {
-			hasExplicitEndpoint = true
-			break
-		}
-	}
-	if !hasExplicitEndpoint && configDir == "" {
-		log.Info("nexus runtime driver disabled (no --nexus-url or --nexus-urls)")
-		return nil
-	}
-
-	urls, resolvedToken, err := nexus.ResolveCredentials(rawURLs, explicitToken, tokenFile, configDir)
-	if err != nil {
-		return err
-	}
-	if len(urls) == 0 {
-		log.Info("nexus runtime driver disabled (no nexus daemon URLs resolved)")
-		return nil
-	}
 	ncfg := nexus.Config{
-		BaseURLs:       urls,
-		TokenFile:      tokenFile,
-		ClientCertFile: strings.TrimSpace(viper.GetString("nexus-client-cert")),
-		ClientKeyFile:  strings.TrimSpace(viper.GetString("nexus-client-key")),
-		CACertFile:     strings.TrimSpace(viper.GetString("nexus-ca-cert")),
-		VMImage:        strings.TrimSpace(viper.GetString("nexus-vm-image")),
+		ServiceToken: access.workerToken, TokenFile: access.workerTokenFile,
+		ClientCertFile: access.tls.ClientCertFile, ClientKeyFile: access.tls.ClientKeyFile, CACertFile: access.tls.CACertFile,
+		Gate: cfg.NexusRuntime.Gate,
 	}
-	ncfg.ServiceToken = nexus.ResolveBearer(resolvedToken, serviceToken, ncfg.MTLSEnabled())
-
 	sizing := domain.WorkerSizing{
 		Cores:          viper.GetInt("nexus-vm-cores"),
 		MemoryGiB:      viper.GetInt("nexus-vm-memory-gib"),
@@ -114,17 +71,9 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, serviceToken string) error
 	}
 	cfg.Runtime = drv
 	cfg.Workers = drv
-	cfg.WorkerDefaults = workflow.WorkerDefaults{
-		Image:  ncfg.VMImage,
-		Shares: splitCSV(viper.GetString("nexus-worker-shares")),
-		Env:    defaultNexusWorkerEnv(),
-
-		ResourceProjects: resourceProjects,
-		NetworkID:        strings.TrimSpace(viper.GetString("nexus-network")),
-		WorkerSizing:     sizing,
-	}
-	log.Info("nexus runtime driver enabled", "urls", urls, "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || tokenFile != "",
-		"worker_image", ncfg.VMImage, "worker_shares", cfg.WorkerDefaults.Shares,
-		"worker_network", cfg.WorkerDefaults.NetworkID)
+	onNexusSettings(cfg, func(s domain.NexusSettings) { drv.Configure(s.URLs, s.VMImage) })
+	// The image, the shares and the network are runtime settings.
+	cfg.WorkerDefaults = workflow.WorkerDefaults{Env: defaultNexusWorkerEnv(), ResourceProjects: resourceProjects, WorkerSizing: sizing}
+	log.Info("nexus runtime driver ready", "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || ncfg.TokenFile != "")
 	return nil
 }

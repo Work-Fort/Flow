@@ -149,7 +149,7 @@ func (s *Service) candidates(ctx context.Context, cfg runtimeInstanceConfig, ins
 			continue
 		}
 		asked[req] = true
-		set, err := s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, req)
+		set, err := s.workerDefaults().Routing.Resolver.ResolveCandidates(ctx, req)
 		if errors.Is(err, domain.ErrNotFound) {
 			continue // its workers start without routing
 		}

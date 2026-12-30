@@ -97,7 +97,7 @@ func (s *Service) TestAgentProvider(ctx context.Context, id, model, actor string
 // providerTestSpec returns the provider's part of a worker's spec: nothing about
 // a work item, an instance or the WorkFort services.
 func (s *Service) providerTestSpec(ctx context.Context, p *domain.AgentProvider) (domain.WorkerSpec, error) {
-	d := s.workers.defaults
+	d := s.workerDefaults()
 	env, files := providerEnv(p)
 	image := d.AgentProviders.APIImage
 	if p.Kind.IsSignIn() {

@@ -56,7 +56,11 @@ func (d *Driver) do(req *http.Request) (*http.Response, error) {
 }
 
 func (d *Driver) doWith(client *http.Client, req *http.Request) (*http.Response, error) {
-	if tok := d.bearerToken(); tok != "" {
+	tok := d.bearerToken()
+	if tok == "" && d.cfg.TokenFile != "" {
+		return nil, fmt.Errorf("%w: the file of the Nexus key can't be read or is empty", domain.ErrRuntimeUnavailable)
+	}
+	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	return client.Do(req)
@@ -243,8 +247,8 @@ func (d *Driver) deleteOn(ctx context.Context, nodeBase, path string) error {
 }
 
 func (d *Driver) primaryNode() string {
-	if len(d.nodes) > 0 {
-		return d.nodes[0]
+	if len(d.nodeList()) > 0 {
+		return d.nodeList()[0]
 	}
 	return d.cfg.BaseURL
 }

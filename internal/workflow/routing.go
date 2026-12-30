@@ -159,7 +159,7 @@ func (s *Service) routingAgent(cfg runtimeInstanceConfig, inst *domain.WorkflowI
 	if s.workers == nil {
 		return ""
 	}
-	r := s.workers.defaults.Routing
+	r := s.workerDefaults().Routing
 	if r == nil || r.Resolver == nil || (cfg.Routing != nil && !*cfg.Routing) || s.workersNeedProvider() {
 		return ""
 	}
@@ -306,7 +306,7 @@ func (s *Service) routeSpec(ctx context.Context, spec domain.WorkerSpec) (domain
 func (s *Service) routingCandidates(ctx context.Context, cfg runtimeInstanceConfig, item *domain.WorkItem, agent string) (*domain.CandidateSet, error) {
 	_, model, _ := itemAgentOverride(item.Fields)
 	model = cmp.Or(model, strings.TrimSpace(cfg.AgentModel))
-	return s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
+	return s.workerDefaults().Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
 }
 
 // readmitCandidates drops from q's excluded candidates those that have quota
@@ -361,7 +361,7 @@ func quotaExcluded(spec domain.WorkerSpec) []string {
 // Hive cannot say, it is the usual image, and fallback says why. A
 // *noImageError means that no image fits.
 func (s *Service) runtimeImage(ctx context.Context, cfg runtimeInstanceConfig, spec domain.WorkerSpec, winner domain.RoutingCandidate) (image, fallback string, err error) {
-	images := s.workers.defaults.Routing.Images
+	images := s.workerDefaults().Routing.Images
 	req := &hivev1.ResolveRuntimeImageRequest{Runtime: strings.TrimSpace(winner.Profile.Runtime), ToolSet: strings.TrimSpace(cfg.ToolSet)}
 	if req.ToolSet == "" {
 		req.CurrentImage = spec.Image
@@ -390,7 +390,7 @@ func (s *Service) runtimeImage(ctx context.Context, cfg runtimeInstanceConfig, s
 func (s *Service) selectCandidate(ctx context.Context, set *domain.CandidateSet, usable []domain.RoutingCandidate, project string, priority domain.Priority, subject string) (domain.RoutingCandidate, domain.WorkerRouting, error) {
 	winner := usable[0]
 	route := domain.WorkerRouting{Strategy: set.Strategy, Verdict: domain.VerdictFailOpen}
-	selector := s.workers.defaults.Routing.Selector
+	selector := s.workerDefaults().Routing.Selector
 	if selector == nil {
 		route.Reason = "allot is not configured"
 		return winner, candidateRoute(winner, route), nil
@@ -446,7 +446,7 @@ func profileShare(c domain.RoutingCandidate) string {
 func (s *Service) configuredShare(cfg runtimeInstanceConfig, c domain.RoutingCandidate) (string, error) {
 	parent := ""
 	if s.workers != nil {
-		parent = s.workers.defaults.AuthParentShare
+		parent = s.workerDefaults().AuthParentShare
 	}
 	share, mapped := s.mappedShare(cfg, c)
 	switch {
@@ -472,7 +472,7 @@ func (s *Service) mappedShare(cfg runtimeInstanceConfig, c domain.RoutingCandida
 		return strings.TrimSpace(share), true
 	}
 	if s.workers != nil {
-		if share, ok := s.workers.defaults.CredentialSourceShares[ref]; ok {
+		if share, ok := s.workerDefaults().CredentialSourceShares[ref]; ok {
 			return strings.TrimSpace(share), true
 		}
 	}
@@ -512,7 +512,7 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 	// of Hive's shares.
 	credential := map[string]bool{}
 	parents := map[string]bool{}
-	if p := s.workers.defaults.AuthParentShare; p != "" {
+	if p := s.workerDefaults().AuthParentShare; p != "" {
 		parents[p] = true
 	}
 	for _, c := range all {
@@ -537,8 +537,8 @@ func (s *Service) applyCandidate(spec domain.WorkerSpec, cfg runtimeInstanceConf
 	switch {
 	case cfg.RoutingShares != nil:
 		base = cfg.RoutingShares
-	case s.workers.defaults.RoutingShares != nil:
-		base = s.workers.defaults.RoutingShares
+	case s.workerDefaults().RoutingShares != nil:
+		base = s.workerDefaults().RoutingShares
 	}
 	var shares []string
 	for _, sh := range base {

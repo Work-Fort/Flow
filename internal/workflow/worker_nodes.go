@@ -30,7 +30,7 @@ func (s *Service) configuredNodes() []string {
 // compare it with.
 func (s *Service) nodeConfigured(node string) bool {
 	nodes := s.configuredNodes()
-	return len(nodes) == 0 || slices.Contains(nodes, normalizeNode(node))
+	return len(nodes) == 0 && (s.nexusSettings() == nil || s.workers == nil || !s.workers.limitsResources) || slices.Contains(nodes, normalizeNode(node))
 }
 
 // candidateNodes returns the nodes that a config with node_url pinned and
@@ -120,11 +120,11 @@ func (s *Service) checkWorkerNodes(raw json.RawMessage) error {
 			return fmt.Errorf("%w: runtime config: node_urls has an empty entry", domain.ErrValidation)
 		}
 		if !s.nodeConfigured(n) {
-			return fmt.Errorf("%w: runtime config: node_urls: %q is not one of --nexus-urls", domain.ErrValidation, n)
+			return fmt.Errorf("%w: runtime config: node_urls: %q is not one of the Nexus nodes for workers (nexus_urls)", domain.ErrValidation, n)
 		}
 	}
 	if normalizeNode(pinned) != "" && !s.nodeConfigured(pinned) {
-		return fmt.Errorf("%w: runtime config: node_url: %q is not one of --nexus-urls", domain.ErrValidation, pinned)
+		return fmt.Errorf("%w: runtime config: node_url: %q is not one of the Nexus nodes for workers (nexus_urls)", domain.ErrValidation, pinned)
 	}
 	return nil
 }

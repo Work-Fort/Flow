@@ -164,6 +164,8 @@ func checkConfirmedScope(j *domain.NexusJob, st *domain.NexusJobStatus) error {
 // words, which can have details of the job.
 func publicNexusError(err error) string {
 	switch {
+	case errors.Is(err, domain.ErrNexusBlocked):
+		return domain.ErrNexusBlocked.Error()
 	case errors.Is(err, domain.ErrRemoteDeviceBusy):
 		return "its remote device is leased to someone else"
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):

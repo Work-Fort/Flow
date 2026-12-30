@@ -168,10 +168,10 @@ type ServerConfig struct {
 	Forges                  *domain.ForgeRegistry
 	GitHubWebhookSecret     string
 	GitHubWebhookSecretFile string
-	// Nexus, when set, runs Nexus jobs from "nexus" hooks. NexusSubscriptions
-	// configure the receiver of its events, one per Nexus node.
-	Nexus              domain.NexusJobs
-	NexusSubscriptions []NexusSubscription
+	// Nexus, when set, runs Nexus jobs from "nexus" hooks.
+	Nexus domain.NexusJobs
+	// NexusRuntime connects the Nexus clients to the runtime settings.
+	NexusRuntime *NexusRuntime
 	// NexusHiveProjects are the operator's Hive projects of Flow projects that
 	// no provisioning run made, by Flow project ID.
 	NexusHiveProjects map[string]string
@@ -352,6 +352,14 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		}
 	}
 	svc = svc.WithPeerIntake(cfg.FortID, revisions)
+	if cfg.NexusRuntime != nil {
+		svc = svc.WithNexusLive(cfg.NexusRuntime.Live)
+	}
+	settings, err := openRuntimeSettings(cfg)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	settings.nexus.useService(svc)
 	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {
 		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace).WithWorkerSaveGrace(cfg.WorkerSaveGrace)
@@ -404,7 +412,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithAgentMemory(cfg.Hive.Memory)
 	}
 	if cfg.Nexus != nil {
-		svc = svc.WithNexus(cfg.Nexus, nexusSubscriptionIDs(cfg.NexusSubscriptions)...).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay).
+		svc = svc.WithNexus(cfg.Nexus).WithNexusDeviceRetryDelay(cfg.NexusDeviceRetryDelay).
 			WithHiveProjects(cfg.NexusHiveProjects)
 	}
 	svc = svc.WithMedia(cfg.Media)
@@ -566,7 +574,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
-	settings, err := startRuntimeSettings(cfg, runtimeParts{
+	settings.start(runtimeParts{
 		autoSwitch: func() (*autoswitch.Service, string) { return newAutoSwitch(cfg, scheduleSvc, chat, svc) },
 		wakeMissing: func() string {
 			if pending == nil {
@@ -576,9 +584,6 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		},
 		starts: scheduleSvc, pending: pending, mentions: mentions,
 	})
-	if err != nil {
-		return nil, nil, nil, nil, nil, err
-	}
 	settingsAPI := registerRuntimeSettingsRoutes(mux, settings, authz)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
@@ -625,7 +630,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}))
 
 	mux.Handle("POST /v1/webhooks/nexus", HandleNexusWebhook(NexusWebhookConfig{
-		Subscriptions: cfg.NexusSubscriptions,
+		Subscriptions: settings.nexus.subscriptions,
 		Store:         cfg.Store,
 		Service:       nexusService(svc, cfg.Nexus),
 	}))
@@ -720,7 +725,7 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		GitHubWebhookSecret:     cfg.GitHubWebhookSecret,
 		GitHubWebhookSecretFile: cfg.GitHubWebhookSecretFile,
 		Nexus:                   cfg.Nexus,
-		NexusSubscriptions:      cfg.NexusSubscriptions,
+		NexusRuntime:            cfg.NexusRuntime,
 		ScheduleTickInterval:    cfg.ScheduleTickInterval,
 		WakeTTL:                 cfg.WakeTTL,
 		WakeKeepAlive:           cfg.WakeKeepAlive,

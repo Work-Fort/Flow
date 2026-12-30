@@ -37,6 +37,7 @@ type Service struct {
 	// rules runs instance rules (see rules.go).
 	rules ruleEngine
 	nexus *nexusState
+	live  *NexusLive
 	// hiveProjects are the operator's Hive projects of Flow projects (see
 	// WithHiveProjects).
 	hiveProjects map[string]string
@@ -105,7 +106,7 @@ func (s *Service) CurrentStepID(ctx context.Context, id string) (string, error) 
 // New creates a new Service. identity and chat may each be nil — if so,
 // role checks and chat notifications are skipped respectively.
 func New(store domain.Store, identity domain.IdentityProvider, evaluators domain.Evaluators) *Service {
-	return &Service{store: store, identity: identity, evaluators: evaluators, metrics: domain.NopMetrics{}, handIns: handInNotices{retryDelays: handInRetryDelays}}
+	return &Service{store: store, identity: identity, evaluators: evaluators, metrics: domain.NopMetrics{}, handIns: handInNotices{retryDelays: handInRetryDelays}, live: &NexusLive{}}
 }
 
 // WithChat sets the optional ChatProvider. Returns s for chaining.

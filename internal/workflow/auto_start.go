@@ -87,7 +87,7 @@ func (s *Service) WaitAutoStart() { s.autoStart.wg.Wait() }
 // checkAutoStart starts a check of the instance in the background. It is cheap
 // for instances without auto_start true.
 func (s *Service) checkAutoStart(ctx context.Context, instID string) {
-	if s.workers == nil || instID == "" {
+	if s.cannotStartWorkers() || instID == "" {
 		return
 	}
 	inst, err := s.store.GetInstance(ctx, instID)
@@ -185,7 +185,7 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		return
 	}
 	cfg, ok := runtimeConfig(inst)
-	if !ok || cfg.AutoStart != autoStartAll || s.workers == nil {
+	if !ok || cfg.AutoStart != autoStartAll || s.cannotStartWorkers() {
 		return
 	}
 	max := cfg.maxParallel()

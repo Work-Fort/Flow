@@ -71,18 +71,18 @@ func NewCmd() *cobra.Command {
 	flags.Duration("worker-spawn-grace", workflow.DefaultWorkerSpawnGrace, "How long after a spawn the liveness sweep leaves a worker alone, unless it is a local worker that exited")
 	flags.Duration("worker-stop-grace", domain.DefaultWorkerSaveGrace, "How long a worker may take to push its unpushed work to wip/<item> and end after an operator's stop or restart, before it is killed (1m to 5m; any other removal allows 10s)")
 	flags.String("webhook-base-url", "", "Flow's externally reachable base URL for webhook callbacks")
-	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)")
-	flags.String("nexus-urls", "", "Comma-separated Nexus daemon REST URLs for placement affinity and failover")
+	flags.String("nexus-url", "", "Nexus daemon REST URL (default unified port :8377; enables RuntimeDriver)."+onlySeeds)
+	flags.String("nexus-urls", "", "Comma-separated Nexus daemon REST URLs for placement affinity and failover."+onlySeeds)
 	flags.String("nexus-token-file", "", "Path to file containing Nexus nxk_ token (or set FLOW_NEXUS_TOKEN)")
-	flags.String("nexus-config-dir", "", "Path to .nexus directory containing config.yaml and identities/")
+	flags.String("nexus-config-dir", "", "Path to .nexus directory containing config.yaml and identities/. Its servers are only read like --nexus-urls, and only without that flag")
 	flags.String("nexus-client-cert", "", "Path to TLS client certificate PEM for Nexus mTLS")
 	flags.String("nexus-client-key", "", "Path to TLS client private key PEM for Nexus mTLS")
 	flags.String("nexus-ca-cert", "", "Path to PEM CA bundle for verifying Nexus servers")
-	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)")
-	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached to ephemeral worker VMs, unless the instance's runtime config lists its own (read-only or writable is set on the share in Nexus)")
+	flags.String("nexus-vm-image", "localhost/adjutant-acp-dev:v0.9.0", "OCI image for Nexus VMs Flow starts (agent runtimes and ephemeral work-item workers)."+onlySeeds)
+	flags.String("nexus-worker-shares", "workfort-auth-claude", "Comma-separated Nexus host-share names attached to ephemeral worker VMs, unless the instance's runtime config lists its own (read-only or writable is set on the share in Nexus)."+onlySeeds)
 	flags.String(workerResourcesKey, "", "Deprecated: use 'flow worker-resources'. Comma-separated share:<name>=<project ID> and drive:<name>=<project ID> entries, imported once, at the first start with a Nexus runtime: an entry goes to the project's instances whose config names it, and stays without an owner otherwise")
 	flags.Duration("nexus-teardown-reconcile-interval", workflow.DefaultTeardownReconcileInterval, "How often to retry outstanding ephemeral worker teardowns")
-	flags.String("nexus-network", "", "Nexus virtual network (ID or name) for ephemeral worker VMs (empty uses the default bridge)")
+	flags.String("nexus-network", "", "Nexus virtual network (ID or name) for ephemeral worker VMs (empty uses the default bridge)."+onlySeeds)
 	flags.Int("nexus-vm-cores", 0, "CPU cores for ephemeral worker VMs (0 uses the Nexus default)")
 	flags.Int("nexus-vm-memory-gib", 0, "Memory in GiB for ephemeral worker VMs (0 uses the Nexus default)")
 	flags.String("nexus-vm-root-size", "", "Root filesystem size limit for ephemeral worker VMs, e.g. 10G (empty uses the Nexus default)")
@@ -90,14 +90,14 @@ func NewCmd() *cobra.Command {
 	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
-	flags.StringSlice("nexus-jobs-url", nil, "Nexus job API (scheduler) base URLs, repeated or comma-separated; enables \"nexus\" submit_job hooks and worker jobs. The first is the default, open to every project. Each other one is <url>=<scope>, repeated per scope: the ID of a project (prj_...) or instance (ins_...) whose job_profiles and hooks may send jobs there with nexus_url")
+	flags.StringSlice("nexus-jobs-url", nil, "Nexus job API (scheduler) base URLs, repeated or comma-separated; enables \"nexus\" submit_job hooks and worker jobs. The first is the default, open to every project. Each other one is <url>=<scope>, repeated per scope: the ID of a project (prj_...) or instance (ins_...) whose job_profiles and hooks may send jobs there with nexus_url."+onlySeeds)
 	flags.StringSlice("nexus-hive-projects", nil, "The Hive project of each Flow project that no provisioning run made, <Flow project ID>=<Hive project ID>, repeated or comma-separated. Nexus jobs are submitted for the Hive project, which decides who may read them; without one, a project's jobs are refused")
 	flags.String("nexus-jobs-token-file", "", "Path to the Nexus API key Flow submits jobs with, needing build:submit (or set FLOW_NEXUS_JOBS_TOKEN; default: the --nexus-token-file key)")
-	flags.StringSlice("nexus-webhook-id", nil, "Flow's Nexus webhook subscription IDs (wh_...), one per Nexus node, repeated or comma-separated; owned by Flow's Nexus identity, as Flow asks each for a replay at start")
+	flags.StringSlice("nexus-webhook-id", nil, "Flow's Nexus webhook subscription IDs (wh_...), one per Nexus node, repeated or comma-separated; owned by Flow's Nexus identity, as Flow asks each for a replay at start."+onlySeeds)
 	flags.StringSlice("nexus-webhook-secret-file", nil, "Path to the whsec_ secret shared by the Nexus webhook subscriptions (or set FLOW_NEXUS_WEBHOOK_SECRET); wh_<id>=<path> gives one subscription its own. Repeated or comma-separated")
 	flags.Duration("nexus-webhook-tolerance", stdwebhook.DefaultTolerance, "How far a Nexus webhook-timestamp may be from Flow's clock")
 	flags.Duration("nexus-device-retry-delay", workflow.DefaultNexusDeviceRetryDelay, "First wait before Flow submits again a Nexus job whose remote device is leased (409); it doubles after each busy answer, up to 5m")
-	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus, local (Docker/Podman), or empty to use Nexus when it is configured")
+	flags.String("worker-runtime", "", "Ephemeral worker runtime: nexus (also if empty), whose servers are in the runtime settings, or local (Docker/Podman)")
 	flags.String("seed-file", config.DefaultSeedFile, "Local-mode seed (workfort.local-seed/v1), imported on the first start with --worker-runtime=local")
 	flags.String("local-engine-socket", docker.DefaultSocketPath, "Docker/Podman Engine API Unix socket for --worker-runtime=local")
 	flags.String("local-network", docker.DefaultNetwork, "Container network local workers join")
@@ -568,7 +568,14 @@ func run() error {
 	if serverCfg.Push, err = pushConfig(activeStore, viperTrimmed("push-relay-url")); err != nil {
 		return err
 	}
-	if err := injectNexusJobs(&serverCfg, serviceToken); err != nil {
+	access, err := resolveNexusAccess(serviceToken)
+	if err != nil {
+		return err
+	}
+	if err := injectNexusSettings(&serverCfg, access); err != nil {
+		return err
+	}
+	if err := injectNexusJobs(&serverCfg, access); err != nil {
 		return err
 	}
 	if err := injectSchedules(&serverCfg); err != nil {
@@ -581,7 +588,7 @@ func run() error {
 		return err
 	}
 	injectStubRuntime(&serverCfg)
-	if err := injectWorkerRuntime(&serverCfg, serviceToken, localSettings); err != nil {
+	if err := injectWorkerRuntime(&serverCfg, access, localSettings); err != nil {
 		return err
 	}
 	services := peers{
@@ -702,7 +709,7 @@ func run() error {
 	if syncInterval := viper.GetDuration("github-sync-interval"); syncInterval > 0 {
 		reconciler := flowDaemon.NewGitHubReconciler(
 			activeStore,
-			workflow.New(activeStore, nil, serverCfg.Evaluators).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults).WithMetrics(recorder),
+			workflow.New(activeStore, nil, serverCfg.Evaluators).WithForges(forges).WithWorkers(serverCfg.Workers, serverCfg.WorkerDefaults).WithNexusLive(serverCfg.NexusRuntime.Live).WithMetrics(recorder),
 			syncInterval,
 		).WithLoops(loops)
 		go reconciler.Run(rootCtx)

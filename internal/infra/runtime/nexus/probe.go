@@ -15,9 +15,10 @@ var _ domain.RuntimeProber = (*Driver)(nil)
 
 // ProbeNodes implements domain.RuntimeProber. It asks all nodes at once.
 func (d *Driver) ProbeNodes(ctx context.Context) (up, total int, err error) {
-	errs := make([]error, len(d.nodes))
+	nodes := d.nodeList()
+	errs := make([]error, len(nodes))
 	var wg sync.WaitGroup
-	for i, node := range d.nodes {
+	for i, node := range nodes {
 		wg.Go(func() {
 			if err := svcclient.ProbeHealth(ctx, d.http, node); err != nil {
 				errs[i] = fmt.Errorf("nexus node %s: %w", node, err)
@@ -30,5 +31,5 @@ func (d *Driver) ProbeNodes(ctx context.Context) (up, total int, err error) {
 			up++
 		}
 	}
-	return up, len(d.nodes), errors.Join(errs...)
+	return up, len(nodes), errors.Join(errs...)
 }

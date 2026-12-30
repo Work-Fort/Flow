@@ -80,6 +80,14 @@ func (s *storeWithSink) ChangeRuntimeSettings(ctx context.Context, decide func(d
 	return st, event, err
 }
 
+func (s *storeWithSink) ChangeNexusOrigins(ctx context.Context, decide func(domain.NexusOriginsState) (*domain.NexusOriginsUpdate, error)) (*domain.NexusOriginsState, *domain.AuditEvent, error) {
+	st, event, err := s.Store.ChangeNexusOrigins(ctx, decide)
+	if err == nil && event != nil {
+		s.appendCommitted(ctx, event)
+	}
+	return st, event, err
+}
+
 func (s *storeWithSink) appendCommitted(ctx context.Context, e *domain.AuditEvent) {
 	if err := s.sink.Append(ctx, e); err != nil {
 		log.Error("append a committed event to the audit sink", "type", e.Type, "err", err)

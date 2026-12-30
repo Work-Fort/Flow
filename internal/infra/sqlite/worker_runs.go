@@ -62,9 +62,18 @@ func (s *Store) EndWorkerRun(ctx context.Context, workItemID string, end domain.
 }
 
 func (s *Store) ListWorkerRuns(ctx context.Context, workItemID string) ([]*domain.WorkerRun, error) {
+	return s.listWorkerRuns(ctx, `work_item_id = ?`, workItemID)
+}
+
+// ListOpenWorkerRuns implements domain.WorkerRunStore.
+func (s *Store) ListOpenWorkerRuns(ctx context.Context) ([]*domain.WorkerRun, error) {
+	return s.listWorkerRuns(ctx, `ended_at IS NULL`)
+}
+
+func (s *Store) listWorkerRuns(ctx context.Context, where string, args ...any) ([]*domain.WorkerRun, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, work_item_id, instance_id, project_id, team_id, vm_id, spawned_at, model, outcome, ended_at, ended_by, transition_id, exit_code, reason, node_url
-		FROM worker_runs WHERE work_item_id = ? ORDER BY spawned_at, id`, workItemID)
+		FROM worker_runs WHERE `+where+` ORDER BY spawned_at, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list worker runs: %w", err)
 	}

@@ -29,10 +29,25 @@ func DryRunWorkerResources(ctx context.Context, args []string, snap workflow.Wor
 		return nil, nil, err
 	}
 	var cfg flowDaemon.ServerConfig
-	injectStubRuntime(&cfg)
-	if err := injectWorkerRuntime(&cfg, serviceToken, nil); err != nil {
+	access, err := resolveNexusAccess(serviceToken)
+	if err != nil {
 		return nil, nil, err
 	}
+	if err := injectNexusSettings(&cfg, access); err != nil {
+		return nil, nil, err
+	}
+	injectStubRuntime(&cfg)
+	if err := injectWorkerRuntime(&cfg, access, nil); err != nil {
+		return nil, nil, err
+	}
+	// Without a database, the flags count, as at the first start on one.
+	set, err := nexusSeed()
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.NexusRuntime.Gate.Set(domain.SeedNexusOrigins(set, access.uses))
+	cfg.NexusRuntime.Configure(set)
+	cfg.WorkerDefaults.Image, cfg.WorkerDefaults.Shares, cfg.WorkerDefaults.NetworkID = set.VMImage, set.WorkerShares, set.Network
 	if err := injectRouting(&cfg, serviceToken, nil); err != nil {
 		return nil, nil, err
 	}

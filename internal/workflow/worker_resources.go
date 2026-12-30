@@ -116,7 +116,7 @@ func (s *Service) workerResources(ctx context.Context, inst *domain.WorkflowInst
 	if err != nil {
 		return nil, err
 	}
-	d := s.workers.defaults
+	d := s.workerDefaults()
 	return domain.NewWorkerResources(inst.ID, inst.ProjectID, recorded, slices.Concat(d.Shares, d.RoutingShares)), nil
 }
 
@@ -240,7 +240,7 @@ func (s *Service) namedResources(inst *domain.WorkflowInstance) []domain.WorkerR
 	add(domain.WorkerResourceDrive, spec.SecretsDrive)
 	shares := slices.Concat(spec.Shares, cfg.RoutingShares, slices.Sorted(maps.Values(cfg.CredentialSourceShares)))
 	for _, share := range shares {
-		if strings.TrimSpace(share) != s.workers.defaults.AuthParentShare { // never mounted
+		if strings.TrimSpace(share) != s.workerDefaults().AuthParentShare { // never mounted
 			add(domain.WorkerResourceShare, share)
 		}
 	}
@@ -325,7 +325,7 @@ func (s *Service) ImportWorkerResources(ctx context.Context) error {
 	if s.workers == nil || !s.workers.limitsResources {
 		return nil
 	}
-	if s.workers.defaults.ResourceProjects != nil {
+	if s.workerDefaults().ResourceProjects != nil {
 		log.Warn("--worker-resource-projects is deprecated; it is imported once and has no effect afterwards. Use 'flow worker-resources' and remove it")
 	}
 	return s.importWorkerResources(ctx, importLookupTimeout)
@@ -400,7 +400,7 @@ func (s *Service) importWorkerResources(ctx context.Context, timeout time.Durati
 	}
 	log.Info("imported the owners of worker shares and drives", "resources", len(list))
 	s.recordAudit(ctx, nil, domain.AuditEvent{Type: domain.AuditEventWorkerResourcesImported, AgentID: importActor,
-		Payload: mustMarshalJSON(map[string]any{"resources": owners, "from_flag": s.workers.defaults.ResourceProjects != nil})})
+		Payload: mustMarshalJSON(map[string]any{"resources": owners, "from_flag": s.workerDefaults().ResourceProjects != nil})})
 	return nil
 }
 
@@ -411,7 +411,7 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	d := s.workers.defaults
+	d := s.workerDefaults()
 	flag := d.ResourceProjects
 	now := time.Now().UTC()
 	found := map[domain.WorkerResourceRef]*domain.WorkerResource{}

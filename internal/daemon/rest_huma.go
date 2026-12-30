@@ -642,6 +642,10 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := checkWakeRules(ctx, authz, inst, nil); err != nil {
 			return nil, err
 		}
+		defer svc.AdmitNexusUse()()
+		if err := svc.CheckInstanceNexusTrust(inst, nil); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceRuntimeConfig(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -787,6 +791,10 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		if input.Body.AcceptsItemsFrom == nil {
 			existing.AcceptsItemsFrom = nil // unchanged
+		}
+		defer svc.AdmitNexusUse()()
+		if err := svc.CheckInstanceNexusTrust(existing, &stored); err != nil {
+			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceRuntimeConfig(existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
