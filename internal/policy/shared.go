@@ -90,6 +90,9 @@ var sharedCapabilities = []sharedCapability{
 	{CapWorkerTraceRead, "Audit", "Read worker traces", "Read the recorded sessions of workers, with secrets removed. Every read is recorded.", true, true, false},
 	{CapUsageRead, "Audit", "Read usage ranges", "See roughly how many work items were created and worked on in all of Flow, and how many step changes there were, as ranges. Shows no work items, people or exact counts.", true, false, false},
 
+	{CapSettingsRead, "Settings", "Read runtime settings", "See the settings of Flow that can be changed while it runs, and whether they are in effect.", true, false, false},
+	{CapSettingsWrite, "Settings", "Change runtime settings", "Change the settings of Flow while it runs, such as whether it starts sleeping agents. Needs the permission to read them too.", true, false, false},
+
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
 	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Change groups and rules that give no privileged permission and apply to no admin. Also see the permission policy.", true, false, false},
 	{CapPolicySuperAdmin, "Permissions", "Administer permissions", "Make any change to the permission policy, such as replacing it or rolling it back.", true, false, false},

@@ -182,7 +182,7 @@ func TestFailuresStopAfterMaxTriesAndPostOnce(t *testing.T) {
 
 func TestDryRunOnlyPostsOnce(t *testing.T) {
 	_, s, hive, w, p := tuesday(t0.Add(time.Minute))
-	s.cfg.Mode = ModeDryRun
+	s.SetMode(ModeDryRun)
 	s.Pass(context.Background())
 	s.Pass(context.Background())
 	if len(hive.calls) != 0 || len(w.woken) != 0 {
@@ -195,9 +195,9 @@ func TestDryRunOnlyPostsOnce(t *testing.T) {
 
 func TestOffAndAllotDown(t *testing.T) {
 	_, s, hive, _, _ := tuesday(t0.Add(time.Minute))
-	s.cfg.Mode = ModeOff
+	s.SetMode(ModeOff)
 	s.Pass(context.Background())
-	s.cfg.Mode = ModeOn
+	s.SetMode(ModeOn)
 	s.cfg.Pools = &fakePools{err: errors.New("down")}
 	s.Pass(context.Background())
 	if len(hive.calls) != 0 {
@@ -284,7 +284,7 @@ func TestOffListAgentStaysOnAUsableAccount(t *testing.T) {
 				log.SetOutput(&logs)
 				defer log.SetOutput(os.Stderr)
 				s, hive, w, post := offList(p)
-				s.cfg.Mode = mode
+				s.SetMode(mode)
 				s.Pass(context.Background())
 				s.Pass(context.Background())
 				if len(hive.calls) != 0 || len(w.woken) != 0 || len(post.lines) != 0 {
@@ -327,7 +327,7 @@ func TestOffListAgentLeavesADeadAccount(t *testing.T) {
 			}
 
 			s, hive, _, post = offList(tc.pool)
-			s.cfg.Mode = ModeDryRun
+			s.SetMode(ModeDryRun)
 			s.Pass(ctx)
 			if len(hive.calls) != 0 || len(post.lines) != 1 || !strings.Contains(post.lines[0], why) {
 				t.Fatalf("dry run: calls = %+v, lines = %v", hive.calls, post.lines)
@@ -461,5 +461,28 @@ func TestOnlyAgentsThatNeedItAreWoken(t *testing.T) {
 				t.Errorf("logs lack %q: %s", want, logs)
 			}
 		})
+	}
+}
+
+// Switched off while a rollout runs, and on again after it: the agents that wait
+// for it are still woken, once.
+func TestRolloutIsFinishedAfterOffAndOn(t *testing.T) {
+	_, s, hive, w, _ := tuesday(t0.Add(2 * time.Minute))
+	ctx := context.Background()
+	s.Pass(ctx)
+	s.SetMode(ModeOff)
+	hive.finished["rol_claude-work"] = true
+	s.Pass(ctx)
+	if len(hive.calls) != 1 || len(w.woken) != 0 {
+		t.Fatalf("off: calls = %+v, woken = %v", hive.calls, w.woken)
+	}
+	for i := range hive.agents {
+		hive.agents[i].Account = "claude-work"
+	}
+	s.SetMode(ModeOn)
+	s.Pass(ctx)
+	s.Pass(ctx)
+	if len(hive.calls) != 1 || len(w.woken) != 2 {
+		t.Fatalf("on again: calls = %+v, woken = %v", hive.calls, w.woken)
 	}
 }

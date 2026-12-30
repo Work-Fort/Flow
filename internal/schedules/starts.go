@@ -3,6 +3,7 @@ package schedules
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -55,7 +56,13 @@ type agentStart struct {
 type agentStarts struct {
 	mu     sync.Mutex
 	agents map[string]*agentStart
-	wg     sync.WaitGroup
+	// off is set while nothing may be started; see SetStarts.
+	off bool
+	// served is the newest wake, by agent, that an accepted start covered.
+	served map[string]int64
+	// since is when the service was made.
+	since time.Time
+	wg    sync.WaitGroup
 }
 
 // WaitStarts waits for the starts under way.
@@ -71,6 +78,9 @@ func (s *Service) requestStart(ctx context.Context, agentID string) {
 	connected := s.cfg.Hub.Subscribers(agentID) > 0
 	s.starts.mu.Lock()
 	defer s.starts.mu.Unlock()
+	if s.starts.off {
+		return // SetStarts finds the wake
+	}
 	st := s.startOf(agentID)
 	st.pending = true
 	switch {
@@ -82,6 +92,78 @@ func (s *Service) requestStart(ctx context.Context, agentID string) {
 	case st.look || !now.Before(st.next):
 		s.launchStart(ctx, agentID, st)
 	}
+}
+
+// SetStarts switches the starts of agents on or off. While they are off, wakes
+// are still queued, delivered, acknowledged and expired as usual. Switching them
+// on looks at the wakes that wait then: an agent is started for those that no
+// earlier start covered. A start under way may finish.
+func (s *Service) SetStarts(ctx context.Context, on bool) error {
+	s.starts.mu.Lock()
+	was := !s.starts.off
+	s.starts.mu.Unlock()
+	if s.cfg.Waker == nil || on == was {
+		return nil
+	}
+	if !on {
+		s.starts.mu.Lock()
+		s.starts.off = true
+		s.starts.mu.Unlock()
+		return nil
+	}
+	// On before the wakes are read: one that is queued meanwhile starts its agent
+	// itself. If reading fails they stay off, so that the caller tries again.
+	s.starts.mu.Lock()
+	s.starts.off = false
+	s.starts.mu.Unlock()
+	if err := s.resumeStarts(ctx); err != nil {
+		s.starts.mu.Lock()
+		s.starts.off = true
+		s.starts.mu.Unlock()
+		return err
+	}
+	s.CheckStarts(ctx)
+	return nil
+}
+
+// resumeStarts notes the agents that wait for a start.
+func (s *Service) resumeStarts(ctx context.Context) error {
+	now := s.now()
+	agents, err := s.cfg.Store.ListAgentsWithPendingWakes(ctx, now)
+	if err != nil {
+		return fmt.Errorf("read the agents with waiting wakes: %w", err)
+	}
+	for _, id := range agents {
+		s.starts.mu.Lock()
+		after := s.starts.served[id]
+		s.starts.mu.Unlock()
+		wakes, err := s.PendingWakes(ctx, id, after, now)
+		if err != nil {
+			return fmt.Errorf("read waiting wakes: %w", err)
+		}
+		if len(wakes) == 0 {
+			continue
+		}
+		// Runners get startRecheck after a start of Flow to open their streams
+		// again, unless a wake is newer than that start.
+		next, look := now, false
+		if up := s.starts.since.Add(startRecheck); up.After(now) && !wakes[len(wakes)-1].CreatedAt.After(s.starts.since) {
+			next, look = up, true
+		}
+		s.starts.mu.Lock()
+		st := s.startOf(id)
+		switch {
+		case st.inFlight:
+		case st.pending && (st.failures > 0 || st.look):
+			// What refused it may be over; the backoff goes on if not.
+			st.next, st.look = next, look
+		case !st.pending && !now.Before(st.next):
+			st.next, st.look = next, look
+		}
+		st.pending = true
+		s.starts.mu.Unlock()
+	}
+	return nil
 }
 
 // startOf returns the state of agentID; starts.mu must be held.
@@ -123,6 +205,9 @@ func (s *Service) recoverStarts(ctx context.Context) {
 	}
 	s.starts.mu.Lock()
 	defer s.starts.mu.Unlock()
+	if s.starts.off {
+		return
+	}
 	for _, id := range agents {
 		if st := s.startOf(id); !st.pending {
 			st.pending, st.next, st.look = true, now.Add(startRecheck), true
@@ -136,6 +221,9 @@ func (s *Service) CheckStarts(ctx context.Context) {
 	now := s.now()
 	s.starts.mu.Lock()
 	defer s.starts.mu.Unlock()
+	if s.starts.off {
+		return
+	}
 	for id, st := range s.starts.agents {
 		switch {
 		case st.inFlight || now.Before(st.next):
@@ -149,6 +237,14 @@ func (s *Service) CheckStarts(ctx context.Context) {
 
 // start asks the waker to start agentID if a wake still waits for it.
 func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
+	covered := func(wakes []*domain.AgentWake) {
+		s.starts.mu.Lock()
+		defer s.starts.mu.Unlock()
+		if s.starts.served == nil {
+			s.starts.served = map[string]int64{}
+		}
+		s.starts.served[agentID] = max(s.starts.served[agentID], wakes[len(wakes)-1].Seq)
+	}
 	settled := func(cooldown time.Duration) {
 		s.finishStart(func(now time.Time) {
 			*st = agentStart{next: now.Add(cooldown)}
@@ -203,6 +299,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 	switch res.Status {
 	case domain.WakeStatusWaking:
 		logger.Info("schedules: starting agent for its waiting wakes")
+		covered(wakes)
 		settled(startCooldown)
 	case domain.WakeStatusNotWakeable, domain.WakeStatusDisabled:
 		logger.Info("schedules: agent can't be started; its wakes wait until it connects", "reason", res.Error)

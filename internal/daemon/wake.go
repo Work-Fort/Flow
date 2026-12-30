@@ -21,6 +21,7 @@ func newPendingWakes(cfg ServerConfig, svc *workflow.Service, chat Sharkfin) (*p
 	}
 	pc := pendingwakes.Config{
 		Store: cfg.Store, Waker: cfg.AgentWaker, DefaultChannel: cfg.DefaultNotifyChannel,
+		Paused: true,
 		MaxAge: cfg.WakeMaxAge, MaxHold: cfg.WakeMaxHold, Loops: cfg.Loops, OnRelease: svc.RetryWorkerStarts,
 	}
 	if chat != nil {
@@ -41,10 +42,10 @@ func pendingWakeCount(store domain.Store) func(context.Context) (int, error) {
 	}
 }
 
-// newWakeController builds the Wake Controller, or returns nil when it is
-// disabled or Sharkfin or cfg.AgentWaker is missing.
+// newWakeController builds the part of the Wake Controller that follows mentions,
+// or returns nil when Sharkfin or cfg.AgentWaker is missing. It doesn't run yet.
 func newWakeController(cfg ServerConfig, chat Sharkfin) (*wakecontroller.Controller, error) {
-	if !cfg.WakeController || chat == nil || cfg.AgentWaker == nil {
+	if chat == nil || cfg.AgentWaker == nil {
 		return nil, nil
 	}
 	waker := cfg.AgentWaker
@@ -57,6 +58,6 @@ func newWakeController(cfg ServerConfig, chat Sharkfin) (*wakecontroller.Control
 	if err != nil {
 		return nil, err
 	}
-	log.Info("wake controller enabled", "waker", fmt.Sprintf("%T", waker), "cooldown", cfg.WakeCooldown)
+	log.Info("wake controller configured", "waker", fmt.Sprintf("%T", waker), "cooldown", cfg.WakeCooldown)
 	return ctrl, nil
 }
