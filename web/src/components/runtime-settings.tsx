@@ -3,11 +3,12 @@ import { timestampDate } from '@bufbuild/protobuf/wkt';
 import type { GetRuntimeSettingsResponse } from '@workfort/proto';
 import { For, Show } from 'solid-js';
 import { formatDateTime } from '../lib/datetime';
-import { applyNotices, createRuntimeSettingsStore, type RuntimeSetting, type SettingValue } from '../stores/runtime-settings';
+import { applyNotices, createRuntimeSettingsStore, type SettingValue, type ToggleSetting } from '../stores/runtime-settings';
+import { NexusSettingsSection } from './runtime-settings-nexus';
 
 const ON_OFF: [SettingValue, string][] = [['off', 'Off'], ['on', 'On']];
 
-const SETTINGS: { key: RuntimeSetting; label: string; caption: string; options: [SettingValue, string][] }[] = [
+const SETTINGS: { key: ToggleSetting; label: string; caption: string; options: [SettingValue, string][] }[] = [
   {
     key: 'auto_switch',
     label: 'Account auto-switch',
@@ -36,14 +37,15 @@ function lastChanged(res: GetRuntimeSettingsResponse | undefined): string {
 
 /** Flow's runtime settings, for those who may see them; nothing for anyone else. */
 export function RuntimeSettingsSection() {
-  const { stored, forbidden, shown, saveState, save, reload } = createRuntimeSettingsStore();
+  const store = createRuntimeSettingsStore();
+  const { stored, forbidden, shown, saveState, save, reload } = store;
   const loaded = () => stored() !== undefined;
   const notices = () => {
     const res = stored();
     return res ? applyNotices(res) : {};
   };
 
-  function retrySave(setting: RuntimeSetting) {
+  function retrySave(setting: ToggleSetting) {
     const s = saveState(setting);
     if (s.kind === 'failed') void save(setting, s.value);
   }
@@ -122,6 +124,9 @@ export function RuntimeSettingsSection() {
           </Show>
         </Show>
       </void-section>
+      <Show when={loaded()}>
+        <NexusSettingsSection store={store} />
+      </Show>
     </Show>
   );
 }
