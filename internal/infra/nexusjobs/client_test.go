@@ -13,9 +13,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/nexustrust"
 )
 
 func TestClient(t *testing.T) {
@@ -76,10 +78,11 @@ func TestClient(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("nxk_one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Config{BaseURL: srv.URL + "/", TokenFile: tokenFile})
+	c, err := New(Config{TokenFile: tokenFile})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 	if got := c.WebBaseURL(); got != srv.URL {
 		t.Fatalf("WebBaseURL = %q, want %q", got, srv.URL)
 	}
@@ -160,10 +163,11 @@ func TestClient_OpenArtifactFollowsMemberRedirect(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("nxk_one\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(Config{BaseURL: srv.URL, TokenFile: tokenFile})
+	c, err := New(Config{TokenFile: tokenFile})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 	rc, err := c.OpenArtifact(context.Background(), "flow-wi_1-1", "app.apk")
 	if err != nil {
 		t.Fatal(err)
@@ -200,10 +204,11 @@ func TestClient_ReplayFindsTheNode(t *testing.T) {
 		return srv.URL
 	}
 	one, two := node("one", "wh_1"), node("two", "wh_2")
-	c, err := New(Config{BaseURL: one, NodeURLs: []string{one + "/", two, two}})
+	c, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: one, URLs: []string{one, two}})
 	for _, tc := range []struct {
 		sub  string
 		want []string
@@ -237,10 +242,11 @@ func TestClient_SinkReceipt(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"j1","state":"done","spec":{"build":{}},"run":{"build":{"commit":"abc","collected":true},` + c.run + `}}`))
 			}))
 			defer srv.Close()
-			cl, err := New(Config{BaseURL: srv.URL, Token: "t"})
+			cl, err := New(Config{Token: "t"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			cl.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 			st, err := cl.GetJob(context.Background(), "j1")
 			if err != nil {
 				t.Fatal(err)
@@ -270,10 +276,11 @@ func TestClient_JobStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
 			defer srv.Close()
-			cl, err := New(Config{BaseURL: srv.URL})
+			cl, err := New(Config{})
 			if err != nil {
 				t.Fatal(err)
 			}
+			cl.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 			if st, err := cl.GetJob(context.Background(), "j1"); err != nil || !reflect.DeepEqual(*st, tc.want) {
 				t.Fatalf("status = %+v, %v; want %+v", st, err, tc.want)
 			}
@@ -295,10 +302,11 @@ func TestClient_JobRemoteDevices(t *testing.T) {
 			{"id":"rdev_3","kind":"adb","serial":"C","owner":"o","lease":{"lease_id":"l3","device_id":"rdev_3","job_id":"j1","leased_at":"2026-12-24T10:00:00Z"}}]}`))
 	}))
 	defer srv.Close()
-	c, err := New(Config{BaseURL: srv.URL})
+	c, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 	got, err := c.JobRemoteDevices(context.Background(), "j1")
 	if err != nil || len(got) != 1 || got[0].DeviceID != "rdev_3" || got[0].LeaseID != "l3" || got[0].Serial != "C" || got[0].LeasedAt == nil {
 		t.Fatalf("leases = %+v, %v", got, err)
@@ -337,10 +345,11 @@ func TestClient_ForURL(t *testing.T) {
 		return srv.URL
 	}
 	def, broker, other := node("default"), node("broker"), node("other")
-	c, err := New(Config{BaseURL: def, Brokers: []Broker{{URL: " " + broker + "/ ", Scopes: []string{"prj_a"}}}, NodeURLs: []string{other}, Token: "k"})
+	c, err := New(Config{Token: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: def, ScopedJobsURLs: []domain.NexusJobDestination{{URL: broker, Scopes: []string{"prj_a"}}}, URLs: []string{other}})
 	ctx := context.Background()
 
 	for _, u := range []string{other, "https://evil.example", broker + "/x", broker + "@evil.example", strings.Replace(broker, "http:", "https:", 1), "169.254.169.254"} {
@@ -385,42 +394,15 @@ func TestClient_ForURL(t *testing.T) {
 	}
 }
 
-func TestNew_RefusesBadURLs(t *testing.T) {
-	for _, u := range []string{"", "nexus.example:7070", "ftp://nexus.example", "https://"} {
-		if _, err := New(Config{BaseURL: u}); err == nil {
-			t.Errorf("BaseURL %q was accepted", u)
-		}
-		if _, err := New(Config{BaseURL: "https://nexus.example", Brokers: []Broker{{URL: u, Scopes: []string{"prj_a"}}}}); err == nil {
-			t.Errorf("broker %q was accepted", u)
-		}
-	}
-}
-
-func TestNew_RefusesBadScopes(t *testing.T) {
-	const def, broker = "https://nexus.example", "https://broker.example"
-	for name, b := range map[string]Broker{
-		"no scope":     {URL: broker},
-		"empty scope":  {URL: broker, Scopes: []string{"prj_a", ""}},
-		"wildcard":     {URL: broker, Scopes: []string{"*"}},
-		"key":          {URL: broker, Scopes: []string{"voidable"}},
-		"prefix alone": {URL: broker, Scopes: []string{"prj_"}},
-		"default":      {URL: def + "/", Scopes: []string{"prj_a"}},
-	} {
-		if _, err := New(Config{BaseURL: def, Brokers: []Broker{b}}); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
 // TestClient_ForURLFor: a broker only takes the jobs of the projects and
 // instances named for it, whatever is named for another one.
 func TestClient_ForURLFor(t *testing.T) {
 	const def, a, b = "https://nexus.example", "https://a.example", "https://b.example"
-	c, err := New(Config{BaseURL: def, Brokers: []Broker{
-		{URL: a, Scopes: []string{"prj_a"}}, {URL: b, Scopes: []string{"prj_b"}}, {URL: a + "/", Scopes: []string{"ins_x"}}}})
+	c, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: def, ScopedJobsURLs: []domain.NexusJobDestination{{URL: a, Scopes: []string{"prj_a", "ins_x"}}, {URL: b, Scopes: []string{"prj_b"}}}})
 	for _, tc := range []struct {
 		url, project, instance string
 		want                   error
@@ -449,5 +431,99 @@ func TestClient_ForURLFor(t *testing.T) {
 	// A stored job is read without a scope.
 	if _, err := c.ForURL(a); err != nil {
 		t.Error(err)
+	}
+}
+
+// Nothing is sent to a server without its approval, whoever names it.
+func TestClient_Gate(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]int{}
+	elsewhere := ""
+	node := func(name string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen[name]++
+			mu.Unlock()
+			if strings.HasSuffix(r.URL.Path, "/moved") {
+				http.Redirect(w, r, elsewhere+"/v1/jobs/j1", http.StatusTemporaryRedirect)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/slow") {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			http.Error(w, "no", http.StatusNotFound)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	jobs, worker, other := node("jobs"), node("worker"), node("other")
+	elsewhere = other
+	key := []domain.NexusCredential{domain.NexusCredentialJobsKey}
+	gate := nexustrust.New(domain.NexusCredentials{domain.NexusPurposeJobs: key, domain.NexusPurposeReplay: key})
+	c, err := New(Config{Token: "k", Gate: gate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := domain.NexusSettings{URLs: []string{worker}, ScopedJobsURLs: []domain.NexusJobDestination{{URL: jobs, Scopes: []string{"prj_a"}}}}
+	c.Configure(settings)
+	ctx := t.Context()
+	gate.Set(domain.SeedNexusOrigins(settings, gate.Uses()))
+
+	// Without a default, only a job that names its server goes anywhere.
+	if _, err := c.SubmitJob(ctx, json.RawMessage(`{}`)); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("no default: %v", err)
+	}
+	if _, err := c.ForURLFor("", "prj_a", ""); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("no default: %v", err)
+	}
+	scoped, err := c.ForURLFor(jobs, "prj_a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scoped.GetJob(ctx, "j1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("approved: %v", err)
+	}
+	if _, err := scoped.GetJob(ctx, "moved"); err == nil || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("redirect to another server: %v", err)
+	}
+	// The node isn't approved for the key for jobs, so it is only named.
+	if _, err := c.ReplayWebhook(ctx, "wh_1", ""); !errors.Is(err, domain.ErrNexusBlocked) || !strings.Contains(err.Error(), worker) {
+		t.Errorf("replay: %v", err)
+	}
+	if seen["jobs"] != 3 || seen["worker"]+seen["other"] != 0 {
+		t.Errorf("requests: %v", seen)
+	}
+
+	// Taking the approval back ends what is under way, and blocks the rest.
+	rc, err := scoped.OpenArtifact(ctx, "x", "/slow")
+	if err == nil {
+		_ = rc.Close()
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, jobs+"/slow", nil)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	gate.Set(nil)
+	if _, err := io.ReadAll(resp.Body); !errors.Is(err, domain.ErrNexusBlocked) {
+		t.Errorf("answer under way: %v", err)
+	}
+	before := seen["jobs"]
+	for name, err := range map[string]error{
+		"get":    func() error { _, err := scoped.GetJob(ctx, "j1"); return err }(),
+		"submit": func() error { _, err := scoped.SubmitJob(ctx, json.RawMessage(`{}`)); return err }(),
+		"cancel": func() error { _, err := scoped.CancelJob(ctx, "j1"); return err }(),
+		"route":  func() error { _, err := c.ForURLFor(jobs, "prj_a", ""); return err }(),
+	} {
+		if !errors.Is(err, domain.ErrNexusBlocked) || !errors.Is(err, domain.ErrRuntimeUnavailable) {
+			t.Errorf("%s after that: %v", name, err)
+		}
+	}
+	if seen["jobs"] != before {
+		t.Errorf("%d requests after that", seen["jobs"]-before)
 	}
 }

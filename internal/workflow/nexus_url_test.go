@@ -27,7 +27,7 @@ func (brokerNexus) WebBaseURL() string { return brokerURL }
 
 func (r *routedNexus) ForURL(u string) (domain.NexusJobs, error) {
 	switch {
-	case u == "":
+	case u == "" || u == r.WebBaseURL():
 		return r, nil
 	case u == brokerURL && r.broker != nil:
 		return r.broker, nil
@@ -37,7 +37,7 @@ func (r *routedNexus) ForURL(u string) (domain.NexusJobs, error) {
 
 func (r *routedNexus) ForURLFor(u, projectID, _ string) (domain.NexusJobs, error) {
 	c, err := r.ForURL(u)
-	if err == nil && u != "" && projectID != "prj_a" {
+	if err == nil && u == brokerURL && projectID != "prj_a" {
 		return nil, fmt.Errorf("%w: %q is not for project %q", domain.ErrPermissionDenied, u, projectID)
 	}
 	return c, err
@@ -106,7 +106,7 @@ func TestWorkerJob_BrokerProfile(t *testing.T) {
 	ctx := context.Background()
 
 	req := f.jobRequest()
-	if j, err := f.svc.RunWorkerJob(ctx, req); err != nil || j.NexusURL != "" || len(f.nexus.submitted) != 1 || len(r.broker.submitted) != 0 {
+	if j, err := f.svc.RunWorkerJob(ctx, req); err != nil || j.NexusURL != f.nexus.WebBaseURL() || len(f.nexus.submitted) != 1 || len(r.broker.submitted) != 0 {
 		t.Fatalf("job of the default Nexus = %+v, %v", j, err)
 	}
 	req.Profile, req.Large, req.IdempotencyKey = "app-test", true, "k"

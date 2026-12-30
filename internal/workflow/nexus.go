@@ -105,6 +105,9 @@ func (n *nexusState) pinnedURL(nexusURL string) string {
 	if nexusURL != "" {
 		return nexusURL
 	}
+	if _, ok := n.client.(domain.NexusJobsRouter); !ok {
+		return "" // there is only the one server
+	}
 	if wb, ok := n.client.(domain.NexusWebBase); ok {
 		return domain.NormalizeNexusURL(wb.WebBaseURL())
 	}

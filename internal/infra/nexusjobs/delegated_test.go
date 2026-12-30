@@ -38,10 +38,11 @@ func delegatedServer(t *testing.T, status int, header map[string]string, body st
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := New(Config{BaseURL: srv.URL, Token: "k"})
+	c, err := New(Config{Token: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.Configure(domain.NexusSettings{DefaultJobsURL: srv.URL})
 	return c, &seen, &last
 }
 

@@ -322,7 +322,7 @@ func TestSeededPeersAndOverrides(t *testing.T) {
 	}
 
 	cfg := flowDaemon.ServerConfig{Store: store}
-	if err := injectWorkerRuntime(&cfg, "", stored); err != nil {
+	if err := injectWorkerRuntime(&cfg, nexusAccess{}, stored); err != nil {
 		t.Fatal(err)
 	}
 	wantEnv := map[string]string{"FLOW_URL": "http://flow:17200", "SHARKFIN_URL": srv.URL, "HIVE_URL": srv.URL, "COMBINE_URL": srv.URL}

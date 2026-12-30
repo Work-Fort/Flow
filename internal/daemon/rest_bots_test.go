@@ -21,6 +21,7 @@ import (
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
 	domain.RuntimeSettingsStore
+	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
 	domain.PublicationStore
@@ -246,6 +247,9 @@ func (*minimalBotStore) GrantWorkerLease(context.Context, *domain.WorkerLease) e
 func (*minimalBotStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
 func (*minimalBotStore) GetWorkerLease(context.Context, string) (*domain.WorkerLease, error) {
 	return nil, domain.ErrNotFound
+}
+func (*minimalBotStore) ListOpenWorkerRuns(context.Context) ([]*domain.WorkerRun, error) {
+	return nil, nil
 }
 func (*minimalBotStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
 	return nil, nil

@@ -22,11 +22,11 @@ import (
 
 func TestNexusSubscriptions(t *testing.T) {
 	dir := t.TempDir()
-	secrets := map[string]string{}
+	keys := map[string]string{}
 	file := func(name string) string {
-		secrets[name] = "whsec_" + base64.StdEncoding.EncodeToString([]byte("secret-of-"+name+"-0123456789"))
+		keys[name] = "whsec_" + base64.StdEncoding.EncodeToString([]byte("secret-of-"+name+"-0123456789"))
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(secrets[name]+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(keys[name]+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -43,16 +43,16 @@ func TestNexusSubscriptions(t *testing.T) {
 	}{
 		"none":              {},
 		"single":            {args: []string{idFlag, "wh_a", secretFlag, shared}, want: []string{"wh_a shared"}},
-		"single from env":   {env: map[string]string{"FLOW_NEXUS_WEBHOOK_ID": "wh_a", "FLOW_NEXUS_WEBHOOK_SECRET": secrets["env"]}, want: []string{"wh_a env"}},
+		"single from env":   {env: map[string]string{"FLOW_NEXUS_WEBHOOK_ID": "wh_a", "FLOW_NEXUS_WEBHOOK_SECRET": keys["env"]}, want: []string{"wh_a env"}},
 		"repeated":          {args: []string{idFlag, "wh_a", idFlag, "wh_b", secretFlag, shared}, want: []string{"wh_a shared", "wh_b shared"}},
 		"comma-separated":   {args: []string{idFlag, "wh_a, wh_b,wh_a", secretFlag, shared}, want: []string{"wh_a shared", "wh_b shared"}},
 		"own and shared":    {args: []string{idFlag, "wh_a,wh_b", secretFlag, shared, secretFlag, "wh_b=" + own}, want: []string{"wh_a shared", "wh_b own"}},
-		"own and env":       {args: []string{idFlag, "wh_a,wh_b", secretFlag, "wh_b=" + own}, env: map[string]string{"FLOW_NEXUS_WEBHOOK_SECRET": secrets["env"]}, want: []string{"wh_a env", "wh_b own"}},
+		"own and env":       {args: []string{idFlag, "wh_a,wh_b", secretFlag, "wh_b=" + own}, env: map[string]string{"FLOW_NEXUS_WEBHOOK_SECRET": keys["env"]}, want: []string{"wh_a env", "wh_b own"}},
 		"lists from env":    {env: map[string]string{"FLOW_NEXUS_WEBHOOK_ID": "wh_a, wh_b", "FLOW_NEXUS_WEBHOOK_SECRET_FILE": "wh_a=" + shared + ", wh_b=" + own}, want: []string{"wh_a shared", "wh_b own"}},
-		"no secret":         {args: []string{idFlag, "wh_a"}, wantErr: "must be set together"},
-		"no ID":             {args: []string{secretFlag, shared}, wantErr: "must be set together"},
-		"one has no secret": {args: []string{idFlag, "wh_a,wh_b", secretFlag, "wh_b=" + own}, wantErr: "no webhook secret for wh_a"},
-		"secret of unknown": {args: []string{idFlag, "wh_a", secretFlag, shared, secretFlag, "wh_c=" + own}, wantErr: "wh_c is not in"},
+		"no secret":         {args: []string{idFlag, "wh_a"}, wantErr: "no webhook secret"},
+		"no ID":             {args: []string{secretFlag, shared}},
+		"one has no secret": {args: []string{idFlag, "wh_a,wh_b", secretFlag, "wh_b=" + own}, wantErr: "no webhook secret"},
+		"secret of unknown": {args: []string{idFlag, "wh_a", secretFlag, shared, secretFlag, "wh_c=" + own}, want: []string{"wh_a shared"}},
 		"two shared":        {args: []string{idFlag, "wh_a", secretFlag, shared, secretFlag, own}, wantErr: "more than one shared"},
 		"own twice":         {args: []string{idFlag, "wh_a", secretFlag, "wh_a=" + own, secretFlag, "wh_a=" + shared}, wantErr: "given twice"},
 		"no path":           {args: []string{idFlag, "wh_a", secretFlag, "wh_a="}, wantErr: "no path"},
@@ -72,7 +72,14 @@ func TestNexusSubscriptions(t *testing.T) {
 			if err := NewCmd().Flags().Parse(tc.args); err != nil {
 				t.Fatal(err)
 			}
-			subs, err := nexusSubscriptions()
+			ids := unique(listValue("nexus-webhook-id"))
+			secrets, err := nexusWebhookSecrets()
+			var subs []flowDaemon.NexusSubscription
+			for i := 0; err == nil && i < len(ids); i++ {
+				var v *stdwebhook.Verifier
+				v, err = secrets.verifier(ids[i])
+				subs = append(subs, flowDaemon.NexusSubscription{ID: ids[i], Verifier: v})
+			}
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)
@@ -84,7 +91,7 @@ func TestNexusSubscriptions(t *testing.T) {
 			}
 			for i, want := range tc.want {
 				id, secret, _ := strings.Cut(want, " ")
-				signer, err := stdwebhook.NewVerifier(secrets[secret])
+				signer, err := stdwebhook.NewVerifier(keys[secret])
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -122,9 +129,9 @@ func TestInjectNexusJobs_URLs(t *testing.T) {
 		"bare and scoped extra": {args: []string{flag, a, flag, b + "=prj_1", flag, b}, wantErr: "needs a scope"},
 		"empty scope":           {args: []string{flag, a, flag, b + "="}, wantErr: "needs a scope"},
 		"bare extra from env":   {env: a + "," + b, wantErr: "needs a scope"},
-		"unknown scope":         {args: []string{flag, a, flag, b + "=*"}, wantErr: "not a project ID"},
+		"unknown scope":         {args: []string{flag, a, flag, b + "=*"}, wantErr: "scoped_nexus_jobs_urls"},
 		"scoped default":        {args: []string{flag, b + "=prj_1", flag, a}, wantErr: "can't have a scope"},
-		"default again":         {args: []string{flag, a, flag, a + "/=prj_1"}, wantErr: "is the default Nexus"},
+		"default again":         {args: []string{flag, a, flag, a + "/=prj_1"}, wantErr: "the default server takes the jobs of every project"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			viper.Reset()
@@ -142,19 +149,28 @@ func TestInjectNexusJobs_URLs(t *testing.T) {
 				t.Fatal(err)
 			}
 			var cfg flowDaemon.ServerConfig
-			err := injectNexusJobs(&cfg, "token")
+			access, err := resolveNexusAccess("token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(injectNexusSettings(&cfg, access), injectNexusJobs(&cfg, access)); err != nil {
+				t.Fatal(err)
+			}
+			seed, err := nexusSeed()
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || cfg.Nexus != nil {
-					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), "example") {
+					t.Fatalf("err = %v, want %q and no URL", err, tc.wantErr)
 				}
 				return
 			}
+			cfg.NexusRuntime.Gate.Set(domain.SeedNexusOrigins(seed, access.uses))
+			cfg.NexusRuntime.Configure(seed)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(tc.want) == 0 {
-				if cfg.Nexus != nil {
-					t.Fatal("Nexus is configured without a URL")
+				if _, err := cfg.Nexus.(domain.NexusJobsRouter).ForURL(""); !errors.Is(err, domain.ErrValidation) {
+					t.Fatalf("a job without a destination: %v", err)
 				}
 				return
 			}

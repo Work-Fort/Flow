@@ -65,7 +65,7 @@ func nexusWebhookServerFor(t *testing.T, subs []daemon.NexusSubscription) (*http
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	cfg := daemon.NexusWebhookConfig{Store: store, Subscriptions: subs, Service: workflow.New(store, nil, evaluators.New()).WithNexus(idleNexus{})}
+	cfg := daemon.NexusWebhookConfig{Store: store, Subscriptions: func() []daemon.NexusSubscription { return subs }, Service: workflow.New(store, nil, evaluators.New()).WithNexus(idleNexus{})}
 	srv := httptest.NewServer(daemon.HandleNexusWebhook(cfg))
 	t.Cleanup(srv.Close)
 	return srv, store

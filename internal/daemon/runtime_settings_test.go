@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,16 +25,21 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/autoswitch"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/evaluators"
+	"github.com/Work-Fort/Flow/internal/infra/nexusjobs"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
+	"github.com/Work-Fort/Flow/internal/nexustrust"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/schedules"
+	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 	"github.com/Work-Fort/Flow/internal/wiremap"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // settingsVectors is contract-tests/flow_runtime_settings_v1.json of Proto.
@@ -51,6 +58,20 @@ type settingsVectors struct {
 		Rules              []policy.Rule
 		Status             int
 	}
+	OriginAccess []struct {
+		ID, Method, Caller string
+		Rules              []policy.Rule
+		Status             int
+	} `json:"origin_access"`
+	URLs []struct {
+		ID, Value string
+		Stored    *string
+	}
+	Patches []struct {
+		ID     string
+		Body   map[string]json.RawMessage
+		Status int
+	}
 	Grants []struct {
 		ID            string
 		Capabilities  []string `json:"caller_capabilities"`
@@ -64,7 +85,7 @@ type settingsVectors struct {
 
 type settingsStep struct {
 	Do          string
-	Flags       map[string]any
+	Flags       json.RawMessage
 	OK          bool
 	Body        json.RawMessage
 	Status      int
@@ -77,6 +98,21 @@ type settingsStep struct {
 	ID, Agent   string
 	Late        bool
 	Revision    string
+
+	WithoutNexus                          bool `json:"without_nexus"`
+	Credentials                           map[string][]string
+	ConfigDirURLs                         []string  `json:"config_dir_urls"`
+	DaemonRoutingShares                   *[]string `json:"daemon_routing_shares"`
+	Origins                               json.RawMessage
+	Purpose, URL                          string
+	Sends, Asks, Unavailable, Owners      []string
+	GoesTo                                *string `json:"goes_to"`
+	Instance, Project, Node, Subscription string
+	JobsURL                               string `json:"jobs_url"`
+	Name                                  string
+	Shares                                *[]string
+	RoutingShares                         *[]string `json:"routing_shares"`
+	Routed, Unlimited                     bool
 }
 
 func loadSettingsVectors(t *testing.T) settingsVectors {
@@ -172,6 +208,7 @@ func (s *expiringStore) ListPendingAgentWakes(ctx context.Context, agentID strin
 // settingsEnv is a Flow with the parts that the runtime settings control. start
 // starts it again on the same database.
 type settingsEnv struct {
+	dsn    string
 	t      *testing.T
 	store  *expiringStore
 	waker  *startRecorder
@@ -186,15 +223,51 @@ type settingsEnv struct {
 	settings *runtimeSettings
 	starts   *schedules.Service
 	mux      *http.ServeMux
+
+	uses      domain.NexusCredentials
+	gate      *nexustrust.Gate
+	jobs      *nexusjobs.Client
+	refs      map[string]workflow.NexusReference
+	instances map[string]settingsStep
+	owners    map[string][]string
+	routing   *[]string
+	nexus     domain.NexusSettings // in effect
 }
 
+// emptySettingsDB returns a migrated database file. Migrating one for each test
+// takes too long.
+var emptySettingsDB = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "flow-settings")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "flow.db")
+	store, err := sqlite.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newSettingsEnv(t *testing.T) *settingsEnv {
-	store, err := sqlite.Open("")
+	dsn := filepath.Join(t.TempDir(), "flow.db")
+	empty, err := emptySettingsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dsn, empty, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	e := &settingsEnv{t: t, store: &expiringStore{store, map[string]bool{}}, waker: &startRecorder{held: map[string]bool{}}, wakes: map[string]*domain.AgentWake{},
+	e := &settingsEnv{t: t, dsn: dsn, store: &expiringStore{store, map[string]bool{}}, waker: &startRecorder{held: map[string]bool{}}, wakes: map[string]*domain.AgentWake{},
 		clock: time.Date(2026, 12, 30, 7, 0, 0, 0, time.UTC), at: time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC), stop: func() {}}
 	t.Cleanup(func() { e.stop() })
 	return e
@@ -209,6 +282,12 @@ func (e *settingsEnv) missing(setting string) string {
 }
 
 func (e *settingsEnv) start(seed func() (domain.RuntimeSettings, error)) error {
+	key, jobsKey := []domain.NexusCredential{domain.NexusCredentialWorkerKey}, []domain.NexusCredential{domain.NexusCredentialJobsKey}
+	e.uses = domain.NexusCredentials{domain.NexusPurposeWorkers: key, domain.NexusPurposeJobs: jobsKey, domain.NexusPurposeReplay: jobsKey}
+	return e.startNexus(seed, nil)
+}
+
+func (e *settingsEnv) startNexus(seed func() (domain.RuntimeSettings, error), nexus func() (domain.NexusSettings, error)) error {
 	e.stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.stop, e.sw, e.wk, e.health = cancel, &loopCounter{}, &loopCounter{}, NewHealthService()
@@ -217,7 +296,23 @@ func (e *settingsEnv) start(seed func() (domain.RuntimeSettings, error)) error {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	c := &runtimeSettings{store: e.store, health: e.health, ctx: ctx, now: func() time.Time { return e.at }, parts: runtimeParts{
+	e.gate = nexustrust.New(e.uses)
+	if e.jobs, err = nexusjobs.New(nexusjobs.Config{Gate: e.gate}); err != nil {
+		e.t.Fatal(err)
+	}
+	n := newNexusSettings(e.store, &NexusRuntime{Gate: e.gate, Live: workflow.NewNexusLive(e.gate), Seed: nexus,
+		Configure: func(s domain.NexusSettings) { e.nexus = s; e.jobs.Configure(s) },
+		Verifier: func(id string) (*stdwebhook.Verifier, error) {
+			if strings.HasSuffix(e.fail, " "+id) {
+				return nil, errors.New("open /run/secrets/webhook: no such file")
+			}
+			return stdwebhook.NewVerifier("whsec_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0")
+		}})
+	n.references = func(context.Context) ([]workflow.NexusReference, error) {
+		return slices.Collect(maps.Values(e.refs)), nil
+	}
+	n.checkShares = e.checkShares
+	c := &runtimeSettings{store: e.store, nexus: n, health: e.health, ctx: ctx, now: func() time.Time { return e.at }, parts: runtimeParts{
 		autoSwitch: func() (*autoswitch.Service, string) {
 			return autoswitch.New(autoswitch.Config{Pools: blockingPools{e.sw}, Switcher: noSwitcher{}, Interval: time.Millisecond}), e.missing("auto_switch")
 		},
@@ -229,9 +324,122 @@ func (e *settingsEnv) start(seed func() (domain.RuntimeSettings, error)) error {
 	}
 	c.apply(0)
 	e.settings, e.mux = c, http.NewServeMux()
-	authz := NewAuthzService(nil, mustPolicy(e.t, `{"flow": [{"project": "*", "principals": ["alice"], "capabilities": ["settings:read", "settings:write"]}]}`))
+	authz := NewAuthzService(nil, mustPolicy(e.t, `{"flow": [{"project": "*", "principals": ["alice"], "capabilities": ["settings:read", "settings:write"]}, {"project": "*", "principals": ["root"], "capabilities": ["policy:super_admin"]}]}`))
 	registerRuntimeSettingsRoutes(e.mux, c, authz)
 	return nil
+}
+
+// base returns the shares of the instance's workers, and whether they are the
+// defaults.
+func (e *settingsEnv) base(inst settingsStep, defaults []string) ([]string, bool) {
+	switch {
+	case inst.Routed && inst.RoutingShares != nil:
+		return *inst.RoutingShares, false
+	case inst.Routed && e.routing != nil:
+		return *e.routing, false
+	case inst.Shares != nil:
+		return *inst.Shares, false
+	}
+	return defaults, true
+}
+
+func (e *settingsEnv) mayLaunch(inst settingsStep, defaults []string) bool {
+	if inst.Unlimited {
+		return true
+	}
+	var recorded []*domain.WorkerResource
+	for name, ids := range e.owners {
+		r := &domain.WorkerResource{WorkerResourceRef: domain.WorkerResourceRef{Kind: domain.WorkerResourceShare, Name: name}}
+		for _, id := range ids {
+			kind := domain.WorkerResourceOwnerProject
+			if strings.HasPrefix(id, "ins_") {
+				kind = domain.WorkerResourceOwnerInstance
+			}
+			r.Owners = append(r.Owners, domain.WorkerResourceOwner{Kind: kind, ID: id})
+		}
+		recorded = append(recorded, r)
+	}
+	open := slices.Clone(defaults)
+	if e.routing != nil {
+		open = append(open, *e.routing...)
+	}
+	may := domain.NewWorkerResources(inst.Instance, inst.Project, recorded, open)
+	shares, _ := e.base(inst, defaults)
+	return !slices.ContainsFunc(shares, func(s string) bool { return may.ShareRule(s) == "" })
+}
+
+func (e *settingsEnv) checkShares(_ context.Context, shares []string) error {
+	for _, inst := range e.instances {
+		if _, usesDefaults := e.base(inst, shares); usesDefaults && !e.mayLaunch(inst, shares) {
+			return domain.ErrValidation
+		}
+	}
+	return nil
+}
+
+func reference(s settingsStep) workflow.NexusReference {
+	r := workflow.NexusReference{ProjectID: s.Project, InstanceID: s.Instance, Subscription: s.Subscription}
+	if s.Node != "" {
+		r.Nodes = []string{s.Node}
+	}
+	if s.JobsURL != "" {
+		r.JobURLs = []string{s.JobsURL}
+	}
+	return r
+}
+
+// seedOf reads the flags of a start step.
+func (e *settingsEnv) seedOf(s settingsStep) (func() (domain.RuntimeSettings, error), func() (domain.NexusSettings, error)) {
+	read := func() (domain.RuntimeSettings, error) {
+		out := domain.RuntimeSettings{AutoSwitch: domain.AutoSwitchOff}
+		var f flowv1.RuntimeSettings
+		if err := protojson.Unmarshal(s.Flags, &f); err != nil {
+			e.t.Fatal(err)
+		}
+		if f.AutoSwitch != 0 {
+			req := &flowv1.PatchRuntimeSettingsRequest{AutoSwitch: f.AutoSwitch.Enum()}
+			if out.AutoSwitch = *wiremap.RuntimeSettingsPatchFromProto(req).AutoSwitch; out.AutoSwitch == "" {
+				return out, errors.New("bad mode")
+			}
+		}
+		out.WakeController, out.AdvertiseNotificationPath = f.WakeController, f.AdvertiseNotificationPath
+		n := &out.Nexus
+		n.VMImage, n.Network, n.WorkerShares, n.URLs, n.DefaultJobsURL = f.NexusVmImage, f.NexusNetwork, f.NexusWorkerShares, f.NexusUrls, f.DefaultNexusJobsUrl
+		if len(n.URLs) == 0 {
+			n.URLs = s.ConfigDirURLs
+		}
+		for _, d := range f.ScopedNexusJobsUrls {
+			n.ScopedJobsURLs = append(n.ScopedJobsURLs, domain.NexusJobDestination{URL: d.Url, Scopes: d.Scopes})
+		}
+		for _, w := range f.NexusWebhookSubscriptions {
+			n.WebhookSubscriptions = append(n.WebhookSubscriptions, w.SubscriptionId)
+		}
+		return out, nil
+	}
+	return func() (domain.RuntimeSettings, error) {
+			out, err := read()
+			out.Nexus = domain.NexusSettings{}
+			return out, err
+		}, func() (domain.NexusSettings, error) {
+			out, err := read()
+			return out.Nexus, err
+		}
+}
+
+func credentialsOf(names []string) []domain.NexusCredential {
+	var out []domain.NexusCredential
+	for _, n := range names {
+		out = append(out, domain.NexusCredential(flowv1.NexusCredential_value[n]))
+	}
+	return out
+}
+
+func originsRequest(h http.Handler, caller, method, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "/v1/settings/nexus-origins", strings.NewReader(body))
+	r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Subject: caller, Username: caller}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
 }
 
 func settingsRequest(h http.Handler, caller, method, body string) *httptest.ResponseRecorder {
@@ -271,7 +479,11 @@ func (e *settingsEnv) auditEvents() []*domain.AuditEvent {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return list
+	root, err := e.store.ListAuditEventsByAgent(context.Background(), "root")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return append(list, root...)
 }
 
 func (e *settingsEnv) step(s settingsStep) {
@@ -282,21 +494,24 @@ func (e *settingsEnv) step(s settingsStep) {
 	var body []byte
 	switch s.Do {
 	case "start":
-		err := e.start(func() (domain.RuntimeSettings, error) {
-			out := domain.RuntimeSettings{AutoSwitch: domain.AutoSwitchOff}
-			if m, ok := s.Flags["auto_switch"]; ok {
-				name, _ := m.(string)
-				n, known := flowv1.AutoSwitchMode_value[name]
-				if !known {
-					return out, errors.New("bad mode")
-				}
-				req := &flowv1.PatchRuntimeSettingsRequest{AutoSwitch: flowv1.AutoSwitchMode(n).Enum()}
-				out.AutoSwitch = *wiremap.RuntimeSettingsPatchFromProto(req).AutoSwitch
-			}
-			out.WakeController, _ = s.Flags["wake_controller"].(bool)
-			out.AdvertiseNotificationPath, _ = s.Flags["advertise_notification_path"].(bool)
-			return out, nil
-		})
+		seed, nexus := e.seedOf(s)
+		key, jobs := []domain.NexusCredential{domain.NexusCredentialWorkerKey}, []domain.NexusCredential{domain.NexusCredentialJobsKey}
+		if c := s.Credentials["NEXUS_PURPOSE_WORKERS"]; c != nil {
+			key = credentialsOf(c)
+		}
+		if c := s.Credentials["NEXUS_PURPOSE_JOBS"]; c != nil {
+			jobs = credentialsOf(c)
+		}
+		e.uses = domain.NexusCredentials{domain.NexusPurposeWorkers: key, domain.NexusPurposeJobs: jobs, domain.NexusPurposeReplay: jobs}
+		e.routing = s.DaemonRoutingShares
+		if e.refs == nil {
+			e.refs, e.instances, e.owners = map[string]workflow.NexusReference{}, map[string]settingsStep{}, map[string][]string{}
+		}
+		if s.WithoutNexus {
+			e.seedOld(seed)
+			break
+		}
+		err := e.startNexus(seed, nexus)
 		if (err == nil) != s.OK {
 			t.Fatalf("start: %v", err)
 		}
@@ -349,6 +564,84 @@ func (e *settingsEnv) step(s settingsStep) {
 	case "connect":
 		_, unsubscribe := e.starts.Hub().Subscribe(s.Agent)
 		t.Cleanup(unsubscribe)
+	case "trust":
+		e.at = time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+		w := originsRequest(e.mux, "root", http.MethodPatch, string(s.Body))
+		if w.Code != s.Status || s.Code != "" && !strings.Contains(w.Body.String(), strconv.Quote(s.Code)) {
+			t.Fatalf("status %d, want %d %s: %s", w.Code, s.Status, s.Code, w.Body)
+		}
+		if s.Origins != nil && !sameJSON(w.Body.Bytes(), string(s.Origins)) {
+			t.Errorf("origins %s\nwant %s", w.Body, s.Origins)
+		}
+	case "contact":
+		p := domain.NexusPurpose(flowv1.NexusPurpose_value[s.Purpose])
+		var sends []domain.NexusCredential
+		if e.gate.Allowed(s.URL, p) {
+			sends = e.gate.Uses()[p]
+		}
+		if !slices.Equal(sends, credentialsOf(s.Sends)) {
+			t.Errorf("sends %v, want %v", sends, s.Sends)
+		}
+	case "replay":
+		_, err := e.jobs.ReplayWebhook(deadContext(), "wh_a", "")
+		var asks, unavailable []string
+		for _, u := range append(e.nexus.JobURLs(), e.nexus.URLs...) {
+			if slices.Contains(asks, u) || slices.Contains(unavailable, u) {
+				continue
+			}
+			if e.gate.Allowed(u, domain.NexusPurposeReplay) {
+				asks = append(asks, u)
+				continue
+			}
+			unavailable = append(unavailable, u)
+			if err == nil || !strings.Contains(err.Error(), u+": replays are unavailable") {
+				t.Errorf("replay: %v doesn't name %s", err, u)
+			}
+		}
+		if !slices.Equal(asks, s.Asks) || !slices.Equal(unavailable, s.Unavailable) {
+			t.Errorf("asks %v, not %v; want %v, not %v", asks, unavailable, s.Asks, s.Unavailable)
+		}
+	case "reconcile":
+		r := e.refs[s.ID]
+		url, purpose := "", domain.NexusPurposeWorkers
+		if len(r.Nodes) > 0 {
+			url = r.Nodes[0]
+		} else {
+			url, purpose = r.JobURLs[0], domain.NexusPurposeJobs
+		}
+		if e.gate.Allowed(url, purpose) != (s.GoesTo != nil) || s.GoesTo != nil && url != *s.GoesTo {
+			t.Errorf("%s at %s: allowed %v, want %v", s.ID, url, e.gate.Allowed(url, purpose), s.GoesTo)
+		}
+	case "submit":
+		c, err := e.jobs.ForURLFor(s.URL, s.Project, s.Instance)
+		if (err == nil) != (s.GoesTo != nil) || err == nil && c.(domain.NexusWebBase).WebBaseURL() != *s.GoesTo {
+			t.Errorf("job for %q: %v, %v; want %v", s.URL, c, err, s.GoesTo)
+		}
+	case "refer":
+		e.refs[s.ID] = reference(s)
+	case "unrefer":
+		delete(e.refs, s.ID)
+	case "admit":
+		ok := s.Node == "" || slices.Contains(e.nexus.URLs, s.Node) && e.gate.Allowed(s.Node, domain.NexusPurposeWorkers)
+		if s.JobsURL != "" {
+			_, err := e.jobs.ForURLFor(s.JobsURL, s.Project, s.Instance)
+			ok = ok && err == nil
+		}
+		ok = ok && (s.Subscription == "" || slices.Contains(e.nexus.WebhookSubscriptions, s.Subscription))
+		if ok != s.OK {
+			t.Errorf("admitted: %v, want %v", ok, s.OK)
+		}
+		if ok {
+			e.refs[s.ID] = reference(s)
+		}
+	case "resource":
+		e.owners[s.Name] = s.Owners
+	case "instance":
+		e.instances[s.Instance] = s
+	case "launch":
+		if ok := e.mayLaunch(e.instances[s.Instance], e.nexus.WorkerShares); ok != s.OK {
+			t.Errorf("launched: %v, want %v", ok, s.OK)
+		}
 	case "get":
 	default:
 		t.Fatalf("unknown step %q", s.Do)
@@ -373,6 +666,11 @@ func (e *settingsEnv) step(s settingsStep) {
 			t.Errorf("health says %q with failure %q", said, e.settings.failure)
 		}
 	}
+	if s.Origins != nil {
+		if w := originsRequest(e.mux, "root", http.MethodGet, ""); !sameJSON(w.Body.Bytes(), string(s.Origins)) {
+			t.Errorf("origins %s\nwant %s", w.Body, s.Origins)
+		}
+	}
 	events := e.auditEvents()
 	if s.Audit == nil && len(events) != audits {
 		t.Errorf("%d new audit events, want none", len(events)-audits)
@@ -383,7 +681,7 @@ func (e *settingsEnv) step(s settingsStep) {
 		}
 		found := false
 		for _, ev := range events {
-			found = found || ev.Type == domain.AuditEventRuntimeSettingsUpdated && sameJSON(ev.Payload, string(s.Audit))
+			found = found || (ev.Type == domain.AuditEventRuntimeSettingsUpdated || ev.Type == domain.AuditEventNexusOriginsUpdated) && sameJSON(ev.Payload, string(s.Audit))
 		}
 		if !found {
 			t.Errorf("no audit event %s", s.Audit)
@@ -398,6 +696,127 @@ func (e *settingsEnv) step(s settingsStep) {
 		defer e.waker.mu.Unlock()
 		if got := e.waker.started; len(got) != len(*s.Started) || len(got) > 0 && !reflect.DeepEqual(got, *s.Started) {
 			t.Errorf("started %v, want %v", got, *s.Started)
+		}
+	}
+}
+
+func deadContext() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+// seedOld makes the database one of a Flow without the settings for Nexus.
+func (e *settingsEnv) seedOld(seed func() (domain.RuntimeSettings, error)) {
+	e.t.Helper()
+	if err := e.startNexus(seed, nil); err != nil {
+		e.t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", e.dsn)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{`UPDATE runtime_settings SET nexus_initialized = FALSE`, `DELETE FROM nexus_origins_state`} {
+		if _, err := db.Exec(q); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// openSettings starts a Flow that approves every server.
+func openSettings(t *testing.T) *settingsEnv {
+	e := newSettingsEnv(t)
+	if err := e.start(nil); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// approve approves url for all that Flow does.
+func (e *settingsEnv) approve(url string) {
+	list := domain.SeedNexusOrigins(domain.NexusSettings{URLs: []string{url}, DefaultJobsURL: url}, e.uses)
+	e.gate.Set(list)
+}
+
+func TestRuntimeSettings_ContractURLs(t *testing.T) {
+	list := loadSettingsVectors(t).URLs
+	if len(list) == 0 {
+		t.Fatal("no vectors")
+	}
+	for _, v := range list {
+		value, _ := json.Marshal(v.Value)
+		for name, body := range map[string]string{
+			"node": `"nexus_urls":{"urls":[%s]}`, "default": `"default_nexus_jobs_url":%s`, "scoped": `"scoped_nexus_jobs_urls":{"destinations":[{"url":%s,"scopes":["prj_1"]}]}`,
+		} {
+			e := openSettings(t)
+			if v.Stored != nil {
+				e.approve(*v.Stored)
+			}
+			w := settingsRequest(e.mux, "alice", http.MethodPatch, `{"expected_revision":"1",`+strings.Replace(body, "%s", string(value), 1)+`}`)
+			if v.Stored == nil {
+				if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "untrusted_origin") {
+					t.Errorf("%s as %s: %d %s", v.ID, name, w.Code, w.Body)
+				}
+				continue
+			}
+			if got := append(e.nexus.JobURLs(), e.nexus.URLs...); w.Code != http.StatusOK || !slices.Equal(got, []string{*v.Stored}) {
+				t.Errorf("%s as %s: %d, stored %q, want %q", v.ID, name, w.Code, got, *v.Stored)
+			}
+		}
+	}
+}
+
+func TestRuntimeSettings_ContractPatches(t *testing.T) {
+	for _, v := range loadSettingsVectors(t).Patches {
+		e := openSettings(t)
+		var all []domain.TrustedNexusOrigin
+		for _, m := range regexp.MustCompile(`https?://[a-z0-9.:-]+`).FindAllString(string(mustJSON(t, v.Body)), -1) {
+			if u, ok := domain.CanonicalNexusURL(m); ok {
+				all = append(all, domain.SeedNexusOrigins(domain.NexusSettings{URLs: []string{u}, DefaultJobsURL: u}, e.uses)...)
+			}
+		}
+		e.gate.Set(all)
+		v.Body["expected_revision"] = json.RawMessage(`"1"`)
+		if w := settingsRequest(e.mux, "alice", http.MethodPatch, string(mustJSON(t, v.Body))); w.Code != v.Status {
+			t.Errorf("%s: %d %s, want %d", v.ID, w.Code, w.Body, v.Status)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRuntimeSettings_ContractOriginAccess(t *testing.T) {
+	for _, a := range loadSettingsVectors(t).OriginAccess {
+		e := openSettings(t)
+		p := &policy.Policy{}
+		for _, r := range a.Rules {
+			r.Principals = []string{"caller"}
+			p.Flow = append(p.Flow, r)
+		}
+		authz := NewAuthzService(e.store, fixedPolicy{p}, "root")
+		if a.Caller == "service" {
+			authz.WithKnownPrincipals(nil, []string{"caller"})
+		}
+		mux := http.NewServeMux()
+		registerRuntimeSettingsRoutes(mux, e.settings, authz)
+		body := ""
+		if a.Method == http.MethodPatch {
+			body = `{"expected_revision":"1"}`
+		}
+		if w := originsRequest(mux, "caller", a.Method, body); w.Code != a.Status {
+			t.Errorf("%s: %d %s, want %d", a.ID, w.Code, w.Body, a.Status)
+		}
+		// Rights are checked before the body.
+		if w := originsRequest(mux, "nobody", http.MethodPatch, "nonsense"); w.Code != http.StatusForbidden {
+			t.Errorf("%s: without rights: %d", a.ID, w.Code)
 		}
 	}
 }
