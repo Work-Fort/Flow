@@ -61,6 +61,10 @@ those. Instances that have not opted in lose periodic sync, so move them first.
 "Team" means author association `OWNER`, `MEMBER` or `COLLABORATOR`. A missing
 association counts as outside.
 
+`ci`, `workflow_run` and `release` events whose `occurred_at` is before the
+instance's baseline, or more than 30 days before their `recorded_at`, are treated
+like backfill: Combine can record old runs late without marking them.
+
 CI on a fork's branch never counts as the trunk or a tracked branch, even if it
 has the same name (`head_repo`); it only matches the head commit of a linked PR.
 
@@ -93,6 +97,9 @@ transition uses the same evaluation (`internal/workflow/checks.go`).
 - A commit whose blocking checks were only cancelled is reported if it is the
   head of an open PR, a merge commit or on the trunk, but not when a newer commit
   on the same branch already has a run.
+- A failure on the trunk is not posted once a newer commit replaced the failed
+  one: a newer commit on the branch already has a run, or the branch in Combine
+  has commits on top of it. If Combine cannot be read, the failure is posted.
 - If GitHub cannot be read, the event is retried for 10 minutes. After that, or
   at once if the token is refused, the notice says that the results could not be
   read. It never says "CI passed". If the event itself reports a failure, the

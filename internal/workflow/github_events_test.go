@@ -30,7 +30,25 @@ type fakeFeed struct {
 	id     string
 	err    error
 	calls  int
+	// trunk holds the commits of every branch, oldest first; empty means that
+	// branches cannot be read.
+	trunk []string
 	fakeRefs
+}
+
+func (f *fakeFeed) CompareBranch(context.Context, string, string, string) (*domain.BranchComparison, error) {
+	return nil, errors.New("not supported")
+}
+
+func (f *fakeFeed) BranchTip(context.Context, string, string) (string, error) {
+	if len(f.trunk) == 0 {
+		return "", errors.New("combine down")
+	}
+	return f.trunk[len(f.trunk)-1], nil
+}
+
+func (f *fakeFeed) BranchContains(_ context.Context, _, _, commit string) (bool, error) {
+	return slices.Contains(f.trunk, commit), nil
 }
 
 func (f *fakeFeed) ListAddedFiles(_ context.Context, _, base, head string) ([]string, error) {
@@ -499,6 +517,98 @@ func TestGitHubEvents_CIOncePerCommitUnlessResultChanges(t *testing.T) {
 	f.poll(t)
 	if len(f.chat.notices) != 4 {
 		t.Fatalf("notices = %v", f.chat.all())
+	}
+}
+
+// Combine can record a run long after it ended without marking it as backfill.
+func TestGitHubEvents_StaleRunsAreSilent(t *testing.T) {
+	recorded := time.Date(2026, 12, 15, 12, 0, 1, 0, time.UTC) // of the first event; see fakeFeed.add
+	old := recorded.Add(-75 * 24 * time.Hour)
+	ci := domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", CommitSHA: "c1", Branch: "master"}
+	release := domain.UpstreamEvent{Type: "release", Action: "failed", Tag: "v1", CommitSHA: "c1"}
+	issue := domain.UpstreamEvent{Type: "issue", Action: "opened", Number: 3, AuthorAssociation: "MEMBER", Title: "Broken"}
+	cases := []struct {
+		name     string
+		ev       domain.UpstreamEvent
+		occurred time.Time
+		baseline time.Time
+		silent   bool
+	}{
+		{"months-old ci", ci, old, time.Time{}, true},
+		{"months-old release", release, old, time.Time{}, true},
+		{"ci from before the baseline", ci, recorded.Add(-2 * time.Hour), recorded.Add(-time.Hour), true},
+		{"ci recorded late, after the baseline", ci, recorded.Add(-2 * time.Hour), recorded.Add(-3 * time.Hour), false},
+		{"live ci", ci, recorded.Add(-time.Second), recorded.Add(-time.Hour), false},
+		{"ci without a time", ci, time.Time{}, recorded.Add(-time.Hour), false},
+		{"months-old issue", issue, old, recorded.Add(-time.Hour), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newEventsFixture(t, eventsGitHubConfig, `{}`)
+			cur, err := f.store.GetGitHubEventCursor(ctx, "ins_wk", "pub")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur.BaselineAt = c.baseline
+			if err := f.store.PutGitHubEventCursor(ctx, cur); err != nil {
+				t.Fatal(err)
+			}
+			c.ev.OccurredAt = c.occurred
+			f.feed.add(c.ev)
+			f.poll(t)
+			want := 1
+			if c.silent {
+				want = 0
+			}
+			if got := f.chat.all(); len(got) != want {
+				t.Fatalf("posted %q, want %d notices", got, want)
+			}
+			a := f.audits(t, domain.AuditEventGitHubEventHandled)
+			if len(a) != 1 || (a[0]["silent"] == true) != c.silent {
+				t.Fatalf("audit = %v, want one record with silent=%v", a, c.silent)
+			}
+		})
+	}
+}
+
+// A failure on the trunk is news only while its commit is the newest.
+func TestGitHubEvents_SupersededTrunkFailureIsNotPosted(t *testing.T) {
+	const onMerge = `{"github_pr_merged":true,"github_pr_merge_sha":"c1"}`
+	run := func(sha, branch string, id int64) domain.UpstreamEvent {
+		return domain.UpstreamEvent{Type: "workflow_run", Action: "completed", Result: "failure", CommitSHA: sha, Branch: branch, RunID: id, RunAttempt: 1}
+	}
+	cases := []struct {
+		name   string
+		fields string
+		runs   []domain.UpstreamEvent
+		trunk  []string // in Combine
+		posted bool
+	}{
+		{"newer commit has a run", `{}`, []domain.UpstreamEvent{run("c1", "master", 1), run("c2", "master", 2)}, nil, false},
+		{"trunk moved on", `{}`, nil, []string{"c1", "c2"}, false},
+		{"trunk moved on, item merged as the old commit", onMerge, nil, []string{"c1", "c2"}, false},
+		{"current head", `{}`, []domain.UpstreamEvent{run("c0", "master", 1), run("c1", "master", 2)}, []string{"c0", "c1"}, true},
+		{"newer run on another branch", `{}`, []domain.UpstreamEvent{run("c1", "master", 1), run("c2", "feat/x", 2)}, []string{"c1"}, true},
+		{"Combine has not synced the commit yet", `{}`, nil, []string{"c0"}, true},
+		{"Combine cannot be read", `{}`, nil, nil, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newEventsFixture(t, eventsGitHubConfig, c.fields)
+			f.feed.trunk = c.trunk
+			for _, e := range c.runs {
+				f.feed.add(e)
+			}
+			f.feed.add(domain.UpstreamEvent{Type: "ci", Action: "completed", Result: "failure", CommitSHA: "c1", Branch: "master", RunAttempt: 1})
+			f.poll(t)
+			if got := f.chat.all(); (len(got) == 1) != c.posted || len(got) > 1 {
+				t.Fatalf("posted %q, want posted=%v", got, c.posted)
+			}
+			if n := len(f.audits(t, domain.AuditEventGitHubEventHandled)); n != len(c.runs)+1 {
+				t.Fatalf("recorded %d events, want %d", n, len(c.runs)+1)
+			}
+		})
 	}
 }
 
