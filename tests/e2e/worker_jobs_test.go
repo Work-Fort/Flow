@@ -276,9 +276,10 @@ func TestWorkerJobs_Broker(t *testing.T) {
 		}
 		return p
 	}
-	env := harness.NewEnv(t,
+	env := harness.NewEnv(t, nexusAdmins(t, "dev", "peer", "app-dev"),
 		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+vmSrv.URL),
-		harness.WithEnvExtraArgs("--worker-spawn-grace", "0s", "--github-events-interval", "0", "--combine-url", combine.URL))
+		harness.WithEnvExtraArgs("--worker-spawn-grace", "0s", "--github-events-interval", "0", "--combine-url", combine.URL,
+			"--nexus-webhook-secret-file", write("def", nexusSecret), "--nexus-webhook-secret-file", "wh_broker="+write("broker", brokerSecret)))
 	t.Cleanup(func() { env.Cleanup(t) })
 	c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 	worker := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignClaims(map[string]any{
@@ -296,10 +297,16 @@ func TestWorkerJobs_Broker(t *testing.T) {
 	}
 	projectA, projectB := project("project-a"), project("project-b")
 	// The daemon's arguments name the project, so it must exist first.
-	env.Daemon.Restart(t, "--nexus-jobs-url", defURL, "--nexus-jobs-url", brokerURL+"/="+projectA,
-		"--nexus-hive-projects", projectA+"=prj_hive_a", "--nexus-hive-projects", projectB+"=prj_hive_b",
-		"--nexus-webhook-id", "wh_def", "--nexus-webhook-id", "wh_broker",
-		"--nexus-webhook-secret-file", write("def", nexusSecret), "--nexus-webhook-secret-file", "wh_broker="+write("broker", brokerSecret))
+	env.Daemon.Restart(t, "--nexus-hive-projects", projectA+"=prj_hive_a", "--nexus-hive-projects", projectB+"=prj_hive_b")
+	servers := map[string]any{"default_nexus_jobs_url": defURL,
+		"scoped_nexus_jobs_urls":      map[string]any{"destinations": []map[string]any{{"url": brokerURL + "/", "scopes": []string{projectA}}}},
+		"nexus_webhook_subscriptions": map[string]any{"subscriptions": []map[string]any{{"subscription_id": "wh_def"}, {"subscription_id": "wh_broker"}}}}
+	changeSettings(t, c, servers, "untrusted_origin")
+	for _, u := range []string{defURL, brokerURL} {
+		changeOrigins(t, c, "add", u, "NEXUS_PURPOSE_JOBS")
+		changeOrigins(t, c, "add", u, "NEXUS_PURPOSE_WEBHOOK_REPLAY")
+	}
+	changeSettings(t, c, servers, "")
 
 	configs := func(url string) []map[string]any {
 		return []map[string]any{

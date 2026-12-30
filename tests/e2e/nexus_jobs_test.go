@@ -52,6 +52,11 @@ type nexusJobsFake struct {
 	// such device; 403: device:use denied).
 	refuse  []int
 	refused int
+	// requests counts everything that Flow asked for.
+	requests int
+	// download, when set, is told of each download of an artifact, which then waits
+	// for another value.
+	download chan struct{}
 }
 
 func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
@@ -128,6 +133,14 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 	})
 	f.delegatedRoutes(mux)
 	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
+		if f.download != nil {
+			f.download <- struct{}{}
+			select {
+			case <-f.download:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		b, ok := f.files[r.PathValue("id")+"/"+r.URL.Query().Get("name")]
@@ -149,7 +162,10 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"queued":0}`))
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.with(func() { f.requests++ })
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	return f, srv.URL
 }
@@ -450,7 +466,9 @@ func TestNexusJobs_RunAndDeliver(t *testing.T) {
 }
 
 // Two Nexus nodes with a subscription each: Flow takes and deduplicates the
-// events of both, and asks each node for a replay of its own subscription.
+// events of both, but believes only the job's own node about it. It asks each
+// node for a replay of its own subscription, once replays from it are approved:
+// the first start only approves those from nodes that take jobs.
 func TestNexusJobs_TwoSubscriptions(t *testing.T) {
 	nodeA, urlA := newNexusJobsFake(t)
 	nodeB, urlB := newNexusJobsFake(t)
@@ -464,7 +482,7 @@ func TestNexusJobs_TwoSubscriptions(t *testing.T) {
 		}
 		return p
 	}
-	env := harness.NewEnv(t, harness.WithEnvExtraArgs(
+	env := harness.NewEnv(t, nexusAdmins(t, "dev"), harness.WithEnvExtraArgs(
 		"--nexus-jobs-url", urlA, "--nexus-urls", urlA+","+urlB,
 		"--nexus-webhook-id", "wh_a", "--nexus-webhook-id", "wh_b",
 		"--nexus-webhook-secret-file", write("shared", nexusSecret), "--nexus-webhook-secret-file", "wh_b="+write("b", secretB)))
@@ -483,6 +501,14 @@ func TestNexusJobs_TwoSubscriptions(t *testing.T) {
 
 	running := map[string]any{"job_id": job, "state": "running"}
 	done := map[string]any{"job_id": job, "state": "done", "error": "", "error_detail": ""}
+	// Node B can't end a job of node A.
+	nodeA.with(func() { nodeA.states[job] = "running" })
+	if status := deliverNexusEvent(t, flow, secretB, "msg_b_000000000008", "job.finished", map[string]any{"job_id": job, "state": "failed"}); status != http.StatusNoContent {
+		t.Fatalf("node B about a job of node A: %d", status)
+	}
+	if step, fields := itemStepKey(t, c, itemID); step != "build" || fields["nexus_job_state"] != "running" {
+		t.Fatalf("after an event of another node: at %s, %v", step, fields)
+	}
 	nodeA.with(func() { nodeA.states[job] = "done" })
 	for _, d := range []struct {
 		name, secret, id, typ string
@@ -502,6 +528,25 @@ func TestNexusJobs_TwoSubscriptions(t *testing.T) {
 	}
 	eventually(t, "the item to move on", func() bool { step, _ := itemStepKey(t, c, itemID); return step == "ok" })
 
+	env.Daemon.Restart(t)
+	eventually(t, "the replay of node A", func() bool {
+		var a []string
+		nodeA.with(func() { a = slices.Clone(nodeA.replays) })
+		return slices.Equal(a, []string{"wh_a@msg_a_000000000004"})
+	})
+	replayB := func(b blockedUse) bool { return b.URL == urlB && b.Purpose == "NEXUS_PURPOSE_WEBHOOK_REPLAY" }
+	if o := getOrigins(t, c); !slices.ContainsFunc(o.Blocked, replayB) {
+		t.Fatalf("replays from node B are not shown as unavailable: %+v", o.Blocked)
+	}
+	nodeB.with(func() {
+		if len(nodeB.replays) != 0 {
+			t.Fatalf("node B was asked without an approval: %v", nodeB.replays)
+		}
+	})
+	if o := changeOrigins(t, c, "add", urlB, "NEXUS_PURPOSE_WEBHOOK_REPLAY"); slices.ContainsFunc(o.Blocked, replayB) {
+		t.Fatalf("still unavailable: %+v", o.Blocked)
+	}
+	nodeA.with(func() { nodeA.replays = nil })
 	env.Daemon.Restart(t)
 	eventually(t, "both replays", func() bool {
 		var a, b []string
