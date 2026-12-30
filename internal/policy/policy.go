@@ -34,6 +34,7 @@ var KnownCapabilities = map[string]struct{}{
 	CapInstanceRead:         {},
 	"instance:write":        {},
 	CapWorkItemRead:         {},
+	CapWorkItemCreate:       {},
 	CapWorkItemWrite:        {},
 	// Moving and changing existing work items. See Rule.gives: work_item:write
 	// includes it, except in a rule for some instances.
@@ -90,8 +91,11 @@ var KnownCapabilities = map[string]struct{}{
 const (
 	CapInstanceRead = "instance:read"
 	CapWorkItemRead = "work_item:read"
-	// CapWorkItemWrite allows creating work items and commenting on them, with
-	// attachments.
+	// CapWorkItemCreate allows creating work items in the first step and
+	// commenting on work items, with attachments, and nothing else, in any rule.
+	CapWorkItemCreate = "work_item:create"
+	// CapWorkItemWrite includes CapWorkItemCreate and, except in a rule for some
+	// instances, CapWorkItemTransition.
 	CapWorkItemWrite = "work_item:write"
 	// CapWorkItemTransition allows moving, approving, rejecting, assigning and
 	// editing work items.
@@ -695,21 +699,22 @@ func (r Rule) matchInstance(target InstanceRef) bool {
 // gives reports whether r lists want, or a capability that includes it. "*"
 // includes every capability in a rule for all projects. In any other rule
 // ("self" too) it never includes a privileged one: that has to be named.
-// work_item:write includes work_item:transition only in a rule without
-// instances. See mustBeNamed and delegatesHolds for what "*" never gives.
+// work_item:write always includes work_item:create, but work_item:transition
+// only in a rule without instances. See mustBeNamed and delegatesHolds for what "*" never gives.
 func (r Rule) gives(want string) bool {
 	if delegatesHolds(want) && !r.exactTarget() {
 		return false
 	}
 	if r.limited() {
-		return sharedByCapability[want].byInstance && slices.Contains(r.Capabilities, want)
+		return sharedByCapability[want].byInstance && (slices.Contains(r.Capabilities, want) ||
+			want == CapWorkItemCreate && slices.Contains(r.Capabilities, CapWorkItemWrite))
 	}
 	for _, c := range r.Capabilities {
 		if c == want || c == "*" && !mustBeNamed(want) && (r.everyProject() || !sharedByCapability[want].privileged) {
 			return true
 		}
 		switch want {
-		case CapWorkItemTransition:
+		case CapWorkItemCreate, CapWorkItemTransition:
 			if c == CapWorkItemWrite {
 				return true
 			}

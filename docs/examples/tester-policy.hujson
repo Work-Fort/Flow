@@ -18,7 +18,8 @@
       "agent:read",
     ]},
     // Without "instances" a rule reaches a whole project: give the feedback
-    // instance a project of its own, or name it in "instances". Leave out
+    // instance a project of its own, or name it in "instances". Add
+    // work_item:create to let testers create items and comment. Leave out
     // work_item:write unless the rule has "instances": elsewhere it also allows
     // approving and moving items. Leave out agent:read, which shows everyone in
     // the directory. Never grant to "*": it includes testers.

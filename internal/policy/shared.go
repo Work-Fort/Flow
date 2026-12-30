@@ -53,6 +53,7 @@ var sharedCapabilities = []sharedCapability{
 	{CapVocabularyWrite, "Workflows", "Change vocabularies", "Create, change and delete vocabularies.", false, false, false},
 
 	{CapWorkItemRead, "Work items", "Read work items", "See work items with their comments, history and milestones.", false, true, true},
+	{CapWorkItemCreate, "Work items", "Only create and comment on work items", "Create work items in the first step and comment on work items, with attachments. Never gives \"Move and change work items\".", false, true, true},
 	{CapWorkItemWrite, "Work items", "Create and comment on work items", "Create work items and comment on them, with attachments. Also gives \"Move and change work items\", except in a rule for some workflows.", false, true, true},
 	{CapWorkItemTransition, "Work items", "Move and change work items", "Move, approve, reject, assign and edit existing work items.", false, true, true},
 	{"forge:merge", "Work items", "Merge pull requests", "Move a work item through a step that merges its pull request. Needs the permission to change work items too.", true, true, false},

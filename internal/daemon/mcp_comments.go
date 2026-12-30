@@ -7,6 +7,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -24,7 +25,7 @@ func registerCommentTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			id := req.GetString("id", "")
-			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
+			if err := deps.Authz.Authorize(ctx, policy.CapWorkItemCreate, deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			kind := req.GetString("kind", "")

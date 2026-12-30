@@ -932,7 +932,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		Tags:          []string{"WorkItems"},
 	}, func(ctx context.Context, input *CreateWorkItemInput) (*WorkItemOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemCreate, authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		// Verify instance exists
@@ -1089,7 +1089,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		resp := workItemToResponse(w)
 		resp.Sharkfin = sharkfinLinkToResponse(svc.SharkfinLink(ctx, w))
 		canWrite := requireAuthz(ctx, authz, policy.CapWorkItemTransition, project) == nil
-		canComment := requireAuthz(ctx, authz, policy.CapWorkItemWrite, project) == nil
+		canComment := requireAuthz(ctx, authz, policy.CapWorkItemCreate, project) == nil
 		resp.CanWrite, resp.CanComment = &canWrite, &canComment
 		open, err := svc.OpenBlockers(ctx, w.ID)
 		if err != nil {
