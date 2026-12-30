@@ -136,8 +136,7 @@ func (s *Service) CheckInstanceNexusURLs(inst *domain.WorkflowInstance, configs 
 				return fmt.Errorf("nexus config: %w", err)
 			}
 			if err := checkNexusURL(ic.Config, func(u string) error {
-				_, err := s.nexus.submitClientFor(u, inst)
-				return err
+				return s.checkJobURL(u, inst)
 			}); err != nil {
 				return fmt.Errorf("nexus config: %w", err)
 			}
@@ -161,11 +160,26 @@ func (s *Service) CheckTemplateNexusURLs(hooks []domain.IntegrationHook) error {
 			return fmt.Errorf("submit_job hook: %w", err)
 		}
 		if err := checkNexusURL(h.Config, func(u string) error {
+			if u == "" {
+				return nil
+			}
 			_, err := s.nexus.clientFor(u)
 			return err
 		}); err != nil {
 			return fmt.Errorf("submit_job hook: %w", err)
 		}
+	}
+	return nil
+}
+
+// checkJobURL refuses a nexus_url that jobs of inst can't go to. Naming none is
+// fine, even while there is no default. CheckInstanceNexusTrust checks the approval.
+func (s *Service) checkJobURL(u string, inst *domain.WorkflowInstance) error {
+	if u == "" {
+		return nil
+	}
+	if _, err := s.nexus.submitClientFor(u, inst); !errors.Is(err, domain.ErrNexusBlocked) {
+		return err
 	}
 	return nil
 }
@@ -200,7 +214,7 @@ func (s *Service) checkJobProfileURLs(inst *domain.WorkflowInstance, config json
 		return nil
 	}
 	for _, p := range list {
-		if _, err := s.nexus.submitClientFor(domain.NormalizeNexusURL(p.NexusURL), inst); err != nil {
+		if err := s.checkJobURL(domain.NormalizeNexusURL(p.NexusURL), inst); err != nil {
 			return fmt.Errorf("job_profiles: %q: %w", p.Name, err)
 		}
 	}
@@ -452,8 +466,16 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 		return nil, err
 	}
 
+	// The settings must have the destination when the job is recorded there.
+	release := s.admit()
+	nexusURL = s.nexus.pinnedURL(nexusURL)
+	if _, err := s.nexus.submitClientFor(nexusURL, inst); err != nil {
+		release()
+		return nil, fmt.Errorf("profile %q: %w", profile, err)
+	}
 	job, err := s.createWorkerJob(ctx, domain.NexusJob{
-		WorkItemID: item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
+		WebhookSubscriptionID: s.jobSubscription(),
+		WorkItemID:            item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
 		Commit: commit, Profile: profile, NexusURL: nexusURL, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
 		HiveProjectID: project, SpawnAttemptID: req.SpawnAttemptID,
 	}, &nexusv1.SubmitJobRequest{
@@ -463,6 +485,7 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 
 		HiveProjectId: project,
 	})
+	release()
 	if err != nil {
 		return nil, err
 	}
@@ -539,6 +562,10 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 	}
 	if err == nil {
 		err = checkConfirmedScope(job, st)
+	}
+	if errors.Is(err, domain.ErrNexusBlocked) {
+		// Nexus may have it already, so it stays as it is until somebody asks again.
+		return nil, fmt.Errorf("job %s not submitted: %w", job.JobID, err)
 	}
 	if err != nil {
 		msg := truncate(err.Error(), 600)
@@ -689,6 +716,11 @@ func (s *Service) refreshWorkerJob(ctx context.Context, j *domain.NexusJob) (*do
 	if err != nil {
 		return nil, fmt.Errorf("%w: read job %s: %w", domain.ErrRuntimeUnavailable, j.JobID, err)
 	}
+	release, err := s.admitJob(j)
+	if err != nil {
+		return nil, fmt.Errorf("read job %s: %w", j.JobID, err)
+	}
+	defer release()
 	return s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) {
 		applyNexusStatus(j, st)
 		j.Settled = j.Settled || domain.NexusJobTerminal(j.State)

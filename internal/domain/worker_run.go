@@ -92,4 +92,6 @@ type WorkerRunStore interface {
 	EndWorkerRun(ctx context.Context, workItemID string, end WorkerRunEnd) error
 	// ListWorkerRuns returns the item's runs, oldest first.
 	ListWorkerRuns(ctx context.Context, workItemID string) ([]*WorkerRun, error)
+	// ListOpenWorkerRuns returns the runs of all items that have not ended.
+	ListOpenWorkerRuns(ctx context.Context) ([]*WorkerRun, error)
 }

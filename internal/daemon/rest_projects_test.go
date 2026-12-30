@@ -24,6 +24,7 @@ import (
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
 	domain.RuntimeSettingsStore
+	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
 	domain.PublicationStore
@@ -447,6 +448,9 @@ func (*minimalFakeStore) GrantWorkerLease(context.Context, *domain.WorkerLease) 
 func (*minimalFakeStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
 func (*minimalFakeStore) GetWorkerLease(context.Context, string) (*domain.WorkerLease, error) {
 	return nil, domain.ErrNotFound
+}
+func (*minimalFakeStore) ListOpenWorkerRuns(context.Context) ([]*domain.WorkerRun, error) {
+	return nil, nil
 }
 func (*minimalFakeStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
 	return nil, nil

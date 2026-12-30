@@ -48,7 +48,7 @@ func (s *Service) agentProviderConfig() *AgentProviderConfig {
 	if s.workers == nil {
 		return nil
 	}
-	return s.workers.defaults.AgentProviders
+	return s.workerDefaults().AgentProviders
 }
 
 // workersNeedProvider reports whether workers get their credentials from an

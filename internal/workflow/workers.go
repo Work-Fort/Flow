@@ -333,8 +333,8 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 	if !ok || tmpl == nil || item == nil {
 		return
 	}
-	if s.workers == nil {
-		log.Warn("instance has runtime config but no worker launcher is configured (set --nexus-urls or --worker-runtime=local)", "instance", inst.ID)
+	if s.cannotStartWorkers() {
+		log.Warn("instance has runtime config but no worker launcher is configured (set nexus_urls in the runtime settings, or --worker-runtime=local)", "instance", inst.ID)
 		return
 	}
 	var tr *domain.Transition
@@ -356,7 +356,7 @@ func (s *Service) reconcileWorker(tmpl *domain.WorkflowTemplate, inst *domain.Wo
 // the step it is at.
 func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, fromStepID, toStepID, transitionID string) {
 	cfg, ok := runtimeConfig(inst)
-	if !ok || tmpl == nil || item == nil || s.workers == nil {
+	if !ok || tmpl == nil || item == nil || s.cannotStartWorkers() {
 		return
 	}
 	keys := make(map[string]string, len(tmpl.Steps))
@@ -627,6 +627,11 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	} else {
 		err = remove(ctx, rec.WorkItemID, rec.NodeURL)
 	}
+	if errors.Is(err, domain.ErrNexusBlocked) {
+		// Not a failure: it goes on when the node is approved again.
+		log.Warn("worker teardown is blocked", "work_item", rec.WorkItemID, "err", domain.ErrNexusBlocked)
+		return err
+	}
 	if !countOutage && errors.Is(err, domain.ErrRuntimeUnavailable) {
 		log.Debug("worker teardown for a queued start failed", "work_item", rec.WorkItemID, "err", err)
 		return err
@@ -813,7 +818,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		secrets = repo + "-secrets"
 	}
 
-	d := s.workers.defaults
+	d := s.workerDefaults()
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
 	image := d.Image

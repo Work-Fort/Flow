@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -265,22 +266,42 @@ func (d *Driver) HeartbeatWorker(ctx context.Context, st domain.WorkerStatus) er
 // events for worker VMs. Each node reconnects with backoff; a node without
 // the endpoint is retried rarely. The channel closes when ctx ends.
 func (d *Driver) WatchWorkerEvents(ctx context.Context, nodeURL string) (<-chan domain.WorkerEvent, error) {
-	candidates, err := d.workerCandidates(nodeURL)
-	if err != nil {
-		return nil, err
+	if nodeURL != "" || d.cfg.Gate == nil {
+		if _, err := d.workerCandidates(nodeURL); err != nil {
+			return nil, err
+		}
 	}
 	ch := make(chan domain.WorkerEvent, 16)
-	var wg sync.WaitGroup
-	for _, node := range candidates {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			d.watchNode(ctx, node, ch)
-		}()
-	}
 	go func() {
-		wg.Wait()
-		close(ch)
+		defer close(ch)
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		watched := map[string]context.CancelFunc{}
+		for ctx.Err() == nil {
+			changed := d.live.Load().changed
+			nodes, _ := d.workerCandidates(nodeURL) // none for now is fine
+			for node, stop := range watched {
+				if !slices.Contains(nodes, node) {
+					stop()
+					delete(watched, node)
+				}
+			}
+			for _, node := range nodes {
+				if watched[node] != nil {
+					continue
+				}
+				nctx, stop := context.WithCancel(ctx)
+				watched[node] = stop
+				wg.Go(func() {
+					defer stop()
+					d.watchNode(nctx, node, ch)
+				})
+			}
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			}
+		}
 	}()
 	return ch, nil
 }

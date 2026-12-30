@@ -725,7 +725,7 @@ func (s *Service) requireWorkerControl(inst *domain.WorkflowInstance, ok bool) e
 	if !ok {
 		return fmt.Errorf("instance %s has no runtime integration config: %w", inst.ID, domain.ErrValidation)
 	}
-	if s.workers == nil {
+	if s.cannotStartWorkers() {
 		return fmt.Errorf("no worker launcher is configured: %w", domain.ErrRuntimeUnavailable)
 	}
 	return nil

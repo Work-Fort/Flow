@@ -17,6 +17,7 @@ import (
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
 	domain.RuntimeSettingsStore
+	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
 	domain.PublicationStore
@@ -391,6 +392,9 @@ func (*fakeStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error  
 func (*fakeStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
 func (*fakeStore) GetWorkerLease(context.Context, string) (*domain.WorkerLease, error) {
 	return nil, domain.ErrNotFound
+}
+func (*fakeStore) ListOpenWorkerRuns(context.Context) ([]*domain.WorkerRun, error) {
+	return nil, nil
 }
 func (*fakeStore) ListWorkerRuns(context.Context, string) ([]*domain.WorkerRun, error) {
 	return nil, nil

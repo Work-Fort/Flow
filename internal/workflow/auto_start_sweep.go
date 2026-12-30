@@ -35,7 +35,7 @@ func (c runtimeInstanceConfig) unblockedSweepLimit() int {
 // With an itemID only that item is looked at, and only in the first step: its
 // assignee changed, and it may have been passed over for a person.
 func (s *Service) sweepUnblocked(ctx context.Context, instID, itemID string) {
-	if s.workers == nil {
+	if s.cannotStartWorkers() {
 		return
 	}
 	inst, err := s.store.GetInstance(ctx, instID)

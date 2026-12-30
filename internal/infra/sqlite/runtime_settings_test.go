@@ -12,3 +12,7 @@ import (
 func TestRuntimeSettings(t *testing.T) {
 	storetest.RunRuntimeSettings(t, func(t *testing.T) domain.Store { return openSQLite(t, filepath.Join(t.TempDir(), "flow.db")) })
 }
+
+func TestNexusOrigins(t *testing.T) {
+	storetest.RunNexusOrigins(t, func(t *testing.T) domain.Store { return openSQLite(t, filepath.Join(t.TempDir(), "flow.db")) })
+}

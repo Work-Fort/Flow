@@ -225,6 +225,7 @@ func (f *flowPart) ProvisionInstance(ctx context.Context, caller string, req *fl
 	if req.GetHiveProjectId() == "" {
 		return nil, false, fmt.Errorf("%w: hive_project_id is required", domain.ErrValidation)
 	}
+	defer f.svc.AdmitNexusUse()() // until the instance is saved
 	inst, held, err := f.newInstance(ctx, req)
 	if err != nil {
 		return nil, false, err
@@ -328,6 +329,7 @@ func (f *flowPart) newInstance(ctx context.Context, req *flowv1.ProvisionWorkflo
 			checkWakeRules(actorCtx, f.authz, inst, nil),
 			f.svc.CheckInstanceRuntimeConfig(cfgs),
 			f.svc.CheckInstanceNexusURLs(inst, cfgs),
+			f.svc.CheckInstanceNexusTrust(inst, nil),
 			f.svc.CheckInstanceAgentProvider(ctx, cfgs),
 			f.svc.CheckInstanceAutoStart(cfgs),
 			f.svc.CheckInstancePeerIntake(cfgs),

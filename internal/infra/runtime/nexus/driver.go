@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -16,6 +17,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/nexustrust"
 )
 
 // VolumeKind is the value of VolumeRef.Kind for refs emitted by this
@@ -54,13 +56,37 @@ type Config struct {
 	HTTPClient *http.Client
 	// VMImage is the OCI image used when StartAgentRuntime creates a fresh VM.
 	VMImage string
+	// Gate, if set, is asked before every request. Configure then sets the nodes
+	// and the image, neither of which has a default.
+	Gate *nexustrust.Gate
 }
+
+// liveConfig is what Configure changes.
+type liveConfig struct {
+	nodes   []string
+	image   string
+	changed chan struct{} // closed by the next Configure
+}
+
+// Configure replaces the nodes and the image of new VMs.
+func (d *Driver) Configure(nodes []string, image string) {
+	next := &liveConfig{nodes: normalizeURLs(nodes), image: strings.TrimSpace(image), changed: make(chan struct{})}
+	if old := d.live.Swap(next); old != nil {
+		close(old.changed)
+	}
+}
+
+func (d *Driver) nodeList() []string { return d.live.Load().nodes }
+func (d *Driver) vmImage() string    { return d.live.Load().image }
+
+// errNoImage refuses to start a VM without an image.
+var errNoImage = fmt.Errorf("%w: no VM image is set (nexus_vm_image)", domain.ErrRuntimeUnavailable)
 
 // Driver implements domain.RuntimeDriver against one or more Nexus daemons.
 type Driver struct {
-	cfg   Config
-	nodes []string
-	http  *http.Client
+	cfg  Config
+	live atomic.Pointer[liveConfig]
+	http *http.Client
 
 	mu         sync.Mutex
 	masters    map[string]domain.VolumeRef // projectID -> master ref
@@ -137,7 +163,13 @@ func New(cfg Config) *Driver {
 			cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 		}
 	}
-	if cfg.VMImage == "" {
+	hc := *cfg.HTTPClient
+	hc.CheckRedirect = nexustrust.SameOrigin
+	if cfg.Gate != nil {
+		hc.Transport = cfg.Gate.Transport(domain.NexusPurposeWorkers, hc.Transport)
+	}
+	cfg.HTTPClient = &hc
+	if cfg.VMImage == "" && cfg.Gate == nil {
 		cfg.VMImage = "docker.io/library/alpine:latest"
 	}
 
@@ -147,9 +179,8 @@ func New(cfg Config) *Driver {
 	}
 	rawURLs = append(rawURLs, cfg.BaseURLs...)
 
-	return &Driver{
+	d := &Driver{
 		cfg:        cfg,
-		nodes:      normalizeURLs(rawURLs),
 		http:       cfg.HTTPClient,
 		masters:    make(map[string]domain.VolumeRef),
 		driveNodes: make(map[string]string),
@@ -157,6 +188,8 @@ func New(cfg Config) *Driver {
 
 		workerItems: make(map[string]string),
 	}
+	d.Configure(rawURLs, cfg.VMImage)
+	return d
 }
 
 // nexusName converts an arbitrary string into a valid Nexus drive/VM name:
@@ -254,18 +287,21 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 	if pinnedNode != "" {
 		candidates = []string{pinnedNode}
 	} else {
-		if len(d.nodes) == 0 {
+		if candidates = d.nodeList(); len(candidates) == 0 {
 			return domain.RuntimeHandle{}, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 		}
-		candidates = d.nodes
 	}
 
+	image := d.vmImage()
+	if image == "" {
+		return domain.RuntimeHandle{}, errNoImage
+	}
 	createBody := struct {
 		Name  string `json:"name"`
 		Image string `json:"image"`
 	}{
 		Name:  nexusName("agent-" + agentID),
-		Image: d.cfg.VMImage,
+		Image: image,
 	}
 
 	var (
@@ -331,7 +367,7 @@ func (d *Driver) StopAgentRuntime(ctx context.Context, h domain.RuntimeHandle) e
 	}
 
 	node := d.resolveVMNode(h)
-	candidates := d.nodes
+	candidates := d.nodeList()
 	if node != "" {
 		candidates = []string{node}
 	}
@@ -418,7 +454,7 @@ func (d *Driver) IsRuntimeAlive(ctx context.Context, h domain.RuntimeHandle) (bo
 	defer cancel()
 
 	node := d.resolveVMNode(h)
-	candidates := d.nodes
+	candidates := d.nodeList()
 	if node != "" {
 		candidates = []string{node}
 	}
@@ -465,7 +501,7 @@ func (d *Driver) CloneWorkItemVolume(ctx context.Context, master domain.VolumeRe
 	}
 
 	node := d.resolveDriveNode(master)
-	candidates := d.nodes
+	candidates := d.nodeList()
 	if node != "" {
 		candidates = []string{node}
 	}
@@ -501,7 +537,7 @@ func (d *Driver) DeleteVolume(ctx context.Context, v domain.VolumeRef) error {
 	}
 
 	node := d.resolveDriveNode(v)
-	candidates := d.nodes
+	candidates := d.nodeList()
 	if node != "" {
 		candidates = []string{node}
 	}
@@ -543,7 +579,8 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 	}
 	d.mu.Unlock()
 
-	if len(d.nodes) == 0 {
+	nodes := d.nodeList()
+	if len(nodes) == 0 {
 		return fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 	}
 
@@ -562,7 +599,7 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 		driveID      string
 		lastErr      error
 	)
-	for _, node := range d.nodes {
+	for _, node := range nodes {
 		var resp nexusv1.Drive
 		if err := d.postJSONOn(ctx, node, "/v1/drives", body, &resp); err != nil {
 			if isPlacementSkip(err) {

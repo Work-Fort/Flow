@@ -21,9 +21,9 @@ const maxNexusWebhookBody = 1 << 20
 
 // NexusWebhookConfig configures POST /v1/webhooks/nexus.
 type NexusWebhookConfig struct {
-	// Subscriptions are Flow's subscriptions in Nexus, one per node; none
+	// Subscriptions returns Flow's subscriptions in Nexus now, one per node; none
 	// leaves the receiver unconfigured.
-	Subscriptions []NexusSubscription
+	Subscriptions func() []NexusSubscription
 	Store         domain.NexusStore
 	Service       *workflow.Service
 }
@@ -35,15 +35,6 @@ type NexusSubscription struct {
 	// Verifier checks the Standard Webhooks signature with the
 	// subscription's whsec_ secret.
 	Verifier *stdwebhook.Verifier
-}
-
-// nexusSubscriptionIDs returns the IDs of subs.
-func nexusSubscriptionIDs(subs []NexusSubscription) []string {
-	ids := make([]string, 0, len(subs))
-	for _, s := range subs {
-		ids = append(ids, s.ID)
-	}
-	return ids
 }
 
 func writeNexusWebhookError(w http.ResponseWriter, status int, msg string) {
@@ -80,9 +71,10 @@ func findNexusSubscription(subs []NexusSubscription, webhookID string) (NexusSub
 // would disable the subscription.
 func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(cfg.Subscriptions) == 0 || cfg.Service == nil || cfg.Store == nil {
+		subs := cfg.Subscriptions()
+		if len(subs) == 0 || cfg.Service == nil || cfg.Store == nil {
 			writeNexusWebhookError(w, http.StatusServiceUnavailable,
-				"nexus webhooks are not configured (set --nexus-jobs-url, --nexus-webhook-id and --nexus-webhook-secret-file)")
+				"nexus webhooks are not configured (set nexus_webhook_subscriptions in the runtime settings, and --nexus-webhook-secret-file)")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxNexusWebhookBody))
@@ -96,11 +88,11 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 			writeNexusWebhookError(w, http.StatusUnauthorized, stdwebhook.ErrMissingHeaders.Error())
 			return
 		}
-		sub, ok := findNexusSubscription(cfg.Subscriptions, sentID)
+		sub, ok := findNexusSubscription(subs, sentID)
 		if !ok {
 			log.Warn("nexus webhook refused: not of a configured subscription", "webhook_id", sentID)
 			writeNexusWebhookError(w, http.StatusUnprocessableEntity,
-				"webhook-id is not of a subscription Flow is configured with (--nexus-webhook-id)")
+				"webhook-id is not of a subscription Flow is configured with (nexus_webhook_subscriptions)")
 			return
 		}
 		id, err := sub.Verifier.Verify(r.Header, body)
@@ -138,7 +130,7 @@ func HandleNexusWebhook(cfg NexusWebhookConfig) http.Handler {
 			return
 		}
 		if known {
-			if err := cfg.Service.HandleNexusEvent(ctx, workflow.NexusEvent{WebhookID: id, Type: typ, Data: data}); err != nil {
+			if err := cfg.Service.HandleNexusEvent(ctx, workflow.NexusEvent{WebhookID: id, SubscriptionID: sub.ID, Type: typ, Data: data}); err != nil {
 				log.Error("nexus webhook: event not stored", "webhook_id", id, "type", typ, "err", err)
 				status := http.StatusInternalServerError
 				if errors.Is(err, domain.ErrRuntimeUnavailable) {

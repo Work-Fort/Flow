@@ -591,12 +591,18 @@ func (s *Service) releaseLockedNexusVM(ctx context.Context, h *domain.Hold, vmID
 
 // NexusHoldEvent applies a Nexus VM hold event ("held", "paused",
 // "released") for vmID. A hold Flow hasn't seen counts as an open hold of
-// origin "nexus".
+// origin "nexus". It returns ErrNexusBlocked, and changes nothing, if the worker's
+// node isn't approved.
 func (s *Service) NexusHoldEvent(ctx context.Context, vmID, event string, vh *nexusv1.VmHold) (*domain.Hold, error) {
 	a, err := s.store.HoldAttemptByVM(ctx, vmID)
 	if err != nil {
 		return nil, err
 	}
+	admitted, err := s.admitVM(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	defer admitted()
 	open, err := s.ActiveHold(ctx, a.TargetKind, a.TargetID)
 	if err != nil {
 		return nil, err

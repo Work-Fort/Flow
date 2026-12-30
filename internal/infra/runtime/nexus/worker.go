@@ -43,21 +43,23 @@ func workerNames(workItemID string) (vm, work, secrets string) {
 // Flow (and its Nexus credentials) at an arbitrary host.
 func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 	if pinned := strings.TrimRight(strings.TrimSpace(nodeURL), "/"); pinned != "" {
-		for _, n := range d.nodes {
-			if n == pinned {
+		pinned = domain.NormalizeNexusURL(pinned)
+		for _, n := range d.nodeList() {
+			if domain.NormalizeNexusURL(n) == pinned {
 				return []string{n}, nil
 			}
 		}
 		return nil, fmt.Errorf("node_url %q is not a configured nexus endpoint: %w", pinned, domain.ErrValidation)
 	}
-	if len(d.nodes) == 0 {
+	nodes := d.nodeList()
+	if len(nodes) == 0 {
 		return nil, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 	}
-	return d.nodes, nil
+	return nodes, nil
 }
 
 // WorkerNodes implements domain.WorkerNodeLister.
-func (d *Driver) WorkerNodes() []string { return slices.Clone(d.nodes) }
+func (d *Driver) WorkerNodes() []string { return slices.Clone(d.nodeList()) }
 
 // spawnCandidates are the nodes that spec's worker may start on, in the order to
 // try them. The node of a kept workspace goes first, also if the config that
@@ -84,11 +86,11 @@ func (d *Driver) spawnCandidates(spec domain.WorkerSpec) ([]string, error) {
 			candidates = append(candidates, n[0])
 		}
 	}
-	if holder := strings.TrimRight(strings.TrimSpace(spec.WorkspaceNode), "/"); spec.KeepWorkspace && slices.Contains(d.nodes, holder) {
+	if holder := strings.TrimRight(strings.TrimSpace(spec.WorkspaceNode), "/"); spec.KeepWorkspace && slices.Contains(d.nodeList(), holder) {
 		candidates = nodeFirst(candidates, holder)
 	}
 	// It may run on a node that the config no longer names.
-	if node := d.maybeRunningOn(spec.WorkItemID); slices.Contains(d.nodes, node) {
+	if node := d.maybeRunningOn(spec.WorkItemID); slices.Contains(d.nodeList(), node) {
 		candidates = nodeFirst(candidates, node)
 	}
 	return candidates, nil
@@ -231,7 +233,10 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 	vmName, workName, secName := workerNames(spec.WorkItemID)
 	image := strings.TrimSpace(spec.Image)
 	if image == "" {
-		image = d.cfg.VMImage
+		image = d.vmImage()
+	}
+	if image == "" {
+		return domain.WorkerHandle{}, errNoImage
 	}
 
 	// A second worker elsewhere would work on the same item, so the node that may

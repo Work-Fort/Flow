@@ -235,8 +235,9 @@ type NexusJob struct {
 	WorkerRun bool `json:"worker_run,omitempty"`
 	// Profile is the Nexus profile a worker's job runs with.
 	Profile string `json:"profile,omitempty"`
-	// NexusURL is the Nexus the job was submitted to, one of the daemon's
-	// --nexus-jobs-url; empty is the default one. It never changes.
+	// NexusURL is the Nexus the job was submitted to, one of the settings'
+	// job destinations at that time. It never changes, also when the default
+	// one does. Empty: the job was refused before it had one.
 	NexusURL string `json:"nexus_url,omitempty"`
 	// HiveProjectID is the Hive project that the job was submitted for, taken
 	// from Flow's protected record of the instance's project. It never changes,
@@ -255,6 +256,10 @@ type NexusJob struct {
 	// that one may cancel it. It never changes. Empty: not a worker's job, or
 	// one from before Flow recorded it.
 	SpawnAttemptID string `json:"-"`
+	// WebhookSubscriptionID is the subscription (wh_...) that the job's events come
+	// from. Once set, it never changes, and events of another one don't count.
+	// Empty while Flow doesn't know it.
+	WebhookSubscriptionID string `json:"-"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`
@@ -451,9 +456,14 @@ type NexusJobsRouter interface {
 }
 
 // NormalizeNexusURL returns the form in which Nexus base URLs are compared and
-// stored: without surrounding space and trailing slashes.
+// stored: the canonical one, or without surrounding space and trailing slashes if
+// u is no valid origin.
 func NormalizeNexusURL(u string) string {
-	return strings.TrimRight(strings.TrimSpace(u), "/")
+	u = strings.TrimSpace(u)
+	if c, ok := CanonicalNexusURL(u); ok {
+		return c
+	}
+	return strings.TrimRight(u, "/")
 }
 
 // NexusWebBase is implemented by a NexusJobs client that knows the Nexus URL

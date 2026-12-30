@@ -16,7 +16,7 @@ A work item can run a Nexus job: Flow submits the job when the item takes a tran
 ## What you need
 
 - **A Nexus build profile.** Ask whoever runs Nexus for its name, its parameters, and the `owner` to use.
-- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs (the first URL is the default; each further one is `<url>=<project or instance ID>` and takes only the jobs of those it names), and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end (one subscription per Nexus). Without the webhook, items only move on with `flow items sync`.
+- **A Flow daemon connected to Nexus.** Its operator sets `--nexus-jobs-url` to submit jobs (the first URL is the default; each further one is `<url>=<project or instance ID>` and takes only the jobs of those it names), and `--nexus-webhook-id` with `--nexus-webhook-secret-file` to hear when they end (one subscription per Nexus). The servers and subscription IDs in these flags only count at the first start; later they change with `flow settings runtime set`. Without the webhook, items only move on with `flow items sync`.
 - **Capabilities in Flow:**
 
 | To | Capability |
@@ -73,7 +73,7 @@ JSON
 | `failed` | `building` -> `failed` | Flow, when the job `failed` or was `cancelled` |
 | `retry` | `failed` -> `building`, submits a new job | you |
 
-The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`, and a `nexus_url`: the Nexus to send its job to instead of the default one. The daemon's `--nexus-jobs-url` must list it for the item's project or instance, or the job is not submitted. In a template that several projects use, put the `nexus_url` in the instance instead.
+The two `submit_job` hooks hold no job: it comes from the instance, so one template serves many kinds of jobs. `on_success` and `on_failure` are transition keys. A hook's config may also have its own `job` and `artifacts`, and a `nexus_url`: the Nexus to send its job to instead of the default one. The runtime settings (`flow settings runtime get`) must list it for the item's project or instance, or the job is not submitted. In a template that several projects use, put the `nexus_url` in the instance instead.
 
 ## 2. The instance
 
@@ -217,11 +217,11 @@ Flow posts one message about it to the item's notify channel, pinging `notify_me
   flow items transition <item-id> --transition retry
   ```
 
-- **`nexus_url` is not one of the daemon's `--nexus-jobs-url`, or does not take jobs of this instance or its project.** Correct the hook or the instance's `nexus` config, or have the operator add `<url>=<project ID>`, then go by way of `failed` as above.
+- **`nexus_url` is not one of the Nexus servers for jobs in the runtime settings, or does not take jobs of this instance or its project.** Correct the hook or the instance's `nexus` config, or have the operator add the URL with the project's ID to the settings, then go by way of `failed` as above.
 
 - **`last_hook_error` says the project has no verified Hive project.** Have the operator add it to `--nexus-hive-projects`, then go by way of `failed` as above.
 
-- **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The daemon runs without `--nexus-jobs-url`. Once it has it, go by way of `failed` as above.
+- **No `nexus_job_id`, and `last_hook_error` says Nexus is not configured.** The runtime settings have no Nexus for jobs. Once they do, go by way of `failed` as above.
 
 `last_hook_error` is cleared when a job is submitted.
 

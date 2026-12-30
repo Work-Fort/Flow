@@ -62,7 +62,7 @@ func (s *Service) grantShare(ctx context.Context, cfg runtimeInstanceConfig, res
 	if !domain.ValidCredentialShare(named) {
 		return shareGrant{}, fmt.Errorf("Hive's credential_share %q does not name an account's share: %w", truncate(named, 140), domain.ErrValidation)
 	}
-	if named == s.workers.defaults.AuthParentShare {
+	if named == s.workerDefaults().AuthParentShare {
 		return shareGrant{}, fmt.Errorf("its credential share is the whole parent share %q: %w", named, domain.ErrValidation)
 	}
 	if err := team.check(ctx); err != nil {
@@ -105,7 +105,7 @@ func (t *teamRule) ask(ctx context.Context) error {
 	if t.inst.ProjectID == "" {
 		return errors.New("the instance has no project")
 	}
-	r := t.s.workers.defaults.Routing
+	r := t.s.workerDefaults().Routing
 	if r == nil || r.Teams == nil {
 		return errors.New("Hive's team directory is not configured")
 	}

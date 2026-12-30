@@ -512,6 +512,9 @@ const (
 	// AuditEventRuntimeSettingsUpdated names the actor, the new revision and the
 	// old and new value of each changed runtime setting.
 	AuditEventRuntimeSettingsUpdated AuditEventType = "runtime_settings_updated"
+	// AuditEventNexusOriginsUpdated names the actor, the new revision and the
+	// approvals of Nexus servers before and after.
+	AuditEventNexusOriginsUpdated AuditEventType = "nexus_origins_updated"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

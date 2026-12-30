@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 	"github.com/Work-Fort/Flow/internal/infra/runtime/stub"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -24,8 +25,18 @@ func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 	// Ephemeral workers against a test's fake Nexus nodes (comma-separated).
 	if urls := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); urls != "" {
 		resources, _ := workerResources() // injectWorkerRuntime reports the error
-		cfg.Workers = nexus.New(nexus.Config{BaseURLs: strings.Split(urls, ",")})
-		cfg.WorkerDefaults = workflow.WorkerDefaults{Image: "e2e-worker", ResourceProjects: resources}
+		drv := nexus.New(nexus.Config{Gate: cfg.NexusRuntime.Gate})
+		cfg.Workers = drv
+		onNexusSettings(cfg, func(s domain.NexusSettings) { drv.Configure(s.URLs, s.VMImage) })
+		cfg.WorkerDefaults = workflow.WorkerDefaults{ResourceProjects: resources}
+	}
+}
+
+// overrideNexusSeed makes the test's nodes the ones of the first start, with nothing
+// else for the workers.
+func overrideNexusSeed(s *domain.NexusSettings) {
+	if urls := os.Getenv("FLOW_E2E_WORKER_NEXUS_URL"); urls != "" {
+		s.URLs, s.VMImage, s.Network, s.WorkerShares = strings.Split(urls, ","), "e2e-worker", "", nil
 	}
 }
 
@@ -34,4 +45,4 @@ func injectStubRuntime(cfg *flowDaemon.ServerConfig) {
 // E2E tests that need a real Nexus driver build without the e2e
 // tag (or use the dedicated nexus_driver_test.go scenarios that
 // drive the production binary).
-func injectNexusRuntime(_ *flowDaemon.ServerConfig, _ string) error { return nil }
+func injectNexusRuntime(_ *flowDaemon.ServerConfig, _ nexusAccess) error { return nil }

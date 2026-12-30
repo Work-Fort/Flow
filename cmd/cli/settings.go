@@ -14,6 +14,7 @@ import (
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -32,34 +33,45 @@ func newSettingsCmd() *cobra.Command {
 	opts.bindPersistentFlags(cmd)
 	runtime := &cobra.Command{Use: "runtime", Short: "Settings that change while Flow runs, without a restart"}
 	runtime.AddCommand(newSettingsRuntimeGetCmd(opts), newSettingsRuntimeSetCmd(opts))
-	cmd.AddCommand(runtime)
+	cmd.AddCommand(runtime, newSettingsNexusOriginsCmd(opts))
 	return cmd
 }
 
 // doRuntimeSettings sends a request (nil: GET) and returns the answer with its
 // raw form.
 func doRuntimeSettings(c *cobra.Command, opts *cliOptions, req *flowv1.PatchRuntimeSettingsRequest) (*flowv1.GetRuntimeSettingsResponse, []byte, error) {
+	var out flowv1.GetRuntimeSettingsResponse
+	var body proto.Message
+	if req != nil {
+		body = req
+	}
+	raw, err := doSettings(c, opts, runtimeSettingsPath, body, &out)
+	return &out, raw, err
+}
+
+// doSettings sends body (nil: GET) to path, reads the answer into out and returns
+// its raw form.
+func doSettings(c *cobra.Command, opts *cliOptions, path string, body, out proto.Message) ([]byte, error) {
 	client, err := opts.apiClient(c)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	method, body := http.MethodGet, any(nil)
-	if req != nil {
-		raw, err := wire.Marshal(req)
+	method, in := http.MethodGet, any(nil)
+	if body != nil {
+		raw, err := wire.Marshal(body)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		method, body = http.MethodPatch, json.RawMessage(raw)
+		method, in = http.MethodPatch, json.RawMessage(raw)
 	}
-	raw, err := client.DoJSON(c.Context(), method, runtimeSettingsPath, body, nil)
+	raw, err := client.DoJSON(c.Context(), method, path, in, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var out flowv1.GetRuntimeSettingsResponse
-	if err := wire.Unmarshal(raw, &out); err != nil {
-		return nil, nil, fmt.Errorf("decode the runtime settings: %w", err)
+	if err := wire.Unmarshal(raw, out); err != nil {
+		return nil, fmt.Errorf("decode the settings: %w", err)
 	}
-	return &out, raw, nil
+	return raw, nil
 }
 
 func printRuntimeSettings(w io.Writer, s *flowv1.GetRuntimeSettingsResponse) error {
@@ -74,8 +86,24 @@ func printRuntimeSettings(w io.Writer, s *flowv1.GetRuntimeSettingsResponse) err
 		effect = "no: " + cmp.Or(s.GetApplyError(), "not applied yet")
 	}
 	tw := newTabWriter(w)
-	_, _ = fmt.Fprintf(tw, "Auto switch\t%s\nWake controller\t%s\nAdvertise notification path\t%s\nRevision\t%d\nIn effect\t%s\nChanged\t%s by %s\n",
-		mode, onOff(s.GetSettings().GetWakeController()), onOff(s.GetSettings().GetAdvertiseNotificationPath()), s.GetSavedRevision(), effect,
+	_, _ = fmt.Fprintf(tw, "Auto switch\t%s\nWake controller\t%s\nAdvertise notification path\t%s\n",
+		mode, onOff(s.GetSettings().GetWakeController()), onOff(s.GetSettings().GetAdvertiseNotificationPath()))
+	n := s.GetSettings()
+	var scoped, subs []string
+	for _, d := range n.GetScopedNexusJobsUrls() {
+		scoped = append(scoped, d.GetUrl()+"="+strings.Join(d.GetScopes(), ","))
+	}
+	for _, w := range n.GetNexusWebhookSubscriptions() {
+		subs = append(subs, w.GetSubscriptionId())
+	}
+	for _, row := range [][2]string{
+		{"Nexus VM image", n.GetNexusVmImage()}, {"Nexus network", n.GetNexusNetwork()}, {"Nexus worker shares", strings.Join(n.GetNexusWorkerShares(), ", ")},
+		{"Nexus nodes", strings.Join(n.GetNexusUrls(), ", ")}, {"Default Nexus for jobs", n.GetDefaultNexusJobsUrl()},
+		{"Scoped Nexus for jobs", strings.Join(scoped, " ")}, {"Nexus webhook subscriptions", strings.Join(subs, ", ")},
+	} {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\n", row[0], cmp.Or(row[1], "-"))
+	}
+	_, _ = fmt.Fprintf(tw, "Revision\t%d\nIn effect\t%s\nChanged\t%s by %s\n", s.GetSavedRevision(), effect,
 		s.GetUpdatedAt().AsTime().Format(time.RFC3339), cmp.Or(s.GetUpdatedBy(), "the startup flags"))
 	return tw.Flush()
 }
@@ -109,12 +137,15 @@ func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
 	var mode string
 	var wake, advertise bool
 	var expected uint64
+	var nexus nexusFlags
 	cmd := &cobra.Command{
 		Use:   "set",
 		Short: "Change runtime settings; those without a flag stay as they are (settings:read and settings:write)",
 		Long: "Change runtime settings; those without a flag stay as they are.\n" +
 			"The command fails if the change was saved but is not in effect, and says why.\n\n" +
-			"--auto-switch=dry-run only reports the switches it would make, but instance rules with on: allot.pool_reset still fire.",
+			"--auto-switch=dry-run only reports the switches it would make, but instance rules with on: allot.pool_reset still fire.\n\n" +
+			"The flags for Nexus replace the whole value, and an empty value clears it: --nexus-urls=\"\". " +
+			"A server has to be approved first: see flow settings nexus-origins.",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			req := &flowv1.PatchRuntimeSettingsRequest{}
@@ -132,8 +163,11 @@ func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
 			if f.Changed("advertise-notification-path") {
 				req.AdvertiseNotificationPath = proto.Bool(advertise)
 			}
-			if req.AutoSwitch == nil && req.WakeController == nil && req.AdvertiseNotificationPath == nil {
-				return errors.New("nothing to set; use --auto-switch, --wake-controller or --advertise-notification-path")
+			if err := nexus.apply(f, req); err != nil {
+				return err
+			}
+			if proto.Equal(req, &flowv1.PatchRuntimeSettingsRequest{}) {
+				return errors.New("nothing to set; see --help for the settings")
 			}
 			if req.ExpectedRevision = expected; !f.Changed("expected-revision") {
 				cur, _, err := doRuntimeSettings(c, opts, nil)
@@ -167,5 +201,189 @@ func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
 	cmd.Flags().BoolVar(&wake, "wake-controller", false, "Start sleeping agents that have a wake waiting")
 	cmd.Flags().BoolVar(&advertise, "advertise-notification-path", false, "Name the notification stream in /ui/health, so that Scope subscribes to it")
 	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Fail unless this is the saved revision (default: the one read just before)")
+	nexus.bind(cmd.Flags())
 	return cmd
+}
+
+// nexusFlags are the flags for the settings of Nexus.
+type nexusFlags struct {
+	image, network, jobsURL string
+	shares, urls, subs      []string
+	scoped                  []string
+}
+
+func (n *nexusFlags) bind(f *pflag.FlagSet) {
+	f.StringVar(&n.image, "nexus-vm-image", "", "VM image of new workers")
+	f.StringVar(&n.network, "nexus-network", "", "Network of new workers")
+	f.StringSliceVar(&n.shares, "nexus-worker-shares", nil, "Shares of new workers, comma-separated")
+	f.StringSliceVar(&n.urls, "nexus-urls", nil, "Nexus nodes for workers, comma-separated")
+	f.StringVar(&n.jobsURL, "default-nexus-jobs-url", "", "Nexus that takes jobs of every project")
+	f.StringArrayVar(&n.scoped, "scoped-nexus-jobs-url", nil, "Nexus for jobs of some projects or instances only: URL=prj_...,ins_... (repeat for more)")
+	f.StringSliceVar(&n.subs, "nexus-webhook-subscriptions", nil, "Webhook subscriptions at Nexus, comma-separated IDs; their secrets stay in the startup flags")
+}
+
+// apply puts the flags that are set in req.
+func (n *nexusFlags) apply(f *pflag.FlagSet, req *flowv1.PatchRuntimeSettingsRequest) error {
+	for name, v := range map[string]struct {
+		from string
+		to   **string
+	}{
+		"nexus-vm-image": {n.image, &req.NexusVmImage}, "nexus-network": {n.network, &req.NexusNetwork},
+		"default-nexus-jobs-url": {n.jobsURL, &req.DefaultNexusJobsUrl},
+	} {
+		if f.Changed(name) {
+			*v.to = proto.String(strings.TrimSpace(v.from))
+		}
+	}
+	if f.Changed("nexus-worker-shares") {
+		req.NexusWorkerShares = &flowv1.NexusWorkerSharesPatch{Shares: trimmed(n.shares)}
+	}
+	if f.Changed("nexus-urls") {
+		req.NexusUrls = &flowv1.NexusWorkerNodesPatch{Urls: trimmed(n.urls)}
+	}
+	if f.Changed("nexus-webhook-subscriptions") {
+		req.NexusWebhookSubscriptions = &flowv1.NexusWebhookSubscriptionsPatch{}
+		for _, id := range trimmed(n.subs) {
+			req.NexusWebhookSubscriptions.Subscriptions = append(req.NexusWebhookSubscriptions.Subscriptions, &flowv1.NexusWebhookSubscription{SubscriptionId: id})
+		}
+	}
+	if f.Changed("scoped-nexus-jobs-url") {
+		req.ScopedNexusJobsUrls = &flowv1.NexusJobDestinationsPatch{}
+		for _, v := range trimmed(n.scoped) {
+			url, scopes, ok := strings.Cut(v, "=")
+			ids := trimmed(strings.Split(scopes, ","))
+			if !ok || len(ids) == 0 {
+				return errors.New("--scoped-nexus-jobs-url: not URL=SCOPE,...") // the value could hold a secret
+			}
+			req.ScopedNexusJobsUrls.Destinations = append(req.ScopedNexusJobsUrls.Destinations, &flowv1.NexusJobDestination{Url: strings.TrimSpace(url), Scopes: ids})
+		}
+	}
+	return nil
+}
+
+// trimmed returns the values of list without spaces around them and without empty
+// ones.
+func trimmed(list []string) []string {
+	var out []string
+	for _, v := range list {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+const nexusOriginsPath = "/v1/settings/nexus-origins"
+
+// nexusCredentials and nexusPurposes are the names that the CLI uses.
+var (
+	nexusCredentials = map[string]flowv1.NexusCredential{
+		"none":               flowv1.NexusCredential_NEXUS_CREDENTIAL_NONE,
+		"worker-key":         flowv1.NexusCredential_NEXUS_CREDENTIAL_WORKER_KEY,
+		"jobs-key":           flowv1.NexusCredential_NEXUS_CREDENTIAL_JOBS_KEY,
+		"service-token":      flowv1.NexusCredential_NEXUS_CREDENTIAL_SERVICE_TOKEN,
+		"client-certificate": flowv1.NexusCredential_NEXUS_CREDENTIAL_CLIENT_CERTIFICATE,
+	}
+	nexusPurposes = map[string]flowv1.NexusPurpose{
+		"workers":        flowv1.NexusPurpose_NEXUS_PURPOSE_WORKERS,
+		"jobs":           flowv1.NexusPurpose_NEXUS_PURPOSE_JOBS,
+		"webhook-replay": flowv1.NexusPurpose_NEXUS_PURPOSE_WEBHOOK_REPLAY,
+	}
+)
+
+// nameOf returns the CLI's name of v, or "unknown".
+func nameOf[V comparable](names map[string]V, v V) string {
+	for name, have := range names {
+		if have == v {
+			return name
+		}
+	}
+	return "unknown"
+}
+
+func newSettingsNexusOriginsCmd(opts *cliOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "nexus-origins", Short: "The Nexus servers that Flow may send its credentials to"}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "get",
+		Short: "Show the approved servers and what is blocked (settings:read or policy:super_admin)",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			var out flowv1.GetTrustedNexusOriginsResponse
+			raw, err := doSettings(c, opts, nexusOriginsPath, nil, &out)
+			if err != nil {
+				return err
+			}
+			return printNexusOrigins(c.OutOrStdout(), opts, &out, raw)
+		},
+	},
+		newSettingsNexusOriginsChangeCmd(opts, "approve", "Approve a server for a purpose and the credentials for it (policy:super_admin)",
+			func(r *flowv1.PatchTrustedNexusOriginsRequest, l []*flowv1.TrustedNexusOrigin) { r.Add = l }),
+		newSettingsNexusOriginsChangeCmd(opts, "revoke", "Take an approval back at once; workers and jobs at the server are blocked, not moved (policy:super_admin)",
+			func(r *flowv1.PatchTrustedNexusOriginsRequest, l []*flowv1.TrustedNexusOrigin) { r.Remove = l }))
+	return cmd
+}
+
+func newSettingsNexusOriginsChangeCmd(opts *cliOptions, use, short string, put func(*flowv1.PatchTrustedNexusOriginsRequest, []*flowv1.TrustedNexusOrigin)) *cobra.Command {
+	var purpose string
+	var credentials []string
+	var expected uint64
+	cmd := &cobra.Command{
+		Use:   use + " <url>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			p, ok := nexusPurposes[purpose]
+			if !ok {
+				return errors.New("--purpose: use workers, jobs or webhook-replay")
+			}
+			var list []*flowv1.TrustedNexusOrigin
+			for _, name := range trimmed(credentials) {
+				cred, ok := nexusCredentials[name]
+				if !ok {
+					return errors.New("--credential: use none, worker-key, jobs-key, service-token or client-certificate")
+				}
+				list = append(list, &flowv1.TrustedNexusOrigin{Url: args[0], Purpose: p, Credential: cred})
+			}
+			if len(list) == 0 {
+				return errors.New("--credential is required")
+			}
+			req := &flowv1.PatchTrustedNexusOriginsRequest{ExpectedRevision: expected}
+			put(req, list)
+			var out flowv1.GetTrustedNexusOriginsResponse
+			if !c.Flags().Changed("expected-revision") {
+				if _, err := doSettings(c, opts, nexusOriginsPath, nil, &out); err != nil {
+					return err
+				}
+				req.ExpectedRevision = out.GetRevision()
+				out.Reset()
+			}
+			raw, err := doSettings(c, opts, nexusOriginsPath, req, &out)
+			if err != nil {
+				return err
+			}
+			return printNexusOrigins(c.OutOrStdout(), opts, &out, raw)
+		},
+	}
+	cmd.Flags().StringVar(&purpose, "purpose", "", "What Flow uses the server for: workers, jobs or webhook-replay")
+	cmd.Flags().StringSliceVar(&credentials, "credential", nil, "Credential that Flow may send: none, worker-key, jobs-key, service-token or client-certificate; comma-separated for more")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Fail unless this is the saved revision (default: the one read just before)")
+	return cmd
+}
+
+func printNexusOrigins(w io.Writer, opts *cliOptions, s *flowv1.GetTrustedNexusOriginsResponse, raw []byte) error {
+	if opts.JSON {
+		return writeJSONBytes(w, raw)
+	}
+	tw := newTabWriter(w)
+	_, _ = fmt.Fprintln(tw, "URL\tPURPOSE\tCREDENTIAL\tSTATE")
+	for _, o := range s.GetOrigins() {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tapproved\n", o.GetUrl(), nameOf(nexusPurposes, o.GetPurpose()), nameOf(nexusCredentials, o.GetCredential()))
+	}
+	for _, b := range s.GetBlocked() {
+		for _, c := range b.GetMissingApprovals() {
+			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tblocked, not approved (%d references)\n", b.GetUrl(), nameOf(nexusPurposes, b.GetPurpose()), nameOf(nexusCredentials, c), b.GetBlockedReferences())
+		}
+	}
+	_, _ = fmt.Fprintf(tw, "Revision %d\n", s.GetRevision())
+	return tw.Flush()
 }

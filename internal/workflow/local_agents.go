@@ -197,7 +197,7 @@ func (s *Service) agentContainerSpec(ctx context.Context, agentID string, ws *do
 	if err := checkRunsAs(agentID, ws); err != nil {
 		return domain.AgentContainerSpec{}, err
 	}
-	d := s.workers.defaults
+	d := s.workerDefaults()
 	env := DefaultWorkerEnv()
 	maps.Copy(env, d.Env)
 	image := d.Image

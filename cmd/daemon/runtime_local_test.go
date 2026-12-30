@@ -38,8 +38,23 @@ func inject(t *testing.T, env map[string]string) (flowDaemon.ServerConfig, error
 	}
 	t.Cleanup(func() { store.Close() })
 	cfg := flowDaemon.ServerConfig{Store: store, Health: flowDaemon.NewHealthService()}
-	err = injectWorkerRuntime(&cfg, "", nil)
-	return cfg, err
+	access, err := resolveNexusAccess("")
+	if err != nil {
+		return cfg, err
+	}
+	if err := injectNexusSettings(&cfg, access); err != nil {
+		return cfg, err
+	}
+	if err := injectWorkerRuntime(&cfg, access, nil); err != nil {
+		return cfg, err
+	}
+	seed, err := cfg.NexusRuntime.Seed()
+	if err != nil {
+		return cfg, err
+	}
+	cfg.NexusRuntime.Gate.Set(domain.SeedNexusOrigins(seed, access.uses))
+	cfg.NexusRuntime.Configure(seed)
+	return cfg, nil
 }
 
 func localEnv(t *testing.T, extra map[string]string) map[string]string {
@@ -55,8 +70,15 @@ func localEnv(t *testing.T, extra map[string]string) map[string]string {
 func TestWorkerRuntimeSelection(t *testing.T) {
 	const nexusURL = "http://127.0.0.1:1"
 
-	if cfg, err := inject(t, nil); err != nil || cfg.Workers != nil {
-		t.Errorf("unconfigured: workers %T, %v", cfg.Workers, err)
+	// Without a node, workers wait for one: the runtime settings can add it.
+	for _, env := range []map[string]string{nil, {"FLOW_WORKER_RUNTIME": "nexus"}} {
+		cfg, err := inject(t, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cfg.Workers.SpawnWorker(t.Context(), domain.WorkerSpec{WorkItemID: "wi_1", MasterDrive: "m", SecretsDrive: "s"}); !errors.Is(err, domain.ErrRuntimeUnavailable) {
+			t.Errorf("unconfigured: %v", err)
+		}
 	}
 	for _, rt := range []string{"", "nexus"} {
 		cfg, err := inject(t, map[string]string{"FLOW_WORKER_RUNTIME": rt, "FLOW_NEXUS_URL": nexusURL})
@@ -72,7 +94,6 @@ func TestWorkerRuntimeErrors(t *testing.T) {
 		want string
 	}{
 		"unknown":             {map[string]string{"FLOW_WORKER_RUNTIME": "podman"}, "invalid --worker-runtime"},
-		"nexus without url":   {map[string]string{"FLOW_WORKER_RUNTIME": "nexus"}, "needs --nexus-url"},
 		"local and nexus":     {localEnv(t, map[string]string{"FLOW_NEXUS_URLS": "http://127.0.0.1:1"}), "conflicts"},
 		"no flow scopes":      {localEnv(t, map[string]string{"FLOW_LOCAL_FLOW_KEY_SCOPES": " "}), "without explicit scopes"},
 		"no hive scopes":      {localEnv(t, map[string]string{"FLOW_LOCAL_HIVE_URL": "http://hive", "FLOW_LOCAL_HIVE_ADMIN_KEY": "k"}), "without explicit scopes"},

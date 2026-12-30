@@ -46,7 +46,7 @@ func (s *Service) accountLauncher() domain.AccountLauncher {
 	if !s.workersNeedProvider() {
 		return nil
 	}
-	if r := s.workers.defaults.Routing; r == nil || r.Resolver == nil {
+	if r := s.workerDefaults().Routing; r == nil || r.Resolver == nil {
 		return nil
 	}
 	al, _ := s.workers.launcher.(domain.AccountLauncher)
@@ -78,7 +78,7 @@ type localAccounts struct {
 // keepers' sign-in folders: for adjutant-native, and for Claude and
 // Antigravity under adjutant-acp.
 func (s *Service) hiveAccounts(ctx context.Context, agent, model string) (localAccounts, error) {
-	set, err := s.workers.defaults.Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
+	set, err := s.workerDefaults().Routing.Resolver.ResolveCandidates(ctx, domain.CandidateRequest{Agent: agent, Model: model})
 	if err != nil {
 		return localAccounts{}, fmt.Errorf("resolve accounts of agent %q: %w", agent, err)
 	}
@@ -231,9 +231,9 @@ func accountRequest(cfg runtimeInstanceConfig, item *domain.WorkItem) (agent, mo
 // image, else adjutant-native's for native accounts and Flow's sign-in
 // providers' (adjutant-acp, --local-worker-image) for login accounts.
 func (s *Service) accountImage(cfg runtimeInstanceConfig, kind domain.AccountKind) string {
-	image := s.workers.defaults.AgentProviders.APIImage
+	image := s.workerDefaults().AgentProviders.APIImage
 	if kind.Login {
-		image = s.workers.defaults.Image
+		image = s.workerDefaults().Image
 	}
 	return cmp.Or(strings.TrimSpace(cfg.Image), image)
 }
@@ -278,6 +278,7 @@ func accountEnv(env map[string]string, c domain.RoutingCandidate) map[string]str
 // HiveAccounts is only known afterwards. runningVM is the VM of the item's worker
 // if that is known to run already; see addPendingRun.
 func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runningVM string) (domain.WorkerHandle, domain.WorkerSpec, error) {
+	defer s.beginLaunch(ctx, spec)()
 	spec, err := s.withResources(ctx, spec)
 	if err != nil {
 		return domain.WorkerHandle{}, spec, err

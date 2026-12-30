@@ -113,6 +113,13 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	// A database that has 016 but not 082 yet.
 	exec(`DELETE FROM integration_hooks WHERE id = 'ih_df_progress_close'`)
 	exec(`DELETE FROM transitions WHERE id = 'trn_df_progress_close'`)
+	for _, q := range forget083 {
+		exec(q)
+	}
+	for _, column := range []string{"nexus_initialized", "nexus_webhook_subscriptions", "scoped_nexus_jobs_urls", "default_nexus_jobs_url",
+		"nexus_urls", "nexus_worker_shares", "nexus_network", "nexus_vm_image"} {
+		exec(`ALTER TABLE runtime_settings DROP COLUMN ` + column)
+	}
 	exec(`DELETE FROM goose_db_version WHERE version_id >= 82`)
 	if got := template(open(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("template after migration 082 = %+v\nwant %+v", got, want)

@@ -8,3 +8,5 @@ import (
 )
 
 func TestRuntimeSettings(t *testing.T) { storetest.RunRuntimeSettings(t, openTestStore) }
+
+func TestNexusOrigins(t *testing.T) { storetest.RunNexusOrigins(t, openTestStore) }

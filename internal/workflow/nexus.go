@@ -61,7 +61,7 @@ const nexusSubmitTimeout = 30 * time.Second
 // nexusState is the Service's Nexus connection and the jobs it is settling.
 type nexusState struct {
 	client          domain.NexusJobs
-	subscriptionIDs []string
+	subscriptionIDs []string // without runtime settings for Nexus
 	retryDelays     []time.Duration
 	// deviceRetry is the delay schedule of a job waiting for a leased
 	// remote device; deviceWaiting has the jobs whose retry loop runs.
@@ -97,6 +97,38 @@ func (s *Service) WithNexus(client domain.NexusJobs, subscriptionIDs ...string) 
 		deviceRetry: defaultDeviceRetryBackoff, deviceWaiting: map[string]bool{},
 	}
 	return s
+}
+
+// pinnedURL returns nexusURL, or the URL of the default Nexus as it is now. That
+// is what a job is stored with, so that another default never moves it.
+func (n *nexusState) pinnedURL(nexusURL string) string {
+	if nexusURL != "" {
+		return nexusURL
+	}
+	if _, ok := n.client.(domain.NexusJobsRouter); !ok {
+		return "" // there is only the one server
+	}
+	if wb, ok := n.client.(domain.NexusWebBase); ok {
+		return domain.NormalizeNexusURL(wb.WebBaseURL())
+	}
+	return ""
+}
+
+// subscriptions returns Flow's webhook subscriptions.
+func (s *Service) subscriptions() []string {
+	if n := s.nexusSettings(); n != nil {
+		return n.WebhookSubscriptions
+	}
+	return s.nexus.subscriptionIDs
+}
+
+// jobSubscription returns the subscription that the events of a new job come from,
+// or "" if Flow can't know it.
+func (s *Service) jobSubscription() string {
+	if n := s.nexusSettings(); n != nil && len(n.WebhookSubscriptions) == 1 && len(n.JobURLs()) == 1 {
+		return n.WebhookSubscriptions[0]
+	}
+	return ""
 }
 
 // submitClientFor returns the client to submit a job of inst to the Nexus at
@@ -355,6 +387,10 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	policy, policyErr := nexusArtifactPolicy(inst, cfg)
 	nexusURL := firstNonEmpty(domain.NormalizeNexusURL(cfg.NexusURL), domain.NormalizeNexusURL(nexusInstance(inst).NexusURL))
+	// Until the job is recorded, the settings keep the destination it gets.
+	release := s.admit()
+	defer func() { release() }()
+	nexusURL = s.nexus.pinnedURL(nexusURL)
 	_, urlErr := s.nexus.submitClientFor(nexusURL, inst)
 	if urlErr != nil {
 		nexusURL = ""
@@ -395,6 +431,7 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 			WaitStepID: rec.ToStepID, OnSuccess: strings.TrimSpace(cfg.OnSuccess), OnFailure: strings.TrimSpace(cfg.OnFailure),
 			Build: build, Spec: spec, ArtifactPolicy: policy, State: domain.NexusJobSubmitting,
 			Owner: owner.Principal, OwnerKind: owner.Kind, NexusURL: nexusURL, HiveProjectID: project,
+			WebhookSubscriptionID: s.jobSubscription(),
 		}
 		if specErr != nil {
 			job.State, job.Error = domain.NexusJobSubmitFailed, specErr.Error()
@@ -405,6 +442,7 @@ func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInsta
 		}
 		seq++
 	}
+	release()
 	if err != nil {
 		s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job: record job: %w", err))
 		return
@@ -440,6 +478,10 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		return
 	}
 	client, err := s.nexus.submitClientFor(job.NexusURL, inst)
+	if errors.Is(err, domain.ErrNexusBlocked) {
+		s.nexusJobBlocked(ctx, item, job)
+		return
+	}
 	if err != nil { // the daemon no longer lists it, or not for this instance
 		s.nexusSubmitFailed(ctx, inst, item, job, flowError{err}, false)
 		return
@@ -458,6 +500,10 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		}
 	} else if len(asked) > 0 {
 		err = jobRemoteDeviceError(err)
+	}
+	if errors.Is(err, domain.ErrNexusBlocked) {
+		s.nexusJobBlocked(ctx, item, job)
+		return
 	}
 	if errors.Is(err, domain.ErrRemoteDeviceBusy) {
 		s.nexusDeviceBusy(ctx, inst, item, job, err)
@@ -501,6 +547,13 @@ func (s *Service) sendNexusJob(ctx context.Context, inst *domain.WorkflowInstanc
 		// A job that had already ended (a submit repeated after its end).
 		s.settleNexusJobAsync(ctx, job.JobID)
 	}
+}
+
+// nexusJobBlocked says on the item that its job isn't submitted yet. The job stays
+// as it is: Nexus may even have it. See ReconcileNexusJobs.
+func (s *Service) nexusJobBlocked(ctx context.Context, item *domain.WorkItem, job *domain.NexusJob) {
+	log.Warn("nexus job is blocked", "work_item", item.ID, "job", job.JobID, "err", domain.ErrNexusBlocked)
+	s.recordHookError(ctx, item, fmt.Errorf("nexus submit_job %s: %w; Flow goes on when it is approved", job.JobID, domain.ErrNexusBlocked))
 }
 
 // settleSupersededNexusJobs marks settled the unsettled jobs in jobs that are
@@ -666,8 +719,10 @@ type NexusEventData struct {
 // NexusEvent is one delivered Nexus job event.
 type NexusEvent struct {
 	WebhookID string
-	Type      string
-	Data      NexusEventData
+	// SubscriptionID is the subscription whose secret signed the event.
+	SubscriptionID string
+	Type           string
+	Data           NexusEventData
 }
 
 // nexusWebURL returns the job's web link. An absolute link (Nexus has a
@@ -719,12 +774,36 @@ func (s *Service) HandleNexusEvent(ctx context.Context, ev NexusEvent) error {
 	if jobID == "" {
 		return nil
 	}
-	if _, err := s.store.GetNexusJob(ctx, jobID); errors.Is(err, domain.ErrNotFound) {
+	j, err := s.store.GetNexusJob(ctx, jobID)
+	if errors.Is(err, domain.ErrNotFound) {
 		log.Info("nexus event about a job Flow did not submit; ignored", "job", jobID, "type", ev.Type, "webhook_id", ev.WebhookID)
 		return nil
 	} else if err != nil {
 		return err
 	}
+	if j.WebhookSubscriptionID != "" && j.WebhookSubscriptionID != ev.SubscriptionID {
+		log.Warn("nexus event ignored: the job's events come from another subscription", "job", jobID, "type", ev.Type, "webhook_id", ev.WebhookID)
+		return nil
+	}
+	release, err := s.admitJob(j)
+	if err != nil {
+		// Dropped, not kept: when the server is approved again, Flow asks it.
+		log.Warn("nexus event ignored: the job's server is not approved", "job", jobID, "type", ev.Type, "webhook_id", ev.WebhookID)
+		return nil
+	}
+	if j.WebhookSubscriptionID != ev.SubscriptionID {
+		// Any of the subscriptions can name any job, so the event only says that
+		// there is something to ask the job's own Nexus.
+		release()
+		if j.Settled {
+			return nil
+		}
+		if err := s.reconcileNexusJob(ctx, j); err != nil && !errors.Is(err, domain.ErrNexusBlocked) {
+			return fmt.Errorf("%w: read job %s after an event: %w", domain.ErrRuntimeUnavailable, jobID, err)
+		}
+		return nil
+	}
+	defer release()
 	updated, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { applyNexusEvent(j, ev, s.nexus.webBase(j.NexusURL)) })
 	if err != nil {
 		return err
@@ -876,6 +955,10 @@ func (s *Service) runSettle(ctx context.Context, jobID string, retry bool) error
 		run.again = false
 		s.nexus.mu.Unlock()
 		err = s.settleNexusJob(ctx, jobID)
+		if errors.Is(err, domain.ErrNexusBlocked) {
+			log.Warn("nexus job outcome not handled: its server is not approved", "job", jobID)
+			return err
+		}
 		if err != nil && retry && attempt < len(s.nexus.retryDelays) {
 			log.Warn("nexus job outcome not handled yet; trying again", "job", jobID, "err", err)
 			time.Sleep(s.nexus.retryDelays[attempt])
@@ -902,6 +985,27 @@ func (s *Service) runSettle(ctx context.Context, jobID string, retry bool) error
 func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 	j, err := s.store.GetNexusJob(ctx, jobID)
 	if err != nil || j.Settled {
+		return err
+	}
+	if !s.nexusAllowed(j.NexusURL, domain.NexusPurposeJobs) {
+		return errNexusBlocked
+	}
+	// step does one thing that follows from the outcome, and notes it on the job.
+	step := func(do func() error, done func(*domain.NexusJob)) error {
+		release, err := s.admitJob(j)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if do != nil {
+			if err := do(); err != nil {
+				return err
+			}
+		}
+		next, err := s.updateNexusJob(ctx, jobID, done)
+		if err == nil {
+			j = next
+		}
 		return err
 	}
 	if j.WorkerRun {
@@ -942,7 +1046,7 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 		if err != nil {
 			return fmt.Errorf("read artifacts of %s: %w", jobID, err)
 		}
-		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) {
+		if err := step(nil, func(j *domain.NexusJob) {
 			if !j.ArtifactsKnown {
 				j.Artifacts, j.ArtifactsKnown = st.Artifacts, true
 			}
@@ -958,7 +1062,7 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 				return err
 			}
 		}
-		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.ArtifactsPosted = true }); err != nil {
+		if err := step(nil, func(j *domain.NexusJob) { j.ArtifactsPosted = true }); err != nil {
 			return err
 		}
 	}
@@ -970,23 +1074,17 @@ func (s *Service) settleNexusJob(ctx context.Context, jobID string) error {
 		s.recordRemoteDeviceRelease(ctx, inst, item.ID, item.InstanceID, j.JobID)
 	}
 	if !j.ResultPosted {
-		if err := s.postNexusResult(ctx, inst, item, j); err != nil {
-			return err
-		}
-		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.ResultPosted = true }); err != nil {
+		if err := step(func() error { return s.postNexusResult(ctx, inst, item, j) }, func(j *domain.NexusJob) { j.ResultPosted = true }); err != nil {
 			return err
 		}
 	}
 	if !j.Transitioned {
-		if err := s.takeNexusTransition(ctx, inst, item, j); err != nil {
-			return err
-		}
-		if j, err = s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Transitioned = true }); err != nil {
+		if err := step(func() error { return s.takeNexusTransition(ctx, inst, item, j) }, func(j *domain.NexusJob) { j.Transitioned = true }); err != nil {
 			return err
 		}
 	}
 	if !j.Settled && (!j.Build || j.State != domain.NexusJobDone || j.ArtifactsKnown) {
-		if _, err := s.updateNexusJob(ctx, jobID, func(j *domain.NexusJob) { j.Settled = true }); err != nil {
+		if err := step(nil, func(j *domain.NexusJob) { j.Settled = true }); err != nil {
 			return err
 		}
 	}
@@ -1254,6 +1352,12 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 		}
 		others++
 	}
+	// A revoked server ends its downloads; that is no reason to leave them out.
+	release, err := s.admitJob(j)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if !chatOK {
 		return nil
 	}
@@ -1264,7 +1368,7 @@ func (s *Service) postNexusArtifacts(ctx context.Context, inst *domain.WorkflowI
 	if others > 0 {
 		text += fmt.Sprintf("\n%d not attached. With access to the job: `flow jobs artifacts %s --item %s -o DIR`", others, j.JobID, item.ID)
 	}
-	_, err := s.postNotice(ctx, inst, domain.ChatNotice{
+	_, err = s.postNotice(ctx, inst, domain.ChatNotice{
 		Channel: channel, Content: text, AttachmentIDs: ids,
 		IdempotencyKey: noticeKey("nexus:"+j.JobID+":artifacts", channel),
 	}, map[string]any{"work_item_id": item.ID, "job_id": j.JobID})
@@ -1359,6 +1463,11 @@ func (s *Service) copyNexusArtifact(ctx context.Context, cp nexusArtifactCopy) n
 		return nexusArtifactCopyResult{}
 	}
 	var res nexusArtifactCopyResult
+	release, err := s.admitJob(&domain.NexusJob{NexusURL: cp.nexusURL})
+	if err != nil {
+		return nexusArtifactCopyResult{why: "copy failed"}
+	}
+	defer release()
 	if cp.item != nil {
 		if _, err := f.Seek(0, io.SeekStart); err == nil {
 			wa, err := s.AddAttachment(ctx, AddAttachmentRequest{
@@ -1402,7 +1511,13 @@ func (s *Service) StartNexus(ctx context.Context) {
 	s.nexus.baseCtx = ctx
 	s.nexus.mu.Unlock()
 	s.replayNexusWebhooks(ctx)
-	s.nexus.wg.Go(func() { s.logUnmappedInstances(ctx) })
+	if n := s.nexusSettings(); n != nil {
+		// Events that came while a server was blocked are gone for good.
+		s.ReconcileNexusJobs(ctx, n.JobURLs())
+	}
+	if n := s.nexusSettings(); n == nil || len(n.JobURLs()) > 0 {
+		s.nexus.wg.Go(func() { s.logUnmappedInstances(ctx) })
+	}
 	s.nexus.wg.Add(1)
 	go func() {
 		defer s.nexus.wg.Done()
@@ -1427,7 +1542,8 @@ func (s *Service) StartNexus(ctx context.Context) {
 // delivery arriving meanwhile cannot hide the ones missed before it. The
 // requests run side by side: a node that is down does not delay the others.
 func (s *Service) replayNexusWebhooks(ctx context.Context) {
-	if len(s.nexus.subscriptionIDs) == 0 {
+	subs := s.subscriptions()
+	if len(subs) == 0 {
 		return
 	}
 	if n, err := s.store.CountNexusJobs(ctx); err != nil {
@@ -1436,7 +1552,7 @@ func (s *Service) replayNexusWebhooks(ctx context.Context) {
 	} else if n == 0 {
 		return
 	}
-	for _, sub := range s.nexus.subscriptionIDs {
+	for _, sub := range subs {
 		after, err := s.store.LastNexusWebhookEvent(ctx, sub)
 		if err != nil {
 			log.Warn("nexus replay not asked", "subscription", sub, "err", err)
@@ -1514,7 +1630,13 @@ func (s *Service) SyncNexusJobs(ctx context.Context, workItemID string) (*domain
 			errs = append(errs, syncError(j.JobID, err))
 			continue
 		}
+		release, err := s.admitJob(j)
+		if err != nil {
+			errs = append(errs, syncError(j.JobID, err))
+			continue
+		}
 		updated, err := s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) { applyNexusStatus(j, st) })
+		release()
 		if err != nil {
 			errs = append(errs, syncError(j.JobID, err))
 			continue

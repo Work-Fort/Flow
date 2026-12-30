@@ -49,6 +49,7 @@ type runtimeParts struct {
 // settings. Saving and applying are separate: what can't be applied stays saved.
 type runtimeSettings struct {
 	store  domain.RuntimeSettingsStore
+	nexus  *nexusSettings
 	health *HealthService
 	// ctx is the parent of the loops; nil runs none (tests).
 	ctx   context.Context
@@ -101,30 +102,64 @@ func (l *backgroundLoop) stop() {
 	}
 }
 
-// startRuntimeSettings seeds the settings at the first start, and applies the
-// saved ones. A setting that can't be applied doesn't stop the start.
-func startRuntimeSettings(cfg ServerConfig, parts runtimeParts) (*runtimeSettings, error) {
-	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, parts: parts, now: time.Now}
+// openRuntimeSettings seeds the settings at the first start, and applies those for
+// Nexus, which must be in effect before anything uses Nexus. start does the rest.
+func openRuntimeSettings(cfg ServerConfig) (*runtimeSettings, error) {
+	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, now: time.Now, nexus: newNexusSettings(cfg.Store, cfg.NexusRuntime)}
 	if cfg.Store == nil {
 		return c, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := c.seed(ctx, cfg.RuntimeSeed); err != nil {
-		return nil, err
+	return c, c.seed(ctx, cfg.RuntimeSeed)
+}
+
+// start applies the saved settings. One that can't be applied doesn't stop the start.
+func (c *runtimeSettings) start(parts runtimeParts) {
+	c.parts = parts
+	if c.store == nil {
+		return
 	}
 	c.apply(0)
 	if c.ctx != nil {
 		go c.run(c.ctx)
 	}
-	return c, nil
 }
 
-// seed stores the settings of the startup flags, once per database. Later starts
-// don't even read them.
+// seed stores the settings of the startup flags, once per database, and the ones
+// for Nexus also in a database from before them. Later starts don't even read them.
+// Then it puts the saved ones for Nexus and the approvals into effect.
 func (c *runtimeSettings) seed(ctx context.Context, from func() (domain.RuntimeSettings, error)) error {
-	_, err := c.store.GetRuntimeSettings(ctx)
-	if !errors.Is(err, domain.ErrNotFound) {
+	if err := c.seedOnce(ctx, from); err != nil {
+		return err
+	}
+	if err := c.nexus.load(ctx); err != nil {
+		return err
+	}
+	st, err := c.store.GetRuntimeSettings(ctx)
+	if err != nil {
+		return err
+	}
+	c.nexus.configure(st.Revision, st.Settings.Nexus) // apply reports what failed
+	return nil
+}
+
+func (c *runtimeSettings) seedOnce(ctx context.Context, from func() (domain.RuntimeSettings, error)) error {
+	st, err := c.store.GetRuntimeSettings(ctx)
+	switch {
+	case err == nil && st.NexusSeeded:
+		return nil
+	case err == nil:
+		seed, err := c.nexus.seed()
+		if err != nil {
+			return err
+		}
+		done, err := c.store.ImportNexusSettings(ctx, seed, c.now())
+		if err == nil && done {
+			log.Info("nexus settings stored from the startup flags, which are ignored from now on")
+		}
+		return err
+	case !errors.Is(err, domain.ErrNotFound):
 		return err
 	}
 	s := domain.RuntimeSettings{AutoSwitch: domain.AutoSwitchOff}
@@ -133,7 +168,12 @@ func (c *runtimeSettings) seed(ctx context.Context, from func() (domain.RuntimeS
 			return fmt.Errorf("initial runtime settings: %w", err)
 		}
 	}
-	seeded, err := c.store.SeedRuntimeSettings(ctx, s, c.now())
+	seed, err := c.nexus.seed()
+	if err != nil {
+		return err
+	}
+	s.Nexus = seed.Settings
+	seeded, err := c.store.SeedRuntimeSettings(ctx, s, seed.Origins, c.now())
 	if err == nil && seeded {
 		log.Info("runtime settings stored from the startup flags, which are ignored from now on",
 			"auto_switch", s.AutoSwitch, "wake_controller", s.WakeController, "advertise_notification_path", s.AdvertiseNotificationPath)
@@ -150,6 +190,9 @@ func (c *runtimeSettings) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			c.nexus.changeMu.Lock()
+			c.nexus.reloadOrigins()
+			c.nexus.changeMu.Unlock()
 			c.apply(0)
 		}
 	}
@@ -195,6 +238,7 @@ func (c *runtimeSettings) apply(revision uint64) {
 		fail("wake_controller", why)
 	}
 	c.advertise.Store(st.Settings.AdvertiseNotificationPath)
+	failed = append(failed, c.nexus.configure(st.Revision, st.Settings.Nexus)...)
 	c.record(st.Revision, strings.Join(failed, "; "))
 }
 
@@ -308,9 +352,17 @@ func (c *runtimeSettings) change(ctx context.Context, actor string, p domain.Run
 // save stores the settings after p, unless they are the same, and returns the
 // saved revision.
 func (c *runtimeSettings) save(ctx context.Context, actor string, p domain.RuntimeSettingsPatch) (uint64, error) {
+	check, release, err := c.nexus.prepare(ctx, p)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	st, _, err := c.store.ChangeRuntimeSettings(ctx, func(cur domain.RuntimeSettingsState) (*domain.RuntimeSettingsUpdate, error) {
 		next, err := p.Apply(cur)
-		if err != nil || next == cur.Settings {
+		if err != nil {
+			return nil, err
+		}
+		if err := c.nexus.check(check, cur.Settings.Nexus, next.Nexus); err != nil || next.Equal(cur.Settings) {
 			return nil, err
 		}
 		payload, err := json.Marshal(map[string]any{
@@ -325,6 +377,10 @@ func (c *runtimeSettings) save(ctx context.Context, actor string, p domain.Runti
 	})
 	if err != nil {
 		return 0, err
+	}
+	if touchesNexus(p) {
+		// Before anything new can refer to what the change removed.
+		c.nexus.configure(st.Revision, st.Settings.Nexus)
 	}
 	return st.Revision, nil
 }
@@ -347,6 +403,12 @@ func settingsDiff(from, to domain.RuntimeSettings) []settingChange {
 	}
 	if from.AdvertiseNotificationPath != to.AdvertiseNotificationPath {
 		out = append(out, settingChange{"advertise_notification_path", from.AdvertiseNotificationPath, to.AdvertiseNotificationPath})
+	}
+	was, will := wiremap.NexusSettingsJSON(from.Nexus), wiremap.NexusSettingsJSON(to.Nexus)
+	for i, w := range was {
+		if string(w.Value) != string(will[i].Value) {
+			out = append(out, settingChange{w.Name, w.Value, will[i].Value})
+		}
 	}
 	return out
 }

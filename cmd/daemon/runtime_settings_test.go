@@ -35,7 +35,7 @@ func TestRuntimeSeed(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || got != c.want {
+		if err != nil || !got.Equal(c.want) {
 			t.Errorf("%+v: got %+v, %v", c, got, err)
 		}
 	}
