@@ -90,7 +90,8 @@ type ServerConfig struct {
 	// RequirePolicy denies everything except to bootstrap admins while no
 	// policy is configured, instead of allowing everything.
 	RequirePolicy bool
-	// FortID names this fort in hardware-key ceremonies. Without it none starts.
+	// FortID names this fort in hardware-key ceremonies and for its peers. Without it
+	// no ceremony starts and no peer intake is taken.
 	FortID string
 	// CeremonyOrigins reads the origins that ceremonies may use; nil turns
 	// ceremonies off.

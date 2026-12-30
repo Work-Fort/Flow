@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
@@ -427,7 +428,11 @@ func (f *intakeFort) start() {
 	bg, cancel := context.WithCancel(context.Background())
 	f.serve(bg)
 	stop := f.stop
-	f.stop = func() { cancel(); stop() }
+	f.stop = func() {
+		time.Sleep(100 * time.Millisecond) // for what the daemon starts first
+		stop()
+		cancel()
+	}
 }
 
 // serve serves the store with the world as it is.
@@ -489,7 +494,7 @@ func (f *intakeFort) call(as, method, path, body string) (int, []byte) {
 	if as != "" {
 		id := flowauth.Identity{Subject: as, Username: as, AuthMethod: "key"}
 		if f.world.Principals[as].Kind == "user" {
-			id.AuthMethod, id.Issuer = "oidc", "https://id.example.test"
+			id.AuthMethod, id.Issuer, id.Groups = "oidc", "https://id.example.test", []string{"role_reviewer"}
 		}
 		r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), id))
 	}
@@ -771,7 +776,12 @@ func (f *intakeFort) transition(item, id string) (int, []byte) {
 }
 
 func (f *intakeFort) approve(item string) (int, []byte) {
-	return f.call("operator", "POST", "/v1/items/"+item+"/approve", `{"agent_id":"operator","transition_id":"publish_gate-publishing"}`)
+	f.t.Helper()
+	g, err := f.store.LatestGateSubject(context.Background(), item, "publish_gate")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.call("operator", "POST", "/v1/items/"+item+"/approve", `{"agent_id":"operator","transition_id":"publish_gate-publishing","subject_digest":"`+g.Digest+`"}`)
 }
 
 func (f *intakeFort) step(item string) string {
