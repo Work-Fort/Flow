@@ -84,9 +84,6 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 	if err != nil {
 		return err
 	}
-	if err := ov.peer.checkHead(head); err != nil {
-		return err
-	}
 	target := branch // of the push
 	if ov.firstCommit != "" {
 		if normalizeSHA(ov.firstCommit) != head {
@@ -97,6 +94,9 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 			return err
 		}
 		target = policy.TargetOrEmpty().UpstreamBaseRef
+	}
+	if err := ov.peer.checkPublication(domain.PublicationApproval{HeadSHA: head, HeadBranch: target, CreateDefaultBranch: ov.firstCommit != ""}); err != nil {
+		return err
 	}
 
 	p, _, err := s.store.GetItemPublication(ctx, item.ID)

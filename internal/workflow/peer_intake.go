@@ -610,6 +610,25 @@ func (p *peerPin) checkHead(commit string) error {
 	return nil
 }
 
+// checkPublication refuses to publish anything but the pinned commit to its review
+// branch, and never lets it start the default branch, whatever that is called. A
+// nil pin allows all.
+func (p *peerPin) checkPublication(a domain.PublicationApproval) error {
+	switch {
+	case p == nil:
+		return nil
+	case a.CreateDefaultBranch:
+		return errPeerFirstCommit()
+	case a.HeadBranch != p.branch:
+		return revisionMismatch("the publication is to %q, but the approval is only for the review branch %q", a.HeadBranch, p.branch)
+	}
+	return p.checkHead(a.HeadSHA)
+}
+
+func errPeerFirstCommit() error {
+	return revisionMismatch("the approval is only for the review branch, so first_commit can't start the default branch with it")
+}
+
 func revisionMismatch(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", domain.ErrRevisionMismatch, fmt.Sprintf(format, args...))
 }
@@ -682,8 +701,9 @@ func (s *Service) checkPeerPublish(ctx context.Context, tmpl *domain.WorkflowTem
 }
 
 // CheckPeerPublication makes the same check for a publication of an item that is
-// finished later. It allows items that aren't bound to a peer's revision.
-func (s *Service) CheckPeerPublication(ctx context.Context, workItemID string) error {
+// finished later, and requires that a, its stored approval, is for the review
+// branch. It allows items that aren't bound to a peer's revision.
+func (s *Service) CheckPeerPublication(ctx context.Context, workItemID string, a domain.PublicationApproval) error {
 	b, err := s.peerBinding(ctx, workItemID)
 	if b == nil || err != nil {
 		return err
@@ -700,8 +720,11 @@ func (s *Service) CheckPeerPublication(ctx context.Context, workItemID string) e
 	if err != nil {
 		return err
 	}
-	_, err = s.checkPeerPublish(ctx, tmpl, inst, item)
-	return err
+	pin, err := s.checkPeerPublish(ctx, tmpl, inst, item)
+	if err != nil {
+		return err
+	}
+	return pin.checkPublication(a)
 }
 
 // peerRevisionApproved reports whether the last visit to a gate for the revision
