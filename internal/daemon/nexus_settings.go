@@ -262,11 +262,14 @@ func takesAway(r workflow.NexusReference, cur, next domain.NexusSettings) string
 		}
 	}
 	for _, u := range r.JobURLs {
-		if cur.TakesJobs(u, r.ProjectID, r.InstanceID) && !next.TakesJobs(u, r.ProjectID, r.InstanceID) {
-			if u == cur.DefaultJobsURL {
-				return "default_nexus_jobs_url"
+		if r.Template && r.InstanceID == "" { // any scope will do
+			if slices.Contains(cur.JobURLs(), u) && !slices.Contains(next.JobURLs(), u) {
+				return jobsSetting(cur, u)
 			}
-			return "scoped_nexus_jobs_urls"
+			continue
+		}
+		if cur.TakesJobs(u, r.ProjectID, r.InstanceID) && !next.TakesJobs(u, r.ProjectID, r.InstanceID) {
+			return jobsSetting(cur, u)
 		}
 	}
 	for _, id := range cur.WebhookSubscriptions {
@@ -275,6 +278,14 @@ func takesAway(r workflow.NexusReference, cur, next domain.NexusSettings) string
 		}
 	}
 	return ""
+}
+
+// jobsSetting returns the setting of s that has the job destination u.
+func jobsSetting(s domain.NexusSettings, u string) string {
+	if u == s.DefaultJobsURL {
+		return "default_nexus_jobs_url"
+	}
+	return "scoped_nexus_jobs_urls"
 }
 
 // changeOrigins saves p for actor and puts it into effect. A removal counts at once,
@@ -389,6 +400,9 @@ func (n *nexusSettings) snapshot(ctx context.Context) (*flowv1.GetTrustedNexusOr
 	}
 	pinned := map[use]uint32{}
 	for _, r := range refs {
+		if r.Template {
+			continue // nothing runs there
+		}
 		for p, list := range map[domain.NexusPurpose][]string{domain.NexusPurposeWorkers: r.Nodes, domain.NexusPurposeJobs: r.JobURLs} {
 			for _, u := range list {
 				urls[p] = append(urls[p], u)

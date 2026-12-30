@@ -98,6 +98,52 @@ func (s *Service) admitJob(j *domain.NexusJob) (release func(), err error) {
 	return release, nil
 }
 
+// admitVM is admit for what a Nexus says about the VM of a. Nothing may follow from
+// it if the node of that worker isn't approved.
+func (s *Service) admitVM(ctx context.Context, a *domain.HoldAttempt) (release func(), err error) {
+	release = s.admit()
+	if s.live.trust == nil || a.TargetKind != domain.HoldTargetWorker {
+		return release, nil
+	}
+	nodes, err := s.attemptNodes(ctx, a)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	for _, node := range nodes {
+		if !s.nexusAllowed(node, domain.NexusPurposeWorkers) {
+			release()
+			return nil, errNexusBlocked
+		}
+	}
+	return release, nil
+}
+
+// attemptNodes returns the node that the worker of a is on, or all nodes if Flow
+// doesn't know it.
+func (s *Service) attemptNodes(ctx context.Context, a *domain.HoldAttempt) ([]string, error) {
+	itemID := strings.TrimPrefix(a.TargetID, "wkr_")
+	runs, err := s.store.ListWorkerRuns(ctx, itemID)
+	if err != nil {
+		return nil, fmt.Errorf("list worker runs: %w", err)
+	}
+	for _, r := range slices.Backward(runs) {
+		if r.VMID == a.VMID && r.NodeURL != "" {
+			return []string{normalizeNode(r.NodeURL)}, nil
+		}
+	}
+	item, err := s.store.GetWorkItem(ctx, itemID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, fmt.Errorf("read work item: %w", err)
+	}
+	if err == nil {
+		if node := normalizeNode(s.recordedNode(ctx, item, nil)); node != "" {
+			return []string{node}, nil
+		}
+	}
+	return s.configuredNodes(), nil
+}
+
 // workerDefaults returns the defaults of new workers. The runtime settings only
 // have those of Nexus workers.
 func (s *Service) workerDefaults() WorkerDefaults {
@@ -137,9 +183,12 @@ func (s *Service) beginLaunch(ctx context.Context, spec domain.WorkerSpec) (end 
 	}
 }
 
-// NexusReference is an active run or job, or the config of an instance, and what
-// it needs of the runtime settings.
+// NexusReference is an active run or job, or the config of an instance or a
+// template, and what it needs of the runtime settings.
 type NexusReference struct {
+	// Template says that a hook of a template names JobURLs. The instance is one that
+	// has the template, or empty for the template by itself.
+	Template bool
 	// Nodes are the nodes of workers.
 	Nodes []string
 	// JobURLs are the destinations of jobs of this project and instance.
@@ -191,6 +240,13 @@ func (s *Service) NexusReferences(ctx context.Context) ([]NexusReference, error)
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)
 	}
+	hooks, err := s.templateJobURLs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, urls := range hooks {
+		out = append(out, NexusReference{Template: true, JobURLs: urls})
+	}
 	projects := map[string]string{}
 	for _, short := range instances {
 		inst, err := s.store.GetInstance(ctx, short.ID)
@@ -201,6 +257,9 @@ func (s *Service) NexusReferences(ctx context.Context) ([]NexusReference, error)
 			return nil, fmt.Errorf("read instance: %w", err)
 		}
 		projects[inst.ID] = inst.ProjectID
+		if urls := hooks[inst.TemplateID]; len(urls) > 0 {
+			out = append(out, NexusReference{Template: true, JobURLs: urls, ProjectID: inst.ProjectID, InstanceID: inst.ID})
+		}
 		if ref := configReference(inst, inst.IntegrationConfigs); len(ref.Nodes)+len(ref.JobURLs) > 0 {
 			out = append(out, ref)
 		}
@@ -219,6 +278,57 @@ func (s *Service) NexusReferences(ctx context.Context) ([]NexusReference, error)
 		})
 	}
 	return out, nil
+}
+
+// templateJobURLs returns the servers that the submit_job hooks of the templates
+// name, by the ID of the template.
+func (s *Service) templateJobURLs(ctx context.Context) (map[string][]string, error) {
+	templates, err := s.store.ListTemplates(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list templates: %w", err)
+	}
+	out := map[string][]string{}
+	for _, short := range templates {
+		t, err := s.store.GetTemplate(ctx, short.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read template: %w", err)
+		}
+		if urls := hookJobURLs(t.IntegrationHooks); len(urls) > 0 {
+			out[t.ID] = urls
+		}
+	}
+	return out, nil
+}
+
+// hookJobURLs returns the servers that the submit_job hooks among hooks name.
+func hookJobURLs(hooks []domain.IntegrationHook) []string {
+	var out []string
+	for _, h := range hooks {
+		if h.AdapterType != "nexus" || h.Action != "submit_job" {
+			continue
+		}
+		_ = checkNexusURL(h.Config, func(u string) error {
+			if u != "" && !slices.Contains(out, u) {
+				out = append(out, u)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// CheckTemplateNexusTrust is CheckInstanceNexusTrust for the hooks of a template.
+func (s *Service) CheckTemplateNexusTrust(hooks, prev []domain.IntegrationHook) error {
+	old := hookJobURLs(prev)
+	for _, u := range hookJobURLs(hooks) {
+		if !slices.Contains(old, u) && !s.nexusAllowed(u, domain.NexusPurposeJobs) {
+			return fmt.Errorf("%w: submit_job hook: nexus_url: %w", domain.ErrValidation, domain.ErrNexusBlocked)
+		}
+	}
+	return nil
 }
 
 // configReference returns the servers that the configs of inst name.

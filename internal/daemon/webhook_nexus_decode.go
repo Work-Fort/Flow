@@ -88,7 +88,8 @@ func decodeNexusJobEvent(body []byte) (eventType string, data workflow.NexusEven
 
 // handleNexusHoldEvent applies a Nexus VM hold webhook (vm.held, vm.paused,
 // vm.released). handled is false for any other event; ok is false when it
-// already answered with an error.
+// already answered with an error. An event about a worker on a node that isn't
+// approved is dropped, like one about such a job.
 func handleNexusHoldEvent(ctx context.Context, w http.ResponseWriter, svc *workflow.Service, body []byte, webhookID string) (handled, ok bool) {
 	var env struct {
 		Type string          `json:"type"`
@@ -104,7 +105,12 @@ func handleNexusHoldEvent(ctx context.Context, w http.ResponseWriter, svc *workf
 			writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus VM event")
 			return true, false
 		}
-		if err := svc.NexusVMStopped(ctx, ev.GetVmId()); err != nil {
+		err := svc.NexusVMStopped(ctx, ev.GetVmId())
+		if errors.Is(err, domain.ErrNexusBlocked) {
+			log.Warn("nexus event ignored: the worker's server is not approved", "vm", ev.GetVmId(), "type", env.Type, "webhook_id", webhookID)
+			return true, true
+		}
+		if err != nil {
 			log.Error("nexus webhook: VM stop not applied", "webhook_id", webhookID, "type", env.Type, "err", err)
 			writeNexusWebhookError(w, http.StatusInternalServerError, "event not stored")
 			return true, false
@@ -119,7 +125,12 @@ func handleNexusHoldEvent(ctx context.Context, w http.ResponseWriter, svc *workf
 		writeNexusWebhookError(w, http.StatusBadRequest, "body is not a Nexus VM hold event")
 		return true, false
 	}
-	if _, err := svc.NexusHoldEvent(ctx, ev.GetVmId(), event, ev.GetHold()); err != nil && !errors.Is(err, domain.ErrNotFound) {
+	_, err := svc.NexusHoldEvent(ctx, ev.GetVmId(), event, ev.GetHold())
+	if errors.Is(err, domain.ErrNexusBlocked) {
+		log.Warn("nexus event ignored: the worker's server is not approved", "vm", ev.GetVmId(), "type", env.Type, "webhook_id", webhookID)
+		return true, true
+	}
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		log.Error("nexus webhook: hold event not applied", "webhook_id", webhookID, "type", env.Type, "err", err)
 		writeNexusWebhookError(w, http.StatusInternalServerError, "event not stored")
 		return true, false

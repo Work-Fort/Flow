@@ -461,6 +461,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 				}
 			}
 		}
+		oldHooks := existing.IntegrationHooks
 		if input.Body.IntegrationHooks != nil {
 			existing.IntegrationHooks = make([]domain.IntegrationHook, len(input.Body.IntegrationHooks))
 			for i, h := range input.Body.IntegrationHooks {
@@ -485,7 +486,11 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		if input.Body.IntegrationHooks != nil {
+			defer svc.AdmitNexusUse()()
 			if err := svc.CheckTemplateNexusURLs(existing.IntegrationHooks); err != nil {
+				return nil, mapAgentProviderErr(err)
+			}
+			if err := svc.CheckTemplateNexusTrust(existing.IntegrationHooks, oldHooks); err != nil {
 				return nil, mapAgentProviderErr(err)
 			}
 		}

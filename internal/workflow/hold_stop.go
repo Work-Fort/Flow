@@ -39,7 +39,8 @@ func (s *Service) awaitVMStop(ctx context.Context, h *domain.Hold, previous stri
 
 // NexusVMStopped records that Nexus reports vmID stopped or deleted. A
 // target that waited for it after a paused_unconfirmed release may start
-// again, with a new spawn attempt.
+// again, with a new spawn attempt. It returns ErrNexusBlocked, and changes nothing,
+// if the worker's node isn't approved; RunHoldStopPoller asks the node once it is.
 func (s *Service) NexusVMStopped(ctx context.Context, vmID string) error {
 	if vmID == "" {
 		return nil
@@ -54,6 +55,11 @@ func (s *Service) NexusVMStopped(ctx context.Context, vmID string) error {
 	if !a.AwaitStop || a.VMID != vmID {
 		return nil
 	}
+	release, err := s.admitVM(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer release()
 	a.AwaitStop, a.UpdatedAt = false, time.Now()
 	if err := s.store.PutHoldAttempt(ctx, *a); err != nil {
 		return err

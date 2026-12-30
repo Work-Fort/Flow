@@ -184,7 +184,7 @@ var (
 	// approved for its use.
 	ErrUntrustedOrigin = errors.New("has a server that is not approved for the credentials in use")
 	// ErrSettingInUse means that a change takes away what is still referred to.
-	ErrSettingInUse = errors.New("still in use by an active run or job, or by the config of an instance")
+	ErrSettingInUse = errors.New("still in use by an active run or job, or by the config of an instance or template")
 )
 
 const nexusOriginRule = "it must be an http or https origin: scheme, host and optional port, without user, path, query or fragment"
