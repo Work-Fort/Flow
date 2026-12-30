@@ -1690,8 +1690,9 @@ open cards at that step.
 
 A card shows up to 10 attachments, those of its options included, from:
 
-- `attachment_ids` (`--attachment`): Sharkfin attachments Flow may read. Flow
-  uploads a copy, so it posts only attachments it owns.
+- `attachment_ids` (`--attachment`): Sharkfin attachments that the caller may read
+  (see [Copying Sharkfin attachments](#copying-sharkfin-attachments)). Flow uploads a
+  copy, so it posts only attachments it owns. Not in a `gate_card` rule action.
 - `item_attachment_ids` (`--item-attachment`): attachments of the same work item
   (see [Attachments and comments](#attachments-and-comments)), or `latest_video`
   for its newest video. Flow streams them from its media store to Sharkfin. An
@@ -1699,7 +1700,7 @@ A card shows up to 10 attachments, those of its options included, from:
   refused (`400`), one above Sharkfin's upload limit too (`413`); no card is
   posted then.
 - an option's `attachment_id`: a Sharkfin picture or video shown with that option,
-  copied like `attachment_ids`.
+  copied like `attachment_ids`, with the same check.
 
 The first video, `attachment_ids` before `item_attachment_ids`, plays inside the
 card, above the options; the other attachments are shown below it. If Sharkfin
@@ -1920,7 +1921,7 @@ existing directory; `-o -` writes to standard output.
 
 | Endpoint | Capability | |
 |---|---|---|
-| `POST /v1/items/{id}/attachments` | `work_item:create` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to copy a Sharkfin attachment Flow may read. Streams; `413` above `--media-max-upload-bytes`. |
+| `POST /v1/items/{id}/attachments` | `work_item:create` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to [copy a Sharkfin attachment](#copying-sharkfin-attachments). Streams; `413` above `--media-max-upload-bytes`. |
 | `GET /v1/items/{id}/attachments` | `work_item:read` | `workfort.flow.v1.ListWorkItemAttachmentsResponse` as ProtoJSON: `{"attachments": [...]}`, oldest first (`{}` when there are none), of metadata with signed `url` (inline), `download_url` and `url_expires_at`. `size_bytes` is a string, left out for an empty file. Earlier releases answered with a bare array and a number; `flow` CLIs before v0.138.0 read only that. |
 | `GET .../attachments/{att_id}` | `work_item:read` | One attachment, with signed URLs; `size_bytes` is a number. |
 | `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
@@ -1954,6 +1955,22 @@ quoted lines (`> ...`) or code ping nobody, and neither does being the item's
 | `--media-max-upload-bytes` | Size limit of one attachment (default 2 GiB). |
 | `--media-s3-endpoint`, `--media-s3-bucket`, `--media-s3-prefix`, `--media-s3-region`, `--media-s3-ca-cert` | Keep files in an S3-compatible bucket (path-style, default prefix `flow-media/`). Playback still streams through Flow's `/media`. |
 | `--media-s3-credentials-file` | YAML/JSON `access_key` and `secret_key` (or `FLOW_MEDIA_S3_ACCESS_KEY` and `FLOW_MEDIA_S3_SECRET_KEY`). |
+
+### Copying Sharkfin attachments
+
+Flow downloads a Sharkfin attachment with its own Sharkfin identity, which may read more than the caller. So before
+each copy, onto a work item or a gate card, it asks Sharkfin whether the caller may read the attachment
+(`POST /api/v1/attachments/{id}/check-access`), naming them by the issuer and subject of their verified sign-in token.
+The capability for the work item is checked as well, on its own.
+
+- `403`, always with the same text: the caller may not read it, it doesn't exist or it was removed.
+- `403` for callers without a sign-in token of the main issuer: API keys, client certificates (so most agents) and
+  [outside accounts](#sign-in-issuers-and-names). They upload the file instead.
+- `503`: Sharkfin gave no clear answer. Nothing was copied; try again.
+- Rules act for no person, so they [can't copy Sharkfin attachments](docs/rules.md#sharkfin-attachments).
+
+This needs a Sharkfin with that route, and the capability `sharkfin:attachments:check_access` granted by name to Flow's
+Sharkfin identity, which must be a service. Without them every copy is refused with `503`.
 
 ## Closing without publishing
 
@@ -2431,7 +2448,14 @@ roles. Guards see the caller's groups as `actor.groups`.
 Hive's principal directory (`GET /v1/directory/principals`, cached for 30s and
 revalidated with its ETag). While a policy is active, the caller needs `agent:read`
 on at least one project; others get 403, and the assignee picker of Flow's UI then
-offers no directory:
+offers no directory. Callers with `agent:read` on every project (`"*"`), and super
+admins, get the whole directory. Everyone else gets only themselves and the people
+and agents who share a team with them now; `teams` then lists only the shared
+teams, and `team_id` is empty unless it is one of them. Hive's team directory
+(`GET /v1/directory/teams`) is asked on every such request; if it can't be read, the
+caller sees only themselves. `kind` and `q` search only what the caller may see.
+The answer has an `ETag` for `If-None-Match`, which is never the same for two
+callers. The answer is
 `{"principals": [{"kind", "principal", "username", "display_name", "teams",
 "team_id", "is_lead", "enabled"}], "available": true}`. An agent is `enabled`
 only while Hive gives its `agent_access_state` as `AGENT_ACCESS_STATE_ACTIVE`;
@@ -3216,9 +3240,8 @@ A rule for `*` also reaches outside testers. `flow policy check`, the log and th
 name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-policy.hujson) is a starting point for
 testers, with [tests](docs/examples/tester-policy-tests.hujson) that they get nothing outside the feedback project.
 
-Callers signed in by an additional OIDC issuer cannot make Flow copy a Sharkfin attachment (403), because Flow would
-read it with its own Sharkfin identity. They can upload files. Nor can their items make a rule's gate card copy one: see
-[docs/rules.md](docs/rules.md#sharkfin-attachments-and-outside-accounts).
+Callers signed in by an additional OIDC issuer cannot make Flow [copy a Sharkfin attachment](#copying-sharkfin-attachments)
+(403), whatever they may read in Sharkfin. They can upload files.
 They cannot create or change schedules or create wakes either (403), whatever the policy grants. They can still list and
 delete schedules they already have. A step's `timed_wake` works for their items as for any other, since the template
 decides it.

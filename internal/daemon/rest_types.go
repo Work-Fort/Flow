@@ -746,7 +746,7 @@ type CreateGateCardInput struct {
 		AllowOther        *bool                `json:"allow_other,omitempty" doc:"Allow a free-text answer, applied as other_action with the text as comment"`
 		OtherAction       string               `json:"other_action,omitempty" doc:"What a free-text answer does: approve, reject or empty (ignored)"`
 		For               []string             `json:"for,omitempty" doc:"Only these handles' answers count"`
-		AttachmentIDs     []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question; Flow uploads copies it owns. The first video of attachment_ids, then item_attachment_ids, plays inside the card"`
+		AttachmentIDs     []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question, which the signed-in person must be able to read in Sharkfin (403 otherwise, also for API keys and client certificates); Flow uploads copies it owns. The first video of attachment_ids, then item_attachment_ids, plays inside the card"`
 		ItemAttachmentIDs []string             `json:"item_attachment_ids,omitempty" doc:"Attachments of this work item shown with the question, or latest_video for its newest video; at most 10 together with attachment_ids"`
 	}
 }

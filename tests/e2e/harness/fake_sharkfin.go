@@ -150,6 +150,11 @@ type FakeSharkfin struct {
 	resolvedCards map[string]bool
 	// seeded are attachments of other identities, by ID.
 	seeded map[string]SharkfinUpload
+	// readers are who may read an attachment: {ID, issuer, subject}.
+	readers map[[3]string]bool
+	// accessDown makes check-access answer 503.
+	accessDown bool
+	downloads  []string
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
 	MaxUploadBytes int64
 	refuseMedia    bool
@@ -212,6 +217,38 @@ func (s *FakeSharkfin) SeedAttachment(id, filename, contentType string, body []b
 		s.seeded = map[string]SharkfinUpload{}
 	}
 	s.seeded[id] = SharkfinUpload{ID: id, Filename: filename, ContentType: contentType, Body: body}
+}
+
+// AllowAttachment lets the person with these token claims read an attachment.
+// Nobody may without it.
+func (s *FakeSharkfin) AllowAttachment(id, issuer, subject string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readers == nil {
+		s.readers = map[[3]string]bool{}
+	}
+	s.readers[[3]string{id, issuer, subject}] = true
+}
+
+// RemoveAttachment removes an attachment's bytes, as Sharkfin's moderators do.
+func (s *FakeSharkfin) RemoveAttachment(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.seeded, id)
+}
+
+// SetAccessDown makes access checks fail, or work again.
+func (s *FakeSharkfin) SetAccessDown(down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accessDown = down
+}
+
+// Downloads returns the IDs of the attachments Flow asked download URLs for.
+func (s *FakeSharkfin) Downloads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.downloads...)
 }
 
 // Registered reports whether Flow's startup register call was made.
@@ -503,6 +540,33 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 		s.resolve(w, r, "", "", r.PathValue("id"))
 	})
 
+	mux.HandleFunc("POST /api/v1/attachments/{id}/check-access", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Issuer  string `json:"issuer"`
+			Subject string `json:"subject"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil || in.Issuer == "" || in.Subject == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		_, exists := attachment(r.PathValue("id"))
+		s.mu.Lock()
+		allowed, down := exists && s.readers[[3]string{r.PathValue("id"), in.Issuer, in.Subject}], s.accessDown
+		s.mu.Unlock()
+		if down {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		out := map[string]any{}
+		if allowed {
+			out["allowed"] = true
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, out)
+	})
+
 	mux.HandleFunc("POST /api/v1/attachments/urls", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			IDs         []string `json:"ids"`
@@ -514,6 +578,9 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			return
 		}
 		urls := map[string]any{}
+		s.mu.Lock()
+		s.downloads = append(s.downloads, in.IDs...)
+		s.mu.Unlock()
 		for _, id := range in.IDs {
 			if _, ok := attachment(id); ok {
 				urls[id] = map[string]string{

@@ -1123,15 +1123,9 @@ func (s *Service) ruleGateCard(ctx context.Context, inst *domain.WorkflowInstanc
 			TransitionID: render(o.Transition), AttachmentID: render(o.AttachmentID),
 		})
 	}
-	chatIDs := slices.Clone(g.AttachmentIDs)
-	for _, o := range g.Options {
-		chatIDs = append(chatIDs, o.AttachmentID)
-	}
-	if outside, err := s.usesOutsideText(ctx, inst, st, chatIDs); err != nil {
-		return "whether outside accounts wrote the item could not be read", ruleRetry(err), err
-	} else if outside {
-		return "couldn't post a gate card for " + w.ID + ": " + outsideAttachmentRefused, false,
-			fmt.Errorf("%w: %s", domain.ErrPermissionDenied, outsideAttachmentRefused)
+	if len(req.AttachmentIDs) > 0 || slices.ContainsFunc(req.Options, func(o domain.GateCardOption) bool { return o.AttachmentID != "" }) {
+		return "couldn't post a gate card for " + w.ID + ": " + ruleAttachmentRefused, false,
+			fmt.Errorf("%w: %s", domain.ErrPermissionDenied, ruleAttachmentRefused)
 	}
 	card, err := s.CreateGateCard(ctx, req)
 	if err != nil {

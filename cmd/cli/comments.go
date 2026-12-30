@@ -189,7 +189,7 @@ func newItemsAttachCmd(opts *cliOptions) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&sharkfinID, "sharkfin", "", "Copy this Sharkfin attachment instead of uploading a file")
+	cmd.Flags().StringVar(&sharkfinID, "sharkfin", "", "Copy this Sharkfin attachment, which you may read, instead of uploading a file. Needs a sign-in token, not an API key")
 	cmd.Flags().StringVar(&contentType, "content-type", "", "Media type of the file (default: from its extension or content)")
 	return cmd
 }

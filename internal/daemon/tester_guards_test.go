@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -117,53 +118,136 @@ func headerIdentity(next http.Handler) http.Handler {
 	})
 }
 
-func TestExternalCallersCannotCopySharkfinAttachments(t *testing.T) {
-	e := newMediaEnv(t) // seeds the store
-	fs, err := media.NewFSStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+// Flow copies a Sharkfin attachment only for a person who may read it there and
+// may write to the item. Neither replaces the other.
+func TestSharkfinAttachmentCopies(t *testing.T) {
+	const iss, otherIss = "https://id.example.com", "https://testers.example.org"
+	person := func(issuer, sub, username string) flowauth.Identity {
+		return flowauth.Identity{Issuer: issuer, Subject: sub, Username: username, AuthMethod: "oidc"}
 	}
-	signer, err := media.NewSigner([]byte("secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux, _, _, _, _, err := buildMux(ServerConfig{
-		Evaluators: evaluators.New(),
-		Store:      e.store, Health: NewHealthService(),
-		Policy:   mustPolicy(t, `{"flow": [{"project": "*", "principals": ["x-tester", "dev"], "capabilities": ["work_item:write", "work_item:read"]}]}`),
-		Sharkfin: sharkfininfra.New(newTestServer(t, e.sf), "sfk_test"),
-		Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := headerIdentity(mux)
-	post := func(user, path, contentType, body string) (int, string) {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		r.Header.Set("X-User", user)
-		r.Header.Set("Content-Type", contentType)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w.Code, w.Body.String()
-	}
+	tester := person(otherIss, "tester:100", "x-tester")
+	tester.External = true
+	collider := person(otherIss, "tester:100", "dana")
+	collider.External = true
+	key := flowauth.Identity{Subject: "100", Username: "dana", AuthMethod: "key"}
+	cert := flowauth.Identity{Subject: "dana", Username: "dana", AuthMethod: "mtls"}
+	dana, eve, reader := person(iss, "100", "dana"), person(iss, "200", "eve"), person(iss, "300", "reader")
+
 	const attach, card = "/v1/items/wi_m/attachments", "/v1/items/wi_m/gate-card"
+	copies := map[string]string{
+		attach: `{"sharkfin_attachment_id":"%s"}`,
+		card:   `{"attachment_ids":["%s"]}`,
+	}
+	const option = `{"options":[{"label":"A","action":"approve","attachment_id":"%s"}]}`
 	for _, c := range []struct {
-		user, path, contentType, body string
-		want                          int
+		name  string
+		who   flowauth.Identity
+		id    string
+		down  bool
+		want  int
+		asked string // whom Flow asked about; empty when it must not ask
 	}{
-		{"x-tester", attach, "application/json", `{"sharkfin_attachment_id":"att_sf"}`, http.StatusForbidden},
-		{"x-tester", card, "application/json", `{"attachment_ids":["att_sf"]}`, http.StatusForbidden},
-		{"x-tester", card, "application/json", `{"options":[{"label":"A","action":"approve","attachment_id":"att_sf"}]}`, http.StatusForbidden},
-		{"x-tester", attach + "?filename=a.txt", "text/plain", "mine", http.StatusCreated},
-		{"dev", attach, "application/json", `{"sharkfin_attachment_id":"att_sf"}`, http.StatusCreated},
+		{"may read and write", dana, "att_sf", false, http.StatusCreated, iss + " 100"},
+		{"may write, not read", eve, "att_sf", false, http.StatusForbidden, iss + " 200"},
+		{"may read, not write", reader, "att_sf", false, http.StatusForbidden, ""},
+		{"unknown attachment", dana, "att_gone", false, http.StatusForbidden, iss + " 100"},
+		{"check unavailable", dana, "att_sf", true, http.StatusServiceUnavailable, iss + " 100"},
+		{"tester", tester, "att_sf", false, http.StatusForbidden, ""},
+		{"tester with an internal username", collider, "att_sf", false, http.StatusForbidden, ""},
+		{"API key", key, "att_sf", false, http.StatusForbidden, ""},
+		{"client certificate", cert, "att_sf", false, http.StatusForbidden, ""},
 	} {
-		if code, body := post(c.user, c.path, c.contentType, c.body); code != c.want {
-			t.Errorf("%s POST %s %s = %d %s, want %d", c.user, c.path, c.body, code, body, c.want)
+		for path, body := range map[string]string{attach: copies[attach], card: copies[card], card + "?option": option} {
+			t.Run(c.name+path, func(t *testing.T) {
+				e := newMediaEnv(t) // seeds the store
+				// The tester could read it: Flow refuses testers regardless.
+				e.sf.readers = []string{iss + " 100", iss + " 300", otherIss + " 100", otherIss + " tester:100"}
+				e.sf.checkDown = c.down
+				fs, err := media.NewFSStore(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer, err := media.NewSigner([]byte("secret"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				mux, _, _, _, _, err := buildMux(ServerConfig{
+					Evaluators: evaluators.New(),
+					Store:      e.store, Health: NewHealthService(),
+					Policy: mustPolicy(t, `{"flow": [
+						{"project": "*", "principals": ["x-tester", "tester:100", "dana", "eve"], "capabilities": ["work_item:write", "work_item:read"]},
+						{"project": "*", "principals": ["reader"], "capabilities": ["work_item:read"]}]}`),
+					Sharkfin: sharkfininfra.New(newTestServer(t, e.sf), "sfk_test"),
+					Media:    workflow.MediaConfig{Store: fs, Signer: signer, MaxUploadBytes: 1 << 20},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				post := func(path, contentType, body string) *httptest.ResponseRecorder {
+					r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+					r.Header.Set("Content-Type", contentType)
+					w := httptest.NewRecorder()
+					mux.ServeHTTP(w, r.WithContext(flowauth.ContextWithIdentity(r.Context(), c.who)))
+					return w
+				}
+				w := post(strings.TrimSuffix(path, "?option"), "application/json", fmt.Sprintf(body, c.id))
+				if w.Code != c.want {
+					t.Fatalf("status = %d %s, want %d", w.Code, w.Body, c.want)
+				}
+				e.sf.mu.Lock()
+				checks, downloaded := slices.Compact(slices.Clone(e.sf.checks)), e.sf.downloaded
+				e.sf.mu.Unlock()
+				if c.asked == "" && len(checks) != 0 || c.asked != "" && !slices.Equal(checks, []string{c.asked}) {
+					t.Errorf("asked about %v, want %q", checks, c.asked)
+				}
+				atts, err := e.store.ListWorkItemAttachments(t.Context(), "wi_m")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.want == http.StatusCreated {
+					if downloaded != 1 || path == attach && (len(atts) != 1 || atts[0].SharkfinAttachmentID != "att_sf" || atts[0].CreatedBy != "dana") {
+						t.Fatalf("%d downloads, attachments = %+v", downloaded, atts)
+					}
+					return
+				}
+				if downloaded != 0 || len(atts) != 0 {
+					t.Fatalf("%d downloads, attachments = %+v", downloaded, atts)
+				}
+				if strings.Contains(w.Body.String(), "frame.png") || strings.Contains(w.Body.String(), "hidden") {
+					t.Errorf("answer tells about the attachment: %s", w.Body)
+				}
+				// Uploading a file of one's own takes only the item's capability.
+				if c.who.Username != "reader" {
+					if w := post(attach+"?filename=a.txt", "text/plain", "mine"); w.Code != http.StatusCreated {
+						t.Errorf("upload = %d %s", w.Code, w.Body)
+					}
+				}
+			})
 		}
 	}
-	atts, err := e.store.ListWorkItemAttachments(context.Background(), "wi_m")
-	if err != nil || len(atts) != 2 {
-		t.Fatalf("attachments = %+v, %v", atts, err)
+}
+
+func TestTokenPerson(t *testing.T) {
+	id := flowauth.Identity{Issuer: "https://id.example.com/", Subject: " 1|a ", Username: "dana", AuthMethod: "oidc"}
+	with := func(change func(*flowauth.Identity)) context.Context {
+		c := id
+		change(&c)
+		return flowauth.ContextWithIdentity(context.Background(), c)
+	}
+	if got := tokenPerson(with(func(*flowauth.Identity) {})); got != (domain.TokenPerson{Issuer: id.Issuer, Subject: id.Subject}) {
+		t.Errorf("person = %+v, want the exact claims", got)
+	}
+	for name, ctx := range map[string]context.Context{
+		"nobody":          context.Background(),
+		"key":             with(func(i *flowauth.Identity) { i.AuthMethod = "key" }),
+		"certificate":     with(func(i *flowauth.Identity) { i.AuthMethod = "mtls" }),
+		"outside account": with(func(i *flowauth.Identity) { i.External = true }),
+		"refs only":       with(func(i *flowauth.Identity) { i.RestrictedScope = flowauth.RestrictedScopeRefs }),
+		"agents' issuer":  with(func(i *flowauth.Identity) { i.Issuer = flowauth.AgentIssuer }),
+	} {
+		if got := tokenPerson(ctx); got != (domain.TokenPerson{}) {
+			t.Errorf("%s: person = %+v", name, got)
+		}
 	}
 }
 

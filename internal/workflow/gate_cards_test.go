@@ -27,6 +27,25 @@ type gateChat struct {
 	downloads []string
 	uploads   []string // "<channel>:<filename>:<content>"
 	askErr    error
+	// canRead answers for testPerson; nil allows everything.
+	canRead func(id string) (bool, error)
+	checks  []string // attachment IDs asked about
+}
+
+// testPerson is the one person whom gateChat knows.
+var testPerson = domain.TokenPerson{Issuer: "https://id.example.com", Subject: "1001"}
+
+func (c *gateChat) CanReadAttachment(_ context.Context, p domain.TokenPerson, id string) (bool, error) {
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	c.checks = append(c.checks, id)
+	if p != testPerson {
+		return false, nil
+	}
+	if c.canRead == nil {
+		return true, nil
+	}
+	return c.canRead(id)
 }
 
 func (c *gateChat) AskQuestion(_ context.Context, q domain.ChatQuestion) (int64, int64, error) {
@@ -284,7 +303,7 @@ func TestCreateGateCard(t *testing.T) {
 			{Label: "Schedule", Action: domain.GateCardApprove, TransitionID: "tr_schedule"},
 			{ID: "X", Label: "Rework", Action: domain.GateCardReject},
 		},
-		AttachmentIDs: []string{"att_poster_stream"},
+		AttachmentIDs: []string{"att_poster_stream"}, Person: testPerson,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +336,8 @@ func TestCreateGateCard(t *testing.T) {
 		"no label":               {WorkItemID: w.ID, Options: []domain.GateCardOption{{Action: "approve"}}},
 		"same id":                {WorkItemID: w.ID, Options: []domain.GateCardOption{{ID: "A", Label: "a", Action: "approve"}, {ID: "A", Label: "b", Action: "reject"}}},
 		"bad other":              {WorkItemID: w.ID, OtherAction: "merge"},
-		"unreadable attachment":  {WorkItemID: w.ID, AttachmentIDs: []string{"att_missing"}},
+		"unreadable attachment":  {WorkItemID: w.ID, AttachmentIDs: []string{"att_missing"}, Person: testPerson},
+		"empty attachment":       {WorkItemID: w.ID, AttachmentIDs: []string{" "}, Person: testPerson},
 	} {
 		if _, err := f.svc.CreateGateCard(ctx, req); !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", name, err)
@@ -535,7 +555,7 @@ func TestRules_GateCardAction(t *testing.T) {
 		Do: []domain.RuleAction{{GateCard: &domain.RuleGateCard{
 			Question:      "Publish {{item.title}}?",
 			For:           []string{"{{item.fields.reviewer}}"},
-			AttachmentIDs: []string{"{{item.fields.previews}}", "{{item.fields.unset}}"},
+			AttachmentIDs: []string{"{{item.fields.unset}}"},
 			AllowOther:    &allow,
 			Options: []domain.RuleGateCardOption{
 				{Label: "Publish now", Action: "approve", Transition: "publish"},
@@ -543,7 +563,7 @@ func TestRules_GateCardAction(t *testing.T) {
 			},
 		}}},
 	})
-	w := f.item(t, "wi_1", `{"reviewer":"kaz","previews":"att_a, att_b"}`)
+	w := f.item(t, "wi_1", `{"reviewer":"kaz"}`)
 	cards, err := f.svc.ListGateCards(ctx, w.ID)
 	if err != nil || len(cards) != 1 {
 		t.Fatalf("cards = %+v, %v", cards, err)
@@ -552,9 +572,6 @@ func TestRules_GateCardAction(t *testing.T) {
 	if c.Question != "Publish Episode wi_1?" || !slices.Equal(c.AllowedResponders, []string{"kaz"}) || c.AllowOther ||
 		len(c.Options) != 2 || c.Options[0].TransitionID != "tr_publish" || c.Channel != "show" {
 		t.Fatalf("card = %+v", c)
-	}
-	if !slices.Equal(f.chat.downloads, []string{"att_a", "att_b"}) || !slices.Equal(f.chat.questions[0].AttachmentIDs, []string{"att_flow_1", "att_flow_2"}) {
-		t.Fatalf("attachments: downloads %v, question %v", f.chat.downloads, f.chat.questions[0].AttachmentIDs)
 	}
 	evs := f.audits(t, domain.AuditEventGateCardPosted)
 	if len(evs) != 1 || evs[0].AgentID != "system:instance:show" {

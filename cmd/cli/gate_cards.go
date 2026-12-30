@@ -98,7 +98,7 @@ video. The first video plays inside the card.`,
 	cmd.Flags().StringArrayVar(&optionAttachments, "option-attachment", nil, "Attachment shown with an option, as OPTION_ID=att_... (repeatable)")
 	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: approve, reject or none")
 	cmd.Flags().StringArrayVar(&forHandles, "for", nil, "Only this handle's answers count (repeatable)")
-	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Sharkfin attachment shown with the question (repeatable); Flow posts a copy")
+	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Sharkfin attachment that you may read, shown with the question (repeatable); Flow posts a copy. Needs a sign-in token, not an API key")
 	cmd.Flags().StringArrayVar(&itemAttachments, "item-attachment", nil, "Attachment of the item itself shown with the question, or latest_video (repeatable)")
 	return cmd
 }

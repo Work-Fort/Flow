@@ -141,11 +141,12 @@ type RuleGateCard struct {
 	OtherAction string `json:"other_action,omitempty" yaml:"other_action,omitempty"`
 	// For are the only handles whose answers count; empty is anyone.
 	For []string `json:"for,omitempty" yaml:"for,omitempty"`
-	// AttachmentIDs are chat attachments to show; a value may render to
-	// several IDs separated by commas or spaces. Empty values are skipped.
+	// AttachmentIDs are chat attachments. A rule can't copy any, so a value
+	// that renders to an ID, here or in an option, fails the action. Empty
+	// values are skipped.
 	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
-	// ItemAttachmentIDs are attachments of the source item to show, rendered
-	// like AttachmentIDs; "latest_video" is the item's newest video.
+	// ItemAttachmentIDs are attachments of the source item to show; a value may
+	// render to several IDs separated by commas or spaces. "latest_video" is the item's newest video.
 	ItemAttachmentIDs []string `json:"item_attachment_ids,omitempty" yaml:"item_attachment_ids,omitempty"`
 }
 

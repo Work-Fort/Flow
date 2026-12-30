@@ -49,7 +49,7 @@ func TestCreateGateCard_Media(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.chat.uploads = nil
-			if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, AttachmentIDs: tc.chat, ItemAttachmentIDs: tc.item}); err != nil {
+			if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, AttachmentIDs: tc.chat, ItemAttachmentIDs: tc.item, Person: testPerson}); err != nil {
 				t.Fatal(err)
 			}
 			var names []string

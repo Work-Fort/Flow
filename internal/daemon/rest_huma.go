@@ -52,6 +52,8 @@ func mapDomainErr(err error) error {
 		return forbidden("not_project_lead", err)
 	case errors.Is(err, domain.ErrLeadUnknown):
 		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusServiceUnavailable, Title: http.StatusText(http.StatusServiceUnavailable), Detail: err.Error()}, Code: "project_lead_unknown"}
+	case errors.Is(err, domain.ErrAttachmentAccessUnknown):
+		return huma.NewError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, domain.ErrNeedsTypeTag):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
@@ -1619,7 +1621,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,
 			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For,
 			AttachmentIDs: input.Body.AttachmentIDs, ItemAttachmentIDs: input.Body.ItemAttachmentIDs,
-			Actor: resolveActorFromContext(ctx, ""),
+			Actor: resolveActorFromContext(ctx, ""), Person: tokenPerson(ctx),
 		}
 		for _, o := range input.Body.Options {
 			req.Options = append(req.Options, domain.GateCardOption(o))

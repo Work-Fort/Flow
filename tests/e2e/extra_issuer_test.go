@@ -230,7 +230,7 @@ func mintKey(t *testing.T, env *harness.Env, admin, principal string) string {
 
 // TestExtraIssuer_SharkfinAttachments: a tester who may write items cannot make
 // Flow copy a Sharkfin attachment, which Flow reads with its own identity, but
-// can upload a file.
+// can upload a file. An internal person can only copy what they may read.
 func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 	testers := harness.StartJWKSStub()
 	t.Cleanup(testers.Stop)
@@ -245,6 +245,15 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 	lead := harness.NewClient(env.Daemon.BaseURL(), env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"))
 	item := "/v1/items/" + submitToReview(t, lead, seedReviewGate(t, lead, "media", nil), nil)
 	env.Sharkfin.SeedAttachment("att_sf_still", "still.png", "image/png", []byte("png-bytes"))
+	env.Sharkfin.SeedAttachment("att_sf_dm", "secret-plan.png", "image/png", []byte("dm-bytes"))
+	env.Sharkfin.SeedAttachment("att_sf_removed", "removed.png", "image/png", []byte("old-bytes"))
+	for _, id := range []string{"att_sf_still", "att_sf_removed"} {
+		env.Sharkfin.AllowAttachment(id, env.JWKS.Issuer(), "sub-dana")
+	}
+	env.Sharkfin.RemoveAttachment("att_sf_removed")
+	// The DM's reader has dana's subject at the other issuer.
+	env.Sharkfin.AllowAttachment("att_sf_dm", testers.Issuer(), "sub-dana")
+	env.Sharkfin.AllowAttachment("att_sf_still", testers.Issuer(), "s2")
 
 	bob := testers.SignClaims(map[string]any{"sub": "s2", "aud": "flow-testers", "preferred_username": "bob"})
 	dana := env.JWKS.SignJWT("sub-dana", "dana", "Dana", "user")
@@ -267,13 +276,35 @@ func TestExtraIssuer_SharkfinAttachments(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Errorf("tester upload: %d %s", resp.StatusCode, raw)
 	}
+	danaKey := mintKey(t, env, env.JWKS.SignJWT("sub-lead", "lead", "Lead", "user"), "dana")
+	refuse := func(who, token, id string, want int) {
+		t.Helper()
+		for path, body := range map[string]map[string]any{
+			"/attachments": {"sharkfin_attachment_id": id},
+			"/gate-card":   {"attachment_ids": []string{id}},
+		} {
+			if raw := expectStatus(t, env, who, token, "POST", item+path, body, want); strings.Contains(string(raw), "secret-plan") {
+				t.Errorf("%s: POST %s tells the filename: %s", who, path, raw)
+			}
+		}
+	}
+	refuse("internal user, DM", dana, "att_sf_dm", http.StatusForbidden)
+	refuse("internal user, removed", dana, "att_sf_removed", http.StatusForbidden)
+	refuse("internal user, unknown", dana, "att_sf_none", http.StatusForbidden)
+	refuse("internal user's key", danaKey, "att_sf_still", http.StatusForbidden)
+	env.Sharkfin.SetAccessDown(true)
+	refuse("internal user, no answer", dana, "att_sf_still", http.StatusServiceUnavailable)
+	env.Sharkfin.SetAccessDown(false)
+	if d := env.Sharkfin.Downloads(); len(d) != 0 {
+		t.Errorf("refused copies were downloaded: %v", d)
+	}
 	expectStatus(t, env, "internal user", dana, "POST", item+"/attachments", copied, http.StatusCreated)
 	expectStatus(t, env, "internal user", dana, "POST", item+"/gate-card", map[string]any{"attachment_ids": []string{"att_sf_still"}}, http.StatusCreated)
 }
 
 // TestExtraIssuer_RuleAttachments: a rule's gate card never copies a Sharkfin
-// attachment named by a tester's item, also not after another rule copied the
-// ID into an instance that testers cannot write to.
+// attachment, whether a tester's item names it, another rule copied the ID into
+// an instance that testers cannot write to, or an internal person wrote it.
 func TestExtraIssuer_RuleAttachments(t *testing.T) {
 	testers := harness.StartJWKSStub()
 	t.Cleanup(testers.Stop)
@@ -322,7 +353,7 @@ func TestExtraIssuer_RuleAttachments(t *testing.T) {
 		t.Fatalf("create instance: %d %s %v", status, raw, err)
 	}
 	preview := map[string]any{"preview": "att_private"}
-	refusals := func() int { return strings.Count(env.Daemon.LogText(), "outside accounts can write") }
+	refusals := func() int { return strings.Count(env.Daemon.LogText(), "a rule can't copy Sharkfin attachments") }
 
 	submitToReview(t, bob, feedback.ID, preview)
 	eventually(t, "refused card for the tester's item", func() bool { return refusals() > 0 })
@@ -353,11 +384,13 @@ func TestExtraIssuer_RuleAttachments(t *testing.T) {
 		t.Fatalf("questions = %+v, uploads = %+v", qs, ups)
 	}
 
-	// Internal items keep working where testers cannot write.
+	// Whoever moves an internal item did not choose the ID either.
+	env.Sharkfin.AllowAttachment("att_private", env.JWKS.Issuer(), "sub-lead")
+	before = refusals()
 	submitToReview(t, lead, core, preview)
-	eventually(t, "card for the internal item", func() bool { return len(env.Sharkfin.Questions()) == 1 })
-	if ups := env.Sharkfin.Uploads(); len(ups) != 1 || string(ups[0].Body) != "secret" {
-		t.Fatalf("uploads = %+v", ups)
+	eventually(t, "refused card for the internal item", func() bool { return refusals() > before })
+	if qs, down := env.Sharkfin.Questions(), env.Sharkfin.Downloads(); len(qs) != 0 || len(down) != 0 {
+		t.Fatalf("questions = %+v, downloads = %v", qs, down)
 	}
 }
 
