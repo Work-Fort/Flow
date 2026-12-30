@@ -204,4 +204,11 @@ func TestWorker_CredentialFolderRefused(t *testing.T) {
 	if _, err := nodeDriver(a, c).SpawnWorker(context.Background(), spec); !errors.Is(err, domain.ErrCredentialShareRefused) {
 		t.Errorf("no node: %v", err)
 	}
+	// A full node may have the folder, so the account is not at fault yet.
+	b = newStatefulNexus(t, "flow-state", "flow-secrets")
+	b.refuseVM = "vm count quota exceeded (2 > 1)"
+	var full *domain.WorkerCapacityError
+	if _, err := nodeDriver(a, b).SpawnWorker(context.Background(), spec); !errors.As(err, &full) || len(full.Nodes) != 1 || full.Nodes[0] != b.srv.URL {
+		t.Errorf("full node: %v, want to wait for it", err)
+	}
 }

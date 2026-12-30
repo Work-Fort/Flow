@@ -217,7 +217,7 @@ func (s *Service) hasWorker(ctx context.Context, cfg runtimeInstanceConfig, item
 	if s.workers.inspector == nil {
 		return h.up, nil
 	}
-	st, err := s.workers.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
+	st, err := s.workers.inspector.InspectWorker(ctx, item.ID, s.workerNode(ctx, item, cfg, h))
 	switch {
 	case err == nil:
 		return !domain.WorkerStateDead(st.State), nil

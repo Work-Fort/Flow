@@ -100,6 +100,9 @@ func (s *Service) addPendingRun(ctx context.Context, spec domain.WorkerSpec, run
 		ID: spec.RunID, WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID, ProjectID: spec.ProjectID, TeamID: spec.TeamID,
 		SpawnedAt: time.Now().UTC(), Model: workerModel(spec), WorkerRunEnd: domain.WorkerRunEnd{Outcome: domain.WorkerRunPending},
 	}
+	if spec.KeepWorkspace {
+		r.NodeURL = normalizeNode(spec.WorkspaceNode) // it starts nowhere else
+	}
 	if err := s.store.AddWorkerRun(context.WithoutCancel(ctx), r); err != nil {
 		return spec, fmt.Errorf("store the worker's run: %w: %w", err, domain.ErrRuntimeUnavailable)
 	}
@@ -121,7 +124,7 @@ func (s *Service) spawnedRun(ctx context.Context, spec domain.WorkerSpec, h doma
 	}
 	return &domain.WorkerRun{
 		ID: cmp.Or(spec.RunID, newWorkerRunID()), WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID,
-		ProjectID: spec.ProjectID, TeamID: spec.TeamID, VMID: h.VMID, Model: workerModel(spec),
+		ProjectID: spec.ProjectID, TeamID: spec.TeamID, VMID: h.VMID, NodeURL: normalizeNode(h.Node), Model: workerModel(spec),
 	}, false
 }
 

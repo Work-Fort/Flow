@@ -194,8 +194,8 @@ func (s *Service) PollAwaitedVMStops(ctx context.Context, now time.Time) {
 func (s *Service) vmStopped(ctx context.Context, a domain.HoldAttempt) (bool, error) {
 	itemID := strings.TrimPrefix(a.TargetID, "wkr_")
 	node := ""
-	if _, _, _, cfg, ok, err := s.itemWorkerContext(ctx, itemID); err == nil && ok {
-		node = cfg.NodeURL
+	if item, _, _, cfg, _, err := s.itemWorkerContext(ctx, itemID); err == nil {
+		node = s.workerNode(ctx, item, cfg, nil)
 	}
 	st, err := s.workers.inspector.InspectWorker(ctx, itemID, node)
 	switch {
