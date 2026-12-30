@@ -333,6 +333,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if err := ov.peer.checkBranch(repo, branch); err != nil {
 			return err
 		}
+		if err := ov.peer.checkUpstream(upstreamBranch); err != nil {
+			return err
+		}
 		if err := s.checkBranchPush(ctx, inst, item, upstreamBranch, ov.caller); err != nil {
 			return err
 		}
