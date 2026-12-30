@@ -1,6 +1,6 @@
 {
   "name": "@workfort/flow-ui",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -14,8 +14,8 @@
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
     "@solidjs/web": "^2.0.5",
-    "@voidable/theme": "0.79.0",
-    "@voidable/ui": "0.79.0",
+    "@voidable/theme": "0.82.1",
+    "@voidable/ui": "0.82.1",
     "@workfort/proto": "0.161.0",
     "solid-js": "^2.0.5"
   },
