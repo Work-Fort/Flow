@@ -167,7 +167,7 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 		return false // with auto_start true, autoStartCheck starts it when it is its turn
 	}
 	tr := startTransition(tmpl, first, autoStartWorkerSteps(u.cfg))
-	if tr == nil {
+	if tr == nil || s.fromPeer(ctx, item.ID) {
 		return false
 	}
 	ready, err := s.readyItems(ctx, tmpl, u.inst)

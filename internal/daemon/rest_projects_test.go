@@ -26,6 +26,7 @@ type minimalFakeStore struct {
 	domain.ProvisionedStore
 	domain.PushStore // unused
 	domain.PublicationStore
+	domain.PeerIntakeStore // unused
 	domain.CeremonyStore
 	domain.PendingWakeStore // unused
 	domain.UserPreferenceStore

@@ -19,6 +19,7 @@ type fakeStore struct {
 	domain.ProvisionedStore
 	domain.PushStore // unused
 	domain.PublicationStore
+	domain.PeerIntakeStore
 	domain.CeremonyStore
 	domain.PendingWakeStore
 	domain.UserPreferenceStore

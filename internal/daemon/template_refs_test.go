@@ -28,7 +28,8 @@ import (
 // onBothStores runs a test on SQLite and on a Postgres database of its own.
 func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 	t.Run("sqlite", func(t *testing.T) {
-		s, err := sqlite.Open("")
+		// A file: a database in memory is gone once its connection is closed.
+		s, err := sqlite.Open(filepath.Join(t.TempDir(), "flow.db"))
 		if err != nil {
 			t.Fatal(err)
 		}

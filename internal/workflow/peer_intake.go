@@ -570,6 +570,17 @@ func (s *Service) withoutWorker(ctx context.Context, itemID string) bool {
 	return b != nil || err != nil
 }
 
+// fromPeer reports whether an item comes from an intake. Its text is another
+// fort's, so it never starts automatically: someone of this fort triages it and
+// moves it on. When that can't be told, it doesn't start now either.
+func (s *Service) fromPeer(ctx context.Context, itemID string) bool {
+	_, err := s.store.GetPeerIntakeByWorkItem(ctx, itemID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		log.Warn("not started: can't tell whether the item is from a peer", "work_item", itemID, "err", err)
+	}
+	return !errors.Is(err, domain.ErrNotFound)
+}
+
 // peerPin is the only thing that may be published for an item that is bound to a
 // peer's revision.
 type peerPin struct{ repo, branch, head string }

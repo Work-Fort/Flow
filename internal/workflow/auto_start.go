@@ -208,7 +208,7 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 		if _, held := s.workerHeld(ctx, w.ID); held {
 			continue // nothing starts while held; the item stays in its step
 		}
-		if s.withoutWorker(ctx, w.ID) {
+		if s.fromPeer(ctx, w.ID) {
 			continue
 		}
 		if person, ok := s.waitsForPerson(ctx, w); ok {
