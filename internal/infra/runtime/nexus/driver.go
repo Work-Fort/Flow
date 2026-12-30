@@ -287,10 +287,9 @@ func (d *Driver) StartAgentRuntime(ctx context.Context, agentID string, creds, w
 	if pinnedNode != "" {
 		candidates = []string{pinnedNode}
 	} else {
-		if len(d.nodeList()) == 0 {
+		if candidates = d.nodeList(); len(candidates) == 0 {
 			return domain.RuntimeHandle{}, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 		}
-		candidates = d.nodeList()
 	}
 
 	image := d.vmImage()
@@ -580,7 +579,8 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 	}
 	d.mu.Unlock()
 
-	if len(d.nodeList()) == 0 {
+	nodes := d.nodeList()
+	if len(nodes) == 0 {
 		return fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 	}
 
@@ -599,7 +599,7 @@ func (d *Driver) RefreshProjectMaster(ctx context.Context, projectID, _ string) 
 		driveID      string
 		lastErr      error
 	)
-	for _, node := range d.nodeList() {
+	for _, node := range nodes {
 		var resp nexusv1.Drive
 		if err := d.postJSONOn(ctx, node, "/v1/drives", body, &resp); err != nil {
 			if isPlacementSkip(err) {

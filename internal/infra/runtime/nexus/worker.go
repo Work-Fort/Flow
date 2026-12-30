@@ -51,10 +51,11 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("node_url %q is not a configured nexus endpoint: %w", pinned, domain.ErrValidation)
 	}
-	if len(d.nodeList()) == 0 {
+	nodes := d.nodeList()
+	if len(nodes) == 0 {
 		return nil, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 	}
-	return d.nodeList(), nil
+	return nodes, nil
 }
 
 // WorkerNodes implements domain.WorkerNodeLister.

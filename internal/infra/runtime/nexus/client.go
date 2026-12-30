@@ -247,8 +247,8 @@ func (d *Driver) deleteOn(ctx context.Context, nodeBase, path string) error {
 }
 
 func (d *Driver) primaryNode() string {
-	if len(d.nodeList()) > 0 {
-		return d.nodeList()[0]
+	if nodes := d.nodeList(); len(nodes) > 0 { // read once: the settings may change
+		return nodes[0]
 	}
 	return d.cfg.BaseURL
 }
