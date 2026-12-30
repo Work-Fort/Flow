@@ -14,6 +14,9 @@ const (
 	// WakeReasonMention: the agent was mentioned in chat. These wakes carry
 	// no prompt, so that the chat replay does not trigger the turn twice.
 	WakeReasonMention = "mention"
+	// WakeReasonChannelMessage: a person posted in a channel whose posts wake
+	// the agent, without mentioning it. The agent reads the post in chat.
+	WakeReasonChannelMessage = "channel_message"
 	// WakeReasonManual: someone woke the agent by hand.
 	WakeReasonManual = "manual"
 	// WakeReasonWork: work waits for the agent: an item was assigned to it, or

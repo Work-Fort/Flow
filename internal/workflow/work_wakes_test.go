@@ -160,3 +160,12 @@ func TestInstanceLeadWarning(t *testing.T) {
 		t.Errorf("warning with a lead = %q", w)
 	}
 }
+
+func TestRunsWorkers(t *testing.T) {
+	f := newWorkCheckFixture(t, `{"worker_identity":"app-dev","routing_agent":"app-router"}`, `{}`)
+	for agent, want := range map[string]bool{"app-dev": true, "App-Dev": true, "app-router": true, "app-lead": false} {
+		if got, err := f.svc.RunsWorkers(t.Context(), agent); err != nil || got != want {
+			t.Errorf("%s: %v, %v, want %v", agent, got, err, want)
+		}
+	}
+}

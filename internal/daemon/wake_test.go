@@ -28,7 +28,7 @@ func TestNewWakeController(t *testing.T) {
 		{"configured waker", ServerConfig{AgentWaker: stubWaker{}}, chat, true},
 	}
 	for _, tc := range cases {
-		ctrl, err := newWakeController(tc.cfg, tc.chat)
+		ctrl, err := newWakeController(tc.cfg, nil, tc.chat)
 		if err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}

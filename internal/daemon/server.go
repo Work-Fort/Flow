@@ -427,7 +427,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
-	mentions, err := newWakeController(cfg, chat)
+	mentions, err := newWakeController(cfg, svc, chat)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}

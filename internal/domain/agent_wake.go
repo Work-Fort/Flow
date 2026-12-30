@@ -6,10 +6,18 @@ import (
 	"time"
 )
 
-// OfflineMentionEvent is Sharkfin's offline_mention wake event (Sharkfin
-// v0.94.0, GET /api/v1/wake/events): someone mentioned a target that has no
-// live connection.
-type OfflineMentionEvent struct {
+// Names of the wake events Flow acts on.
+const (
+	// WakeEventMention: someone mentioned the target.
+	WakeEventMention = "offline_mention"
+	// WakeEventChannelMessage: a person posted, without mentioning the target,
+	// in a channel whose posts are to wake it.
+	WakeEventChannelMessage = "offline_channel_message"
+)
+
+// WakeEvent is an event of Sharkfin's wake stream (GET /api/v1/wake/events)
+// about a message that is to wake a target without a live connection.
+type WakeEvent struct {
 	Event          string    `json:"event"`
 	Target         string    `json:"target"`
 	TargetID       string    `json:"target_id,omitempty"`

@@ -1476,9 +1476,15 @@ in local mode) to start it, once for the wakes waiting; the agent's runner then 
 capacity and errors are tried again with backoff while a wake waits; `not_wakeable` and `disabled` are not.
 The `wake_controller` [runtime setting](#runtime-settings) turns this on and off, and a negative `--schedule-tick-interval` turns off the retries.
 
-**Refused wakes.** Flow stores a wake (from a mention or for waiting work) that found no capacity or failed, and tries
-it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or `--wake-max-age`
-(default `2h`) has passed since it was last asked for.
+**Messages in Sharkfin.** While an agent is offline, Flow starts it when someone mentions it, and also when a person
+posts, without a mention, in a channel that it opted into in Sharkfin (`sharkfin wake-channel`, or `Wake agents` in the
+channel's header). Flow has no setting of its own for this. One message starts an agent at most once. Posts of agents
+don't start it, and such a post never starts a worker, that is an identity in any instance's `worker_identity` or
+`routing_agent`. Flow passes no text on: the agent reads the message from Sharkfin.
+
+**Refused wakes.** Flow stores a wake (from a message in Sharkfin or for waiting work) that found no capacity or
+failed, and tries it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or
+`--wake-max-age` (default `2h`) has passed since it was last asked for.
 
 - **No capacity:** agents go before workers. While such a wake waits, no queued or new worker starts on any node (Hive
   does not say where an agent runs), and Flow tries the wake whenever a worker ends and before each pass of the worker
@@ -1486,10 +1492,10 @@ it again by itself, also after a restart, until the agent starts, is held or can
   again and Flow keeps trying the wakes. Agents refused after that hold no workers back until those wakes are settled.
   `flow items worker inspect` says `waiting for agent wake of <agent>`.
 - **Other failures** are tried again with backoff and hold nobody back.
-- **No longer needed:** a wake that no mention asked for is dropped once the agent has no unacknowledged wake left or is
+- **No longer needed:** a wake that no message asked for is dropped once the agent has no unacknowledged wake left or is
   switched off in Hive.
-- **In chat:** the mention gets ⏳, and its channel one notice when the wake is first refused and one when the wait
-  ends; also one when workers start again. Notices about a wake that no mention asked for go to the default notify
+- **In chat:** the message gets ⏳, and its channel one notice when the wake is first refused and one when the wait
+  ends; also one when workers start again. Notices about a wake that no message asked for go to the default notify
   channel, if there is one, and only when workers start again or Flow gives up. A notice that cannot be posted is
   logged as a warning.
 - **Monitoring:** `flow_pending_agent_wakes` in `/metrics` and `metadata.pending_agent_wakes` in `/ui/health`.
@@ -2585,7 +2591,8 @@ old and new values.
   `on: allot.pool_reset` still fire.
 - **Wake controller off:** Flow starts no agents by itself, for mentions, schedules, waiting work or retries. Wakes are
   still queued, delivered to connected agents, acknowledged and expired. Switched on again, Flow starts each agent that
-  still has a valid wake waiting, once. Mentions in Sharkfin made while it was off are not replayed.
+  still has a valid wake waiting, once. Mentions and posts in Sharkfin made while it was off are
+  not replayed.
 
 **Rights.** Reading takes `settings:read`, changing takes `settings:read` and `settings:write`. Only a rule for all
 projects (`"project": "*"`, without `instances`) can give them, by name or with `*`. Bootstrap admins, services,

@@ -159,14 +159,30 @@ type FakeSharkfin struct {
 	MaxUploadBytes int64
 	refuseMedia    bool
 	reactions      []string
-	wakeEvents     chan string // JSON of offline_mention events
+	wakeEvents     chan string // frames of the wake stream
 }
 
 // Mention sends the wake event of a message in channel that mentions the
 // offline agent target. It waits in a queue until Flow follows the stream.
 func (s *FakeSharkfin) Mention(target, channel string, seq int) {
-	b, _ := json.Marshal(map[string]any{"event": "offline_mention", "target": target, "target_type": "agent", "from": "kaz", "channel": channel, "seq": seq, "message_id": seq})
-	s.wakeEvents <- string(b)
+	s.MentionID(target, "", channel, seq)
+}
+
+// MentionID is Mention with the target's stable identity ID.
+func (s *FakeSharkfin) MentionID(target, targetID, channel string, seq int) {
+	b, _ := json.Marshal(map[string]any{"event": "offline_mention", "target": target, "target_id": targetID, "target_type": "agent", "from": "kaz", "channel": channel, "seq": seq, "message_id": seq})
+	s.wakeEvents <- "event: offline_mention\ndata: " + string(b) + "\n\n"
+}
+
+// ChannelMessage sends the wake event of a post in channel that mentions nobody
+// but is to wake the offline agent target. fromType is the sender's type.
+func (s *FakeSharkfin) ChannelMessage(target, channel string, seq int, fromType string) {
+	b, _ := json.Marshal(map[string]any{
+		"event": "offline_channel_message", "target": target, "target_id": "id-" + target, "target_type": "agent",
+		"from": "kaz", "from_type": fromType, "channel": channel, "channel_uuid": "uuid-" + channel, "channel_type": "channel",
+		"seq": seq, "message_id": seq, "sent_at": "2026-12-30T09:05:00Z",
+	})
+	s.wakeEvents <- "event: offline_channel_message\ndata: " + string(b) + "\n\n"
 }
 
 // Reactions returns the reactions added so far, as "channel#seq emoji".
@@ -317,8 +333,8 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			select {
 			case <-r.Context().Done():
 				return
-			case data := <-s.wakeEvents:
-				_, _ = io.WriteString(w, "event: offline_mention\ndata: "+data+"\n\n")
+			case frame := <-s.wakeEvents:
+				_, _ = io.WriteString(w, frame)
 				w.(http.Flusher).Flush()
 			}
 		}

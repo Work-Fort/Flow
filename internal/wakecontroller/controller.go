@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package wakecontroller wakes persistent agents when someone mentions them
-// while they are offline. It follows Sharkfin's wake event stream and asks an
-// AgentWaker (Hive in cluster mode, the local container engine in local mode)
-// to start the mentioned agent.
+// while they are offline, or when a person posts in a channel whose posts are to
+// wake them. It follows Sharkfin's wake event stream and asks an AgentWaker (Hive
+// in cluster mode, the local container engine in local mode) to start the agent.
+// The agent reads the message from Sharkfin itself.
 //
 // It is deliberately separate from the ephemeral worker launcher (work-item
 // workers) and from internal/schedules (timed wakes).
@@ -39,19 +40,23 @@ const (
 	DefaultWakeTimeout      = 30 * time.Second
 )
 
-// WaitingEmoji is the reaction on a mention whose agent is being woken.
+// WaitingEmoji is the reaction on a message whose agent is being woken.
 const WaitingEmoji = "⏳"
 
 // workerTargetPrefix starts the Sharkfin identities of ephemeral work-item
 // workers, which are not persistent agents.
-const workerTargetPrefix = "worker-wi-"
+const workerTargetPrefix = domain.ClusterWorkerPrincipalPrefix
+
+// maxSeen is how many handled messages the controller remembers, to act once
+// per message and target.
+const maxSeen = 4096
 
 // EventStream follows Sharkfin's wake events (sharkfin.Adapter).
 type EventStream interface {
-	StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error
+	StreamWakeEvents(ctx context.Context, onEvent func(domain.WakeEvent) error) error
 }
 
-// Chat gives feedback in the channel of a mention (sharkfin.Adapter).
+// Chat gives feedback in the channel of a message (sharkfin.Adapter).
 type Chat interface {
 	AddReaction(ctx context.Context, channel string, seq int64, emoji string) error
 	PostNotice(ctx context.Context, n domain.ChatNotice) (*domain.ChatNoticeResult, error)
@@ -60,7 +65,7 @@ type Chat interface {
 // WorkerRestarter restarts the ephemeral worker behind a worker-wi-* target.
 // Without one, such targets are skipped.
 type WorkerRestarter interface {
-	RestartWorker(ctx context.Context, ev domain.OfflineMentionEvent) (domain.WakeAgentResult, error)
+	RestartWorker(ctx context.Context, ev domain.WakeEvent) (domain.WakeAgentResult, error)
 }
 
 // Config configures a Controller. Zero durations take the defaults.
@@ -71,6 +76,9 @@ type Config struct {
 	Chat Chat
 	// Restarter, when set, handles worker-wi-* targets.
 	Restarter WorkerRestarter
+	// RunsWorkers, when set, reports whether ephemeral workers run as target.
+	// A channel message never starts such a target, or one it fails for.
+	RunsWorkers func(ctx context.Context, target string) (bool, error)
 
 	// Cooldown suppresses new wakes of a target after a successful one.
 	Cooldown time.Duration
@@ -104,6 +112,13 @@ type targetState struct {
 	failures int
 }
 
+// messageKey is a message for one target, the same across both wake events and
+// when the target is renamed.
+type messageKey struct {
+	messageID int64
+	targetID  string
+}
+
 // Controller is the Wake Controller.
 type Controller struct {
 	cfg Config
@@ -111,6 +126,11 @@ type Controller struct {
 	mu      sync.Mutex
 	targets map[string]*targetState
 	notices map[string]time.Time
+	// seen has the last maxSeen handled messages; seenOrder is a ring of them,
+	// with the oldest at seenNext once it is full.
+	seen      map[messageKey]struct{}
+	seenOrder []messageKey
+	seenNext  int
 
 	wg background.Group
 }
@@ -142,7 +162,7 @@ func New(cfg Config) (*Controller, error) {
 	if cfg.Sleep == nil {
 		cfg.Sleep = sleep
 	}
-	return &Controller{cfg: cfg, targets: map[string]*targetState{}, notices: map[string]time.Time{}}, nil
+	return &Controller{cfg: cfg, targets: map[string]*targetState{}, notices: map[string]time.Time{}, seen: map[messageKey]struct{}{}}, nil
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -171,7 +191,7 @@ func (c *Controller) Follow(ctx, wakeCtx context.Context) {
 	for {
 		connected := c.cfg.Now()
 		received := false
-		err := c.cfg.Stream.StreamWakeEvents(ctx, func(ev domain.OfflineMentionEvent) error {
+		err := c.cfg.Stream.StreamWakeEvents(ctx, func(ev domain.WakeEvent) error {
 			received = true
 			c.Handle(wakeCtx, ev)
 			return nil
@@ -215,9 +235,10 @@ func jitter(d time.Duration) time.Duration {
 // WaitInflight returns once no wake call is running.
 func (c *Controller) WaitInflight() { c.wg.Wait() }
 
-// Handle acts on one event: it starts a wake of the mentioned agent unless
-// the target is skipped, a wake is running or the target is cooling down.
-func (c *Controller) Handle(ctx context.Context, ev domain.OfflineMentionEvent) {
+// Handle acts on one event: it starts a wake of the target unless the target is
+// skipped, the message was handled before, a wake is running or the target is
+// cooling down.
+func (c *Controller) Handle(ctx context.Context, ev domain.WakeEvent) {
 	target := strings.TrimSpace(ev.Target)
 	logger := eventLogger(ev)
 	switch {
@@ -230,8 +251,69 @@ func (c *Controller) Handle(ctx context.Context, ev domain.OfflineMentionEvent) 
 		logger.Debug("wake controller: skipped worker target")
 		return
 	}
+	if ev.Event == domain.WakeEventChannelMessage {
+		// Looking the workers up must not hold up the event stream.
+		c.wg.Go(func() {
+			if !c.isWorker(ctx, target, ev) {
+				c.start(ctx, target, ev)
+			}
+		})
+		return
+	}
+	c.start(ctx, target, ev)
+}
 
+// isWorker reports whether target is an ephemeral worker, or may be one: a
+// channel message must never run a past job again.
+func (c *Controller) isWorker(ctx context.Context, target string, ev domain.WakeEvent) bool {
+	logger := eventLogger(ev)
+	worker := strings.HasPrefix(target, workerTargetPrefix) || strings.HasPrefix(target, domain.LocalWorkerPrincipalPrefix)
+	if !worker && c.cfg.RunsWorkers != nil {
+		ctx, cancel := context.WithTimeout(ctx, c.cfg.WakeTimeout)
+		defer cancel()
+		var err error
+		if worker, err = c.cfg.RunsWorkers(ctx, target); err != nil {
+			logger.Warn("wake controller: channel message wakes nobody, because Flow can't tell whether the target is a worker", "err", err)
+			return true
+		}
+	}
+	if worker {
+		logger.Debug("wake controller: skipped worker target of a channel message")
+	}
+	return worker
+}
+
+// firstSeen records ev's message and target, and reports whether they are new.
+// An event without either ID always is. c.mu is held.
+func (c *Controller) firstSeen(ev domain.WakeEvent) bool {
+	if ev.MessageID <= 0 || ev.TargetID == "" {
+		return true
+	}
+	key := messageKey{ev.MessageID, ev.TargetID}
+	if _, ok := c.seen[key]; ok {
+		return false
+	}
+	c.seen[key] = struct{}{}
+	if len(c.seenOrder) < maxSeen {
+		c.seenOrder = append(c.seenOrder, key)
+		return true
+	}
+	delete(c.seen, c.seenOrder[c.seenNext])
+	c.seenOrder[c.seenNext] = key
+	c.seenNext = (c.seenNext + 1) % maxSeen
+	return true
+}
+
+// start starts a wake of target unless ev's message was handled before, a wake
+// is running or the target is cooling down.
+func (c *Controller) start(ctx context.Context, target string, ev domain.WakeEvent) {
+	logger := eventLogger(ev)
 	c.mu.Lock()
+	if !c.firstSeen(ev) {
+		c.mu.Unlock()
+		logger.Debug("wake controller: message already handled for this target")
+		return
+	}
 	st := c.targets[target]
 	if st == nil {
 		st = &targetState{}
@@ -259,12 +341,12 @@ func (c *Controller) Handle(ctx context.Context, ev domain.OfflineMentionEvent) 
 	c.wg.Go(func() { c.wake(ctx, target, ev) })
 }
 
-func eventLogger(ev domain.OfflineMentionEvent) *log.Logger {
-	return log.With("target", ev.Target, "channel", ev.Channel, "seq", ev.Seq, "from", ev.From)
+func eventLogger(ev domain.WakeEvent) *log.Logger {
+	return log.With("event", ev.Event, "target", ev.Target, "channel", ev.Channel, "seq", ev.Seq, "from", ev.From)
 }
 
 // wake runs one wake call and records its outcome.
-func (c *Controller) wake(ctx context.Context, target string, ev domain.OfflineMentionEvent) {
+func (c *Controller) wake(ctx context.Context, target string, ev domain.WakeEvent) {
 	logger := eventLogger(ev)
 	wctx, cancel := context.WithTimeout(ctx, c.cfg.WakeTimeout)
 	var (
@@ -274,9 +356,13 @@ func (c *Controller) wake(ctx context.Context, target string, ev domain.OfflineM
 	if strings.HasPrefix(target, workerTargetPrefix) {
 		res, err = c.cfg.Restarter.RestartWorker(wctx, ev)
 	} else {
+		reason := domain.WakeReasonMention
+		if ev.Event == domain.WakeEventChannelMessage {
+			reason = domain.WakeReasonChannelMessage
+		}
 		res, err = c.cfg.Waker.WakeAgent(wctx, domain.WakeAgentRequest{
 			AgentID:     target,
-			Reason:      domain.WakeReasonMention,
+			Reason:      reason,
 			Channel:     ev.Channel,
 			Seq:         ev.Seq,
 			MessageID:   ev.MessageID,
@@ -369,15 +455,15 @@ func (c *Controller) finish(target string, update func(*targetState)) {
 }
 
 // reactAsync reacts without holding up the event stream.
-func (c *Controller) reactAsync(ctx context.Context, ev domain.OfflineMentionEvent) {
+func (c *Controller) reactAsync(ctx context.Context, ev domain.WakeEvent) {
 	if c.cfg.Chat == nil {
 		return
 	}
 	c.wg.Go(func() { c.react(ctx, ev) })
 }
 
-// react adds the waiting reaction to the mention, best effort.
-func (c *Controller) react(ctx context.Context, ev domain.OfflineMentionEvent) {
+// react adds the waiting reaction to the message, best effort.
+func (c *Controller) react(ctx context.Context, ev domain.WakeEvent) {
 	if c.cfg.Chat == nil || ev.Channel == "" || ev.Seq <= 0 {
 		return
 	}
@@ -386,10 +472,10 @@ func (c *Controller) react(ctx context.Context, ev domain.OfflineMentionEvent) {
 	}
 }
 
-// notice posts content in the mention's channel unless a notice for the same
+// notice posts content in the message's channel unless a notice for the same
 // target was posted there within NoticeInterval. The notice mentions nobody,
 // so it can never set off another wake.
-func (c *Controller) notice(ctx context.Context, target string, ev domain.OfflineMentionEvent, content string) {
+func (c *Controller) notice(ctx context.Context, target string, ev domain.WakeEvent, content string) {
 	if c.cfg.Chat == nil || ev.Channel == "" {
 		return
 	}

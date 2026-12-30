@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,6 +210,19 @@ func (s *Service) WorkerNames(ctx context.Context) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// RunsWorkers reports whether agent, by any of its names, is one that workers
+// run as (WorkerNames).
+func (s *Service) RunsWorkers(ctx context.Context, agent string) (bool, error) {
+	workers, err := s.WorkerNames(ctx)
+	if err != nil {
+		return false, err
+	}
+	names := s.AssigneeAliases(ctx, agent)
+	return slices.ContainsFunc(workers, func(w string) bool {
+		return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, w) })
+	}), nil
 }
 
 // WorkerStateHeld is the WorkerInfo state of a work item whose worker has an
