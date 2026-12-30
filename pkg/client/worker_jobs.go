@@ -76,6 +76,17 @@ func (c *APIClient) GetWorkerJob(ctx context.Context, itemID, jobID string, wait
 	return &j, nil
 }
 
+// CancelWorkerJob cancels a job that the calling worker's attempt started. A
+// running job may be returned while it still runs. The call can be repeated.
+func (c *APIClient) CancelWorkerJob(ctx context.Context, itemID, jobID, spawnAttemptID string) (*flowv1.WorkerJob, error) {
+	q := url.Values{"spawn_attempt_id": {spawnAttemptID}}
+	var j flowv1.WorkerJob
+	if err := c.protoCall(ctx, http.MethodPost, workerJobPath(itemID, jobID, "/cancel?"+q.Encode()), nil, &j); err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
 // WorkerJobLog opens the last tail lines (0: all) of a job step's log; step ""
 // is the running or latest step. The caller closes the reader.
 func (c *APIClient) WorkerJobLog(ctx context.Context, itemID, jobID, step string, tail int) (io.ReadCloser, error) {

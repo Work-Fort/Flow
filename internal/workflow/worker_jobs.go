@@ -37,7 +37,7 @@ const (
 	workerJobRefreshTimeout = 10 * time.Second
 	// WorkerJobReadBudget is more than GetWorkerJob takes besides its wait.
 	WorkerJobReadBudget = 2*workerJobRefreshTimeout + 10*time.Second
-	// WorkerJobSubmitBudget is more than RunWorkerJob takes.
+	// WorkerJobSubmitBudget is more than RunWorkerJob and CancelWorkerJob take.
 	WorkerJobSubmitBudget = sentBackTipTimeout + nexusSubmitTimeout + 15*time.Second
 
 	// A Nexus build takes no commands of a job, only its profile's
@@ -317,29 +317,48 @@ func (r WorkerJobRequest) hash() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// authorizeWorkerJob checks that the caller is the item's own current worker.
-func (s *Service) authorizeWorkerJob(ctx context.Context, cfg runtimeInstanceConfig, req WorkerJobRequest) error {
+// isItemWorker reports whether callerIDs name a worker that may work on the
+// item. own: they name the item's local worker, so no other item's.
+func isItemWorker(cfg runtimeInstanceConfig, workItemID string, callerIDs []string) (ok, own bool) {
 	is := func(name string) bool {
-		return slices.ContainsFunc(req.CallerIDs, func(id string) bool {
+		return slices.ContainsFunc(callerIDs, func(id string) bool {
 			id = strings.TrimSpace(id)
 			return id != "" && strings.EqualFold(id, strings.TrimSpace(name))
 		})
 	}
-	if is(domain.LocalWorkerPrincipal(req.WorkItemID)) {
-		return nil // the name itself names the item
+	if is(domain.LocalWorkerPrincipal(workItemID)) {
+		return true, true
 	}
-	if !slices.ContainsFunc(cfg.WorkerIdentity, is) {
-		return fmt.Errorf("%w: only the work item's own worker can run jobs for it", domain.ErrPermissionDenied)
-	}
-	cur, err := s.CurrentHoldAttempt(ctx, domain.HoldTargetWorker, "wkr_"+req.WorkItemID)
+	return slices.ContainsFunc(cfg.WorkerIdentity, is), false
+}
+
+func sameAttempt(a, b string) bool {
+	return a != "" && b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// checkCurrentAttempt checks that attempt is the item's current worker. what
+// says in the error what only that one can do.
+func (s *Service) checkCurrentAttempt(ctx context.Context, workItemID, attempt, what string) error {
+	cur, err := s.CurrentHoldAttempt(ctx, domain.HoldTargetWorker, "wkr_"+workItemID)
 	if err != nil {
 		return err
 	}
-	if cur == nil || cur.SpawnAttemptID == "" || req.SpawnAttemptID == "" ||
-		subtle.ConstantTimeCompare([]byte(cur.SpawnAttemptID), []byte(req.SpawnAttemptID)) != 1 {
-		return fmt.Errorf("%w: only the work item's current worker can run jobs for it (its %s does not match)", domain.ErrPermissionDenied, EnvSpawnAttemptID)
+	if cur == nil || !sameAttempt(cur.SpawnAttemptID, attempt) {
+		return fmt.Errorf("%w: only the work item's current worker can %s (its %s does not match)", domain.ErrPermissionDenied, what, EnvSpawnAttemptID)
 	}
 	return nil
+}
+
+// authorizeWorkerJob checks that the caller is the item's own current worker.
+func (s *Service) authorizeWorkerJob(ctx context.Context, cfg runtimeInstanceConfig, req WorkerJobRequest) error {
+	ok, own := isItemWorker(cfg, req.WorkItemID, req.CallerIDs)
+	switch {
+	case !ok:
+		return fmt.Errorf("%w: only the work item's own worker can run jobs for it", domain.ErrPermissionDenied)
+	case own:
+		return nil
+	}
+	return s.checkCurrentAttempt(ctx, req.WorkItemID, req.SpawnAttemptID, "run jobs for it")
 }
 
 // pushedCommit returns the full commit to build: the tip of branch in
@@ -436,7 +455,7 @@ func (s *Service) RunWorkerJob(ctx context.Context, req WorkerJobRequest) (*doma
 	job, err := s.createWorkerJob(ctx, domain.NexusJob{
 		WorkItemID: item.ID, InstanceID: item.InstanceID, WaitStepID: item.CurrentStepID, Build: true, WorkerRun: true,
 		Commit: commit, Profile: profile, NexusURL: nexusURL, IdempotencyKey: req.IdempotencyKey, RequestHash: hash, State: domain.NexusJobSubmitting,
-		HiveProjectID: project,
+		HiveProjectID: project, SpawnAttemptID: req.SpawnAttemptID,
 	}, &nexusv1.SubmitJobRequest{
 		Owner:  strings.TrimSpace(nexusInstance(inst).Owner),
 		Labels: map[string]string{domain.NexusLabelItem: item.ID, domain.NexusLabelInstance: item.InstanceID},
@@ -551,6 +570,85 @@ func (s *Service) submitWorkerJob(ctx context.Context, inst *domain.WorkflowInst
 	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventNexusJobSubmitted, WorkflowID: job.InstanceID, Payload: mustMarshalJSON(audit)})
 	return updated, nil
+}
+
+// CancelWorkerJobRequest is a worker's call to cancel a job that it started.
+type CancelWorkerJobRequest struct {
+	WorkItemID string
+	JobID      string
+	// CallerIDs are the authenticated caller's names.
+	CallerIDs []string
+	// SpawnAttemptID is the worker's FLOW_SPAWN_ATTEMPT_ID.
+	SpawnAttemptID string
+}
+
+// CancelWorkerJob cancels a job for the item's current worker, which must be the
+// attempt that started it. A running job is returned while it still runs: Nexus
+// stops it next. A job that has ended is returned as it is, so the call can be
+// repeated.
+func (s *Service) CancelWorkerJob(ctx context.Context, req CancelWorkerJobRequest) (*domain.NexusJob, error) {
+	item, err := s.store.GetWorkItem(ctx, req.WorkItemID)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := s.store.GetInstance(ctx, item.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := runtimeConfig(inst)
+	if ok, _ := isItemWorker(cfg, item.ID, req.CallerIDs); !ok {
+		return nil, fmt.Errorf("%w: only the work item's own worker can cancel its jobs", domain.ErrPermissionDenied)
+	}
+	// Also for a local worker: its name doesn't tell its attempts apart.
+	if err := s.checkCurrentAttempt(ctx, item.ID, req.SpawnAttemptID, "cancel its jobs"); err != nil {
+		return nil, err
+	}
+	j, err := s.workerJob(ctx, item.ID, req.JobID)
+	if err != nil {
+		return nil, err
+	}
+	if !sameAttempt(j.SpawnAttemptID, req.SpawnAttemptID) {
+		return nil, fmt.Errorf("%w: job %s was not started by this attempt of the worker", domain.ErrPermissionDenied, j.JobID)
+	}
+	if domain.NexusJobTerminal(j.State) {
+		return j, nil
+	}
+
+	// A caller that goes away must not leave the record without the outcome.
+	ctx = context.WithoutCancel(ctx)
+	client, err := s.nexus.clientFor(j.NexusURL)
+	if err != nil {
+		return nil, nexusReadError(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, nexusSubmitTimeout)
+	defer cancel()
+	st, err := client.CancelJob(cctx, j.JobID)
+	switch {
+	case errors.Is(err, domain.ErrAlreadyExists): // it ended before Flow heard of it
+		if j, err = s.refreshWorkerJob(ctx, j); err == nil && !WorkerJobEnded(j) {
+			err = fmt.Errorf("%w: Nexus did not cancel job %s, which is %s", domain.ErrInvalidState, j.JobID, j.State)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return j, nil
+	case errors.Is(err, domain.ErrNotFound) && j.State == domain.NexusJobSubmitFailed:
+		return j, nil // Nexus never got it
+	case errors.Is(err, domain.ErrNotFound) && j.State == domain.NexusJobSubmitting:
+		return nil, fmt.Errorf("%w: job %s is still being submitted: try again", domain.ErrInvalidState, j.JobID)
+	case err != nil:
+		log.Warn("worker job not cancelled", "job", j.JobID, "err", err)
+		return nil, fmt.Errorf("%w: job %s not cancelled: %s", domain.ErrRuntimeUnavailable, j.JobID, publicNexusError(err))
+	}
+	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventNexusJobCancelRequested, WorkflowID: j.InstanceID,
+		Payload: mustMarshalJSON(map[string]any{"work_item_id": j.WorkItemID, "job_id": j.JobID, "worker_run": true})})
+	return s.updateNexusJob(ctx, j.JobID, func(j *domain.NexusJob) {
+		if j.State == domain.NexusJobSubmitFailed { // Nexus has it after all
+			j.Error, j.Settled = "", false
+		}
+		applyNexusStatus(j, st)
+		j.Settled = j.Settled || domain.NexusJobTerminal(j.State)
+	})
 }
 
 // ListWorkerJobs returns the jobs the item's worker ran, oldest first.

@@ -45,6 +45,11 @@ func (n jobNexus) SubmitJob(_ context.Context, spec json.RawMessage) (*domain.Ne
 func (n jobNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
 	return n.status(id), nil
 }
+func (n jobNexus) CancelJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
+	st := n.status(id)
+	st.State, st.Artifacts, st.ArtifactsCollected = domain.NexusJobCancelled, nil, false
+	return st, nil
+}
 func (jobNexus) ReplayWebhook(context.Context, string, string) (int, error) { return 0, nil }
 func (jobNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
 	return nil, nil
@@ -165,7 +170,7 @@ func TestWorkerJobs_REST(t *testing.T) {
 	keyed := func(command string) string {
 		return fmt.Sprintf(`{"commands":[%q],"commit":%q,"spawn_attempt_id":"spa_1","idempotency_key":"k1"}`, command, workerJobTip)
 	}
-	const jobs, job = "/v1/items/wi_1/jobs", "/v1/items/wi_1/jobs/flow-wi_1-1"
+	const jobs, job, second = "/v1/items/wi_1/jobs", "/v1/items/wi_1/jobs/flow-wi_1-1", "/v1/items/wi_1/jobs/flow-wi_1-2"
 	for _, tc := range []struct {
 		user, method, path, body string
 		status                   int
@@ -183,6 +188,13 @@ func TestWorkerJobs_REST(t *testing.T) {
 		{"alpha-dev", "POST", jobs, run("spa_1"), 201, `"job_id":"flow-wi_1-2"`},
 		{"reader", "GET", jobs, "", 200, `"job_id":"flow-wi_1-1"`},
 		{"mallory", "GET", jobs, "", 403, ""},
+		{"reader", "POST", second + "/cancel?spawn_attempt_id=spa_1", "", 403, "lacks"},
+		{"lead", "POST", second + "/cancel?spawn_attempt_id=spa_1", "", 403, "own worker"},
+		{"alpha-dev", "POST", second + "/cancel?spawn_attempt_id=spa_0", "", 403, "FLOW_SPAWN_ATTEMPT_ID"},
+		{"alpha-dev", "POST", second + "/cancel", "", 422, "spawn_attempt_id"},
+		{"alpha-dev", "POST", jobs + "/flow-wi_1-9/cancel?spawn_attempt_id=spa_1", "", 404, ""},
+		{"alpha-dev", "POST", second + "/cancel?spawn_attempt_id=spa_1", "", 200, `"state":"cancelled","ended":true`},
+		{"alpha-dev", "POST", second + "/cancel?spawn_attempt_id=spa_1", "", 200, `"state":"cancelled"`},
 		{"mallory", "GET", job, "", 403, ""},
 		{"mallory", "GET", job + "/log", "", 403, ""},
 		{"mallory", "GET", job + "/artifact?name=out/a+b.html", "", 403, ""},
@@ -198,7 +210,7 @@ func TestWorkerJobs_REST(t *testing.T) {
 			t.Errorf("%s %s %s: %d %s", tc.user, tc.method, tc.path, rec.Code, rec.Body)
 		}
 		for _, hidden := range []string{"s3cret", "artifacts", "a b.html", workerJobTip, "profile", "url"} {
-			if tc.method == "GET" && strings.Contains(rec.Body.String(), hidden) {
+			if (tc.method == "GET" || strings.Contains(tc.path, "/cancel")) && strings.Contains(rec.Body.String(), hidden) {
 				t.Errorf("%s %s shows %q: %s", tc.user, tc.path, hidden, rec.Body)
 			}
 		}
@@ -308,6 +320,18 @@ func TestWorkerJobs_MCP(t *testing.T) {
 		if out, failed := call("alpha-dev", "run_worker_job", run); failed || !strings.Contains(out, "flow-wi_1-2") {
 			t.Fatalf("run with a key = %s", out)
 		}
+	}
+	stop := map[string]any{"id": "wi_1", "job_id": "flow-wi_1-2", "spawn_attempt_id": "spa_1"}
+	for _, user := range []string{"lead", "reader", "mallory"} {
+		if out, failed := call(user, "cancel_worker_job", stop); !failed {
+			t.Errorf("cancel as %s = %s", user, out)
+		}
+	}
+	if out, failed := call("alpha-dev", "cancel_worker_job", map[string]any{"id": "wi_1", "job_id": "flow-wi_1-2"}); !failed || !strings.Contains(out, "FLOW_SPAWN_ATTEMPT_ID") {
+		t.Errorf("cancel without an attempt = %s", out)
+	}
+	if out, failed := call("alpha-dev", "cancel_worker_job", stop); failed || !strings.Contains(out, `"state":"cancelled"`) {
+		t.Errorf("cancel = %s", out)
 	}
 	run["env"] = map[string]any{"A": 1}
 	if out, failed := call("alpha-dev", "run_worker_job", run); !failed || !strings.Contains(out, "strings") {

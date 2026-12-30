@@ -31,6 +31,10 @@ func (idleNexus) SubmitJob(context.Context, json.RawMessage) (*domain.NexusJobSt
 func (idleNexus) GetJob(context.Context, string) (*domain.NexusJobStatus, error) {
 	return nil, domain.ErrNotFound
 }
+func (idleNexus) CancelJob(context.Context, string) (*domain.NexusJobStatus, error) {
+	return nil, domain.ErrNotFound
+}
+
 func (idleNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
 	return nil, nil
 }

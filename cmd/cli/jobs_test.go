@@ -29,6 +29,7 @@ type jobsServer struct {
 	artifact string
 	badSum   bool
 	name     string
+	cancels  []string // attempts that asked to cancel the job
 }
 
 func newJobsServer(t *testing.T, states ...string) *jobsServer {
@@ -74,6 +75,9 @@ func newJobsServer(t *testing.T, states ...string) *jobsServer {
 				return
 			}
 			_, _ = io.WriteString(w, job(state))
+		case "POST /v1/items/wi_1/jobs/flow-wi_1-1/cancel":
+			s.cancels = append(s.cancels, r.URL.Query().Get("spawn_attempt_id"))
+			_, _ = io.WriteString(w, job(s.states[0]))
 		case "GET /v1/items/wi_1/jobs/flow-wi_1-1/log":
 			_, _ = io.WriteString(w, "log "+r.URL.RawQuery+"\n")
 		case "GET /v1/items/wi_1/jobs/flow-wi_1-1/artifact":
@@ -215,6 +219,28 @@ func TestCLI_JobsRead(t *testing.T) {
 	t.Setenv("FLOW_WORK_ITEM_ID", "")
 	if _, _, err := runCLI(t, s.URL, s.tok, "jobs", "list"); err == nil || !strings.Contains(err.Error(), "FLOW_WORK_ITEM_ID") {
 		t.Errorf("no work item: %v", err)
+	}
+}
+
+func TestCLI_JobsCancel(t *testing.T) {
+	s := newJobsServer(t, "running")
+	out, _, err := runCLI(t, s.URL, s.tok, "jobs", "cancel", "flow-wi_1-1")
+	if err != nil || !strings.Contains(out, "being cancelled (running)") || !strings.Contains(out, "flow jobs wait flow-wi_1-1") {
+		t.Fatalf("running: %v\n%s", err, out)
+	}
+	s.states = []string{"done"}
+	if out, _, err := runCLI(t, s.URL, s.tok, "jobs", "cancel", "flow-wi_1-1"); err != nil || !strings.Contains(out, "done") || strings.Contains(out, "being cancelled") {
+		t.Fatalf("ended: %v\n%s", err, out)
+	}
+	if out, _, err := runCLI(t, s.URL, s.tok, "jobs", "cancel", "flow-wi_1-1", "--json"); err != nil || !strings.Contains(out, `"state": "done"`) {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	t.Setenv("FLOW_SPAWN_ATTEMPT_ID", "")
+	if _, _, err := runCLI(t, s.URL, s.tok, "jobs", "cancel", "flow-wi_1-1"); err == nil || !strings.Contains(err.Error(), "FLOW_SPAWN_ATTEMPT_ID") {
+		t.Fatalf("no attempt: %v", err)
+	}
+	if fmt.Sprint(s.cancels) != "[spa_1 spa_1 spa_1]" {
+		t.Fatalf("cancels = %q", s.cancels)
 	}
 }
 

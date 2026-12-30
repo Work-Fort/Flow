@@ -36,6 +36,7 @@ type nexusJobsFake struct {
 	artifacts map[string][]map[string]any
 	files     map[string][]byte
 	replays   []string
+	cancelled []string // jobs that a cancel was accepted for
 	// projects has the hive_project_id each job was submitted with.
 	projects map[string]string
 	// readers are the subjects who may read jobs over the delegated routes;
@@ -102,6 +103,24 @@ func newNexusJobsFake(t *testing.T) (*nexusJobsFake, string) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": st, "error": map[bool]string{true: "step_failed"}[st == "failed"],
 			"spec": map[string]any{"build": map[string]any{"profile": "go"}}, "run": run,
 			"hive_project_id": f.projects[id], "attempt": 1})
+	})
+	mux.HandleFunc("POST /v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.PathValue("id")
+		switch f.states[id] {
+		case "":
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		case "done", "failed", "cancelled":
+			http.Error(w, `{"title":"the job is already finished"}`, http.StatusConflict)
+			return
+		case "pending":
+			f.states[id] = "cancelled"
+		}
+		f.cancelled = append(f.cancelled, id)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "state": f.states[id], "spec": map[string]any{"build": map[string]any{"profile": "go"}},
+			"run": map[string]any{}, "hive_project_id": f.projects[id], "attempt": 1})
 	})
 	mux.HandleFunc("GET /v1/jobs/{id}/steps/{step}/log", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("Flow read the log of %s with its own access", r.PathValue("id"))

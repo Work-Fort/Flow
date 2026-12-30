@@ -78,6 +78,12 @@ type getWorkerJobInput struct {
 	WaitSeconds int    `query:"wait_seconds" minimum:"0" maximum:"50" doc:"Answer when the job has ended, or after this many seconds"`
 }
 
+type cancelWorkerJobInput struct {
+	ID             string `path:"id" doc:"Work item ID"`
+	JobID          string `path:"job_id" doc:"Job ID"`
+	SpawnAttemptID string `query:"spawn_attempt_id" required:"true" doc:"The worker's FLOW_SPAWN_ATTEMPT_ID"`
+}
+
 type jobDetailsInput struct {
 	ID    string `path:"id" doc:"Work item ID"`
 	JobID string `path:"job_id" doc:"Job ID"`
@@ -97,7 +103,8 @@ type workerJobArtifactInput struct {
 }
 
 // registerWorkerJobRoutes registers the jobs that an item's own worker runs.
-// Running one is for that worker only (see workflow.RunWorkerJob); whoever may
+// Running and cancelling one is for that worker only (see workflow.RunWorkerJob
+// and CancelWorkerJob); whoever may
 // read the item sees the progress and outcome of its jobs, and nothing else.
 func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzService) {
 	mayRead := func(ctx context.Context, itemID string) error {
@@ -174,6 +181,30 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		wait := time.Duration(input.WaitSeconds) * time.Second
 		extendDeadlines(ctx, wait+workflow.WorkerJobReadBudget)
 		j, err := svc.GetWorkerJob(ctx, input.ID, input.JobID, wait)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return newWorkerJobOutput(workerJobToProto(j))
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "cancel-worker-job",
+		Method:      http.MethodPost,
+		Path:        "/v1/items/{id}/jobs/{job_id}/cancel",
+		Summary:     "Cancel a job, as the worker that started it",
+		Description: "Only for the item's current worker, and only for jobs that the same attempt started. A pending job is cancelled at once. " +
+			"A running one may still show as running in the answer; get the job to see it end. A job that has ended is returned as it is.",
+		Tags:        []string{"Workers"},
+		Responses:   responses("200", "WorkerJob"),
+		Middlewares: huma.Middlewares{withResponseController},
+	}, func(ctx context.Context, input *cancelWorkerJobInput) (*workerJobOutput, error) {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+			return nil, err
+		}
+		extendDeadlines(ctx, workflow.WorkerJobSubmitBudget)
+		j, err := svc.CancelWorkerJob(ctx, workflow.CancelWorkerJobRequest{
+			WorkItemID: input.ID, JobID: input.JobID, CallerIDs: callerIDs(ctx), SpawnAttemptID: input.SpawnAttemptID,
+		})
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}

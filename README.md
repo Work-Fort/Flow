@@ -1355,6 +1355,7 @@ submits them with its own Nexus key (`--nexus-jobs-url`); the worker needs no Ne
 flow jobs run 'go vet ./...' 'go test ./...'   # one job; waits, prints the end of the log, fails when the job does
 flow jobs run --large --env GOFLAGS=-race 'go test ./...'
 flow jobs run --profile web --detach 'pnpm install' 'pnpm test'; flow jobs wait <job-id>
+flow jobs cancel <job-id>                       # one it started, e.g. after pushing a newer commit
 flow jobs list | get <job-id> | details <job-id> | logs <job-id> | artifacts <job-id> -o DIR
 ```
 
@@ -1374,8 +1375,14 @@ flow jobs list | get <job-id> | details <job-id> | logs <job-id> | artifacts <jo
   request on the same item returns the first one's job instead of starting another, and asks Nexus again for a job that
   it did not confirm. The same key with a different request is refused (409). `flow jobs run` makes a key for each run and
   tries up to 3 times when it gets no answer or a server error.
-- REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50), and
-  `/details`, `/log` and `/artifact?name=` below it. MCP: `run_worker_job`, `list_worker_jobs`, `get_worker_job`,
+- **Cancelling:** the current worker can cancel a job that the same attempt started, so that it frees its place in Nexus.
+  Nobody else can through Flow, also not a later attempt, and not for jobs from before Flow recorded the attempt. A
+  pending job is cancelled at once. A running one may still show as running in the answer, and ends as `cancelled` once
+  Nexus has stopped it. A job that has ended is returned as it is. Flow audits it as `nexus_job_cancel_requested`. If
+  Flow's Nexus key has a `job_scope`, that must cover the job.
+- REST: `POST` and `GET /v1/items/{id}/jobs`, `GET /v1/items/{id}/jobs/{job_id}` (`?wait_seconds=`, at most 50),
+  `POST /v1/items/{id}/jobs/{job_id}/cancel?spawn_attempt_id=` without a body, and `/details`, `/log` and
+  `/artifact?name=` below the job. MCP: `run_worker_job`, `cancel_worker_job`, `list_worker_jobs`, `get_worker_job`,
   `get_worker_job_details`, `get_worker_job_log`, `get_worker_job_artifact_link`.
   Bodies are `workfort.flow.v1` messages as ProtoJSON (`RunWorkerJobRequest`, `WorkerJob`, `ListWorkerJobsResponse`), so
   empty and `false` fields are left out; details are a `workfort.nexus.v1` `Job` and the log is text.
