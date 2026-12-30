@@ -219,17 +219,27 @@ secrets and certificates stay in the startup flags and are never stored.
 
 Flow contacts a Nexus only if a global `policy:super_admin` has approved it for the purpose and the credential, with
 `flow settings nexus-origins approve`. The first start approves the servers in the flags. Revoking works at once: workers
-and jobs at that server stay there and are blocked until it is approved again.
+and jobs at that server stay there and are blocked until it is approved again. Flow then sends that server nothing, and drops
+what its webhooks say about these workers and jobs. Approved again, Flow asks the server for their state. A hold that Nexus
+placed on a worker's VM in the meantime isn't asked for.
+
+The first start approves webhook replays only from the servers that take jobs. If a subscription is on a node that only
+runs workers, approve that node for `webhook-replay` too; until then `flow settings nexus-origins get` shows its replays as
+blocked.
+
+A server, a scope or a subscription can't be removed (`in_use`) while an active worker or job, the config of an instance or
+a template's hook refers to it. A job whose subscription Flow doesn't know, because there were several, keeps all of them.
+These checks work within one Flow process, so run only one Flow on a database.
 
 #### Choosing the Nexus nodes of a board
 
-`--nexus-urls` lists the Nexus nodes that Flow may use. By default an instance's workers start on any of them: Flow tries
+The runtime setting `nexus_urls` lists the Nexus nodes that Flow may use. By default an instance's workers start on any of them: Flow tries
 the nodes in the order of the list, and takes the first one that has the worker's drives and shares, and room. Two
 optional keys in the instance's `runtime` config limit that:
 
 | Key | Workers start on |
 | --- | --- |
-| neither | any node of `--nexus-urls` |
+| neither | any node of `nexus_urls` |
 | `node_urls` | any node of this list, in its order |
 | `node_url` | this node only |
 
@@ -237,7 +247,7 @@ optional keys in the instance's `runtime` config limit that:
 {"node_urls": ["http://node-1:8377", "http://node-2:8377"]}
 ```
 
-Setting both keys, or a URL that is not in `--nexus-urls`, is refused (422). An empty `node_urls` counts as not set.
+Setting both keys, or a URL that is not in `nexus_urls`, is refused (422). An empty `node_urls` counts as not set.
 
 - Each node needs its own `<repo>-state` and `<repo>-secrets` drives and the host shares. A node without the drives is
   passed over. If a drive is named by its ID, the instance must be allowed to use the drive with that ID on every one of
@@ -246,8 +256,7 @@ Setting both keys, or a URL that is not in `--nexus-urls`, is refused (422). An 
 - **The config can be changed with workers running**, without draining the board. Flow records the node of each worker
   when it starts, and inspects, stops and removes it there, and reads its log there. Only workers that start afterwards
   use the new nodes, including a start that is still waiting.
-- Keep a node in `--nexus-urls` until its workers are gone. Flow cannot reach the workers of a node that it no longer
-  knows, and starts new ones elsewhere.
+- A node stays in `nexus_urls` until its workers are gone: Flow refuses to remove it before (`in_use`).
 
 #### Sharing worker slots between teams
 
@@ -275,7 +284,7 @@ columns.
 #### Nexus shares and drives
 
 A Nexus worker gets clones of two drives, `<repo>-state` and `<repo>-secrets` unless the instance's `runtime` config
-says otherwise, and the host shares named in `--nexus-worker-shares`. `shares` in the `runtime` config replaces that
+says otherwise, and the host shares in the runtime setting `nexus_worker_shares`. `shares` in the `runtime` config replaces that
 list:
 
 ```json
@@ -290,7 +299,7 @@ the VM's webhook events, so a subscription filtered on `flow.item` (see Nexus jo
 must support VM labels: an older one refuses the create (`422`), and no worker starts.
 
 Nexus sees the same identity for every worker, so it cannot keep teams apart. Flow does: **a worker may only use the
-shares and drives that its instance or its project owns**, and the shares in `--nexus-worker-shares` and
+shares and drives that its instance or its project owns**, and the shares in `nexus_worker_shares` and
 `--nexus-routing-shares` that have no record. A routed worker may also use the credential share that Hive names for its
 account, if that has no record and its agent is in the project's Hive team (see below). Who owns what is stored in Flow's
 database:
@@ -360,7 +369,7 @@ instance that uses it:
 - the credential shares of the routing candidates that Hive allows for its workers, including those of agents and models
   that only its work items name.
 
-The shares in `--nexus-worker-shares` and `--nexus-routing-shares` get no owner, because every instance may use them without
+The shares in `nexus_worker_shares` and `--nexus-routing-shares` get no owner, because every instance may use them without
 one. Drives that only items name through `combine_repo` are not imported; assign them if `check` lists them.
 `--worker-resource-projects` (`FLOW_WORKER_RESOURCE_PROJECTS`) is deprecated. The import still reads it: nobody gets what it
 refused, and entries that no instance uses are recorded without an owner. Afterwards it has no effect, and Flow logs a
@@ -426,13 +435,13 @@ tiers and quota: Hive filters and orders the candidates, Allot chooses one.
    the account's folder of `--nexus-auth-parent-share` if that is set (see below) or the share named like the
    `credential_ref`, else none; an entry of `""` in the `runtime` config means none. The credential shares
    of the other candidates are dropped from the base shares: `routing_shares` from the `runtime` config, else the
-   daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `--nexus-worker-shares`.
+   daemon's `--nexus-routing-shares` (set to `""` for none), else the usual `shares` / `nexus_worker_shares`.
    Candidates whose credential share the instance may not use (`flow worker-resources`) are skipped.
 
 **The image** comes from Hive, which owns the map of runtimes and tool sets to images (`hive runtime-images`; Hive
 `v0.91.0` or later). For each routed start Flow asks `GET /v1/runtime-images/resolve` for the chosen profile's runtime
 and the instance's `tool_set` from the `runtime` config (such as `"dev"`). Without `tool_set` it sends the usual image
-(`image`, else `--nexus-vm-image`) as `current_image`, and Hive keeps that image's tool set.
+(`image`, else `nexus_vm_image`) as `current_image`, and Hive keeps that image's tool set.
 
 - No image fits (404): Flow skips the candidates with that runtime and picks again among the rest, Allot's choice first.
   `worker_spawned` lists them in `excluded_candidates`, with `no_image` in `excluded_reasons`; the item's next start
@@ -473,7 +482,7 @@ are removed, and the next worker gets the same drive instead of a new clone of t
   (`waiting_for_slot`, one notice) rather than starting elsewhere without its unpushed work.
   That also holds if the instance's `node_url` or `node_urls` no longer names the node.
 - If the drive is gone, the worker starts in a fresh workspace, and a notice says that unpushed work was lost. The same
-  happens when the node is no longer in `--nexus-urls`. So to give up on a node that will not come back, remove it from
+  happens when the node is no longer in `nexus_urls`. So to give up on a node that will not come back, remove it from
   `nexus_urls` in the runtime settings. Flow refuses that (`in_use`) while a worker run or an instance still refers to it.
 - Flow removes the drive when the item leaves its worker steps, on `flow items worker stop`, and on
   `flow items worker restart`. One restart keeps it: that of an item that waits for quota, an image or a sign-in (see below). To
@@ -1317,10 +1326,10 @@ to Flow as [Standard Webhooks](https://www.standardwebhooks.com); Flow never pol
   the same ID, and handles any ended job as its events would have.
 
 A hook's config may name another Nexus for its job with `"nexus_url": "https://broker.example"`, next to `job`; an
-instance's `nexus` config may do so for its hooks that name none. The daemon's `--nexus-jobs-url` must list the URL for the
-item's project or instance; otherwise the job is not submitted (`submit_failed`), also when it is a shared template's hook.
+instance's `nexus` config may do so for its hooks that name none. The runtime settings must list the URL for the
+item's project or instance (`scoped_nexus_jobs_urls`); otherwise the job is not submitted (`submit_failed`), also when it is a shared template's hook.
 Saving an instance (or moving it to a project) whose own config names a URL listed only for others is refused with 403,
-and a URL that is not listed at all with 422, in instances and hooks. These checks need `--nexus-jobs-url` to be set.
+and a URL that is not listed at all with 422, in instances and hooks.
 
 Flow records the URL with the job and reads its state, logs and artifacts from
 there, also after the config or the instance's project has changed. If the daemon no longer lists the URL, these reads fail;
@@ -1348,7 +1357,7 @@ to the job itself:
 
 ##### Before you upgrade to this version
 
-1. Upgrade every Nexus in `--nexus-jobs-url` first: it must take and return `hive_project_id` and have the
+1. Upgrade every Nexus that takes jobs first: it must take and return `hive_project_id` and have the
    `/v1/delegated/jobs/` routes. Otherwise submits fail and nobody can read details.
 2. Find the projects whose jobs would be refused, and list each in `--nexus-hive-projects` once you have checked which Hive
    project it is:
@@ -1371,8 +1380,8 @@ Configure Flow with:
 |---|---|
 | `--nexus-hive-projects` | `<Flow project ID>=<Hive project ID>`, both `prj_...`; repeat the flag or separate entries with commas. The Hive projects of projects that were not provisioned from Hive. It decides who can read their jobs. A recorded Hive project always counts first. |
 | `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no instance config widens this. The flag only sets the first value of the runtime settings. That first start fails when a further URL has no scope, or the first one has one. |
-| `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
-| `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
+| `--nexus-jobs-token-file` | Flow's Nexus API key for every server that takes jobs (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
+| `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. It only sets the first value of the runtime settings. |
 | `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
 | `--nexus-webhook-tolerance` | How far `webhook-timestamp` may be off (default `5m`). |
 
@@ -1385,16 +1394,16 @@ nexus admin webhooks add --url https://flow.example/v1/webhooks/nexus --label fl
 
 `POST /v1/webhooks/nexus` needs no Flow credentials: it verifies the signature and timestamp, drops a `webhook-id`
 it already has, and answers 2xx only once the event is stored. Without a subscription and secret it answers 503; a
-`webhook-id` of a subscription not listed in `--nexus-webhook-id` gets 422. When Flow starts, it logs its
+`webhook-id` of a subscription not listed in `nexus_webhook_subscriptions` gets 422. When Flow starts, it logs its
 subscriptions and asks Nexus once, for each of them, to replay the events after the last one it stored of it
-(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks each `--nexus-jobs-url` first, then the nodes of `--nexus-url`,
-`--nexus-urls` or `--nexus-config-dir` until one has the subscription, always with the key of the job API, so that key
-must be valid on each node. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
+(`POST /v1/admin/webhooks/{id}/replay?after=...`). It asks the servers that take jobs first, then the nodes in `nexus_urls`
+that are approved for replays, until one has the subscription, always with the key of the job API, so that key
+must be valid on each of them. If neither the replay nor Nexus's retries bring an event, `flow items sync` does.
 
 #### Jobs of workers
 
 A worker runs its builds and tests as Nexus build jobs through Flow (`flow jobs run`), so its VM can stay small. Flow
-submits them with its own Nexus key (`--nexus-jobs-url`); the worker needs no Nexus account.
+submits them with its own Nexus key; the worker needs no Nexus account.
 
 ```sh
 flow jobs run 'go vet ./...' 'go test ./...'   # one job; waits, prints the end of the log, fails when the job does
@@ -1441,10 +1450,9 @@ can run no jobs.
 ```
 
 An object may also have a `nexus_url`: the Nexus that has the profile and its larger size, if it is not the default one.
-The daemon's `--nexus-jobs-url` must list it for the instance or its project (`<url>=<project or instance ID>`). When the
-daemon has Nexus jobs configured, saving an instance with a URL listed only for others is refused with 403, and with one
+The runtime settings must list it for the instance or its project (`scoped_nexus_jobs_urls`). Saving an instance with a URL listed only for others is refused with 403, and with one
 that is not listed with 422. Running a job checks this again. A new instance has no ID to list yet: list its project, or
-create it first and add the `nexus_url` once the daemon lists it.
+create it first and add the `nexus_url` once the settings list it.
 
 ```json
 {"job_profiles": [{"name": "app-test", "large": "app-test-xl", "nexus_url": "https://broker.example"}, "app-web"]}
@@ -2591,6 +2599,8 @@ flow settings nexus-origins approve https://b.example:8377 --purpose workers --c
 | --- | --- |
 | `GET /v1/settings/runtime` | The settings, `saved_revision`, `applied_revision` and `apply_error`. |
 | `PATCH /v1/settings/runtime` | Change the settings in the body; the others stay. `expected_revision` must be the saved revision, else the answer is 409 (`stale_revision`). |
+| `GET /v1/settings/nexus-origins` | The approved Nexus servers, the credentials in use, and what is blocked now. Takes `settings:read` or `policy:super_admin`. |
+| `PATCH /v1/settings/nexus-origins` | Approve (`add`) or revoke (`remove`) servers. It has a revision of its own. Takes `policy:super_admin`. |
 
 MCP has `get_runtime_settings` and `update_runtime_settings`. The bodies are the types of
 `workfort/flow/v1/runtime_settings.proto`. Every change is recorded as a `runtime_settings_updated` audit event with the
