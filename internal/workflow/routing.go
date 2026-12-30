@@ -760,7 +760,7 @@ func (s *Service) failoverSignIn(ctx context.Context, inst *domain.WorkflowInsta
 	}
 	// KeepWorkspace also keeps the queued start; a runtime that cannot keep a
 	// workspace removes it all the same.
-	rec := s.putTeardown(ctx, item, cmp.Or(route.Node, cfg.NodeURL), true)
+	rec := s.putTeardown(ctx, item, s.workerNode(ctx, item, cfg, nil), true)
 	p.SignInShare = route.CredentialShare
 	s.recordWorkerDeath(ctx, inst, typ, p)
 	log.Warn("worker's account needs a sign-in; failing over", "work_item", item.ID, "candidate", route.CandidateID, "share", route.CredentialShare)
@@ -793,7 +793,7 @@ func (s *Service) failoverExhaustedWorker(ctx context.Context, inst *domain.Work
 		log.Warn("worker start not queued; will retry", "work_item", item.ID, "err", err)
 		return // nothing is recorded yet, so the sweep comes back
 	}
-	rec := s.putTeardown(ctx, item, cmp.Or(route.Node, cfg.NodeURL), true)
+	rec := s.putTeardown(ctx, item, s.workerNode(ctx, item, cfg, nil), true)
 	p.ExhaustedCandidate = route.CandidateID
 	s.recordWorkerDeath(ctx, inst, typ, p)
 	s.reportLimit(ctx, item, p, route)

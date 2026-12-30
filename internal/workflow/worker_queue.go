@@ -76,19 +76,26 @@ type spawnWake struct {
 	nodes []string
 }
 
-// wakeNode wakes the starts waiting on node, or all when it is not known.
-func wakeNode(node string) spawnWake {
-	if node = normalizeNode(node); node != "" {
-		return spawnWake{nodes: []string{node}}
+// wakeNodes wakes the starts that can use one of nodes, or all when they are not
+// known.
+func wakeNodes(nodes []string) spawnWake {
+	var w spawnWake
+	for _, n := range nodes {
+		if n = normalizeNode(n); n != "" {
+			w.nodes = append(w.nodes, n)
+		}
 	}
-	return spawnWake{all: true}
+	w.all = len(w.nodes) == 0
+	return w
 }
 
-func (w spawnWake) covers(q *domain.QueuedSpawn) bool {
+// covers reports whether w wakes q, which can also start on the nodes others.
+func (w spawnWake) covers(q *domain.QueuedSpawn, others []string) bool {
 	if w.all || (len(q.Nodes) == 0 && len(w.nodes) > 0) {
 		return true
 	}
-	return slices.ContainsFunc(q.Nodes, func(n string) bool { return slices.Contains(w.nodes, n) })
+	woken := func(n string) bool { return slices.Contains(w.nodes, n) }
+	return slices.ContainsFunc(q.Nodes, woken) || slices.ContainsFunc(others, woken)
 }
 
 func normalizeNode(node string) string { return strings.TrimRight(strings.TrimSpace(node), "/") }
@@ -156,9 +163,10 @@ func (s *Service) mustWaitForSlot(ctx context.Context, spec domain.WorkerSpec) b
 		log.Warn("list queued worker starts", "err", err)
 		return false
 	}
-	node := normalizeNode(spec.NodeURL)
+	nodes := s.startNodes(ctx, spec)
 	return slices.ContainsFunc(queue, func(q *domain.QueuedSpawn) bool {
-		return q.WaitingFor == domain.SpawnWaitSlot && (node == "" || len(q.Nodes) == 0 || slices.Contains(q.Nodes, node))
+		return q.WaitingFor == domain.SpawnWaitSlot && (len(nodes) == 0 || len(q.Nodes) == 0 ||
+			slices.ContainsFunc(q.Nodes, func(n string) bool { return slices.Contains(nodes, n) }))
 	})
 }
 
@@ -183,9 +191,7 @@ func (s *Service) putQueuedSpawn(ctx context.Context, spec domain.WorkerSpec, ca
 		QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 		ExcludedCandidates: quotaExcluded(spec), ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
-	if node := normalizeNode(spec.NodeURL); node != "" {
-		q.Nodes = []string{node}
-	}
+	q.Nodes = s.startNodes(ctx, spec)
 	var unusable unusableProviderError
 	var budget *budgetWaitError
 	var noImage *noImageError
@@ -529,17 +535,20 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 			s.notifyWaiting(ctx, q)
 			return
 		}
-		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, func(n string) bool { return !blocked[n] }) {
+		others := view.otherNodes(q)
+		free := func(n string) bool { return !blocked[n] }
+		if len(q.Nodes) > 0 && !slices.ContainsFunc(q.Nodes, free) && !slices.ContainsFunc(others, free) {
 			s.notifyWaiting(ctx, q)
 			return
 		}
-		if !wake.covers(q) && q.NextRetryAt.After(s.workers.now()) {
+		if !wake.covers(q, others) && q.NextRetryAt.After(s.workers.now()) {
 			block(q)
 			return
 		}
 		// On the item's op queue, so it cannot overlap a stop or restart.
 		done := make(chan spawnOutcome, 1)
-		s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { done <- s.attemptQueuedSpawn(ctx, q) })
+		avoid := slices.Collect(maps.Keys(blocked)) // earlier starts wait for these
+		s.runWorkerOp(q.WorkItemID, func(ctx context.Context) { done <- s.attemptQueuedSpawn(ctx, q, avoid...) })
 		switch <-done {
 		case spawnStarted: // there may be more free slots
 			wake.nodes = append(wake.nodes, q.Nodes...)
@@ -568,7 +577,7 @@ func (s *Service) spawnQueuePass(ctx context.Context, wake spawnWake) {
 		if q.WaitingFor == domain.SpawnWaitDevice && q.NextRetryAt.After(s.workers.now()) {
 			continue // its device is busy; it holds nobody back either
 		}
-		if q.WaitingFor == domain.SpawnWaitRuntime && !wake.covers(q) && q.NextRetryAt.After(s.workers.now()) {
+		if q.WaitingFor == domain.SpawnWaitRuntime && !wake.covers(q, view.otherNodes(q)) && q.NextRetryAt.After(s.workers.now()) {
 			continue // the runtime was down; it holds nobody back
 		}
 		if q.WaitingFor == domain.SpawnWaitImage && q.NextRetryAt.After(s.workers.now()) {
@@ -672,7 +681,9 @@ func (s *Service) noteUnusableProvider(ctx context.Context, q *domain.QueuedSpaw
 // a worker that is running already is adopted, since it may have done work, and
 // any other leftover of it is replaced. A leftover start that is no longer
 // wanted has its worker removed, because it may have been created.
-func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn) spawnOutcome {
+//
+// It does not use the nodes avoid if the worker can start elsewhere.
+func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn, avoid ...string) spawnOutcome {
 	cur, err := s.store.GetQueuedSpawn(ctx, q.WorkItemID)
 	if err != nil || cur.Token != q.Token {
 		return spawnDropped
@@ -728,7 +739,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	base.RunID = q.RunID
 	if q.KeepWorkspace {
 		base.KeepWorkspace = true
-		if base.WorkspaceNode, err = s.lastWorkerNode(ctx, q); err != nil {
+		if base.WorkspaceNode, err = s.lastWorkerNode(ctx, q.WorkItemID, q.InstanceID); err != nil {
 			log.Warn("queued worker start: audit history", "work_item", q.WorkItemID, "err", err)
 			return spawnDropped // still stored; tried again on the next pass
 		}
@@ -786,7 +797,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 	}
 	var h domain.WorkerHandle
 	var removeErr error
-	staleDown := false // the runtime could not be reached to remove the previous worker
+	staleDown := false // the runtime could not be reached about a previous worker
 	rec, terr := s.store.GetWorkerTeardown(ctx, q.WorkItemID)
 	// Checked after reading the teardown: a stop stores its teardown and drops
 	// the start at once, so the teardown is older than a start still stored.
@@ -818,11 +829,17 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		err = removeErr
 	}
 	adopted, runningVM := false, ""
-	if err == nil && leftover && s.workers.inspector != nil {
-		st, ierr := s.workers.inspector.InspectWorker(ctx, q.WorkItemID, spec.NodeURL)
-		if adopted = ierr == nil && st.State == domain.WorkerStateRunning; adopted {
-			runningVM = st.VMID
+	running := false
+	if err == nil && (leftover || q.WaitingFor == domain.SpawnWaitRuntime) && s.workers.inspector != nil {
+		var vm string
+		spec, vm, running, err = s.findStarted(ctx, q, spec)
+		if staleDown = err != nil; leftover && running {
+			adopted, runningVM = true, vm
 		}
+	}
+	var skipped []string
+	if !running {
+		spec, skipped = s.withoutNodes(spec, avoid)
 	}
 	launched := err == nil
 	if launched {
@@ -833,6 +850,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		}
 		// Returns a running worker as it is, and replaces anything else.
 		h, spec, err = s.launchWorker(ctx, spec, runningVM)
+		err = waitForSkipped(err, skipped)
 	}
 	if err != nil {
 		// A start that was stopped meanwhile neither waits nor has failed.
@@ -850,16 +868,13 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 		return spawnDropped
 	}
 	if errors.Is(err, domain.ErrWorkspaceLost) {
-		q.KeepWorkspace, q.Nodes = false, nil
-		if node := normalizeNode(spec.NodeURL); node != "" {
-			q.Nodes = []string{node}
-		}
+		q.KeepWorkspace, q.Nodes = false, s.candidateNodes(cfg.NodeURL, cfg.NodeURLs)
 		if uerr := s.store.UpdateQueuedSpawn(context.WithoutCancel(ctx), q); uerr != nil {
 			log.Warn("queued worker start not updated", "work_item", q.WorkItemID, "err", uerr)
 			return spawnDropped // still stored; tried again on the next pass
 		}
 		s.noteLostWorkspace(ctx, inst, cfg, item, err)
-		return s.attemptQueuedSpawn(ctx, q)
+		return s.attemptQueuedSpawn(ctx, q, avoid...)
 	}
 	if errors.Is(err, domain.ErrCredentialShareRefused) {
 		// Try the next candidate. Each round rules out one more account.
@@ -870,7 +885,7 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn)
 			return spawnDropped // still stored; tried again on the next pass
 		}
 		s.noteRefusedAccount(ctx, inst, spec, "", err)
-		return s.attemptQueuedSpawn(ctx, q)
+		return s.attemptQueuedSpawn(ctx, q, avoid...)
 	}
 	if (leftover || q.WaitingFor == domain.SpawnWaitRuntime) && errors.Is(err, domain.ErrWorkerCapacity) {
 		// From now on it waits for a slot like any other start.
@@ -971,19 +986,6 @@ func (s *Service) supersededStart(q *domain.QueuedSpawn, err error) spawnOutcome
 	return spawnDropped
 }
 
-// lastWorkerNode returns the node of the item's latest worker, which is where its
-// kept workspace is.
-func (s *Service) lastWorkerNode(ctx context.Context, q *domain.QueuedSpawn) (string, error) {
-	hist, err := s.workerHistories(ctx, q.InstanceID)
-	if err != nil {
-		return "", err
-	}
-	if h := hist[q.WorkItemID]; h != nil {
-		return spawnedRouting(h.spawned).Node, nil
-	}
-	return "", nil
-}
-
 // noteLostWorkspace records and announces that a worker starts in a fresh
 // workspace although its old one was to be kept.
 func (s *Service) noteLostWorkspace(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, err error) {
@@ -1031,7 +1033,7 @@ func (s *Service) removeAbandonedStart(ctx context.Context, inst *domain.Workflo
 		WorkItemID: q.WorkItemID, InstanceID: q.InstanceID, Token: rand.Text(),
 		NextRetryAt: s.workers.now().UTC().Add(teardownRetryDelays[0]),
 	}
-	if len(q.Nodes) > 0 && !q.KeepWorkspace { // which need not be where the workspace is
+	if len(q.Nodes) == 1 { // otherwise it can be on any node, unless its run knows (teardownNode)
 		rec.NodeURL = q.Nodes[0]
 	}
 	if err := s.store.PutWorkerTeardown(ctx, rec); err != nil {

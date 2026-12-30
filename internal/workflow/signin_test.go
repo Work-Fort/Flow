@@ -143,7 +143,7 @@ func TestSignIn_RejectedSignInRequeuesOnce(t *testing.T) {
 	// The first rejection of a sign-in requeues the item, which waits.
 	f.die("wi_a", 77)
 	f.wantStatus(t, p, domain.AgentProviderSignInRequired)
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1")
 	if info := f.info(t, "wi_a"); info.State != WorkerStateWaitingSignIn {
 		t.Fatalf("info = %+v", info)
 	}
@@ -175,7 +175,7 @@ func TestSignIn_RejectedSignInRequeuesOnce(t *testing.T) {
 	wantIDs(t, "started", f.ll.started, "wi_a", "wi_a", "wi_a")
 	f.die("wi_a", 77)
 	wantIDs(t, "queue", f.queued(t))
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "keep:wi_a@", "wi_a@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "keep:wi_a@http://n1", "wi_a@http://n1")
 	if msgs := f.noticesFor("wi_a"); !strings.Contains(msgs[len(msgs)-1], "exit code 77") {
 		t.Errorf("notices = %q", msgs)
 	}

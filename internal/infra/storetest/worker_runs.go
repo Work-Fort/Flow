@@ -259,6 +259,74 @@ func RunWorkerRunAttribution(t *testing.T, open func(t *testing.T) domain.Store)
 	check("run_4")
 }
 
+// RunWorkerRunNode checks that a run keeps the node it was given, before and with
+// its start.
+func RunWorkerRunNode(t *testing.T, open func(t *testing.T) domain.Store) {
+	s, ctx := open(t), t.Context()
+	seedWorkerRuns(t, s)
+	want := func(nodes ...string) {
+		t.Helper()
+		runs, err := s.ListWorkerRuns(ctx, "wi_1")
+		var got []string
+		for _, r := range runs {
+			got = append(got, r.NodeURL)
+		}
+		if err != nil || !slices.Equal(got, nodes) {
+			t.Errorf("nodes = %q, %v; want %q", got, err, nodes)
+		}
+	}
+	add := func(id, node string, sec int, o domain.WorkerRunOutcome) {
+		t.Helper()
+		if err := s.AddWorkerRun(ctx, &domain.WorkerRun{ID: id, WorkItemID: "wi_1", InstanceID: "ins", NodeURL: node,
+			SpawnedAt: time.Date(2026, 12, 1, 10, 0, sec, 0, time.UTC), WorkerRunEnd: domain.WorkerRunEnd{Outcome: o}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("run_1", "", 0, domain.WorkerRunPending)
+	want("")
+	if err := s.SetWorkerRunNode(ctx, "run_1", "http://a"); err != nil {
+		t.Fatal(err)
+	}
+	want("http://a")
+	add("run_1", "", 1, domain.WorkerRunPending) // tried again
+	want("http://a")
+	add("run_1", "http://b", 2, domain.WorkerRunRunning)
+	want("http://b")
+	add("run_2", "http://c", 3, domain.WorkerRunRunning)
+	want("http://b", "http://c")
+	if err := s.SetWorkerRunNode(ctx, "run_none", "http://a"); err != nil {
+		t.Errorf("unknown run: %v", err)
+	}
+}
+
+// RunWorkerRunNodeMigration takes migration 079 back with the down part of its own
+// file and applies it again: runs survive both, without a node.
+func RunWorkerRunNodeMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
+	s := open(t)
+	seedWorkerRuns(t, s)
+	if err := s.AddWorkerRun(t.Context(), &domain.WorkerRun{ID: "run_1", WorkItemID: "wi_1", InstanceID: "ins", VMID: "vm", NodeURL: "http://a", SpawnedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("migrations/079_worker_run_node.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, down, ok := strings.Cut(string(file), "-- +goose Down")
+	if !ok {
+		t.Fatal("migration 079 has no down part")
+	}
+	if _, err := db.Exec(down + `; DELETE FROM goose_db_version WHERE version_id >= 79`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`SELECT node_url FROM worker_runs`); err == nil {
+		t.Error("the down migration left worker_runs.node_url")
+	}
+	s = open(t)
+	if runs, err := s.ListWorkerRuns(t.Context(), "wi_1"); err != nil || len(runs) != 1 || runs[0].VMID != "vm" || runs[0].NodeURL != "" {
+		t.Errorf("runs = %+v, %v; want run_1 without a node", runs, err)
+	}
+}
+
 // RunWorkerRunAttributionMigration takes migration 072 back with the down part of
 // its own file and applies it again: runs survive both, without an attribution.
 func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
@@ -275,7 +343,7 @@ func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *tes
 	if !ok {
 		t.Fatal("migration 072 has no down part")
 	}
-	if _, err := db.Exec(strings.Join(slices.Concat(forget078, forget077, forget076, forget075, forget074, forget073), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
+	if _, err := db.Exec(strings.Join(slices.Concat(forget079, forget078, forget077, forget076, forget075, forget074, forget073), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`SELECT project_id FROM worker_runs`); err == nil {
