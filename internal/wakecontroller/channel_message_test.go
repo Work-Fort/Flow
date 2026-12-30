@@ -2,6 +2,7 @@
 package wakecontroller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,9 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/sharkfin"
@@ -96,9 +101,11 @@ func TestChannelWake_Contract(t *testing.T) {
 	}
 }
 
+const secretProof = "proof-that-stays-secret"
+
 func channelMessage(target string, seq int64) domain.WakeEvent {
 	ev := mention(target, seq)
-	ev.Event, ev.TargetID, ev.FromType = domain.WakeEventChannelMessage, "id-"+target, "user"
+	ev.Event, ev.TargetID, ev.FromType, ev.TargetProof = domain.WakeEventChannelMessage, "id-"+target, "user", secretProof
 	return ev
 }
 
@@ -113,7 +120,12 @@ func TestChannelMessageWakes(t *testing.T) {
 		t.Fatalf("calls = %d", w.count())
 	}
 	want := domain.WakeAgentRequest{AgentID: "a", Reason: domain.WakeReasonChannelMessage, Channel: "flow", Seq: 1, MessageID: 101, RequestedBy: "kaz"}
-	if got := w.calls[0].req; got != want {
+	got := w.calls[0].req
+	if got.Recheck == nil {
+		t.Error("a channel message must be checked again after a wait")
+	}
+	got.Recheck = nil
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
 	reactions, notices := chat.snapshot()
@@ -169,5 +181,223 @@ func TestSeenMessagesAreBounded(t *testing.T) {
 	}
 	if ev := (domain.WakeEvent{MessageID: 1}); !c.firstSeen(ev) || !c.firstSeen(ev) {
 		t.Error("an event without a target ID must always be new")
+	}
+}
+
+// checks is what the checks of a channel message answer.
+type checks struct {
+	nopStream
+	eligible   bool
+	err        error
+	agent      string
+	agentErr   error
+	workers    []string
+	workersErr error
+	checked    []domain.WakeEvent
+}
+
+func (s *checks) CheckWakeTarget(_ context.Context, ev domain.WakeEvent) (bool, error) {
+	s.checked = append(s.checked, ev)
+	return s.eligible, s.err
+}
+
+func (s *checks) configure(cfg *Config) {
+	cfg.Stream = s
+	cfg.RunsWorkers = func(_ context.Context, n string) (bool, error) { return slices.Contains(s.workers, n), s.workersErr }
+	cfg.PersistentAgent = func(context.Context, string) (string, error) { return s.agent, s.agentErr }
+}
+
+// Every check has to say yes. A refused post leaves the message free for a
+// mention, which needs none of the checks, and starts the target by its name.
+func TestChannelMessageNeedsEveryCheck(t *testing.T) {
+	down := errors.New("down")
+	cases := map[string]struct {
+		change func(*checks)
+		mutate func(*Config)
+		want   string // the agent that the post starts
+	}{
+		"all say yes":                 {func(*checks) {}, nil, "agt-1"},
+		"the event no longer holds":   {func(s *checks) { s.eligible = false }, nil, ""},
+		"sharkfin is down":            {func(s *checks) { s.err = down }, nil, ""},
+		"an error beats a yes":        {func(s *checks) { s.eligible, s.err = true, down }, nil, ""},
+		"no persistent agent":         {func(s *checks) { s.agent = "" }, nil, ""},
+		"hive is down":                {func(s *checks) { s.agentErr = down }, nil, ""},
+		"username is a worker's":      {func(s *checks) { s.workers = []string{"a"} }, nil, ""},
+		"canonical ID is a worker's":  {func(s *checks) { s.workers = []string{"agt-1"} }, nil, ""},
+		"canonical ID of a job":       {func(s *checks) { s.agent = "worker-wi-1" }, nil, ""},
+		"canonical ID of a local job": {func(s *checks) { s.agent = "local-worker-wi-1" }, nil, ""},
+		"workers unknown":             {func(s *checks) { s.workersErr = down }, nil, ""},
+		"no agent lookup":             {func(*checks) {}, func(c *Config) { c.PersistentAgent = nil }, ""},
+		"no worker lookup":            {func(*checks) {}, func(c *Config) { c.RunsWorkers = nil }, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := &checks{eligible: true, agent: "agt-1"}
+			tc.change(s)
+			w, r, chat := newWaker(domain.WakeAgentResult{Status: domain.WakeStatusWaking}), &fakeRestarter{}, &fakeChat{}
+			c := newTestController(t, w, chat, newClock(), func(cfg *Config) {
+				s.configure(cfg)
+				cfg.Restarter = r
+				if tc.mutate != nil {
+					tc.mutate(cfg)
+				}
+			})
+			ev := channelMessage("a", 1)
+			handle(c, ev)
+			if tc.want != "" {
+				if w.count() != 1 || w.calls[0].req.AgentID != tc.want || len(s.checked) != 1 || s.checked[0] != ev {
+					t.Fatalf("%d calls, checked %+v", w.count(), s.checked)
+				}
+				return
+			}
+			reactions, notices := chat.snapshot()
+			if w.count() != 0 || len(r.got) != 0 || len(reactions) != 0 || len(notices) != 0 {
+				t.Fatalf("calls %d restarts %d reactions %v notices %v", w.count(), len(r.got), reactions, notices)
+			}
+			ev.Event = domain.WakeEventMention
+			handle(c, ev)
+			if w.count() != 1 || w.calls[0].req.AgentID != "a" || w.calls[0].req.Recheck != nil {
+				t.Fatalf("the mention made %d calls", w.count())
+			}
+		})
+	}
+}
+
+// recheckWaker makes each request wait, during which wait changes something.
+type recheckWaker struct {
+	wait    func()
+	started int
+}
+
+func (w *recheckWaker) WakeAgent(ctx context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
+	w.wait()
+	if !req.Recheck(ctx) {
+		return domain.WakeAgentResult{}, domain.ErrWakeWithdrawn
+	}
+	w.started++
+	return domain.WakeAgentResult{Status: domain.WakeStatusWaking}, nil
+}
+
+func TestChannelMessageChangesWhilePending(t *testing.T) {
+	for name, change := range map[string]func(*checks){
+		"nothing":     func(*checks) {},
+		"opted out":   func(s *checks) { s.eligible = false },
+		"name reused": func(s *checks) { s.agent = "agt-2" },
+		"hive down":   func(s *checks) { s.agentErr = errors.New("down") },
+		"now workers": func(s *checks) { s.workers = []string{"a"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, chat := &checks{eligible: true, agent: "agt-1"}, &fakeChat{}
+			w := &recheckWaker{wait: func() { change(s) }}
+			c := newTestController(t, nil, chat, newClock(), func(cfg *Config) { s.configure(cfg); cfg.Waker = w })
+			handle(c, channelMessage("a", 1))
+			want := 0
+			if name == "nothing" {
+				want = 1
+			}
+			reactions, notices := chat.snapshot()
+			if w.started != want || len(reactions) != want || len(notices) != 0 {
+				t.Fatalf("started %d, reactions %v, notices %v", w.started, reactions, notices)
+			}
+			// The refusal is no failure of the agent: the next post is tried at once.
+			if change = func(*checks) {}; want == 0 {
+				*s = checks{eligible: true, agent: "agt-1"}
+				if handle(c, channelMessage("a", 2)); w.started != 1 {
+					t.Errorf("the next post started %d", w.started)
+				}
+			}
+		})
+	}
+}
+
+func TestChannelMessageNotices(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	log.SetLevel(log.DebugLevel)
+	defer func() { log.SetOutput(os.Stderr); log.SetLevel(log.InfoLevel) }()
+	for _, tc := range []struct {
+		res           domain.WakeAgentResult
+		err           error
+		post, mention string
+	}{
+		{domain.WakeAgentResult{Status: domain.WakeStatusCapacityExceeded, RetryAfter: time.Minute}, nil,
+			"No capacity to wake `a` for #flow#1 right now; try again in about 1m0s.",
+			"No capacity to wake `a` for #flow#1 right now; mention it again in about 1m0s."},
+		{domain.WakeAgentResult{Status: domain.WakeStatusNexusUnavailable}, nil,
+			"Could not wake `a` for #flow#1 (nexus unavailable); Flow will try again on a new message after 5s.",
+			"Could not wake `a` for #flow#1 (nexus unavailable); Flow will try again on a mention after 5s."},
+		{domain.WakeAgentResult{}, errors.New("down"),
+			"Could not wake `a` for #flow#1; Flow will try again on a new message after 5s.",
+			"Could not wake `a` for #flow#1; Flow will try again on a mention after 5s."},
+	} {
+		for want, ev := range map[string]domain.WakeEvent{tc.post: channelMessage("a", 1), tc.mention: mention("a", 1)} {
+			w, chat := newWaker(tc.res), &fakeChat{}
+			w.err = tc.err
+			handle(newTestController(t, w, chat, newClock(), nil), ev)
+			if _, notices := chat.snapshot(); len(notices) != 1 || notices[0].Content != want {
+				t.Errorf("notices %+v, want %q", notices, want)
+			}
+		}
+	}
+	// Refused checks are logged, too.
+	for _, s := range []*checks{{agent: "a"}, {agent: "a", err: errors.New("down")}, {}} {
+		handle(newTestController(t, newWaker(domain.WakeAgentResult{}), &fakeChat{}, newClock(), s.configure), channelMessage("a", 1))
+	}
+	if out := logs.String(); !strings.Contains(out, "event still holds") || strings.Contains(out, secretProof) {
+		t.Errorf("logs lack the refusals or have the proof:\n%s", out)
+	}
+}
+
+// Nobody retries the refused wake of a post, so a mention must not wait for its
+// backoff, nor get lost when it comes during the call.
+func TestRefusedPostDoesNotHoldUpMentions(t *testing.T) {
+	refusals := map[string]struct {
+		res  domain.WakeAgentResult
+		err  error
+		want int // calls after a post, a second post and a mention
+	}{
+		"no capacity": {domain.WakeAgentResult{Status: domain.WakeStatusCapacityExceeded, RetryAfter: time.Hour}, nil, 2},
+		"error":       {domain.WakeAgentResult{}, errors.New("down"), 2},
+		"withdrawn":   {domain.WakeAgentResult{}, domain.ErrWakeWithdrawn, 3},
+		"waking":      {domain.WakeAgentResult{Status: domain.WakeStatusWaking}, nil, 1},
+		"running":     {domain.WakeAgentResult{Status: domain.WakeStatusAlreadyRunning}, nil, 1},
+	}
+	for name, tc := range refusals {
+		t.Run("later/"+name, func(t *testing.T) {
+			w := newWaker(tc.res)
+			w.err = tc.err
+			c := newTestController(t, w, &fakeChat{}, newClock(), nil)
+			handle(c, channelMessage("a", 1))
+			handle(c, channelMessage("a", 2))
+			handle(c, mention("a", 3))
+			if w.count() != tc.want {
+				t.Fatalf("%d calls, want %d", w.count(), tc.want)
+			}
+			if last := w.calls[tc.want-1].req; tc.want > 1 && (last.Reason != domain.WakeReasonMention || last.Seq != 3) {
+				t.Errorf("last call %+v", last)
+			}
+		})
+		t.Run("during/"+name, func(t *testing.T) {
+			w := newWaker(tc.res)
+			w.err, w.block = tc.err, true
+			c := newTestController(t, w, &fakeChat{}, newClock(), nil)
+			c.Handle(t.Context(), channelMessage("a", 1))
+			call := <-w.got
+			for seq := int64(2); seq <= 3; seq++ {
+				c.Handle(t.Context(), mention("a", seq))
+			}
+			w.mu.Lock()
+			w.block = false
+			w.mu.Unlock()
+			close(call.release)
+			c.WaitInflight()
+			want := min(tc.want, 2)
+			if w.count() != want {
+				t.Fatalf("%d calls, want %d", w.count(), want)
+			}
+			if last := w.calls[want-1].req; want > 1 && (last.Reason != domain.WakeReasonMention || last.Seq != 2) {
+				t.Errorf("last call %+v", last)
+			}
+		})
 	}
 }

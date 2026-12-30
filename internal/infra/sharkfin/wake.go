@@ -26,6 +26,10 @@ import (
 // WakeEventsPath is Sharkfin's outbound wake event stream (Sharkfin v0.94.0).
 const WakeEventsPath = "/api/v1/wake/events"
 
+// WakeCheckTargetPath asks Sharkfin whether a channel message's wake event still
+// holds (Proto v0.165.0).
+const WakeCheckTargetPath = "/api/v1/wake/check-target"
+
 // maxErrorDetail bounds the error body quoted from a refused stream.
 const maxErrorDetail = 512
 
@@ -81,6 +85,10 @@ func parseWakeEvent(name string, data []byte) (domain.WakeEvent, error) {
 			return domain.WakeEvent{}, err
 		}
 	}
+	proof := ""
+	if name == domain.WakeEventChannelMessage { // a mention has none; one that is sent is ignored
+		proof = m.GetTargetProof()
+	}
 	return domain.WakeEvent{
 		Event:          name,
 		Target:         m.GetTarget(),
@@ -96,6 +104,7 @@ func parseWakeEvent(name string, data []byte) (domain.WakeEvent, error) {
 		MessageID:      m.GetMessageId(),
 		Body:           m.GetBody(),
 		SentAt:         sentAt,
+		TargetProof:    proof,
 	}, nil
 }
 
@@ -114,8 +123,34 @@ func checkChannelMessage(name string, m *sharkfinv1.WakeEvent) error {
 		return errors.New("not a person's post in a channel to an agent")
 	case m.GetResolvedHandle() != "" || m.GetBody() != "":
 		return errors.New("resolved_handle or body is set")
+	case m.GetTargetProof() == "":
+		return errors.New("target_proof is missing")
 	}
 	return nil
+}
+
+// CheckWakeTarget asks Sharkfin whether ev, a channel message, may still start
+// its target. Only an explicit yes is one. An error never quotes the answer,
+// which might repeat the proof.
+func (a *Adapter) CheckWakeTarget(ctx context.Context, ev domain.WakeEvent) (bool, error) {
+	body, status, err := a.client.send(ctx, http.MethodPost, WakeCheckTargetPath, &sharkfinv1.CheckWakeTargetRequest{
+		ChannelUuid: ev.ChannelUUID, TargetId: ev.TargetID, Target: ev.Target, MessageId: ev.MessageID, TargetProof: ev.TargetProof,
+	})
+	var refused *domain.ChatError
+	switch {
+	case errors.As(err, &refused):
+		status = refused.Status
+	case err != nil:
+		return false, fmt.Errorf("sharkfin wake target check: %w", err)
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("sharkfin wake target check: HTTP %d", status)
+	}
+	var resp sharkfinv1.CheckWakeTargetResponse
+	if err := wire.Unmarshal(body, &resp); err != nil {
+		return false, errors.New("sharkfin wake target check: the answer can't be read")
+	}
+	return resp.GetEligible(), nil
 }
 
 // AddReaction adds emoji as a reaction to message seq of channel.

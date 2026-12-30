@@ -3,6 +3,7 @@ package hive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -65,43 +66,76 @@ func (d *Directory) ListPrincipals(ctx context.Context) ([]domain.Principal, err
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.hasCache && d.now().Sub(d.fetchedAt) < d.ttl {
-		return slices.Clone(d.cached), nil
+		return identified(d.cached), nil
 	}
+	err := d.fetch(ctx)
+	var down *unavailableError
+	if d.hasCache && errors.As(err, &down) {
+		d.warnStale(err)
+		err = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return identified(d.cached), nil
+}
+
+// FreshPrincipals implements domain.FreshPrincipalDirectory.
+func (d *Directory) FreshPrincipals(ctx context.Context) ([]domain.Principal, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.fetch(ctx); err != nil {
+		return nil, err
+	}
+	return slices.Clone(d.cached), nil
+}
+
+// identified returns the entries that have a canonical ID, as a new slice.
+func identified(list []domain.Principal) []domain.Principal {
+	out := make([]domain.Principal, 0, len(list))
+	for _, p := range list {
+		if strings.TrimSpace(p.Principal) != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// fetch brings the cached copy up to date, or fails and leaves it. d.mu is held.
+func (d *Directory) fetch(ctx context.Context) error {
 	header := http.Header{}
 	if d.hasCache && d.etag != "" {
 		header.Set("If-None-Match", d.etag)
 	}
 	status, respHeader, body, err := d.client.GetWithStatus(ctx, directoryPath, header)
 	if err != nil {
-		if d.hasCache {
-			d.warnStale(err)
-			return slices.Clone(d.cached), nil
-		}
-		return nil, err
+		return &unavailableError{err}
 	}
 	switch {
 	case status == http.StatusNotModified && d.hasCache:
 		d.fetchedAt = d.now()
-		return slices.Clone(d.cached), nil
+		return nil
 	case status >= 200 && status <= 299:
+	case status >= 500:
+		return &unavailableError{d.client.StatusError(directoryPath, status, body)}
 	default:
-		statusErr := d.client.StatusError(directoryPath, status, body)
-		if d.hasCache && status >= 500 {
-			d.warnStale(statusErr)
-			return slices.Clone(d.cached), nil
-		}
-		return nil, statusErr
+		return d.client.StatusError(directoryPath, status, body)
 	}
 	principals, etag, err := decodeDirectory(body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if h := strings.TrimSpace(respHeader.Get("ETag")); h != "" {
 		etag = h
 	}
 	d.cached, d.hasCache, d.etag, d.fetchedAt = principals, true, etag, d.now()
-	return slices.Clone(principals), nil
+	return nil
 }
+
+// unavailableError means that Hive gave no answer, so that an older copy may do.
+type unavailableError struct{ error }
+
+func (e *unavailableError) Unwrap() error { return e.error }
 
 // warnStale logs, at most once per TTL, that an old copy is served.
 func (d *Directory) warnStale(err error) {
@@ -120,7 +154,7 @@ func principalEnabled(e *hivev1.DirectoryPrincipal) bool {
 }
 
 // decodeDirectory reads workfort.hive.v1.PrincipalDirectory, or a bare list of
-// its principals.
+// its principals. Entries without a canonical ID are included.
 func decodeDirectory(body []byte) ([]domain.Principal, string, error) {
 	etag := ""
 	entries, err := svcclient.DecodeList(body, func(d *hivev1.PrincipalDirectory) []*hivev1.DirectoryPrincipal {
@@ -132,9 +166,6 @@ func decodeDirectory(body []byte) ([]domain.Principal, string, error) {
 	}
 	out := make([]domain.Principal, 0, len(entries))
 	for _, e := range entries {
-		if strings.TrimSpace(e.GetPrincipal()) == "" {
-			continue
-		}
 		out = append(out, domain.Principal{
 			Kind: e.GetKind(), Principal: e.GetPrincipal(), Username: e.GetUsername(), DisplayName: e.GetDisplayName(),
 			Teams: append([]string{}, e.GetTeams()...), TeamID: e.GetTeamId(), IsLead: e.GetIsLead(),

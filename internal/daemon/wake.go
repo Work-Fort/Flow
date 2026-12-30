@@ -3,7 +3,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/log"
 
@@ -55,12 +57,67 @@ func newWakeController(cfg ServerConfig, svc *workflow.Service, chat Sharkfin) (
 		Waker:    waker,
 		Chat:     chat,
 		Cooldown: cfg.WakeCooldown,
-		// A channel message must not start an identity that workers run as.
-		RunsWorkers: svc.RunsWorkers,
+		// A channel message starts persistent agents only.
+		RunsWorkers:     svc.RunsWorkers,
+		PersistentAgent: newPersistentAgents(cfg, svc).find,
 	})
 	if err != nil {
 		return nil, err
 	}
 	log.Info("wake controller configured", "waker", fmt.Sprintf("%T", waker), "cooldown", cfg.WakeCooldown)
 	return ctrl, nil
+}
+
+// persistentAgents tells which names belong to persistent agents. With Hive,
+// that takes Hive's directory and wake specs.
+type persistentAgents struct {
+	dir   domain.FreshPrincipalDirectory
+	specs domain.AgentWakeSpecSource
+	// hasContainer decides in local mode without any Hive; nil otherwise.
+	hasContainer func(ctx context.Context, agentID string) (bool, error)
+}
+
+func newPersistentAgents(cfg ServerConfig, svc *workflow.Service) persistentAgents {
+	p := persistentAgents{specs: cfg.AgentWakeSpecs}
+	p.dir, _ = cfg.Hive.Principals.(domain.FreshPrincipalDirectory)
+	if cfg.LocalAgentWake && cfg.Hive == (Hive{}) && cfg.AgentWakeSpecs == nil {
+		p.hasContainer = svc.HasAgentContainer
+	}
+	return p
+}
+
+// find returns the canonical ID of the persistent agent whose username is
+// exactly target, or "" when target isn't the name of exactly one entry, or
+// that is not an active agent with a wake spec.
+func (p persistentAgents) find(ctx context.Context, target string) (string, error) {
+	if p.hasContainer != nil {
+		if ok, err := p.hasContainer(ctx, target); err != nil || !ok {
+			return "", err
+		}
+		return target, nil
+	}
+	if p.dir == nil || p.specs == nil {
+		return "", errors.New("no principal directory or wake specs from Hive")
+	}
+	list, err := p.dir.FreshPrincipals(ctx)
+	if err != nil {
+		return "", err
+	}
+	var found []domain.Principal
+	for _, e := range list {
+		if strings.EqualFold(e.Principal, target) || strings.EqualFold(e.Username, target) {
+			found = append(found, e)
+		}
+	}
+	if len(found) != 1 {
+		return "", nil
+	}
+	a := found[0]
+	if a.Username != target || strings.TrimSpace(a.Principal) == "" || a.Kind != "agent" || !a.Enabled {
+		return "", nil
+	}
+	if spec, err := p.specs.GetAgentWakeSpec(ctx, a.Principal); err != nil || spec == nil {
+		return "", err
+	}
+	return a.Principal, nil
 }

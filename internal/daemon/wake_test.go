@@ -3,6 +3,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -35,5 +37,96 @@ func TestNewWakeController(t *testing.T) {
 		if (ctrl != nil) != tc.want {
 			t.Errorf("%s: controller = %v, want %v", tc.name, ctrl != nil, tc.want)
 		}
+	}
+}
+
+type freshDirectory struct {
+	domain.PrincipalDirectory
+	list []domain.Principal
+	err  error
+}
+
+func (d freshDirectory) FreshPrincipals(context.Context) ([]domain.Principal, error) {
+	return d.list, d.err
+}
+
+type wakeSpecs struct {
+	ids []string
+	err error
+}
+
+func (s wakeSpecs) GetAgentWakeSpec(_ context.Context, id string) (*domain.AgentWakeSpec, error) {
+	if s.err != nil || !slices.Contains(s.ids, id) {
+		return nil, s.err
+	}
+	return &domain.AgentWakeSpec{}, nil
+}
+
+func TestPersistentAgents(t *testing.T) {
+	agent := func(id, name string) domain.Principal {
+		return domain.Principal{Kind: "agent", Principal: id, Username: name, Enabled: true}
+	}
+	disabled, person, unnamed := agent("agt-2", "Lead"), agent("agt-2", "lead"), agent("", "lead")
+	disabled.Enabled = false
+	person.Kind = "user"
+	lead := agent("agt-1", "lead")
+	down := errors.New("down")
+	specs := wakeSpecs{ids: []string{"agt-1", "agt-2", "lead", ""}}
+	for name, tc := range map[string]struct {
+		dir   domain.PrincipalDirectory
+		specs domain.AgentWakeSpecSource
+		want  string
+		err   bool
+	}{
+		"found":                      {freshDirectory{list: []domain.Principal{agent("agt-9", "other"), lead}}, specs, "agt-1", false},
+		"same ID and name":           {freshDirectory{list: []domain.Principal{agent("lead", "lead")}}, specs, "lead", false},
+		"renamed away":               {freshDirectory{list: []domain.Principal{agent("agt-1", "boss")}}, specs, "", false},
+		"the ID is not the username": {freshDirectory{list: []domain.Principal{agent("lead", "boss")}}, specs, "", false},
+		"other case":                 {freshDirectory{list: []domain.Principal{agent("agt-1", "Lead")}}, specs, "", false},
+		"also a disabled agent":      {freshDirectory{list: []domain.Principal{lead, disabled}}, specs, "", false},
+		"also a person":              {freshDirectory{list: []domain.Principal{lead, person}}, specs, "", false},
+		"also another's ID":          {freshDirectory{list: []domain.Principal{lead, agent("LEAD", "x")}}, specs, "", false},
+		"also one without an ID":     {freshDirectory{list: []domain.Principal{lead, unnamed}}, specs, "", false},
+		"only one without an ID":     {freshDirectory{list: []domain.Principal{unnamed}}, specs, "", false},
+		"a person":                   {freshDirectory{list: []domain.Principal{person}}, specs, "", false},
+		"disabled":                   {freshDirectory{list: []domain.Principal{{Kind: "agent", Principal: "agt-1", Username: "lead"}}}, specs, "", false},
+		"no wake spec":               {freshDirectory{list: []domain.Principal{lead}}, wakeSpecs{}, "", false},
+		"wake spec unknown":          {freshDirectory{list: []domain.Principal{lead}}, wakeSpecs{err: down}, "", true},
+		"directory down":             {freshDirectory{list: []domain.Principal{lead}, err: down}, specs, "", true},
+		"no source of wake specs":    {freshDirectory{list: []domain.Principal{lead}}, nil, "", true},
+		"no directory":               {nil, specs, "", true},
+		"only a cached directory":    {&fakeDirectory{}, specs, "", true},
+	} {
+		// The local runtime changes nothing about it: Hive decides if there is one.
+		for _, local := range []bool{false, true} {
+			p := newPersistentAgents(ServerConfig{Hive: Hive{Principals: tc.dir}, AgentWakeSpecs: tc.specs, LocalAgentWake: local}, nil)
+			if got, err := p.find(t.Context(), "lead"); got != tc.want || (err != nil) != tc.err {
+				t.Errorf("%s (local %v): %q, %v", name, local, got, err)
+			}
+		}
+	}
+
+	// Containers count only in local mode, and only if there surely is no Hive.
+	for name, tc := range map[string]struct {
+		cfg  ServerConfig
+		want bool
+	}{
+		"local without Hive": {ServerConfig{LocalAgentWake: true}, true},
+		"Pylon named none":   {ServerConfig{LocalAgentWake: true, Hive: Hive{Missing: true}}, false},
+		"cluster":            {ServerConfig{}, false},
+	} {
+		if got := newPersistentAgents(tc.cfg, nil).hasContainer != nil; got != tc.want {
+			t.Errorf("%s: containers decide = %v", name, got)
+		}
+	}
+	for _, exists := range []bool{true, false} {
+		p := persistentAgents{hasContainer: func(context.Context, string) (bool, error) { return exists, nil }}
+		if got, err := p.find(t.Context(), "lead"); err != nil || (got == "lead") != exists {
+			t.Errorf("container %v: %q, %v", exists, got, err)
+		}
+	}
+	p := persistentAgents{hasContainer: func(context.Context, string) (bool, error) { return false, down }}
+	if got, err := p.find(t.Context(), "lead"); got != "" || err == nil {
+		t.Errorf("container engine down: %q, %v", got, err)
 	}
 }

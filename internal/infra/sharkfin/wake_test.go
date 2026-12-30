@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -269,5 +270,56 @@ func TestParseWakeEventAllFields(t *testing.T) {
 	}
 	if err != nil || got != want {
 		t.Fatalf("got %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
+func TestAdapter_CheckWakeTarget(t *testing.T) {
+	const proof = "opaque-proof"
+	ev := domain.WakeEvent{ChannelUUID: "uuid", TargetID: "id-a", Target: "a", MessageID: 1 << 60, TargetProof: proof}
+	for _, tc := range []struct {
+		status    int
+		body      string
+		want, err bool
+	}{
+		{200, `{"eligible":true}`, true, false},
+		{200, `{"eligible":true,"later":1}`, true, false},
+		{200, `{"eligible":false}`, false, false},
+		{200, `{}`, false, false},
+		{200, `{"eligible":null}`, false, false},
+		{200, `{"eligible":"` + proof + `"}`, false, true},
+		{200, ``, false, true},
+		{201, `{"eligible":true}`, false, true},
+		{204, ``, false, true},
+		{400, `{"error":"bad ` + proof + `"}`, false, true},
+		{401, `{"eligible":true}`, false, true},
+		{403, proof, false, true},
+		{404, ``, false, true},
+		{503, `{"eligible":true}`, false, true},
+	} {
+		var got map[string]any
+		var line string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			line = r.Method + " " + r.URL.String() + " " + r.Header.Get("Authorization")
+			readJSON(t, r, &got)
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		ok, err := New(srv.URL, "sfk_x").CheckWakeTarget(t.Context(), ev)
+		srv.Close()
+		if ok != tc.want || (err != nil) != tc.err {
+			t.Errorf("%d %s: %v, %v", tc.status, tc.body, ok, err)
+		}
+		if err != nil && strings.Contains(err.Error(), proof) {
+			t.Errorf("the error quotes the proof: %v", err)
+		}
+		want := map[string]any{"channel_uuid": "uuid", "target_id": "id-a", "target": "a", "message_id": "1152921504606846976", "target_proof": proof}
+		if line != "POST /api/v1/wake/check-target Bearer sfk_x" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("request %s %v", line, got)
+		}
+	}
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	if ok, err := New(srv.URL, "").CheckWakeTarget(t.Context(), ev); ok || err == nil || strings.Contains(err.Error(), proof) {
+		t.Errorf("no answer: %v, %v", ok, err)
 	}
 }

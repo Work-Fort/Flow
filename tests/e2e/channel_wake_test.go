@@ -11,15 +11,26 @@ import (
 )
 
 // A person's post in a channel that wakes a sleeping agent starts it once, also
-// when the same post comes again as a mention. A post of an agent and one for an
-// identity that workers run as start nobody.
+// when the same post comes again as a mention. A post of an agent starts nobody,
+// and neither does one for an identity that workers run as, an agent that is
+// switched off, unknown or without a wake spec, or one whose event Sharkfin
+// no longer stands by.
 func TestChannelMessage_StartsAgentOnce(t *testing.T) {
 	// Without a cooldown to speak of, only the message ID prevents a second start.
 	e := harness.NewEnv(t, harness.WithEnvExtraArgs("--wake-cooldown=1ms"))
 	t.Cleanup(func() { e.Cleanup(t) })
-	for _, id := range []string{"sleepy", "app-dev", "last"} {
-		e.Hive.AddSleepingAgent(id)
+	agent := func(id, state string) harness.HivePrincipal {
+		return harness.HivePrincipal{Kind: "agent", Principal: id, Username: id, AgentAccessState: state}
 	}
+	var principals []harness.HivePrincipal
+	for _, id := range []string{"sleepy", "app-dev", "withdrawn", "last"} {
+		e.Hive.AddSleepingAgent(id)
+		principals = append(principals, agent(id, harness.AgentActive))
+	}
+	e.Hive.AddSleepingAgent("off")
+	// "job" is an agent, but has no wake spec.
+	e.Hive.SetPrincipals(append(principals, agent("off", harness.AgentDisabled), agent("job", harness.AgentActive))...)
+	e.Sharkfin.WithdrawWakes("withdrawn")
 	c := harness.NewClient(e.Daemon.BaseURL(), e.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 	expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
 		"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "channel wakes",
@@ -27,7 +38,9 @@ func TestChannelMessage_StartsAgentOnce(t *testing.T) {
 	}, nil)
 
 	e.Sharkfin.ChannelMessage("sleepy", "home", 4, "agent")
-	e.Sharkfin.ChannelMessage("app-dev", "home", 5, "user")
+	for _, id := range []string{"app-dev", "withdrawn", "off", "job", "unknown"} {
+		e.Sharkfin.ChannelMessage(id, "home", 5, "user")
+	}
 	e.Sharkfin.ChannelMessage("sleepy", "home", 5, "user")
 	eventually(t, "the reaction", func() bool { return slices.Contains(e.Sharkfin.Reactions(), "home#5 ⏳") })
 	e.Sharkfin.ChannelMessage("sleepy", "home", 5, "user")
@@ -38,10 +51,18 @@ func TestChannelMessage_StartsAgentOnce(t *testing.T) {
 	eventually(t, "the last agent to start", func() bool { return slices.Contains(e.Sharkfin.Reactions(), "home#6 ⏳") })
 	time.Sleep(500 * time.Millisecond)
 
-	for id, want := range map[string]int{"sleepy": 1, "app-dev": 0, "last": 1} {
+	for id, want := range map[string]int{"sleepy": 1, "app-dev": 0, "withdrawn": 0, "off": 0, "job": 0, "unknown": 0, "last": 1} {
 		if n := e.Hive.WakeCalls(id); n != want {
 			t.Errorf("%s was started %d times, want %d", id, n, want)
 		}
+	}
+	for _, id := range []string{"app-dev", "off", "job", "unknown"} {
+		if slices.Contains(e.Sharkfin.WakeChecks(), id) {
+			t.Errorf("Sharkfin was asked about %s, which Flow never starts", id)
+		}
+	}
+	if !slices.Contains(e.Sharkfin.WakeChecks(), "withdrawn") {
+		t.Error("Sharkfin was not asked about the withdrawn event")
 	}
 	if slices.Contains(e.Sharkfin.Reactions(), "home#4 ⏳") {
 		t.Error("the agent's post got a reaction")

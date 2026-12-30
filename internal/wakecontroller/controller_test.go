@@ -116,7 +116,12 @@ func (c *fakeChat) snapshot() ([]reaction, []domain.ChatNotice) {
 	return append([]reaction{}, c.reactions...), append([]domain.ChatNotice{}, c.notices...)
 }
 
-type nopStream struct{}
+// eligible answers that every event still holds.
+type eligible struct{}
+
+func (eligible) CheckWakeTarget(context.Context, domain.WakeEvent) (bool, error) { return true, nil }
+
+type nopStream struct{ eligible }
 
 func (nopStream) StreamWakeEvents(ctx context.Context, _ func(domain.WakeEvent) error) error {
 	<-ctx.Done()
@@ -125,7 +130,9 @@ func (nopStream) StreamWakeEvents(ctx context.Context, _ func(domain.WakeEvent) 
 
 func newTestController(t *testing.T, w *fakeWaker, chat *fakeChat, clk *clock, mutate func(*Config)) *Controller {
 	t.Helper()
-	cfg := Config{Stream: nopStream{}, Waker: w, Chat: chat, Now: clk.Now}
+	cfg := Config{Stream: nopStream{}, Waker: w, Chat: chat, Now: clk.Now,
+		RunsWorkers:     func(context.Context, string) (bool, error) { return false, nil },
+		PersistentAgent: func(_ context.Context, target string) (string, error) { return target, nil }}
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -415,6 +422,7 @@ func TestReactionFailureDoesNotFailWake(t *testing.T) {
 
 // scriptStream plays one session per call: events, then the error.
 type scriptStream struct {
+	eligible
 	mu       sync.Mutex
 	sessions []session
 	calls    int

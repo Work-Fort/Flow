@@ -1482,9 +1482,19 @@ channel's header). Flow has no setting of its own for this. One message starts a
 don't start it, and such a post never starts a worker, that is an identity in any instance's `worker_identity` or
 `routing_agent`. Flow passes no text on: the agent reads the message from Sharkfin.
 
-**Refused wakes.** Flow stores a wake (from a message in Sharkfin or for waiting work) that found no capacity or
-failed, and tries it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or
-`--wake-max-age` (default `2h`) has passed since it was last asked for.
+For a post without a mention, Flow makes sure right before the start that it wakes the right agent. If one of these
+checks says no or gets no answer, nobody is started, and the log says why. Mentions don't need them.
+
+- **In Hive:** the username belongs to exactly one entry of the principal directory, which is an active agent with a wake
+  spec. Flow asks Hive each time and never uses an older copy. In local mode without Hive, the agent must have a
+  container instead.
+- **In Sharkfin:** the post may still wake this agent (`POST /api/v1/wake/check-target`). A Sharkfin without this call
+  wakes agents only on mentions.
+
+**Refused wakes.** Flow stores a wake (from a mention or for waiting work) that found no capacity or failed, and tries
+it again by itself, also after a restart, until the agent starts, is held or cannot be woken, or `--wake-max-age`
+(default `2h`) has passed since it was last asked for. The wake of a post without a mention is not stored: Flow says so in
+the channel, and the next message tries again.
 
 - **No capacity:** agents go before workers. While such a wake waits, no queued or new worker starts on any node (Hive
   does not say where an agent runs), and Flow tries the wake whenever a worker ends and before each pass of the worker

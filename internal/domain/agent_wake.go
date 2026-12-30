@@ -3,6 +3,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -32,6 +33,9 @@ type WakeEvent struct {
 	MessageID      int64     `json:"message_id,omitempty"`
 	Body           string    `json:"body,omitempty"`
 	SentAt         time.Time `json:"sent_at,omitempty"`
+	// TargetProof is Sharkfin's opaque proof of a WakeEventChannelMessage, for
+	// checking the target. Never log it or put it in a notice.
+	TargetProof string `json:"-"`
 }
 
 // WakeStatus is the uniform "status" of a wake answer (#workfort#1396).
@@ -51,6 +55,10 @@ const (
 	WakeStatusHeld WakeStatus = "held"
 )
 
+// ErrWakeWithdrawn is returned for a wake whose Recheck failed: the agent is not
+// started.
+var ErrWakeWithdrawn = errors.New("the wake no longer holds")
+
 // WakeAgentRequest asks for a persistent agent to be started.
 type WakeAgentRequest struct {
 	AgentID string
@@ -62,6 +70,10 @@ type WakeAgentRequest struct {
 	RequestedBy string
 	// RequestedAt is when the wake was asked for; zero means now.
 	RequestedAt time.Time
+	// Recheck, when set, reports whether the wake still holds. Whoever makes the
+	// request wait asks it right before the start, and answers
+	// ErrWakeWithdrawn if it doesn't.
+	Recheck func(ctx context.Context) bool
 }
 
 // WakeAgentResult is a structured wake answer. A result is returned (with a

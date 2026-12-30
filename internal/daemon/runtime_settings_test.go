@@ -144,6 +144,10 @@ func (s blockingStream) StreamWakeEvents(ctx context.Context, _ func(domain.Wake
 	return ctx.Err()
 }
 
+func (blockingStream) CheckWakeTarget(context.Context, domain.WakeEvent) (bool, error) {
+	return false, nil
+}
+
 type blockingPools struct{ loops *loopCounter }
 
 func (p blockingPools) Pools(ctx context.Context) ([]autoswitch.Pool, error) {

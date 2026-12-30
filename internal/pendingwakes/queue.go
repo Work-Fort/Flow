@@ -163,7 +163,8 @@ func (q *Queue) lockOf(agentID string) chan struct{} {
 }
 
 // WakeAgent asks the waker to start an agent. A refusal that can pass is stored
-// and tried again; the result then has Pending set.
+// and tried again; the result then has Pending set. That of a channel message
+// (domain.WakeReasonChannelMessage) is not: the next message tries again.
 func (q *Queue) WakeAgent(ctx context.Context, req domain.WakeAgentRequest) (domain.WakeAgentResult, error) {
 	if req.RequestedAt.IsZero() {
 		req.RequestedAt = q.now()
@@ -174,6 +175,10 @@ func (q *Queue) WakeAgent(ctx context.Context, req domain.WakeAgentRequest) (dom
 	default:
 		select {
 		case l <- struct{}{}:
+			if req.Recheck != nil && !req.Recheck(ctx) {
+				<-l
+				return domain.WakeAgentResult{AgentID: req.AgentID}, domain.ErrWakeWithdrawn
+			}
 		case <-ctx.Done():
 			_, err := q.cfg.Store.GetPendingWake(context.WithoutCancel(ctx), req.AgentID)
 			return domain.WakeAgentResult{AgentID: req.AgentID, Pending: err == nil}, ctx.Err()
@@ -216,6 +221,12 @@ func (q *Queue) attempt(ctx context.Context, prev *domain.PendingWake, req domai
 			q.settle(ctx, prev, "agent cannot be woken", fmt.Sprintf("`%s` is switched off or cannot be woken, so Flow stopped trying", req.AgentID))
 			return res, nil
 		}
+	}
+	if req.Reason == domain.WakeReasonChannelMessage {
+		// Not stored: a later try would have to check the target again, for
+		// which a stored wake has too little. A wait for other reasons goes on.
+		res.Pending = prev != nil
+		return res, err
 	}
 	res.Pending = q.keep(ctx, req, res, err, interrupted)
 	return res, err

@@ -4,6 +4,7 @@ package pendingwakes
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -478,5 +479,73 @@ func TestPausedQueueStillExpiresWakes(t *testing.T) {
 	f.tick(3 * time.Hour)
 	if list, err := f.store.ListPendingWakes(context.Background()); err != nil || len(list) != 0 || len(f.calls) != 1 {
 		t.Fatalf("pending %v, %v, %d calls", list, err, len(f.calls))
+	}
+}
+
+func channelMessage(recheck func(context.Context) bool) domain.WakeAgentRequest {
+	return domain.WakeAgentRequest{AgentID: "a", Reason: domain.WakeReasonChannelMessage, Channel: "home", Seq: 3, Recheck: recheck}
+}
+
+func TestRefusedChannelMessageIsNotStored(t *testing.T) {
+	for _, err := range []error{nil, errors.New("down")} {
+		f := newFixture(t)
+		f.answer(domain.WakeStatusCapacityExceeded, err)
+		if res, got := f.q.WakeAgent(t.Context(), channelMessage(nil)); res.Pending || !errors.Is(got, err) {
+			t.Fatalf("res %+v, %v", res, got)
+		}
+		f.want(t, "refused", 0, 1, 0, 0)
+		f.tick(time.Hour)
+		f.want(t, "later", 0, 1, 0, 0)
+	}
+}
+
+// A mention that waits goes on unchanged, and is settled by a post that starts
+// the agent.
+func TestChannelMessageDuringAWait(t *testing.T) {
+	f := newFixture(t)
+	f.answer(domain.WakeStatusCapacityExceeded, nil)
+	f.mention(t, "a", true)
+	before, _ := f.store.GetPendingWake(t.Context(), "a")
+	f.now = f.now.Add(time.Second)
+	if res, err := f.q.WakeAgent(t.Context(), channelMessage(nil)); err != nil || !res.Pending {
+		t.Fatalf("res %+v, %v", res, err)
+	}
+	if after, _ := f.store.GetPendingWake(t.Context(), "a"); !reflect.DeepEqual(before, after) {
+		t.Fatalf("the wait changed: %+v, was %+v", after, before)
+	}
+	f.answer(domain.WakeStatusWaking, nil)
+	if res, err := f.q.WakeAgent(t.Context(), channelMessage(nil)); err != nil || res.Pending {
+		t.Fatalf("res %+v, %v", res, err)
+	}
+	f.want(t, "woken", 0, 3, 2, 1)
+}
+
+// A request that waited for another try is checked again before the start.
+func TestWaitingWakeIsRechecked(t *testing.T) {
+	for _, holds := range []bool{true, false} {
+		f := newFixture(t)
+		f.answer(domain.WakeStatusWaking, nil)
+		l := f.q.lockOf("a")
+		l <- struct{}{}
+		type answer struct {
+			res domain.WakeAgentResult
+			err error
+		}
+		done := make(chan answer)
+		go func() {
+			res, err := f.q.WakeAgent(context.Background(), channelMessage(func(context.Context) bool { return holds }))
+			done <- answer{res, err}
+		}()
+		select {
+		case a := <-done:
+			t.Fatalf("did not wait: %+v", a)
+		case <-time.After(50 * time.Millisecond):
+		}
+		<-l
+		a := <-done
+		if holds && (a.err != nil || len(f.calls) != 1) || !holds && (!errors.Is(a.err, domain.ErrWakeWithdrawn) || len(f.calls) != 0) {
+			t.Errorf("holds %v: %+v after %d calls", holds, a, len(f.calls))
+		}
+		f.mention(t, "a", false) // the lock is free again
 	}
 }

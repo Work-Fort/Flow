@@ -190,3 +190,37 @@ func TestDirectory_Errors(t *testing.T) {
 		t.Error("bad body: want error")
 	}
 }
+
+func TestDirectory_FreshPrincipals(t *testing.T) {
+	var calls, code atomic.Int32
+	d, _ := newTestDirectory(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if c := code.Load(); c != 0 {
+			w.WriteHeader(int(c))
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		_, _ = w.Write([]byte(directoryBody))
+	})
+	ctx := t.Context()
+	if got, err := d.ListPrincipals(ctx); err != nil || len(got) != 2 {
+		t.Fatalf("cached: %+v, %v", got, err)
+	}
+	// Asked again although the copy is new, and with the entry without an ID.
+	if got, err := d.FreshPrincipals(ctx); err != nil || len(got) != 3 || calls.Load() != 2 {
+		t.Fatalf("fresh: %+v, %v after %d calls", got, err, calls.Load())
+	}
+	code.Store(http.StatusNotModified)
+	if got, err := d.FreshPrincipals(ctx); err != nil || len(got) != 3 {
+		t.Fatalf("unchanged: %+v, %v", got, err)
+	}
+	for _, c := range []int32{500, 503, 401, 404} {
+		code.Store(c)
+		if got, err := d.FreshPrincipals(ctx); err == nil || got != nil {
+			t.Errorf("%d: %+v, %v, want an error and no old copy", c, got, err)
+		}
+	}
+	if got, err := d.ListPrincipals(ctx); err != nil || len(got) != 2 {
+		t.Errorf("the failures lost the copy: %+v, %v", got, err)
+	}
+}

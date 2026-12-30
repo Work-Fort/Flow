@@ -54,6 +54,9 @@ const maxSeen = 4096
 // EventStream follows Sharkfin's wake events (sharkfin.Adapter).
 type EventStream interface {
 	StreamWakeEvents(ctx context.Context, onEvent func(domain.WakeEvent) error) error
+	// CheckWakeTarget reports whether ev, a channel message, may still start
+	// its target.
+	CheckWakeTarget(ctx context.Context, ev domain.WakeEvent) (bool, error)
 }
 
 // Chat gives feedback in the channel of a message (sharkfin.Adapter).
@@ -76,9 +79,12 @@ type Config struct {
 	Chat Chat
 	// Restarter, when set, handles worker-wi-* targets.
 	Restarter WorkerRestarter
-	// RunsWorkers, when set, reports whether ephemeral workers run as target.
-	// A channel message never starts such a target, or one it fails for.
-	RunsWorkers func(ctx context.Context, target string) (bool, error)
+	// RunsWorkers reports whether ephemeral workers run as target, and
+	// PersistentAgent returns the ID of the one active persistent agent whose
+	// username is target now, or "" if there is none. A channel message starts
+	// nobody without them, or when one of them fails; mentions don't use them.
+	RunsWorkers     func(ctx context.Context, target string) (bool, error)
+	PersistentAgent func(ctx context.Context, target string) (string, error)
 
 	// Cooldown suppresses new wakes of a target after a successful one.
 	Cooldown time.Duration
@@ -110,6 +116,12 @@ type targetState struct {
 	// waking is set while a successful wake's cooldown runs.
 	waking   bool
 	failures int
+	// byPost: the wake in flight, or else the last one, is that of a channel
+	// message. Nobody retries such a wake, so when it didn't start the target
+	// (postRefused), it must not hold up a mention: one that comes later ignores
+	// until, and the first one that came during the call is kept in mention.
+	byPost, postRefused bool
+	mention             *domain.WakeEvent
 }
 
 // messageKey is a message for one target, the same across both wake events and
@@ -252,10 +264,10 @@ func (c *Controller) Handle(ctx context.Context, ev domain.WakeEvent) {
 		return
 	}
 	if ev.Event == domain.WakeEventChannelMessage {
-		// Looking the workers up must not hold up the event stream.
+		// The checks must not hold up the event stream.
 		c.wg.Go(func() {
-			if !c.isWorker(ctx, target, ev) {
-				c.start(ctx, target, ev)
+			if agent, ok := c.confirm(ctx, ev); ok {
+				c.start(ctx, agent, ev)
 			}
 		})
 		return
@@ -263,24 +275,60 @@ func (c *Controller) Handle(ctx context.Context, ev domain.WakeEvent) {
 	c.start(ctx, target, ev)
 }
 
-// isWorker reports whether target is an ephemeral worker, or may be one: a
-// channel message must never run a past job again.
-func (c *Controller) isWorker(ctx context.Context, target string, ev domain.WakeEvent) bool {
+// confirm returns the agent that a channel message starts, or false if it must
+// start nobody. All of it has to be known for certain: that neither name of the
+// target is a worker's, because a post must never run a past job again; that the
+// target is a persistent agent now; and, last, that Sharkfin still stands by the
+// event, whose username may belong to another agent by now.
+func (c *Controller) confirm(ctx context.Context, ev domain.WakeEvent) (string, bool) {
 	logger := eventLogger(ev)
-	worker := strings.HasPrefix(target, workerTargetPrefix) || strings.HasPrefix(target, domain.LocalWorkerPrincipalPrefix)
-	if !worker && c.cfg.RunsWorkers != nil {
-		ctx, cancel := context.WithTimeout(ctx, c.cfg.WakeTimeout)
-		defer cancel()
-		var err error
-		if worker, err = c.cfg.RunsWorkers(ctx, target); err != nil {
-			logger.Warn("wake controller: channel message wakes nobody, because Flow can't tell whether the target is a worker", "err", err)
-			return true
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.WakeTimeout)
+	defer cancel()
+	unknown := func(what string, err error) (string, bool) {
+		if ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			logger.Warn("wake controller: channel message wakes nobody, because Flow can't tell "+what, "err", err)
 		}
+		return "", false
 	}
-	if worker {
+	if c.cfg.PersistentAgent == nil || c.cfg.RunsWorkers == nil {
+		return unknown("persistent agents from workers", errors.New("not configured"))
+	}
+	if worker, err := c.isWorker(ctx, ev.Target); err != nil {
+		return unknown("whether the target is a worker", err)
+	} else if worker {
 		logger.Debug("wake controller: skipped worker target of a channel message")
+		return "", false
 	}
-	return worker
+	agent, err := c.cfg.PersistentAgent(ctx, ev.Target)
+	if err != nil {
+		return unknown("whether the target is a persistent agent", err)
+	}
+	if agent == "" {
+		logger.Info("wake controller: channel message wakes nobody: the target is not exactly one active persistent agent")
+		return "", false
+	}
+	if worker, err := c.isWorker(ctx, agent); err != nil {
+		return unknown("whether the target is a worker", err)
+	} else if worker {
+		logger.Debug("wake controller: skipped worker target of a channel message", "agent", agent)
+		return "", false
+	}
+	eligible, err := c.cfg.Stream.CheckWakeTarget(ctx, ev)
+	if err != nil {
+		return unknown("whether the event still holds", err)
+	}
+	if !eligible {
+		logger.Info("wake controller: channel message wakes nobody: the event no longer holds")
+	}
+	return agent, eligible
+}
+
+// isWorker reports whether name is one that ephemeral workers run as.
+func (c *Controller) isWorker(ctx context.Context, name string) (bool, error) {
+	if strings.HasPrefix(name, workerTargetPrefix) || strings.HasPrefix(name, domain.LocalWorkerPrincipalPrefix) {
+		return true, nil
+	}
+	return c.cfg.RunsWorkers(ctx, name)
 }
 
 // firstSeen records ev's message and target, and reports whether they are new.
@@ -319,14 +367,17 @@ func (c *Controller) start(ctx context.Context, target string, ev domain.WakeEve
 		st = &targetState{}
 		c.targets[target] = st
 	}
-	now := c.cfg.Now()
+	now, post := c.cfg.Now(), ev.Event == domain.WakeEventChannelMessage
 	switch {
 	case st.inFlight:
+		if st.byPost && !post && st.mention == nil {
+			st.mention = &ev
+		}
 		c.mu.Unlock()
 		logger.Debug("wake controller: wake already in flight, coalesced")
 		c.reactAsync(ctx, ev)
 		return
-	case now.Before(st.until):
+	case now.Before(st.until) && (post || !st.postRefused):
 		waking, until := st.waking, st.until
 		c.mu.Unlock()
 		logger.Debug("wake controller: target cooling down", "until", until)
@@ -335,10 +386,33 @@ func (c *Controller) start(ctx context.Context, target string, ev domain.WakeEve
 		}
 		return
 	}
-	st.inFlight = true
+	st.inFlight, st.byPost = true, post
 	c.mu.Unlock()
 
-	c.wg.Go(func() { c.wake(ctx, target, ev) })
+	c.wg.Go(func() {
+		c.wake(ctx, target, ev)
+		if m := c.nextMention(target); m != nil {
+			c.wake(ctx, target, *m)
+		}
+	})
+}
+
+// nextMention returns the mention that came during the wake call of a channel
+// message, if that didn't start target, and marks its wake as in flight.
+func (c *Controller) nextMention(target string) *domain.WakeEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.targets[target]
+	if st.inFlight && st.byPost {
+		return nil // left to the call that began in the meantime
+	}
+	m := st.mention
+	st.mention = nil
+	if m == nil || st.inFlight || !st.postRefused {
+		return nil
+	}
+	st.inFlight, st.byPost = true, false
+	return m
 }
 
 func eventLogger(ev domain.WakeEvent) *log.Logger {
@@ -353,27 +427,38 @@ func (c *Controller) wake(ctx context.Context, target string, ev domain.WakeEven
 		res domain.WakeAgentResult
 		err error
 	)
-	if strings.HasPrefix(target, workerTargetPrefix) {
+	post := ev.Event == domain.WakeEventChannelMessage
+	if !post && strings.HasPrefix(target, workerTargetPrefix) {
 		res, err = c.cfg.Restarter.RestartWorker(wctx, ev)
 	} else {
-		reason := domain.WakeReasonMention
-		if ev.Event == domain.WakeEventChannelMessage {
-			reason = domain.WakeReasonChannelMessage
-		}
-		res, err = c.cfg.Waker.WakeAgent(wctx, domain.WakeAgentRequest{
+		req := domain.WakeAgentRequest{
 			AgentID:     target,
-			Reason:      reason,
+			Reason:      domain.WakeReasonMention,
 			Channel:     ev.Channel,
 			Seq:         ev.Seq,
 			MessageID:   ev.MessageID,
 			RequestedBy: ev.From,
-		})
+		}
+		if post {
+			req.Reason = domain.WakeReasonChannelMessage
+			req.Recheck = func(ctx context.Context) bool {
+				agent, ok := c.confirm(ctx, ev)
+				return ok && agent == target
+			}
+		}
+		res, err = c.cfg.Waker.WakeAgent(wctx, req)
 	}
 	cancel()
+	started := err == nil && (res.Status == domain.WakeStatusWaking || res.Status == domain.WakeStatusAlreadyRunning)
+	if errors.Is(err, domain.ErrWakeWithdrawn) {
+		c.finish(target, started, func(*targetState) {})
+		logger.Info("wake controller: agent not woken, the event no longer holds")
+		return
+	}
 	if res.Pending {
 		// The waker tries again and posts the notices. A new mention may try
 		// at once, too: only a burst of them is held back.
-		c.finish(target, func(st *targetState) {
+		c.finish(target, started, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, true, c.cfg.Now().Add(c.cfg.FailureMin)
 		})
 		logger.Info("wake controller: wake refused, tried again later", "status", res.Status, "err", err)
@@ -381,55 +466,59 @@ func (c *Controller) wake(ctx context.Context, target string, ev domain.WakeEven
 		return
 	}
 	if ctx.Err() != nil {
-		c.finish(target, func(st *targetState) {})
+		c.finish(target, started, func(st *targetState) {})
 		return
 	}
 
+	again, ask := "on a mention", "mention it again"
+	if post {
+		again, ask = "on a new message", "try again"
+	}
 	now := c.cfg.Now()
 	if err != nil {
 		var delay time.Duration
-		c.finish(target, func(st *targetState) { delay = c.fail(st, now) })
+		c.finish(target, started, func(st *targetState) { delay = c.fail(st, now) })
 		logger.Warn("wake controller: wake failed", "err", err, "retry_in", delay)
-		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d; Flow will try again on a mention after %s.",
-			target, ev.Channel, ev.Seq, roundDuration(delay)))
+		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d; Flow will try again %s after %s.",
+			target, ev.Channel, ev.Seq, again, roundDuration(delay)))
 		return
 	}
 
 	logger = logger.With("status", res.Status, "recreated", res.Recreated, "nexus_vm_id", res.NexusVMID)
 	switch res.Status {
 	case domain.WakeStatusWaking:
-		c.finish(target, func(st *targetState) {
+		c.finish(target, started, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, true, now.Add(c.cfg.Cooldown)
 		})
 		logger.Info("wake controller: waking agent")
 		c.react(ctx, ev)
 	case domain.WakeStatusAlreadyRunning:
-		c.finish(target, func(st *targetState) {
+		c.finish(target, started, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.Cooldown)
 		})
 		logger.Info("wake controller: agent already running")
 	case domain.WakeStatusHeld:
-		c.finish(target, func(st *targetState) {
+		c.finish(target, started, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.NegativeCooldown)
 		})
 		logger.Info("wake controller: agent is held, not woken", "reason", res.Error)
 	case domain.WakeStatusDisabled, domain.WakeStatusNotWakeable:
-		c.finish(target, func(st *targetState) {
+		c.finish(target, started, func(st *targetState) {
 			st.failures, st.waking, st.until = 0, false, now.Add(c.cfg.NegativeCooldown)
 		})
 		logger.Debug("wake controller: agent not wakeable, skipped")
 	case domain.WakeStatusCapacityExceeded:
 		delay := min(max(res.RetryAfter, c.cfg.RetryAfterMin), c.cfg.RetryAfterMax)
-		c.finish(target, func(st *targetState) { st.waking, st.until = false, now.Add(delay) })
+		c.finish(target, started, func(st *targetState) { st.waking, st.until = false, now.Add(delay) })
 		logger.Warn("wake controller: wake capacity exceeded", "retry_in", delay)
-		c.notice(ctx, target, ev, fmt.Sprintf("No capacity to wake `%s` for #%s#%d right now; mention it again in about %s.",
-			target, ev.Channel, ev.Seq, roundDuration(delay)))
+		c.notice(ctx, target, ev, fmt.Sprintf("No capacity to wake `%s` for #%s#%d right now; %s in about %s.",
+			target, ev.Channel, ev.Seq, ask, roundDuration(delay)))
 	default: // locked, nexus_unavailable, drive_attached and unknown statuses
 		var delay time.Duration
-		c.finish(target, func(st *targetState) { delay = c.fail(st, now) })
+		c.finish(target, started, func(st *targetState) { delay = c.fail(st, now) })
 		logger.Warn("wake controller: wake refused", "reason", res.Error, "retry_in", delay)
-		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d (%s); Flow will try again on a mention after %s.",
-			target, ev.Channel, ev.Seq, strings.ReplaceAll(string(res.Status), "_", " "), roundDuration(delay)))
+		c.notice(ctx, target, ev, fmt.Sprintf("Could not wake `%s` for #%s#%d (%s); Flow will try again %s after %s.",
+			target, ev.Channel, ev.Seq, strings.ReplaceAll(string(res.Status), "_", " "), again, roundDuration(delay)))
 	}
 }
 
@@ -445,13 +534,14 @@ func (c *Controller) fail(st *targetState, now time.Time) time.Duration {
 	return delay
 }
 
-// finish ends target's wake call after update.
-func (c *Controller) finish(target string, update func(*targetState)) {
+// finish ends target's wake call after update. started tells whether the target
+// runs or starts now.
+func (c *Controller) finish(target string, started bool, update func(*targetState)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	st := c.targets[target]
 	update(st)
-	st.inFlight = false
+	st.inFlight, st.postRefused = false, st.byPost && !started
 }
 
 // reactAsync reacts without holding up the event stream.
