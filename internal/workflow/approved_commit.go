@@ -103,6 +103,9 @@ func (s *Service) mergePullRequest(ctx context.Context, inst *domain.WorkflowIns
 	if head == "" {
 		return fmt.Errorf("%s refused: %w: the forge did not report its current head, so nothing was merged", ref, domain.ErrInvalidState)
 	}
+	if err := ov.peer.checkHead(approved); err != nil {
+		return fmt.Errorf("%s refused: %w", ref, err)
+	}
 	if head != approved {
 		return fmt.Errorf("%s refused: %w: %s", ref, domain.ErrCommitNotApproved, describeUnapproved(ctx, access.github, repo, item.ID, approved, head))
 	}
@@ -283,6 +286,11 @@ func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
 		return nil, err
+	}
+	if b, err := s.peerBinding(ctx, w.ID); err != nil {
+		return nil, err
+	} else if b != nil && b.HeadSHA != commit {
+		return nil, revisionMismatch("the item is only for %s; another commit needs a new handoff", b.HeadSHA)
 	}
 	_, tmpl, inst, err := s.loadCurrentContext(ctx, w)
 	if err != nil {

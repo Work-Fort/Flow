@@ -330,6 +330,7 @@ func (f *flowPart) newInstance(ctx context.Context, req *flowv1.ProvisionWorkflo
 			f.svc.CheckInstanceNexusURLs(inst, cfgs),
 			f.svc.CheckInstanceAgentProvider(ctx, cfgs),
 			f.svc.CheckInstanceAutoStart(cfgs),
+			f.svc.CheckInstancePeerIntake(cfgs),
 			f.svc.CheckInstanceMemoryReview(cfgs),
 			f.svc.CheckInstanceWorkerSlots(cfgs),
 			f.svc.CheckInstanceWorkerRoot(cfgs),

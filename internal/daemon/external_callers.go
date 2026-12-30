@@ -36,6 +36,14 @@ func (s *externalEditStore) CreatePlacedWorkItem(ctx context.Context, w *domain.
 	return s.Store.CreatePlacedWorkItem(ctx, w, p)
 }
 
+// AcceptPeerIntake marks the new item whoever accepts it: its text is another fort's.
+func (s *externalEditStore) AcceptPeerIntake(ctx context.Context, d *domain.PeerIntakeDecision) error {
+	if err := s.MarkExternalEdit(ctx, d.Item.ID); err != nil {
+		return err
+	}
+	return s.Store.AcceptPeerIntake(ctx, d)
+}
+
 func (s *externalEditStore) UpdateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 	if err := s.mark(ctx, w.ID); err != nil {
 		return err

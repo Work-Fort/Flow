@@ -19,7 +19,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// RunCloseMigration checks migrations 016 and 080: an upgraded database ends up with the
+// RunCloseMigration checks migrations 016 and 081: an upgraded database ends up with the
 // same dual-forge-sdlc template as a fresh one, and approving its publish gate
 // still publishes. open opens the store, migrating it; db is the same database.
 func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
@@ -110,12 +110,12 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	}
 	approveGatePublishes(t, upgraded, "wi_upgraded")
 
-	// A database that has 016 but not 080 yet.
+	// A database that has 016 but not 081 yet.
 	exec(`DELETE FROM integration_hooks WHERE id = 'ih_df_progress_close'`)
 	exec(`DELETE FROM transitions WHERE id = 'trn_df_progress_close'`)
-	exec(`DELETE FROM goose_db_version WHERE version_id >= 80`)
+	exec(`DELETE FROM goose_db_version WHERE version_id >= 81`)
 	if got := template(open(t)); !reflect.DeepEqual(got, want) {
-		t.Errorf("template after migration 080 = %+v\nwant %+v", got, want)
+		t.Errorf("template after migration 081 = %+v\nwant %+v", got, want)
 	}
 
 	forget()
@@ -124,12 +124,12 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)
 	}
 
-	// Going down removes the transition of 080 as long as no history refers to it.
-	if err := goose.DownTo(db, "migrations", 79); err != nil {
+	// Going down removes the transition of 081 as long as no history refers to it.
+	if err := goose.DownTo(db, "migrations", 80); err != nil {
 		t.Fatal(err)
 	}
 	if got := markedInDB(t, db); got != "trn_df_gate_close trn_df_pr_close trn_df_review_close trn_df_triage_close" {
-		t.Errorf("close transitions after 080 went down = %q", got)
+		t.Errorf("close transitions after 081 went down = %q", got)
 	}
 	again = open(t)
 

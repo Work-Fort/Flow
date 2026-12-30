@@ -37,7 +37,7 @@ const (
 )
 
 // needsPolicy are the capabilities that nobody has while no policy is active.
-var needsPolicy = []string{CapWorkerTraceRead, CapUsageRead, CapWorkerLeaseRead, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin,
+var needsPolicy = []string{CapWorkerTraceRead, CapUsageRead, CapWorkerLeaseRead, CapPeerIntake, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, CapAgentControlDelegate, CapProvisioningDelegate, CapPolicyOperate, CapPolicySuperAdmin,
 	CapCeremonyRequest, CapCeremonyLink, CapCeremonyRead, CapCeremonyDeliver}
 
 // ceremonyCapabilities are never given to bootstrap admins by themselves.

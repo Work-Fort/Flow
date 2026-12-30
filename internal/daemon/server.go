@@ -90,7 +90,8 @@ type ServerConfig struct {
 	// RequirePolicy denies everything except to bootstrap admins while no
 	// policy is configured, instead of allowing everything.
 	RequirePolicy bool
-	// FortID names this fort in hardware-key ceremonies. Without it none starts.
+	// FortID names this fort in hardware-key ceremonies and for its peers. Without it
+	// no ceremony starts and no peer intake is taken.
 	FortID string
 	// CeremonyOrigins reads the origins that ceremonies may use; nil turns
 	// ceremonies off.
@@ -333,6 +334,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	svc = svc.WithGateSubjectResolver(domain.GateKindCeremony, ceremony.GateResolver{})
 	var actions domain.WorkflowActions
+	var revisions domain.PeerRevisions
 	if cfg.Forges != nil {
 		svc = svc.WithForges(cfg.Forges)
 		if f, ok := cfg.Forges.Get("combine"); ok {
@@ -345,8 +347,10 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 				actions = ad.WorkflowActions()
 				svc = svc.WithWorkflowActions(actions)
 			}
+			revisions, _ = f.(domain.PeerRevisions)
 		}
 	}
+	svc = svc.WithPeerIntake(cfg.FortID, revisions)
 	svc = svc.WithHoldConfirmWindow(cfg.HoldConfirmWindow).WithHoldStopPoll(cfg.HoldStopPoll)
 	if cfg.Workers != nil {
 		svc = svc.WithWorkers(cfg.Workers, cfg.WorkerDefaults).WithWorkerLiveness(cfg.WorkerLivenessInterval, cfg.WorkerSpawnGrace).WithWorkerSaveGrace(cfg.WorkerSaveGrace)
@@ -403,7 +407,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 			WithHiveProjects(cfg.NexusHiveProjects)
 	}
 	svc = svc.WithMedia(cfg.Media)
-	pub := publication.New(cfg.Store, actions, svc.TeamDirectory())
+	pub := publication.New(cfg.Store, actions, svc.TeamDirectory()).WithCheck(svc.CheckPeerPublication)
 	svc = svc.WithChangePublisher(pub)
 
 	if cfg.BackgroundCtx != nil {
@@ -595,6 +599,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
 	registerPublicationRoutes(mux, cfg.Store, authz, pub)
+	registerPeerIntakeRoutes(mux, cfg.Store, svc, authz)
 	mux.Handle("POST "+domain.SharkfinWebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
 		Commands:  logFlowCommand,
 		GateCards: svc,

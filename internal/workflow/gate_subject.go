@@ -62,6 +62,9 @@ func (s *Service) resolveGateSubject(ctx context.Context, tmpl *domain.WorkflowT
 }
 
 func (s *Service) resolveSubjectConfig(ctx context.Context, cfg *domain.GateSubjectConfig, item *domain.WorkItem) (*domain.GateSubject, error) {
+	if cfg.Kind == domain.GateKindPeerRevision {
+		return s.peerSubject(ctx, item)
+	}
 	resolver := s.subjectResolvers[cfg.Kind]
 	if len(cfg.Params) == 0 {
 		if resolver != nil {

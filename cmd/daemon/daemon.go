@@ -59,7 +59,7 @@ func NewCmd() *cobra.Command {
 	flags.String("pylon-client-cert", "", "Path to TLS client certificate PEM for reading Pylon's ceremony origins over mTLS (default: the service token)")
 	flags.String("pylon-client-key", "", "Path to TLS client private key PEM for Pylon mTLS")
 	flags.String("pylon-ca-cert", "", "Path to PEM CA bundle for verifying Pylon")
-	flags.String("fort-id", "", "ID of this fort in hardware-key ceremonies; without it and --pylon-url no ceremony can start")
+	flags.String("fort-id", "", "ID of this fort in hardware-key ceremonies and for peer intakes; without it no peer intake is taken, and without it and --pylon-url no ceremony can start")
 	flags.String("sharkfin-url", "", "Sharkfin base URL for chat notices (overrides Pylon discovery of Sharkfin and, with all other --sharkfin-* flags, a local-mode seed)")
 	flags.String("sharkfin-token-file", "", "Path to file containing the Sharkfin API key (or set FLOW_SHARKFIN_TOKEN; default: the service token unless Sharkfin mTLS is configured)")
 	flags.String("sharkfin-client-cert", "", "Path to TLS client certificate PEM for Sharkfin mTLS")

@@ -2798,6 +2798,50 @@ names. The answer is a `workfort.flow.v1.WorkerAttemptLease`:
 {"project": "*", "principals": ["service-hive"], "capabilities": ["worker_lease:read"]}
 ```
 
+### Peer intakes
+
+Another fort (a peer) can hand an issue, or the offer of a fix, to one instance (`workfort.flow.v1/peer_intake.proto`).
+Flow only records it. There is no work item, and nothing runs, until someone of this fort accepts it.
+
+| Endpoint | Who | |
+|---|---|---|
+| `POST /v1/instances/{id}/peer-intake` | a peer | Submits. 201, or 200 with the same receipt for a repeated `handoff_id`; 409 if its content differs. |
+| `GET /v1/instances/{id}/peer-intake/{handoff_id}` | the peer that submitted it | The receipt: coarse state and `public_note`, no local IDs. |
+| `GET /v1/instances/{id}/peer-intakes` | `work_item:read` | Lists intakes, newest first (`state`, `page_size`, `page_token`). |
+| `POST .../peer-intakes/{intake_id}/accept` | `work_item:read` and `work_item:write`; a fix also needs `work_item:transition` | Creates the one work item. |
+| `POST .../peer-intakes/{intake_id}/decline` | `work_item:read` and `work_item:write` | Declines, with an optional `public_note` for the peer. |
+
+A peer needs both of these, checked on every request:
+
+- `peer:intake`, named in a rule. `*` and being a bootstrap admin don't give it, and without a policy nobody has it.
+- An entry in the instance's `peer_intake` config. `principal` is the exact subject that the peer signs in with, and
+  `combine_fetch_peer_principal` is the principal that this fort fetches offers with at the peer's Combine:
+
+```json
+{"adapter_type": "peer_intake", "config": {"peers": [
+  {"principal": "peer-a", "source_fort_id": "fort_a", "combine_fetch_peer_principal": "fort-local-at-a"}
+]}}
+```
+
+Flow also needs `--fort-id`; without it every submission is refused. Whoever is in the list of any instance can't list,
+accept or decline intakes, whatever else the policy gives them.
+
+**An issue** becomes an item at the first step. Its text is another fort's, so automatic start (`auto_start`) skips it:
+someone moves it on.
+
+**A fix offer** is accepted with the `import_id` of its import in the local Combine, which must still be in quarantine and
+match the offer. The item starts at the step with the key `local_review` and is bound to exactly that revision. It never
+gets a worker, also not after rework. The template needs:
+
+- `local_review` as a task step without a worker and without a timed wake
+- a gate after it with `approver_role_id`, `required_approvers` of at least 1 and `"subject": {"kind": "peer-revision"}`
+- no way to publish that goes around this gate
+
+Give fix offers an instance of their own: only their items can enter such a gate. Before an item enters the gate, someone
+promotes the import in Combine to a review branch. Flow reads the import and the tip of that branch again on entry and
+right before publishing. If anything differs from what was accepted, or the approval is for something else, it stops with
+409 `revision_mismatch`, or with 503 `combine_unavailable` if Combine can't be read.
+
 ### Connect via MCP
 
 ```bash
@@ -3111,8 +3155,8 @@ or key, both exact. Without it the rule covers every instance, as before.
  "capabilities": ["instance:read", "work_item:read", "work_item:write"]}
 ```
 
-- Such a rule can give `instance:read`, `work_item:read`, `work_item:create`, `work_item:write`, `work_item:transition` and
-  `ceremony:link` only, and not `*`.
+- Such a rule can give `instance:read`, `work_item:read`, `work_item:create`, `work_item:write`, `work_item:transition`,
+  `ceremony:link` and `peer:intake` only, and not `*`.
 - Items of other instances stay hidden everywhere: lists, search, boards, refs, comments, files, workers, MCP and the
   notification stream. A milestone is readable if one of the readable items is in it, and shows only those.
   It opens no other team or org milestone (see **Milestones** below).
@@ -3175,7 +3219,7 @@ In a rule for all projects (`"project": "*"`) the capability `*` gives everythin
 capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
-`worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
+`worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
 (these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
