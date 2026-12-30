@@ -322,7 +322,7 @@ The value is worked out after `when` passed, so filters see it as empty.
 | `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
 | `memory_review` | `{}`: starts a [memory review](../README.md#memory-reviews) in the rule's own instance, as `memory_review` in its `runtime` config says |
 | `wake` | wakes the agent `agent_id` (a template, such as `{{item.fields.notify_agent_id}}`) with the fixed text `prompt`; see [Wake an agent](#wake-an-agent) |
-| `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID, `attachment_id`; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count), `attachment_ids` (Sharkfin attachments; a value may render to several IDs separated by commas or spaces) and `item_attachment_ids` (the same for attachments of the source item; `latest_video` is its newest video). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
+| `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count), and `item_attachment_ids` (attachments of the source item; a value may render to several IDs separated by commas or spaces; `latest_video` is its newest video). `attachment_ids` and an option's `attachment_id` name Sharkfin attachments, which [a rule can't copy](#sharkfin-attachments). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
 
 Starting workers stays a property of steps (`restart_worker` only replaces the worker of an item already in a worker step); there are no HTTP actions.
 
@@ -357,18 +357,14 @@ Starting workers stays a property of steps (`restart_worker` only replaces the w
   event caused by an [outside account](../README.md#sign-in-issuers-and-names) wakes nobody.
 - An `agent_id` that renders empty fails the run; guard it in `when` as above.
 
-### Sharkfin attachments and outside accounts
+### Sharkfin attachments
 
-Flow copies the Sharkfin attachments of a gate card with its own Sharkfin identity, which may read more than the person
-who named them. With [additional sign-in issuers](../README.md#sign-in-issuers-and-names), a `gate_card` action therefore
-fails, without a card, when an ID in `attachment_ids` or an option's `attachment_id` comes from an item or event and
+Flow would copy the Sharkfin attachments of a gate card with its own Sharkfin identity, which may read more than the
+person who named them. A rule acts for no person whose access Flow could check in Sharkfin, so a `gate_card` action fails,
+without a card, when `attachment_ids` or an option's `attachment_id` renders to an ID. That holds wherever the ID comes
+from: an item, an event, the rule itself or its `vars`.
 
-- an outside account created or edited the item, or a rule copied text from such an item into it, or
-- the policy lets outside accounts create items in the instance (`work_item:create`, also through `work_item:write` or `*`). Flow does not record
-  who set each field, so there it refuses such IDs for every item, those of internal people included.
-
-IDs written in the rule itself or in its `vars` always work, and so does `item_attachment_ids`: attach the file to the item
-instead.
+Attach the file to the item and use `item_attachment_ids` instead.
 
 ## Guarantees
 

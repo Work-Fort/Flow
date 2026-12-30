@@ -194,7 +194,7 @@ func (a *Adapter) DeleteWebhook(ctx context.Context, id string) error {
 
 // ListWebhooks returns all registered webhooks for this identity.
 func (a *Adapter) ListWebhooks(ctx context.Context) ([]Webhook, error) {
-	data, err := a.client.send(ctx, http.MethodGet, "/api/v1/webhooks", nil)
+	data, _, err := a.client.send(ctx, http.MethodGet, "/api/v1/webhooks", nil)
 	if err != nil {
 		return nil, fmt.Errorf("sharkfin list webhooks: %w", err)
 	}

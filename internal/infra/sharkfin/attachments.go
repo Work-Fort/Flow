@@ -14,7 +14,35 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 )
 
-var _ domain.ChatAttachments = (*Adapter)(nil)
+var (
+	_ domain.ChatAttachments      = (*Adapter)(nil)
+	_ domain.ChatAttachmentAccess = (*Adapter)(nil)
+)
+
+// CanReadAttachment implements domain.ChatAttachmentAccess with
+// POST /api/v1/attachments/{id}/check-access. Only a 200 that says so is a yes.
+func (a *Adapter) CanReadAttachment(ctx context.Context, p domain.TokenPerson, id string) (bool, error) {
+	c := a.client
+	if c.initErr == nil {
+		// A redirect is no answer: don't take one from another address.
+		hc := *c.http
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c.http = &hc
+	}
+	body, status, err := c.send(ctx, http.MethodPost, "/api/v1/attachments/"+url.PathEscape(id)+"/check-access",
+		&sharkfinv1.CheckAttachmentAccessRequest{Issuer: p.Issuer, Subject: p.Subject})
+	if err != nil {
+		return false, fmt.Errorf("sharkfin attachment access: %w", err)
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("sharkfin attachment access: unexpected HTTP %d", status)
+	}
+	var out sharkfinv1.CheckAttachmentAccessResponse
+	if err := wire.Unmarshal(body, &out); err != nil {
+		return false, fmt.Errorf("sharkfin attachment access: decode answer: %w", err)
+	}
+	return out.GetAllowed(), nil
+}
 
 // MediaConfig implements domain.ChatAttachments with GET /api/v1/media/config.
 func (a *Adapter) MediaConfig(ctx context.Context) (*domain.ChatMediaConfig, error) {

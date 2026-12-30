@@ -146,6 +146,25 @@ type ChatAttachmentDownloader interface {
 	DownloadAttachment(ctx context.Context, id string) (*ChatAttachmentFile, error)
 }
 
+// TokenPerson names a person by the claims of an OIDC token that Flow verified.
+// It is never filled from a username, a created_by or a request, nor from a
+// subject that Flow prefixed for an additional issuer. The zero value is nobody.
+type TokenPerson struct {
+	// Issuer is the exact iss claim.
+	Issuer string
+	// Subject is the sub claim as the issuer wrote it.
+	Subject string
+}
+
+// ChatAttachmentAccess is implemented by a ChatProvider that knows what other
+// people may read. Flow downloads attachments with its own identity, so it asks
+// before each copy that it makes for someone.
+type ChatAttachmentAccess interface {
+	// CanReadAttachment reports whether p may read the bytes of an attachment
+	// now. Any error means no. The answer must not be stored.
+	CanReadAttachment(ctx context.Context, p TokenPerson, id string) (bool, error)
+}
+
 // ChatQuestionResolution closes a question card that was decided outside
 // chat (in Flow itself).
 type ChatQuestionResolution struct {

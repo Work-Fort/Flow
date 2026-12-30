@@ -24,25 +24,21 @@ func (f fakeExternal) CanWrite(_ context.Context, inst *domain.WorkflowInstance)
 	return f.writable[inst.ID], nil
 }
 
-func TestRules_GateCardOutsideAttachments(t *testing.T) {
+// A rule acts for nobody whose access could be checked, so it copies no chat
+// attachment, wherever the ID comes from.
+func TestRules_GateCardChatAttachments(t *testing.T) {
 	const field = "{{item.fields.preview}}"
 	for name, tc := range map[string]struct {
 		attachment, option string
 		fields             string
-		writable, marked   bool
-		calling            bool
-		refused            bool
+		posted             bool
 	}{
-		"internal item":                    {attachment: field, fields: `{"preview":"att_poster"}`},
-		"outside item":                     {attachment: field, fields: `{"preview":"att_poster"}`, marked: true, refused: true},
-		"outside item, option":             {option: field, fields: `{"preview":"att_poster"}`, marked: true, refused: true},
-		"outside item, title":              {attachment: "{{source.title}}", marked: true, refused: true},
-		"writable instance":                {attachment: field, fields: `{"preview":"att_poster"}`, writable: true, refused: true},
-		"outside caller":                   {attachment: field, fields: `{"preview":"att_poster"}`, calling: true, refused: true},
-		"writable instance, event text":    {attachment: "{{comment}}{{actor}}", writable: true, refused: true},
-		"outside item, ID in the rule":     {attachment: "att_poster", marked: true, writable: true},
-		"outside item, ID in a var":        {attachment: "{{vars.poster}}", option: "{{poster}}", marked: true, writable: true},
-		"outside item, field without a ID": {attachment: field, marked: true, writable: true},
+		"ID in a field":         {attachment: field, fields: `{"preview":"att_poster"}`},
+		"option, ID in a field": {option: field, fields: `{"preview":"att_poster"}`},
+		"ID in the title":       {attachment: "{{source.title}}"},
+		"ID in the rule":        {attachment: "att_poster"},
+		"ID in a var":           {option: "{{vars.poster}}"},
+		"no ID":                 {attachment: field, option: field, posted: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -52,15 +48,6 @@ func TestRules_GateCardOutsideAttachments(t *testing.T) {
 			}
 			f := newGateCardFixture(t, domain.InstanceRule{Key: "ask", On: domain.TriggerItemEnteredStep, When: `step == "review"`,
 				Vars: map[string]string{"poster": "att_poster"}, Do: []domain.RuleAction{{GateCard: card}}})
-			f.svc.WithExternalCallers(fakeExternal{writable: map[string]bool{f.inst.ID: tc.writable}})
-			if tc.marked {
-				if err := f.store.MarkExternalEdit(ctx, "wi_1"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.calling {
-				ctx = context.WithValue(ctx, callingKey{}, true)
-			}
 			w := &domain.WorkItem{ID: "wi_1", InstanceID: f.inst.ID, Title: "att_poster", CurrentStepID: "stp_draft", Priority: domain.PriorityNormal, Fields: json.RawMessage(tc.fields)}
 			if err := f.store.CreateWorkItem(ctx, w); err != nil {
 				t.Fatal(err)
@@ -73,15 +60,15 @@ func TestRules_GateCardOutsideAttachments(t *testing.T) {
 			if err != nil || len(runs) != 1 {
 				t.Fatalf("runs = %+v, %v", runs, err)
 			}
-			if !tc.refused {
+			if tc.posted {
 				if runs[0].Status != domain.RuleRunSucceeded || len(f.chat.questions) != 1 {
 					t.Fatalf("run = %+v, questions = %+v", runs[0], f.chat.questions)
 				}
 				return
 			}
-			if runs[0].Status != domain.RuleRunFailed || runs[0].Attempts != 1 || len(f.chat.questions)+len(f.chat.uploads) != 0 ||
-				!strings.Contains(runs[0].Error, "outside accounts") {
-				t.Fatalf("run = %+v, questions = %+v, uploads = %v", runs[0], f.chat.questions, f.chat.uploads)
+			if runs[0].Status != domain.RuleRunFailed || runs[0].Attempts != 1 || !strings.Contains(runs[0].Error, "item_attachment_ids") ||
+				len(f.chat.questions)+len(f.chat.uploads)+len(f.chat.downloads)+len(f.chat.checks) != 0 {
+				t.Fatalf("run = %+v, chat = %+v", runs[0], f.chat)
 			}
 		})
 	}

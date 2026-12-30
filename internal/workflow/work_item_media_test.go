@@ -80,7 +80,7 @@ func TestAttachments(t *testing.T) {
 	}
 
 	// A copy of a Sharkfin attachment, of unknown size.
-	sf, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_sf_stream", "kaz")
+	sf, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_sf_stream", "kaz", testPerson)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestAttachments(t *testing.T) {
 		sf.SizeBytes != int64(len("data-att_sf_stream")) {
 		t.Fatalf("sharkfin copy = %+v", sf)
 	}
-	if _, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_missing", "kaz"); !errors.Is(err, domain.ErrValidation) {
+	if _, err := f.svc.AttachSharkfinAttachment(ctx, w.ID, "att_missing", "kaz", testPerson); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("unreadable sharkfin attachment: %v", err)
 	}
 

@@ -68,6 +68,9 @@ type CreateGateCardRequest struct {
 	ItemAttachmentIDs []string
 	// Actor is who asked, for the audit trail.
 	Actor string
+	// Person is who asked, as their verified token names them. Only what they
+	// may read is copied from chat; nobody means no chat attachments.
+	Person domain.TokenPerson
 }
 
 // CreateGateCard posts a question card whose answer approves or rejects the
@@ -77,6 +80,8 @@ type CreateGateCardRequest struct {
 //   - domain.ErrNotAtGateStep if the item is not at a gate step
 //   - domain.ErrValidation for bad options or attachments, or when no channel
 //     resolves
+//   - those of checkChatAttachment for a chat attachment that req.Person may
+//     not read; nothing is copied then
 //   - ErrAttachmentTooLarge for an item attachment above the chat's limit
 //   - domain.ErrInvalidState when the chat provider can't post question cards
 func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest) (*domain.GateCard, error) {
@@ -160,11 +165,26 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if files > maxGateCardAttachments {
 		return nil, fmt.Errorf("%w: at most %d attachments, those of options included", domain.ErrValidation, maxGateCardAttachments)
 	}
+	// So are the caller's rights to read each of the chat's.
+	chatIDs := slices.Clone(req.AttachmentIDs)
+	for _, o := range card.Options {
+		if o.AttachmentID != "" {
+			chatIDs = append(chatIDs, o.AttachmentID)
+		}
+	}
+	for _, id := range chatIDs {
+		if id = strings.TrimSpace(id); id == "" {
+			return nil, fmt.Errorf("%w: empty attachment id", domain.ErrValidation)
+		}
+		if err := s.checkChatAttachment(ctx, req.Person, id); err != nil {
+			return nil, err
+		}
+	}
 	fromItem, err := s.gateCardItemAttachments(ctx, w.ID, req.ItemAttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
-	attachments, err := s.copyGateCardAttachments(ctx, card.Channel, req.AttachmentIDs)
+	attachments, err := s.copyGateCardAttachments(ctx, req.Person, card.Channel, req.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +199,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		if o.AttachmentID == "" {
 			continue
 		}
-		copies, err := s.copyGateCardAttachments(ctx, card.Channel, []string{o.AttachmentID})
+		copies, err := s.copyGateCardAttachments(ctx, req.Person, card.Channel, []string{o.AttachmentID})
 		if err != nil {
 			return nil, err
 		}
@@ -409,24 +429,20 @@ func (s *Service) uploadItemAttachment(ctx context.Context, up domain.ChatAttach
 	return up.UploadAttachment(ctx, channel, a.Filename, a.ContentType, body, a.SizeBytes)
 }
 
-// copyGateCardAttachments downloads each attachment and uploads it again to
-// channel, returning the copies in order.
-func (s *Service) copyGateCardAttachments(ctx context.Context, channel string, ids []string) ([]gateCardAttachment, error) {
+// copyGateCardAttachments downloads each attachment for p and uploads it again
+// to channel, returning the copies in order.
+func (s *Service) copyGateCardAttachments(ctx context.Context, p domain.TokenPerson, channel string, ids []string) ([]gateCardAttachment, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	down, okD := s.chat.(domain.ChatAttachmentDownloader)
-	up, okU := s.chat.(domain.ChatAttachments)
-	if !okD || !okU {
+	up, ok := s.chat.(domain.ChatAttachments)
+	if !ok {
 		return nil, fmt.Errorf("%w: the chat provider can't copy attachments", domain.ErrInvalidState)
 	}
 	out := make([]gateCardAttachment, 0, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		if id == "" {
-			return nil, fmt.Errorf("%w: empty attachment id", domain.ErrValidation)
-		}
-		copied, err := copyChatAttachment(ctx, down, up, channel, id)
+		copied, err := s.copyChatAttachment(ctx, p, up, channel, id)
 		if err != nil {
 			return nil, fmt.Errorf("copy attachment %s: %w", id, err)
 		}
@@ -435,14 +451,11 @@ func (s *Service) copyGateCardAttachments(ctx context.Context, channel string, i
 	return out, nil
 }
 
-func copyChatAttachment(ctx context.Context, down domain.ChatAttachmentDownloader, up domain.ChatAttachments, channel, id string) (gateCardAttachment, error) {
+func (s *Service) copyChatAttachment(ctx context.Context, p domain.TokenPerson, up domain.ChatAttachments, channel, id string) (gateCardAttachment, error) {
 	ctx, cancel := context.WithTimeout(ctx, gateCardAttachmentTimeout)
 	defer cancel()
-	f, err := down.DownloadAttachment(ctx, id)
+	f, err := s.downloadChatAttachment(ctx, p, id)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
-			return gateCardAttachment{}, fmt.Errorf("%w: attachment %s can't be read: %w", domain.ErrValidation, id, err)
-		}
 		return gateCardAttachment{}, err
 	}
 	defer f.Body.Close()
