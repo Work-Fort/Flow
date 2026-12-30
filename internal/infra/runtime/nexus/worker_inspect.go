@@ -94,22 +94,34 @@ func (d *Driver) workerItem(vmName, vmID string) string {
 	return d.workerItems[vmID]
 }
 
-// findWorker looks the worker VM up on each candidate node. It returns
+// findWorker looks the worker VM up on each candidate node, and prefers one that
+// runs to the remains of an earlier one on another node. It returns
 // ErrNotFound only when every node answered that the VM does not exist; an
 // unreachable node makes the result unknown, which is reported as an error
 // so callers never mistake an outage for a vanished worker.
 func (d *Driver) findWorker(ctx context.Context, candidates []string, vmName string) (*nexusv1.Vm, string, error) {
 	var lastErr error
+	var stopped *nexusv1.Vm // the first one that does not run
+	var stoppedOn string
 	for _, node := range candidates {
 		vm := new(nexusv1.Vm)
 		err := d.getJSONOn(ctx, node, "/v1/vms/"+url.PathEscape(vmName), vm)
 		if err == nil {
-			return vm, node, nil
+			if vm.GetState() == domain.WorkerStateRunning {
+				return vm, node, nil
+			}
+			if stopped == nil {
+				stopped, stoppedOn = vm, node
+			}
+			continue
 		}
 		if errors.Is(err, domain.ErrNotFound) {
 			continue
 		}
 		lastErr = fmt.Errorf("%s: inspect worker vm %s: %w", node, vmName, err)
+	}
+	if stopped != nil {
+		return stopped, stoppedOn, nil
 	}
 	if lastErr != nil {
 		return nil, "", lastErr

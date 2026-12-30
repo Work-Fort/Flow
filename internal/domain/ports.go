@@ -593,11 +593,15 @@ type WorkerSpec struct {
 	// it read-write. Such a clone is only crash-consistent. SecretsDrive is
 	// never cloned live.
 	AllowLiveMaster bool
-	// NodeURL pins placement to one configured runtime node; empty lets the
-	// launcher pick the first node that holds MasterDrive.
-	NodeURL string
-	Image   string
-	Env     map[string]string
+	// NodeURL pins placement to one configured runtime node, and NodeURLs limits
+	// it to several; at most one of them is set. With neither, every configured
+	// node is a candidate. The launcher picks the first candidate that has the
+	// drives and room. With KeepWorkspace, WorkspaceNode is the only candidate,
+	// whatever these say.
+	NodeURL  string
+	NodeURLs []string
+	Image    string
+	Env      map[string]string
 	// Shares names the Nexus host shares to attach. They come from the instance's
 	// runtime config, which replaces the daemon's default list. Whether a share
 	// is read-only or writable is set on the share in Nexus.
@@ -836,6 +840,12 @@ type WorkerLauncher interface {
 // ErrValidation if nodeURL is not a node of the runtime.
 type WorkerDriveResolver interface {
 	WorkerDriveName(ctx context.Context, ref, nodeURL string) (string, error)
+}
+
+// WorkerNodeLister is an optional WorkerLauncher extension for runtimes with
+// nodes. WorkerNodes returns the configured ones, as WorkerHandle.Node names them.
+type WorkerNodeLister interface {
+	WorkerNodes() []string
 }
 
 // WorkerReleaser is an optional WorkerLauncher extension for runtimes that can

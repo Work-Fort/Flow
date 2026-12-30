@@ -13,6 +13,8 @@ const DefaultWorkerLease = 24 * time.Hour
 // WorkerPlacement is where a launcher put a worker that it is about to start.
 // The fields are empty if the runtime has no such ID.
 type WorkerPlacement struct {
+	// NodeURL is the node as WorkerHandle.Node names it.
+	NodeURL string
 	// NodeID is the runtime's own ID of the node, not its URL.
 	NodeID string
 	// SecretsDriveID is the ID of the drive with the worker's credential, which

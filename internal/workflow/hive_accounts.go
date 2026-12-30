@@ -293,6 +293,7 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 	started, attempt := false, spec.SpawnAttemptID
 	spec.BeforeStart = func(ctx context.Context, at domain.WorkerPlacement) {
 		started = true
+		s.recordRunNode(ctx, spec.WorkItemID, spec.RunID, at.NodeURL)
 		s.grantLease(ctx, spec, attempt, at)
 		s.recordStartingAttempt(ctx, spec.WorkItemID, attempt)
 	}

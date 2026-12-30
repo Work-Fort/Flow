@@ -73,7 +73,7 @@ func TestRejectedKey_ItemsWaitForNewKey(t *testing.T) {
 	f.wantStatus(t, p, domain.AgentProviderKeyRejected)
 	f.wantStatus(t, other, domain.AgentProviderReady)
 	wantIDs(t, "attempts", f.ll.attempts, "wi_a", "wi_b", "wi_other")
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "keep:wi_b@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "keep:wi_b@http://n1")
 	for _, id := range []string{"wi_a", "wi_b", "wi_c"} {
 		info := f.info(t, id)
 		if info.State != WorkerStateWaitingProvider || info.SpawnQueue.LastError != `agent provider "work" rejected its API key` ||
@@ -155,7 +155,7 @@ func TestRejectedKey_OtherFailuresAreCrashes(t *testing.T) {
 			f.die("wi_a", tc.code)
 			f.wantStatus(t, p, domain.AgentProviderReady)
 			wantIDs(t, "queue", f.queued(t))
-			wantIDs(t, "removals", f.l.teardowns, "wi_a@")
+			wantIDs(t, "removals", f.l.teardowns, "wi_a@http://n1")
 			msgs := f.chat.all()
 			if len(msgs) != 1 || !strings.Contains(msgs[0], fmt.Sprintf("exit code %d", tc.code)) || strings.Contains(msgs[0], signIn) != (tc.code == 77) {
 				t.Errorf("notices = %q", msgs)
@@ -218,7 +218,7 @@ func TestRejectedKey_LeavingTheStepRemovesTheWorkspace(t *testing.T) {
 	f.die("wi_a", 77)
 	f.move(t, "wi_a", "trn_df_review")
 	f.newKey(t, p, "key-good")
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "wi_a@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "wi_a@http://n1")
 	wantIDs(t, "started", f.ll.started, "wi_a")
 }
 
@@ -246,7 +246,7 @@ func TestRejectedKey_RuntimeOutage(t *testing.T) {
 	delete(f.ll.fail, "wi_a")
 	f.svc.retryQueuedSpawns(spawnWake{all: true})
 	wantIDs(t, "started", f.ll.started, "wi_a", "wi_a")
-	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@", "keep:wi_a@", "keep:wi_a@")
+	wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "keep:wi_a@http://n1", "keep:wi_a@http://n1")
 	if !f.spec(t, "wi_a").KeepWorkspace || len(f.chat.all()) != 1 {
 		t.Errorf("notices = %q", f.chat.all())
 	}

@@ -106,8 +106,12 @@ type runtimeInstanceConfig struct {
 	// AllowLiveMaster permits a crash-consistent clone of a master drive
 	// that a running VM holds read-write (default true).
 	AllowLiveMaster *bool `json:"allow_live_master"`
-	// NodeURL pins placement to one configured Nexus endpoint.
-	NodeURL string `json:"node_url"`
+	// NodeURL pins placement to one configured Nexus endpoint, and NodeURLs
+	// limits it to several. Only one of them may be set; without either, workers
+	// start on any of --nexus-urls. They say nothing about workers that run
+	// already: see workerNode.
+	NodeURL  string   `json:"node_url"`
+	NodeURLs []string `json:"node_urls,omitempty"`
 	// Image overrides the daemon --nexus-vm-image.
 	Image string `json:"image"`
 	// Repo names the repository for drive defaults (default: item
@@ -370,7 +374,7 @@ func (s *Service) reconcileWorkerMove(tmpl *domain.WorkflowTemplate, inst *domai
 	case nowIn && !wasIn:
 		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), transitionID)
 	case wasIn && !nowIn:
-		s.queueTeardown(inst, item, cfg.NodeURL, runEndOfMove(tmpl, fromStepID, toStepID, transitionID))
+		s.queueTeardown(inst, item, s.workerNode(context.Background(), item, cfg, nil), runEndOfMove(tmpl, fromStepID, toStepID, transitionID))
 	}
 }
 
@@ -497,7 +501,7 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 		if cfg, _ := runtimeConfig(inst); cfg.Share > 0 || s.mustWaitForSlot(ctx, spec) {
 			err := s.enqueueSpawn(ctx, inst, spec, transitionID, nil)
 			if err == nil {
-				s.retryQueuedSpawns(wakeNode(spec.NodeURL))
+				s.retryQueuedSpawns(wakeNodes(s.startNodes(ctx, spec)))
 				return
 			}
 			log.Warn("worker start not queued; trying it now", "work_item", spec.WorkItemID, "err", err)
@@ -524,9 +528,7 @@ func (s *Service) putStart(spec domain.WorkerSpec) string {
 		Token: rand.Text(), RunID: spec.RunID, QueuedAt: now, NextRetryAt: now, KeepWorkspace: spec.KeepWorkspace,
 		ExcludedCandidates: spec.ExcludedCandidates, ReadmittedCandidates: spec.ReadmittedCandidates, SignInShares: spec.SignInShares,
 	}
-	if node := normalizeNode(spec.NodeURL); node != "" {
-		q.Nodes = []string{node}
-	}
+	q.Nodes = s.startNodes(context.Background(), spec)
 	// Owned before it is stored, so a queue pass never takes it for a leftover.
 	w.mu.Lock()
 	w.starting[q.WorkItemID] = q.Token
@@ -605,6 +607,7 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	// The stored teardown makes the lease inactive already, unless storing it
 	// failed.
 	_ = s.endLeases(ctx, rec.WorkItemID)
+	rec.NodeURL = s.teardownNode(ctx, rec)
 	remove := s.workers.launcher.TeardownWorker
 	if !rec.KeepWorkspace {
 		if rec.Attempts == 0 {
@@ -659,7 +662,7 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 		audit(domain.AuditEventWorkerTornDown)
 		// Nexus released the VM's remote devices when it stopped.
 		s.recordRemoteDeviceRelease(storeCtx, inst, rec.WorkItemID, rec.InstanceID, "")
-		s.retryQueuedSpawns(wakeNode(rec.NodeURL))
+		s.retryQueuedSpawns(wakeNodes([]string{rec.NodeURL}))
 		return nil
 	}
 
@@ -859,6 +862,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		WorkerRoot:      domain.WorkerRoot{AllowRoot: cfg.AllowRoot, AllowRootReason: strings.TrimSpace(cfg.AllowRootReason)},
 		WorkerSizing:    d.WorkerSizing.Override(cfg.WorkerSizing),
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
+		NodeURLs:        cfg.NodeURLs,
 		Image:           image,
 		Env:             env,
 		Shares:          shares,
@@ -961,6 +965,8 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	if !open { // before the event, which tells that the start is over
 		run.SpawnedAt = at
 		s.recordRun(ctx, run)
+	} else if run.NodeURL == "" { // from before migration 079
+		s.recordRunNode(ctx, spec.WorkItemID, run.ID, h.Node)
 	}
 	payload := map[string]any{
 		"worker_run_id": run.ID,

@@ -47,3 +47,22 @@ func TestMigration072_WorkerRunAttribution(t *testing.T) {
 		return s
 	})
 }
+
+func TestWorkerRunNode(t *testing.T) { storetest.RunWorkerRunNode(t, openTestStore) }
+
+func TestMigration079_WorkerRunNode(t *testing.T) {
+	resetSchema(t, dsn(t))
+	db, err := sql.Open("pgx", dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunWorkerRunNodeMigration(t, db, func(t *testing.T) domain.Store {
+		s, err := postgres.Open(dsn(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	})
+}

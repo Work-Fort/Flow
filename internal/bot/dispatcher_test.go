@@ -384,6 +384,7 @@ func (*fakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog, erro
 }
 func (*fakeStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
 func (*fakeStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*fakeStore) SetWorkerRunNode(context.Context, string, string) error          { return nil }
 func (*fakeStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
 func (*fakeStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error     { return nil }
 func (*fakeStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }

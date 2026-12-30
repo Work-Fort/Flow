@@ -89,7 +89,7 @@ func (s *Service) reportInstance(ctx context.Context, inst *domain.WorkflowInsta
 			return
 		}
 		seen[ref] = true
-		if s.checkResourceRef(ctx, resources, ref, nodeURLOf(inst)) != nil {
+		if s.checkResourceRef(ctx, resources, ref, s.nodesOf(inst)) != nil {
 			refused[use(ref, "")] = true
 			report.Refused = append(report.Refused, use(ref, source))
 		}

@@ -1,5 +1,5 @@
 -- +goose Up
--- 079_peer_intakes.sql: what other forts hand to an instance. A row is no work
+-- 080_peer_intakes.sql: what other forts hand to an instance. A row is no work
 -- item, and nothing reads this table to start work.
 CREATE TABLE peer_intakes (
     seq              BIGSERIAL PRIMARY KEY,

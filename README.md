@@ -205,6 +205,34 @@ unreachable waits the same way; the new worker starts only once the old one is g
 `spawn_failed` with the last error. Starts that continue in a kept workspace, or that were already waiting for a free
 slot, keep waiting instead. Refusals such as 400 or 403 fail right away. The same goes for the local container engine.
 
+#### Choosing the Nexus nodes of a board
+
+`--nexus-urls` lists the Nexus nodes that Flow may use. By default an instance's workers start on any of them: Flow tries
+the nodes in the order of the list, and takes the first one that has the worker's drives and shares, and room. Two
+optional keys in the instance's `runtime` config limit that:
+
+| Key | Workers start on |
+| --- | --- |
+| neither | any node of `--nexus-urls` |
+| `node_urls` | any node of this list, in its order |
+| `node_url` | this node only |
+
+```json
+{"node_urls": ["http://node-1:8377", "http://node-2:8377"]}
+```
+
+Setting both keys, or a URL that is not in `--nexus-urls`, is refused (422). An empty `node_urls` counts as not set.
+
+- Each node needs its own `<repo>-state` and `<repo>-secrets` drives and the host shares. A node without the drives is
+  passed over. If a drive is named by its ID, the instance must be allowed to use the drive with that ID on every one of
+  its nodes.
+- A worker waits for a free slot only when no node has room, and starts on the first one that gets room.
+- **The config can be changed with workers running**, without draining the board. Flow records the node of each worker
+  when it starts, and inspects, stops and removes it there, and reads its log there. Only workers that start afterwards
+  use the new nodes, including a start that is still waiting.
+- Keep a node in `--nexus-urls` until its workers are gone. Flow cannot reach the workers of a node that it no longer
+  knows, and starts new ones elsewhere.
+
 #### Sharing worker slots between teams
 
 Two optional integers in an instance's `runtime` config decide who gets a free slot. Changing them needs the same
@@ -427,9 +455,10 @@ are removed, and the next worker gets the same drive instead of a new clone of t
 
 - The drive is on one node, so the next worker starts there. While that node is full or does not answer, the item waits
   (`waiting_for_slot`, one notice) rather than starting elsewhere without its unpushed work.
+  That also holds if the instance's `node_url` or `node_urls` no longer names the node.
 - If the drive is gone, the worker starts in a fresh workspace, and a notice says that unpushed work was lost. The same
-  happens when the worker may no longer use the node. So to give up on a node that will not come back, remove it from
-  `--nexus-urls` and restart Flow, or point the instance's `node_url` at another node.
+  happens when the node is no longer in `--nexus-urls`. So to give up on a node that will not come back, remove it from
+  `--nexus-urls` and restart Flow.
 - Flow removes the drive when the item leaves its worker steps, on `flow items worker stop`, and on
   `flow items worker restart`. One restart keeps it: that of an item that waits for quota, an image or a sign-in (see below). To
   discard the workspace then, use `stop` before `restart`.

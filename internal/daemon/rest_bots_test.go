@@ -239,6 +239,7 @@ func (*minimalBotStore) GetWorkerLog(context.Context, string) (*domain.WorkerLog
 }
 func (*minimalBotStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
 func (*minimalBotStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*minimalBotStore) SetWorkerRunNode(context.Context, string, string) error          { return nil }
 func (*minimalBotStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
 func (*minimalBotStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error     { return nil }
 func (*minimalBotStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }

@@ -41,9 +41,9 @@ func TestWorker_BeforeStart(t *testing.T) {
 	if want := []string{"create", "before", "start"}; !slices.Equal(order, want) {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
-	// The drive's ID, not its name, and the node's, not its URL.
+	// The IDs, not the names.
 	_, _, secrets := workerNames(spec.WorkItemID)
-	if want := (domain.WorkerPlacement{NodeID: "node-1", SecretsDriveID: n.drives[secrets].ID}); place != want {
+	if want := (domain.WorkerPlacement{NodeURL: srv.URL, NodeID: "node-1", SecretsDriveID: n.drives[secrets].ID}); place != want {
 		t.Errorf("place = %+v, want %+v", place, want)
 	}
 }

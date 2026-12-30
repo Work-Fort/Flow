@@ -42,7 +42,7 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
-// CheckInstanceRuntimeConfig refuses bad review_flags and more than one runtime
+// CheckInstanceRuntimeConfig refuses bad review_flags, bad nodes and more than one runtime
 // config. Only the first
 // one counts, and which one is first can change when the instance is loaded
 // again: the checks of a save would look at another one than its workers use.
@@ -52,6 +52,9 @@ func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig)
 		if strings.EqualFold(ic.AdapterType, RuntimeAdapterType) {
 			n++
 			if err := checkReviewFlags(ic.Config); err != nil {
+				return err
+			}
+			if err := s.checkWorkerNodes(ic.Config); err != nil {
 				return err
 			}
 		}
@@ -204,15 +207,16 @@ func (s *Service) CheckInstanceWorkerResources(ctx context.Context, inst, prev *
 	defer cancel()
 	for _, ref := range s.namedResources(inst) {
 		if !old[ref] {
-			errs = append(errs, s.checkResourceRef(ctx, resources, ref, nodeURLOf(inst)))
+			errs = append(errs, s.checkResourceRef(ctx, resources, ref, s.nodesOf(inst)))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func nodeURLOf(inst *domain.WorkflowInstance) string {
+// nodesOf returns the nodes that the instance's workers may start on.
+func (s *Service) nodesOf(inst *domain.WorkflowInstance) []string {
 	cfg, _ := runtimeConfig(inst)
-	return strings.TrimSpace(cfg.NodeURL)
+	return s.candidateNodes(cfg.NodeURL, cfg.NodeURLs)
 }
 
 // namedResources returns the shares and drives that the instance's config names
@@ -243,40 +247,59 @@ func (s *Service) namedResources(inst *domain.WorkflowInstance) []domain.WorkerR
 	return out
 }
 
-// checkResourceRef checks a share, or a drive given by name or ID.
-func (s *Service) checkResourceRef(ctx context.Context, resources *domain.WorkerResources, ref domain.WorkerResourceRef, nodeURL string) error {
+// checkResourceRef checks a share, or a drive given by name or ID, which has to be
+// allowed under the name it has on each of nodes.
+func (s *Service) checkResourceRef(ctx context.Context, resources *domain.WorkerResources, ref domain.WorkerResourceRef, nodes []string) error {
 	if ref.Kind == domain.WorkerResourceShare {
 		return resources.CheckShare(ref.Name)
 	}
 	if resources.Unlimited() {
 		return nil
 	}
-	return resources.CheckDrive(s.driveName(ctx, ref.Name, nodeURL), ref.Name)
-}
-
-// driveName returns the name of the drive that a config calls ref. If the
-// runtime cannot say, it is ref itself.
-func (s *Service) driveName(ctx context.Context, ref, nodeURL string) string {
-	name, err := s.lookupDriveName(ctx, ref, nodeURL)
+	names, err := s.driveNames(ctx, ref.Name, nodes)
 	if err != nil {
-		log.Debug("worker resources: drive lookup", "drive", ref, "err", err)
-		return ref
+		log.Debug("worker resources: drive lookup", "drive", ref.Name, "err", err)
+		names = []string{ref.Name}
 	}
-	return name
+	for _, name := range names {
+		if err := resources.CheckDrive(name, ref.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// lookupDriveName is driveName for callers that must know when the runtime
-// could not say. A drive that does not exist is called ref.
-func (s *Service) lookupDriveName(ctx context.Context, ref, nodeURL string) (string, error) {
+// driveNames returns the names of the drives that a config calls ref on nodes: one
+// name, unless ref is the ID of different drives. A node without the drive, or that
+// does not answer while another one has it, does not count. A drive that no node
+// has is called ref. The error means that the runtime could not say.
+func (s *Service) driveNames(ctx context.Context, ref string, nodes []string) ([]string, error) {
 	resolver, ok := s.workers.launcher.(domain.WorkerDriveResolver)
 	if !ok {
-		return ref, nil
+		return []string{ref}, nil
 	}
-	name, err := resolver.WorkerDriveName(ctx, ref, nodeURL)
-	if errors.Is(err, domain.ErrNotFound) {
-		return ref, nil
+	if len(nodes) == 0 {
+		nodes = []string{""} // any
 	}
-	return name, err
+	var names []string
+	var failed []error
+	for _, node := range nodes {
+		name, err := resolver.WorkerDriveName(ctx, ref, node)
+		switch {
+		case errors.Is(err, domain.ErrNotFound):
+		case err != nil:
+			failed = append(failed, err)
+		case !slices.Contains(names, name):
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		return names, nil
+	}
+	if len(failed) > 0 {
+		return nil, errors.Join(failed...)
+	}
+	return []string{ref}, nil
 }
 
 // ImportWorkerResources gives existing instances what their workers use, once
@@ -418,7 +441,7 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 		}
 		for _, ref := range s.namedResources(inst) {
 			if ref.Kind == domain.WorkerResourceDrive {
-				name, err := s.lookupDriveName(lookupCtx, ref.Name, nodeURLOf(inst))
+				names, err := s.driveNames(lookupCtx, ref.Name, s.nodesOf(inst))
 				if errors.Is(err, domain.ErrValidation) {
 					// Its node_url is unknown: no worker of it can start, and
 					// waiting for a fix would hold up all other instances.
@@ -428,7 +451,10 @@ func (s *Service) resourcesToImport(ctx context.Context, timeout time.Duration) 
 				if err != nil {
 					return nil, &importHeldUpError{fmt.Errorf("look up drive %q of instance %s: %w", ref.Name, inst.ID, err)}
 				}
-				ref.Name = name
+				for _, name := range names {
+					own(inst, domain.WorkerResourceRef{Kind: ref.Kind, Name: name})
+				}
+				continue
 			}
 			own(inst, ref)
 		}

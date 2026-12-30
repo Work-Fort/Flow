@@ -440,6 +440,7 @@ func (*minimalFakeStore) GetWorkerLog(context.Context, string) (*domain.WorkerLo
 }
 func (*minimalFakeStore) DeleteWorkerLog(context.Context, string) error                   { return nil }
 func (*minimalFakeStore) AddWorkerRun(context.Context, *domain.WorkerRun) error           { return nil }
+func (*minimalFakeStore) SetWorkerRunNode(context.Context, string, string) error          { return nil }
 func (*minimalFakeStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
 func (*minimalFakeStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error     { return nil }
 func (*minimalFakeStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
