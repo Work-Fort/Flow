@@ -447,10 +447,18 @@ func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeard
 func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSpec, transitionID string) {
 	// Read now: a teardown requested after this spawn is not a reason to block it.
 	stale, staleErr := s.store.GetWorkerTeardown(context.Background(), spec.WorkItemID)
+	peer, peerErr := s.peerBinding(context.Background(), spec.WorkItemID)
+	if peer != nil {
+		return // see withoutWorker
+	}
 	spec.RunID = newWorkerRunID()
 	token := s.putStart(spec)
 	s.runWorkerOp(spec.WorkItemID, func(ctx context.Context) {
 		defer s.forgetStart(ctx, spec.WorkItemID, token)
+		if peerErr != nil {
+			s.spawnFailed(ctx, inst, spec, transitionID, peerErr)
+			return
+		}
 		err := staleErr
 		if errors.Is(err, domain.ErrNotFound) {
 			err = nil

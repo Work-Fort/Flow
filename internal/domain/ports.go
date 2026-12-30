@@ -303,6 +303,7 @@ type Store interface {
 	ProvisionedStore
 	PublicationStore
 	CeremonyStore
+	PeerIntakeStore
 	UsageStore
 	StorageUsageStore
 	Ping(ctx context.Context) error

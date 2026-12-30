@@ -21,6 +21,25 @@ func (s *Store) CreateWorkItem(ctx context.Context, w *domain.WorkItem) error {
 }
 
 func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p *domain.WorkItemPlacement) error {
+	if err := prepareWorkItem(w, p); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertWorkItem(ctx, tx, w, p); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// prepareWorkItem checks a new item and fills in its defaults.
+func prepareWorkItem(w *domain.WorkItem, p *domain.WorkItemPlacement) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -40,11 +59,6 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 	if w.Priority == "" {
 		w.Priority = domain.PriorityNormal
 	}
-	fields := w.Fields
-	if fields == nil {
-		fields = json.RawMessage("{}")
-	}
-
 	if w.Bucket == "" {
 		w.Bucket = domain.BucketBacklog
 	}
@@ -59,12 +73,16 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 	if w.Tags, err = domain.CheckedTags(w.Tags); err != nil {
 		return err
 	}
+	return nil
+}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+// insertWorkItem stores an item that prepareWorkItem accepted.
+func insertWorkItem(ctx context.Context, tx *sql.Tx, w *domain.WorkItem, p *domain.WorkItemPlacement) error {
+	fields := w.Fields
+	if fields == nil {
+		fields = json.RawMessage("{}")
 	}
-	defer tx.Rollback()
+	var err error
 	var dependsOn []string
 	if p != nil {
 		dependsOn = p.DependsOn
@@ -99,9 +117,6 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 	}
 	if err := changeDependencies(ctx, tx, w.ID, dependsOn, nil); err != nil {
 		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }

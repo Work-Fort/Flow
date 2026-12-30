@@ -106,6 +106,9 @@ type hookOverrides struct {
 	caller *ActionActor
 	// firstCommit: see ApproveRequest.FirstCommit.
 	firstCommit string
+	// peer is the only revision that may be published, for an item that is bound to
+	// one of a peer. runPreCommitHooks sets it.
+	peer *peerPin
 	// release is what the approval that takes the transition is for. Only
 	// ApproveItem sets it, so promote_release fails on any other move.
 	release *approvedRelease
@@ -123,10 +126,20 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 	if tmpl == nil || item == nil {
 		return nil
 	}
+	if transitionPublishes(tmpl, transitionID) {
+		if err := s.pinPeerPublish(ctx, tmpl, inst, item, transitionID, &ov); err != nil {
+			return err
+		}
+	}
 	ran := false
 	for _, h := range tmpl.IntegrationHooks {
 		if h.TransitionID != transitionID || !isBlockingForgeHook(h) {
 			continue
+		}
+		if hookPublishes(h) && ran { // the hook before it took its time
+			if err := s.pinPeerPublish(ctx, tmpl, inst, item, transitionID, &ov); err != nil {
+				return err
+			}
 		}
 		ran = true
 		if ov.skipWorkCheck && h.Action == actionRequireCommits {
@@ -206,6 +219,11 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 			}
 		case "nexus":
 			if h.Action == "submit_job" {
+				// Not every way here ran the check before the move.
+				if _, err := s.checkPeerPublish(ctx, tmpl, inst, item); err != nil {
+					s.refusePeerPublish(ctx, inst, item, transitionID, rec.TriggeredBy, err)
+					continue
+				}
 				s.submitNexusJob(ctx, inst, h, item, rec)
 			}
 		case "combine", "github", "git-forge":
@@ -312,6 +330,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if repo == "" || branch == "" {
 			return fmt.Errorf("publish_branch missing repo (%q) or branch (%q)", repo, branch)
 		}
+		if err := ov.peer.checkBranch(repo, branch); err != nil {
+			return err
+		}
 		if err := s.checkBranchPush(ctx, inst, item, upstreamBranch, ov.caller); err != nil {
 			return err
 		}
@@ -337,6 +358,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 				return fmt.Errorf("publish branch %s/%s again, replacing only %s (Flow does not force over commits it does not know; if the upstream push was refused, fetch what is on the upstream branch into the Combine branch first): %w", repo, branch, lease, err)
 			}
 			return fmt.Errorf("publish branch %s/%s: %w", repo, branch, err)
+		}
+		if err := ov.peer.checkHead(res.Commit); err != nil {
+			return err
 		}
 		fields := decodeFieldsMap(item.Fields)
 		fields["combine_repo"] = repo
@@ -406,6 +430,11 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		})
 		if err != nil {
 			return fmt.Errorf("open pull request %s (%s->%s): %w", repo, head, base, err)
+		}
+		if pr.HeadSHA != "" {
+			if err := ov.peer.checkHead(pr.HeadSHA); err != nil {
+				return err
+			}
 		}
 		fields := decodeFieldsMap(item.Fields)
 		fields["github_repo"] = repo

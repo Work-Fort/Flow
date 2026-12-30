@@ -58,6 +58,10 @@ func mapDomainErr(err error) error {
 		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale),
 		errors.Is(err, domain.ErrAttachmentInUse):
 		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrRevisionMismatch):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()}, Code: "revision_mismatch"}
+	case errors.Is(err, domain.ErrCombineUnavailable):
+		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusServiceUnavailable, Title: http.StatusText(http.StatusServiceUnavailable), Detail: err.Error()}, Code: "combine_unavailable"}
 	// Checked before the rest: a blocking hook failure wraps the forge's own error
 	// (e.g. a GitHub 404/403), which must not masquerade as the work item
 	// itself being missing or forbidden.
@@ -648,6 +652,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := svc.CheckInstanceAutoStart(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
+		if err := svc.CheckInstancePeerIntake(inst.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
 		if err := svc.CheckInstanceMemoryReview(inst.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
@@ -793,6 +800,9 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceAutoStart(existing.IntegrationConfigs); err != nil {
+			return nil, mapAgentProviderErr(err)
+		}
+		if err := svc.CheckInstancePeerIntake(existing.IntegrationConfigs); err != nil {
 			return nil, mapAgentProviderErr(err)
 		}
 		if err := svc.CheckInstanceMemoryReview(existing.IntegrationConfigs); err != nil {
