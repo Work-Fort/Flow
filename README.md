@@ -1891,13 +1891,13 @@ existing directory; `-o -` writes to standard output.
 
 | Endpoint | Capability | |
 |---|---|---|
-| `POST /v1/items/{id}/attachments` | `work_item:write` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to copy a Sharkfin attachment Flow may read. Streams; `413` above `--media-max-upload-bytes`. |
+| `POST /v1/items/{id}/attachments` | `work_item:create` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to copy a Sharkfin attachment Flow may read. Streams; `413` above `--media-max-upload-bytes`. |
 | `GET /v1/items/{id}/attachments` | `work_item:read` | `workfort.flow.v1.ListWorkItemAttachmentsResponse` as ProtoJSON: `{"attachments": [...]}`, oldest first (`{}` when there are none), of metadata with signed `url` (inline), `download_url` and `url_expires_at`. `size_bytes` is a string, left out for an empty file. Earlier releases answered with a bare array and a number; `flow` CLIs before v0.138.0 read only that. |
 | `GET .../attachments/{att_id}` | `work_item:read` | One attachment, with signed URLs; `size_bytes` is a number. |
 | `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
-| `DELETE .../attachments/{att_id}` | `work_item:write` | Deletes the attachment and its bytes. 409 once a gate subject of the item names its SHA-256 (see [Approving an uploaded file](#approving-an-uploaded-file)). |
-| `GET`/`POST /v1/items/{id}/comments` | `work_item:read`/`:write` | List (oldest first) or add (`body`, `attachment_ids`, `kind` `comment` or `review`, `notify_sharkfin` default true). |
-| `PATCH`/`DELETE /v1/items/{id}/comments/{cmt_id}` | `work_item:write` | Edit (the author only) or delete (the author, or `project:write` on the item's project). A deleted comment keeps its place, without body. |
+| `DELETE .../attachments/{att_id}` | `work_item:transition` | Deletes the attachment and its bytes. 409 once a gate subject of the item names its SHA-256 (see [Approving an uploaded file](#approving-an-uploaded-file)). |
+| `GET`/`POST /v1/items/{id}/comments` | `work_item:read`/`:create` | List (oldest first) or add (`body`, `attachment_ids`, `kind` `comment` or `review`, `notify_sharkfin` default true). |
+| `PATCH`/`DELETE /v1/items/{id}/comments/{cmt_id}` | `work_item:create` | Edit (the author only) or delete (the author, or `project:write` on the item's project). A deleted comment keeps its place, without body. |
 
 Playback goes through `GET` and `HEAD /media/{att_id}?exp=<unix>&sig=<hex>[&disposition=attachment]`,
 relative to Flow's base URL like Sharkfin's signed media, so Scope's loopback
@@ -3043,11 +3043,12 @@ or key, both exact. Without it the rule covers every instance, as before.
  "capabilities": ["instance:read", "work_item:read", "work_item:write"]}
 ```
 
-- Such a rule can give `instance:read`, `work_item:read`, `work_item:write` and `work_item:transition` only, and not `*`.
+- Such a rule can give `instance:read`, `work_item:read`, `work_item:create`, `work_item:write`, `work_item:transition` and
+  `ceremony:link` only, and not `*`.
 - Items of other instances stay hidden everywhere: lists, search, boards, refs, comments, files, workers, MCP and the
   notification stream. A milestone is readable if one of the readable items is in it, and shows only those.
   It opens no other team or org milestone (see **Milestones** below).
-- `work_item:write` in it allows creating items and commenting on them (with files), nothing else. Moving, approving,
+- `work_item:write` in it allows what `work_item:create` does, nothing else. Moving, approving,
   rejecting, assigning, editing and linking items, deleting files, adopting pull requests and gate cards need
   `work_item:transition`. In a rule without `instances`, `work_item:write` includes `work_item:transition`.
 - Saving or importing a policy replaces each key by the instance's ID, so the rule stays with the instance when its key
@@ -3057,6 +3058,19 @@ or key, both exact. Without it the rule covers every instance, as before.
 - `flow policy rules add --instance <id-or-key>` and `flow policy eval <capability> --instance <id-or-key>` take
   instances too; in `flow policy check` tests, give both `instance` (the key) and `instance_id`. Flow warns about rules
   that name an unknown instance.
+
+**Only creating items:** `work_item:create` allows creating items, always in the first step, and commenting on items (with
+files). It never allows moving, approving, rejecting, assigning, editing or linking existing items, in a rule with or
+without `instances`. `work_item:write` includes it. Give it with `work_item:read` to an agent that only proposes work:
+
+```hujson
+{"id": "proposals", "project": "software", "instances": ["backlog"], "principals": ["architect"],
+ "capabilities": ["instance:read", "work_item:read", "work_item:create"]}
+```
+
+The creator sets the new item's fields, assignee and place in the backlog. In an instance with `"auto_start": true`,
+Flow itself starts ready items, new ones included, so there a new item can start a worker unless it is created in the
+icebox.
 
 **Milestones:** a project milestone needs `work_item:read` or `work_item:write` on its project. Creating and changing a
 team or org milestone needs `work_item:write` on `*`. Reading one needs less:

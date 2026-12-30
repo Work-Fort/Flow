@@ -83,6 +83,6 @@ func (e externalCallers) CanWrite(ctx context.Context, inst *domain.WorkflowInst
 	}
 	target = target.In(inst)
 	return slices.ContainsFunc(e.authz.external, func(n flowauth.Namespace) bool {
-		return pol.MayGrant(n, "work_item:write", target)
+		return pol.MayGrant(n, policy.CapWorkItemCreate, target)
 	}), nil
 }

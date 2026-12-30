@@ -247,7 +247,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
-			if err := deps.Authz.Authorize(ctx, "work_item:write", deps.Authz.ResolveInstanceProject(ctx, instanceID)); err != nil {
+			if err := deps.Authz.Authorize(ctx, policy.CapWorkItemCreate, deps.Authz.ResolveInstanceProject(ctx, instanceID)); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			title := req.GetString("title", "")

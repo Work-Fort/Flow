@@ -393,7 +393,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Comments"},
 	}, func(ctx context.Context, input *CreateCommentInput) (*CommentOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemCreate, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		notify := input.Body.NotifySharkfin == nil || *input.Body.NotifySharkfin
@@ -419,7 +419,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Summary:     "Edit a comment (its author only)",
 		Tags:        []string{"Comments"},
 	}, func(ctx context.Context, input *UpdateCommentInput) (*CommentOutput, error) {
-		if err := requireAuthz(ctx, authz, "work_item:write", authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemCreate, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
 		c, err := svc.UpdateComment(ctx, workflow.UpdateCommentRequest{
@@ -443,7 +443,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Tags:        []string{"Comments"},
 	}, func(ctx context.Context, input *CommentPathInput) (*CommentOutput, error) {
 		project := authz.ResolveWorkItemProject(ctx, input.ID)
-		if err := requireAuthz(ctx, authz, "work_item:write", project); err != nil {
+		if err := requireAuthz(ctx, authz, policy.CapWorkItemCreate, project); err != nil {
 			return nil, err
 		}
 		admin := authz.Authorize(ctx, "project:write", project) == nil
@@ -492,7 +492,7 @@ func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Han
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		id := r.PathValue("id")
-		if !authz.AuthorizeHTTP(w, r, "work_item:write", authz.ResolveWorkItemProject(ctx, id)) {
+		if !authz.AuthorizeHTTP(w, r, policy.CapWorkItemCreate, authz.ResolveWorkItemProject(ctx, id)) {
 			return
 		}
 		if !svc.MediaEnabled() {

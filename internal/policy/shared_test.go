@@ -72,7 +72,7 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
-	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink}; !slices.Equal(byInstance, want) {
+	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemCreate, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink}; !slices.Equal(byInstance, want) {
 		t.Errorf("by instance = %q, want %q", byInstance, want)
 	}
 	slices.Sort(global)
@@ -126,7 +126,7 @@ func (callerNames) OwnsGroup(string) bool       { return false }
 func TestSharedPolicy(t *testing.T) {
 	ordinary := []string{
 		"flow:project:read", "flow:project:write", "flow:instance:read", "flow:instance:write",
-		"flow:work_item:read", "flow:work_item:write", "flow:work_item:transition",
+		"flow:work_item:read", "flow:work_item:create", "flow:work_item:write", "flow:work_item:transition",
 		"flow:agent:read", "flow:schedule:read",
 		"flow:agent_control:read", "flow:agent_control:hold", "flow:agent_control:release",
 	}

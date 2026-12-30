@@ -364,7 +364,7 @@ who named them. With [additional sign-in issuers](../README.md#sign-in-issuers-a
 fails, without a card, when an ID in `attachment_ids` or an option's `attachment_id` comes from an item or event and
 
 - an outside account created or edited the item, or a rule copied text from such an item into it, or
-- the policy lets outside accounts write items of the instance (`work_item:write`, also through `*`). Flow does not record
+- the policy lets outside accounts create items in the instance (`work_item:create`, also through `work_item:write` or `*`). Flow does not record
   who set each field, so there it refuses such IDs for every item, those of internal people included.
 
 IDs written in the rule itself or in its `vars` always work, and so does `item_attachment_ids`: attach the file to the item

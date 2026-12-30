@@ -285,6 +285,30 @@ func TestExternalCallersAreNeverBootstrapAdmins(t *testing.T) {
 	}
 }
 
+// Whoever may only create items writes their fields too, so an outside account
+// with work_item:create counts as one that writes items of the instance.
+func TestExternalCallersCanWrite(t *testing.T) {
+	external := []flowauth.Namespace{{SubjectPrefix: "tester:", UsernamePrefix: "t-", GroupsPrefix: "tester:"}}
+	for _, c := range []struct {
+		principal, capability string
+		want                  bool
+	}{
+		{"t-bob", policy.CapWorkItemCreate, true},
+		{"t-bob", policy.CapWorkItemWrite, true},
+		{"t-bob", policy.CapWorkItemRead, false},
+		{"dana", policy.CapWorkItemCreate, false},
+	} {
+		for _, instances := range []string{"", `"instances": ["ins_a"], `} {
+			pol := mustPolicy(t, `{"flow": [{"project": "*", `+instances+`"principals": ["`+c.principal+`"], "capabilities": ["`+c.capability+`"]}]}`)
+			authz := NewAuthzService(nil, pol).WithExternalNamespaces(external)
+			got, err := externalCallers{authz}.CanWrite(context.Background(), &domain.WorkflowInstance{ID: "ins_a"})
+			if err != nil || got != c.want {
+				t.Errorf("%s with %s%s: CanWrite = %v, %v, want %v", c.principal, instances, c.capability, got, err, c.want)
+			}
+		}
+	}
+}
+
 // Every way to write a work item marks it when the caller is external, and
 // only then.
 func TestExternalEditsAreMarked(t *testing.T) {
