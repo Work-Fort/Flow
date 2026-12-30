@@ -667,7 +667,6 @@ func TestPeerIntakeScenarios(t *testing.T) {
 	v := loadIntakeVectors(t)
 	for _, x := range v.Scenarios {
 		t.Run(x.ID, func(t *testing.T) {
-			t.Parallel()
 			onBothStores(t, func(t *testing.T, store domain.Store) {
 				f := newIntakeFort(t, v, store)
 				for i, s := range x.Steps {
@@ -701,7 +700,6 @@ func TestPeerIntakeTemplates(t *testing.T) {
 	v := loadIntakeVectors(t)
 	for _, x := range v.Templates {
 		t.Run(x.ID, func(t *testing.T) {
-			t.Parallel()
 			onBothStores(t, func(t *testing.T, store domain.Store) {
 				f := newIntakeFortWith(t, v, store, x.ID)
 				status, body := f.acceptFix(f.submit("fix"))
@@ -1011,6 +1009,12 @@ func TestPeerIntakeStartsNothing(t *testing.T) {
 		f.start()
 		if status, body := f.call("admin", "POST", "/v1/instances/ins_dst/items", `{"title":"Local"}`); status != http.StatusOK && status != http.StatusCreated {
 			t.Fatalf("create: %d %s", status, body)
+		}
+		for range 200 { // at most 10 seconds
+			if len(f.workers.started()) > 0 && len(f.items()) >= 3 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 		f.stop()
 		if len(f.workers.started()) == 0 || len(f.items()) < 3 {
