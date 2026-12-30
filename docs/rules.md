@@ -350,6 +350,7 @@ Starting workers stays a property of steps (`restart_worker` only replaces the w
   `instance:write`, over the API and with `flow config apply` (403 otherwise; when the same request moves the instance,
   on both projects). Any change of such a rule counts, also of its trigger or `when`, and turning it on. Turning it off,
   removing it, and changing the instance's other rules and settings take only `instance:write`.
+  `agent:wake` doesn't allow adding or changing such a rule: it only allows single wakes with `POST /v1/wakes`.
 - The rule acts for the instance. Whoever moves the item needs `work_item:transition`, not `agent:wake` or
   `schedule:write`. Whoever may write the item's fields chooses the agent when `agent_id` comes from a field.
 - An event wakes the agent once, also when the run is retried. An agent that is switched off in Hive is not woken, and an

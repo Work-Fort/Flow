@@ -309,6 +309,20 @@ func (a *scheduleAPI) allowedOther(ctx context.Context, capability string, targe
 	return err
 }
 
+// canWake decides whether the caller may wake agentID: itself always, others
+// with agent:wake, or with schedule:write or agent:schedule. Agents belong to no
+// project, so only rules for all projects count.
+func (a *scheduleAPI) canWake(ctx context.Context, agentID string) error {
+	if !a.authz.PolicyActive() || isSelf(ctx, agentID) {
+		return nil
+	}
+	err := a.authz.Authorize(ctx, policy.CapAgentWake, policy.ProjectRef{})
+	if errors.Is(err, domain.ErrPermissionDenied) && a.allowedOther(ctx, policy.CapScheduleWrite, policy.ProjectRef{}) == nil {
+		return nil
+	}
+	return err
+}
+
 // canRead decides whether the caller may see s: its own agent's schedules
 // always, others' with schedule:read on the schedule's project.
 func (a *scheduleAPI) canRead(ctx context.Context, s *domain.Schedule) error {
@@ -622,10 +636,8 @@ func registerScheduleRoutes(api huma.API, mux *http.ServeMux, svc *schedules.Ser
 		if agentID == "" {
 			agentID = callerName(ctx)
 		}
-		if a.authz.PolicyActive() && !isSelf(ctx, agentID) {
-			if err := a.allowedOther(ctx, policy.CapScheduleWrite, policy.ProjectRef{}); err != nil {
-				return nil, humaAuthzErr(err)
-			}
+		if err := a.canWake(ctx, agentID); err != nil {
+			return nil, humaAuthzErr(err)
 		}
 		st, err := structpb.NewStruct(in.Body.Context)
 		if err != nil {

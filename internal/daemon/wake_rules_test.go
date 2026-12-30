@@ -35,6 +35,7 @@ func TestWakeRulesNeedScheduleWrite(t *testing.T) {
 	}
 	pol := mustPolicy(t, `{"flow": [
 		{"project": "*", "principals": ["editor", "waker", "waker-a"], "capabilities": ["instance:read", "instance:write"]},
+		{"project": "*", "principals": ["editor"], "capabilities": ["agent:wake"]},
 		{"project": "*", "principals": ["waker"], "capabilities": ["schedule:write"]},
 		{"project": "a", "principals": ["waker-a"], "capabilities": ["schedule:write"]}]}`)
 	mux, _, _, _, _, err := buildMux(ServerConfig{Evaluators: evaluators.New(), Store: store, Health: NewHealthService(), Policy: pol})

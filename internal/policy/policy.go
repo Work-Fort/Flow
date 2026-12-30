@@ -45,6 +45,7 @@ var KnownCapabilities = map[string]struct{}{
 	// schedules and wakes without them.
 	CapScheduleRead:   {},
 	CapScheduleWrite:  {},
+	CapAgentWake:      {},
 	"vocabulary:read": {},
 	// CapVocabularyWrite allows creating, changing and deleting vocabularies.
 	CapVocabularyWrite: {},
@@ -137,6 +138,10 @@ const (
 const (
 	CapScheduleRead  = "schedule:read"
 	CapScheduleWrite = "schedule:write"
+	// CapAgentWake allows waking other agents (POST /v1/wakes), and nothing else:
+	// not reading or acknowledging their wakes, nor their schedules. It is
+	// privileged because a wake tells an agent in free text what to do.
+	CapAgentWake = "agent:wake"
 )
 
 // Capabilities for agent providers and network settings.
