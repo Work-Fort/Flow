@@ -286,9 +286,17 @@ in the instance's channel instead.
 
 `{{deploy_changes}}` says what a deploy of the release changes: its new
 database migrations, then the source item's own `deploy_changes` field, or
-`none` when there is neither. Flow compares the release tag with the previous
-one (the highest lower version with the same tag prefix; pre-releases only
-count for pre-releases) and names the files that are new in
+`none` when there is neither. Flow compares the release tag with the last
+deployed release: the `tag` field of the latest completed item, at the step with
+the key `done`, in the instance where the rule's `create_item` queues deploys.
+The item's `repo` and `service` fields must match those of the new deploy item
+(one of the two may be missing), and its tag must be an existing lower version
+with the same tag prefix. So migrations of releases that were declined or
+superseded before their rollout are still listed; end such items at another step
+than `done`. A rule without a `create_item` uses the targets of the instance's
+other `upstream.release.ready` rules. When there is no such deploy item, Flow
+compares with the previous release (the highest lower version with the same tag
+prefix; pre-releases only count for pre-releases). It names the files that are new in
 `internal/infra/sqlite/migrations` and `internal/infra/postgres/migrations`:
 
 ```

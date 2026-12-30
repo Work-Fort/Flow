@@ -15,7 +15,7 @@ export function StatusBadge(props: { status: Status | undefined; name: string })
 /** The token is a property and never an attribute, so it isn't in the page's markup. */
 export function TokenField(props: { token: string; required?: boolean; onToken: (token: string) => void }) {
   return (
-    <void-field label="GitHub token" helper="Sent only to Combine. Never sent to Flow." required={props.required}>
+    <void-field label="GitHub token" required={props.required}>
       <void-input
         type="password"
         name="token"
@@ -24,6 +24,7 @@ export function TokenField(props: { token: string; required?: boolean; onToken: 
         prop:value={props.token}
         ref={listen('void-input', (e: Event) => props.onToken(eventValue(e)))}
       />
+      <void-field-helper>Sent only to Combine. Never sent to Flow.</void-field-helper>
     </void-field>
   );
 }
@@ -39,7 +40,7 @@ interface CaptionedCheckboxProps {
 
 export function CaptionedCheckbox(props: CaptionedCheckboxProps) {
   return (
-    <void-field helper={props.caption}>
+    <void-field>
       <void-checkbox
         name={props.name}
         checked={props.checked}
@@ -48,6 +49,7 @@ export function CaptionedCheckbox(props: CaptionedCheckboxProps) {
       >
         {props.label}
       </void-checkbox>
+      <void-field-helper>{props.caption}</void-field-helper>
     </void-field>
   );
 }

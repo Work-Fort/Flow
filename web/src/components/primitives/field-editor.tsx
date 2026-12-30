@@ -201,7 +201,7 @@ function FieldControl(props: FieldControlProps) {
   const onText = listen('void-input', (e: Event) => commitText(eventValue(e)));
 
   return (
-    <void-field label={props.label} helper={props.helper} error={error() || undefined}>
+    <void-field label={props.label} error={error() || undefined}>
       <Switch>
         <Match when={props.kind === 'boolean'}>
           <void-checkbox
@@ -253,6 +253,9 @@ function FieldControl(props: FieldControlProps) {
           <void-input value={text()} disabled={props.disabled} ref={onText}></void-input>
         </Match>
       </Switch>
+      <Show when={props.helper}>
+        <void-field-helper>{props.helper}</void-field-helper>
+      </Show>
     </void-field>
   );
 }
