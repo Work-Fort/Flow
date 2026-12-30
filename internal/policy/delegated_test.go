@@ -74,6 +74,7 @@ func TestValidateDelegatedChangeRejects(t *testing.T) {
 		"wildcard bot:manage":            addRule("*", "bot:manage"),
 		"wildcard provider:manage":       addRule("*", CapProviderManage),
 		"wildcard policy:read":           addRule("*", CapPolicyRead),
+		"grant agent:wake":               addRule("eve", CapAgentWake),
 		"wildcard forge:merge":           addRule("*", "forge:merge"),
 		"delete admin rule":              func(p *Policy) { p.Flow = slices.Delete(p.Flow, 0, 1) },
 		"delete operator rule":           func(p *Policy) { p.Flow = slices.Delete(p.Flow, 1, 2) },

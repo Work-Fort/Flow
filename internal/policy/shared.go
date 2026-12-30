@@ -64,6 +64,7 @@ var sharedCapabilities = []sharedCapability{
 
 	{"agent:read", "Agents", "Read agents", "See agents and what they work on. With this on any project, also see the list of people and agents.", false, true, false},
 	{"agent:schedule", "Agents", "Schedule agents", "Claim and release agents, and act on their schedules and wakes.", true, true, false},
+	{CapAgentWake, "Agents", "Wake other agents", "Wake any agent and tell it what to do. Gives no access to schedules.", true, false, false},
 	{"bot:manage", "Agents", "Manage bots and API keys", "Set up the bot of a project, and create API keys. Listing and revoking API keys needs this for all projects.", true, true, false},
 	{CapScheduleRead, "Agents", "Read other agents' schedules", "See the schedules and wakes of other agents. Everyone sees their own without it.", false, true, false},
 	{CapScheduleWrite, "Agents", "Change other agents' schedules", "Create, change and delete schedules and wakes of other agents.", true, true, false},

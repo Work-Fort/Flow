@@ -16,8 +16,8 @@ import (
 
 // checkWakeRules checks the rules of an instance that is about to be saved. A
 // wake action tells any agent what to do, so adding or changing a rule with one
-// needs the capability that waking other agents needs, on the instance's
-// project and, when it moves, on its old one. prev is nil for a new instance.
+// needs schedule:write on the instance's project and, when it moves, on its old
+// one. agent:wake is not enough: it is for single wakes, not standing ones. prev is nil for a new instance.
 func checkWakeRules(ctx context.Context, authz *AuthzService, inst, prev *domain.WorkflowInstance) error {
 	var before []domain.InstanceRule
 	projects := []string{inst.ProjectID}

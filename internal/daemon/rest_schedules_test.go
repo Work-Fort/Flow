@@ -32,6 +32,8 @@ const schedulesPolicy = `{"flow": [
 	{"project": "*", "principals": ["reader"], "capabilities": ["schedule:read"]},
 	{"project": "*", "principals": ["writer"], "capabilities": ["schedule:write"]},
 	{"project": "*", "principals": ["lead"], "capabilities": ["agent:schedule"]},
+	{"project": "*", "principals": ["waker"], "capabilities": ["agent:wake"]},
+	{"project": "alpha", "principals": ["scoped-waker"], "capabilities": ["agent:wake"]},
 	{"project": "*", "principals": ["agent-a", "agent-b"], "capabilities": ["work_item:read"]}
 ]}`
 
@@ -276,6 +278,30 @@ func (s *sseStream) none(t *testing.T) {
 		t.Fatalf("unexpected event %+v", ev)
 	case <-time.After(150 * time.Millisecond):
 	}
+}
+
+// agent:wake lets a caller wake other agents, and do nothing else with their
+// wakes or schedules.
+func TestAgentWakeCapability(t *testing.T) {
+	e := newSchedulesEnv(t)
+	wake := obj{"agent_id": "agent-b", "prompt": "the request is finished"}
+	for _, user := range []string{"waker", "writer", "lead", "boss"} {
+		if w := e.do(user, 201, "POST", "/v1/wakes", wake); w["agent_id"] != "agent-b" {
+			t.Errorf("wake by %s = %v", user, w)
+		}
+	}
+	for _, user := range []string{"agent-a", "reader", "scoped-waker"} {
+		e.do(user, 403, "POST", "/v1/wakes", wake)
+	}
+
+	id := e.do("agent-b", 201, "POST", "/v1/schedules", obj{"interval": "1h", "prompt": "x"})["id"].(string)
+	e.do("waker", 403, "POST", "/v1/schedules", obj{"agent_id": "agent-b", "interval": "1h"})
+	e.do("waker", 404, "GET", "/v1/schedules/"+id, nil) // hidden
+	e.do("waker", 404, "PATCH", "/v1/schedules/"+id, obj{"prompt": "y"})
+	e.do("waker", 404, "DELETE", "/v1/schedules/"+id, nil)
+	w := e.do("waker", 201, "POST", "/v1/wakes", wake)["wake_id"].(string)
+	e.do("waker", 403, "POST", "/v1/wakes/"+w+"/ack", nil)
+	e.do("waker", 403, "GET", "/v1/agents/agent-b/wakes/stream", nil)
 }
 
 func TestWakeStream(t *testing.T) {

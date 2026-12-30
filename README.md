@@ -1460,7 +1460,7 @@ it again by itself, also after a restart, until the agent starts, is held or can
 | `GET /v1/instances/{id}/events` | Hints about an instance's items as server-sent events; see [Instance events](#instance-events). |
 | `GET /v1/agents/me/wakes/stream` | The caller's wakes as server-sent events (also `/v1/agents/{agent_id}/wakes/stream` and `/v1/wakes/stream?agent_id=`). |
 | `POST /v1/wakes/{wake_id}/ack` | Acknowledge a wake (204, idempotent). |
-| `POST /v1/wakes` | Wake an agent now. |
+| `POST /v1/wakes` | Wake an agent now. Another agent than the caller takes `agent:wake`. |
 
 A stream first replays the agent's unacknowledged wakes after `Last-Event-ID` (or `?last_event_id=`; all of them
 without one), then sends new ones as they are queued, and a `: keepalive` comment while idle. Each frame is
@@ -1481,6 +1481,15 @@ Callers manage their own schedules and wakes without a capability, as long as th
 instance and has no webhook target. Anything else takes `schedule:read` or `schedule:write` (or `agent:schedule`) on
 the schedule's project, `*` for wakes and streams of other agents. Schedules that create work items or are bound to one
 also take `work_item:write` on the project of the target instance or item.
+
+`agent:wake` allows waking any other agent with `POST /v1/wakes`, and nothing else: no access to other agents' schedules,
+and no reading or acknowledging of their wakes. `schedule:write` and `agent:schedule` on `*` still allow it too. Only a
+rule for all projects gives `agent:wake`. It is [privileged](#what--gives-and-privileged-capabilities), because the text
+of a wake tells an agent what to do: only `policy:super_admin` may grant it or change who holds it.
+
+```json
+{"project": "*", "principals": ["group:machine-admins"], "capabilities": ["agent:wake"]}
+```
 
 Without `schedule:write`, callers can also create, change and delete their own schedules that create work items
 (`work_item`), with `work_item:write` on the target instance's project and `instance:write` on it and on the projects of
@@ -3078,7 +3087,7 @@ capabilities included. In a rule for anything else (a name, a pattern, an ID or 
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
-(these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`,
+(these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
