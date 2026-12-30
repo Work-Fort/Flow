@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -31,9 +32,11 @@ func TestChannelMessage_StartsAgentOnce(t *testing.T) {
 	eventually(t, "the reaction", func() bool { return slices.Contains(e.Sharkfin.Reactions(), "home#5 ⏳") })
 	e.Sharkfin.ChannelMessage("sleepy", "home", 5, "user")
 	e.Sharkfin.MentionID("sleepy", "id-sleepy", "home", 5)
-	// Events are read in order, so the others were handled once this one is.
+	// Flow reads the events in order, but handles them side by side: once the last
+	// one is handled, the others get a moment more to start something wrongly.
 	e.Sharkfin.ChannelMessage("last", "home", 6, "user")
 	eventually(t, "the last agent to start", func() bool { return slices.Contains(e.Sharkfin.Reactions(), "home#6 ⏳") })
+	time.Sleep(500 * time.Millisecond)
 
 	for id, want := range map[string]int{"sleepy": 1, "app-dev": 0, "last": 1} {
 		if n := e.Hive.WakeCalls(id); n != want {

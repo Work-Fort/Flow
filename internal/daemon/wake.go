@@ -43,7 +43,8 @@ func pendingWakeCount(store domain.Store) func(context.Context) (int, error) {
 }
 
 // newWakeController builds the part of the Wake Controller that follows
-// Sharkfin's wake events, or returns nil when Sharkfin or cfg.AgentWaker is missing. It doesn't run yet.
+// Sharkfin's wake events, or returns nil when Sharkfin or cfg.AgentWaker is
+// missing. It doesn't run yet.
 func newWakeController(cfg ServerConfig, svc *workflow.Service, chat Sharkfin) (*wakecontroller.Controller, error) {
 	if chat == nil || cfg.AgentWaker == nil {
 		return nil, nil
@@ -54,7 +55,7 @@ func newWakeController(cfg ServerConfig, svc *workflow.Service, chat Sharkfin) (
 		Waker:    waker,
 		Chat:     chat,
 		Cooldown: cfg.WakeCooldown,
-
+		// A channel message must not start an identity that workers run as.
 		RunsWorkers: svc.RunsWorkers,
 	})
 	if err != nil {
