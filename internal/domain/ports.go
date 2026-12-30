@@ -307,6 +307,7 @@ type Store interface {
 	HoldStore
 	ProvisioningStore
 	ProvisionedStore
+	SetupGrantStore
 	PublicationStore
 	CeremonyStore
 	PeerIntakeStore

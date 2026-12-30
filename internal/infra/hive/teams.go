@@ -19,7 +19,10 @@ import (
 // TeamsPath is Hive's directory of teams with their members and projects.
 const TeamsPath = "/v1/directory/teams"
 
-var _ domain.TeamDirectory = (*TeamClient)(nil)
+// teamCheckpointPath is Hive's history digest at one sequence number.
+const teamCheckpointPath = TeamsPath + "/history-checkpoint"
+
+var _ domain.TeamHistory = (*TeamClient)(nil)
 
 // TeamClient reads Hive's GET /v1/directory/teams.
 type TeamClient struct {
@@ -48,8 +51,40 @@ func NewTeamClient(cfg svcclient.Config) (*TeamClient, error) {
 
 // ListTeams implements domain.TeamDirectory.
 func (t *TeamClient) ListTeams(ctx context.Context) ([]domain.DirectoryTeam, error) {
+	dir, err := t.ReadDirectory(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return dir.Teams, nil
+}
+
+// ReadTeamCheckpoint implements domain.TeamHistory.
+func (t *TeamClient) ReadTeamCheckpoint(ctx context.Context, seq uint64) (*domain.TeamCheckpoint, error) {
+	path := teamCheckpointPath + "?seq=" + strconv.FormatUint(seq, 10)
+	code, _, data, err := t.c.GetWithStatus(ctx, path, http.Header{"Cache-Control": {"no-cache"}})
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, t.c.StatusError(path, code, data)
+	}
+	var p hivev1.TeamCreationCheckpoint
+	if err := svcclient.Decode(data, &p); err != nil {
+		return nil, fmt.Errorf("decode hive team checkpoint: %w", err)
+	}
+	return &domain.TeamCheckpoint{
+		Epoch: p.GetDirectoryEpoch(), Watermark: p.GetTeamCreationWatermark(), Seq: p.GetSeq(),
+		HistoryDigest: p.GetHistoryDigest(), TipDigest: p.GetTeamCreationDigest(),
+	}, nil
+}
+
+// ReadDirectory implements domain.TeamHistory.
+func (t *TeamClient) ReadDirectory(ctx context.Context, fresh bool) (*domain.DirectorySnapshot, error) {
 	header := http.Header{"Cache-Control": {"no-cache"}}
-	last := t.last.Load()
+	var last *taggedDirectory
+	if !fresh {
+		last = t.last.Load()
+	}
 	if last != nil {
 		header.Set("If-None-Match", last.etag)
 	}
@@ -58,7 +93,7 @@ func (t *TeamClient) ListTeams(ctx context.Context) ([]domain.DirectoryTeam, err
 	case err != nil:
 		return nil, err
 	case code == http.StatusNotModified && last != nil:
-		return directoryTeams(last.dir), nil
+		return directorySnapshot(last.dir), nil
 	case code != http.StatusOK:
 		return nil, t.c.StatusError(TeamsPath, code, data)
 	}
@@ -84,14 +119,24 @@ func (t *TeamClient) ListTeams(ctx context.Context) ([]domain.DirectoryTeam, err
 	} else {
 		t.last.Store(&taggedDirectory{etag: etag, dir: &dir})
 	}
-	return directoryTeams(&dir), nil
+	return directorySnapshot(&dir), nil
+}
+
+// directorySnapshot returns dir as the domain has it. The caller may change it.
+func directorySnapshot(dir *hivev1.TeamDirectory) *domain.DirectorySnapshot {
+	out := &domain.DirectorySnapshot{Teams: directoryTeams(dir), Epoch: dir.GetDirectoryEpoch(), Digest: dir.GetTeamCreationDigest()}
+	if dir.TeamCreationWatermark != nil {
+		n := dir.GetTeamCreationWatermark()
+		out.Watermark = &n
+	}
+	return out
 }
 
 // directoryTeams returns the teams of dir. The caller may change them.
 func directoryTeams(dir *hivev1.TeamDirectory) []domain.DirectoryTeam {
 	out := make([]domain.DirectoryTeam, 0, len(dir.GetTeams()))
 	for _, t := range dir.GetTeams() {
-		team := domain.DirectoryTeam{ID: t.GetId(), Slug: t.GetSlug()}
+		team := domain.DirectoryTeam{ID: t.GetId(), Slug: t.GetSlug(), CreatedSeq: t.GetCreatedSeq(), HistoryDigest: t.GetCreationHistoryDigest()}
 		for _, m := range t.GetMembers() {
 			team.Members = append(team.Members, domain.DirectoryMember{Kind: m.GetKind(), Principal: m.GetPrincipal(), Username: m.GetUsername()})
 		}

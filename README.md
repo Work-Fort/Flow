@@ -2088,6 +2088,31 @@ worker. `*`, groups, teams as principals, prefixes, `"project": "*"` and `--boot
 capabilities, and Flow refuses to save a rule that tries. Flow checks the service's rule and the person's own right on
 every request, also on one that is sent again, and audits a refusal.
 
+### Setup grants for new teams
+
+A rule like the one above is needed for each team. Instead, an administrator with `policy:super_admin` can opt in once per
+service and operation, and Flow then issues the permission itself at the first call for a team that Hive created after the
+opt-in. This is off by default. The routes and messages are `workfort.common.v1/delegation_opt_in.proto`, under
+`/v1/policy/setup-grants`:
+
+| Route | |
+|---|---|
+| `GET .../rules` | the opt-ins, their state and the current revision |
+| `POST .../rules/enable`, `.../rules/disable` | turn operations of one service on or off |
+| `GET .../grants` | issued grants, by page; `include_revoked=true` also shows revoked ones |
+| `POST .../grants/revoke`, `.../grants/bulk-revoke` | revoke one grant, or those of some or all teams |
+
+- Turning an operation off stops new grants only. Issued ones stay visible and keep working until they are revoked. To end
+  them all, turn the operation off first and then revoke in bulk.
+- A revoked grant is never issued again. To give the permission back, add a policy rule.
+- Policy rules are separate: turning off, suspending and revoking never change them.
+- Turning on needs a Hive that reports the order in which teams were created; otherwise the answer is `503`.
+- When Hive's team history no longer matches the opt-in, for example after a restore from a backup, Flow suspends the
+  opt-in and issues nothing until an administrator turns it on again.
+
+A service without any rule, grant or opt-in for the operation gets `403` before Flow asks Hive. For any other service, a
+team or project that Hive doesn't show yet is `503`: try again.
+
 **Upgrading:** `provisioning:delegate` gives nothing any more, and is not turned into the two new capabilities. List the
 rules that name it before you upgrade; then add rules as above for the services that still need them:
 

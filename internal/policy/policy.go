@@ -633,6 +633,15 @@ func (r Rule) exactTarget(capability string) bool {
 	return domain.LooksLikeProjectID(r.Project)
 }
 
+// IsTeamID reports whether id can be a literal Hive team ID, not a pattern.
+func IsTeamID(id string) bool { return validTargetID(id) }
+
+// ProvisioningOperations returns the operations of Flow that a service can do for a
+// person. None includes another.
+func ProvisioningOperations() []string {
+	return []string{CapProvisioningDelegateCreate, CapProvisioningDelegateCleanup}
+}
+
 func validTargetID(id string) bool {
 	return id != "" && !strings.ContainsAny(id, "*?[]\\: \t\r\n")
 }

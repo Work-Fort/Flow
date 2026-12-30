@@ -597,6 +597,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.Store != nil {
 		ceremonies := newCeremonyService(cfg, svc, principals, notifyHub)
 		registerCeremonyRoutes(mux, authz, ceremonies)
+		registerSetupGrantRoutes(mux, cfg.Store, authz)
 		if cfg.BackgroundCtx != nil {
 			go ceremonies.Run(cfg.BackgroundCtx)
 		}

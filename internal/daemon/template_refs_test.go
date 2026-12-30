@@ -108,6 +108,11 @@ func copyMigratedPostgres(admin *sql.DB, dsn func(string) string, name string) e
 
 // onBothStores runs a test on SQLite and on a Postgres database of its own.
 func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
+	onBothDatabases(t, func(t *testing.T, s domain.Store, _, _ string) { test(t, s) })
+}
+
+// onBothDatabases is onBothStores for a test that also needs the database itself.
+func onBothDatabases(t *testing.T, test func(t *testing.T, s domain.Store, driver, dsn string)) {
 	t.Run("sqlite", func(t *testing.T) {
 		migrated, err := migratedSQLite()
 		if err != nil {
@@ -123,7 +128,7 @@ func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Close() })
-		test(t, s)
+		test(t, s, "sqlite", file+"?_pragma=busy_timeout(15000)")
 	})
 	t.Run("postgres", func(t *testing.T) {
 		admin, dsn, err := testPostgres()
@@ -146,7 +151,7 @@ func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Close() })
-		test(t, s)
+		test(t, s, "pgx", dsn(name))
 	})
 }
 

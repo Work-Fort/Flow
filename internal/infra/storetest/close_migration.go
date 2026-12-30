@@ -113,7 +113,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	// A database that has 016 but not 082 yet.
 	exec(`DELETE FROM integration_hooks WHERE id = 'ih_df_progress_close'`)
 	exec(`DELETE FROM transitions WHERE id = 'trn_df_progress_close'`)
-	for _, q := range forget083 {
+	for _, q := range slices.Concat(forget084, forget083) {
 		exec(q)
 	}
 	for _, column := range []string{"nexus_initialized", "nexus_webhook_subscriptions", "scoped_nexus_jobs_urls", "default_nexus_jobs_url",

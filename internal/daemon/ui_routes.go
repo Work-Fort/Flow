@@ -83,7 +83,7 @@ func registerUIRoutes(mux *http.ServeMux, fsys fs.FS, version string, advertiseN
 		m.CapabilityBasePaths = map[string]string{sharedPolicyContract: sharedPolicyBasePath}
 	}
 	if authz != nil {
-		m.Capabilities = append(m.Capabilities, delegationContract)
+		m.Capabilities = append(m.Capabilities, delegationContract, setupGrantsContract)
 	}
 	// encode returns the body without and with the notification path.
 	encode := func() (bodies [2][]byte) {

@@ -24,6 +24,7 @@ import (
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
 	domain.RuntimeSettingsStore
+	domain.SetupGrantStore
 	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
