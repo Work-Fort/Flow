@@ -2563,13 +2563,17 @@ makes Scope subscribe (never to `ws_paths`).
 
 ### Runtime settings
 
-Three settings change while Flow runs, without a restart. They are stored in the database:
+These settings change while Flow runs, without a restart. They are stored in the database:
 
 | Setting | Flag that seeds it | |
 | --- | --- | --- |
 | `auto_switch` | `--auto-switch` (`FLOW_AUTO_SWITCH`, default `off`) | `off`, `dry-run` or `on`: move agents to a model account that has quota left. Needs `--allot-url` and `--hive-url`. |
 | `wake_controller` | `--wake-controller` (`FLOW_WAKE_CONTROLLER`, default `true`) | Start sleeping agents that have a wake waiting. Needs Hive or the local runtime. |
 | `advertise_notification_path` | `--advertise-notification-path` (`FLOW_ADVERTISE_NOTIFICATION_PATH`, default `false`) | Name the [notification stream](#notification-stream) in `/ui/health`. |
+| `nexus_vm_image`, `nexus_network`, `nexus_worker_shares` | The flags for the worker image, network and shares | Defaults of new workers on Nexus. |
+| `nexus_urls` | `--nexus-urls`, `--nexus-url`, else the servers in `--nexus-config-dir` | Nexus nodes for workers. |
+| `default_nexus_jobs_url`, `scoped_nexus_jobs_urls` | `--nexus-jobs-url` | Where Nexus jobs may go. |
+| `nexus_webhook_subscriptions` | `--nexus-webhook-id` | IDs only; the secrets stay in the startup flags. |
 
 The flags are read only at the first start on a database, also the first one after an upgrade. After that Flow ignores
 them, even if every setting is off. A flag with a bad value stops that first start and stores nothing.
