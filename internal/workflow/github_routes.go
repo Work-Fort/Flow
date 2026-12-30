@@ -45,6 +45,9 @@ const issueBodyTimeout = 15 * time.Second
 // workflows behind a failed CI result, and to find earlier notices about it.
 const failedRunWindow = 30 * 24 * time.Hour
 
+// trunkTipTimeout bounds finding out whether the trunk moved past a commit.
+const trunkTipTimeout = 10 * time.Second
+
 // checksTimeout bounds reading the checks of a commit for a notice.
 const checksTimeout = 60 * time.Second
 
@@ -409,6 +412,10 @@ func (s *Service) onCI(ctx context.Context, inst *domain.WorkflowInstance, gh fo
 	if cancelled && replacedByNewerCommit(records, rec) {
 		return nil, nil
 	}
+	// On the trunk only the newest commit's failure needs anyone's attention.
+	if failed && trunk && (replacedByNewerCommit(records, rec) || s.trunkMovedPast(ctx, inst, ev)) {
+		return nil, nil
+	}
 	if failed {
 		n.instanceWide = trunk
 		if !cancelled {
@@ -508,6 +515,33 @@ func replacedByNewerCommit(records []githubEventRecord, ev githubEventRecord) bo
 		}
 	}
 	return own > 0 && other > own
+}
+
+// trunkMovedPast reports whether the branch of ev has newer commits on top of
+// ev's commit in Combine. Combine may lag behind GitHub, so a tip that differs is
+// not enough: the commit must be in the branch's history. When that cannot be
+// read the answer is false, so that no failure is lost.
+func (s *Service) trunkMovedPast(ctx context.Context, inst *domain.WorkflowInstance, ev *domain.UpstreamEvent) bool {
+	repo := strings.TrimSpace(instanceConfig(inst, "combine").Repo)
+	cmp, ok := s.forges.Comparer("combine")
+	if !ok || repo == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, trunkTipTimeout)
+	defer cancel()
+	tip, err := cmp.BranchTip(ctx, repo, ev.Branch)
+	if err == nil && strings.EqualFold(tip, ev.CommitSHA) {
+		return false
+	}
+	contains := false
+	if err == nil {
+		contains, err = cmp.BranchContains(ctx, repo, ev.Branch, ev.CommitSHA)
+	}
+	if err != nil {
+		log.Warn("could not tell whether the trunk moved past a failed commit; reporting the failure", "instance", inst.ID, "repo", repo, "commit", cleanSHA(ev.CommitSHA), "err", err)
+		return false
+	}
+	return contains
 }
 
 func failedConclusion(result string) bool {
