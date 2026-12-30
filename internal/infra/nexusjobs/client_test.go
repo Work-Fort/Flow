@@ -45,6 +45,17 @@ func TestClient(t *testing.T) {
 			"run":{"error_detail":"exit 2","build":{"commit":"abc","collected":true,
 			"artifacts":[{"name":"bin/a","bytes":3,"sha256":"ff"}]}}}`))
 	})
+	mux.HandleFunc("POST /v1/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		auth(r)
+		switch r.PathValue("id") {
+		case "j1":
+			_, _ = w.Write([]byte(`{"id":"j1","state":"cancelled","error":"cancelled","spec":{"build":{}},"run":{}}`))
+		case "ended":
+			http.Error(w, `{"title":"the job is already finished"}`, http.StatusConflict)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	})
 	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/content", func(w http.ResponseWriter, r *http.Request) {
 		auth(r)
 		if r.URL.Query().Get("name") != "bin/a b" {
@@ -88,6 +99,14 @@ func TestClient(t *testing.T) {
 	}
 	if _, err := c.GetJob(ctx, "nope"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("get missing: %v", err)
+	}
+	if st, err := c.CancelJob(ctx, "j1"); err != nil || st.ID != "j1" || st.State != "cancelled" || st.Error != "cancelled" {
+		t.Fatalf("cancel = %+v, %v", st, err)
+	}
+	for id, want := range map[string]error{"ended": domain.ErrAlreadyExists, "nope": domain.ErrNotFound} {
+		if _, err := c.CancelJob(ctx, id); !errors.Is(err, want) {
+			t.Fatalf("cancel %s: %v", id, err)
+		}
 	}
 	rc, err := c.OpenArtifact(ctx, "j1", "bin/a b")
 	if err != nil {

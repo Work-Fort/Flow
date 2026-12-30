@@ -176,6 +176,10 @@ func (n *sinkNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus
 	return &domain.NexusJobStatus{ID: id, State: "running", Build: true}, nil
 }
 
+func (*sinkNexus) CancelJob(context.Context, string) (*domain.NexusJobStatus, error) {
+	return nil, domain.ErrNotFound
+}
+
 func (*sinkNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
 	return nil, nil
 }

@@ -28,6 +28,10 @@ func (n slowNexus) GetJob(_ context.Context, id string) (*domain.NexusJobStatus,
 	return &domain.NexusJobStatus{ID: id, State: "done", ArtifactsCollected: true}, nil
 }
 
+func (slowNexus) CancelJob(context.Context, string) (*domain.NexusJobStatus, error) {
+	return nil, domain.ErrNotFound
+}
+
 func (slowNexus) JobRemoteDevices(context.Context, string) ([]domain.RemoteDeviceLease, error) {
 	return nil, nil
 }

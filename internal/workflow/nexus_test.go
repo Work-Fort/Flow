@@ -45,6 +45,30 @@ type fakeNexus struct {
 	delegated []domain.DelegatedJobRead
 	// dropProject makes submits ignore hive_project_id.
 	dropProject bool
+	// cancels are the jobs that CancelJob was called for; cancelErr fails it.
+	cancels   []string
+	cancelErr error
+}
+
+// CancelJob cancels a pending job at once and leaves a running one running, as
+// Nexus does until it has stopped it.
+func (f *fakeNexus) CancelJob(_ context.Context, id string) (*domain.NexusJobStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, id)
+	st, ok := f.jobs[id]
+	switch {
+	case f.cancelErr != nil:
+		return nil, f.cancelErr
+	case !ok:
+		return nil, domain.ErrNotFound
+	case domain.NexusJobTerminal(st.State):
+		return nil, fmt.Errorf("%w: the job is already finished", domain.ErrAlreadyExists)
+	case st.State == "pending":
+		st.State, st.Error = domain.NexusJobCancelled, "cancelled"
+	}
+	c := *st
+	return &c, nil
 }
 
 // delegatedJob checks a delegated read as Nexus does.

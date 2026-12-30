@@ -178,6 +178,23 @@ func TestWorkerJobs(t *testing.T) {
 		}
 	})
 
+	cancelWorkerJobs(t, jobs, func(key string) string {
+		t.Helper()
+		status, j, body := run(worker, func(r *flowv1.RunWorkerJobRequest) { r.IdempotencyKey = key })
+		if status != http.StatusCreated {
+			t.Fatalf("run: %d %s", status, body)
+		}
+		return j.GetJobId()
+	}, func(own bool, job, attempt string) (int, []byte) {
+		t.Helper()
+		token := worker
+		if !own {
+			token = stranger
+		}
+		status, _, body := call(token, http.MethodPost, "/"+job+"/cancel?spawn_attempt_id="+attempt, nil)
+		return status, body
+	}, attempts[0])
+
 	if status := deliverNexusEvent(t, env.Daemon.BaseURL(), nexusSecret, "msg_flow_000000000001", "job.finished",
 		map[string]any{"job_id": id, "state": "done", "error": "", "error_detail": ""}); status != http.StatusNoContent {
 		t.Fatalf("finished event: %d", status)
@@ -188,6 +205,49 @@ func TestWorkerJobs(t *testing.T) {
 	}
 	if status, body, err := c.GetJSON("/v1/items/"+item.ID, &now); err != nil || status != http.StatusOK || now.CurrentStepID != "stp_df_in_progress" || now.Fields["nexus_job_id"] != nil {
 		t.Fatalf("item after its worker's job: %d %s %v", status, body, err)
+	}
+}
+
+// cancelWorkerJobs starts further jobs of the worker and cancels them: only the
+// attempt that started a job can, and only under its own item.
+func cancelWorkerJobs(t *testing.T, jobs *nexusJobsFake, start func(key string) string, cancel func(own bool, job, attempt string) (int, []byte), attempt string) {
+	t.Helper()
+	state := func(body []byte) string {
+		var j flowv1.WorkerJob
+		if err := wire.Unmarshal(body, &j); err != nil {
+			t.Fatalf("answer is not a WorkerJob: %v: %s", err, body)
+		}
+		return j.GetState()
+	}
+	pending, running := start("k2"), start("k3")
+	jobs.with(func() { jobs.states[running] = "running" })
+	if status, body := cancel(false, pending, attempt); status != http.StatusForbidden {
+		t.Fatalf("another agent cancels: %d %s", status, body)
+	}
+	if status, body := cancel(true, pending, "spa_old"); status != http.StatusForbidden {
+		t.Fatalf("an old worker cancels: %d %s", status, body)
+	}
+	jobs.with(func() {
+		if len(jobs.cancelled) != 0 {
+			t.Fatalf("cancelled = %v", jobs.cancelled)
+		}
+	})
+	for range 2 {
+		if status, body := cancel(true, pending, attempt); status != http.StatusOK || state(body) != "cancelled" {
+			t.Fatalf("cancel a pending job: %d %s", status, body)
+		}
+	}
+	if status, body := cancel(true, running, attempt); status != http.StatusOK || state(body) != "running" {
+		t.Fatalf("cancel a running job: %d %s", status, body)
+	}
+	jobs.with(func() {
+		if !slices.Equal(jobs.cancelled, []string{pending, running}) {
+			t.Fatalf("cancelled = %v", jobs.cancelled)
+		}
+		jobs.states[running] = "done" // it ended before Nexus could stop it
+	})
+	if status, body := cancel(true, running, attempt); status != http.StatusOK || state(body) != "done" {
+		t.Fatalf("cancel a finished job: %d %s", status, body)
 	}
 }
 
@@ -318,6 +378,16 @@ func TestWorkerJobs_Broker(t *testing.T) {
 	if count(def) != 0 || count(broker) != 1 {
 		t.Fatalf("submitted: default %d, broker %d; want the broker's profile there", count(def), count(broker))
 	}
+	stopped := run("app-checks")
+	if status, body, err := worker.PostJSON(jobs+"/"+stopped+"/cancel?spawn_attempt_id="+attempts[0], nil, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("cancel at the broker: %d %s %v", status, body, err)
+	}
+	broker.with(func() {
+		if !slices.Equal(broker.cancelled, []string{stopped}) {
+			t.Fatalf("cancelled at the broker = %v", broker.cancelled)
+		}
+		broker.submitted = broker.submitted[:1]
+	})
 	run("app-test")
 	if count(def) != 1 || count(broker) != 1 {
 		t.Fatalf("submitted: default %d, broker %d; want the other profile at the default Nexus", count(def), count(broker))

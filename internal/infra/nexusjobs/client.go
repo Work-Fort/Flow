@@ -323,6 +323,15 @@ func (c *Client) GetJob(ctx context.Context, jobID string) (*domain.NexusJobStat
 	return jobStatus(&j)
 }
 
+// CancelJob implements domain.NexusJobs.
+func (c *Client) CancelJob(ctx context.Context, jobID string) (*domain.NexusJobStatus, error) {
+	var j nexusv1.Job
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(jobID)+"/cancel", nil, http.StatusOK, "cancel job", &j); err != nil {
+		return nil, err
+	}
+	return jobStatus(&j)
+}
+
 // JobRemoteDevices implements domain.NexusJobs. Nexus leases a job's devices
 // when it takes the job, on the node it was submitted to.
 func (c *Client) JobRemoteDevices(ctx context.Context, jobID string) ([]domain.RemoteDeviceLease, error) {

@@ -39,10 +39,11 @@ const (
 
 // Audit events of the Nexus integration.
 const (
-	AuditEventNexusJobSubmitted      AuditEventType = "nexus_job_submitted"
-	AuditEventNexusJobSubmitFailed   AuditEventType = "nexus_job_submit_failed"
-	AuditEventNexusJobFinished       AuditEventType = "nexus_job_finished"
-	AuditEventNexusTransitionSkipped AuditEventType = "nexus_transition_skipped"
+	AuditEventNexusJobSubmitted       AuditEventType = "nexus_job_submitted"
+	AuditEventNexusJobSubmitFailed    AuditEventType = "nexus_job_submit_failed"
+	AuditEventNexusJobFinished        AuditEventType = "nexus_job_finished"
+	AuditEventNexusJobCancelRequested AuditEventType = "nexus_job_cancel_requested"
+	AuditEventNexusTransitionSkipped  AuditEventType = "nexus_transition_skipped"
 )
 
 // NexusJobTerminal reports whether state is one a Nexus job ends in.
@@ -250,6 +251,10 @@ type NexusJob struct {
 	// repeats the key asks for the same job. Neither changes.
 	IdempotencyKey string `json:"-"`
 	RequestHash    string `json:"-"`
+	// SpawnAttemptID is the attempt of the worker that asked for the job; only
+	// that one may cancel it. It never changes. Empty: not a worker's job, or
+	// one from before Flow recorded it.
+	SpawnAttemptID string `json:"-"`
 	// Spec is the job document as submitted.
 	Spec  json.RawMessage `json:"-"`
 	State string          `json:"state"`
@@ -414,6 +419,11 @@ type NexusJobs interface {
 	SubmitJob(ctx context.Context, spec json.RawMessage) (*NexusJobStatus, error)
 	// GetJob returns ErrNotFound when Nexus has no such job.
 	GetJob(ctx context.Context, jobID string) (*NexusJobStatus, error)
+	// CancelJob cancels a job and returns it as it is then: a pending one is
+	// cancelled at once, a running one ends as cancelled once Nexus has stopped
+	// it. It returns ErrAlreadyExists when the job has ended already, and
+	// ErrNotFound when Nexus has no such job.
+	CancelJob(ctx context.Context, jobID string) (*NexusJobStatus, error)
 	// JobRemoteDevices returns the remote devices leased to a job.
 	JobRemoteDevices(ctx context.Context, jobID string) ([]RemoteDeviceLease, error)
 	// OpenArtifact streams one artifact of a build job.
@@ -429,8 +439,8 @@ type NexusJobs interface {
 type NexusJobsRouter interface {
 	// ForURL returns the client of the Nexus at baseURL, or the default one
 	// when it is empty. It returns ErrValidation for a URL that the daemon's
-	// configuration does not list. It checks no scope: it is for reading a
-	// stored job where it was submitted, never for submitting one.
+	// configuration does not list. It checks no scope: it is for reading or
+	// cancelling a stored job where it was submitted, never for submitting one.
 	ForURL(baseURL string) (NexusJobs, error)
 	// ForURLFor is ForURL for a job of the given instance and its project
 	// (empty: none). baseURL may come from an instance's or a template's config,

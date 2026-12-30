@@ -12,6 +12,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // mcpJobMaxWait keeps a waiting tool call well below the server's write
@@ -66,6 +67,27 @@ func registerWorkerJobTools(s *server.MCPServer, deps MCPDeps) {
 				Profile: req.GetString("profile", ""), Large: req.GetBool("large", false),
 				SpawnAttemptId: req.GetString("spawn_attempt_id", ""), IdempotencyKey: req.GetString("idempotency_key", ""),
 			}))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return protoResult(workerJobToProto(j))
+		},
+	)
+	s.AddTool(
+		mcp.NewTool("cancel_worker_job",
+			mcp.WithDescription("Cancel a job that you started with run_worker_job, for example after pushing a newer commit. Only for the work item's own current worker, and only for jobs of the same attempt. A running job may still show as running in the answer; follow it with get_worker_job. A job that has ended is returned as it is."),
+			mcp.WithString("id", mcp.Required(), mcp.Description("The caller's own work item (FLOW_WORK_ITEM_ID)")),
+			mcp.WithString("job_id", mcp.Required(), mcp.Description("Job ID")),
+			mcp.WithString("spawn_attempt_id", mcp.Required(), mcp.Description("The worker's FLOW_SPAWN_ATTEMPT_ID")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			id := req.GetString("id", "")
+			if err := deps.Authz.Authorize(ctx, policy.CapWorkItemTransition, deps.Authz.ResolveWorkItemProject(ctx, id)); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			j, err := deps.Svc.CancelWorkerJob(ctx, workflow.CancelWorkerJobRequest{
+				WorkItemID: id, JobID: req.GetString("job_id", ""), CallerIDs: callerIDs(ctx), SpawnAttemptID: req.GetString("spawn_attempt_id", ""),
+			})
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}

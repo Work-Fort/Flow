@@ -51,7 +51,7 @@ func newJobsCmd() *cobra.Command {
 
 For workers that Flow started: Flow submits the job with its own Nexus key. The
 work item is $FLOW_WORK_ITEM_ID unless --item names another one, whose jobs can
-only be read.
+only be read. A worker can also cancel the jobs that it started.
 
 Whoever may read the work item sees a job's progress and outcome. Its details,
 log and artifacts need access to the job itself, which Nexus checks each time.`,
@@ -69,7 +69,7 @@ log and artifacts need access to the job itself, which Nexus checks each time.`,
 		return id, nil
 	}
 	cmd.AddCommand(newJobsRunCmd(opts, itemID), newJobsListCmd(opts, itemID), newJobsGetCmd(opts, itemID), newJobsDetailsCmd(opts, itemID),
-		newJobsWaitCmd(opts, itemID), newJobsLogsCmd(opts, itemID), newJobsArtifactsCmd(opts, itemID))
+		newJobsWaitCmd(opts, itemID), newJobsCancelCmd(opts, itemID), newJobsLogsCmd(opts, itemID), newJobsArtifactsCmd(opts, itemID))
 	return cmd
 }
 
@@ -407,6 +407,45 @@ func newJobsWaitCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
 	}
 	wait.bind(cmd)
 	return cmd
+}
+
+func newJobsCancelCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {
+	return &cobra.Command{
+		Use:   "cancel <job-id>",
+		Short: "Cancel a job you started, for example after pushing a newer commit",
+		Long: `Cancel a job that this worker started.
+
+Only the attempt of the worker that started a job can cancel it. A pending job is
+cancelled at once; a running one ends shortly after. A job that has ended stays
+as it is, and the command prints how it ended.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			id, err := itemID()
+			if err != nil {
+				return err
+			}
+			attempt := os.Getenv("FLOW_SPAWN_ATTEMPT_ID")
+			if attempt == "" {
+				return errors.New("FLOW_SPAWN_ATTEMPT_ID is not set: only the worker that started a job can cancel it")
+			}
+			client, err := opts.apiClientTimeout(c, jobRequestTimeout)
+			if err != nil {
+				return err
+			}
+			j, err := client.CancelWorkerJob(c.Context(), id, args[0], attempt)
+			if err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeProtoJSON(c.OutOrStdout(), j)
+			}
+			if !j.Ended {
+				_, err = fmt.Fprintf(c.OutOrStdout(), "%s is being cancelled (%s)\nSee it end with: flow jobs wait %s\n", j.JobId, j.State, j.JobId)
+				return err
+			}
+			return printJob(c.OutOrStdout(), j)
+		},
+	}
 }
 
 func newJobsLogsCmd(opts *cliOptions, itemID itemIDFunc) *cobra.Command {

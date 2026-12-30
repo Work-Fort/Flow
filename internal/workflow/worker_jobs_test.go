@@ -375,3 +375,177 @@ func TestWorkerJob_WaitLogAndArtifacts(t *testing.T) {
 		t.Fatalf("a transition's job as a worker's: %v", err)
 	}
 }
+
+func (f *nexusFixture) cancelRequest(jobID string) CancelWorkerJobRequest {
+	return CancelWorkerJobRequest{WorkItemID: f.item.ID, JobID: jobID, CallerIDs: []string{"app-dev"}, SpawnAttemptID: jobAttempt}
+}
+
+func (f *nexusFixture) setAttempt(t *testing.T, attempt string) {
+	t.Helper()
+	if err := f.store.PutHoldAttempt(context.Background(), domain.HoldAttempt{TargetKind: domain.HoldTargetWorker, TargetID: "wkr_" + f.item.ID,
+		SpawnAttemptID: attempt, VMID: "vm_1", UpdatedAt: time.Now().Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelWorkerJob(t *testing.T) {
+	f, _ := newWorkerJobFixture(t)
+	ctx := context.Background()
+	run := func() string {
+		t.Helper()
+		j, err := f.svc.RunWorkerJob(ctx, f.jobRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.JobID
+	}
+
+	// A pending job is cancelled at once, and cancelling it again changes nothing.
+	pending := run()
+	for range 2 {
+		if j, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(pending)); err != nil || j.State != domain.NexusJobCancelled || !j.Settled {
+			t.Fatalf("pending job = %+v, %v", j, err)
+		}
+	}
+	if len(f.nexus.cancels) != 1 || !f.audited(t, domain.AuditEventNexusJobCancelRequested) {
+		t.Fatalf("cancels = %v, or not audited", f.nexus.cancels)
+	}
+
+	// A running one runs until Nexus has stopped it.
+	running := run()
+	f.nexus.jobs[running].State = "running"
+	if j, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(running)); err != nil || j.State != "running" || j.Settled {
+		t.Fatalf("running job = %+v, %v", j, err)
+	}
+	f.nexus.jobs[running].State = domain.NexusJobCancelled
+	if j, err := f.svc.GetWorkerJob(ctx, f.item.ID, running, 0); err != nil || j.State != domain.NexusJobCancelled || !j.Settled {
+		t.Fatalf("after it stopped = %+v, %v", j, err)
+	}
+
+	// Flow has not heard yet that this one is done.
+	done := run()
+	f.nexus.jobs[done].State = domain.NexusJobDone
+	if j, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(done)); err != nil || j.State != domain.NexusJobDone {
+		t.Fatalf("finished job = %+v, %v", j, err)
+	}
+
+	// Nexus's refusal of Flow's key is not one of the caller, and its words stay
+	// in Flow's log.
+	kept := run()
+	f.nexus.cancelErr = fmt.Errorf("%w: s3cret", domain.ErrPermissionDenied)
+	if _, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(kept)); !errors.Is(err, domain.ErrRuntimeUnavailable) ||
+		errors.Is(err, domain.ErrPermissionDenied) || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("Nexus refuses: %v", err)
+	}
+	f.nexus.cancelErr = fmt.Errorf("%w: other conflict", domain.ErrAlreadyExists)
+	if _, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(kept)); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("conflict on a job that has not ended: %v", err)
+	}
+	if j := f.job(t, kept); j.State != "pending" {
+		t.Fatalf("job = %+v", j)
+	}
+}
+
+// TestCancelWorkerJob_NotConfirmed: Flow does not know whether Nexus has the job.
+func TestCancelWorkerJob_NotConfirmed(t *testing.T) {
+	f, _ := newWorkerJobFixture(t)
+	ctx := context.Background()
+	f.nexus.submitErr = errors.New("timeout")
+	if _, err := f.svc.RunWorkerJob(ctx, f.jobRequest()); err == nil {
+		t.Fatal("submitted")
+	}
+	const id = "flow-wi_abc123-1"
+	if j, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(id)); err != nil || j.State != domain.NexusJobSubmitFailed {
+		t.Fatalf("Nexus lacks it: %+v, %v", j, err)
+	}
+	f.nexus.jobs[id] = &domain.NexusJobStatus{ID: id, State: "pending", Attempt: 1}
+	if j, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(id)); err != nil || j.State != domain.NexusJobCancelled || !j.Settled {
+		t.Fatalf("Nexus has it: %+v, %v", j, err)
+	}
+
+	j := f.job(t, id)
+	j.JobID, j.Seq, j.State, j.Settled = "flow-wi_abc123-2", 2, domain.NexusJobSubmitting, false
+	if err := f.store.CreateNexusJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(j.JobID)); !errors.Is(err, domain.ErrInvalidState) || !strings.Contains(err.Error(), "try again") {
+		t.Fatalf("being submitted: %v", err)
+	}
+}
+
+func TestCancelWorkerJob_Refuses(t *testing.T) {
+	f, _ := newWorkerJobFixture(t)
+	ctx := context.Background()
+	job, err := f.svc.RunWorkerJob(ctx, f.jobRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := *f.item
+	other.ID = "wi_other"
+	if err := f.store.CreateWorkItem(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.PutHoldAttempt(ctx, domain.HoldAttempt{TargetKind: domain.HoldTargetWorker, TargetID: "wkr_wi_other",
+		SpawnAttemptID: "spa_other", VMID: "vm_2", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(id string, seq int, workerRun bool, attempt string) {
+		t.Helper()
+		j := *job
+		j.JobID, j.Seq, j.WorkerRun, j.SpawnAttemptID = id, seq, workerRun, attempt
+		if err := f.store.CreateNexusJob(ctx, &j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("job-of-hook", 7, false, "")
+	add("job-from-before", 8, true, "")
+
+	local := []string{domain.LocalWorkerPrincipal(f.item.ID)}
+	for name, tc := range map[string]struct {
+		change func(*CancelWorkerJobRequest)
+		want   error
+		text   string
+	}{
+		"another agent":        {func(r *CancelWorkerJobRequest) { r.CallerIDs = []string{"app-lead"} }, domain.ErrPermissionDenied, "own worker"},
+		"nobody":               {func(r *CancelWorkerJobRequest) { r.CallerIDs = nil }, domain.ErrPermissionDenied, "own worker"},
+		"another attempt":      {func(r *CancelWorkerJobRequest) { r.SpawnAttemptID = "spa_2" }, domain.ErrPermissionDenied, "FLOW_SPAWN_ATTEMPT_ID"},
+		"no attempt":           {func(r *CancelWorkerJobRequest) { r.SpawnAttemptID = "" }, domain.ErrPermissionDenied, "FLOW_SPAWN_ATTEMPT_ID"},
+		"local, old attempt":   {func(r *CancelWorkerJobRequest) { r.CallerIDs, r.SpawnAttemptID = local, "spa_0" }, domain.ErrPermissionDenied, "FLOW_SPAWN_ATTEMPT_ID"},
+		"local, other item":    {func(r *CancelWorkerJobRequest) { r.CallerIDs = []string{domain.LocalWorkerPrincipal("wi_other")} }, domain.ErrPermissionDenied, "own worker"},
+		"other item's path":    {func(r *CancelWorkerJobRequest) { r.WorkItemID, r.SpawnAttemptID = "wi_other", "spa_other" }, domain.ErrNotFound, "no worker job"},
+		"other item's worker":  {func(r *CancelWorkerJobRequest) { r.SpawnAttemptID = "spa_other" }, domain.ErrPermissionDenied, "FLOW_SPAWN_ATTEMPT_ID"},
+		"unknown job":          {func(r *CancelWorkerJobRequest) { r.JobID = "flow-wi_abc123-9" }, domain.ErrNotFound, ""},
+		"unknown item":         {func(r *CancelWorkerJobRequest) { r.WorkItemID = "wi_none" }, domain.ErrNotFound, ""},
+		"a transition's job":   {func(r *CancelWorkerJobRequest) { r.JobID = "job-of-hook" }, domain.ErrNotFound, "no worker job"},
+		"no attempt on record": {func(r *CancelWorkerJobRequest) { r.JobID = "job-from-before" }, domain.ErrPermissionDenied, "not started by this attempt"},
+	} {
+		req := f.cancelRequest(job.JobID)
+		tc.change(&req)
+		if _, err := f.svc.CancelWorkerJob(ctx, req); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// The next attempt is the current worker, but the job is not its own; the
+	// old attempt is no longer the current worker.
+	f.setAttempt(t, "spa_2")
+	next := f.cancelRequest(job.JobID)
+	next.SpawnAttemptID = "spa_2"
+	if _, err := f.svc.CancelWorkerJob(ctx, next); !errors.Is(err, domain.ErrPermissionDenied) || !strings.Contains(err.Error(), "not started by this attempt") {
+		t.Errorf("next attempt: %v", err)
+	}
+	if _, err := f.svc.CancelWorkerJob(ctx, f.cancelRequest(job.JobID)); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("old attempt: %v", err)
+	}
+	if len(f.nexus.cancels) != 0 {
+		t.Fatalf("Nexus was asked to cancel %v", f.nexus.cancels)
+	}
+
+	// The local worker's own current attempt may.
+	f.setAttempt(t, jobAttempt)
+	req := f.cancelRequest(job.JobID)
+	req.CallerIDs = local
+	if j, err := f.svc.CancelWorkerJob(ctx, req); err != nil || j.State != domain.NexusJobCancelled {
+		t.Fatalf("local worker = %+v, %v", j, err)
+	}
+}
