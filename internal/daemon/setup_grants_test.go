@@ -562,6 +562,83 @@ func TestDisableAutoSetupKeepsIssuedGrants(t *testing.T) {
 	}
 }
 
+// TestTeamMissingOnGrantRetry: a team is created while Flow checks a new grant, so
+// Flow reads Hive's directory again, and the team that needs the grant is gone from
+// it. The earlier directory is out of date: Flow answers 503, issues nothing from it
+// and leaves the opt-in on.
+func TestTeamMissingOnGrantRetry(t *testing.T) {
+	v := loadOptInVectors(t)
+	// The directory after team_4 was deleted too. The history keeps its digest.
+	const without = "at-5-without-team-4"
+	var dir map[string]any
+	if err := json.Unmarshal(v.Directories["at-5-boundary-deleted"], &dir); err != nil {
+		t.Fatal(err)
+	}
+	teams, _ := dir["teams"].([]any)
+	left := slices.DeleteFunc(slices.Clone(teams), func(x any) bool { return x.(map[string]any)["id"] == "team_4" })
+	if len(left) != len(teams)-1 {
+		t.Fatalf("team_4 is not once in %v", teams)
+	}
+	dir["teams"], dir["team_count"] = left, len(left)
+	raw, err := json.Marshal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Directories[without] = raw
+
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := newOptInFlow(t, v, store, "at-3")
+		if status, body := f.admin(http.MethodPost, "/rules/enable", []byte(`{"idempotency_key": "on", "base_revision": "0", "service_principal": "service-flow", "operations": ["`+opCreate+`"]}`)); status != 200 {
+			t.Fatalf("%d %s", status, body)
+		}
+		cutoff := uint64(3)
+		call := func(what, team string, want int, reads ...optInRead) {
+			t.Helper()
+			f.reads, f.extra = reads, 0
+			status, body := f.call("service-flow", opCreate, team, "", "person-1")
+			var refusal struct{ Code, Message string }
+			_ = json.Unmarshal(body, &refusal)
+			// Not the 503 for a directory that can't be read.
+			missing := refusal.Code == "PROVISIONING_ERROR_CODE_UNAVAILABLE" && strings.Contains(refusal.Message, "doesn't have the team")
+			if status != want || want == 503 && !missing {
+				t.Errorf("%s: %d %s, want %d", what, status, body, want)
+			}
+			if len(f.reads) > 0 || f.extra > 0 {
+				t.Errorf("%s: %d reads of Hive are missing, %d too many", what, len(f.reads), f.extra)
+			}
+		}
+		untouched := func(what string) {
+			t.Helper()
+			grants, err := store.ListSetupGrants(t.Context(), domain.SetupGrantFilter{IncludeRevoked: true, Limit: 10})
+			if err != nil || len(grants) != 0 {
+				t.Errorf("%s: grants %+v, %v", what, grants, err)
+			}
+			rule, err := store.GetSetupGrantRule(t.Context(), "service-flow", opCreate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rule.State != domain.SetupGrantRuleEnabled || rule.Suspension != 0 || rule.Cutoff.Seq != cutoff {
+				t.Errorf("%s: rule %+v", what, rule)
+			}
+		}
+
+		// Fails if anything tries to issue a grant or to suspend the rule.
+		f.store.before = func() error {
+			t.Error("Flow changed the setup grants")
+			return nil
+		}
+		call("gone on the second read", "team_4", 503,
+			optInRead{Directory: "at-4-boundary-deleted"}, optInRead{Seq: &cutoff, Checkpoint: "3-of-5"}, optInRead{Directory: without})
+		untouched("gone on the second read")
+		call("retry", "team_4", 503, optInRead{Directory: without}, optInRead{Directory: without})
+		untouched("retry")
+
+		// The opt-in still works for a team that is there.
+		f.store.before = nil
+		call("another team", "team_5", 200, optInRead{Directory: without}, optInRead{Seq: &cutoff, Checkpoint: "3-of-5"})
+	})
+}
+
 // Only Flow's two operations can be opted in to, each on its own.
 func TestSetupGrantOperations(t *testing.T) {
 	v := loadOptInVectors(t)
