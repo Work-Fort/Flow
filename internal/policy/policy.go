@@ -21,21 +21,24 @@ import (
 
 // KnownCapabilities lists all valid Flow capability strings (excluding "*").
 var KnownCapabilities = map[string]struct{}{
-	"project:read":          {},
-	"project:write":         {},
-	CapProjectProvision:     {},
-	CapProvisioningDelegate: {},
-	CapCeremonyRequest:      {},
-	CapCeremonyLink:         {},
-	CapCeremonyRead:         {},
-	CapCeremonyDeliver:      {},
-	"template:read":         {},
-	"template:write":        {},
-	CapInstanceRead:         {},
-	"instance:write":        {},
-	CapWorkItemRead:         {},
-	CapWorkItemCreate:       {},
-	CapWorkItemWrite:        {},
+	"project:read":      {},
+	"project:write":     {},
+	CapProjectProvision: {},
+	// Setting up, or cleaning up, Flow's part of a project for a person.
+	CapProvisioningDelegateCreate:  {},
+	CapProvisioningDelegateCleanup: {},
+	CapProvisioningDelegate:        {},
+	CapCeremonyRequest:             {},
+	CapCeremonyLink:                {},
+	CapCeremonyRead:                {},
+	CapCeremonyDeliver:             {},
+	"template:read":                {},
+	"template:write":               {},
+	CapInstanceRead:                {},
+	"instance:write":               {},
+	CapWorkItemRead:                {},
+	CapWorkItemCreate:              {},
+	CapWorkItemWrite:               {},
 	// Moving and changing existing work items. See Rule.gives: work_item:write
 	// includes it, except in a rule for some instances.
 	CapWorkItemTransition: {},
@@ -111,8 +114,14 @@ const CapVocabularyWrite = "vocabulary:write"
 const (
 	// CapProjectProvision allows a person to plan and run the setup of a project.
 	CapProjectProvision = "project:provision"
-	// CapProvisioningDelegate lets a service set up Flow's part of a project for
-	// a person that it names. Only a rule that names it gives it: "*" doesn't.
+	// CapProvisioningDelegateCreate and CapProvisioningDelegateCleanup let a
+	// service create, or conditionally delete, Flow's part of a project for a
+	// person that it names (POST /v1/provisioning/...). Neither includes the
+	// other. See delegatesProvisioning for the only rules that give them.
+	CapProvisioningDelegateCreate  = "provisioning:delegate_create"
+	CapProvisioningDelegateCleanup = "provisioning:delegate_cleanup"
+	// CapProvisioningDelegate is deprecated and gives nothing: no route accepts
+	// it. It stays known because stored policies that name it must still load.
 	CapProvisioningDelegate = "provisioning:delegate"
 )
 
@@ -199,7 +208,7 @@ const (
 )
 
 // deprecatedCapabilities are known but give nothing.
-var deprecatedCapabilities = []string{CapWebhookReceive, CapAgentControlDelegate}
+var deprecatedCapabilities = []string{CapWebhookReceive, CapAgentControlDelegate, CapProvisioningDelegate}
 
 // delegatesHolds reports whether capability lets a service hold or release for
 // a person. Only a rule that names the capability, the service by its exact
@@ -210,11 +219,26 @@ func delegatesHolds(capability string) bool {
 	return capability == CapAgentControlDelegateHold || capability == CapAgentControlDelegateRelease
 }
 
+// delegatesProvisioning reports whether capability lets a service create or
+// clean up Flow's part of a project for a person. Only a rule that names the
+// capability, the service by its exact subject, and one team by its immutable
+// Hive ID ("team:<id>") gives it: never "*", a group, a team of callers, a
+// prefix, a project or being a bootstrap admin.
+func delegatesProvisioning(capability string) bool {
+	return capability == CapProvisioningDelegateCreate || capability == CapProvisioningDelegateCleanup
+}
+
+// delegates reports whether capability lets a service act for a person, so that
+// only a rule for exact services and one exact target gives it.
+func delegates(capability string) bool {
+	return delegatesHolds(capability) || delegatesProvisioning(capability)
+}
+
 // mustBeNamed reports whether only a rule that names capability gives it:
 // neither "*" nor being a bootstrap admin does.
 func mustBeNamed(capability string) bool {
 	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
-		capability == CapWorkerLeaseRead || capability == CapPeerIntake || delegatesHolds(capability)
+		capability == CapWorkerLeaseRead || capability == CapPeerIntake || delegates(capability)
 }
 
 // AgentTargetPrefix starts the project value of a rule for one persistent
@@ -226,11 +250,24 @@ func targetsAgent(project string) (id string, ok bool) {
 	return strings.CutPrefix(project, AgentTargetPrefix)
 }
 
-// AgentRef returns the target that a project value "agent:<id>" names. ok is
-// false for any other value.
-func AgentRef(project string) (ref ProjectRef, ok bool) {
-	id, ok := targetsAgent(project)
-	return ProjectRef{Agent: id}, ok
+// TeamTargetPrefix starts the project value of a rule for one team:
+// "team:<Hive team ID>". Unlike a principal "team:<slug>" it names the team that
+// is acted for, not the callers.
+const TeamTargetPrefix = "team:"
+
+// targetsTeam returns the team that a rule's project value names, if any.
+func targetsTeam(project string) (id string, ok bool) {
+	return strings.CutPrefix(project, TeamTargetPrefix)
+}
+
+// TargetRef returns the target that a project value "agent:<id>" or "team:<id>"
+// names. ok is false for any other value.
+func TargetRef(project string) (ref ProjectRef, ok bool) {
+	if id, ok := targetsAgent(project); ok {
+		return ProjectRef{Agent: id}, true
+	}
+	id, ok := targetsTeam(project)
+	return ProjectRef{Team: id}, ok
 }
 
 // Policy administration capabilities.
@@ -284,6 +321,10 @@ type ProjectRef struct {
 	// agent belongs to no project, so ID and Name are then empty, and only rules
 	// for "*" and for "agent:<this ID>" match.
 	Agent string
+	// Team is the exact Hive ID of the team that a service sets up a project
+	// for. ID and Name are then empty, and only rules for "*" and for
+	// "team:<this ID>" match.
+	Team string
 }
 
 // InstanceRef is a workflow instance as policy rules see it: they may name it
@@ -321,8 +362,8 @@ func (r ProjectRef) Same(other ProjectRef) bool {
 
 // Rule grants capabilities on matching projects to matching principals. Project
 // is "*", "self", a project ID (prj_..., exact only), a persistent agent
-// ("agent:<Hive agent ID>", exact only) or a project name, which may be a
-// path.Match pattern. The capability "*" stands for all of them, but
+// ("agent:<Hive agent ID>", exact only), a team ("team:<Hive team ID>", exact
+// only) or a project name, which may be a path.Match pattern. The capability "*" stands for all of them, but
 // for privileged ones only if Project is "*". A
 // principal is a subject or username, "group:<name>", "*" for every caller, or
 // "<prefix>*" for every subject (never username) starting with prefix.
@@ -512,6 +553,7 @@ func (p *Policy) EffectiveGroups(subject, username string, tokenGroups []string)
 //   - Anything starting with "prj_" matches the target's ID exactly, and never a
 //     name: a project named like another project's ID gains nothing from it.
 //   - "agent:<id>" matches only that persistent agent, by its exact ID.
+//   - "team:<id>" matches only that Hive team, by its exact ID.
 //   - Any other pattern matches the target's name via path.Match, never its ID.
 //
 // A rule with instances also needs target.Instance to be one of them.
@@ -544,7 +586,7 @@ func (r Rule) covers(capability string, target, caller ProjectRef) bool {
 
 // grantees returns the principals of r that it can give capability to.
 func (r Rule) grantees(capability string) []string {
-	if !delegatesHolds(capability) {
+	if !delegates(capability) {
 		return r.Principals
 	}
 	return slices.DeleteFunc(slices.Clone(r.Principals), func(entry string) bool { return !exactName(entry) })
@@ -556,15 +598,20 @@ func exactName(entry string) bool {
 	return kind == entryExact && !isTeam(entry)
 }
 
-// exactTarget reports whether r is for one project or agent, by immutable ID.
-func (r Rule) exactTarget() bool {
+// exactTarget reports whether r is for one target that delegated capability can
+// be given on, by immutable ID: a team for provisioning, else a project or agent.
+func (r Rule) exactTarget(capability string) bool {
+	if delegatesProvisioning(capability) {
+		id, ok := targetsTeam(r.Project)
+		return ok && validTargetID(id)
+	}
 	if id, ok := targetsAgent(r.Project); ok {
-		return validAgentID(id)
+		return validTargetID(id)
 	}
 	return domain.LooksLikeProjectID(r.Project)
 }
 
-func validAgentID(id string) bool {
+func validTargetID(id string) bool {
 	return id != "" && !strings.ContainsAny(id, "*?[]\\: \t\r\n")
 }
 
@@ -645,6 +692,9 @@ func matchProject(pattern string, target, caller ProjectRef) bool {
 	if id, ok := targetsAgent(pattern); ok {
 		return id != "" && id == target.Agent
 	}
+	if id, ok := targetsTeam(pattern); ok {
+		return id != "" && id == target.Team
+	}
 	switch {
 	case pattern == "*":
 		return true
@@ -707,9 +757,9 @@ func (r Rule) matchInstance(target InstanceRef) bool {
 // includes every capability in a rule for all projects. In any other rule
 // ("self" too) it never includes a privileged one: that has to be named.
 // work_item:write always includes work_item:create, but work_item:transition
-// only in a rule without instances. See mustBeNamed and delegatesHolds for what "*" never gives.
+// only in a rule without instances. See mustBeNamed and delegates for what "*" never gives.
 func (r Rule) gives(want string) bool {
-	if delegatesHolds(want) && !r.exactTarget() {
+	if delegates(want) && !r.exactTarget(want) {
 		return false
 	}
 	if r.limited() {

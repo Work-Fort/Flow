@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/evaluators"
+	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/provisioning"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -51,6 +53,8 @@ type flowPartFixture struct {
 	part  provisioning.FlowPart
 	mux   *http.ServeMux
 	dir   *teamList
+	// policy can be changed by a test.
+	policy *changingPolicy
 }
 
 func newFlowPartFixture(t *testing.T, store domain.Store) *flowPartFixture {
@@ -72,14 +76,35 @@ func newFlowPartFixture(t *testing.T, store domain.Store) *flowPartFixture {
 		{ID: "team-a", Slug: "a", Members: []domain.DirectoryMember{user("person-1"), user("person-2"), user("person-3")}, Projects: []domain.DirectoryProject{{ID: "h-1", Name: "orbit"}, {ID: "h-2", Name: "two"}}},
 		{ID: "team-b", Slug: "b", Members: []domain.DirectoryMember{user("person-9")}, Projects: []domain.DirectoryProject{{ID: "h-9", Name: "other"}}},
 	}}}
-	pol := mustPolicy(t, `{"flow": [
-		{"project": "*", "principals": ["person-1", "u-person-2", "person-9"], "capabilities": ["project:provision"]},
-		{"project": "*", "principals": ["service-flow"], "capabilities": ["provisioning:delegate"]},
-		{"project": "*", "principals": ["service-all"], "capabilities": ["*"]}]}`)
-	f.authz = NewAuthzService(store, pol).WithTeamDirectory(f.dir).WithMainIssuer(testIssuer)
-	f.part = NewFlowPart(store, workflow.New(store, nil, evaluators.New()), f.authz)
-	registerFlowPartRoutes(f.mux, store, f.authz, f.part)
+	f.policy = &changingPolicy{}
+	f.setPolicy(bothDelegates)
+	f.authz = NewAuthzService(store, f.policy, "service-boot").WithTeamDirectory(f.dir).WithMainIssuer(testIssuer)
+	svc := workflow.New(store, nil, evaluators.New())
+	names := newReservedNames([]string{"service-flow", "service-all", "service-boot", "service-legacy", "service-create", "service-cleanup", "service-b",
+		"service-everywhere", "service-grouped", "service-prefixed", "service-teamed", "service-pattern", "service-slug", "service-x", "agt-1"})
+	names.setDirectory(dirFunc(func(context.Context) ([]domain.Principal, error) {
+		return []domain.Principal{{Kind: "agent", Principal: "agt-1", Username: "helper", Enabled: true}}, nil
+	}))
+	f.part = NewFlowPart(store, svc, f.authz)
+	registerFlowPartRoutes(f.mux, store, f.authz, NewHoldControl(svc, f.authz, names), f.part)
 	return f
+}
+
+const (
+	provisioners = `{"project": "*", "principals": ["person-1", "u-person-2", "person-9"], "capabilities": ["project:provision"]}`
+	// bothDelegates lets service-flow create and clean up for team-a. The
+	// directory doesn't have team-new.
+	bothDelegates = provisioners + `,
+		{"project": "team:team-a", "principals": ["service-flow"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+		{"project": "team:team-new", "principals": ["service-flow"], "capabilities": ["provisioning:delegate_create"]}`
+)
+
+// setPolicy makes the policy the given rules, and one that gives service-all
+// everything.
+func (f *flowPartFixture) setPolicy(rules string) {
+	f.t.Helper()
+	pol := mustPolicy(f.t, `{"groups": {"services": ["service-grouped"]}, "flow": [{"project": "*", "principals": ["service-all"], "capabilities": ["*"]}, `+rules+`]}`)
+	f.policy.p = pol.p.WithTeams(map[string][]policy.TeamMember{"ops": {{Principal: "service-teamed", Username: "service-teamed"}}})
 }
 
 func execution(step string) *commonv1.DelegatedExecutionContext {
@@ -100,12 +125,17 @@ func boardRequest(key, hive, project string) *flowv1.ProvisionWorkflowInstanceRe
 // of a refusal.
 func (f *flowPartFixture) call(caller, path string, req, resp proto.Message) (int, commonv1.ProvisioningErrorCode) {
 	f.t.Helper()
+	return f.callAs(flowauth.Identity{Subject: caller, Username: caller, AuthMethod: "mtls"}, path, req, resp)
+}
+
+func (f *flowPartFixture) callAs(id flowauth.Identity, path string, req, resp proto.Message) (int, commonv1.ProvisioningErrorCode) {
+	f.t.Helper()
 	body, err := wire.Marshal(req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
-	r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Subject: caller, AuthMethod: "mtls"}))
+	r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), id))
 	rr := httptest.NewRecorder()
 	f.mux.ServeHTTP(rr, r)
 	if rr.Code >= 300 {
@@ -254,6 +284,163 @@ func TestProvisioningDelegation(t *testing.T) {
 		if list, err := store.ListProjects(context.Background()); err != nil || len(list) != 0 {
 			t.Errorf("projects = %v, %v; want none", list, err)
 		}
+	})
+}
+
+// TestProvisioningDelegates checks who may delegate: only a proven service that
+// a rule names exactly, for the operation of the route and the team by its ID.
+func TestProvisioningDelegates(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		ctx := context.Background()
+		f := newFlowPartFixture(t, store)
+		project, board := f.provisionBoth()
+		f.setPolicy(bothDelegates + `,
+			{"project": "*", "principals": ["service-legacy"], "capabilities": ["provisioning:delegate"]},
+			{"project": "team:team-a", "principals": ["service-legacy"], "capabilities": ["provisioning:delegate"]},
+			{"project": "team:team-a", "principals": ["service-create"], "capabilities": ["provisioning:delegate_create"]},
+			{"project": "team:team-a", "principals": ["service-cleanup"], "capabilities": ["provisioning:delegate_cleanup"]},
+			{"project": "team:team-b", "principals": ["service-b"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+			{"project": "*", "principals": ["service-everywhere"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+			{"project": "team:*", "principals": ["service-pattern"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+			{"project": "team:a", "principals": ["service-slug"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+			{"project": "team:team-a", "principals": ["*", "service-p*", "group:services", "team:ops"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+			{"project": "team:team-a", "principals": ["agt-1", "service-unlisted"], "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]}`)
+
+		boardPath, projectPath := instancesPath+"/"+board+"/conditional-delete", projectsPath+"/"+project+"/conditional-delete"
+		refused := func(what string, id flowauth.Identity, create, cleanup bool) {
+			t.Helper()
+			for _, c := range []struct {
+				path string
+				req  proto.Message
+				on   bool
+			}{
+				{projectsPath, projectRequest("kp", "h-1", "orbit"), create},
+				{instancesPath, boardRequest("kb", "h-1", project), create},
+				{boardPath, removeBoard("d", board, "kb", 1), cleanup},
+				{projectPath, removeProject("dp", project, "kp", 1), cleanup},
+			} {
+				if !c.on {
+					continue
+				}
+				if status, code := f.callAs(id, c.path, c.req, nil); status != 403 || code != denied {
+					t.Errorf("%s on %s: %d %v, want 403 %v", what, c.path, status, code, denied)
+				}
+			}
+		}
+		cert := func(name string) flowauth.Identity {
+			return flowauth.Identity{Subject: name, Username: name, AuthMethod: "mtls"}
+		}
+		for _, name := range []string{
+			"service-legacy", "service-all", "service-boot", "service-everywhere", "service-pattern", "service-slug", "service-prefixed",
+			"service-grouped", "service-teamed", "service-b", "service-x",
+			"agt-1",            // an agent, also if it is listed as a service
+			"service-unlisted", // a certificate and a rule, but no configured service
+		} {
+			refused(name, cert(name), true, true)
+		}
+		refused("create on cleanup", cert("service-create"), false, true)
+		refused("cleanup on create", cert("service-cleanup"), true, false)
+		for what, change := range map[string]func(*flowauth.Identity){
+			"sign-in token": func(id *flowauth.Identity) { id.AuthMethod = "oidc" },
+			"no method":     func(id *flowauth.Identity) { id.AuthMethod = "" },
+			"agent":         func(id *flowauth.Identity) { id.Agent = true },
+			"external":      func(id *flowauth.Identity) { id.External = true },
+			"other name":    func(id *flowauth.Identity) { id.Subject = "agt-9" },
+			"limited key":   func(id *flowauth.Identity) { id.AuthMethod, id.RestrictedScope = "key", "orbit" },
+			"nobody":        func(id *flowauth.Identity) { *id = flowauth.Identity{} },
+		} {
+			id := cert("service-flow")
+			change(&id)
+			refused(what, id, true, true)
+		}
+
+		// Another team: the grant for team-a gives nothing on team-b.
+		other := projectRequest("k", "h-9", "other")
+		other.Context.TeamId, other.Context.ActorSubject = "team-b", "person-9"
+		f.want("cross-team create", "service-flow", projectsPath, other, nil, 403, denied)
+		gone := removeBoard("d", board, "kb", 1)
+		gone.Context.TeamId, gone.Context.ActorSubject = "team-b", "person-9"
+		f.want("cross-team cleanup", "service-flow", boardPath, gone, nil, 403, denied)
+		// A service of team-b can't reach what team-a created either.
+		f.want("cleanup of another team's board", "service-b", boardPath, gone, nil, 409, changed)
+
+		for _, team := range []string{"", " "} {
+			create, remove := projectRequest("k", "h-1", "orbit"), removeBoard("d", board, "kb", 1)
+			create.Context.TeamId, remove.Context.TeamId = team, team
+			f.want("create without a team", "service-flow", projectsPath, create, nil, 400, badContext)
+			f.want("cleanup without a team", "service-flow", boardPath, remove, nil, 400, badContext)
+		}
+		for _, team := range []string{"*", "a", "team-*", "team:team-a", "team-a "} {
+			req := projectRequest("k", "h-1", "orbit")
+			req.Context.TeamId = team
+			f.want("team "+team, "service-flow", projectsPath, req, nil, 403, denied)
+		}
+
+		events, err := store.ListAuditEventsFiltered(ctx, domain.AuditFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(events, func(e *domain.AuditEvent) bool {
+			return e.Type == domain.AuditEventProvisioningRefused && e.AgentID == "person-1" &&
+				strings.Contains(string(e.Payload), `"service-cleanup"`) && strings.Contains(string(e.Payload), `"team-a"`)
+		}) {
+			t.Error("a refused operation is not audited with the service, the person and the team")
+		}
+
+		// What the rules do give, with a certificate and with a key.
+		f.want("create", "service-create", projectsPath, projectRequest("k", "h-2", "two"), nil, 201, 0)
+		key := cert("service-flow")
+		key.AuthMethod = "key"
+		if status, code := f.callAs(key, boardPath, removeBoard("d", board, "kb", 1), nil); status != 200 {
+			t.Errorf("cleanup with a key: %d %v", status, code)
+		}
+	})
+}
+
+// TestProvisioningReplayAfterRevoke sends finished calls again after a right of
+// the service or of the person is gone.
+func TestProvisioningReplayAfterRevoke(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := newFlowPartFixture(t, store)
+		project, board := f.provisionBoth()
+		boardPath := instancesPath + "/" + board + "/conditional-delete"
+		f.want("cleanup", "service-flow", boardPath, removeBoard("d", board, "kb", 1), nil, 200, 0)
+		replay := func(what string, create, cleanup int) {
+			t.Helper()
+			code := func(status int) commonv1.ProvisioningErrorCode {
+				if status == 403 {
+					return denied
+				}
+				return 0
+			}
+			f.want(what+": project", "service-flow", projectsPath, projectRequest("kp", "h-1", "orbit"), nil, create, code(create))
+			f.want(what+": board", "service-flow", instancesPath, boardRequest("kb", "h-1", project), nil, create, code(create))
+			f.want(what+": cleanup", "service-flow", boardPath, removeBoard("d", board, "kb", 1), nil, cleanup, code(cleanup))
+		}
+		only := func(capability string) string {
+			return `, {"project": "team:team-a", "principals": ["service-flow"], "capabilities": ["` + capability + `"]}`
+		}
+		replay("unchanged", 201, 200)
+		f.setPolicy(provisioners)
+		replay("both revoked", 403, 403)
+		f.setPolicy(provisioners + only("provisioning:delegate_create"))
+		replay("cleanup revoked", 201, 403)
+		f.setPolicy(provisioners + only("provisioning:delegate_cleanup"))
+		replay("create revoked", 403, 200)
+		f.setPolicy(strings.TrimPrefix(only("provisioning:delegate_create")+only("provisioning:delegate_cleanup"), ","))
+		replay("person revoked", 403, 403)
+		f.policy.p = nil
+		replay("no policy", 403, 403)
+	})
+}
+
+// TestProvisioningCallerUnknown refuses services while Hive's agents are unknown.
+func TestProvisioningCallerUnknown(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := newFlowPartFixture(t, store)
+		f.mux = http.NewServeMux()
+		registerFlowPartRoutes(f.mux, store, f.authz, NewHoldControl(nil, f.authz, newReservedNames([]string{"service-flow"})), f.part)
+		f.want("agents unknown", "service-flow", projectsPath, projectRequest("k", "h-1", "orbit"), nil, 503, unavailable)
 	})
 }
 

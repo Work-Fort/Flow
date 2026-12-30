@@ -77,9 +77,9 @@ func (c *HoldControl) ReleaseDelegated(ctx context.Context, id string, req *flow
 	return holdProto(released), nil
 }
 
-// delegateService returns the caller if they are a configured service
-// (--service-principals) that proved its exact name with a client certificate
-// or with a key that is bound to it. The name alone, a certificate alone or an
+// delegateService returns the caller of a delegated hold or provisioning route
+// if they are a configured service (--service-principals) that proved its exact
+// name with a client certificate or with a key that is bound to it. The name alone, a certificate alone or an
 // OIDC token (whose names an identity provider lets people or agents choose) is
 // not enough, and no agent, worker or bot is ever a service.
 func (c *HoldControl) delegateService(ctx context.Context) (flowauth.Identity, error) {

@@ -2025,8 +2025,32 @@ name, role or place in the list. The plan can't start when Hive doesn't assign p
 not assign them. Flow asks Hive for that support again before it creates the agent, and the step fails if Hive made an
 ordinary agent instead.
 
-Only the policy itself gives the two capabilities for this, never `*` or `--bootstrap-admin`: `project:provision` for
-the person, and `provisioning:delegate` for the service that calls Flow's own `/v1/provisioning/...` routes.
+Only the policy itself gives the capabilities for this. The person needs `project:provision`. A service that calls
+Flow's own `/v1/provisioning/...` routes for a person needs a rule for the operation and the team:
+
+- `provisioning:delegate_create`: `POST /v1/provisioning/projects` and `POST /v1/provisioning/instances`.
+- `provisioning:delegate_cleanup`: `POST /v1/provisioning/projects/{id}/conditional-delete` and
+  `POST /v1/provisioning/instances/{id}/conditional-delete`. Neither capability includes the other.
+
+```hujson
+{"project": "team:tm_1a2b3c4d", "principals": ["example-service"],
+ "capabilities": ["provisioning:delegate_create", "provisioning:delegate_cleanup"]},
+```
+
+`"project": "team:<Hive team ID>"` is the `team_id` that the request names, by its exact ID and not its slug or name. A
+rule for one team can only give these two capabilities, and no project may be named `team:...`. The service must be
+listed in `--service-principals`, prove its exact name with a client certificate or an API key, and be no agent or
+worker. `*`, groups, teams as principals, prefixes, `"project": "*"` and `--bootstrap-admin` never give these
+capabilities, and Flow refuses to save a rule that tries. Flow checks the service's rule and the person's own right on
+every request, also on one that is sent again, and audits a refusal.
+
+**Upgrading:** `provisioning:delegate` gives nothing any more, and is not turned into the two new capabilities. List the
+rules that name it before you upgrade; then add rules as above for the services that still need them:
+
+```sh
+flow policy rules list | jq '.[] | select(.capabilities | index("provisioning:delegate"))'
+```
+
 Flow calls the other services as itself, with the person named in each request. It needs `--combine-url` and the
 Hive and Sharkfin URLs; services found only through Pylon are not used.
 
@@ -3211,7 +3235,7 @@ capabilities included. In a rule for anything else (a name, a pattern, an ID or 
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), `agent_control:delegate_hold`, `agent_control:delegate_release`
-(these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
+(these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `provisioning:delegate_create`, `provisioning:delegate_cleanup` (never given by `*`, see [Project setup and publishing](#project-setup-and-publishing)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and

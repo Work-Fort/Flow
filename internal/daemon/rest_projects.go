@@ -322,6 +322,10 @@ func checkProjectName(name string) error {
 		return huma.NewError(http.StatusUnprocessableEntity,
 			fmt.Sprintf("project names must not start with %q: policy rules read that as an agent", policy.AgentTargetPrefix))
 	}
+	if strings.HasPrefix(name, policy.TeamTargetPrefix) {
+		return huma.NewError(http.StatusUnprocessableEntity,
+			fmt.Sprintf("project names must not start with %q: policy rules read that as a team", policy.TeamTargetPrefix))
+	}
 	if domain.LooksLikeProjectID(name) {
 		return huma.NewError(http.StatusUnprocessableEntity,
 			fmt.Sprintf("project name %q looks like a project ID; names must not start with %q", name, domain.ProjectIDPrefix))
