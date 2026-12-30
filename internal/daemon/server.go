@@ -594,7 +594,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	if notifyHub != nil {
 		part := NewFlowPart(cfg.Store, svc, authz)
-		registerFlowPartRoutes(mux, cfg.Store, authz, part)
+		registerFlowPartRoutes(mux, cfg.Store, authz, holds, part)
 		engine := newProvisioningEngine(cfg, authz, part, notifyHub)
 		registerProvisioningRoutes(mux, engine)
 		notify := registerNotificationRoutes(mux, cfg.Store, svc, authz, notifyHub, engine.MayRead, mayReadCeremony(authz))

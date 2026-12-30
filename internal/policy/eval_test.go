@@ -161,16 +161,16 @@ func TestEvaluatorAgreesWithCan(t *testing.T) {
 		return out
 	}
 	names := []string{"ann", "ben", "ci-1", "ci-2", "id-ann"}
-	refs := []ProjectRef{{}, {ID: "prj_a", Name: "app-a"}, {ID: "prj_b", Name: "b"}, {ID: "prj_a", Name: "app-a", Instance: InstanceRef{ID: "ins_1", Key: "one"}}}
+	refs := []ProjectRef{{}, {ID: "prj_a", Name: "app-a"}, {ID: "prj_b", Name: "b"}, {ID: "prj_a", Name: "app-a", Instance: InstanceRef{ID: "ins_1", Key: "one"}}, {Team: "tm_a"}}
 	var caps []string
 	for _, c := range sharedCapabilities {
 		caps = append(caps, c.capability)
 	}
 	allowed := 0
-	for range 20000 {
+	for range 30000 {
 		p := &Policy{Groups: map[string][]string{"g": some(names...), "admin": some(names...)}}
 		for range 1 + rng.IntN(4) {
-			r := Rule{Project: pick("*", "self", "app-*", "prj_b", "b"), Principals: some(append(names, "*", "ci-*", "group:g", "group:admin", "group:tok")...), Capabilities: some(append(caps, "*", "*", "*")...)}
+			r := Rule{Project: pick("*", "self", "app-*", "prj_b", "b", "team:tm_a"), Principals: some(append(names, "*", "ci-*", "group:g", "group:admin", "group:tok")...), Capabilities: some(append(caps, "*", "*", "*")...)}
 			if rng.IntN(4) == 0 {
 				r.Instances, r.Capabilities = some("ins_1", "one", "ins_9"), some(instanceCapabilities()...)
 			}

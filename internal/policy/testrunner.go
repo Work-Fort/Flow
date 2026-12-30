@@ -25,7 +25,7 @@ type TestCase struct {
 	Username      string   `json:"username,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
 	CallerProject string   `json:"caller_project,omitempty"`
-	Project       string   `json:"project"`               // name, or agent:<Hive agent ID>
+	Project       string   `json:"project"`               // name, agent:<Hive agent ID> or team:<Hive team ID>
 	ProjectID     string   `json:"project_id,omitempty"`  // prj_...
 	Instance      string   `json:"instance,omitempty"`    // key
 	InstanceID    string   `json:"instance_id,omitempty"` // ins_...
@@ -35,8 +35,8 @@ type TestCase struct {
 
 // target is what the test asks about.
 func (tc TestCase) target() ProjectRef {
-	if agent, ok := AgentRef(tc.Project); ok {
-		return agent
+	if exact, ok := TargetRef(tc.Project); ok {
+		return exact
 	}
 	return ProjectRef{ID: tc.ProjectID, Name: tc.Project, Instance: InstanceRef{ID: tc.InstanceID, Key: tc.Instance}}
 }
@@ -104,6 +104,9 @@ func RunTests(pol *Policy, testData []byte) ([]TestResult, error) {
 // has both, so such a test can miss a rule that applies.
 func (p *Policy) incompleteProject(tc TestCase) string {
 	if (tc.Project == "") == (tc.ProjectID == "") {
+		return ""
+	}
+	if _, exact := TargetRef(tc.Project); exact { // an agent or a team, not a project
 		return ""
 	}
 	for _, r := range p.Flow {

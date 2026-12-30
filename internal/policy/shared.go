@@ -43,7 +43,9 @@ var sharedCapabilities = []sharedCapability{
 	{"project:read", "Projects", "Read projects", "See projects and their settings.", false, true, false},
 	{"project:write", "Projects", "Change projects", "Create, change and delete projects. Creating one needs this for all projects.", false, true, false},
 	{CapProjectProvision, "Projects", "Set up projects", "Set up a new or imported project with its repository, channel, board and agents.", false, false, false},
-	{CapProvisioningDelegate, "Projects", "Set up projects for a person", "Lets a service create Flow's part of a project for a person that it names, who must be allowed to do it. Never given by a rule for everything.", true, false, false},
+	{CapProvisioningDelegateCreate, "Projects", "Set up projects for a person", "Lets a service create Flow's part of a project for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one team ID.", true, true, false},
+	{CapProvisioningDelegateCleanup, "Projects", "Clean up projects for a person", "Lets a service remove the unused parts of a project setup for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one team ID.", true, true, false},
+	{CapProvisioningDelegate, "Projects", "Set up projects for a person (deprecated)", "Gives nothing any more. Give the permission to set up projects for a person, to clean them up for a person, or both instead.", true, false, false},
 
 	{"template:read", "Workflows", "Read workflow templates", "See the templates that workflows are made from.", false, false, false},
 	{"template:write", "Workflows", "Change workflow templates", "Create, change and delete workflow templates.", false, false, false},
@@ -139,7 +141,7 @@ func SharedCapabilities() *policyv1.ListCapabilitiesResponse {
 		Service: sharedService,
 		ScopeKeys: []*policyv1.ScopeKey{{
 			Key: scopeProject, Label: "Project", ValueSyntax: "project",
-			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. For holds also one persistent agent (\"agent:<Hive agent ID>\"). " +
+			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. For holds also one persistent agent (\"agent:<Hive agent ID>\"). For setting up projects for a person only one team (\"team:<Hive team ID>\"). " +
 				"The permission \"*\" includes privileged permissions only for all projects. For any other project value it gives only the ordinary permissions.",
 			Examples: []string{"flow", "app-*", "self", "*"},
 		}, {

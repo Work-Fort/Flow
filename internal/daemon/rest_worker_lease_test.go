@@ -67,7 +67,7 @@ func TestWorkerLease_Authorization(t *testing.T) {
 		{"project": "*", "principals": ["group:admin"], "capabilities": ["*"]},
 		{"project": "*", "principals": ["super"], "capabilities": ["policy:super_admin"]},
 		{"project": "*", "principals": ["service-hive"], "capabilities": ["worker_lease:read"]},
-		{"project": "*", "principals": ["member"], "capabilities": ["work_item:read", "work_item:write", "instance:write", "worker_trace:read", "provisioning:delegate"]},
+		{"project": "*", "principals": ["member"], "capabilities": ["work_item:read", "work_item:write", "instance:write", "worker_trace:read", "provisioning:delegate_create", "provisioning:delegate_cleanup"]},
 		{"project": "flow", "principals": ["scoped"], "capabilities": ["worker_lease:read"]}]}`)
 	withPolicy := NewAuthzService(nil, pol, "root")
 	id := func(name string) *flowauth.Identity { return &flowauth.Identity{Subject: name, Username: name} }

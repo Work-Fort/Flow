@@ -85,25 +85,37 @@ var agentCapabilities = []string{
 	CapAgentControlRead, CapAgentControlHold, CapAgentControlRelease, CapAgentControlDelegateHold, CapAgentControlDelegateRelease,
 }
 
-// targetErrors describes every rule for one agent that is malformed or names a
-// capability that no agent has, and every grant of a capability that
-// delegatesHolds to someone or for something that can't have it.
+// teamCapabilities are what a rule for one team can give.
+var teamCapabilities = []string{CapProvisioningDelegateCreate, CapProvisioningDelegateCleanup}
+
+// targetErrors describes every rule for one agent or team that is malformed or
+// names a capability that such a target doesn't have, and every grant of a
+// capability that delegates to someone or for something that can't have it.
 func (p *Policy) targetErrors() []error {
 	var errs []error
 	for i, r := range p.Flow {
 		at := fmt.Sprintf("rules[%d]", i)
 		id, forAgent := targetsAgent(r.Project)
-		if forAgent && !validAgentID(id) {
+		if forAgent && !validTargetID(id) {
 			errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d]: %q must be %s<Hive agent ID>, without patterns", i, r.Project, AgentTargetPrefix))
+			continue
+		}
+		team, forTeam := targetsTeam(r.Project)
+		if forTeam && !validTargetID(team) {
+			errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d]: %q must be %s<Hive team ID>, without patterns", i, r.Project, TeamTargetPrefix))
 			continue
 		}
 		for j, c := range r.Capabilities {
 			switch {
 			case forAgent && !slices.Contains(agentCapabilities, c):
 				errs = append(errs, problemf(codeUnknownScopeKey, at, "flow[%d].capabilities[%d]: a rule for one agent cannot grant %q, only %s", i, j, c, strings.Join(agentCapabilities, ", ")))
-			case delegatesHolds(c) && !r.exactTarget():
+			case forTeam && !slices.Contains(teamCapabilities, c):
+				errs = append(errs, problemf(codeUnknownScopeKey, at, "flow[%d].capabilities[%d]: a rule for one team cannot grant %q, only %s", i, j, c, strings.Join(teamCapabilities, ", ")))
+			case delegatesProvisioning(c) && !r.exactTarget(c):
+				errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d].capabilities[%d]: %s needs one exact team (%s<Hive team ID>), not project %q", i, j, c, TeamTargetPrefix, r.Project))
+			case delegatesHolds(c) && !r.exactTarget(c):
 				errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d].capabilities[%d]: %s needs one exact project ID (%s...) or agent (%s<Hive agent ID>), not project %q", i, j, c, domain.ProjectIDPrefix, AgentTargetPrefix, r.Project))
-			case delegatesHolds(c) && len(r.grantees(c)) < len(r.Principals):
+			case delegates(c) && len(r.grantees(c)) < len(r.Principals):
 				errs = append(errs, problemf(codeInvalidPattern, at, "flow[%d].capabilities[%d]: %s is only for services by their exact names, not for groups, teams or \"*\"", i, j, c))
 			}
 		}

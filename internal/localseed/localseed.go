@@ -374,9 +374,10 @@ func initialPolicy(humanSub string, byRole map[string][]string) *policy.Policy {
 			switch c {
 			case policy.CapPolicyOperate, policy.CapPolicySuperAdmin, policy.CapProviderManage,
 				// Deprecated: these give nothing.
-				policy.CapWebhookReceive, policy.CapAgentControlDelegate,
+				policy.CapWebhookReceive, policy.CapAgentControlDelegate, policy.CapProvisioningDelegate,
 				// Never for all projects.
-				policy.CapAgentControlDelegateHold, policy.CapAgentControlDelegateRelease:
+				policy.CapAgentControlDelegateHold, policy.CapAgentControlDelegateRelease,
+				policy.CapProvisioningDelegateCreate, policy.CapProvisioningDelegateCleanup:
 			default:
 				caps = append(caps, c)
 			}

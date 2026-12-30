@@ -142,6 +142,11 @@ func TestDelegatedAdmin_DirectRoutes(t *testing.T) {
 			expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", r, nil)
 		}
 	}
+	for _, capability := range []string{"provisioning:delegate_create", "provisioning:delegate_cleanup"} { // only for one team by ID
+		r := rule("eve", capability)
+		r["project"] = "team:tm_1"
+		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", r, nil)
+	}
 	for _, principal := range []string{"boss", "bo*", "group:admin", "*", "team:flow", "ops", "id-ops", "id-*", "kazw"} {
 		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", rule(principal, "project:read"), nil)
 		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-team", map[string]any{"principals": []string{principal}}, nil)

@@ -137,7 +137,7 @@ func NewCmd() *cobra.Command {
 	flags.String("oidc-ca-cert", "", "Path to PEM CA bundle for OIDC discovery/JWKS requests")
 	flags.String("oidc-agent-claim", "type", "Claim in --oidc-issuer tokens that marks the caller as an agent or service (value agent, service or bot); without it nobody can sign in under an agent's or service's name")
 	flags.String("oidc-extra-issuers", "", "JSON list of additional trusted issuers for outside people, kept apart from internal users by name prefixes (config file: a YAML list); needs an authorization policy")
-	flags.String("service-principals", "", "Comma-separated service names no person may sign in with (agents are read from Hive's directory); only these services can hold or release for a person")
+	flags.String("service-principals", "", "Comma-separated service names no person may sign in with (agents are read from Hive's directory); only these services can hold, release or set up projects for a person")
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
 
 	// Policy flags
