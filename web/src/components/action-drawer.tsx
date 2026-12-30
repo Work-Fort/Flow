@@ -330,7 +330,7 @@ export function ActionDrawer(props: Props) {
 
               <section data-drawer-section="respond" aria-label="Respond">
                 <void-stack gap="inside">
-                  <void-field label="Response" helper="Saved on the item as fields.response.">
+                  <void-field label="Response">
                     <void-textarea
                       name="response"
                       rows={3}
@@ -339,14 +339,16 @@ export function ActionDrawer(props: Props) {
                       disabled={!ready() || terminal()}
                       ref={listen('void-input', (e: Event) => setResponse(eventValue(e)))}
                     ></void-textarea>
+                    <void-field-helper>Saved on the item as fields.response.</void-field-helper>
                   </void-field>
-                  <void-field label="Note" helper="Recorded with the action in the item's history.">
+                  <void-field label="Note">
                     <void-input
                       name="reason"
                       value={reason()}
                       disabled={!ready() || terminal()}
                       ref={listen('void-input', (e: Event) => setReason(eventValue(e)))}
                     ></void-input>
+                    <void-field-helper>Recorded with the action in the item's history.</void-field-helper>
                   </void-field>
                   <Show when={error()}>
                     <void-banner color="error">

@@ -684,13 +684,14 @@ export function WorkItemDetail(props: Props) {
                     />
                   </void-field>
                 </void-split>
-                <void-field label="Tags" helper="Up to 10, separated by commas: letters, digits and hyphens">
+                <void-field label="Tags">
                   <void-input
                     name="tags"
                     value={draft()!.tags}
                     disabled={busy()}
                     ref={listen('void-input', (e: Event) => update('tags', eventValue(e)))}
                   ></void-input>
+                  <void-field-helper>Up to 10, separated by commas: letters, digits and hyphens</void-field-helper>
                 </void-field>
 
                 <void-section>
@@ -801,7 +802,6 @@ export function WorkItemDetail(props: Props) {
                 <void-field
                   label={move() ? `${moveLabel()}: reason or comment` : 'Note for the next move'}
                   required={needsReason() || undefined}
-                  helper={needsReason() && !comment().trim() ? 'Closing without publishing needs a reason.' : undefined}
                 >
                   <void-input
                     data-action="comment"
@@ -810,6 +810,9 @@ export function WorkItemDetail(props: Props) {
                     disabled={busy()}
                     ref={listen('void-input', (e: Event) => setComment(eventValue(e)))}
                   ></void-input>
+                  <Show when={needsReason() && !comment().trim()}>
+                    <void-field-helper>Closing without publishing needs a reason.</void-field-helper>
+                  </Show>
                 </void-field>
                 <Show when={move()?.kind === 'approve' && approval()}>
                   <void-card variant="bordered" role="group" aria-label="Approval fields" data-testid="approval-fields">
@@ -827,12 +830,6 @@ export function WorkItemDetail(props: Props) {
                               data-wake-field={f.at_field}
                               label={`${f.at_field} (wake time for ${f.step.name})`}
                               error={approvalErrors()[f.at_field] || undefined}
-                              helper={
-                                (f.allowsDate
-                                  ? `RFC 3339 time, or a date (YYYY-MM-DD) to wake at ${f.step.timed_wake!.default_time_utc} UTC. Clear to remove.`
-                                  : 'RFC 3339 time. Clear to remove.') +
-                                (wakePreview(approval()!.wake[f.at_field]) ? ` (${wakePreview(approval()!.wake[f.at_field])} local)` : '')
-                              }
                             >
                               <void-input
                                 name={`approval-${f.at_field}`}
@@ -841,6 +838,12 @@ export function WorkItemDetail(props: Props) {
                                 disabled={busy()}
                                 ref={listen('void-input', (e: Event) => setWake(f.at_field, eventValue(e)))}
                               ></void-input>
+                              <void-field-helper>
+                                {(f.allowsDate
+                                  ? `RFC 3339 time, or a date (YYYY-MM-DD) to wake at ${f.step.timed_wake!.default_time_utc} UTC. Clear to remove.`
+                                  : 'RFC 3339 time. Clear to remove.') +
+                                  (wakePreview(approval()!.wake[f.at_field]) ? ` (${wakePreview(approval()!.wake[f.at_field])} local)` : '')}
+                              </void-field-helper>
                             </void-field>
                           )}
                         </For>
@@ -857,7 +860,7 @@ export function WorkItemDetail(props: Props) {
                                     ref={listen('void-input', (e: Event) => setAdhoc(i, { key: eventValue(e) }))}
                                   ></void-input>
                                 </void-field>
-                                <void-field label="Field value" helper="Empty removes the field.">
+                                <void-field label="Field value">
                                   <void-input
                                     name="approval-field-value"
                                     placeholder="value"
@@ -865,6 +868,7 @@ export function WorkItemDetail(props: Props) {
                                     disabled={busy()}
                                     ref={listen('void-input', (e: Event) => setAdhoc(i, { value: eventValue(e) }))}
                                   ></void-input>
+                                  <void-field-helper>Empty removes the field.</void-field-helper>
                                 </void-field>
                               </void-split>
                               <void-actions justify="end">
