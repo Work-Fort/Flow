@@ -2408,7 +2408,8 @@ and agents who share a team with them now; `teams` then lists only the shared
 teams, and `team_id` is empty unless it is one of them. Hive's team directory
 (`GET /v1/directory/teams`) is asked on every such request; if it can't be read, the
 caller sees only themselves. `kind` and `q` search only what the caller may see.
-The answer has an `ETag` of its own for each caller, for `If-None-Match`:
+The answer has an `ETag` for `If-None-Match`, which is never the same for two
+callers. The answer is
 `{"principals": [{"kind", "principal", "username", "display_name", "teams",
 "team_id", "is_lead", "enabled"}], "available": true}`. An agent is `enabled`
 only while Hive gives its `agent_access_state` as `AGENT_ACCESS_STATE_ACTIVE`;
