@@ -66,6 +66,8 @@ type Config struct {
 	// OnRelease is called when a wake stops holding back new workers. It must
 	// not block.
 	OnRelease func()
+	// Paused makes the queue begin paused; see SetPaused.
+	Paused bool
 	// Now replaces the clock in tests.
 	Now func() time.Time
 }
@@ -77,6 +79,7 @@ type Queue struct {
 	mu     sync.Mutex
 	locks  map[string]chan struct{} // by agent ID; one wake call at a time
 	needed Needed
+	paused bool
 
 	// storeMu covers every change of the stored wakes, because the hold of one
 	// depends on the others. It is taken after an agent's lock and never held
@@ -101,6 +104,29 @@ func (q *Queue) SetNeeded(needed Needed) {
 	q.needed = needed
 }
 
+// SetPaused stops or resumes the retries. While the queue is paused, its wakes
+// hold back no workers, but still expire, or go when nothing needs them any more.
+// Resuming looks at every wake at once.
+func (q *Queue) SetPaused(ctx context.Context, paused bool) {
+	q.mu.Lock()
+	was := q.paused
+	q.paused = paused
+	q.mu.Unlock()
+	switch {
+	case was == paused:
+	case paused:
+		q.cfg.OnRelease()
+	default:
+		q.Tick(ctx)
+	}
+}
+
+func (q *Queue) isPaused() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.paused
+}
+
 // New builds a Queue.
 func New(cfg Config) (*Queue, error) {
 	if cfg.Store == nil || cfg.Waker == nil {
@@ -118,7 +144,7 @@ func New(cfg Config) (*Queue, error) {
 	if cfg.OnRelease == nil {
 		cfg.OnRelease = func() {}
 	}
-	return &Queue{cfg: cfg, locks: map[string]chan struct{}{}}, nil
+	return &Queue{cfg: cfg, locks: map[string]chan struct{}{}, paused: cfg.Paused}, nil
 }
 
 func (q *Queue) now() time.Time { return q.cfg.Now().UTC() }
@@ -374,6 +400,9 @@ func (q *Queue) endHold(ctx context.Context) map[string]bool {
 
 // Holding returns the agents whose wakes hold back new workers, oldest first.
 func (q *Queue) Holding(ctx context.Context) []string {
+	if q.isPaused() {
+		return nil
+	}
 	list, err := q.cfg.Store.ListPendingWakes(ctx)
 	if err != nil {
 		log.Warn("pending wakes not read; workers start without waiting for them", "err", err)
@@ -391,6 +420,9 @@ func (q *Queue) Holding(ctx context.Context) []string {
 // RetryForRoom tries the wakes that wait for room, oldest first. The worker
 // queue calls it before it starts workers.
 func (q *Queue) RetryForRoom(ctx context.Context) {
+	if q.isPaused() {
+		return
+	}
 	list, err := q.cfg.Store.ListPendingWakes(ctx)
 	if err != nil {
 		log.Warn("pending wakes not read", "err", err)
@@ -525,11 +557,11 @@ func (q *Queue) check(ctx context.Context, agentID string, holdEnded bool) {
 		q.expire(sctx, w)
 		return
 	}
-	if holdEnded && w.WaitsForRoom() {
+	if holdEnded && w.WaitsForRoom() && !q.isPaused() {
 		q.notice(sctx, w, q.channel(w), "hold-ended", fmt.Sprintf("⏳ `%s`%s still waits for room. New workers have waited for sleeping agents for %s, so new workers start again. Flow keeps trying to wake it.",
 			w.AgentID, message(w, " (", ")"), short(q.cfg.MaxHold)))
 	}
-	if w.NextRetryAt.After(q.now()) {
+	if w.NextRetryAt.After(q.now()) || q.isPaused() {
 		q.stillNeeded(ctx, w) // drops it, so that it holds back no workers
 		return
 	}

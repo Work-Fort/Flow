@@ -1,5 +1,5 @@
 -- +goose Up
--- 081_dual_forge_close_in_progress.sql (PostgreSQL)
+-- 082_dual_forge_close_in_progress.sql (SQLite)
 -- Adds "Close Without Publishing" from in_progress to an already-seeded builtin
 -- dual-forge-sdlc template, with the hook that marks it (see 016). Fresh
 -- databases get both from SeedBuiltinTemplates. Skipped when the ID or the key

@@ -131,6 +131,7 @@ without per-test API-key minting.
 | `FLOW_E2E_BACKEND` | `harness.NewEnv` (`harness/env.go`) | `sqlite` | `sqlite` or `postgres`; `mise run e2e` sets it from `--backend` |
 | `FLOW_E2E_PG_DSN` | `harness.NewEnv` PG backend (`harness/env.go:97`) | `postgres://postgres@127.0.0.1/flow_test?sslmode=disable` | Only consulted when backend is `postgres` |
 | `FLOW_E2E_RUNTIME_STUB` | `harness.WithStubRuntime` (`harness/daemon.go:130`) | (unset) | When `1`, the daemon binds the stub `RuntimeDriver` so `/v1/runtime/_diag/*` works |
+| `COMBINE_BINARY` | `harness.StartCombine` (`harness/combine_daemon.go`) | `../../build/combine` | `mise run e2e` installs the pinned release there |
 | `FLOW_LEASE_RENEWER_INTERVAL` | daemon, set by harness (`harness/daemon.go:126`) | `100ms` | Override only if a test needs a different cadence |
 | `FLOW_LEASE_TTL` | daemon, set by harness (`harness/daemon.go:127`) | `2s` | Same |
 
@@ -204,6 +205,20 @@ audit-event store; other Combine event types are accepted but not audited. Tests
 build the Combine wire format inline — there is no Combine client in the harness.
 The `X-SoftServe-Event` header is the event-type discriminator, matching
 Combine's webhook format.
+
+## Two forts
+
+`two_fort_test.go` runs two forts: a real Flow and a real Combine each, with their
+own logins and databases. An issue and a fix go from one to the other, up to the
+push to the upstream. Only Hive, Sharkfin, Nexus and the login are fakes.
+
+`mise run e2e` installs the Combine release that `.mise/tasks/e2e` pins into
+`build/`. To test another build, set `COMBINE_BINARY` to it. On Postgres, each daemon
+of these tests creates its own database next to the one of `FLOW_E2E_PG_DSN`, so
+the user needs `CREATEDB`.
+
+`quiet` is how the tests show that nothing started: it creates a local item, waits
+until that one has its worker and its rule ran, and then checks that nothing else has.
 
 ## Bot lifecycle round-trip
 

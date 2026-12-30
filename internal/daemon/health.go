@@ -177,6 +177,14 @@ func (h *HealthService) run(ctx context.Context, c registeredCheck) {
 	}
 }
 
+// Set records the result of a check that something else runs.
+func (h *HealthService) Set(name string, result CheckResult) {
+	result.Name = name
+	h.mu.Lock()
+	h.results[name] = result
+	h.mu.Unlock()
+}
+
 // AddWarning records a warning check result.
 func (h *HealthService) AddWarning(msg string) {
 	name := fmt.Sprintf("warning:%s", msg)

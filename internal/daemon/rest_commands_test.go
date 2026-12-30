@@ -97,7 +97,7 @@ func safeServicePath(p string) bool {
 
 func TestUIHealth_Discovery(t *testing.T) {
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, fstest.MapFS{}, "v1", false, nil, nil)
+	registerUIRoutes(mux, fstest.MapFS{}, "v1", nil, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/health", nil))
 	for _, want := range []string{

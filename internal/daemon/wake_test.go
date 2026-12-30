@@ -23,10 +23,9 @@ func TestNewWakeController(t *testing.T) {
 		chat Sharkfin
 		want bool
 	}{
-		{"disabled", ServerConfig{AgentWaker: stubWaker{}}, chat, false},
-		{"no sharkfin", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, nil, false},
-		{"no waker", ServerConfig{WakeController: true}, chat, false},
-		{"configured waker", ServerConfig{WakeController: true, AgentWaker: stubWaker{}}, chat, true},
+		{"no sharkfin", ServerConfig{AgentWaker: stubWaker{}}, nil, false},
+		{"no waker", ServerConfig{}, chat, false},
+		{"configured waker", ServerConfig{AgentWaker: stubWaker{}}, chat, true},
 	}
 	for _, tc := range cases {
 		ctrl, err := newWakeController(tc.cfg, tc.chat)
