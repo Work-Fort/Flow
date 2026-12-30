@@ -2783,6 +2783,12 @@ While a target has an open hold:
   controller stays quiet about it. The auto switch neither switches nor wakes a
   held agent.
 
+After a switch, the auto switch wakes the agent only if it needs it: when its old
+account was exhausted or refused (it may have been cut off), or when it has work
+under way or an item waiting for its review. It adds no wake when an
+unacknowledged one already waits, because that one reaches the agent by itself.
+Other agents are switched silently.
+
 Releasing the hold lets the next start through: a held worker start is tried
 at once, and the next wake or auto-switch pass starts a held agent again. When
 Flow can't read the holds, it treats the target as held and starts nothing.

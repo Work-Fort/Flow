@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/autoswitch"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/schedules"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // AutoSwitchConfig configures the auto switch (#hive#859).
@@ -26,7 +27,7 @@ type AutoSwitchConfig struct {
 }
 
 // startAutoSwitch runs the auto switch in the background when it is on.
-func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.ChatProvider, held func(context.Context, string) bool, onReset func(context.Context, []domain.PoolReset)) {
+func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.ChatProvider, svc *workflow.Service) {
 	a := cfg.AutoSwitch
 	if a.Mode == "" || a.Mode == autoswitch.ModeOff || cfg.BackgroundCtx == nil || cfg.Store == nil {
 		return
@@ -39,12 +40,23 @@ func startAutoSwitch(cfg ServerConfig, wakes *schedules.Service, chat domain.Cha
 	if chat != nil {
 		poster = chatPoster{chat}
 	}
-	svc := autoswitch.New(autoswitch.Config{
+	sw := autoswitch.New(autoswitch.Config{
 		Mode: a.Mode, Pools: a.Pools, Switcher: a.Switcher, Waker: wakeQueue{wakes}, Poster: poster,
-		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent, Held: held,
-		OnPools: func(ctx context.Context, pools []autoswitch.Pool) { onReset(ctx, poolResets(pools, time.Now())) },
+		Channel: a.Channel, Interval: a.Interval, MinPercent: a.MinPercent,
+		Held: func(ctx context.Context, agentID string) bool {
+			_, held := svc.AgentHeld(ctx, agentID)
+			return held
+		},
+		WakeWaits: func(ctx context.Context, agentID string) (bool, error) {
+			list, err := wakes.PendingWakes(ctx, agentID, 0, time.Now())
+			return len(list) > 0, err
+		},
+		HasWork: svc.AgentHasWork,
+		OnPools: func(ctx context.Context, pools []autoswitch.Pool) {
+			svc.FirePoolResets(ctx, poolResets(pools, time.Now()))
+		},
 	})
-	go svc.Run(cfg.BackgroundCtx)
+	go sw.Run(cfg.BackgroundCtx)
 }
 
 // poolResets returns the pools whose primary window has reset by now. Allot
