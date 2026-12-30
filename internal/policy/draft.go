@@ -27,6 +27,7 @@ const (
 	codeEmptyPrincipals   = "empty_principals"
 	codeUnknownBundle     = "unknown_bundle"
 	codeAlias             = "alias"
+	codeGlobalOnly        = "global_only"
 	codeInvalidDocument   = "invalid_document"
 )
 
@@ -303,6 +304,9 @@ func readGrant(at string, g *policyv1.Grant, issues *issueList) (capability, pro
 	c := sharedByCapability[capability]
 	_, hasProject := g.GetScope()[scopeProject]
 	switch {
+	case globalOnly(capability) && len(g.GetScope()) > 0:
+		issues.failf(codeGlobalOnly, at+".scope", "%s: %s is for all of Flow and must not have a scope", at, sharedName(capability))
+		return "", "", "", false
 	case c.privileged && !c.byProject && len(g.GetScope()) > 0:
 		issues.failf(codePrivilegedScoped, at+".scope", "%s: %s is privileged and must not have a scope", at, sharedName(capability))
 		return "", "", "", false

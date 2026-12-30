@@ -35,7 +35,9 @@ func resetWakeViper(t *testing.T) {
 	viper.Set("wake-cooldown", 30*time.Second)
 }
 
-func TestInjectWakeControllerDisabled(t *testing.T) {
+// The waker is there also when the controller is off: the runtime settings can
+// switch it on later.
+func TestInjectWakeControllerSwitchedOff(t *testing.T) {
 	resetWakeViper(t)
 	viper.Set("wake-controller", false)
 	viper.Set("hive-url", "https://hive.example")
@@ -44,7 +46,7 @@ func TestInjectWakeControllerDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.WakeController || cfg.AgentWaker != nil || viaPylon {
+	if cfg.AgentWaker == nil || viaPylon {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }
@@ -57,7 +59,7 @@ func TestInjectWakeControllerPylonFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.WakeController || cfg.AgentWaker != nil || !viaPylon || cfg.WakeCooldown != 7*time.Second {
+	if cfg.AgentWaker != nil || !viaPylon || cfg.WakeCooldown != 7*time.Second {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 	viper.Set("wake-cooldown", -time.Second)

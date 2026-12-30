@@ -508,6 +508,10 @@ const (
 	// AuditEventInstanceMoved names the old and the new team and project of an
 	// instance and the actor.
 	AuditEventInstanceMoved AuditEventType = "instance_moved"
+
+	// AuditEventRuntimeSettingsUpdated names the actor, the new revision and the
+	// old and new value of each changed runtime setting.
+	AuditEventRuntimeSettingsUpdated AuditEventType = "runtime_settings_updated"
 )
 
 // WorkerLifecycleEvents lists the audit events that make up a worker's

@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
+	"github.com/Work-Fort/Flow/internal/autoswitch"
 	botpkg "github.com/Work-Fort/Flow/internal/bot"
 	"github.com/Work-Fort/Flow/internal/ceremony"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -190,13 +191,13 @@ type ServerConfig struct {
 	ScheduleWebhooks schedules.WebhookDeliverer
 
 	// AutoSwitch moves agents with auto switch on to an account with quota
-	// and wakes them (#hive#859). Its Mode is off unless set.
+	// and wakes them (#hive#859). The runtime settings have its mode.
 	AutoSwitch AutoSwitchConfig
 
-	// WakeController enables the mention-triggered Wake Controller, which
-	// needs Sharkfin, BackgroundCtx and a waker (AgentWaker or LocalAgentWake).
-	WakeController bool
-	WakeCooldown   time.Duration
+	// WakeCooldown is for the Wake Controller, which needs BackgroundCtx and a
+	// waker (AgentWaker or LocalAgentWake), and Sharkfin for mentions. The
+	// runtime settings switch it on.
+	WakeCooldown time.Duration
 	// WakeMaxAge and WakeMaxHold limit how long a refused wake is tried and
 	// how long it holds back new workers (0: 2h and 15m).
 	WakeMaxAge, WakeMaxHold time.Duration
@@ -208,10 +209,10 @@ type ServerConfig struct {
 	LocalAgentWake bool
 	AgentWakeSpecs domain.AgentWakeSpecSource
 
-	// AdvertiseNotificationPath sets notification_path in /ui/health, so
-	// that Scope subscribes to GET /v1/notifications/subscribe. The stream
-	// is served either way.
-	AdvertiseNotificationPath bool
+	// RuntimeSeed returns the runtime settings of the startup flags. They are
+	// stored at the first start and never read again; until then an error stops
+	// the start. nil: everything is off.
+	RuntimeSeed func() (domain.RuntimeSettings, error)
 
 	// Push enables waking mobile devices; nil disables it. Requires
 	// BackgroundCtx.
@@ -426,15 +427,12 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
-	if cfg.BackgroundCtx != nil {
-		if ctrl, err := newWakeController(cfg, chat); err != nil {
-			log.Warn("wake controller disabled", "err", err)
-		} else if ctrl != nil {
-			go ctrl.Run(cfg.BackgroundCtx)
-			if cfg.Drains != nil {
-				cfg.Drains.Add(ctrl.WaitInflight)
-			}
-		}
+	mentions, err := newWakeController(cfg, chat)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	if mentions != nil && cfg.Drains != nil {
+		cfg.Drains.Add(mentions.WaitInflight)
 	}
 
 	if cfg.Dispatcher == nil && chat != nil {
@@ -530,6 +528,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		Evaluators:   cfg.Evaluators,
 		Switches:     cfg.Hive.Switches,
 		Waker:        cfg.AgentWaker,
+		StartsOff:    true, // until the runtime settings are applied
 		WakeTTL:      cfg.WakeTTL,
 		TickInterval: cfg.ScheduleTickInterval,
 		Webhooks:     cfg.ScheduleWebhooks,
@@ -567,11 +566,24 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	default:
 		go scheduleSvc.Run(cfg.BackgroundCtx)
 	}
-	startAutoSwitch(cfg, scheduleSvc, chat, svc)
+	settings, err := startRuntimeSettings(cfg, runtimeParts{
+		autoSwitch: func() (*autoswitch.Service, string) { return newAutoSwitch(cfg, scheduleSvc, chat, svc) },
+		wakeMissing: func() string {
+			if pending == nil {
+				return "nothing that starts agents (Hive or a local runtime) is configured"
+			}
+			return ""
+		},
+		starts: scheduleSvc, pending: pending, mentions: mentions,
+	})
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	settingsAPI := registerRuntimeSettingsRoutes(mux, settings, authz)
 
 	uiFS, err := fs.Sub(flowweb.Dist, "dist")
 	if err == nil {
-		registerUIRoutes(mux, uiFS, cfg.Version, cfg.AdvertiseNotificationPath, authz, pendingWakeCount(cfg.Store))
+		registerUIRoutes(mux, uiFS, cfg.Version, settings.advertises, authz, pendingWakeCount(cfg.Store))
 	}
 	if cfg.Store != nil {
 		ceremonies := newCeremonyService(cfg, svc, principals, notifyHub)
@@ -623,6 +635,8 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		Svc:   svc,
 		Authz: authz,
 		Holds: holds,
+
+		RuntimeSettings: settingsAPI,
 	})
 	mux.Handle("/mcp", mcpHandler)
 
@@ -711,14 +725,13 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WakeTTL:                 cfg.WakeTTL,
 		WakeKeepAlive:           cfg.WakeKeepAlive,
 		ScheduleWebhooks:        cfg.ScheduleWebhooks,
-		WakeController:          cfg.WakeController,
 		WakeCooldown:            cfg.WakeCooldown,
 		WakeMaxAge:              cfg.WakeMaxAge,
 		WakeMaxHold:             cfg.WakeMaxHold,
 		AgentWaker:              cfg.AgentWaker,
 
-		AdvertiseNotificationPath: cfg.AdvertiseNotificationPath,
-		Media:                     cfg.Media,
+		RuntimeSeed: cfg.RuntimeSeed,
+		Media:       cfg.Media,
 	})
 	return mainSrv, sch
 }

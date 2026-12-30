@@ -242,6 +242,17 @@ flow schedules create --cron "0 9 * * 1-5" --work-item-title "Triage {{date}}" -
 
 For your own schedule this needs `work_item:write` and `instance:write` on the instance's project, an interval of at least 1 minute, no webhook target and no protected instance. Anything else, and schedules of other agents, needs `schedule:write`.
 
+## Runtime Settings
+
+Settings that change while Flow runs, without a restart. The startup flags of the same names only seed them, at the first start on a database.
+
+```sh
+flow settings runtime get [--json]
+flow settings runtime set [--auto-switch off|dry-run|on] [--wake-controller=true|false] [--advertise-notification-path=true|false] [--expected-revision <n>]
+```
+
+`get` needs `settings:read`; `set` needs `settings:read` and `settings:write`, all from a policy rule for all projects. `set` leaves settings without a flag as they are. It fails if the change was saved but is not in effect, and says what is missing; Flow keeps trying. With `--auto-switch=dry-run`, instance rules with `on: allot.pool_reset` still fire.
+
 ## Company Proxy and Certificates (local mode)
 
 For local workers started from then on and Flow's next GitHub request, without a restart. Same capabilities as agent providers. Give proxy addresses as a file or on stdin (`-`), never as an argument: they may contain a password, which must be URL-encoded.

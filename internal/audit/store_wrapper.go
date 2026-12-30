@@ -45,7 +45,7 @@ func (s *storeWithSink) ImportLocalSeed(ctx context.Context, seed *domain.LocalS
 	return nil
 }
 
-// The changes of ceremonies are audited in their own transaction. Like an import,
+// The changes of ceremonies and runtime settings are audited in their own transaction. Like an import,
 // they are already committed when the sink fails.
 
 func (s *storeWithSink) CreateCeremony(ctx context.Context, rec *domain.CeremonyRecord, check func(*domain.CeremonyFacts) error) error {
@@ -72,9 +72,17 @@ func (s *storeWithSink) SetCeremonyRegistry(ctx context.Context, r *domain.Cerem
 	return err
 }
 
+func (s *storeWithSink) ChangeRuntimeSettings(ctx context.Context, decide func(domain.RuntimeSettingsState) (*domain.RuntimeSettingsUpdate, error)) (*domain.RuntimeSettingsState, *domain.AuditEvent, error) {
+	st, event, err := s.Store.ChangeRuntimeSettings(ctx, decide)
+	if err == nil && event != nil {
+		s.appendCommitted(ctx, event)
+	}
+	return st, event, err
+}
+
 func (s *storeWithSink) appendCommitted(ctx context.Context, e *domain.AuditEvent) {
 	if err := s.sink.Append(ctx, e); err != nil {
-		log.Error("append a ceremony event to the audit sink", "type", e.Type, "err", err)
+		log.Error("append a committed event to the audit sink", "type", e.Type, "err", err)
 	}
 }
 
