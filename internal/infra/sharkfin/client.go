@@ -55,7 +55,7 @@ func newRESTClient(cfg Config) restClient {
 // nil. ProtoJSON reads int64 fields both as the numbers Sharkfin sends today
 // and as strings.
 func (c *restClient) do(ctx context.Context, method, path string, body, out proto.Message) error {
-	respBody, err := c.send(ctx, method, path, body)
+	respBody, _, err := c.send(ctx, method, path, body)
 	if err != nil || out == nil {
 		return err
 	}
@@ -66,23 +66,23 @@ func (c *restClient) do(ctx context.Context, method, path string, body, out prot
 }
 
 // send sends body as ProtoJSON, unless it is nil, and returns the response's
-// body. Every request body has a Proto type, so send takes nothing else
-// (internal/protocheck checks that no call bypasses it).
-func (c *restClient) send(ctx context.Context, method, path string, body proto.Message) ([]byte, error) {
+// body and its status, which is 2xx. Every request body has a Proto type, so
+// send takes nothing else (internal/protocheck checks that no call bypasses it).
+func (c *restClient) send(ctx context.Context, method, path string, body proto.Message) ([]byte, int, error) {
 	if c.initErr != nil {
-		return nil, fmt.Errorf("sharkfin client: %w", c.initErr)
+		return nil, 0, fmt.Errorf("sharkfin client: %w", c.initErr)
 	}
 	var payload io.Reader
 	if body != nil {
 		raw, err := wire.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("marshal sharkfin request: %w", err)
+			return nil, 0, fmt.Errorf("marshal sharkfin request: %w", err)
 		}
 		payload = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
 	if err != nil {
-		return nil, fmt.Errorf("create sharkfin request: %w", err)
+		return nil, 0, fmt.Errorf("create sharkfin request: %w", err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -90,26 +90,26 @@ func (c *restClient) send(ctx context.Context, method, path string, body proto.M
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read sharkfin response: %w", err)
+		return nil, 0, fmt.Errorf("read sharkfin response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var err error = &domain.ChatError{Status: resp.StatusCode, Text: errorText(respBody)}
 		switch resp.StatusCode {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			return nil, fmt.Errorf("%w: %w", domain.ErrValidation, err)
+			return nil, 0, fmt.Errorf("%w: %w", domain.ErrValidation, err)
 		case http.StatusNotFound:
-			return nil, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+			return nil, 0, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
 		case http.StatusConflict:
-			return nil, fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
+			return nil, 0, fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
 		}
-		return nil, err
+		return nil, 0, err
 	}
-	return respBody, nil
+	return respBody, resp.StatusCode, nil
 }
 
 // errorText returns the text of an error response, without credentials. Of a

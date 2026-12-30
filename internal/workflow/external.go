@@ -8,10 +8,11 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// outsideAttachmentRefused is why a rule does not copy a Sharkfin attachment:
-// Flow would read it with its own Sharkfin identity, which sees channels that
-// outside callers may not.
-const outsideAttachmentRefused = "the Sharkfin attachment ID comes from text that outside accounts can write; use item_attachment_ids instead"
+// ruleAttachmentRefused is why a rule does not copy a Sharkfin attachment. Flow
+// would read it with its own Sharkfin identity, and a rule acts for no person
+// whose access could be checked: whoever wrote the ID, in the rule or in an item,
+// is not known for certain, and whoever moved the item did not choose it.
+const ruleAttachmentRefused = "a rule can't copy Sharkfin attachments, because nobody's access to them can be checked; attach the file to the item and use item_attachment_ids"
 
 // ExternalCallers knows the callers of additional sign-in issuers, such as
 // outside testers.
@@ -104,8 +105,8 @@ func (s *Service) usesOutsideText(ctx context.Context, inst *domain.WorkflowInst
 }
 
 // markOutsideText marks the item with itemID, before a rule writes what
-// templates render to into it, when that is outside text: rules of the item's
-// own instance then refuse it as well.
+// templates render to into it, when that is outside text, so that the item counts
+// as written by an outside caller as well.
 func (s *Service) markOutsideText(ctx context.Context, inst *domain.WorkflowInstance, st *ruleRunState, itemID string, templates []string) error {
 	outside, err := s.usesOutsideText(ctx, inst, st, templates)
 	if err != nil || !outside {

@@ -115,6 +115,7 @@ func TestWorkItemMedia_AttachmentsAndSignedPlayback(t *testing.T) {
 
 	// A copy of a Sharkfin attachment.
 	env.Sharkfin.SeedAttachment("att_sf_still", "still.png", "image/png", []byte("png-bytes"))
+	env.Sharkfin.AllowAttachment("att_sf_still", env.JWKS.Issuer(), "usr-lead")
 	var sf attachmentVM
 	if status, raw, err := lead.PostJSON("/v1/items/"+wi+"/attachments", map[string]any{"sharkfin_attachment_id": "att_sf_still"}, &sf); err != nil || status != http.StatusCreated {
 		t.Fatalf("sharkfin copy: %d %v %s", status, err, raw)

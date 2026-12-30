@@ -231,11 +231,12 @@ func cleanFilename(name string) string {
 	return name
 }
 
-// AttachSharkfinAttachment copies a Sharkfin attachment Flow may read into a
-// work item attachment, so that it plays from Flow's own /media URLs. Errors
-// are those of AddAttachment, and domain.ErrValidation when Sharkfin does not
-// let Flow read the attachment.
-func (s *Service) AttachSharkfinAttachment(ctx context.Context, workItemID, sharkfinID, createdBy string) (*domain.WorkItemAttachment, error) {
+// AttachSharkfinAttachment copies a Sharkfin attachment that person and Flow may
+// both read into a work item attachment, so that it plays from Flow's own /media
+// URLs. The caller checks that the person may write to the item. Errors are those
+// of AddAttachment and checkChatAttachment, and domain.ErrValidation when
+// Sharkfin does not let Flow read the attachment.
+func (s *Service) AttachSharkfinAttachment(ctx context.Context, workItemID, sharkfinID, createdBy string, person domain.TokenPerson) (*domain.WorkItemAttachment, error) {
 	if err := s.requireMedia(); err != nil {
 		return nil, err
 	}
@@ -246,17 +247,10 @@ func (s *Service) AttachSharkfinAttachment(ctx context.Context, workItemID, shar
 	if _, err := s.store.GetWorkItem(ctx, workItemID); err != nil {
 		return nil, err
 	}
-	down, ok := s.chat.(domain.ChatAttachmentDownloader)
-	if s.chat == nil || !ok {
-		return nil, fmt.Errorf("%w: no chat provider that can read attachments is configured", domain.ErrInvalidState)
-	}
 	ctx, cancel := context.WithTimeout(ctx, sharkfinCopyTimeout)
 	defer cancel()
-	f, err := down.DownloadAttachment(ctx, sharkfinID)
+	f, err := s.downloadChatAttachment(ctx, person, sharkfinID)
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrPermissionDenied) {
-			return nil, fmt.Errorf("%w: sharkfin attachment %s can't be read: %w", domain.ErrValidation, sharkfinID, err)
-		}
 		return nil, err
 	}
 	defer f.Body.Close()

@@ -172,6 +172,7 @@ func TestGateCards_AnswerFromSharkfin(t *testing.T) {
 
 	// ... but it can ask Kaz with a card, showing a cut it uploaded.
 	env.Sharkfin.SeedAttachment("att_lead_cut", "cut.mp4", "video/mp4", []byte("cut-bytes"))
+	env.Sharkfin.AllowAttachment("att_lead_cut", env.JWKS.Issuer(), "usr-lead")
 	var card gateCardVM
 	status, body, err := lead.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{
 		"question": "Publish the episode?", "for": []string{"kaz"},
@@ -305,22 +306,20 @@ func TestGateCards_RuleAction(t *testing.T) {
 	rule := map[string]any{
 		"key": "ask-kaz", "on": "item.entered_step", "when": `step == "review"`,
 		"do": []map[string]any{{"gate_card": map[string]any{
-			"question":       "Publish {{item.title}}?",
-			"for":            []string{"{{item.fields.reviewer}}"},
-			"attachment_ids": []string{"{{item.fields.preview}}"},
-			"other_action":   "reject", "allow_other": true,
+			"question":     "Publish {{item.title}}?",
+			"for":          []string{"{{item.fields.reviewer}}"},
+			"other_action": "reject", "allow_other": true,
 			"options": []map[string]any{{"label": "Publish", "action": "approve", "transition": "publish"}},
 		}}},
 	}
 	instID := seedReviewGate(t, c, "show-rules", []any{rule})
-	env.Sharkfin.SeedAttachment("att_poster", "poster.png", "image/png", []byte("png"))
-	wi := submitToReview(t, c, instID, map[string]any{"reviewer": "kaz", "preview": "att_poster"})
+	wi := submitToReview(t, c, instID, map[string]any{"reviewer": "kaz"})
 
 	var cards []gateCardVM
 	eventually(t, "gate card", func() bool { cards = gateCards(t, c, wi); return len(cards) == 1 })
 	qs := env.Sharkfin.Questions()
 	if len(qs) != 1 || qs[0].Question != "Publish Episode?" || !slices.Equal(qs[0].For, []string{"kaz"}) || !qs[0].AllowOther ||
-		len(qs[0].AttachmentIDs) != 1 || cards[0].Options[0].TransitionID != "trn_publish" {
+		cards[0].Options[0].TransitionID != "trn_publish" {
 		t.Fatalf("question = %+v, card = %+v", qs, cards[0])
 	}
 	answer(t, sf, cards[0].QuestionMessageID, 801, "kaz", []string{"A"}, "")
@@ -338,6 +337,8 @@ func TestGateCards_WireBody(t *testing.T) {
 	wi := submitToReview(t, c, seedReviewGate(t, c, "show", nil), nil)
 	env.Sharkfin.SeedAttachment("att_still", "still.png", "image/png", []byte("png"))
 	env.Sharkfin.SeedAttachment("att_cut", "cut.mp4", "video/mp4", []byte("mp4"))
+	env.Sharkfin.AllowAttachment("att_still", env.JWKS.Issuer(), "usr-lead")
+	env.Sharkfin.AllowAttachment("att_cut", env.JWKS.Issuer(), "usr-lead")
 	card := map[string]any{
 		"question": "Which?", "for": []string{"kaz"}, "allow_other": true, "other_action": "reject",
 		"options": []map[string]any{

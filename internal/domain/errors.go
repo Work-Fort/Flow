@@ -91,6 +91,10 @@ var (
 	// doesn't list it for now.
 	ErrNotProjectLead = errors.New("the agent is not a Lead of this project")
 
+	// ErrAttachmentAccessUnknown means that the chat service couldn't say now
+	// whether someone may read an attachment, so it wasn't copied.
+	ErrAttachmentAccessUnknown = errors.New("access to the Sharkfin attachment can't be checked now")
+
 	// ErrLeadUnknown means that Hive couldn't say now who leads a project, so
 	// nothing was done. It can be tried again.
 	ErrLeadUnknown = errors.New("the project Leads can't be checked now")

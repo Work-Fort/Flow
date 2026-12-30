@@ -249,7 +249,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/attachments",
 		Summary:     "List a work item's attachments with short-lived signed playback URLs",
-		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment.",
+		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment that the signed-in person may read.",
 		Tags:        []string{"Attachments"},
 		Responses: map[string]*huma.Response{"200": {
 			Description: "workfort.flow.v1.ListWorkItemAttachmentsResponse as ProtoJSON; empty fields are left out",
@@ -458,14 +458,24 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 }
 
 // externalCopyRefused answers an outside caller who names a Sharkfin attachment.
-// Flow would download it with its own Sharkfin identity, which reads channels
-// the caller may not, and Sharkfin cannot be asked what a caller may read.
+// They are refused whatever they may read there, before Sharkfin is asked.
 const externalCopyRefused = "outside accounts can't copy Sharkfin attachments; upload the file instead"
 
 // externalCaller reports whether the caller belongs to an additional OIDC issuer.
 func externalCaller(ctx context.Context) bool {
 	id, ok := flowauth.IdentityFromContext(ctx)
 	return ok && id.External
+}
+
+// tokenPerson returns the caller as their verified OIDC token names them, or
+// nobody: for API keys, client certificates and callers of an additional issuer,
+// whose subject carries Flow's prefix.
+func tokenPerson(ctx context.Context) domain.TokenPerson {
+	id, ok := flowauth.IdentityFromContext(ctx)
+	if !ok || id.AuthMethod != "oidc" || id.External || id.RestrictedScope != "" || id.Issuer == flowauth.AgentIssuer {
+		return domain.TokenPerson{}
+	}
+	return domain.TokenPerson{Issuer: id.Issuer, Subject: id.Subject}
 }
 
 // writeProblem writes a Huma-style problem answer.
@@ -521,7 +531,7 @@ func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Han
 				writeProblem(w, http.StatusForbidden, externalCopyRefused)
 				return
 			}
-			a, err = svc.AttachSharkfinAttachment(ctx, id, body.SharkfinAttachmentID, actor)
+			a, err = svc.AttachSharkfinAttachment(ctx, id, body.SharkfinAttachmentID, actor, tokenPerson(ctx))
 		case mt == "multipart/form-data":
 			a, err = uploadMultipart(svc, w, r, id, actor)
 			if a == nil && err == nil {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,11 @@ type fakeSharkfin struct {
 	notices  []map[string]any
 	resolves []string // "<path> <body>"
 	resolved map[string]bool
+	// readers are the "<issuer> <subject>" pairs who may read att_sf.
+	readers    []string
+	checkDown  bool
+	checks     []string // "<issuer> <subject>"
+	downloaded int
 }
 
 func (f *fakeSharkfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +66,25 @@ func (f *fakeSharkfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.notices = append(f.notices, m)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":` + strconv.Itoa(600+len(f.notices)) + `}`))
+	case strings.HasPrefix(r.URL.Path, "/api/v1/channels/") && strings.HasSuffix(r.URL.Path, "/attachments"):
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"attachment":{"id":"att_copy"}}`))
+	case strings.HasSuffix(r.URL.Path, "/check-access"):
+		var in struct{ Issuer, Subject string }
+		_ = json.Unmarshal(body, &in)
+		who := in.Issuer + " " + in.Subject
+		f.checks = append(f.checks, who)
+		if f.checkDown {
+			http.Error(w, "frame.png is in #hidden", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/api/v1/attachments/att_sf/check-access" && slices.Contains(f.readers, who) {
+			_, _ = w.Write([]byte(`{"allowed":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
 	case r.URL.Path == "/api/v1/attachments/urls":
+		f.downloaded++
 		_, _ = w.Write([]byte(`{"urls":{"att_sf":{"url":"/media/att_sf?sig=x","url_expires_at":"2030-01-01T00:00:00Z"}}}`))
 	case r.URL.Path == "/media/att_sf":
 		w.Header().Set("Content-Type", "image/png")
@@ -225,16 +249,14 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("uploaded = %+v", up)
 	}
 
-	// Raw upload, and a copy of a Sharkfin attachment.
+	// Raw upload. Nobody is signed in here, so no Sharkfin attachment is copied.
 	resp, b = e.do(t, http.MethodPost, "/v1/items/wi_m/attachments?filename=notes.txt", "text/plain", strings.NewReader("hello"), nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("raw upload: %d %s", resp.StatusCode, b)
 	}
-	var sf attachmentResponse
-	e.json(t, http.MethodPost, "/v1/items/wi_m/attachments", map[string]string{"sharkfin_attachment_id": "att_sf"}, &sf, http.StatusCreated)
-	if sf.Source != "sharkfin" || sf.SharkfinAttachmentID != "att_sf" || sf.Filename != "frame.png" || sf.SizeBytes != int64(len("sharkfin-bytes")) {
-		t.Fatalf("sharkfin copy = %+v", sf)
-	}
+	var note attachmentResponse
+	_ = json.Unmarshal(b, &note)
+	e.json(t, http.MethodPost, "/v1/items/wi_m/attachments", map[string]string{"sharkfin_attachment_id": "att_sf"}, nil, http.StatusForbidden)
 	if resp, b = e.do(t, http.MethodPost, "/v1/items/wi_m/attachments", "application/octet-stream", strings.NewReader("x"), nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("raw upload without filename: %d %s", resp.StatusCode, b)
 	}
@@ -245,7 +267,7 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 		t.Fatalf("upload to missing item: %d", resp.StatusCode)
 	}
 
-	if atts := e.attachments(t); len(atts) != 3 || atts[0].GetId() != up.ID || atts[0].GetUrl() == "" {
+	if atts := e.attachments(t); len(atts) != 2 || atts[0].GetId() != up.ID || atts[0].GetUrl() == "" {
 		t.Fatalf("list = %v", atts)
 	}
 
@@ -288,7 +310,7 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 	if resp, _ = e.do(t, http.MethodGet, u.Path+"?"+q.Encode(), "", nil, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("tampered: %d", resp.StatusCode)
 	}
-	if resp, _ = e.do(t, http.MethodGet, "/media/"+sf.ID+"?"+u.RawQuery, "", nil, nil); resp.StatusCode != http.StatusForbidden {
+	if resp, _ = e.do(t, http.MethodGet, "/media/"+note.ID+"?"+u.RawQuery, "", nil, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("signature of another attachment: %d", resp.StatusCode)
 	}
 
@@ -308,8 +330,8 @@ func TestMediaAPI_AttachmentsAndSignedPlayback(t *testing.T) {
 	var many struct {
 		URLs map[string]signedURL `json:"urls"`
 	}
-	e.json(t, http.MethodPost, "/v1/items/wi_m/attachments/urls", map[string]any{"ids": []string{sf.ID, "att_unknown"}, "disposition": "attachment"}, &many, http.StatusOK)
-	if len(many.URLs) != 1 || !strings.Contains(many.URLs[sf.ID].URL, "disposition=attachment") {
+	e.json(t, http.MethodPost, "/v1/items/wi_m/attachments/urls", map[string]any{"ids": []string{note.ID, "att_unknown"}, "disposition": "attachment"}, &many, http.StatusOK)
+	if len(many.URLs) != 1 || !strings.Contains(many.URLs[note.ID].URL, "disposition=attachment") {
 		t.Fatalf("minted many = %+v", many)
 	}
 
