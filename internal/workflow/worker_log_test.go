@@ -357,9 +357,9 @@ func TestLastLog_AroundTheStop(t *testing.T) {
 				f.transition(t, "trn_df_start")
 				f.l.logs["wi_wk"] = early
 				tc.setup(f)
-				removed := "wi_wk@"
+				removed := "wi_wk@http://n1"
 				if keep {
-					removed = "keep:wi_wk@"
+					removed = "keep:wi_wk@http://n1"
 					item, inst, _, _, _, err := f.svc.itemWorkerContext(ctx, "wi_wk")
 					if err != nil {
 						t.Fatal(err)

@@ -142,7 +142,7 @@ func TestKeptWorkspace_Removed(t *testing.T) {
 					f.restartFlow(false)
 				}
 				end(t, f)
-				wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "wi_a@")
+				wantIDs(t, "removals", f.l.teardowns, "keep:wi_a@http://n1", "wi_a@http://n1")
 				if q, err := f.store.GetQueuedSpawn(ctx, "wi_a"); err == nil && q.KeepWorkspace {
 					t.Errorf("still queued: %+v", q)
 				}
@@ -180,7 +180,7 @@ func TestKeptWorkspace_RestartOutOfAWait(t *testing.T) {
 		if s := f.spec(t, "wi_a"); s.KeepWorkspace {
 			t.Errorf("spec = %+v", s)
 		}
-		wantIDs(t, "removals", f.l.teardowns[3:], "wi_a@")
+		wantIDs(t, "removals", f.l.teardowns[3:], "wi_a@http://n1")
 	})
 	t.Run("sign-in", func(t *testing.T) {
 		f, l := newParentShareFixture(t, `{}`, "a")

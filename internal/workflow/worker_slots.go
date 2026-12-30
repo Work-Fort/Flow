@@ -53,6 +53,7 @@ type spawnQueueView struct {
 	queue []*domain.QueuedSpawn
 	slots map[string]workerSlots // by instance ID
 	used  map[string]int         // slots in use, filled by usedSlots
+	nodes map[string][]string    // candidate nodes by instance ID
 	// wakes are the agents that go before every start, for display.
 	wakes []string
 }
@@ -64,7 +65,7 @@ func (s *Service) orderedSpawnQueue(ctx context.Context) (*spawnQueueView, error
 	if err != nil {
 		return nil, err
 	}
-	v := &spawnQueueView{queue: queue, slots: map[string]workerSlots{}, used: map[string]int{}}
+	v := &spawnQueueView{queue: queue, slots: map[string]workerSlots{}, used: map[string]int{}, nodes: map[string][]string{}}
 	rank := make(map[string]int, len(queue))
 	for _, q := range queue {
 		rank[q.WorkItemID] = priorityRank("")
@@ -80,6 +81,14 @@ func (s *Service) orderedSpawnQueue(ctx context.Context) (*spawnQueueView, error
 		}
 		cfg, _ := runtimeConfig(inst)
 		v.slots[q.InstanceID] = cfg.workerSlots
+		v.nodes[q.InstanceID] = s.candidateNodes(cfg.NodeURL, cfg.NodeURLs)
+	}
+	for _, q := range queue {
+		// Its instance may have got other nodes since it was queued.
+		nodes := v.nodes[q.InstanceID]
+		if len(nodes) > 0 && !q.KeepWorkspace && slices.ContainsFunc(q.Nodes, func(n string) bool { return !slices.Contains(nodes, n) }) {
+			q.Nodes = slices.Clone(nodes)
+		}
 	}
 	slices.SortStableFunc(queue, func(a, b *domain.QueuedSpawn) int {
 		return cmp.Or(
@@ -87,6 +96,15 @@ func (s *Service) orderedSpawnQueue(ctx context.Context) (*spawnQueueView, error
 			cmp.Compare(rank[a.WorkItemID], rank[b.WorkItemID]))
 	})
 	return v, nil
+}
+
+// otherNodes returns the nodes that q could start on besides q.Nodes, the ones it
+// waits for. They were down when it was tried, lack its drives, or are new.
+func (v *spawnQueueView) otherNodes(q *domain.QueuedSpawn) []string {
+	if q.KeepWorkspace {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(v.nodes[q.InstanceID]), func(n string) bool { return slices.Contains(q.Nodes, n) })
 }
 
 // usedSlots returns how many workers of an instance run, by Flow's own records.

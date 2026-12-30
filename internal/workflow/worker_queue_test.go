@@ -372,7 +372,7 @@ func TestSpawnQueue_FullNodeDoesNotBlockOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ll.attempts = nil
-	f.svc.retryQueuedSpawns(wakeNode("http://n2/"))
+	f.svc.retryQueuedSpawns(wakeNodes([]string{"http://n2/"}))
 	wantIDs(t, "attempts", f.ll.attempts, "wi_b")
 }
 

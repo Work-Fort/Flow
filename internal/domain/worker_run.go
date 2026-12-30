@@ -52,6 +52,11 @@ type WorkerRun struct {
 	SpawnedAt time.Time `json:"spawned_at"`
 	// Model is empty if Flow does not choose the worker's model.
 	Model string `json:"model,omitempty"`
+	// NodeURL is the runtime node that the worker is on, set right before it is
+	// started; a run that is still pending may have a worker there. It is empty
+	// if no worker was started, if the runtime has no nodes, and in runs from
+	// before migration 079. It names a host, so the API does not return it.
+	NodeURL string `json:"-"`
 	WorkerRunEnd
 }
 
@@ -77,9 +82,11 @@ type WorkerRunStore interface {
 	// the outcome unknown.
 	//
 	// A run that is stored already keeps its project and team, which are set in
-	// r. As running, it gets r's VM, model and, unless it has ended, start time;
+	// r. As running, it gets r's VM, node, model and, unless it has ended, start time;
 	// as pending, it stays as it is.
 	AddWorkerRun(ctx context.Context, r *WorkerRun) error
+	// SetWorkerRunNode sets the node of a stored run, whether it has started or not.
+	SetWorkerRunNode(ctx context.Context, runID, nodeURL string) error
 	// EndWorkerRun ends the item's open run. Without one it does nothing, so
 	// the first recorded end counts.
 	EndWorkerRun(ctx context.Context, workItemID string, end WorkerRunEnd) error

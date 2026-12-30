@@ -571,7 +571,7 @@ func TestRouting_BackwardCompatible(t *testing.T) {
 		if len(msgs) != 1 || !strings.Contains(msgs[0], "exit code 80: the account's rate limit or quota is used up") {
 			t.Errorf("notices = %q", msgs)
 		}
-		wantIDs(t, "removals", f.l.teardowns, "wi_a@")
+		wantIDs(t, "removals", f.l.teardowns, "wi_a@http://n1")
 	})
 }
 

@@ -442,7 +442,7 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 
 	inspectErr := errors.New("worker inspection unsupported by launcher")
 	if s.workers != nil && s.workers.inspector != nil {
-		st, err := s.workers.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
+		st, err := s.workers.inspector.InspectWorker(ctx, item.ID, s.workerNode(ctx, item, cfg, h))
 		inspectErr = err
 		if err == nil {
 			info.Live = &st
@@ -628,14 +628,14 @@ type WorkerLogs struct {
 // worker. A dead worker whose runtime answers with an empty log counts as
 // having no live logs.
 func (s *Service) ItemWorkerLogs(ctx context.Context, workItemID string, opts domain.WorkerLogsOpts) (*WorkerLogs, error) {
-	_, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
+	item, inst, _, cfg, _, err := s.itemWorkerContext(ctx, workItemID)
 	if err != nil {
 		return nil, err
 	}
 	liveErr := domain.ErrLogsUnavailable
 	var emptyLive io.ReadCloser
 	if s.workers != nil && s.workers.inspector != nil {
-		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, cfg.NodeURL, opts)
+		rc, err := s.workers.inspector.WorkerLogs(ctx, workItemID, s.workerNode(ctx, item, cfg, nil), opts)
 		if err == nil {
 			if opts.Follow { // peeking would block until the first output
 				return &WorkerLogs{ReadCloser: rc, Source: WorkerLogSourceLive}, nil
@@ -761,7 +761,7 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	if q, err := s.store.GetQueuedSpawn(ctx, item.ID); err == nil && s.restartKeepsWorkspace(q) {
 		s.runWorkerOp(item.ID, func(ctx context.Context) { s.restartWaitingSpawn(ctx, inst, cfg, item) })
 	} else {
-		s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL, actor, "restarted"))
+		s.describeStop(res, s.queueOperatorStop(inst, item, s.workerNode(ctx, item, cfg, nil), actor, "restarted"))
 		s.queueSpawn(inst, s.workerSpec(cfg, inst, item, nil), "")
 	}
 	return res, nil
@@ -809,7 +809,7 @@ func (s *Service) StopItemWorker(ctx context.Context, workItemID, actor string) 
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker stop requested", "work_item", item.ID, "actor", actor)
 	res := &WorkerActionResult{WorkItemID: item.ID, Action: "stop", Queued: true}
-	s.describeStop(res, s.queueOperatorStop(inst, item, cfg.NodeURL, actor, ""))
+	s.describeStop(res, s.queueOperatorStop(inst, item, s.workerNode(ctx, item, cfg, nil), actor, ""))
 	return res, nil
 }
 
@@ -919,7 +919,7 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 	if _, err := s.store.GetWorkerTeardown(ctx, item.ID); err == nil {
 		return
 	}
-	st, err := w.inspector.InspectWorker(ctx, item.ID, cfg.NodeURL)
+	st, err := w.inspector.InspectWorker(ctx, item.ID, s.workerNode(ctx, item, cfg, h))
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		if w.sparedByGrace(item.ID, h.spawned, st) || w.awaitReason(item.ID, spawnID) {
@@ -960,7 +960,8 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		return
 	}
 	insp := s.workers.inspector
-	st, err := insp.InspectWorker(ctx, itemID, cfg.NodeURL)
+	node := s.workerNode(ctx, item, cfg, h)
+	st, err := insp.InspectWorker(ctx, itemID, node)
 	missing := errors.Is(err, domain.ErrNotFound)
 	if (err != nil && !missing) || (err == nil && !domain.WorkerStateDead(st.State)) {
 		return
@@ -984,7 +985,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		p.VMName, p.VMID, p.Node, p.State = st.VMName, st.VMID, st.Node, st.State
 		p.ExitCode, p.ExitReason, p.StoppedAt = st.LastExitCode, st.ExitReason, st.StoppedAt
 		// Snapshot before the VM (and its logs) are deleted.
-		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, cfg.NodeURL, crashLogTailLines, crashLogMaxBytes)
+		p.LogTail, p.LogError = s.snapshotWorkerLogs(ctx, itemID, node, crashLogTailLines, crashLogMaxBytes)
 		if p.LogTail != "" {
 			p.LogSavedAt = timePtr(s.workers.now())
 		}
@@ -1031,7 +1032,7 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 
 	// Persist the teardown first so a crash from here on still removes the
 	// VM and clones; then record the death, which is the dedup marker.
-	rec := s.putTeardown(ctx, item, cfg.NodeURL, false)
+	rec := s.putTeardown(ctx, item, node, false)
 	s.recordWorkerDeath(ctx, inst, typ, p)
 	if limitReached {
 		s.reportLimit(ctx, item, p, route)

@@ -25,6 +25,7 @@ import (
 var (
 	_ domain.WorkerLauncher        = (*Driver)(nil)
 	_ domain.WorkerDriveResolver   = (*Driver)(nil)
+	_ domain.WorkerNodeLister      = (*Driver)(nil)
 	_ domain.WorkerStopper         = (*Driver)(nil)
 	_ domain.WorkerReleaser        = (*Driver)(nil)
 	_ domain.WorkerCleanupReporter = (*Driver)(nil)
@@ -53,6 +54,49 @@ func (d *Driver) workerCandidates(nodeURL string) ([]string, error) {
 		return nil, fmt.Errorf("no nexus nodes configured: %w", domain.ErrRuntimeUnavailable)
 	}
 	return d.nodes, nil
+}
+
+// WorkerNodes implements domain.WorkerNodeLister.
+func (d *Driver) WorkerNodes() []string { return slices.Clone(d.nodes) }
+
+// spawnCandidates are the nodes that spec's worker may start on, in the order to
+// try them. The node of a kept workspace goes first, also if the config that
+// pinned the earlier worker there has changed since.
+func (d *Driver) spawnCandidates(spec domain.WorkerSpec) ([]string, error) {
+	var candidates []string
+	if len(spec.NodeURLs) == 0 {
+		var err error
+		if candidates, err = d.workerCandidates(spec.NodeURL); err != nil {
+			return nil, err
+		}
+	} else if strings.TrimSpace(spec.NodeURL) != "" {
+		return nil, fmt.Errorf("node_url and node_urls are both set: %w", domain.ErrValidation)
+	}
+	for _, u := range spec.NodeURLs {
+		if strings.TrimSpace(u) == "" {
+			return nil, fmt.Errorf("node_urls has an empty entry: %w", domain.ErrValidation)
+		}
+		n, err := d.workerCandidates(u)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(candidates, n[0]) {
+			candidates = append(candidates, n[0])
+		}
+	}
+	if holder := strings.TrimRight(strings.TrimSpace(spec.WorkspaceNode), "/"); spec.KeepWorkspace && slices.Contains(d.nodes, holder) {
+		candidates = nodeFirst(candidates, holder)
+	}
+	// It may run on a node that the config no longer names.
+	if node := d.maybeRunningOn(spec.WorkItemID); slices.Contains(d.nodes, node) {
+		candidates = nodeFirst(candidates, node)
+	}
+	return candidates, nil
+}
+
+// nodeFirst returns nodes with node, which need not be among them, at the front.
+func nodeFirst(nodes []string, node string) []string {
+	return slices.Concat([]string{node}, slices.DeleteFunc(slices.Clone(nodes), func(n string) bool { return n == node }))
 }
 
 type driveInfo struct {
@@ -142,10 +186,11 @@ func (d *Driver) secretsSource(ctx context.Context, node string, resources *doma
 // error is a *domain.WorkerCapacityError. A share or drive that spec.Resources
 // does not allow is refused with ErrPermissionDenied before anything is created. When the
 // folder of spec.CredentialShare is missing on a node and no other one hosts the
-// worker, the error wraps ErrCredentialShareRefused.
+// worker or is full, the error wraps ErrCredentialShareRefused.
 //
 // With spec.KeepWorkspace the worker gets the work drive that ReleaseWorker left
-// instead of a new clone, so it can only run on the node that has the drive. It
+// instead of a new clone, so it can only run on the node that has the drive, also
+// if spec's nodes do not include that one any more. It
 // fails with ErrRuntimeUnavailable while that node does not answer, and with
 // ErrWorkspaceLost, before anything is created, if the drive is gone. A failed
 // start never removes a kept drive.
@@ -179,7 +224,7 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 	if err := spec.WorkerRoot.Validate(); err != nil {
 		return domain.WorkerHandle{}, err
 	}
-	candidates, err := d.workerCandidates(spec.NodeURL)
+	candidates, err := d.spawnCandidates(spec)
 	if err != nil {
 		return domain.WorkerHandle{}, err
 	}
@@ -195,7 +240,6 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 		if err := d.getJSONOn(ctx, node, "/v1/vms/"+vmName, nil); err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return domain.WorkerHandle{}, fmt.Errorf("worker %s may still run on %s: %w: %w", vmName, node, err, domain.ErrRuntimeUnavailable)
 		}
-		candidates = slices.Concat([]string{node}, slices.DeleteFunc(slices.Clone(candidates), func(n string) bool { return n == node }))
 	}
 	// Idempotency: an already-running worker is reused.
 	for _, node := range candidates {
@@ -217,7 +261,7 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 			return domain.WorkerHandle{VMName: vmName, VMID: vm.GetId(), Node: node, WorkDrive: workName, SecretsDrive: secName, SecretsCloneDriveID: clone.ID,
 				WorkerRoot: domain.WorkerRoot{AllowRoot: vm.GetAllowRoot(), AllowRootReason: vm.GetAllowRootReason()}}, nil
 		}
-		break
+		// Stopped remains here do not rule out a running worker on another node.
 	}
 	for _, share := range spec.Shares {
 		if err := spec.Resources.CheckShare(share); err != nil {
@@ -276,11 +320,11 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 		}
 		return domain.WorkerHandle{}, err
 	}
+	if len(full) > 0 { // before refusedErr: a full node may have the credential folder
+		return domain.WorkerHandle{}, &domain.WorkerCapacityError{Nodes: full, Err: fullErr}
+	}
 	if refusedErr != nil {
 		return domain.WorkerHandle{}, refusedErr
-	}
-	if len(full) > 0 {
-		return domain.WorkerHandle{}, &domain.WorkerCapacityError{Nodes: full, Err: fullErr}
 	}
 	if !unreachable { // e.g. no node has the master drive, which waiting does not change
 		return domain.WorkerHandle{}, fmt.Errorf("no nexus node could host worker %s: %w", vmName, lastErr)
@@ -313,13 +357,8 @@ func (d *Driver) setMaybeRunning(workItemID, node string) {
 func (d *Driver) keptDrive(ctx context.Context, candidates []string, spec domain.WorkerSpec) (string, driveInfo, error) {
 	_, workName, _ := workerNames(spec.WorkItemID)
 	if holder := strings.TrimRight(strings.TrimSpace(spec.WorkspaceNode), "/"); holder != "" {
-		if !slices.Contains(candidates, holder) {
-			if slices.Contains(d.nodes, holder) { // node_url has changed
-				if err := d.teardownOn(ctx, []string{holder}, spec.WorkItemID, teardownOptions{strict: true}); err != nil {
-					log.Warn("kept work drive not removed from the worker's former node; remove it by hand", "node", holder, "drive", workName, "err", err)
-				}
-			}
-			return "", driveInfo{}, fmt.Errorf("drive %s is on node %s, which the worker may no longer use: %w", workName, holder, domain.ErrWorkspaceLost)
+		if !slices.Contains(candidates, holder) { // see spawnCandidates
+			return "", driveInfo{}, fmt.Errorf("drive %s is on node %s, which is no longer configured: %w", workName, holder, domain.ErrWorkspaceLost)
 		}
 		candidates = []string{holder}
 	}
@@ -452,7 +491,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		return domain.WorkerHandle{}, rollback(fmt.Errorf("attach secrets drive: %w", err))
 	}
 	d.markIsolatedTranscripts(ctx, node, spec, &vm, kept)
-	spec.WillStart(ctx, domain.WorkerPlacement{NodeID: cmp.Or(sec.GetNodeId(), vm.GetNodeId()), SecretsDriveID: sec.GetId()})
+	spec.WillStart(ctx, domain.WorkerPlacement{NodeURL: node, NodeID: cmp.Or(sec.GetNodeId(), vm.GetNodeId()), SecretsDriveID: sec.GetId()})
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
 		var te transportError
 		if errors.As(err, &te) {

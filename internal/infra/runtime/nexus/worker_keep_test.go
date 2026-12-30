@@ -155,12 +155,58 @@ func TestWorker_KeptDriveLost(t *testing.T) {
 		spec, _ := releasedWorker(t, d, b)
 		wantLost(t, New(Config{BaseURLs: []string{a.srv.URL}}), spec, a)
 	})
-	t.Run("pinned to another node", func(t *testing.T) {
-		a, b, d := twoNodes(t)
-		spec, _ := releasedWorker(t, d, b)
-		spec.NodeURL = a.srv.URL
-		wantLost(t, d, spec, a, b) // the old drive is removed
-	})
+}
+
+// The unpushed work is on the node of the earlier worker, whatever the config
+// says by now.
+func TestWorker_KeptDriveOutlivesConfigChange(t *testing.T) {
+	for name, change := range map[string]func(*domain.WorkerSpec, string){
+		"node_url":  func(s *domain.WorkerSpec, other string) { s.NodeURL = other },
+		"node_urls": func(s *domain.WorkerSpec, other string) { s.NodeURLs = []string{other} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b, d := twoNodes(t)
+			spec, id := releasedWorker(t, d, b)
+			change(&spec, a.srv.URL)
+			if h, err := d.SpawnWorker(context.Background(), spec); err != nil || h.Node != b.srv.URL || b.drives[keptWork].ID != id {
+				t.Errorf("handle = %+v, %v; want the node with the drive", h, err)
+			}
+		})
+	}
+}
+
+func TestWorker_NodeURLs(t *testing.T) {
+	ctx := context.Background()
+	a, b, _ := twoNodes(t)
+	c := newStatefulNexus(t, "flow-state", "flow-secrets")
+	d := New(Config{BaseURLs: []string{a.srv.URL, b.srv.URL, c.srv.URL}})
+	spec := workerSpec("")
+	spec.NodeURLs = []string{b.srv.URL + "/", c.srv.URL}
+	b.refuseVM = "vm count quota exceeded (2 > 1)"
+	h, err := d.SpawnWorker(ctx, spec)
+	if err != nil || h.Node != c.srv.URL || len(a.vms) != 0 {
+		t.Fatalf("handle = %+v, %v; want the listed node with room", h, err)
+	}
+	// Remains on another node do not hide the running worker.
+	a.vms[keptVM] = &fakeVM{ID: "vm_old", Name: keptVM, State: "stopped"}
+	if st, err := d.InspectWorker(ctx, spec.WorkItemID, ""); err != nil || st.Node != c.srv.URL {
+		t.Errorf("status = %+v, %v; want the running one", st, err)
+	}
+	spec.NodeURLs = nil
+	if again, err := d.SpawnWorker(ctx, spec); err != nil || again.VMID != h.VMID || again.Node != h.Node {
+		t.Errorf("second start = %+v, %v; want the running worker", again, err)
+	}
+	for name, s := range map[string]domain.WorkerSpec{
+		"unknown": {NodeURLs: []string{a.srv.URL, "http://x"}},
+		"empty":   {NodeURLs: []string{""}},
+		"both":    {NodeURL: a.srv.URL, NodeURLs: []string{a.srv.URL}},
+	} {
+		bad := workerSpec(s.NodeURL)
+		bad.NodeURLs = s.NodeURLs
+		if _, err := d.SpawnWorker(ctx, bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }
 
 func TestCredentialShareError_Code(t *testing.T) {
