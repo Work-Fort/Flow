@@ -236,6 +236,97 @@ func TestAutoStart_UnblockedSweep(t *testing.T) {
 	}
 }
 
+// TestAutoStart_NeedsNoWorker unblocks an umbrella item, a no_worker item and an
+// ordinary one, in both modes and in the sweep of a restarted daemon: only the
+// ordinary one starts. Closing it in progress removes its worker.
+func TestAutoStart_NeedsNoWorker(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode  any
+		sweep bool
+	}{"true": {true, false}, "unblocked": {"unblocked", false}, "sweep": {"unblocked", true}} {
+		t.Run(name, func(t *testing.T) {
+			nexus := newStatefulNexus("")
+			srv := httptest.NewServer(nexus)
+			t.Cleanup(srv.Close)
+			env := harness.NewEnv(t, harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL))
+			t.Cleanup(func() { env.Cleanup(t) })
+			c := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
+
+			type created struct {
+				ID string `json:"id"`
+			}
+			configs := func(mode any) []map[string]any {
+				return []map[string]any{{"adapter_type": "runtime", "config": map[string]any{
+					"keep_resources_in_scope": false, "master_drive": "m", "secrets_drive": "s", "auto_start": mode, "max_parallel": 9,
+					"worker_identity": "flow-worker"}}}
+			}
+			mode := tc.mode
+			if tc.sweep {
+				mode = false // nothing reacts to the closed blocker
+			}
+			var proto, inst created
+			expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+				"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "proto"}, &proto)
+			expect(t, c, http.StatusCreated, "POST", "/v1/instances", map[string]any{
+				"template_id": "tpl_builtin_dual_forge_sdlc", "team_id": "team-eng", "name": "main", "integration_configs": configs(mode)}, &inst)
+			create := func(instID string, in map[string]any) string {
+				t.Helper()
+				in["title"] = "x"
+				var out created
+				expect(t, c, http.StatusCreated, "POST", "/v1/instances/"+instID+"/items", in, &out)
+				return out.ID
+			}
+			step := func(id string) string {
+				t.Helper()
+				var out struct {
+					Step string `json:"current_step_id"`
+				}
+				expect(t, c, http.StatusOK, "GET", "/v1/items/"+id, nil, &out)
+				return out.Step
+			}
+			closeItem := func(status int, id, transition, reason string) {
+				t.Helper()
+				expect(t, c, status, "POST", "/v1/items/"+id+"/transition", map[string]any{"transition_id": transition, "reason": reason}, nil)
+			}
+
+			blocker := create(proto.ID, map[string]any{})
+			// Created first, so they are first in line.
+			umbrella := create(inst.ID, map[string]any{"depends_on": []string{blocker}, "tags": []string{"umbrella"}})
+			noWorker := create(inst.ID, map[string]any{"depends_on": []string{blocker}, "fields": map[string]any{"no_worker": true}})
+			ordinary := create(inst.ID, map[string]any{"depends_on": []string{blocker}})
+			closeItem(http.StatusOK, blocker, "trn_df_triage_close", "released")
+			if tc.sweep {
+				expect(t, c, http.StatusOK, "PATCH", "/v1/instances/"+inst.ID, map[string]any{"integration_configs": configs(tc.mode)}, nil)
+				env.Daemon.Restart(t)
+			}
+
+			eventually(t, "worker of the ordinary item", func() bool {
+				vms, _, _ := nexus.snapshot()
+				return vms["worker-"+strings.ReplaceAll(ordinary, "_", "-")] == "running"
+			})
+			for _, id := range []string{umbrella, noWorker} {
+				if s := step(id); s != "stp_df_triage" {
+					t.Errorf("%s at %s", id, s)
+				}
+			}
+			if _, _, n := nexus.snapshot(); n != 1 {
+				t.Errorf("VMs created = %d, want 1", n)
+			}
+
+			// The item has no branch, let alone commits.
+			closeItem(http.StatusBadRequest, ordinary, "trn_df_progress_close", "")
+			closeItem(http.StatusOK, ordinary, "trn_df_progress_close", "superseded")
+			eventually(t, "removed worker", func() bool { vms, _, _ := nexus.snapshot(); return len(vms) == 0 })
+			closeItem(http.StatusOK, umbrella, "trn_df_triage_close", "all done")
+			for _, id := range []string{umbrella, ordinary} {
+				if s := step(id); s != "stp_df_done" {
+					t.Errorf("%s at %s", id, s)
+				}
+			}
+		})
+	}
+}
+
 // TestItems_DependsOn sets dependencies through REST and the CLI, with
 // depends_on and with the fields key people take for it.
 func TestItems_DependsOn(t *testing.T) {

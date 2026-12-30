@@ -21,6 +21,7 @@ import (
 // its bucket, milestone, rank or assignee changes, after item.unblocked, after a
 // transition that leaves a worker step, and once per instance at daemon start.
 // See auto_start_unblocked.go for what happens when an item's last blocker is done.
+// Items that need no worker (needsNoWorker) are passed over everywhere.
 
 const (
 	// autoStartActor is who starts the items.
@@ -30,6 +31,19 @@ const (
 	// autoStartTimeout bounds one check.
 	autoStartTimeout = 2 * time.Minute
 )
+
+const (
+	// umbrellaTag marks an item that only groups other items.
+	umbrellaTag = "umbrella"
+	// noWorkerField is the item field that, when true, does the same for any item.
+	noWorkerField = "no_worker"
+)
+
+// needsNoWorker reports whether auto start leaves the item to people: it is an
+// umbrella item, or its no_worker field is true.
+func needsNoWorker(item *domain.WorkItem) bool {
+	return slices.Contains(item.Tags, umbrellaTag) || boolField(item.Fields, noWorkerField)
+}
 
 type autoStartState struct {
 	wg    background.Group
@@ -215,6 +229,9 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 	for _, w := range ready {
 		if running >= max {
 			return
+		}
+		if needsNoWorker(w) {
+			continue
 		}
 		if _, held := s.workerHeld(ctx, w.ID); held {
 			continue // nothing starts while held; the item stays in its step

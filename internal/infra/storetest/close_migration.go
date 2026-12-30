@@ -19,7 +19,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// RunCloseMigration checks migration 016: an upgraded database ends up with the
+// RunCloseMigration checks migrations 016 and 082: an upgraded database ends up with the
 // same dual-forge-sdlc template as a fresh one, and approving its publish gate
 // still publishes. open opens the store, migrating it; db is the same database.
 func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.Store) {
@@ -91,7 +91,7 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		t.Fatal(err)
 	}
 	want := template(fresh)
-	const all = "trn_df_gate_close trn_df_pr_close trn_df_review_close trn_df_triage_close"
+	const all = "trn_df_gate_close trn_df_pr_close trn_df_progress_close trn_df_review_close trn_df_triage_close"
 	if got := marked(want); got != all {
 		t.Fatalf("fresh close transitions = %q", got)
 	}
@@ -110,27 +110,47 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 	}
 	approveGatePublishes(t, upgraded, "wi_upgraded")
 
+	// A database that has 016 but not 082 yet.
+	exec(`DELETE FROM integration_hooks WHERE id = 'ih_df_progress_close'`)
+	exec(`DELETE FROM transitions WHERE id = 'trn_df_progress_close'`)
+	exec(`DELETE FROM goose_db_version WHERE version_id >= 82`)
+	if got := template(open(t)); !reflect.DeepEqual(got, want) {
+		t.Errorf("template after migration 082 = %+v\nwant %+v", got, want)
+	}
+
 	forget()
 	again := open(t)
 	if got := template(again); !reflect.DeepEqual(got, want) {
 		t.Errorf("template after running the migration twice = %+v\nwant %+v", got, want)
 	}
 
-	// Going down keeps a transition that history refers to, with its mark.
-	if err := again.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_closed", InstanceID: "ins", Title: "x", CurrentStepID: "stp_df_publish_gate"}); err != nil {
+	// Going down removes the transition of 082 as long as no history refers to it.
+	if err := goose.DownTo(db, "migrations", 81); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflow.New(again, nil, evaluators.New()).TransitionItem(ctx, workflow.TransitionRequest{
-		WorkItemID: "wi_closed", TransitionID: "trn_df_gate_close", ActorAgentID: "lead", CallerIDs: []string{"lead"}, Reason: "Superseded",
-	}); err != nil {
-		t.Fatal(err)
+	if got := markedInDB(t, db); got != "trn_df_gate_close trn_df_pr_close trn_df_review_close trn_df_triage_close" {
+		t.Errorf("close transitions after 082 went down = %q", got)
+	}
+	again = open(t)
+
+	// Going down keeps a transition that history refers to, with its mark.
+	for step, transition := range map[string]string{"stp_df_publish_gate": "trn_df_gate_close", "stp_df_in_progress": "trn_df_progress_close"} {
+		id := "wi_closed_" + step
+		if err := again.CreateWorkItem(ctx, &domain.WorkItem{ID: id, InstanceID: "ins", Title: "x", CurrentStepID: step}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workflow.New(again, nil, evaluators.New()).TransitionItem(ctx, workflow.TransitionRequest{
+			WorkItemID: id, TransitionID: transition, ActorAgentID: "lead", CallerIDs: []string{"lead"}, Reason: "Superseded",
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := goose.DownTo(db, "migrations", 15); err != nil {
 		t.Fatal(err)
 	}
 	// The store reads columns of later migrations (such as 024's keys), so
 	// read the downgraded database directly.
-	if got := markedInDB(t, db); got != "trn_df_gate_close" {
+	if got := markedInDB(t, db); got != "trn_df_gate_close trn_df_progress_close" {
 		t.Errorf("close transitions after going down = %q", got)
 	}
 	if got := template(open(t)); !reflect.DeepEqual(got, want) {

@@ -134,12 +134,18 @@ Assign an agent or clear the assignee to make the item eligible again. Auto star
 is already in a worker step gets its worker with `flow items worker restart`, or when it enters a worker step again. If
 Hive can't say what the assignee is, the worker starts and Flow logs a warning.
 
+**Umbrella items and others without a worker.** Every `auto_start` mode, and the sweep below, passes over an item with
+the tag `umbrella` or with `"no_worker": true` (the JSON value, not text) in its `fields`: it stays in its step, takes no
+slot and gets no worker by itself, also when its last blocker is done. People can still move, start and close it. Taking
+the mark off starts nothing at once: with `true` the item starts at the next check, with `"unblocked"` start it by hand.
+
 **Sweep at daemon start** (`"unblocked"` only). So that no start is lost when Flow stops just as the last blocker is
 done, Flow searches each active instance once when it starts. It starts items in the first step and the backlog, and
 items in a worker step without a running or queued worker, that have at least one `blocked_by` link and whose blockers
 are all done. The checks, posts and audit are the same, plus `"sweep": true` in the audit. Left alone are:
 
 - items without a `blocked_by` link;
+- umbrella items and items with `no_worker`;
 - items that were started, refused, moved, or had their worker started or stopped after the last blocker was done:
   their start was not lost.
 
@@ -1976,20 +1982,23 @@ Sharkfin identity, which must be a service. Without them every copy is refused w
 ## Closing without publishing
 
 In `dual-forge-sdlc`, an item with nothing left to publish can be closed from
-triage (`trn_df_triage_close`), local review (`trn_df_review_close`), the publish
-gate (`trn_df_gate_close`) and GitHub PR Open (`trn_df_pr_close`):
+triage (`trn_df_triage_close`), in progress (`trn_df_progress_close`, key
+`close_in_progress`), local review (`trn_df_review_close`), the publish gate
+(`trn_df_gate_close`) and GitHub PR Open (`trn_df_pr_close`):
 
 ```sh
 flow items transition <item-id> --transition trn_df_review_close --reason "Superseded by <item-id>"
 ```
 
-This publishes nothing and leaves PRs and GitHub issues alone. A reason is
-required, and the item's own worker and assigned agent are refused. An instance
-with a runtime config needs `worker_identity` for this, so that Flow can tell you
-from the item's worker; without it nobody can close its items this way (403).
-With `--worker-runtime=local` it is not needed: local workers always sign in
-under `local-worker-...` names, which Flow refuses by themselves. At the gate
-and at GitHub PR Open, the caller needs the role that approving the gate needs.
+This publishes nothing and leaves PRs and GitHub issues alone. From in progress
+it needs no commits, and removes the item's worker and workspace: work that was
+not pushed is lost. A reason is required, and the item's own worker and assigned
+agent are refused. An instance with a runtime config needs `worker_identity` for
+this, so that Flow can tell you from the item's worker; without it nobody can
+close its items this way (403). With `--worker-runtime=local` it is not needed:
+local workers always sign in under `local-worker-...` names, which Flow refuses
+by themselves. At the gate and at GitHub PR Open, the caller needs the role that
+approving the gate needs.
 With `allow_non_approver_close: true` in a gate step's `approval` (off by default),
 callers without that role may close items from that gate too, with
 `work_item:transition` and a reason, but only into a terminal step: for example

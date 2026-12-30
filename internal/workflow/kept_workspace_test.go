@@ -3,6 +3,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -210,5 +211,53 @@ func TestKeptWorkspace_ReapedWithLimitReached(t *testing.T) {
 	}
 	if d := f.deathPayload(t, domain.AuditEventWorkerReaped); d.ExhaustedCandidate != "claude-a:opus" {
 		t.Errorf("worker_reaped = %+v", d)
+	}
+}
+
+// Closing an item in progress removes its worker, or the start that waits for it,
+// with the workspace that was kept.
+func TestCloseInProgress_RemovesWorker(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		prepare func(*testing.T, *routingFixture)
+		removed []string
+	}{
+		"running": {func(t *testing.T, f *routingFixture) {
+			f.startWith(t, "wi_a", "", `{"combine_repo":"flow"}`)
+			f.l.teardowns = nil
+		}, []string{"wi_a@http://n1"}},
+		"waiting with a kept workspace": {func(t *testing.T, f *routingFixture) {
+			outOfQuota(t, f, &domain.WorkerCapacityError{Nodes: []string{"http://n1"}, Err: domain.ErrWorkerCapacity})
+		}, []string{"keep:wi_a@http://n1", "wi_a@http://n1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRoutingFixture(t, `{"worker_identity":"flow-worker"}`)
+			tc.prepare(t, f)
+			before := len(f.l.teardowns)
+			req := leadClose()
+			req.WorkItemID, req.TransitionID, req.Reason = "wi_a", "trn_df_progress_close", ""
+			if _, err := f.svc.TransitionItem(ctx, req); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("without a reason: err = %v", err)
+			}
+			if len(f.l.teardowns) != before {
+				t.Fatalf("the refused close removed %v", f.l.teardowns[before:])
+			}
+			req.Reason = "Superseded"
+			w, err := f.svc.TransitionItem(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.svc.WaitWorkers()
+			if w.CurrentStepID != "stp_df_done" {
+				t.Errorf("step = %s", w.CurrentStepID)
+			}
+			wantIDs(t, "removals", f.l.teardowns, tc.removed...)
+			if q, err := f.store.GetQueuedSpawn(ctx, "wi_a"); !errors.Is(err, domain.ErrNotFound) {
+				t.Errorf("still queued: %+v, %v", q, err)
+			}
+			if rec := f.teardownOf("wi_a"); rec != nil {
+				t.Errorf("teardown left: %+v", rec)
+			}
+		})
 	}
 }

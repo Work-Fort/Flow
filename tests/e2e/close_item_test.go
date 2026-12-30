@@ -152,6 +152,13 @@ func TestCloseWithoutPublishing(t *testing.T) {
 	must("items", "transition", id, "--transition", "trn_df_triage_close", "--reason", "Superseded")
 	assertDone(id, "trn_df_triage_close")
 
+	// In progress, without any commits on the branch.
+	id = itemAfter("trn_df_start")
+	must("items", "update", id, "--fields-patch", `{"combine_branch":"feat/none"}`)
+	refused("requires a reason", "items", "transition", id, "--transition", "trn_df_progress_close")
+	must("items", "transition", id, "--transition", "trn_df_progress_close", "--reason", "Superseded")
+	assertDone(id, "trn_df_progress_close")
+
 	// Local review, with REST. The worker cannot pass as the lead.
 	id = itemAfter("trn_df_start", "trn_df_review")
 	body := map[string]any{"transition_id": "trn_df_review_close", "reason": "Superseded"}

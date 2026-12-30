@@ -102,7 +102,7 @@ func (s *Service) lostStarts(ctx context.Context, inst *domain.WorkflowInstance,
 	if err != nil {
 		return nil, err
 	}
-	items = slices.DeleteFunc(items, func(w *domain.WorkItem) bool { return len(g.Blockers[w.ID]) == 0 })
+	items = slices.DeleteFunc(items, func(w *domain.WorkItem) bool { return len(g.Blockers[w.ID]) == 0 || needsNoWorker(w) })
 	if len(items) == 0 {
 		return nil, nil
 	}
