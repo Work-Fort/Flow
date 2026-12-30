@@ -137,6 +137,9 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 	if item.CurrentStepID != u.item.CurrentStepID || waitingOnHuman(item) {
 		return false // someone moved it meanwhile, or a person has to act first
 	}
+	if s.withoutWorker(ctx, item.ID) {
+		return false
+	}
 	payload := map[string]any{"work_item_id": item.ID, "reason": unblockedReason, "blockers": u.blockers}
 	if u.sweep {
 		payload["sweep"] = true
@@ -164,7 +167,7 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 		return false // with auto_start true, autoStartCheck starts it when it is its turn
 	}
 	tr := startTransition(tmpl, first, autoStartWorkerSteps(u.cfg))
-	if tr == nil {
+	if tr == nil || s.fromPeer(ctx, item.ID) {
 		return false
 	}
 	ready, err := s.readyItems(ctx, tmpl, u.inst)

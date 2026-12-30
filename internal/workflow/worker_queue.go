@@ -700,6 +700,12 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn,
 	}
 	if err == nil && ok {
 		_, ok = workerStepKeys(tmpl, cfg)[item.CurrentStepID]
+		peer, perr := s.peerBinding(ctx, item.ID)
+		if perr != nil {
+			log.Warn("queued worker start: peer revision lookup", "work_item", q.WorkItemID, "err", perr)
+			return spawnDropped // still stored; tried again on the next pass
+		}
+		ok = ok && peer == nil
 	}
 	if err != nil || !ok {
 		log.Info("queued worker start dropped; the item no longer needs a worker", "work_item", q.WorkItemID)

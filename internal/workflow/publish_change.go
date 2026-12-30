@@ -77,8 +77,14 @@ func (s *Service) publishReviewed(ctx context.Context, inst *domain.WorkflowInst
 	if repo == "" || branch == "" {
 		return fmt.Errorf("publish: missing repo (%q) or branch (%q)", repo, branch)
 	}
+	if err := ov.peer.checkBranch(repo, branch); err != nil {
+		return err
+	}
 	head, err := s.reviewedCommit(ctx, inst, cfg, item, repo, branch)
 	if err != nil {
+		return err
+	}
+	if err := ov.peer.checkHead(head); err != nil {
 		return err
 	}
 	target := branch // of the push

@@ -43,12 +43,20 @@ type Service struct {
 	actions domain.WorkflowActions
 	teams   domain.TeamDirectory
 	kick    chan struct{}
+	check   func(ctx context.Context, workItemID string) error
 }
 
 // New returns a Service. Without actions nothing can be published and
 // revocations stay pending. teams may be nil.
 func New(store domain.Store, actions domain.WorkflowActions, teams domain.TeamDirectory) *Service {
 	return &Service{store: store, actions: actions, teams: teams, kick: make(chan struct{}, 1)}
+}
+
+// WithCheck sets what can still stop a publication before anything of it goes
+// out, also when it is retried later. Returns s for chaining.
+func (s *Service) WithCheck(check func(ctx context.Context, workItemID string) error) *Service {
+	s.check = check
+	return s
 }
 
 // Change is what somebody reviewed and wants to publish.
@@ -222,6 +230,9 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 		return p, nil
 	}
 	if p.PublishedSHA != p.Approval.HeadSHA {
+		if err := s.checkItem(ctx, workItemID); err != nil {
+			return nil, err
+		}
 		if p, err = s.run(ctx, p, domain.PublicationPush); err != nil {
 			return nil, err
 		}
@@ -229,7 +240,17 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 	if a := p.ApprovalOrEmpty(); p.PublishedSHA == "" || p.PublishedSHA != a.HeadSHA || p.PRNumber != nil || a.CreateDefaultBranch {
 		return p, nil
 	}
+	if err := s.checkItem(ctx, workItemID); err != nil {
+		return nil, err
+	}
 	return s.run(ctx, p, domain.PublicationPullRequest)
+}
+
+func (s *Service) checkItem(ctx context.Context, workItemID string) error {
+	if s.check == nil {
+		return nil
+	}
+	return s.check(ctx, workItemID)
 }
 
 // actionID names one operation of one approval, the same for every try.

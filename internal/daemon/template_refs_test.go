@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -25,10 +28,97 @@ import (
 	"github.com/Work-Fort/Flow/pkg/config"
 )
 
+// migratedSQLite is a migrated database file. Tests copy it, because running all
+// the migrations takes seconds with -race.
+var migratedSQLite = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "flow-daemon-test")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "flow.db")
+	s, err := sqlite.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(file)
+})
+
+// migratedPostgres is the name of a migrated database for tests to copy, "" until
+// one needs it. TestMain drops it.
+var migratedPostgres struct {
+	sync.Mutex
+	name string
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if name := migratedPostgres.name; name != "" {
+		admin, _, err := testPostgres()
+		if err == nil {
+			_, err = admin.Exec("DROP DATABASE " + name + " WITH (FORCE)")
+			admin.Close()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "drop the migrated database:", err)
+			code = max(code, 1)
+		}
+	}
+	os.Exit(code)
+}
+
+// testPostgres connects to FLOW_DB. dsn gives the DSN of another database there.
+func testPostgres() (admin *sql.DB, dsn func(name string) string, err error) {
+	u, err := url.Parse(os.Getenv("FLOW_DB"))
+	if err != nil || u.Host == "" {
+		return nil, nil, errors.New("FLOW_DB is not set to a Postgres URL; `mise run test` sets a default")
+	}
+	admin, err = sql.Open("pgx", u.String())
+	return admin, func(name string) string {
+		at := *u
+		at.Path = "/" + name
+		return at.String()
+	}, err
+}
+
+// copyMigratedPostgres creates the database name.
+func copyMigratedPostgres(admin *sql.DB, dsn func(string) string, name string) error {
+	migratedPostgres.Lock()
+	defer migratedPostgres.Unlock()
+	if migratedPostgres.name == "" {
+		from := "flow_daemon_" + strings.ToLower(rand.Text())
+		if _, err := admin.Exec("CREATE DATABASE " + from); err != nil {
+			return err
+		}
+		migratedPostgres.name = from
+		s, err := postgres.Open(dsn(from))
+		if err != nil {
+			return err
+		}
+		if err := s.Close(); err != nil { // nobody may be connected to it when it is copied
+			return err
+		}
+	}
+	_, err := admin.Exec("CREATE DATABASE " + name + " TEMPLATE " + migratedPostgres.name)
+	return err
+}
+
 // onBothStores runs a test on SQLite and on a Postgres database of its own.
 func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 	t.Run("sqlite", func(t *testing.T) {
-		s, err := sqlite.Open("")
+		migrated, err := migratedSQLite()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A file: a database in memory is gone once its connection is closed.
+		file := filepath.Join(t.TempDir(), "flow.db")
+		if err := os.WriteFile(file, migrated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := sqlite.Open(file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,18 +126,14 @@ func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 		test(t, s)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		u, err := url.Parse(os.Getenv("FLOW_DB"))
-		if err != nil || u.Host == "" {
-			t.Fatal("FLOW_DB is not set to a Postgres URL; `mise run test` sets a default")
-		}
-		admin, err := sql.Open("pgx", u.String())
+		admin, dsn, err := testPostgres()
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { admin.Close() })
 		// The Postgres store's own tests reset FLOW_DB while this runs.
 		name := "flow_daemon_" + strings.ToLower(rand.Text())
-		if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
+		if err := copyMigratedPostgres(admin, dsn, name); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
@@ -55,8 +141,7 @@ func onBothStores(t *testing.T, test func(*testing.T, domain.Store)) {
 				t.Error(err)
 			}
 		})
-		u.Path = "/" + name
-		s, err := postgres.Open(u.String())
+		s, err := postgres.Open(dsn(name))
 		if err != nil {
 			t.Fatal(err)
 		}

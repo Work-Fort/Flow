@@ -65,6 +65,8 @@ var KnownCapabilities = map[string]struct{}{
 	CapUsageRead: {},
 	// Verifying the leases of worker attempts, for Hive (global).
 	CapWorkerLeaseRead: {},
+	// Handing issues and fix offers to an instance, for other forts.
+	CapPeerIntake: {},
 	// Agent providers and network settings of local mode (global: they belong
 	// to no project).
 	CapProviderRead:   {},
@@ -170,6 +172,11 @@ const CapUsageRead = "usage:read"
 // doesn't.
 const CapWorkerLeaseRead = "worker_lease:read"
 
+// CapPeerIntake lets another fort submit intakes to an instance that lists it as a
+// peer, and read their receipts (/v1/instances/{id}/peer-intake), and nothing
+// else. Only a rule that names it gives it: "*" doesn't.
+const CapPeerIntake = "peer:intake"
+
 // CapRuntimeAgentsWrite allows starting and stopping persistent agents' containers
 // (POST /v1/runtime/agents/{id}/start and /stop, local mode only).
 const CapRuntimeAgentsWrite = "runtime:agents:write"
@@ -207,7 +214,7 @@ func delegatesHolds(capability string) bool {
 // neither "*" nor being a bootstrap admin does.
 func mustBeNamed(capability string) bool {
 	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
-		capability == CapWorkerLeaseRead || delegatesHolds(capability)
+		capability == CapWorkerLeaseRead || capability == CapPeerIntake || delegatesHolds(capability)
 }
 
 // AgentTargetPrefix starts the project value of a rule for one persistent

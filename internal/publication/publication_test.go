@@ -359,6 +359,34 @@ func TestConsentRevokedBeforePR(t *testing.T) {
 	}
 }
 
+// The check runs before the push and again before the pull request.
+func TestCheckStopsPublication(t *testing.T) {
+	e := newEnv(t, byLead, upstream, true)
+	refused := errors.New("not this revision")
+	var answer error
+	e.svc.WithCheck(func(_ context.Context, id string) error {
+		if id != "wi-1" {
+			t.Errorf("checked %s", id)
+		}
+		return answer
+	})
+	_, err := e.svc.Approve(t.Context(), lead, change)
+	e.must(err)
+	answer = refused
+	if _, err := e.svc.Publish(t.Context(), "wi-1"); !errors.Is(err, refused) || len(e.c.pushes) != 0 {
+		t.Fatalf("%v, %d pushes", err, len(e.c.pushes))
+	}
+	answer = nil
+	e.c.onPush = func() error { answer = refused; return nil }
+	if _, err := e.svc.Publish(t.Context(), "wi-1"); !errors.Is(err, refused) || len(e.c.pushes) != 1 || len(e.c.prs) != 0 {
+		t.Fatalf("%v, %d pushes, %d pull requests", err, len(e.c.pushes), len(e.c.prs))
+	}
+	answer = nil
+	if p, err := e.svc.Publish(t.Context(), "wi-1"); err != nil || p.State != prOpen {
+		t.Fatalf("%v, %v", p, err)
+	}
+}
+
 // Vectors publication-target-drift and approval-stale-head.
 func TestCombineRefuses(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)

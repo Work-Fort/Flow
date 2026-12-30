@@ -67,12 +67,12 @@ func TestSharedCapabilitiesDescribeEveryKnownCapability(t *testing.T) {
 	slices.Sort(privileged)
 	if want := []string{
 		"agent:schedule", CapAgentWake, CapAgentControlDelegate, CapAgentControlDelegateHold, CapAgentControlDelegateRelease, "audit:read", "bot:manage",
-		CapCeremonyDeliver, CapCeremonyLink, CapCeremonyRead, CapCeremonyRequest, "forge:merge", CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
+		CapCeremonyDeliver, CapCeremonyLink, CapCeremonyRead, CapCeremonyRequest, "forge:merge", CapPeerIntake, CapPolicyOperate, CapPolicyRead, CapPolicySuperAdmin, CapProviderManage,
 		CapProvisioningDelegate, CapRuntimeAgentsWrite, CapScheduleWrite, CapUsageRead, CapWebhookReceiveCombine, CapWebhookReceiveSharkfin, CapWorkerLeaseRead, CapWorkerTraceRead,
 	}; !slices.Equal(privileged, want) {
 		t.Errorf("privileged = %q, want %q", privileged, want)
 	}
-	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemCreate, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink}; !slices.Equal(byInstance, want) {
+	if want := []string{CapInstanceRead, CapWorkItemRead, CapWorkItemCreate, CapWorkItemWrite, CapWorkItemTransition, CapCeremonyLink, CapPeerIntake}; !slices.Equal(byInstance, want) {
 		t.Errorf("by instance = %q, want %q", byInstance, want)
 	}
 	slices.Sort(global)

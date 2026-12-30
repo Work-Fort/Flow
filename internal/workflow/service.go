@@ -58,6 +58,9 @@ type Service struct {
 	modelIssues modelIssueState
 	// teamDirectory: see WithTeamDirectory.
 	teamDirectory domain.TeamDirectory
+	// fortID and peerRevisions: see WithPeerIntake.
+	fortID        string
+	peerRevisions domain.PeerRevisions
 	// agentMemory: see WithAgentMemory.
 	agentMemory domain.AgentMemorySource
 	// autoStart: see auto_start.go.

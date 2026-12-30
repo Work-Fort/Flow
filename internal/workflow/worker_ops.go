@@ -748,6 +748,11 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	if _, in := workerStepKeys(tmpl, cfg)[item.CurrentStepID]; !in {
 		return nil, fmt.Errorf("work item %s is not in a worker step: %w", item.ID, domain.ErrInvalidState)
 	}
+	if b, err := s.peerBinding(ctx, item.ID); err != nil {
+		return nil, err
+	} else if b != nil {
+		return nil, fmt.Errorf("%s is for one exact revision of another fort and never has a worker: %w", item.ID, domain.ErrInvalidState)
+	}
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
 		return nil, fmt.Errorf("worker of %s: %s; release the hold first: %w", item.ID, held.Error(), domain.ErrInvalidState)
 	}

@@ -33,7 +33,8 @@ const AuditEventGateSubjectFrozen AuditEventType = "gate_subject_frozen"
 // action, saved when an item enters the gate. String values may hold
 // {{item.id}}, {{item.instance_id}} and {{field.NAME}}. A config has either
 // Params, which a resolver of Kind turns into the action (and checks), or Ref
-// and Details, which are the action as they are.
+// and Details, which are the action as they are. For GateKindPeerRevision it has
+// none of them.
 type GateSubjectConfig struct {
 	// Kind is an open lowercase name of the action.
 	Kind    string              `json:"kind"`
@@ -62,6 +63,12 @@ func (c *GateSubjectConfig) Validate() error {
 	}
 	if !gateSubjectKind.MatchString(c.Kind) {
 		return fmt.Errorf("%w: approval subject: kind %q must be lowercase letters, digits, '.', '_' or '-'", ErrValidation, c.Kind)
+	}
+	if c.Kind == GateKindPeerRevision {
+		if len(c.Params) > 0 || c.Ref != "" || len(c.Details) > 0 {
+			return fmt.Errorf("%w: approval subject: %s takes only the kind; Flow knows the revision", ErrValidation, c.Kind)
+		}
+		return nil
 	}
 	if (len(c.Params) > 0) == (c.Ref != "") {
 		return fmt.Errorf("%w: approval subject: give either params or ref", ErrValidation)

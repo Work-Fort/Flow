@@ -121,5 +121,9 @@ func parseAuthScheme(h string) (scheme, token string, ok bool) {
 func writeAuthError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	body := map[string]string{"error": msg}
+	if status == http.StatusUnauthorized {
+		body["code"] = "unauthenticated"
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
