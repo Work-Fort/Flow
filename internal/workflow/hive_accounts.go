@@ -298,8 +298,20 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 		s.grantLease(ctx, spec, attempt, at)
 		s.recordStartingAttempt(ctx, spec.WorkItemID, attempt)
 	}
-	spec, trace := s.beginTrace(ctx, spec)
+	trace := s.beginTrace(ctx, spec)
 	h, used, err := s.launchTraced(ctx, spec, trace)
+	if trace != nil && errors.Is(err, domain.ErrSecretFilesRefused) {
+		// A trace never costs a start: the worker does without.
+		log.Warn("the runtime can't deliver the worker's trace capability; no trace is captured", "work_item", spec.WorkItemID, "err", err)
+		s.settleTrace(ctx, trace, used, err)
+		var first *domain.WorkerSpawnError
+		errors.As(err, &first)
+		trace = nil
+		h, used, err = s.launchTraced(ctx, spec, nil)
+		if first != nil {
+			h, err = withRolledBack(first.Clones, h, err)
+		}
+	}
 	// A choice was built from the instance as it was read later.
 	used.RunID, used.ProjectID, used.TeamID = spec.RunID, spec.ProjectID, spec.TeamID
 	if !started {
@@ -308,8 +320,22 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 	if err != nil && started {
 		_ = s.endLeases(ctx, spec.WorkItemID)
 	}
-	s.settleTrace(ctx, trace, used, err)
+	used = s.settleTrace(ctx, trace, used, err)
 	return h, used, err
+}
+
+// withRolledBack adds the secrets clones of an earlier try of the same start to
+// its outcome.
+func withRolledBack(clones []domain.SecretsClone, h domain.WorkerHandle, err error) (domain.WorkerHandle, error) {
+	if err == nil {
+		h.RolledBackClones = slices.Concat(clones, h.RolledBackClones)
+		return h, nil
+	}
+	var last *domain.WorkerSpawnError
+	if errors.As(err, &last) {
+		clones = slices.Concat(clones, last.Clones)
+	}
+	return h, &domain.WorkerSpawnError{Clones: clones, Err: err}
 }
 
 // launchTraced starts the worker. Every spec it starts goes through trace, so

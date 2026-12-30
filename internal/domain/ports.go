@@ -578,7 +578,10 @@ type WorkerSpec struct {
 	// TraceAttemptID is the worker trace attempt of this spawn (empty: none).
 	// Flow sets it; it is never part of the env a config supplies.
 	TraceAttemptID string
-	InstanceID     string
+	// SecretFiles are files for this one run. Only a SecretFileLauncher supports
+	// them. They are never stored, audited or logged.
+	SecretFiles []SecretFile
+	InstanceID  string
 	// ProjectID is the project the worker is for.
 	ProjectID string
 	// TeamID is the team the worker is for: Hive's ID once it is launched, if

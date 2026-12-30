@@ -3,6 +3,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ const traceImage = "localhost/worker@sha256:111111111111111111111111111111111111
 func tracePolicy(enabled bool, images ...string) *domain.WorkerTracePolicy {
 	p := &domain.WorkerTracePolicy{InstanceID: "ins_wk", Enabled: enabled, Repo: "flow", WorkItemID: "wi_wk"}
 	for _, i := range images {
-		p.Images = append(p.Images, domain.TraceImage{Image: i})
+		p.Images = append(p.Images, domain.TraceImage{Image: i, Kernel: "k1", LaunchPolicy: "lp1"})
 	}
 	return p
 }
@@ -67,13 +68,16 @@ func TestWorkerTrace_OffLeavesDispatchUnchanged(t *testing.T) {
 	}
 	for name, policy := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := traceFixture(t, `{"image":"`+traceImage+`","env":{"`+EnvWorkerTrace+`":"{\"enabled\":true}"}}`, policy)
+			f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k1","launch_policy":"lp1","env":{"`+EnvWorkerTrace+`":"{\"enabled\":true}"}}`, policy)
 			f.transition(t, "trn_df_start")
 			if len(f.launcher.spawns) != 1 {
 				t.Fatalf("spawns = %d", len(f.launcher.spawns))
 			}
 			if _, ok := f.launcher.spawns[0].Env[EnvWorkerTrace]; ok {
 				t.Fatalf("env has %s: %v", EnvWorkerTrace, f.launcher.spawns[0].Env)
+			}
+			if n := len(f.launcher.spawns[0].SecretFiles); n != 0 {
+				t.Fatalf("secret files = %d", n)
 			}
 			if _, err := f.store.LatestWorkerTraceAttempt(context.Background(), "wi_wk"); !errors.Is(err, domain.ErrNotFound) {
 				t.Fatalf("attempt stored: %v", err)
@@ -90,14 +94,15 @@ func TestWorkerTrace_OffLeavesDispatchUnchanged(t *testing.T) {
 
 func TestWorkerTrace_OnSetsConfigPerSpawnAndClosesAtTeardown(t *testing.T) {
 	ctx := context.Background()
-	f := traceFixture(t, `{"image":"`+traceImage+`"}`, tracePolicy(true, traceImage))
+	f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k1","launch_policy":"lp1"}`, tracePolicy(true, traceImage))
 	f.transition(t, "trn_df_start")
 	cfg := traceEnv(t, f.launcher.spawns[0])
 	if cfg == nil || !cfg.Enabled || cfg.AttemptId == "" || cfg.MaxBytes != domain.TraceMaxAttemptBytes {
 		t.Fatalf("config = %+v", cfg)
 	}
 	att, err := f.store.LiveWorkerTraceAttempt(ctx, "wi_wk")
-	if err != nil || att.AttemptID != cfg.AttemptId || att.Isolation != domain.TraceIsolationVerified || att.CapabilityHash != "" {
+	if err != nil || att.AttemptID != cfg.AttemptId || att.Isolation != domain.TraceIsolationVerified ||
+		att.CapabilityHash != TraceCapabilityHash(spawnCapability(t, f, 0)) {
 		t.Fatalf("attempt = %+v, %v", att, err)
 	}
 	var spawnedAudit string
@@ -126,7 +131,7 @@ func TestWorkerTrace_OnSetsConfigPerSpawnAndClosesAtTeardown(t *testing.T) {
 }
 
 func TestWorkerTrace_FailedSpawnClosesAttempt(t *testing.T) {
-	f := traceFixture(t, `{"image":"`+traceImage+`"}`, tracePolicy(true, traceImage))
+	f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k1","launch_policy":"lp1"}`, tracePolicy(true, traceImage))
 	f.launcher.spawnErr = errors.New("boom")
 	f.transition(t, "trn_df_start")
 	if _, err := f.store.LiveWorkerTraceAttempt(context.Background(), "wi_wk"); !errors.Is(err, domain.ErrNotFound) {
@@ -134,35 +139,152 @@ func TestWorkerTrace_FailedSpawnClosesAttempt(t *testing.T) {
 	}
 }
 
-func TestWorkerTrace_KernelPair(t *testing.T) {
-	p := tracePolicy(true)
-	p.Images = []domain.TraceImage{{Image: traceImage, Kernel: "k-canary"}}
-	f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k-other"}`, p)
-	f.transition(t, "trn_df_start")
-	if traceEnv(t, f.launcher.spawns[0]) != nil {
-		t.Fatal("a kernel that is not paired with the image got a config")
-	}
-	f2 := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k-canary"}`, p)
-	f2.transition(t, "trn_df_start")
-	if traceEnv(t, f2.launcher.spawns[0]) == nil {
-		t.Fatal("the paired kernel got no config")
+// Only the exact combination that passed the canary is traced.
+func TestWorkerTrace_AllowlistNeedsImageKernelAndLaunchPolicy(t *testing.T) {
+	entry := domain.TraceImage{Image: traceImage, Kernel: "k1", LaunchPolicy: "lp1"}
+	for name, c := range map[string]struct {
+		cfg   string
+		entry domain.TraceImage
+		want  bool
+	}{
+		"exact":                         {`"kernel":"k1","launch_policy":"lp1"`, entry, true},
+		"other kernel":                  {`"kernel":"k2","launch_policy":"lp1"`, entry, false},
+		"other launch policy":           {`"kernel":"k1","launch_policy":"lp2"`, entry, false},
+		"instance names neither":        {`"network_id":""`, entry, false},
+		"entry without a launch policy": {`"kernel":"k1"`, domain.TraceImage{Image: traceImage, Kernel: "k1"}, false},
+		"entry with only an image":      {`"network_id":""`, domain.TraceImage{Image: traceImage}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := tracePolicy(true)
+			p.Images = []domain.TraceImage{c.entry}
+			f := traceFixture(t, `{"image":"`+traceImage+`",`+c.cfg+`}`, p)
+			f.transition(t, "trn_df_start")
+			spec := f.launcher.spawns[0]
+			if got := traceEnv(t, spec) != nil; got != c.want || (len(spec.SecretFiles) == 1) != c.want {
+				t.Fatalf("traced = %v with %d secret files, want %v", got, len(spec.SecretFiles), c.want)
+			}
+		})
 	}
 }
 
-// appendFixture is a traced item with an issued capability.
+// spawnCapability returns the capability that the nth spawn delivers, and checks
+// how it is delivered.
+func spawnCapability(t *testing.T, f *workerFixture, n int) string {
+	t.Helper()
+	files := f.launcher.spawns[n].SecretFiles
+	if len(files) != 1 {
+		t.Fatalf("spawn %d has %d secret files", n, len(files))
+	}
+	file := files[0]
+	if file.Name != "flow-trace-capability" || file.Mode != 0o400 || file.UID != 999 || file.GID != 999 {
+		t.Fatalf("spawn %d: %v", n, file)
+	}
+	if raw, err := base64.RawURLEncoding.DecodeString(string(file.Content)); err != nil || len(raw) != 32 {
+		t.Fatalf("spawn %d: capability of %d bytes, %v", n, len(raw), err)
+	}
+	return string(file.Content)
+}
+
+func TestWorkerTrace_EverySpawnGetsItsOwnCapability(t *testing.T) {
+	ctx := context.Background()
+	f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k1","launch_policy":"lp1","worker_identity":["flow-dev"]}`, tracePolicy(true, traceImage))
+	allowed := func(capability string) bool {
+		_, err := f.svc.AuthorizeTraceAppend(ctx, "wi_wk", capability, []string{"flow-dev"})
+		return err == nil
+	}
+	f.transition(t, "trn_df_start")
+	first := spawnCapability(t, f, 0)
+	if !allowed(first) {
+		t.Fatal("the worker's capability is refused")
+	}
+	// The hand-in ends the capability, even when the worker's drives can't be removed.
+	f.launcher.teardownErrs = []error{errors.New("stuck")}
+	f.transition(t, "trn_df_review")
+	if allowed(first) {
+		t.Fatal("the capability outlived the hand-in")
+	}
+	f.transition(t, "trn_df_gate")
+	f.reject(t)
+	second := spawnCapability(t, f, len(f.launcher.spawns)-1)
+	if second == first || allowed(first) || !allowed(second) {
+		t.Fatalf("after rework: same=%v, old allowed=%v, new allowed=%v", second == first, allowed(first), allowed(second))
+	}
+	// Only the launcher ever saw either.
+	evs, _ := f.store.ListAuditEventsByWorkflow(ctx, "ins_wk")
+	for _, e := range evs {
+		if strings.Contains(string(e.Payload), first) || strings.Contains(string(e.Payload), second) {
+			t.Fatalf("audit %s holds a capability", e.Type)
+		}
+	}
+	for _, spec := range f.launcher.spawns {
+		for k, v := range spec.Env {
+			if strings.Contains(v, first) || strings.Contains(v, second) {
+				t.Fatalf("env %s holds a capability", k)
+			}
+		}
+	}
+}
+
+// A start that finds the worker running leaves its attempt and capability alone.
+func TestWorkerTrace_RunningWorkerKeepsItsCapability(t *testing.T) {
+	ctx := context.Background()
+	f, att, capability := appendFixture(t)
+	f.launcher.running = true
+	_, used, err := f.svc.launchWorker(ctx, f.launcher.spawns[0], "")
+	if err != nil || used.TraceAttemptID != "" || used.SecretFiles != nil {
+		t.Fatalf("attempt %q, secret files %v, %v", used.TraceAttemptID, used.SecretFiles, err)
+	}
+	if got, err := f.svc.AuthorizeTraceAppend(ctx, "wi_wk", capability, []string{"flow-dev"}); err != nil || got.AttemptID != att.AttemptID {
+		t.Fatalf("the running worker's capability: %v", err)
+	}
+}
+
+// A runtime that can't deliver the capability starts the worker without a trace.
+func TestWorkerTrace_UndeliverableCapabilityNeverCostsTheStart(t *testing.T) {
+	ctx := context.Background()
+	cfg := `{"image":"` + traceImage + `","kernel":"k1","launch_policy":"lp1"}`
+	for name, set := range map[string]func(*fakeLauncher){
+		"not supported": func(l *fakeLauncher) { l.noSecretFiles = true },
+		"refused":       func(l *fakeLauncher) { l.refuseSecretFiles = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := traceFixture(t, cfg, tracePolicy(true, traceImage))
+			set(f.launcher)
+			f.transition(t, "trn_df_start")
+			last := f.launcher.spawns[len(f.launcher.spawns)-1]
+			if traceEnv(t, last) != nil || len(last.SecretFiles) != 0 || last.TraceAttemptID != "" {
+				t.Fatalf("the worker still has a trace: %+v", last.Env)
+			}
+			if _, err := f.store.LiveWorkerTraceAttempt(ctx, "wi_wk"); !errors.Is(err, domain.ErrNotFound) {
+				t.Fatalf("an attempt is open: %v", err)
+			}
+			evs, _ := f.store.ListAuditEventsByWorkflow(ctx, "ins_wk")
+			spawned := ""
+			for _, e := range evs {
+				if e.Type == domain.AuditEventWorkerSpawned {
+					spawned = string(e.Payload)
+				}
+			}
+			if spawned == "" || strings.Contains(spawned, "trace_attempt_id") {
+				t.Fatalf("spawn audit = %q", spawned)
+			}
+			if f.launcher.refuseSecretFiles && !strings.Contains(spawned, `"first"`) {
+				t.Fatalf("the refused try's secrets clone is not audited: %s", spawned)
+			}
+		})
+	}
+}
+
+// appendFixture is a traced item with a started worker, and its capability.
 func appendFixture(t *testing.T) (*workerFixture, *domain.WorkerTraceAttempt, string) {
 	t.Helper()
-	f := traceFixture(t, `{"image":"`+traceImage+`","worker_identity":["flow-dev"]}`, tracePolicy(true, traceImage))
+	f := traceFixture(t, `{"image":"`+traceImage+`","kernel":"k1","launch_policy":"lp1","worker_identity":["flow-dev"]}`, tracePolicy(true, traceImage))
 	f.transition(t, "trn_df_start")
 	att, err := f.store.LiveWorkerTraceAttempt(context.Background(), "wi_wk")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const capability = "capability-for-tests"
-	if err := f.store.SetWorkerTraceCapability(context.Background(), att.AttemptID, TraceCapabilityHash(capability)); err != nil {
-		t.Fatal(err)
-	}
-	return f, att, capability
+	return f, att, spawnCapability(t, f, 0)
 }
 
 func evStart(attempt string, seq int64, task string) *adjutantv1.WorkerTraceEvent {

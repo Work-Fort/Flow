@@ -24,6 +24,10 @@ type fakeLauncher struct {
 	place     domain.WorkerPlacement // of the workers it starts
 	// teardownErrs are returned by successive teardowns, then nil.
 	teardownErrs []error
+	// noSecretFiles: the runtime can't deliver secret files. refuseSecretFiles:
+	// it refuses the starts that have some, after BeforeStart. running: it finds
+	// the worker running already.
+	noSecretFiles, refuseSecretFiles, running bool
 }
 
 func (f *fakeLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerHandle, error) {
@@ -33,9 +37,16 @@ func (f *fakeLauncher) SpawnWorker(ctx context.Context, spec domain.WorkerSpec) 
 	if f.spawnErr != nil {
 		return domain.WorkerHandle{}, f.spawnErr
 	}
-	spec.WillStart(ctx, f.place)
+	if !f.running {
+		spec.WillStart(ctx, f.place)
+	}
+	if f.refuseSecretFiles && len(spec.SecretFiles) > 0 {
+		return domain.WorkerHandle{}, &domain.WorkerSpawnError{Clones: []domain.SecretsClone{{Drive: "first"}}, Err: domain.ErrSecretFilesRefused}
+	}
 	return domain.WorkerHandle{VMName: "worker-" + spec.WorkItemID, VMID: "vm-1", Node: "http://n1"}, nil
 }
+
+func (f *fakeLauncher) DeliversSecretFiles() bool { return !f.noSecretFiles }
 
 func (f *fakeLauncher) TeardownWorker(_ context.Context, itemID, node string) error {
 	f.mu.Lock()

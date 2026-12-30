@@ -463,17 +463,22 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 		// Labels go on the VM's webhook events, so that they pass the label
 		// filter of Flow's subscription.
 		Labels map[string]string `json:"labels"`
+		// SecretFiles are for the VM's first run only: secret_files_on_restart
+		// stays at its default, drop.
+		SecretFiles []secretFileBody `json:"secret_files,omitempty"`
 		domain.WorkerRoot
 		domain.WorkerSizing
 	}{
 		Name: vmName, Image: image, Env: spec.Env, Shares: spec.Shares, NetworkID: spec.NetworkID, WorkerRoot: spec.WorkerRoot, WorkerSizing: spec.WorkerSizing,
-		Labels: map[string]string{domain.NexusLabelItem: spec.WorkItemID, domain.NexusLabelInstance: spec.InstanceID},
+		Labels:      map[string]string{domain.NexusLabelItem: spec.WorkItemID, domain.NexusLabelInstance: spec.InstanceID},
+		SecretFiles: secretFileBodies(spec.SecretFiles),
 	}
 	if len(spec.RemoteDevices) > 0 {
 		createBody.RemoteDevices, createBody.Principal = spec.RemoteDevices, spec.Principal
 	}
 	var vm nexusv1.Vm
 	if err := d.postJSONOn(ctx, node, "/v1/vms", createBody, &vm); err != nil {
+		err = secretFilesError(err, spec.SecretFiles)
 		if len(spec.RemoteDevices) > 0 {
 			err = RemoteDeviceError(err)
 		}
@@ -498,6 +503,7 @@ func (d *Driver) spawnOn(ctx context.Context, node string, spec domain.WorkerSpe
 	d.markIsolatedTranscripts(ctx, node, spec, &vm, kept)
 	spec.WillStart(ctx, domain.WorkerPlacement{NodeURL: node, NodeID: cmp.Or(sec.GetNodeId(), vm.GetNodeId()), SecretsDriveID: sec.GetId()})
 	if err := d.postJSONOn(ctx, node, "/v1/vms/"+vm.GetId()+"/start", nil, nil); err != nil {
+		err = secretFilesError(err, spec.SecretFiles)
 		var te transportError
 		if errors.As(err, &te) {
 			// It may have started. Unless the VM can be removed, that stays open.

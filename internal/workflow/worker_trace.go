@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -80,20 +81,43 @@ func TraceCapabilityHash(capability string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// traceLaunch is the trace capture of one worker start.
-type traceLaunch struct {
-	attempt *domain.WorkerTraceAttempt
-	policy  *domain.WorkerTracePolicy
-	kernel  string
+// Where a traced worker finds its append capability: Nexus puts it at
+// /run/nexus/secrets/<name>. Only Adjutant's runner user may read it; the
+// worker's tools run as another user.
+const (
+	traceCapabilityFile = "flow-trace-capability"
+	traceCapabilityMode = 0o400
+	traceRunnerID       = 999 // uid and gid
+)
+
+// newTraceCapability returns a new append capability: 32 random bytes, encoded
+// so that they fit in a header.
+func newTraceCapability() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// apply returns spec with the trace config when its image is allowlisted, and
-// without it otherwise. The env is copied, never changed in place.
+// traceLaunch is the trace capture of one worker start. The attempt is stored
+// only when a worker with the capability is about to start (see open), so a
+// start that finds a worker running already leaves that worker's attempt alone.
+type traceLaunch struct {
+	attempt              *domain.WorkerTraceAttempt
+	policy               *domain.WorkerTracePolicy
+	kernel, launchPolicy string
+	capability           domain.SecretFile
+	opened               bool
+	open                 func(context.Context, *domain.WorkerTraceAttempt)
+}
+
+// apply returns spec with the trace config and the append capability when its
+// combination is allowlisted, and without them otherwise. The env is copied,
+// never changed in place.
 func (t *traceLaunch) apply(spec domain.WorkerSpec) domain.WorkerSpec {
 	env := maps.Clone(spec.Env)
 	delete(env, EnvWorkerTrace)
-	spec.Env, spec.TraceAttemptID = env, ""
-	if t == nil || !t.policy.Allows(spec.Image, t.kernel) {
+	spec.Env, spec.TraceAttemptID, spec.SecretFiles = env, "", nil
+	if t == nil || !t.policy.Allows(spec.Image, t.kernel, t.launchPolicy) {
 		return spec
 	}
 	cfg, err := wire.Marshal(&adjutantv1.WorkerTraceConfig{Enabled: true, AttemptId: t.attempt.AttemptID, MaxBytes: t.attempt.MaxBytes})
@@ -106,33 +130,39 @@ func (t *traceLaunch) apply(spec domain.WorkerSpec) domain.WorkerSpec {
 	}
 	env[EnvWorkerTrace] = string(cfg)
 	spec.TraceAttemptID = t.attempt.AttemptID
+	spec.SecretFiles = []domain.SecretFile{t.capability}
+	next := spec.BeforeStart
+	spec.BeforeStart = func(ctx context.Context, at domain.WorkerPlacement) {
+		if !t.opened { // a start that moves to another node calls this again
+			t.opened = true
+			t.open(ctx, t.attempt)
+		}
+		if next != nil {
+			next(ctx, at)
+		}
+	}
 	return spec
 }
 
-// beginTrace opens the trace attempt of a start, if the policy covers the item.
-// It returns nil, and the spec stripped of any trace config, otherwise.
-func (s *Service) beginTrace(ctx context.Context, spec domain.WorkerSpec) (domain.WorkerSpec, *traceLaunch) {
-	spec = (*traceLaunch)(nil).apply(spec)
+// beginTrace prepares the trace attempt of a start, with a new capability, if
+// the policy covers the item. It returns nil otherwise.
+func (s *Service) beginTrace(ctx context.Context, spec domain.WorkerSpec) *traceLaunch {
+	if l, ok := s.workers.launcher.(domain.SecretFileLauncher); !ok || !l.DeliversSecretFiles() {
+		return nil // the capability could not reach the worker
+	}
 	pol, err := s.store.GetWorkerTracePolicy(ctx, spec.InstanceID)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNotFound) {
 			log.Warn("worker trace policy not read; no trace is captured", "work_item", spec.WorkItemID, "err", err)
 		}
-		return spec, nil
+		return nil
 	}
 	if !pol.Enabled || pol.WorkItemID != spec.WorkItemID || len(pol.Images) == 0 {
-		return spec, nil
+		return nil
 	}
 	item, inst, _, cfg, ok, err := s.itemWorkerContext(ctx, spec.WorkItemID)
 	if err != nil || !ok || pol.Repo == "" || pol.Repo != workerRepo(cfg, inst, item) {
-		return spec, nil
-	}
-	t := &traceLaunch{policy: pol, kernel: cfg.Kernel}
-	// With Hive accounts the image is chosen later, per candidate. Otherwise it
-	// is known now, and a spawn that is not on the allowlist leaves no trace of
-	// the policy at all.
-	if !(spec.HiveAccounts && s.accountLauncher() != nil) && !pol.Allows(spec.Image, cfg.Kernel) {
-		return spec, nil
+		return nil
 	}
 	maxBytes := pol.MaxBytes
 	if maxBytes <= 0 || maxBytes > domain.TraceMaxAttemptBytes {
@@ -144,25 +174,42 @@ func (s *Service) beginTrace(ctx context.Context, spec domain.WorkerSpec) (domai
 		}
 		return v
 	}
-	t.attempt = &domain.WorkerTraceAttempt{
-		AttemptID: rand.Text(), WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID,
-		Isolation: domain.TraceIsolationVerified, MaxBytes: maxBytes,
-		RetentionDays:           days(pol.RetentionDays, domain.DefaultTraceRetentionDays),
-		IncompleteRetentionDays: days(pol.IncompleteRetentionDays, domain.DefaultTraceIncompleteRetentionDays),
+	capability := newTraceCapability()
+	return &traceLaunch{
+		policy: pol, kernel: cfg.Kernel, launchPolicy: cfg.LaunchPolicy, open: s.openTrace,
+		capability: domain.SecretFile{Name: traceCapabilityFile, Content: []byte(capability), Mode: traceCapabilityMode, UID: traceRunnerID, GID: traceRunnerID},
+		attempt: &domain.WorkerTraceAttempt{
+			AttemptID: rand.Text(), WorkItemID: spec.WorkItemID, InstanceID: spec.InstanceID,
+			CapabilityHash: TraceCapabilityHash(capability),
+			Isolation:      domain.TraceIsolationVerified, MaxBytes: maxBytes,
+			RetentionDays:           days(pol.RetentionDays, domain.DefaultTraceRetentionDays),
+			IncompleteRetentionDays: days(pol.IncompleteRetentionDays, domain.DefaultTraceIncompleteRetentionDays),
+		},
 	}
-	if err := s.store.CreateWorkerTraceAttempt(ctx, t.attempt); err != nil {
-		log.Warn("worker trace attempt not stored; no trace is captured", "work_item", spec.WorkItemID, "err", err)
-		return spec, nil
-	}
-	return t.apply(spec), t
 }
 
-// settleTrace ends the attempt of a start that did not give a traced worker.
-func (s *Service) settleTrace(ctx context.Context, t *traceLaunch, used domain.WorkerSpec, err error) {
-	if t == nil || (err == nil && used.TraceAttemptID == t.attempt.AttemptID) {
-		return
+// openTrace stores a new attempt, which closes the item's earlier one and so
+// revokes its capability. If it can't be stored, the worker's appends are refused.
+func (s *Service) openTrace(ctx context.Context, att *domain.WorkerTraceAttempt) {
+	if err := s.store.CreateWorkerTraceAttempt(ctx, att); err != nil {
+		log.Warn("worker trace attempt not stored; no trace is captured", "work_item", att.WorkItemID, "err", err)
+		s.closeTraces(ctx, att.WorkItemID)
 	}
-	s.closeTraces(ctx, t.attempt.WorkItemID)
+}
+
+// settleTrace ends the attempt of a start that did not give a traced worker. It
+// returns the spec that was used as the rest of Flow may see it: without the
+// capability, and without an attempt that no worker got.
+func (s *Service) settleTrace(ctx context.Context, t *traceLaunch, used domain.WorkerSpec, err error) domain.WorkerSpec {
+	used.SecretFiles = nil
+	if t == nil || !t.opened {
+		used.TraceAttemptID = ""
+		return used
+	}
+	if err != nil || used.TraceAttemptID != t.attempt.AttemptID {
+		s.closeTraces(ctx, t.attempt.WorkItemID)
+	}
+	return used
 }
 
 // closeTraces closes the open trace attempts of an item: nothing more can be
