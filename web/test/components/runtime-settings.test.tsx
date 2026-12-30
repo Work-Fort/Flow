@@ -87,6 +87,13 @@ describe('Runtime settings', () => {
     expect(section()!.textContent).not.toContain('Saved');
   });
 
+  it('says that quota-reset rules still run in dry run', async () => {
+    await open();
+    expect(row('auto_switch').querySelector('[data-void-type="caption"]')!.textContent).toBe(
+      'Switch worker accounts automatically when quotas drop. Dry run only reports switches, though quota-reset rules still run.',
+    );
+  });
+
   it('leaves out who changed them when Flow does not say', async () => {
     await open();
     expect(section()!.querySelector('[data-last-changed]')).toBeNull();

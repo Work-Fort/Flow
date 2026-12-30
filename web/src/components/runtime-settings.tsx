@@ -11,7 +11,7 @@ const SETTINGS: { key: RuntimeSetting; label: string; caption: string; options: 
   {
     key: 'auto_switch',
     label: 'Account auto-switch',
-    caption: 'Switch worker accounts automatically when quotas drop. Dry run logs decisions without switching.',
+    caption: 'Switch worker accounts automatically when quotas drop. Dry run only reports switches, though quota-reset rules still run.',
     options: [['off', 'Off'], ['dry-run', 'Dry run'], ['on', 'On']],
   },
   {
