@@ -54,7 +54,7 @@ func (s *storeWithSink) CreateFirstPolicyRevision(ctx context.Context, rev *doma
 	return err
 }
 
-// The changes of ceremonies and runtime settings are audited in their own transaction. Like an import,
+// The changes of ceremonies, setup grants and runtime settings are audited in their own transaction. Like an import,
 // they are already committed when the sink fails.
 
 func (s *storeWithSink) CreateCeremony(ctx context.Context, rec *domain.CeremonyRecord, check func(*domain.CeremonyFacts) error) error {
@@ -95,6 +95,38 @@ func (s *storeWithSink) ChangeNexusOrigins(ctx context.Context, decide func(doma
 		s.appendCommitted(ctx, event)
 	}
 	return st, event, err
+}
+
+func (s *storeWithSink) ChangeSetupGrantRules(ctx context.Context, in domain.SetupGrantRuleChange) (string, *domain.AuditEvent, error) {
+	response, event, err := s.Store.ChangeSetupGrantRules(ctx, in)
+	if err == nil && event != nil {
+		s.appendCommitted(ctx, event)
+	}
+	return response, event, err
+}
+
+func (s *storeWithSink) SuspendSetupGrantRule(ctx context.Context, in domain.SetupGrantSuspend) (bool, error) {
+	done, err := s.Store.SuspendSetupGrantRule(ctx, in)
+	if done {
+		s.appendCommitted(ctx, in.Audit)
+	}
+	return done, err
+}
+
+func (s *storeWithSink) IssueSetupGrant(ctx context.Context, in domain.SetupGrantIssue) (domain.SetupGrantState, bool, error) {
+	state, issued, err := s.Store.IssueSetupGrant(ctx, in)
+	if issued {
+		s.appendCommitted(ctx, in.Audit)
+	}
+	return state, issued, err
+}
+
+func (s *storeWithSink) RevokeSetupGrants(ctx context.Context, in domain.SetupGrantRevocation) ([]domain.SetupGrantKey, *domain.AuditEvent, error) {
+	revoked, event, err := s.Store.RevokeSetupGrants(ctx, in)
+	if err == nil && event != nil {
+		s.appendCommitted(ctx, event)
+	}
+	return revoked, event, err
 }
 
 func (s *storeWithSink) appendCommitted(ctx context.Context, e *domain.AuditEvent) {

@@ -17,6 +17,7 @@ import (
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
 	domain.RuntimeSettingsStore
+	domain.SetupGrantStore
 	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
