@@ -33,6 +33,7 @@ describe('Worker defaults and Nexus connections', () => {
     flow = { settings: { auto_switch: 'AUTO_SWITCH_MODE_OFF', ...settings }, revision: 7, extra };
     const calls = mockFetch((c) => {
       if (c.url === '/v1/me/preferences') return { body: { preferences: {} } };
+      if (c.url === '/v1/settings/nexus-origins') return { status: 403, body: { code: 'permission_denied' } };
       if (c.url !== RUNTIME) return { body: [] };
       const other = special?.(c);
       if (other) return other;

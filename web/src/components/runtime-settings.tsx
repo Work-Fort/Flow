@@ -29,7 +29,8 @@ const SETTINGS: { key: ToggleSetting; label: string; caption: string; options: [
   },
 ];
 
-function lastChanged(res: GetRuntimeSettingsResponse | undefined): string {
+/** When and by whom saved settings were changed; empty if neither is known. */
+export function lastChanged(res: Pick<GetRuntimeSettingsResponse, 'updatedAt' | 'updatedBy'> | undefined): string {
   const at = res?.updatedAt ? ` ${formatDateTime(timestampDate(res.updatedAt).toISOString())}` : '';
   const by = res?.updatedBy ? ` by ${res.updatedBy}` : '';
   return at || by ? `Last changed${at}${by}` : '';
