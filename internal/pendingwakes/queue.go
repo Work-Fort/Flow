@@ -24,6 +24,7 @@ import (
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/liveness"
 )
@@ -86,7 +87,7 @@ type Queue struct {
 	// during a call to the waker or the chat.
 	storeMu sync.Mutex
 
-	wg sync.WaitGroup
+	wg background.Group
 }
 
 var _ domain.AgentWaker = (*Queue)(nil)
@@ -527,16 +528,14 @@ func (q *Queue) Tick(ctx context.Context) {
 			}
 			l = nil // the notice is due: wait for the try
 		}
-		q.wg.Add(1)
-		go func() {
-			defer q.wg.Done()
+		q.wg.Go(func() {
 			if l == nil {
 				l = q.lockOf(w.AgentID)
 				l <- struct{}{}
 			}
 			defer func() { <-l }()
 			q.check(ctx, w.AgentID, !told)
-		}()
+		})
 	}
 }
 

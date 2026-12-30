@@ -13,12 +13,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/liveness"
 )
@@ -65,7 +65,7 @@ type ruleEngine struct {
 	delays []time.Duration
 	// create replaces the store's CreateWorkItem in tests.
 	create func(ctx context.Context, w *domain.WorkItem) error
-	wg     sync.WaitGroup
+	wg     background.Group
 }
 
 func (e *ruleEngine) delay(attempt int) time.Duration {
@@ -236,11 +236,7 @@ func (s *Service) fireRules(ctx context.Context, inst *domain.WorkflowInstance, 
 	bg := context.WithoutCancel(ctx)
 	return func() {
 		for _, j := range jobs {
-			s.rules.wg.Add(1)
-			go func() {
-				defer s.rules.wg.Done()
-				s.runRule(bg, inst, j)
-			}()
+			s.rules.wg.Go(func() { s.runRule(bg, inst, j) })
 		}
 	}, nil
 }

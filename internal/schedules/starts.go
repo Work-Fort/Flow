@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -62,7 +63,7 @@ type agentStarts struct {
 	served map[string]int64
 	// since is when the service was made.
 	since time.Time
-	wg    sync.WaitGroup
+	wg    background.Group
 }
 
 // WaitStarts waits for the starts under way.
@@ -182,13 +183,11 @@ func (s *Service) startOf(agentID string) *agentStart {
 // launchStart runs a start in the background; starts.mu must be held.
 func (s *Service) launchStart(ctx context.Context, agentID string, st *agentStart) {
 	st.inFlight, st.look = true, false
-	s.starts.wg.Add(1)
-	go func() {
-		defer s.starts.wg.Done()
+	s.starts.wg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startTimeout)
 		defer cancel()
 		s.start(ctx, agentID, st)
-	}()
+	})
 }
 
 // recoverStarts notes the agents with waiting wakes after a restart. Their

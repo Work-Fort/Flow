@@ -416,7 +416,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
-		go svc.RunAutoStart(cfg.BackgroundCtx)
+		svc.StartAutoStart(cfg.BackgroundCtx)
 		go pub.Run(cfg.BackgroundCtx, publicationInterval)
 	}
 	if cfg.Drains != nil {

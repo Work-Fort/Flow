@@ -27,7 +27,7 @@ const (
 
 // appPackages may use ports only. Their subpackages count too.
 var appPackages = []string{
-	"autoswitch", "bot", "ceremony", "daemon", "notifications", "pendingwakes", "policy", "provisioning",
+	"autoswitch", "background", "bot", "ceremony", "daemon", "notifications", "pendingwakes", "policy", "provisioning",
 	"publication", "pushwake", "scheduler", "schedules", "wakecontroller", "workflow",
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -38,7 +39,7 @@ type WorkWake struct {
 // workWakeState is the Service's part of the work wakes.
 type workWakeState struct {
 	wake func(context.Context, WorkWake)
-	wg   sync.WaitGroup
+	wg   background.Group
 	// warned holds the instances logged as having no lead.
 	warned sync.Map
 }
@@ -61,11 +62,7 @@ func (s *Service) workWake(ctx context.Context, w WorkWake) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	s.workWakes.wg.Add(1)
-	go func() {
-		defer s.workWakes.wg.Done()
-		s.workWakes.wake(ctx, w)
-	}()
+	s.workWakes.wg.Go(func() { s.workWakes.wake(ctx, w) })
 }
 
 // wakeAssignee wakes the agent item was just assigned to. People and the

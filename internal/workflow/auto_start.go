@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/log"
 
+	"github.com/Work-Fort/Flow/internal/background"
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
@@ -31,7 +32,7 @@ const (
 )
 
 type autoStartState struct {
-	wg    sync.WaitGroup
+	wg    background.Group
 	locks sync.Map // instance ID -> *sync.Mutex
 	// personMu makes concurrent skips of an item post one notice (person.go).
 	personMu sync.Mutex
@@ -65,7 +66,8 @@ func (s *Service) CheckInstanceAutoStart(configs []domain.IntegrationConfig) err
 	return nil
 }
 
-// WaitAutoStart waits for the auto start checks in progress.
+// WaitAutoStart waits for the auto start checks and sweeps in progress,
+// including those that StartAutoStart still has to start.
 func (s *Service) WaitAutoStart() { s.autoStart.wg.Wait() }
 
 // checkAutoStart starts a check of the instance in the background. It is cheap
@@ -95,8 +97,14 @@ func (s *Service) CheckAutoStart(ctx context.Context, instID string) {
 	s.checkAutoStart(ctx, instID)
 }
 
+// StartAutoStart runs RunAutoStart in the background. WaitAutoStart waits for it.
+func (s *Service) StartAutoStart(ctx context.Context) {
+	s.autoStart.wg.Go(func() { s.RunAutoStart(ctx) })
+}
+
 // RunAutoStart checks every active instance once, for items that became ready
-// while Flow was down.
+// while Flow was down. When ctx ends it starts no more checks; the next
+// daemon start makes up for them.
 func (s *Service) RunAutoStart(ctx context.Context) {
 	list, err := s.store.ListInstances(ctx, "")
 	if err != nil {
@@ -104,6 +112,9 @@ func (s *Service) RunAutoStart(ctx context.Context) {
 		return
 	}
 	for _, li := range list {
+		if ctx.Err() != nil {
+			return
+		}
 		if li.Status == domain.InstanceStatusActive {
 			s.checkAutoStart(ctx, li.ID)
 			s.sweepUnblocked(ctx, li.ID, "")
