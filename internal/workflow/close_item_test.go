@@ -16,6 +16,7 @@ import (
 // closeTransitions maps each step an item can be closed from to its transition.
 var closeTransitions = map[string]string{
 	"stp_df_triage":         "trn_df_triage_close",
+	"stp_df_in_progress":    "trn_df_progress_close",
 	"stp_df_local_review":   "trn_df_review_close",
 	"stp_df_publish_gate":   "trn_df_gate_close",
 	"stp_df_github_pr_open": "trn_df_pr_close",
@@ -172,7 +173,7 @@ func TestClose_RequiresGateRole(t *testing.T) {
 			req := leadClose()
 			req.CallerIDs = []string{"other"} // still names the lead as the actor
 			err := f.close(t, req)
-			if step == "stp_df_triage" || step == "stp_df_local_review" {
+			if step == "stp_df_triage" || step == "stp_df_in_progress" || step == "stp_df_local_review" {
 				if err != nil {
 					t.Fatal(err)
 				}

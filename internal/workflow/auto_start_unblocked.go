@@ -137,6 +137,9 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 	if item.CurrentStepID != u.item.CurrentStepID || waitingOnHuman(item) {
 		return false // someone moved it meanwhile, or a person has to act first
 	}
+	if needsNoWorker(item) {
+		return false
+	}
 	payload := map[string]any{"work_item_id": item.ID, "reason": unblockedReason, "blockers": u.blockers}
 	if u.sweep {
 		payload["sweep"] = true

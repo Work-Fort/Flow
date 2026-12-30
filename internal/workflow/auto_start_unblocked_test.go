@@ -184,6 +184,28 @@ func TestUnblocked_OtherReadyItemsStay(t *testing.T) {
 	f.want(t, "stp_df_triage", 0)
 }
 
+func asUmbrella(w *domain.WorkItem) { w.Tags = []string{"release", "umbrella"} }
+
+func withoutWorker(w *domain.WorkItem) {
+	w.Fields = json.RawMessage(`{"combine_branch":"feat/x","no_worker":true}`)
+}
+
+// Only the exact tag, and only the JSON value true, keep an item from starting.
+func TestUnblocked_NearlyNoWorkerStarts(t *testing.T) {
+	for name, mut := range map[string]func(*domain.WorkItem){
+		"other tag": func(w *domain.WorkItem) { w.Tags = []string{"umbrella-child"} },
+		"false":     func(w *domain.WorkItem) { w.Fields = json.RawMessage(`{"combine_branch":"feat/x","no_worker":false}`) },
+		"text":      func(w *domain.WorkItem) { w.Fields = json.RawMessage(`{"combine_branch":"feat/x","no_worker":"true"}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newUnblockFixture(t, unblockedCfg)
+			f.blocked(t, "stp_df_triage", mut)
+			f.close(t, "wi_b1", "wi_b2")
+			f.want(t, "stp_df_in_progress", 1)
+		})
+	}
+}
+
 func TestUnblocked_NotStarted(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg, step string
@@ -196,10 +218,17 @@ func TestUnblocked_NotStarted(t *testing.T) {
 		"parked, waiting on a human": {unblockedCfg, "stp_df_in_progress", func(w *domain.WorkItem) {
 			w.Fields = json.RawMessage(`{"combine_branch":"feat/x","waiting_on_human":true}`)
 		}},
-		"mode false":         {`{"auto_start":false}`, "stp_df_triage", nil},
-		"mode false, parked": {`{"auto_start":false}`, "stp_df_in_progress", nil},
-		"mode unset, parked": {`{}`, "stp_df_in_progress", nil},
-		"review step":        {unblockedCfg, "stp_df_local_review", nil},
+		"umbrella":              {unblockedCfg, "stp_df_triage", asUmbrella},
+		"umbrella, parked":      {unblockedCfg, "stp_df_in_progress", asUmbrella},
+		"umbrella, mode true":   {`{"auto_start":true}`, "stp_df_triage", asUmbrella},
+		"umbrella, true parked": {`{"auto_start":true}`, "stp_df_in_progress", asUmbrella},
+		"no worker":             {unblockedCfg, "stp_df_triage", withoutWorker},
+		"no worker, parked":     {unblockedCfg, "stp_df_in_progress", withoutWorker},
+		"no worker, mode true":  {`{"auto_start":true}`, "stp_df_triage", withoutWorker},
+		"mode false":            {`{"auto_start":false}`, "stp_df_triage", nil},
+		"mode false, parked":    {`{"auto_start":false}`, "stp_df_in_progress", nil},
+		"mode unset, parked":    {`{}`, "stp_df_in_progress", nil},
+		"review step":           {unblockedCfg, "stp_df_local_review", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newUnblockFixture(t, tc.cfg)

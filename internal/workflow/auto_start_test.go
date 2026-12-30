@@ -133,6 +133,39 @@ func TestAutoStart_Off(t *testing.T) {
 	}
 }
 
+// Umbrella and no_worker items are passed over without using a slot, and people
+// can still start and close them.
+func TestAutoStart_NeedsNoWorker(t *testing.T) {
+	ctx := context.Background()
+	f := newAutoStartFixture(t, `{"auto_start":true,"worker_identity":"flow-worker"}`)
+	f.add(t, "wi_umbrella", asUmbrella)
+	f.add(t, "wi_none", withoutWorker)
+	f.svc.RunAutoStart(ctx)
+	f.svc.WaitAutoStart()
+	f.notStarted(t, "wi_umbrella", "wi_none")
+	f.add(t, "wi_a", nil)
+	f.started(t, "wi_a")
+	f.notStarted(t, "wi_umbrella", "wi_none")
+	if n := f.spawns(); n != 1 {
+		t.Errorf("spawns = %d, want 1", n)
+	}
+
+	if _, err := f.svc.TransitionItem(ctx, TransitionRequest{WorkItemID: "wi_none", TransitionID: "trn_df_start", ActorAgentID: "lead"}); err != nil {
+		t.Fatal(err)
+	}
+	f.started(t, "wi_none")
+	for id, transition := range map[string]string{"wi_umbrella": "trn_df_triage_close", "wi_none": "trn_df_progress_close"} {
+		req := leadClose()
+		req.WorkItemID, req.TransitionID = id, transition
+		if _, err := f.svc.TransitionItem(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.step(t, id); got != "stp_df_done" {
+			t.Errorf("%s at %s", id, got)
+		}
+	}
+}
+
 func TestAutoStart_Icebox(t *testing.T) {
 	f := newAutoStartFixture(t, `{"auto_start":true}`)
 	f.add(t, "wi_ice", func(w *domain.WorkItem) { w.Bucket = domain.BucketIcebox })
