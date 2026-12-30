@@ -143,10 +143,12 @@ const (
 
 // HivePrincipal is an entry of GET /v1/directory/principals.
 type HivePrincipal struct {
-	Kind      string `json:"kind"`
-	Principal string `json:"principal"`
-	Username  string `json:"username"`
-	IsLead    bool   `json:"is_lead"`
+	Kind      string   `json:"kind"`
+	Principal string   `json:"principal"`
+	Username  string   `json:"username"`
+	IsLead    bool     `json:"is_lead"`
+	Teams     []string `json:"teams,omitempty"`   // slugs
+	TeamID    string   `json:"team_id,omitempty"` // primary team of an agent
 	// AgentAccessState is AgentActive, AgentDisabled or, as from an older Hive,
 	// empty. People have none.
 	AgentAccessState string `json:"agent_access_state,omitempty"`
