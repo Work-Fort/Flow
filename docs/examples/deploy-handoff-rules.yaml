@@ -16,7 +16,8 @@
 #   deploy_rollout: "rolling" (default) or anything else, such as "downtime"
 #
 # {{deploy_changes}} is that field together with the new database migrations of
-# the release, which Flow finds by itself, or "none".
+# since the last deployed release (the latest deploy item at the step "done"),
+# which Flow finds by itself, or "none".
 #
 # Apply with: flow config apply docs/examples/deploy-handoff-rules.yaml
 instances:
