@@ -74,7 +74,8 @@ func WithDaemonEnv(kv ...string) DaemonOption {
 	return func(c *daemonCfg) { c.env = append(c.env, kv...) }
 }
 
-// WithExtraArgs appends additional CLI arguments to the spawned daemon.
+// WithExtraArgs appends additional CLI arguments to the spawned daemon. A --db
+// among them replaces WithDB and FLOW_DB, and that database isn't reset.
 func WithExtraArgs(args ...string) DaemonOption {
 	return func(c *daemonCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
@@ -169,11 +170,13 @@ func StartDaemon(
 	}
 	args = append(args, "--bot-keys-dir", botKeysDir)
 
+	// A database named in the extra arguments belongs to the test: it is neither
+	// overridden nor reset.
 	dsn := cfg.dbDSN
 	if dsn == "" {
 		dsn = os.Getenv("FLOW_DB")
 	}
-	if dsn != "" {
+	if dsn != "" && !hasDBArg(cfg.extraArgs) {
 		args = append(args, "--db", dsn)
 		if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 			if err := resetPostgres(dsn); err != nil {
@@ -347,6 +350,13 @@ func waitReady(addr string, timeout time.Duration) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("daemon did not become ready on %s within %s", addr, timeout)
+}
+
+// hasDBArg reports whether args choose the daemon's database.
+func hasDBArg(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		return a == "--db" || strings.HasPrefix(a, "--db=")
+	})
 }
 
 func resetPostgres(dsn string) error {

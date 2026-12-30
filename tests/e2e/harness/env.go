@@ -64,7 +64,8 @@ func WithEnvDaemonEnv(kv ...string) EnvOption {
 	return func(c *envCfg) { c.daemonEnv = append(c.daemonEnv, kv...) }
 }
 
-// WithEnvExtraArgs passes extra CLI arguments to the Flow daemon.
+// WithEnvExtraArgs passes extra CLI arguments to the Flow daemon. A --db among
+// them (see KeptDB) replaces the backend's database, which is then left alone.
 func WithEnvExtraArgs(args ...string) EnvOption {
 	return func(c *envCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
@@ -180,7 +181,7 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	if len(cfg.extraArgs) > 0 {
 		daemonOpts = append(daemonOpts, WithExtraArgs(cfg.extraArgs...))
 	}
-	if cfg.backend == "postgres" {
+	if cfg.backend == "postgres" && !hasDBArg(cfg.extraArgs) {
 		dsn := postgresDSN()
 		if cfg.ownDB {
 			dsn = newPostgresDB(t)
