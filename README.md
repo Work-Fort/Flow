@@ -211,6 +211,16 @@ unreachable waits the same way; the new worker starts only once the old one is g
 `spawn_failed` with the last error. Starts that continue in a kept workspace, or that were already waiting for a free
 slot, keep waiting instead. Refusals such as 400 or 403 fail right away. The same goes for the local container engine.
 
+#### Nexus settings are kept in the database
+
+`--nexus-urls`, `--nexus-jobs-url`, `--nexus-webhook-id`, `--nexus-worker-shares`, `--nexus-network` and the worker image
+only set the first values. After that Flow ignores them: use `flow settings runtime set`, which needs no restart. Keys,
+secrets and certificates stay in the startup flags and are never stored.
+
+Flow contacts a Nexus only if a global `policy:super_admin` has approved it for the purpose and the credential, with
+`flow settings nexus-origins approve`. The first start approves the servers in the flags. Revoking works at once: workers
+and jobs at that server stay there and are blocked until it is approved again.
+
 #### Choosing the Nexus nodes of a board
 
 `--nexus-urls` lists the Nexus nodes that Flow may use. By default an instance's workers start on any of them: Flow tries
@@ -464,7 +474,7 @@ are removed, and the next worker gets the same drive instead of a new clone of t
   That also holds if the instance's `node_url` or `node_urls` no longer names the node.
 - If the drive is gone, the worker starts in a fresh workspace, and a notice says that unpushed work was lost. The same
   happens when the node is no longer in `--nexus-urls`. So to give up on a node that will not come back, remove it from
-  `--nexus-urls` and restart Flow.
+  `nexus_urls` in the runtime settings. Flow refuses that (`in_use`) while a worker run or an instance still refers to it.
 - Flow removes the drive when the item leaves its worker steps, on `flow items worker stop`, and on
   `flow items worker restart`. One restart keeps it: that of an item that waits for quota, an image or a sign-in (see below). To
   discard the workspace then, use `stop` before `restart`.
@@ -1360,7 +1370,7 @@ Configure Flow with:
 | Flag | |
 |---|---|
 | `--nexus-hive-projects` | `<Flow project ID>=<Hive project ID>`, both `prj_...`; repeat the flag or separate entries with commas. The Hive projects of projects that were not provisioned from Hive. It decides who can read their jobs. A recorded Hive project always counts first. |
-| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no API call or instance config widens this. Flow does not start when a further URL has no scope, or the first one has one. |
+| `--nexus-jobs-url` | The Nexus scheduler API. Enables the hook. The first URL is the default Nexus, open to every project. To add another, repeat the flag or add a comma and write `<url>=<scope>`, where the scope is the ID of a project (`prj_...`) or an instance (`ins_...`); repeat `<url>=<scope>` for more of them. Only their job profiles and hooks can send jobs there, with `nexus_url`; no instance config widens this. The flag only sets the first value of the runtime settings. That first start fails when a further URL has no scope, or the first one has one. |
 | `--nexus-jobs-token-file` | Flow's Nexus API key for every `--nexus-jobs-url` (or `FLOW_NEXUS_JOBS_TOKEN`; default the `--nexus-token-file` key). It needs `build:submit`; reading jobs and artifacts needs `builds.serve_artifacts` on in Nexus. `--nexus-client-cert`, `--nexus-client-key` and `--nexus-ca-cert` apply. |
 | `--nexus-webhook-id` | Flow's subscription (`wh_...`). With several Nexus nodes, one per node: repeat the flag or separate the IDs with commas. |
 | `--nexus-webhook-secret-file` | File with the `whsec_` secret of all subscriptions (or `FLOW_NEXUS_WEBHOOK_SECRET`). `wh_<id>=<path>` gives one subscription its own secret; repeat the flag or separate the entries with commas. Never logged. |
@@ -2567,6 +2577,10 @@ them, even if every setting is off. A flag with a bad value stops that first sta
 ```sh
 flow settings runtime get
 flow settings runtime set --auto-switch=dry-run --wake-controller=false
+flow settings runtime set --nexus-urls=https://a.example:8377,https://b.example:8377
+flow settings runtime set --nexus-worker-shares=        # an empty value clears a Nexus setting
+flow settings nexus-origins get
+flow settings nexus-origins approve https://b.example:8377 --purpose workers --credential worker-key
 ```
 
 | Endpoint | |
