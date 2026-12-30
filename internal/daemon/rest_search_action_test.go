@@ -360,6 +360,8 @@ func TestPrincipals(t *testing.T) {
 		return out.Principals, out.Available
 	}
 	e := newActionEnv(t, dir)
+	e.authz.WithTeamDirectory(&teamList{teams: []domain.DirectoryTeam{{ID: "tm-flow", Slug: "flow", Members: []domain.DirectoryMember{
+		{Kind: "user", Principal: "sub-ann"}, {Kind: "agent", Principal: "agt_flow"}}}}})
 	for q, want := range map[string][]string{
 		"":                 {"sub-ann", "agt_flow"},
 		"?kind=agent":      {"agt_flow"},

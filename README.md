@@ -2402,7 +2402,13 @@ roles. Guards see the caller's groups as `actor.groups`.
 Hive's principal directory (`GET /v1/directory/principals`, cached for 30s and
 revalidated with its ETag). While a policy is active, the caller needs `agent:read`
 on at least one project; others get 403, and the assignee picker of Flow's UI then
-offers no directory:
+offers no directory. Callers with `agent:read` on every project (`"*"`), and super
+admins, get the whole directory. Everyone else gets only themselves and the people
+and agents who share a team with them now; `teams` then lists only the shared
+teams, and `team_id` is empty unless it is one of them. Hive's team directory
+(`GET /v1/directory/teams`) is asked on every such request; if it can't be read, the
+caller sees only themselves. `kind` and `q` search only what the caller may see.
+The answer has an `ETag` of its own for each caller, for `If-None-Match`:
 `{"principals": [{"kind", "principal", "username", "display_name", "teams",
 "team_id", "is_lead", "enabled"}], "available": true}`. An agent is `enabled`
 only while Hive gives its `agent_access_state` as `AGENT_ACCESS_STATE_ACTIVE`;
