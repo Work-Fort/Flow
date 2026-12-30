@@ -164,14 +164,12 @@ func policyClient(d *harness.Daemon, name string) *harness.Client {
 func expectSeeded(t *testing.T, d *harness.Daemon) {
 	t.Helper()
 	alice := policyClient(d, "alice")
-	var revs struct {
-		Revisions []struct {
-			Revision int64  `json:"revision"`
-			Source   string `json:"source"`
-		} `json:"revisions"`
+	var revs []struct {
+		Revision int64  `json:"revision"`
+		Source   string `json:"source"`
 	}
 	expect(t, alice, http.StatusOK, "GET", "/v1/policy/revisions", nil, &revs)
-	if len(revs.Revisions) != 1 || revs.Revisions[0].Revision != 1 || revs.Revisions[0].Source != "policy_file_seed" {
+	if len(revs) != 1 || revs[0].Revision != 1 || revs[0].Source != "policy_file_seed" {
 		t.Fatalf("revisions = %+v", revs)
 	}
 	var events struct {

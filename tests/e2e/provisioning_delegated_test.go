@@ -47,7 +47,7 @@ func TestDelegatedProvisioning_REST(t *testing.T) {
 	rule := func(project, principal string, capabilities ...string) map[string]any {
 		return map[string]any{"project": project, "principals": []string{principal}, "capabilities": capabilities}
 	}
-	var revision int64
+	revision := int64(1) // the seeded policy file
 	setPolicy := func(setup ...map[string]any) {
 		t.Helper()
 		var rev struct {
