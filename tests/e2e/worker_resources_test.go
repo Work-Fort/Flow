@@ -94,7 +94,7 @@ func newResourceEnv(t *testing.T) *resourceEnv {
 func newResourceEnvWithoutNexus(t *testing.T) *resourceEnv {
 	t.Helper()
 	e := &resourceEnv{nexus: &driveNexus{}, prj: map[string]string{}}
-	e.Env = harness.NewEnv(t)
+	e.Env = harness.NewEnv(t, nexusAdmins(t, "dev"))
 	t.Cleanup(func() { e.Cleanup(t) })
 	e.c = harness.NewClient(e.Daemon.BaseURL(), e.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user"))
 	for _, name := range []string{"alpha", "beta"} {
@@ -103,11 +103,17 @@ func newResourceEnvWithoutNexus(t *testing.T) *resourceEnv {
 	return e
 }
 
-// useNexus restarts Flow with the fake Nexus and extraArgs.
+// useNexus sets the fake Nexus as the node of the workers, as the flags only do
+// that at the very first start, and restarts Flow with the runtime and extraArgs.
 func (e *resourceEnv) useNexus(t *testing.T, extraArgs ...string) {
 	t.Helper()
 	srv := httptest.NewServer(e.nexus)
 	t.Cleanup(srv.Close)
+	changeOrigins(t, e.c, "add", srv.URL, forWorkers)
+	change := urlsPatch(srv.URL)
+	change["nexus_vm_image"] = "e2e-worker"
+	change["nexus_worker_shares"] = map[string]any{"shares": []string{}}
+	changeSettings(t, e.c, change, "")
 	e.Daemon.AddEnv("FLOW_E2E_WORKER_NEXUS_URL=" + srv.URL)
 	e.Daemon.Restart(t, extraArgs...)
 }
