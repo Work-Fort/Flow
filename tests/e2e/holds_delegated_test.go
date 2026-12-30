@@ -94,7 +94,7 @@ func TestDelegatedHolds_REST(t *testing.T) {
 		,{"project": "agent:agt-1", "principals": ["sharkfin"], "capabilities": ["agent_control:delegate_hold", "agent_control:delegate_release"]}`, project.ID)
 	people := `,{"project": "*", "principals": ["alice"], "capabilities": ["agent_control:hold", "agent_control:release"]}
 		,{"project": "agent:agt-1", "principals": ["guest:100"], "capabilities": ["agent_control:hold", "agent_control:release"]}`
-	var revision int64
+	revision := int64(1) // the seeded policy file
 	setPolicy := func(delegate, people string) {
 		t.Helper()
 		body := rules(delegate, people)

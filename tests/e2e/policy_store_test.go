@@ -2,13 +2,18 @@
 package e2e_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
@@ -40,16 +45,12 @@ type policyView struct {
 }
 
 func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
-	// One SQLite file (or the shared Postgres database) across the restart.
 	dir := t.TempDir()
 	polPath := filepath.Join(dir, "permissions.hujson")
 	if err := os.WriteFile(polPath, []byte(e2ePolicy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var dbArgs []string
-	if *backendFlag != "postgres" {
-		dbArgs = []string{"--db", filepath.Join(dir, "flow.db")}
-	}
+	dbArgs := harness.KeptDB(t)
 
 	env := harness.NewEnv(t, harness.WithEnvPolicyFile(polPath), harness.WithEnvExtraArgs(dbArgs...))
 	defer env.Cleanup(t)
@@ -62,16 +63,15 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 
 	var view policyView
 	expect(t, alice, http.StatusOK, "GET", "/v1/policy", nil, &view)
-	if view.Source != "file" || view.Revision != 0 {
-		t.Fatalf("before cutover: %+v", view)
+	if view.Source != "database" || view.Revision != 1 {
+		t.Fatalf("after the seed: %+v", view)
 	}
 	expect(t, agent, http.StatusForbidden, "GET", "/v1/policy", nil, nil)
-	expect(t, ops, http.StatusConflict, "POST", "/v1/policy/groups/team/members", join, nil)
 
 	doc := map[string]any{"groups": map[string]any{"admin": []string{"alice"}}, "flow": []any{}}
 	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/import", doc, nil)
 
-	// Live cutover. JSON is valid HuJSON; comments are covered by the CLI path.
+	// A live import replaces the seeded policy. JSON is valid HuJSON; comments are covered by the CLI path.
 	imported := map[string]any{
 		"groups": map[string]any{"admin": []string{"alice"}, "agent-operations": []string{"ops"}, "team": []string{}},
 		"flow": []any{
@@ -82,8 +82,8 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 	}
 	expect(t, alice, http.StatusOK, "POST", "/v1/policy/import", imported, nil)
 	expect(t, alice, http.StatusOK, "GET", "/v1/policy", nil, &view)
-	if view.Source != "database" || view.Revision != 1 {
-		t.Fatalf("after cutover: %+v", view)
+	if view.Source != "database" || view.Revision != 2 {
+		t.Fatalf("after import: %+v", view)
 	}
 
 	// Delegated operator onboards an agent, effective immediately.
@@ -100,7 +100,7 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules",
 		map[string]any{"project": "*", "principals": []string{"ops"}, "capabilities": []string{"*"}}, nil)
 	expect(t, ops, http.StatusForbidden, "PUT", "/v1/policy",
-		map[string]any{"expected_revision": 2, "groups": map[string]any{}, "flow": []any{}}, nil)
+		map[string]any{"expected_revision": 3, "groups": map[string]any{}, "flow": []any{}}, nil)
 	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rollback", map[string]any{"revision": 1}, nil)
 	for _, key := range []map[string]any{
 		{"name": "k", "principal": "alice"},
@@ -118,7 +118,7 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 	// Stale writes conflict.
 	expect(t, ops, http.StatusConflict, "DELETE", "/v1/policy/groups/team/members/agent-1?expected_revision=1", nil, nil)
 
-	// SIGHUP in database mode does not fall back to the file.
+	// SIGHUP does not go back to the file.
 	if err := syscall.Kill(env.Daemon.PID(), syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
@@ -130,15 +130,11 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 		} `json:"events"`
 	}
 	expect(t, alice, http.StatusOK, "GET", "/v1/audit?event_type=policy_imported", nil, &events)
-	if len(events.Events) != 1 {
+	if len(events.Events) != 2 { // the seed and the import
 		t.Fatalf("policy_imported events = %+v", events)
 	}
 
-	// Restart without --policy-file: the database policy persists. The
-	// Postgres harness resets the database on start, so only SQLite restarts.
-	if *backendFlag == "postgres" {
-		return
-	}
+	// Restart without --policy-file: the database policy persists.
 	env.Daemon.Stop(t)
 	env2 := harness.NewEnv(t, harness.WithEnvExtraArgs(append(dbArgs, "--bootstrap-admin", "kazw")...))
 	defer env2.Cleanup(t)
@@ -149,14 +145,147 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 	// The bootstrap admin holds everything although no rule names it.
 	kaz := client(env2, "kazw")
 	expect(t, kaz, http.StatusOK, "GET", "/v1/policy", nil, &view)
-	if view.Source != "database" || view.Revision != 2 {
+	if view.Source != "database" || view.Revision != 3 {
 		t.Fatalf("after restart: %+v", view)
 	}
 	expect(t, kaz, http.StatusOK, "PUT", "/v1/policy",
-		map[string]any{"expected_revision": 2, "groups": map[string]any{}, "flow": []any{}}, nil)
+		map[string]any{"expected_revision": 3, "groups": map[string]any{}, "flow": []any{}}, nil)
 	expect(t, client(env2, "alice"), http.StatusForbidden, "GET", "/v1/policy", nil, nil)
-	expect(t, kaz, http.StatusOK, "POST", "/v1/policy/rollback", map[string]any{"revision": 2}, nil)
+	expect(t, kaz, http.StatusOK, "POST", "/v1/policy/rollback", map[string]any{"revision": 3}, nil)
 	expect(t, client(env2, "alice"), http.StatusOK, "GET", "/v1/policy", nil, nil)
+}
+
+func policyClient(d *harness.Daemon, name string) *harness.Client {
+	return harness.NewClient(d.BaseURL(), d.SignJWT("id-"+name, name, name, "user"))
+}
+
+// expectSeeded fails unless d serves the policy that --policy-file seeded, as
+// the only revision. alice must be an admin.
+func expectSeeded(t *testing.T, d *harness.Daemon) {
+	t.Helper()
+	alice := policyClient(d, "alice")
+	var revs []struct {
+		Revision int64  `json:"revision"`
+		Source   string `json:"source"`
+	}
+	expect(t, alice, http.StatusOK, "GET", "/v1/policy/revisions", nil, &revs)
+	if len(revs) != 1 || revs[0].Revision != 1 || revs[0].Source != "policy_file_seed" {
+		t.Fatalf("revisions = %+v", revs)
+	}
+	var events struct {
+		Events []struct {
+			Type string `json:"type"`
+		} `json:"events"`
+	}
+	expect(t, alice, http.StatusOK, "GET", "/v1/audit?event_type=policy_imported", nil, &events)
+	if len(events.Events) != 1 {
+		t.Fatalf("policy_imported events = %+v", events)
+	}
+}
+
+func TestPolicyFile_SeedsOnce(t *testing.T) {
+	polPath := writePolicy(t, e2ePolicy)
+	dbArgs := harness.KeptDB(t)
+
+	env := harness.NewEnv(t, harness.WithEnvPolicyFile(polPath), harness.WithEnvExtraArgs(dbArgs...))
+	defer env.Cleanup(t)
+	expectSeeded(t, env.Daemon)
+	var shared struct {
+		Snapshot struct {
+			Hujson string `json:"hujson"`
+		} `json:"snapshot"`
+	}
+	expect(t, policyClient(env.Daemon, "alice"), http.StatusOK, "GET", "/v1/policy/shared", nil, &shared)
+	for _, want := range []string{"// HuJSON comment", `"channels"`} {
+		if !strings.Contains(shared.Snapshot.Hujson, want) {
+			t.Errorf("the stored document lacks %q: %s", want, shared.Snapshot.Hujson)
+		}
+	}
+	env.Cleanup(t)
+
+	// Neither a stale nor a missing file matters now, and the bootstrap admin
+	// still overrides the policy.
+	for _, change := range []func() error{
+		func() error { return os.WriteFile(polPath, []byte("stale"), 0o600) },
+		func() error { return os.Remove(polPath) },
+	} {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		env := harness.NewEnv(t, harness.WithEnvPolicyFile(polPath),
+			harness.WithEnvExtraArgs(append(dbArgs, "--bootstrap-admin", "kazw")...),
+			harness.WithEnvDaemonEnv("FLOW_LOG_OUTPUT=stderr"))
+		defer env.Cleanup(t)
+		expectSeeded(t, env.Daemon)
+		expect(t, policyClient(env.Daemon, "kazw"), http.StatusOK, "GET", "/v1/policy", nil, nil)
+		expect(t, policyClient(env.Daemon, "nobody"), http.StatusForbidden, "GET", "/v1/policy", nil, nil)
+		for _, want := range []string{"--policy-file is ignored and can be removed", "bootstrap admins are active"} {
+			if !strings.Contains(env.Daemon.LogText(), want) {
+				t.Errorf("the log lacks %q", want)
+			}
+		}
+		env.Cleanup(t)
+	}
+}
+
+func TestPolicyFile_BadFileStopsStart(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	dbArgs := harness.KeptDB(t)
+	for name, path := range map[string]string{
+		"missing":    filepath.Join(t.TempDir(), "absent.hujson"),
+		"unreadable": t.TempDir(),
+		"invalid":    writePolicy(t, `{"flow": [{"project": "*", "principals": ["a"], "capabilities": ["nope"]}]}`),
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, env.Daemon.Binary(), append([]string{"daemon", "--bind", "127.0.0.1", "--port", "0", "--policy-file", path}, dbArgs...)...)
+		dir := t.TempDir()
+		cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir)
+		out, err := cmd.CombinedOutput()
+		if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "import --policy-file "+path) {
+			t.Errorf("%s: err=%v output=%s", name, err, out)
+		}
+		cancel()
+	}
+}
+
+func TestPolicyFile_SimultaneousStarts(t *testing.T) {
+	dbArgs := harness.KeptDB(t)
+	// The first start creates the schema, so that the others only race for the policy.
+	env := harness.NewEnv(t, harness.WithEnvExtraArgs(dbArgs...))
+	defer env.Cleanup(t)
+	binary := env.Daemon.Binary()
+	env.Daemon.Stop(t)
+	env.Daemon = nil
+
+	pylonAddr, stopPylon := harness.StartPylonStub(nil)
+	defer stopPylon()
+	daemons, errs := make([]*harness.Daemon, 2), make([]error, 2)
+	paths := []string{writePolicy(t, e2ePolicy), writePolicy(t, strings.Replace(e2ePolicy, `"team": []`, `"team": ["other"]`, 1))}
+	var wg sync.WaitGroup
+	for i := range daemons {
+		wg.Go(func() {
+			daemons[i], errs[i] = harness.StartDaemon(t, binary, pylonAddr, env.JWKS.Addr, env.JWKS.SignJWT,
+				harness.WithPolicyFile(paths[i]), harness.WithExtraArgs(dbArgs...))
+		})
+	}
+	wg.Wait()
+	for _, d := range daemons {
+		if d != nil {
+			defer d.Stop(t)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	var views [2]policyView
+	for i, d := range daemons {
+		expectSeeded(t, d)
+		expect(t, policyClient(d, "alice"), http.StatusOK, "GET", "/v1/policy", nil, &views[i])
+	}
+	if !reflect.DeepEqual(views[0], views[1]) {
+		t.Fatalf("the daemons serve different policies: %+v", views)
+	}
 }
 
 func TestPolicyStore_BootstrapOnEmptyDatabase(t *testing.T) {

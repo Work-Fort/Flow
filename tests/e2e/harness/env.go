@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,17 @@ func SetDefaultBackend(b string) { defaultBackend = b }
 
 func postgresDSN() string {
 	return cmp.Or(os.Getenv("FLOW_E2E_PG_DSN"), "postgres://postgres@127.0.0.1/flow_test?sslmode=disable")
+}
+
+// KeptDB returns the arguments that give a daemon an empty database of its own.
+// Unlike the default one, it survives restarts and can be shared by daemons:
+// starting a daemon with WithEnvExtraArgs(args...) doesn't reset it.
+func KeptDB(t testing.TB) []string {
+	t.Helper()
+	if defaultBackend == "postgres" {
+		return []string{"--db", newPostgresDB(t)}
+	}
+	return []string{"--db", filepath.Join(t.TempDir(), "flow.db")}
 }
 
 // newPostgresDB creates an empty database next to the shared one and drops it when

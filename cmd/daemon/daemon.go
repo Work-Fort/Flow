@@ -34,7 +34,6 @@ import (
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/metrics"
 	"github.com/Work-Fort/Flow/internal/notifications"
-	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -141,7 +140,7 @@ func NewCmd() *cobra.Command {
 	flags.String("jwks-cache-file", "", "Path to disk-cached OIDC discovery & JWKS file")
 
 	// Policy flags
-	flags.String("policy-file", "", "Path to HuJSON authorization policy file")
+	flags.String("policy-file", "", "Path to a HuJSON authorization policy file that is imported once, while the database has no policy; ignored afterwards")
 	flags.Bool("require-policy", false, "Deny everything except to bootstrap admins while no policy is active, instead of allowing everything (or set FLOW_REQUIRE_POLICY)")
 	flags.String("bootstrap-admin", "", "Comma-separated principals that always hold every capability (env FLOW_BOOTSTRAP_ADMIN)")
 
@@ -498,17 +497,9 @@ func run() error {
 		}
 	}
 
-	var policyReloader *policy.Reloader
-	if policyFile != "" {
-		policyReloader, err = policy.NewReloader(rootCtx, policyFile, 100*time.Millisecond)
-		if err != nil {
-			return fmt.Errorf("load policy file: %w", err)
-		}
-		defer policyReloader.Close()
-	}
-	policyManager, err := policy.NewManager(rootCtx, activeStore, policyReloader, strings.Split(viper.GetString("bootstrap-admin"), ","))
+	policyManager, err := loadPolicy(rootCtx, activeStore, policyFile, strings.Split(viper.GetString("bootstrap-admin"), ","))
 	if err != nil {
-		return fmt.Errorf("load policy: %w", err)
+		return err
 	}
 	if err := requireLocalPolicy(policyManager.Current() != nil); err != nil {
 		return err

@@ -67,7 +67,7 @@ func TestDaemon_ScopedKeyLifecycleAndAuth(t *testing.T) {
 	}
 }
 
-func TestDaemon_PolicyEnforcementAndSIGHUPReload(t *testing.T) {
+func TestDaemon_PolicyEnforcementAndSIGHUP(t *testing.T) {
 	polPath := filepath.Join(t.TempDir(), "permissions.hujson")
 	initial := `{
 		// Unknown top-level keys must be ignored.
@@ -86,7 +86,8 @@ func TestDaemon_PolicyEnforcementAndSIGHUPReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := harness.NewEnv(t, harness.WithEnvPolicyFile(polPath))
+	dbArgs := harness.KeptDB(t)
+	env := harness.NewEnv(t, harness.WithEnvPolicyFile(polPath), harness.WithEnvExtraArgs(dbArgs...))
 	defer env.Cleanup(t)
 
 	aliceTok := env.JWKS.SignJWTWithGroups("u1", "alice", "Alice", nil)
@@ -128,7 +129,8 @@ func TestDaemon_PolicyEnforcementAndSIGHUPReload(t *testing.T) {
 		t.Fatalf("bob before reload = %d, want 403", st)
 	}
 
-	// Update policy and send SIGHUP.
+	// The file was only the seed: changing it does nothing. An offline import
+	// takes effect on SIGHUP.
 	updated := `{
 		"groups": {"admin": ["alice", "bob"]},
 		"flow": [{"project": "*", "principals": ["group:admin"], "capabilities": ["*"]}]
@@ -136,9 +138,21 @@ func TestDaemon_PolicyEnforcementAndSIGHUPReload(t *testing.T) {
 	if err := os.WriteFile(polPath, []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(env.Daemon.PID(), syscall.SIGHUP); err != nil {
-		t.Fatalf("SIGHUP: %v", err)
+	sighup := func() {
+		t.Helper()
+		if err := syscall.Kill(env.Daemon.PID(), syscall.SIGHUP); err != nil {
+			t.Fatalf("SIGHUP: %v", err)
+		}
 	}
+	sighup()
+	time.Sleep(500 * time.Millisecond) // longer than a file watcher would take
+	if st, _, _ := bob.GetJSON("/v1/projects/"+p1.ID, nil); st != http.StatusForbidden {
+		t.Fatalf("bob after a change of the seeded file = %d, want 403", st)
+	}
+	if out, err := exec.Command(env.Daemon.Binary(), append([]string{"admin", "policy", "import", polPath}, dbArgs...)...).CombinedOutput(); err != nil {
+		t.Fatalf("offline import: %v: %s", err, out)
+	}
+	sighup()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

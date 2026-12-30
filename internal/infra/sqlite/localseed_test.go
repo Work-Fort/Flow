@@ -64,6 +64,8 @@ func TestLocalSeed(t *testing.T) {
 	})
 }
 
+func TestPolicyFileSeed(t *testing.T) { storetest.RunPolicyFileSeed(t, openFileStore) }
+
 func TestLocalSeedRestrictsDatabaseFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")
 	s := openSQLite(t, path)

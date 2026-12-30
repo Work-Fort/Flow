@@ -186,6 +186,10 @@ type PolicyStore interface {
 	// ErrInvalidState when the latest revision is not expectedRevision
 	// (0 = no revision yet).
 	AppendPolicyRevision(ctx context.Context, expectedRevision int64, rev *PolicyRevision) (*PolicyRevision, error)
+	// CreateFirstPolicyRevision stores rev as revision 1 together with its
+	// audit event, or nothing. It returns ErrInvalidState when a revision
+	// already exists.
+	CreateFirstPolicyRevision(ctx context.Context, rev *PolicyRevision, event *AuditEvent) error
 }
 
 // LocalSeedStore persists what a local-mode seed delivers.
