@@ -43,6 +43,9 @@ type Hive struct {
 	Principals domain.PrincipalDirectory
 	Teams      domain.TeamDirectory
 	Memory     domain.AgentMemorySource
+	// Missing is set when Pylon was asked for Hive and named none. There may
+	// be one, so Flow must not take it for a setup without Hive.
+	Missing bool
 }
 
 // Sharkfin is the chat that Flow posts to and gets its events from. It may also
@@ -205,7 +208,8 @@ type ServerConfig struct {
 	// LocalAgentWake makes the Wake Controller start persistent agents with
 	// the local runtime (cfg.Workers), creating missing containers from the
 	// wake specs that AgentWakeSpecs returns. It is used when AgentWaker is
-	// nil.
+	// nil. With either waker, AgentWakeSpecs also tells which agents a channel
+	// message may start.
 	LocalAgentWake bool
 	AgentWakeSpecs domain.AgentWakeSpecSource
 
@@ -435,7 +439,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc.StartNexus(cfg.BackgroundCtx)
 	}
 
-	mentions, err := newWakeController(cfg, chat)
+	mentions, err := newWakeController(cfg, svc, chat)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}

@@ -116,16 +116,23 @@ func (c *fakeChat) snapshot() ([]reaction, []domain.ChatNotice) {
 	return append([]reaction{}, c.reactions...), append([]domain.ChatNotice{}, c.notices...)
 }
 
-type nopStream struct{}
+// eligible answers that every event still holds.
+type eligible struct{}
 
-func (nopStream) StreamWakeEvents(ctx context.Context, _ func(domain.OfflineMentionEvent) error) error {
+func (eligible) CheckWakeTarget(context.Context, domain.WakeEvent) (bool, error) { return true, nil }
+
+type nopStream struct{ eligible }
+
+func (nopStream) StreamWakeEvents(ctx context.Context, _ func(domain.WakeEvent) error) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
 
 func newTestController(t *testing.T, w *fakeWaker, chat *fakeChat, clk *clock, mutate func(*Config)) *Controller {
 	t.Helper()
-	cfg := Config{Stream: nopStream{}, Waker: w, Chat: chat, Now: clk.Now}
+	cfg := Config{Stream: nopStream{}, Waker: w, Chat: chat, Now: clk.Now,
+		RunsWorkers:     func(context.Context, string) (bool, error) { return false, nil },
+		PersistentAgent: func(_ context.Context, target string) (string, error) { return target, nil }}
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -136,12 +143,12 @@ func newTestController(t *testing.T, w *fakeWaker, chat *fakeChat, clk *clock, m
 	return c
 }
 
-func mention(target string, seq int64) domain.OfflineMentionEvent {
-	return domain.OfflineMentionEvent{Event: "offline_mention", Target: target, TargetType: "agent", Channel: "flow", Seq: seq, MessageID: 100 + seq, From: "kaz"}
+func mention(target string, seq int64) domain.WakeEvent {
+	return domain.WakeEvent{Event: "offline_mention", Target: target, TargetType: "agent", Channel: "flow", Seq: seq, MessageID: 100 + seq, From: "kaz"}
 }
 
 // handle delivers ev and waits for every wake it started.
-func handle(c *Controller, ev domain.OfflineMentionEvent) {
+func handle(c *Controller, ev domain.WakeEvent) {
 	c.Handle(context.Background(), ev)
 	c.WaitInflight()
 }
@@ -366,7 +373,7 @@ func TestTargetFiltering(t *testing.T) {
 	user.TargetType = "user"
 	untyped := mention("agent-x", 3)
 	untyped.TargetType = ""
-	for _, ev := range []domain.OfflineMentionEvent{mention("", 1), mention("  ", 1), user, mention("worker-wi-abc12345", 2)} {
+	for _, ev := range []domain.WakeEvent{mention("", 1), mention("  ", 1), user, mention("worker-wi-abc12345", 2)} {
 		handle(c, ev)
 	}
 	if w.count() != 0 {
@@ -380,10 +387,10 @@ func TestTargetFiltering(t *testing.T) {
 
 type fakeRestarter struct {
 	mu  sync.Mutex
-	got []domain.OfflineMentionEvent
+	got []domain.WakeEvent
 }
 
-func (r *fakeRestarter) RestartWorker(_ context.Context, ev domain.OfflineMentionEvent) (domain.WakeAgentResult, error) {
+func (r *fakeRestarter) RestartWorker(_ context.Context, ev domain.WakeEvent) (domain.WakeAgentResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.got = append(r.got, ev)
@@ -415,6 +422,7 @@ func TestReactionFailureDoesNotFailWake(t *testing.T) {
 
 // scriptStream plays one session per call: events, then the error.
 type scriptStream struct {
+	eligible
 	mu       sync.Mutex
 	sessions []session
 	calls    int
@@ -422,11 +430,11 @@ type scriptStream struct {
 }
 
 type session struct {
-	events []domain.OfflineMentionEvent
+	events []domain.WakeEvent
 	err    error
 }
 
-func (s *scriptStream) StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error {
+func (s *scriptStream) StreamWakeEvents(ctx context.Context, onEvent func(domain.WakeEvent) error) error {
 	s.mu.Lock()
 	i := s.calls
 	s.calls++
@@ -450,7 +458,7 @@ func TestRunReconnectsWithBackoff(t *testing.T) {
 		{err: io.EOF},
 		{err: io.EOF},
 		{err: io.EOF},
-		{events: []domain.OfflineMentionEvent{mention("a", 1)}, err: io.EOF},
+		{events: []domain.WakeEvent{mention("a", 1)}, err: io.EOF},
 		{err: denied},
 		{err: io.EOF},
 	}}
@@ -528,7 +536,7 @@ func TestRunStopsOnCancelDuringSleep(t *testing.T) {
 func TestRunWaitsForInflightWakes(t *testing.T) {
 	w := newWaker(domain.WakeAgentResult{Status: domain.WakeStatusWaking})
 	w.block = true
-	stream := &scriptStream{done: make(chan struct{}), sessions: []session{{events: []domain.OfflineMentionEvent{mention("a", 1)}, err: io.EOF}}}
+	stream := &scriptStream{done: make(chan struct{}), sessions: []session{{events: []domain.WakeEvent{mention("a", 1)}, err: io.EOF}}}
 	c := newTestController(t, w, &fakeChat{}, newClock(), func(cfg *Config) { cfg.Stream = stream })
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})

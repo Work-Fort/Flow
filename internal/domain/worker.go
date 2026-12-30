@@ -42,6 +42,10 @@ const (
 // Docker/Podman runtime. The rest names its work item.
 const LocalWorkerPrincipalPrefix = "local-worker-"
 
+// ClusterWorkerPrincipalPrefix starts the identity of a worker that runs under
+// the name of its VM.
+const ClusterWorkerPrincipalPrefix = "worker-wi-"
+
 // LocalWorkerPrincipal is the identity that a work item's local worker uses on
 // every service. Principals are hyphen-only: wi_ab12 becomes
 // local-worker-wi-ab12.

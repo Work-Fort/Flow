@@ -25,3 +25,11 @@ type PrincipalDirectory interface {
 	// when Hive cannot be reached.
 	ListPrincipals(ctx context.Context) ([]Principal, error)
 }
+
+// FreshPrincipalDirectory is a directory that can also be read as it is now.
+type FreshPrincipalDirectory interface {
+	// FreshPrincipals asks Hive every time and never falls back to an older
+	// copy: without an answer it fails. Unlike ListPrincipals it also returns
+	// the entries without a canonical ID.
+	FreshPrincipals(ctx context.Context) ([]Principal, error)
+}

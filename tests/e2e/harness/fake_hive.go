@@ -269,6 +269,18 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "waking", "agent_id": id})
 	})
 
+	// Only agents that can be woken have a wake spec.
+	mux.HandleFunc("GET /v1/agents/{id}/wake-spec", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		asleep := h.asleep[r.PathValue("id")]
+		h.mu.RUnlock()
+		if !asleep {
+			writeHiveError(w, http.StatusNotFound, "not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cores": 1})
+	})
+
 	mux.HandleFunc("GET /v1/directory/teams", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.RLock()
 		list := h.teams

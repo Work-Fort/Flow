@@ -155,6 +155,12 @@ func TestInjectWakeControllerHiveToken(t *testing.T) {
 	if auth != "Bearer hive-key" || path != "/v1/agents/agent-a/wake" {
 		t.Fatalf("auth %q path %s", auth, path)
 	}
+	if cfg.AgentWakeSpecs == nil {
+		t.Fatal("no source of wake specs")
+	}
+	if _, _ = cfg.AgentWakeSpecs.GetAgentWakeSpec(context.Background(), "agent-a"); auth != "Bearer hive-key" || path != "/v1/agents/agent-a/wake-spec" {
+		t.Fatalf("wake spec: auth %q path %s", auth, path)
+	}
 
 	viper.Set("hive-token-file", "")
 	if _, err := injectWakeController(&cfg, "svc", nil); err != nil {

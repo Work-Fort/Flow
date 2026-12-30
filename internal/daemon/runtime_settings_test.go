@@ -174,10 +174,14 @@ func (l *loopCounter) get() (now, most int) {
 
 type blockingStream struct{ loops *loopCounter }
 
-func (s blockingStream) StreamWakeEvents(ctx context.Context, _ func(domain.OfflineMentionEvent) error) error {
+func (s blockingStream) StreamWakeEvents(ctx context.Context, _ func(domain.WakeEvent) error) error {
 	defer s.loops.enter()()
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+func (blockingStream) CheckWakeTarget(context.Context, domain.WakeEvent) (bool, error) {
+	return false, nil
 }
 
 type blockingPools struct{ loops *loopCounter }

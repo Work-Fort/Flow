@@ -96,6 +96,7 @@ func (p peers) discover(cfg *flowDaemon.ServerConfig) (hive svcclient.Config) {
 	if p.hive.BaseURL == "" {
 		if found, err := pylon.ServiceByName(ctx, p.pylonHive); err != nil {
 			log.Warn("hive not found in Pylon, identity checks disabled", "err", err)
+			cfg.Hive.Missing = true
 		} else {
 			hive = svcclient.Config{Name: "hive", BaseURL: found.BaseURL, Token: p.serviceToken}
 			setHive(cfg, hiveinfra.New(hive.BaseURL, hive.Token))
@@ -121,12 +122,13 @@ func setHive(cfg *flowDaemon.ServerConfig, a *hiveinfra.Adapter) {
 }
 
 // setWaker lets the Hive that Pylon found wake agents, or tell how the local
-// runtime starts them, when the flags name no other.
+// runtime starts them, when the flags name no other. Either way it tells which
+// agents have a wake spec.
 func (p peers) setWaker(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
 	if cfg.AgentWaker != nil || hive.BaseURL == "" {
 		return
 	}
-	if cfg.LocalAgentWake && cfg.AgentWakeSpecs == nil {
+	if (cfg.LocalAgentWake || p.wakeViaPylon) && cfg.AgentWakeSpecs == nil {
 		if c, err := hiveinfra.NewWakeSpecClient(hive); err == nil {
 			cfg.AgentWakeSpecs = c
 		}
