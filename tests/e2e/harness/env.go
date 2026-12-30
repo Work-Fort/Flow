@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,7 +64,8 @@ func WithEnvDaemonEnv(kv ...string) EnvOption {
 	return func(c *envCfg) { c.daemonEnv = append(c.daemonEnv, kv...) }
 }
 
-// WithEnvExtraArgs passes extra CLI arguments to the Flow daemon.
+// WithEnvExtraArgs passes extra CLI arguments to the Flow daemon. A --db among
+// them (see KeptDB) replaces the backend's database, which is then left alone.
 func WithEnvExtraArgs(args ...string) EnvOption {
 	return func(c *envCfg) { c.extraArgs = append(c.extraArgs, args...) }
 }
@@ -80,6 +82,17 @@ func SetDefaultBackend(b string) { defaultBackend = b }
 
 func postgresDSN() string {
 	return cmp.Or(os.Getenv("FLOW_E2E_PG_DSN"), "postgres://postgres@127.0.0.1/flow_test?sslmode=disable")
+}
+
+// KeptDB returns the arguments that give a daemon an empty database of its own.
+// Unlike the default one, it survives restarts and can be shared by daemons:
+// starting a daemon with WithEnvExtraArgs(args...) doesn't reset it.
+func KeptDB(t testing.TB) []string {
+	t.Helper()
+	if defaultBackend == "postgres" {
+		return []string{"--db", newPostgresDB(t)}
+	}
+	return []string{"--db", filepath.Join(t.TempDir(), "flow.db")}
 }
 
 // newPostgresDB creates an empty database next to the shared one and drops it when
@@ -168,7 +181,7 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 	if len(cfg.extraArgs) > 0 {
 		daemonOpts = append(daemonOpts, WithExtraArgs(cfg.extraArgs...))
 	}
-	if cfg.backend == "postgres" {
+	if cfg.backend == "postgres" && !hasDBArg(cfg.extraArgs) {
 		dsn := postgresDSN()
 		if cfg.ownDB {
 			dsn = newPostgresDB(t)

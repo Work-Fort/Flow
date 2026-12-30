@@ -62,6 +62,6 @@ All deployment-specific values (OIDC issuer, CA bundles, SAN suffix, policy file
   - `project` is `"*"`, `"self"`, a project name (patterns allowed, e.g. `"app-*"`) or a project ID (`prj_...`, exact only). Rules by ID had no effect up to v0.41.0. Project names must not start with `prj_`.
   - `project: "self"` matches the caller's own project (from scoped key `project` or most recent unreleased `agent_claimed` audit event); callers with no active project receive no rights from `"self"`.
   - Default deny when `--policy-file` is set; enforced across REST (`/v1/*`), webhooks (`/v1/webhooks/*`), and MCP (`/mcp`).
-  - Hot-reloaded via `fsnotify` on the parent directory (atomic renames) and `SIGHUP`.
+  - Since decision 0047, imported once into the database while that holds no policy, then ignored: no file watcher, and `SIGHUP` re-reads the database.
   - Validated offline via `flow policy check <policy-file> [tests-file]`. Tests give the target as `project` (name) and `project_id`; a real request always has both.
 - **Fallback Mode:** When `--policy-file` is not set, Flow skips policy authorization checks (preserving un-gated local dev / pre-policy operation).

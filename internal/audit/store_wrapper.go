@@ -45,6 +45,15 @@ func (s *storeWithSink) ImportLocalSeed(ctx context.Context, seed *domain.LocalS
 	return nil
 }
 
+// CreateFirstPolicyRevision also appends the revision's audit event to the sink.
+func (s *storeWithSink) CreateFirstPolicyRevision(ctx context.Context, rev *domain.PolicyRevision, event *domain.AuditEvent) error {
+	err := s.Store.CreateFirstPolicyRevision(ctx, rev, event)
+	if err == nil {
+		s.appendCommitted(ctx, event)
+	}
+	return err
+}
+
 // The changes of ceremonies and runtime settings are audited in their own transaction. Like an import,
 // they are already committed when the sink fails.
 

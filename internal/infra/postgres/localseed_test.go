@@ -10,3 +10,5 @@ import (
 func TestLocalSeed(t *testing.T) {
 	storetest.RunLocalSeed(t, openTestStore)
 }
+
+func TestPolicyFileSeed(t *testing.T) { storetest.RunPolicyFileSeed(t, openTestStore) }

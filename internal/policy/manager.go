@@ -45,7 +45,10 @@ const (
 	RevisionAPI      = "api"
 	RevisionRollback = "rollback"
 	RevisionAdminCLI = "admin_cli"
-	RevisionSeed     = "seed"
+	// RevisionSeed marks the policy of a local-mode seed, whose rules also say
+	// which workers it provisioned. A seeded --policy-file is not one.
+	RevisionSeed           = "seed"
+	RevisionPolicyFileSeed = "policy_file_seed"
 )
 
 // Store is the persistence Manager needs.
@@ -119,7 +122,7 @@ func NewManager(ctx context.Context, store Store, file *Reloader, bootstrapAdmin
 		m.logUnknownProjects(ctx, file.Current(), file.path)
 	}
 	if m.db.Load() != nil && file != nil {
-		log.Info("database policy is active; --policy-file is ignored and can be removed", "path", file.path)
+		logFileIgnored(file.path)
 	}
 	return m, nil
 }
@@ -502,7 +505,8 @@ func (m *Manager) audit(ctx context.Context, rev *domain.PolicyRevision, previou
 }
 
 // FirstRevision builds policy revision 1 and its audit event, for stores that
-// write both together with other data.
+// write both together. It keeps the document that p was parsed from, and only
+// adds missing rule IDs to it.
 func FirstRevision(p *Policy, source, actor, comment string) (*domain.PolicyRevision, *domain.AuditEvent, error) {
 	next := p.Clone()
 	next.normalize()
@@ -513,7 +517,12 @@ func FirstRevision(p *Policy, source, actor, comment string) (*domain.PolicyRevi
 	if err != nil {
 		return nil, nil, err
 	}
-	document, _, err := updateSource(next.source, next, modeledKeys)
+	var document []byte
+	if len(next.source) > 0 {
+		document, err = pinSource(next.source, next, func(ref string) (string, error) { return ref, nil })
+	} else {
+		document, _, err = updateSource(nil, next, modeledKeys)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -528,7 +537,7 @@ func FirstRevision(p *Policy, source, actor, comment string) (*domain.PolicyRevi
 func revisionEvent(rev *domain.PolicyRevision, previous int64) (*domain.AuditEvent, error) {
 	typ := domain.AuditEventPolicyUpdated
 	switch rev.Source {
-	case RevisionImport, RevisionAdminCLI, RevisionSeed:
+	case RevisionImport, RevisionAdminCLI, RevisionSeed, RevisionPolicyFileSeed:
 		typ = domain.AuditEventPolicyImported
 	case RevisionRollback:
 		typ = domain.AuditEventPolicyRolledBack
