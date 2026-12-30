@@ -559,6 +559,16 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		return nil, err
 	}
 
+	if req.FirstCommit != "" {
+		// Before anything is stored: the approval of a peer's revision is only for
+		// its review branch.
+		if b, err := s.peerBinding(ctx, w.ID); err != nil {
+			return nil, err
+		} else if b != nil {
+			return nil, errPeerFirstCommit()
+		}
+	}
+
 	if req.FieldsPatch != nil {
 		// Check the fields against every step the approval may advance
 		// the item to before changing anything.

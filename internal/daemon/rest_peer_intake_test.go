@@ -180,6 +180,25 @@ type intakeCombine struct {
 	published []domain.PublishBranchInput
 	pushes    string // the commit that a push publishes
 	during    func() // while an import is read
+	actions   domain.WorkflowActions
+}
+
+func (c *intakeCombine) WorkflowActions() domain.WorkflowActions { return c.actions }
+
+func (c *intakeCombine) CompareBranch(_ context.Context, _, branch, _ string) (*domain.BranchComparison, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &domain.BranchComparison{BranchExists: c.tips[branch] != "", BaseExists: true, Tip: c.tips[branch]}, nil
+}
+
+func (c *intakeCombine) BranchTip(ctx context.Context, repo, branch string) (string, error) {
+	return c.ReviewBranchTip(ctx, repo, branch)
+}
+
+func (c *intakeCombine) BranchContains(_ context.Context, _, branch, commit string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tips[branch] == commit, nil
 }
 
 func (*intakeCombine) Name() string { return "combine" }

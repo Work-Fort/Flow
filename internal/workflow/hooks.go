@@ -305,6 +305,9 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 	}
 
 	if h.Action == "publish_branch" || h.Action == "open_pr" {
+		if ov.peer != nil && ov.firstCommit != "" {
+			return errPeerFirstCommit()
+		}
 		if managed, err := s.hasPublicationPolicy(ctx, inst.ID); err != nil {
 			return fmt.Errorf("read the publication policy: %w", err)
 		} else if managed {

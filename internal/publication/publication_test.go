@@ -364,7 +364,7 @@ func TestCheckStopsPublication(t *testing.T) {
 	e := newEnv(t, byLead, upstream, true)
 	refused := errors.New("not this revision")
 	var answer error
-	e.svc.WithCheck(func(_ context.Context, id string) error {
+	e.svc.WithCheck(func(_ context.Context, id string, _ domain.PublicationApproval) error {
 		if id != "wi-1" {
 			t.Errorf("checked %s", id)
 		}
@@ -384,6 +384,36 @@ func TestCheckStopsPublication(t *testing.T) {
 	answer = nil
 	if p, err := e.svc.Publish(t.Context(), "wi-1"); err != nil || p.State != prOpen {
 		t.Fatalf("%v, %v", p, err)
+	}
+}
+
+// The check also runs before a request whose answer was lost is sent again, and gets
+// the stored approval.
+func TestCheckStopsResend(t *testing.T) {
+	first := change
+	first.HeadBranch, first.CreateDefaultBranch = "main", true
+	e := newEnv(t, byLead, leads, false)
+	e.c.onPush = func() error { return domain.ErrOutcomeUnknown }
+	e.publish(lead, first)
+	e.c.onPush = nil
+	allowed := false
+	e.svc.WithCheck(func(_ context.Context, id string, a domain.PublicationApproval) error {
+		if id != "wi-1" || a.HeadBranch != "main" || a.HeadSHA != sha1 || !a.CreateDefaultBranch {
+			t.Errorf("checked %s, %+v", id, a)
+		}
+		if !allowed {
+			return errors.New("not this destination")
+		}
+		return nil
+	})
+	e.svc.RunOnce(t.Context())
+	if len(e.c.pushes) != 1 {
+		t.Fatalf("%d pushes", len(e.c.pushes))
+	}
+	allowed = true
+	e.svc.RunOnce(t.Context())
+	if p, _, err := e.store.GetItemPublication(t.Context(), "wi-1"); err != nil || p.PublishedSHA != sha1 || len(e.c.pushes) != 2 {
+		t.Fatalf("%+v, %v, %d pushes", p, err, len(e.c.pushes))
 	}
 }
 

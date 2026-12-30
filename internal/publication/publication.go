@@ -43,7 +43,7 @@ type Service struct {
 	actions domain.WorkflowActions
 	teams   domain.TeamDirectory
 	kick    chan struct{}
-	check   func(ctx context.Context, workItemID string) error
+	check   func(ctx context.Context, workItemID string, a domain.PublicationApproval) error
 }
 
 // New returns a Service. Without actions nothing can be published and
@@ -54,7 +54,7 @@ func New(store domain.Store, actions domain.WorkflowActions, teams domain.TeamDi
 
 // WithCheck sets what can still stop a publication before anything of it goes
 // out, also when it is retried later. Returns s for chaining.
-func (s *Service) WithCheck(check func(ctx context.Context, workItemID string) error) *Service {
+func (s *Service) WithCheck(check func(ctx context.Context, workItemID string, a domain.PublicationApproval) error) *Service {
 	s.check = check
 	return s
 }
@@ -230,7 +230,7 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 		return p, nil
 	}
 	if p.PublishedSHA != p.Approval.HeadSHA {
-		if err := s.checkItem(ctx, workItemID); err != nil {
+		if err := s.checkItem(ctx, p); err != nil {
 			return nil, err
 		}
 		if p, err = s.run(ctx, p, domain.PublicationPush); err != nil {
@@ -240,17 +240,17 @@ func (s *Service) Publish(ctx context.Context, workItemID string) (*domain.WorkI
 	if a := p.ApprovalOrEmpty(); p.PublishedSHA == "" || p.PublishedSHA != a.HeadSHA || p.PRNumber != nil || a.CreateDefaultBranch {
 		return p, nil
 	}
-	if err := s.checkItem(ctx, workItemID); err != nil {
+	if err := s.checkItem(ctx, p); err != nil {
 		return nil, err
 	}
 	return s.run(ctx, p, domain.PublicationPullRequest)
 }
 
-func (s *Service) checkItem(ctx context.Context, workItemID string) error {
+func (s *Service) checkItem(ctx context.Context, p *domain.WorkItemPublication) error {
 	if s.check == nil {
 		return nil
 	}
-	return s.check(ctx, workItemID)
+	return s.check(ctx, p.WorkItemID, p.ApprovalOrEmpty())
 }
 
 // actionID names one operation of one approval, the same for every try.
@@ -615,7 +615,8 @@ func apply(p *domain.WorkItemPublication, op *domain.PublicationOperation, pr *d
 
 // reconcile finds out what became of op. It asks for the operation if its ID is
 // known. Otherwise it sends the same request with the same key, but only while
-// the policies still allow it and an agent that approved is still a Lead.
+// the policies and the check still allow it and an agent that approved is still a
+// Lead.
 func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation) (*domain.WorkItemPublication, error) {
 	p, _, err := s.store.GetItemPublication(ctx, op.WorkItemID)
 	if err != nil || op.State == domain.PublicationSucceeded || op.State == domain.PublicationFailed {
@@ -649,6 +650,9 @@ func (s *Service) reconcile(ctx context.Context, op *domain.PublicationOperation
 	if err := s.checkApprover(ctx, op.InstanceID, p.Approval); errors.Is(err, domain.ErrNotProjectLead) {
 		return p, nil
 	} else if err != nil {
+		return nil, err
+	}
+	if err := s.checkItem(ctx, p); err != nil {
 		return nil, err
 	}
 	return s.send(ctx, op)

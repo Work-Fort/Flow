@@ -12,7 +12,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/textproto"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,73 @@ const (
 	promotedAs  = "REVISION_IMPORT_STATUS_PROMOTED"
 )
 
+// policyForge stands in front of the target Combine and does what needs an app on a
+// real forge: publishing under a policy. It pushes to the upstream of the tests.
+type policyForge struct {
+	source, upstream string // repositories
+
+	mu     sync.Mutex
+	lose   bool // the next push doesn't arrive, and has no answer
+	pushes []policyPush
+	prs    int
+}
+
+type policyPush struct {
+	SourceBranch        string `json:"source_branch"`
+	CreateDefaultBranch bool   `json:"create_default_branch"`
+	Context             struct {
+		Target struct {
+			BaseRef         string `json:"base_ref"`
+			ExpectedHeadSHA string `json:"expected_head_sha"`
+		} `json:"target"`
+	} `json:"context"`
+}
+
+func (p *policyForge) serve(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	answer := map[string]any{"operation": map[string]any{"operation_id": "op-" + r.PathValue("action"), "state": "PROVISIONING_STEP_STATE_SUCCEEDED"}}
+	switch r.PathValue("action") {
+	case "publish-branch":
+		var push policyPush
+		if err := json.NewDecoder(r.Body).Decode(&push); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		p.pushes = append(p.pushes, push)
+		if p.lose {
+			p.lose = false
+			panic(http.ErrAbortHandler)
+		}
+		refs, err := gitIn(p.upstream, "for-each-ref")
+		if err == nil && push.CreateDefaultBranch && refs != "" {
+			err = fmt.Errorf("the upstream is not empty: %s", refs)
+		}
+		if err == nil {
+			t := push.Context.Target
+			_, err = gitIn(p.source, "push", "-q", p.upstream, t.ExpectedHeadSHA+":refs/heads/"+t.BaseRef)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	case "upstream-pull-requests":
+		p.prs++
+		answer["pull_request"] = map[string]any{"provider": "github", "upstream_repo_id": "gh-900", "pr_number": "42"}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func (p *policyForge) calls() (pushes []policyPush, prs int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.pushes), p.prs
+}
+
 type twoForts struct {
 	*testing.T
 	ca *harness.CA
@@ -50,6 +119,7 @@ type twoForts struct {
 	sourceCombine, targetCombine *harness.CombineDaemon
 	sourceMTLS                   string // where the source Combine takes peers
 	upstream                     *harness.GitUpstream
+	forge                        *policyForge   // of the target
 	nexus                        *statefulNexus // of the target
 
 	board string // instance of the target with its everyday board
@@ -355,14 +425,24 @@ func newTwoForts(t *testing.T) *twoForts {
 	// Both Flows.
 	nexus := httptest.NewServer(f.nexus)
 	t.Cleanup(nexus.Close)
-	start := func(fort string, combine *harness.CombineDaemon, env ...string) *harness.Env {
+	f.forge = &policyForge{source: filepath.Join(f.targetCombine.DataDir, "repos", "app.git"), upstream: f.upstream.Dir}
+	target, err := url.Parse(f.targetCombine.BaseURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/workflow-actions/{action}", f.forge.serve)
+	mux.Handle("/", httputil.NewSingleHostReverseProxy(target))
+	front := httptest.NewServer(mux)
+	t.Cleanup(front.Close)
+	start := func(fort string, combine *harness.CombineDaemon, url string, env ...string) *harness.Env {
 		e := harness.NewEnv(t, harness.WithEnvOwnDB(), harness.WithEnvDaemonEnv(append(env, "FLOW_BOOTSTRAP_ADMIN=kazw", "FLOW_COMBINE_TOKEN="+combine.Token("flow"))...),
-			harness.WithEnvExtraArgs("--fort-id", fort, "--combine-url", combine.BaseURL()))
+			harness.WithEnvExtraArgs("--fort-id", fort, "--combine-url", url))
 		t.Cleanup(func() { e.Cleanup(t) })
 		return e
 	}
-	f.sourceFlow = start("fort_a", f.sourceCombine)
-	f.targetFlow = start("fort_b", f.targetCombine, "FLOW_E2E_WORKER_NEXUS_URL="+nexus.URL)
+	f.sourceFlow = start("fort_a", f.sourceCombine, f.sourceCombine.BaseURL())
+	f.targetFlow = start("fort_b", f.targetCombine, front.URL, "FLOW_E2E_WORKER_NEXUS_URL="+nexus.URL)
 	f.allowPeers("peer-a", "peer-c", "peer-x")
 	f.board = f.instance("tpl_builtin_dual_forge_sdlc", "board")
 	f.fixes = f.instance(f.fixTemplate("fixes", nil), "fixes")
@@ -1042,6 +1122,113 @@ func TestTwoForts_FixReworkAndTrunk(t *testing.T) {
 	refs := map[string]string{"main": f.base, "review/rework": head}
 	f.wantRefs("the upstream", f.refs(f.upstream.Dir), refs)
 	f.wantRefs("the target", f.branches(), refs)
+}
+
+// managed makes an instance of the target publish under a policy.
+func (f *twoForts) managed(inst string) {
+	f.Helper()
+	f.want("merge policy", f.flow("dev", "PUT", "/v1/instances/"+inst+"/merge-policy", map[string]any{"merge_policy": "MERGE_POLICY_LEAD_APPROVES", "expected_revision": "0"}), http.StatusOK, "")
+	f.want("publication policy", f.flow("dev", "PUT", "/v1/instances/"+inst+"/publication-policy", map[string]any{
+		"expected_revision": "0", "approval_mode": "PUBLICATION_APPROVAL_MODE_HUMAN_EACH_CHANGE", "publish_grant_id": "grant-1", "publish_grant_revision": "2",
+		"target": map[string]any{"provider": "github", "upstream_repo_id": "gh-900", "upstream_base_ref": "main", "publishing_account_id": "a1", "visibility": "private"}}), http.StatusOK, "")
+}
+
+// Under a publication policy and with an empty upstream, the approval of a fix is
+// still only for its review branch: it never starts the default branch. Everything
+// else of this fort still can, also what began as an issue of a peer.
+func TestTwoForts_FixNeverStartsTheDefaultBranch(t *testing.T) {
+	f := newTwoForts(t)
+	f.targetFlow.Hive.SetTeams(harness.HiveTeam{ID: "team-eng", Slug: "eng"})
+	plain := f.instance(f.fixTemplate("plain", map[string]any{"subject": nil}), "plain")
+	f.managed(f.fixes)
+	f.managed(plain)
+	empty := func() {
+		t.Helper()
+		for name := range f.refs(f.upstream.Dir) {
+			f.git(f.upstream.Dir, "update-ref", "-d", "refs/heads/"+name)
+		}
+		f.wantRefs("the emptied upstream", f.refs(f.upstream.Dir), map[string]string{})
+	}
+	empty()
+
+	head, _, imported := f.handOver("first")
+	item := f.want("accept", f.acceptFix("first", imported.str("import_id")), http.StatusOK, "").obj("work_item").str("id")
+	f.want("promotion", f.promote("promoter", imported.str("import_id"), "review/first", head), http.StatusOK, "")
+	f.want("title", f.flow("dev", "PATCH", "/v1/items/"+item, map[string]any{"fields_patch": map[string]any{"pr_title": "Fix the parser"}}), http.StatusOK, "")
+	f.want("gate", f.move(item, "gate"), http.StatusOK, "")
+	digest := f.want("gate", f.flow("lead", "GET", "/v1/items/"+item+"/gate", nil), http.StatusOK, "").obj("subject").str("digest")
+	state := func() string {
+		t.Helper()
+		out := ""
+		for _, path := range []string{"", "/approvals", "/history"} {
+			r := f.flow("dev", "GET", "/v1/items/"+item+path, nil)
+			if r.status != http.StatusOK {
+				t.Fatalf("GET %q = %d %s", path, r.status, r.raw)
+			}
+			out += string(r.raw) + "\n"
+		}
+		return out
+	}
+	refused := func(what string, pushes int) {
+		t.Helper()
+		before := state()
+		for _, commit := range []string{head, f.base} {
+			f.want(what, f.flow("lead", "POST", "/v1/items/"+item+"/approve", map[string]any{"subject_digest": digest, "first_commit": commit,
+				"fields_patch": map[string]any{"note": "x"}}), http.StatusConflict, "revision_mismatch")
+		}
+		if after := state(); after != before {
+			t.Errorf("%s changed the item:\n%s\nbefore:\n%s", what, after, before)
+		}
+		f.at(what, item, "publish_gate")
+		f.wantRefs("the upstream", f.refs(f.upstream.Dir), map[string]string{})
+		if got, prs := f.forge.calls(); len(got) != pushes || prs != 0 {
+			t.Fatalf("%s: pushes %+v, %d pull requests", what, got, prs)
+		}
+	}
+	refused("first_commit", 0)
+	if r := f.flow("dev", "GET", "/v1/items/"+item+"/approvals", nil); strings.TrimSpace(string(r.raw)) != "[]" {
+		t.Errorf("approvals = %s", r.raw)
+	}
+
+	// Nor when a normal publication is tried again after its push got lost.
+	approve := map[string]any{"subject_digest": digest}
+	f.forge.mu.Lock()
+	f.forge.lose = true
+	f.forge.mu.Unlock()
+	if r := f.flow("lead", "POST", "/v1/items/"+item+"/approve", approve); r.status < 400 {
+		t.Fatalf("approval with a lost push = %d %s", r.status, r.raw)
+	}
+	refused("first_commit after a lost push", 1)
+	f.want("approval", f.flow("lead", "POST", "/v1/items/"+item+"/approve", approve), http.StatusOK, "")
+	f.at("approved", item, "published")
+	f.wantRefs("the upstream", f.refs(f.upstream.Dir), map[string]string{"review/first": head})
+	pushes, prs := f.forge.calls()
+	if len(pushes) != 2 || prs != 1 {
+		t.Fatalf("pushes %+v, %d pull requests", pushes, prs)
+	}
+	for _, p := range pushes {
+		if p.CreateDefaultBranch || p.SourceBranch != "review/first" || p.Context.Target.BaseRef != "review/first" || p.Context.Target.ExpectedHeadSHA != head {
+			t.Errorf("push = %+v", p)
+		}
+	}
+
+	// An item of this fort, and an issue of the peer, which has no revision.
+	fields := map[string]any{"combine_repo": "app", "combine_branch": "main", "pr_title": "Start"}
+	local := f.want("local item", f.flow("dev", "POST", "/v1/instances/"+plain+"/items", map[string]any{"title": "Local", "fields": fields}), http.StatusCreated, "").str("id")
+	eventually(f.T, "the local item starts", func() bool { return f.step(local) == "in_progress" })
+	f.want("submission", f.submit(peerA, plain, map[string]any{"handoff_id": "issue", "kind": "PEER_INTAKE_KIND_ISSUE", "title": "Export fails"}), http.StatusCreated, "")
+	issue := f.want("accept", f.decide("dev", plain, "issue", "accept", map[string]any{}), http.StatusOK, "").obj("work_item").str("id")
+	f.want("fields", f.flow("dev", "PATCH", "/v1/items/"+issue, map[string]any{"fields_patch": fields}), http.StatusOK, "")
+	f.want("start", f.move(issue, "start"), http.StatusOK, "")
+	for what, id := range map[string]string{"the local item": local, "the issue": issue} {
+		empty()
+		for _, tr := range []string{"review", "gate"} {
+			f.want(tr+" of "+what, f.move(id, tr), http.StatusOK, "")
+		}
+		f.want("first commit of "+what, f.flow("lead", "POST", "/v1/items/"+id+"/approve", map[string]any{"first_commit": f.base}), http.StatusOK, "")
+		f.at("first commit of "+what, id, "published")
+		f.wantRefs("the upstream", f.refs(f.upstream.Dir), map[string]string{"main": f.base})
+	}
 }
 
 // Anything but the offered revision, from the fort that offered it, to the fort it
