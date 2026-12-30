@@ -39,6 +39,17 @@ func (s *Service) agentRuntime() domain.AgentRuntime {
 // RunsAgents reports whether Flow runs persistent agents (local mode).
 func (s *Service) RunsAgents() bool { return s.agentRuntime() != nil }
 
+// HasAgentContainer reports whether agentID has a persistent agent's container,
+// running or stopped.
+func (s *Service) HasAgentContainer(ctx context.Context, agentID string) (bool, error) {
+	rt := s.agentRuntime()
+	if rt == nil {
+		return false, ErrNoAgentRuntime
+	}
+	state, err := rt.AgentContainerState(ctx, agentID)
+	return err == nil && (state == domain.AgentContainerRunning || state == domain.AgentContainerStopped), err
+}
+
 // accountsUnknownError means that Hive could not say which account an agent
 // with a stopped container should use now.
 type accountsUnknownError struct{ err error }

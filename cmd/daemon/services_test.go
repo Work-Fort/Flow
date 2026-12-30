@@ -219,8 +219,14 @@ func TestPeersWakeViaPylon(t *testing.T) {
 		t.Fatal(err)
 	}
 	waker, ok := cluster.AgentWaker.(*hiveinfra.WakeClient)
-	if !ok {
-		t.Fatalf("waker = %T", cluster.AgentWaker)
+	if !ok || cluster.AgentWakeSpecs == nil || cluster.Hive.Missing {
+		t.Fatalf("waker = %T, specs = %v, Hive missing = %v", cluster.AgentWaker, cluster.AgentWakeSpecs, cluster.Hive.Missing)
+	}
+	noHive := p
+	noHive.pylonHive = "not-there"
+	var without flowDaemon.ServerConfig
+	if err := noHive.connect(&without); err != nil || !without.Hive.Missing {
+		t.Fatalf("Pylon has no Hive: missing = %v, %v", without.Hive.Missing, err)
 	}
 	if err := p.connect(&cluster); err != nil || cluster.AgentWaker != waker {
 		t.Fatalf("the configured waker was replaced: %v", err)

@@ -26,8 +26,9 @@ import (
 // WakeEventsPath is Sharkfin's outbound wake event stream (Sharkfin v0.94.0).
 const WakeEventsPath = "/api/v1/wake/events"
 
-// offlineMentionEvent is the only wake event Flow acts on.
-const offlineMentionEvent = "offline_mention"
+// WakeCheckTargetPath asks Sharkfin whether a channel message's wake event still
+// holds (Proto v0.165.0).
+const WakeCheckTargetPath = "/api/v1/wake/check-target"
 
 // maxErrorDetail bounds the error body quoted from a refused stream.
 const maxErrorDetail = 512
@@ -61,26 +62,35 @@ func (w *wakeParseWarner) warn(event string, err error) {
 // input: the position and the field.
 var safeParseError = regexp.MustCompile(`(?:syntax error )?\(line \d+:\d+\)(?:: invalid value for \w+ field \w+)?`)
 
-// parseOfflineMention decodes the data of an offline_mention event. seq and
+// parseWakeEvent decodes the data of a frame whose event line says name. seq and
 // message_id may be numbers or strings (#workfort#2019). Its errors never
 // quote the data.
-func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
+func parseWakeEvent(name string, data []byte) (domain.WakeEvent, error) {
 	var m sharkfinv1.WakeEvent
 	if err := wire.Unmarshal(data, &m); err != nil {
 		if detail := safeParseError.FindString(err.Error()); detail != "" {
-			return domain.OfflineMentionEvent{}, errors.New(detail)
+			return domain.WakeEvent{}, errors.New(detail)
 		}
-		return domain.OfflineMentionEvent{}, errors.New("invalid JSON")
+		return domain.WakeEvent{}, errors.New("invalid JSON")
 	}
 	var sentAt time.Time
 	if m.GetSentAt() != "" {
 		var err error
 		if sentAt, err = time.Parse(time.RFC3339, m.GetSentAt()); err != nil {
-			return domain.OfflineMentionEvent{}, errors.New("sent_at is not an RFC 3339 time")
+			return domain.WakeEvent{}, errors.New("sent_at is not an RFC 3339 time")
 		}
 	}
-	return domain.OfflineMentionEvent{
-		Event:          m.GetEvent(),
+	if name == domain.WakeEventChannelMessage || m.GetEvent() == domain.WakeEventChannelMessage {
+		if err := checkChannelMessage(name, &m); err != nil {
+			return domain.WakeEvent{}, err
+		}
+	}
+	proof := ""
+	if name == domain.WakeEventChannelMessage { // a mention has none; one that is sent is ignored
+		proof = m.GetTargetProof()
+	}
+	return domain.WakeEvent{
+		Event:          name,
 		Target:         m.GetTarget(),
 		TargetID:       m.GetTargetId(),
 		TargetType:     m.GetTargetType(),
@@ -94,7 +104,53 @@ func parseOfflineMention(data []byte) (domain.OfflineMentionEvent, error) {
 		MessageID:      m.GetMessageId(),
 		Body:           m.GetBody(),
 		SentAt:         sentAt,
+		TargetProof:    proof,
 	}, nil
+}
+
+// checkChannelMessage checks what Proto's wake.proto demands of an
+// offline_channel_message. A frame that breaks a rule is dropped, never repaired
+// or taken for a mention.
+func checkChannelMessage(name string, m *sharkfinv1.WakeEvent) error {
+	switch {
+	case m.GetEvent() != name:
+		return errors.New("the event line and the payload name different events")
+	case m.GetMessageId() <= 0 || m.GetSeq() <= 0:
+		return errors.New("message_id or seq is missing")
+	case m.GetTarget() == "" || m.GetTargetId() == "" || m.GetChannelUuid() == "":
+		return errors.New("target, target_id or channel_uuid is missing")
+	case m.GetTargetType() != "agent" || m.GetFromType() != "user" || m.GetChannelType() != "channel":
+		return errors.New("not a person's post in a channel to an agent")
+	case m.GetResolvedHandle() != "" || m.GetBody() != "":
+		return errors.New("resolved_handle or body is set")
+	case m.GetTargetProof() == "":
+		return errors.New("target_proof is missing")
+	}
+	return nil
+}
+
+// CheckWakeTarget asks Sharkfin whether ev, a channel message, may still start
+// its target. Only an explicit yes is one. An error never quotes the answer,
+// which might repeat the proof.
+func (a *Adapter) CheckWakeTarget(ctx context.Context, ev domain.WakeEvent) (bool, error) {
+	body, status, err := a.client.send(ctx, http.MethodPost, WakeCheckTargetPath, &sharkfinv1.CheckWakeTargetRequest{
+		ChannelUuid: ev.ChannelUUID, TargetId: ev.TargetID, Target: ev.Target, MessageId: ev.MessageID, TargetProof: ev.TargetProof,
+	})
+	var refused *domain.ChatError
+	switch {
+	case errors.As(err, &refused):
+		status = refused.Status
+	case err != nil:
+		return false, fmt.Errorf("sharkfin wake target check: %w", err)
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("sharkfin wake target check: HTTP %d", status)
+	}
+	var resp sharkfinv1.CheckWakeTargetResponse
+	if err := wire.Unmarshal(body, &resp); err != nil {
+		return false, errors.New("sharkfin wake target check: the answer can't be read")
+	}
+	return resp.GetEligible(), nil
 }
 
 // AddReaction adds emoji as a reaction to message seq of channel.
@@ -107,11 +163,11 @@ func (a *Adapter) AddReaction(ctx context.Context, channel string, seq int64, em
 }
 
 // StreamWakeEvents follows Sharkfin's wake event stream and calls onEvent for
-// every offline_mention event, until ctx ends, the stream ends or onEvent
-// returns an error. An event that can't be parsed is logged and skipped. It
+// every event that Flow acts on (domain.WakeEvent*), until ctx ends, the stream
+// ends or onEvent returns an error. An event that can't be parsed is logged and skipped. It
 // always returns a non-nil error; a refused stream (401 or 403, e.g. a closed
 // wake policy) wraps domain.ErrPermissionDenied.
-func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.OfflineMentionEvent) error) error {
+func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.WakeEvent) error) error {
 	c := &a.client
 	if c.initErr != nil {
 		return fmt.Errorf("sharkfin client: %w", c.initErr)
@@ -140,16 +196,13 @@ func (a *Adapter) StreamWakeEvents(ctx context.Context, onEvent func(domain.Offl
 		return err
 	}
 	err = readSSE(resp.Body, func(event string, data []byte) error {
-		if event != offlineMentionEvent {
+		if event != domain.WakeEventMention && event != domain.WakeEventChannelMessage {
 			return nil
 		}
-		ev, err := parseOfflineMention(data)
+		ev, err := parseWakeEvent(event, data)
 		if err != nil {
 			a.wakeParse.warn(event, err)
 			return nil // a malformed frame must not end the stream
-		}
-		if ev.Event == "" {
-			ev.Event = event
 		}
 		return onEvent(ev)
 	})

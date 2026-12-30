@@ -3,6 +3,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -159,14 +160,70 @@ type FakeSharkfin struct {
 	MaxUploadBytes int64
 	refuseMedia    bool
 	reactions      []string
-	wakeEvents     chan string // JSON of offline_mention events
+	wakeEvents     chan string // frames of the wake stream
+	withdrawn      []string    // targets whose wake events no longer hold
+	wakeChecks     []string    // targets of check-target calls
 }
 
 // Mention sends the wake event of a message in channel that mentions the
 // offline agent target. It waits in a queue until Flow follows the stream.
 func (s *FakeSharkfin) Mention(target, channel string, seq int) {
-	b, _ := json.Marshal(map[string]any{"event": "offline_mention", "target": target, "target_type": "agent", "from": "kaz", "channel": channel, "seq": seq, "message_id": seq})
-	s.wakeEvents <- string(b)
+	s.MentionID(target, "", channel, seq)
+}
+
+// MentionID is Mention with the target's stable identity ID.
+func (s *FakeSharkfin) MentionID(target, targetID, channel string, seq int) {
+	b, _ := json.Marshal(map[string]any{"event": "offline_mention", "target": target, "target_id": targetID, "target_type": "agent", "from": "kaz", "channel": channel, "seq": seq, "message_id": seq})
+	s.wakeEvents <- "event: offline_mention\ndata: " + string(b) + "\n\n"
+}
+
+// ChannelMessage sends the wake event of a post in channel that mentions nobody
+// but is to wake the offline agent target. fromType is the sender's type.
+func (s *FakeSharkfin) ChannelMessage(target, channel string, seq int, fromType string) {
+	b, _ := json.Marshal(map[string]any{
+		"event": "offline_channel_message", "target": target, "target_id": "id-" + target, "target_type": "agent",
+		"from": "kaz", "from_type": fromType, "channel": channel, "channel_uuid": "uuid-" + channel, "channel_type": "channel",
+		"seq": seq, "message_id": seq, "sent_at": "2026-12-30T09:05:00Z", "target_proof": wakeProof(target, seq),
+	})
+	s.wakeEvents <- "event: offline_channel_message\ndata: " + string(b) + "\n\n"
+}
+
+// wakeProof is the target_proof of the message seq for target.
+func wakeProof(target string, seq int) string { return fmt.Sprintf("proof/%s/%d", target, seq) }
+
+// WithdrawWakes makes Sharkfin answer that no event for target holds any more.
+func (s *FakeSharkfin) WithdrawWakes(target string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withdrawn = append(s.withdrawn, target)
+}
+
+// WakeChecks returns the targets that were checked, in order.
+func (s *FakeSharkfin) WakeChecks() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.wakeChecks)
+}
+
+// checkWakeTarget is POST /api/v1/wake/check-target.
+func (s *FakeSharkfin) checkWakeTarget(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ChannelUUID string `json:"channel_uuid"`
+		TargetID    string `json:"target_id"`
+		Target      string `json:"target"`
+		MessageID   int    `json:"message_id,string"`
+		TargetProof string `json:"target_proof"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ChannelUUID == "" || req.MessageID <= 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	s.wakeChecks = append(s.wakeChecks, req.Target)
+	ok := req.TargetID == "id-"+req.Target && req.TargetProof == wakeProof(req.Target, req.MessageID) && !slices.Contains(s.withdrawn, req.Target)
+	s.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"eligible": ok})
 }
 
 // Reactions returns the reactions added so far, as "channel#seq emoji".
@@ -317,12 +374,14 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			select {
 			case <-r.Context().Done():
 				return
-			case data := <-s.wakeEvents:
-				_, _ = io.WriteString(w, "event: offline_mention\ndata: "+data+"\n\n")
+			case frame := <-s.wakeEvents:
+				_, _ = io.WriteString(w, frame)
 				w.(http.Flusher).Flush()
 			}
 		}
 	})
+
+	mux.HandleFunc("POST /api/v1/wake/check-target", s.checkWakeTarget)
 
 	mux.HandleFunc("POST /api/v1/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()

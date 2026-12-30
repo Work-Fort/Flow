@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,8 +77,8 @@ func TestAdapter_StreamWakeEvents(t *testing.T) {
 	if a.client.streamHTTP().Timeout != 0 || a.client.streamHTTP().Transport != a.client.http.Transport {
 		t.Fatal("stream client must have no timeout and share the transport")
 	}
-	var got []domain.OfflineMentionEvent
-	err := a.StreamWakeEvents(context.Background(), func(ev domain.OfflineMentionEvent) error {
+	var got []domain.WakeEvent
+	err := a.StreamWakeEvents(context.Background(), func(ev domain.WakeEvent) error {
 		got = append(got, ev)
 		return nil
 	})
@@ -107,7 +108,7 @@ func TestAdapter_StreamWakeEventsCallbackError(t *testing.T) {
 	defer srv.Close()
 	stop := errors.New("stop")
 	n := 0
-	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.OfflineMentionEvent) error { n++; return stop })
+	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.WakeEvent) error { n++; return stop })
 	if !errors.Is(err, stop) || n != 1 {
 		t.Fatalf("err=%v n=%d", err, n)
 	}
@@ -118,7 +119,7 @@ func TestAdapter_StreamWakeEventsRefused(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "wake policy closed", code)
 		}))
-		err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.OfflineMentionEvent) error { return nil })
+		err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.WakeEvent) error { return nil })
 		srv.Close()
 		if !errors.Is(err, want) || !strings.Contains(err.Error(), "wake policy closed") {
 			t.Errorf("HTTP %d: err = %v", code, err)
@@ -126,7 +127,7 @@ func TestAdapter_StreamWakeEventsRefused(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }))
 	defer srv.Close()
-	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.OfflineMentionEvent) error { return nil })
+	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(domain.WakeEvent) error { return nil })
 	if err == nil || errors.Is(err, domain.ErrPermissionDenied) {
 		t.Fatalf("502: err = %v", err)
 	}
@@ -144,7 +145,7 @@ func TestAdapter_StreamWakeEventsContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- New(srv.URL, "").StreamWakeEvents(ctx, func(domain.OfflineMentionEvent) error { return nil })
+		done <- New(srv.URL, "").StreamWakeEvents(ctx, func(domain.WakeEvent) error { return nil })
 	}()
 	<-connected
 	cancel()
@@ -168,8 +169,8 @@ func TestAdapter_StreamWakeEventsNumbersAndStrings(t *testing.T) {
 		fmt.Fprint(w, "event: offline_mention\ndata: {\"target\":\"a\",\"seq\":\"7\"}\n\n")
 	}))
 	defer srv.Close()
-	var got []domain.OfflineMentionEvent
-	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(ev domain.OfflineMentionEvent) error {
+	var got []domain.WakeEvent
+	err := New(srv.URL, "").StreamWakeEvents(context.Background(), func(ev domain.WakeEvent) error {
 		got = append(got, ev)
 		return nil
 	})
@@ -202,7 +203,7 @@ func TestAdapter_StreamWakeEventsLogsUnparsable(t *testing.T) {
 	stream := func() {
 		t.Helper()
 		var got []string
-		err := a.StreamWakeEvents(context.Background(), func(ev domain.OfflineMentionEvent) error {
+		err := a.StreamWakeEvents(context.Background(), func(ev domain.WakeEvent) error {
 			got = append(got, ev.Target)
 			return nil
 		})
@@ -239,7 +240,7 @@ func TestAdapter_StreamWakeEventsLogsUnparsable(t *testing.T) {
 	}
 }
 
-func TestParseOfflineMentionErrors(t *testing.T) {
+func TestParseWakeEventErrors(t *testing.T) {
 	for data, want := range map[string]string{
 		`{"message_id":"secret"}`:           "invalid value for int64 field messageId",
 		`{"seq":1.5}`:                       "invalid value for int64 field seq",
@@ -249,7 +250,7 @@ func TestParseOfflineMentionErrors(t *testing.T) {
 		`secret`:                            "syntax error (line 1:1)",
 		`{"sent_at":"secret","target":"a"}`: "sent_at is not an RFC 3339 time",
 	} {
-		_, err := parseOfflineMention([]byte(data))
+		_, err := parseWakeEvent(domain.WakeEventMention, []byte(data))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", data, err, want)
 			continue
@@ -260,14 +261,65 @@ func TestParseOfflineMentionErrors(t *testing.T) {
 	}
 }
 
-func TestParseOfflineMentionAllFields(t *testing.T) {
-	got, err := parseOfflineMention([]byte(`{"event":"offline_mention","target":"a","target_id":"i","target_type":"agent","resolved_handle":"h","from":"kaz","from_type":"user","channel":"flow","channel_uuid":"u","channel_type":"public","seq":7,"message_id":9,"body":"hi","sent_at":"2026-12-18T10:00:00.5Z","new_field":1}`))
-	want := domain.OfflineMentionEvent{
+func TestParseWakeEventAllFields(t *testing.T) {
+	got, err := parseWakeEvent(domain.WakeEventMention, []byte(`{"event":"offline_mention","target":"a","target_id":"i","target_type":"agent","resolved_handle":"h","from":"kaz","from_type":"user","channel":"flow","channel_uuid":"u","channel_type":"public","seq":7,"message_id":9,"body":"hi","sent_at":"2026-12-18T10:00:00.5Z","new_field":1}`))
+	want := domain.WakeEvent{
 		Event: "offline_mention", Target: "a", TargetID: "i", TargetType: "agent", ResolvedHandle: "h", From: "kaz", FromType: "user",
 		Channel: "flow", ChannelUUID: "u", ChannelType: "public", Seq: 7, MessageID: 9, Body: "hi",
 		SentAt: time.Date(2026, 12, 18, 10, 0, 0, 500000000, time.UTC),
 	}
 	if err != nil || got != want {
 		t.Fatalf("got %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
+func TestAdapter_CheckWakeTarget(t *testing.T) {
+	const proof = "opaque-proof"
+	ev := domain.WakeEvent{ChannelUUID: "uuid", TargetID: "id-a", Target: "a", MessageID: 1 << 60, TargetProof: proof}
+	for _, tc := range []struct {
+		status    int
+		body      string
+		want, err bool
+	}{
+		{200, `{"eligible":true}`, true, false},
+		{200, `{"eligible":true,"later":1}`, true, false},
+		{200, `{"eligible":false}`, false, false},
+		{200, `{}`, false, false},
+		{200, `{"eligible":null}`, false, false},
+		{200, `{"eligible":"` + proof + `"}`, false, true},
+		{200, ``, false, true},
+		{201, `{"eligible":true}`, false, true},
+		{204, ``, false, true},
+		{400, `{"error":"bad ` + proof + `"}`, false, true},
+		{401, `{"eligible":true}`, false, true},
+		{403, proof, false, true},
+		{404, ``, false, true},
+		{503, `{"eligible":true}`, false, true},
+	} {
+		var got map[string]any
+		var line string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			line = r.Method + " " + r.URL.String() + " " + r.Header.Get("Authorization")
+			readJSON(t, r, &got)
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		ok, err := New(srv.URL, "sfk_x").CheckWakeTarget(t.Context(), ev)
+		srv.Close()
+		if ok != tc.want || (err != nil) != tc.err {
+			t.Errorf("%d %s: %v, %v", tc.status, tc.body, ok, err)
+		}
+		if err != nil && strings.Contains(err.Error(), proof) {
+			t.Errorf("the error quotes the proof: %v", err)
+		}
+		want := map[string]any{"channel_uuid": "uuid", "target_id": "id-a", "target": "a", "message_id": "1152921504606846976", "target_proof": proof}
+		if line != "POST /api/v1/wake/check-target Bearer sfk_x" || !reflect.DeepEqual(got, want) {
+			t.Fatalf("request %s %v", line, got)
+		}
+	}
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	if ok, err := New(srv.URL, "").CheckWakeTarget(t.Context(), ev); ok || err == nil || strings.Contains(err.Error(), proof) {
+		t.Errorf("no answer: %v, %v", ok, err)
 	}
 }

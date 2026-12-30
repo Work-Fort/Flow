@@ -66,7 +66,11 @@ func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, sto
 	if err != nil {
 		return false, fmt.Errorf("init hive wake client: %w", err)
 	}
-	cfg.AgentWaker = wc
+	specs, err := hiveinfra.NewWakeSpecClient(hiveCfg)
+	if err != nil {
+		return false, fmt.Errorf("init hive wake spec client: %w", err)
+	}
+	cfg.AgentWaker, cfg.AgentWakeSpecs = wc, specs
 	return false, nil
 }
 
