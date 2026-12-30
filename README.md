@@ -2831,7 +2831,9 @@ gets a worker, also not after rework. The template needs:
 Give fix offers an instance of their own: only their items can enter such a gate. Before an item enters the gate, someone
 promotes the import in Combine to a review branch. Flow reads the import and the tip of that branch again on entry and
 right before publishing. If anything differs from what was accepted, or the approval is for something else, it stops with
-409 `revision_mismatch`, or with 503 `combine_unavailable` if Combine can't be read.
+409 `revision_mismatch`, or with 503 `combine_unavailable` if Combine can't be read. `publish_branch` pushes such an item
+only to the upstream branch with the name of its review branch: an `upstream_branch` field with another name, such as the
+trunk, is a `revision_mismatch` too.
 
 ### Connect via MCP
 
