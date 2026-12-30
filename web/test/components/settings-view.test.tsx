@@ -38,6 +38,7 @@ describe('/flow/settings', () => {
   async function open(stored?: string, onPrefs?: (c: Call) => ReturnType<typeof prefs> | typeof failure | undefined) {
     const calls = mockFetch((c) => {
       if (c.url === SUMMARY) return { body: { assigned_count: 7, approval_count: 0, total_count: 7, ...(stored && { due_soon_count: stored === '0s' ? 0 : 2 }) } };
+      if (c.url === '/v1/settings/runtime') return { status: 403, body: { detail: 'forbidden' } };
       if (c.url !== PREFS) return { body: [] };
       const special = onPrefs?.(c);
       if (special) return special;
