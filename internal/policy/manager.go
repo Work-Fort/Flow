@@ -434,6 +434,10 @@ func (m *Manager) apply(ctx context.Context, c Change, kind writeKind, build fun
 	if err != nil {
 		return nil, nil, err
 	}
+	if !super && slices.ContainsFunc(report.GetIssues(), func(i *policyv1.ValidationIssue) bool { return i.GetCode() == codeGlobalOnly }) {
+		// Not even a valid rule would be theirs to make.
+		return nil, nil, fmt.Errorf("%w: only %s may change who holds a privileged permission", domain.ErrPermissionDenied, CapPolicySuperAdmin)
+	}
 	next := pr.policy
 	if pr.ready && !super {
 		if err := m.checkDelegated(snap.Source, before, next, c.Caller); err != nil {

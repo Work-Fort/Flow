@@ -164,7 +164,8 @@ func (s *Service) held(ctx context.Context, agentID string) bool {
 type Service struct {
 	cfg Config
 
-	mu sync.Mutex
+	mu   sync.Mutex
+	mode string
 	// run is the rollout Flow started and is waiting for.
 	run *rollout
 	// tries counts failed switches by agent and reset.
@@ -209,12 +210,35 @@ func New(cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, tries: map[string]int{}, told: map[string]bool{}}
+	return &Service{cfg: cfg, mode: cfg.Mode, tries: map[string]int{}, told: map[string]bool{}}
 }
 
-// Run passes every Interval until ctx ends.
+// finishTimeout bounds what a pass still finishes after its ctx ended.
+const finishTimeout = 10 * time.Second
+
+// detached returns a context for a step that must not be cut off: a rollout
+// whose ID gets lost, or a wake that isn't queued, would leave an agent asleep.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+}
+
+// SetMode changes the mode of the passes that start after it.
+func (s *Service) SetMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mode = mode
+}
+
+func (s *Service) currentMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode
+}
+
+// Run passes every Interval until ctx ends. It may be called again after it
+// returned: a rollout that was still running is then finished.
 func (s *Service) Run(ctx context.Context) {
-	log.Info("auto switch enabled", "mode", s.cfg.Mode, "interval", s.cfg.Interval, "min_percent", s.cfg.MinPercent)
+	log.Info("auto switch enabled", "mode", s.currentMode(), "interval", s.cfg.Interval, "min_percent", s.cfg.MinPercent)
 	t := time.NewTicker(s.cfg.Interval)
 	defer t.Stop()
 	for {
@@ -303,7 +327,8 @@ type group struct{ account, model string }
 // should move. Only one rollout runs at a time, for the agents of one account
 // and model.
 func (s *Service) Pass(ctx context.Context) {
-	if s.cfg.Mode != ModeOn && s.cfg.Mode != ModeDryRun {
+	mode := s.currentMode()
+	if mode != ModeOn && mode != ModeDryRun {
 		return
 	}
 	list, poolsErr := s.cfg.Pools.Pools(ctx)
@@ -332,7 +357,9 @@ func (s *Service) Pass(ctx context.Context) {
 		return
 	}
 	if run != nil {
-		s.settle(ctx, run, agents)
+		sctx, cancel := detached(ctx)
+		s.settle(sctx, run, agents)
+		cancel()
 	}
 	if poolsErr != nil {
 		log.Warn("auto switch: can't read Allot; nothing is switched", "err", poolsErr)
@@ -369,7 +396,7 @@ func (s *Service) Pass(ctx context.Context) {
 		if tries >= s.cfg.MaxTries {
 			continue
 		}
-		if s.cfg.Mode == ModeDryRun {
+		if mode == ModeDryRun {
 			line := fmt.Sprintf("Auto switch (dry run): would switch %s from `%s` to `%s`", agentName(a), a.Account, c.Account)
 			if why != "" {
 				line += " (" + why + ")"
@@ -394,7 +421,12 @@ func (s *Service) Pass(ctx context.Context) {
 	}
 	g := order[0]
 	ids := groups[g]
-	id, err := s.cfg.Switcher.StartSwitch(ctx, g.account, g.model, ids)
+	if ctx.Err() != nil {
+		return // switched off meanwhile
+	}
+	sctx, cancel := detached(ctx)
+	defer cancel()
+	id, err := s.cfg.Switcher.StartSwitch(sctx, g.account, g.model, ids)
 	if errors.Is(err, ErrBusy) {
 		log.Info("auto switch: another rollout is running; trying again later", "account", g.account)
 		return

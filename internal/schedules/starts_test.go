@@ -254,3 +254,30 @@ func TestStartNeeded(t *testing.T) {
 	e.advance(domain.DefaultWakeTTL)
 	want("on", false, false)
 }
+
+// Off, wakes wait; on again, only the agents that no start covered are started.
+func TestSetStarts(t *testing.T) {
+	ctx := context.Background()
+	e := newStartEnv(t, answers(domain.WakeStatusWaking), nil)
+	set := func(on bool) {
+		t.Helper()
+		if err := e.svc.SetStarts(ctx, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.advance(time.Hour) // past the wait for runners after a start of Flow
+	e.enqueue(t, "a")
+	e.want(t, "on", 1)
+	set(false)
+	e.enqueue(t, "b")
+	e.later(time.Hour)
+	e.want(t, "off", 1)
+	set(true)
+	e.want(t, "on again", 2)
+	set(true)
+	e.later(time.Hour)
+	set(false)
+	set(true)
+	e.later(time.Hour)
+	e.want(t, "toggled once more", 2)
+}

@@ -15,7 +15,7 @@ func TestUIHealth_PendingAgentWakes(t *testing.T) {
 	var n int
 	var fail error
 	mux := http.NewServeMux()
-	registerUIRoutes(mux, fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("x")}}, "v1", false, nil,
+	registerUIRoutes(mux, fstest.MapFS{"remoteEntry.js": &fstest.MapFile{Data: []byte("x")}}, "v1", nil, nil,
 		func(context.Context) (int, error) { return n, fail })
 	metadata := func() map[string]any {
 		t.Helper()

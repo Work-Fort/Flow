@@ -56,6 +56,8 @@ type Config struct {
 	// Waker starts agents that have a wake waiting and no open wake stream
 	// (see starts.go); nil starts none.
 	Waker domain.AgentWaker
+	// StartsOff makes the service begin with starts switched off; see SetStarts.
+	StartsOff bool
 	// Hub is told about new wakes; nil makes a new one.
 	Hub *Hub
 	// WakeTTL is how long a wake waits to be acknowledged (default 24h).
@@ -112,7 +114,7 @@ func New(cfg Config) *Service {
 	if cfg.Metrics == nil {
 		cfg.Metrics = domain.NopMetrics{}
 	}
-	return &Service{cfg: cfg}
+	return &Service{cfg: cfg, starts: agentStarts{off: cfg.StartsOff, since: domain.NormalizeTimestamp(cfg.Now())}}
 }
 
 // Hub returns the hub the service tells about new wakes.

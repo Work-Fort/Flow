@@ -159,13 +159,20 @@ func sleep(ctx context.Context, d time.Duration) error {
 // returns once every wake it started has finished.
 func (c *Controller) Run(ctx context.Context) {
 	defer c.wg.Wait()
+	c.Follow(ctx, ctx)
+}
+
+// Follow follows the wake stream like Run until ctx ends, and then returns at
+// once. The wakes it started go on until wakeCtx ends. It may be called again
+// after it returned, never twice at the same time.
+func (c *Controller) Follow(ctx, wakeCtx context.Context) {
 	backoff := c.cfg.ReconnectMin
 	for {
 		connected := c.cfg.Now()
 		received := false
 		err := c.cfg.Stream.StreamWakeEvents(ctx, func(ev domain.OfflineMentionEvent) error {
 			received = true
-			c.Handle(ctx, ev)
+			c.Handle(wakeCtx, ev)
 			return nil
 		})
 		if ctx.Err() != nil {
