@@ -2,11 +2,12 @@
 import { For, Show } from 'solid-js';
 import { fromOptionValue, toOptionValue, windowOptions } from '../lib/badge-window';
 import { createBadgeWindowStore } from '../stores/preferences';
+import { TrustedNexusOriginsSection } from './nexus-origins';
 import { RuntimeSettingsSection } from './runtime-settings';
 
 const LABEL = 'Count items due within';
 
-/** The caller's own Flow settings, and Flow's runtime settings for those who may see them. */
+/** The caller's own Flow settings, and Flow's runtime settings and trusted Nexus servers for those who may see them. */
 export function SettingsView(props: { onBadgeWindowSaved: () => void }) {
   const { stored, shown, saveState, save, reload } = createBadgeWindowStore(() => props.onBadgeWindowSaved());
   const loaded = () => stored() !== undefined;
@@ -67,6 +68,7 @@ export function SettingsView(props: { onBadgeWindowSaved: () => void }) {
         </Show>
       </void-section>
       <RuntimeSettingsSection />
+      <TrustedNexusOriginsSection />
     </>
   );
 }
