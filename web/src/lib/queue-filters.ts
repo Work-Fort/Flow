@@ -23,6 +23,29 @@ export const SORTS = [
 ] as const;
 export { PRIORITIES };
 
+/** The quick filter: whose items the queue shows. */
+export const QUICK_FILTERS = [
+  { value: 'open', label: 'All open' },
+  { value: 'needs', label: 'Needs my action' },
+  { value: 'mine', label: 'Assigned to me' },
+] as const;
+export type QuickFilter = (typeof QUICK_FILTERS)[number]['value'];
+
+/** The quick filter that matches the queue, or undefined when it shows closed items too. */
+export function quickFilter(mode: QueueMode, f: QueueFilters): QuickFilter | undefined {
+  if (mode === 'needs') return 'needs';
+  if (f.state && f.state !== 'open') return undefined;
+  return f.assignee === 'me' ? 'mine' : 'open';
+}
+
+/** The mode and filters of a quick filter; the other facets stay. */
+export function applyQuickFilter(q: QuickFilter, f: QueueFilters): { mode: QueueMode; filters: QueueFilters } {
+  let filters = setFacet(f, 'state', undefined);
+  if (q === 'mine') filters = setFacet(filters, 'assignee', 'me');
+  else if (filters.assignee === 'me') filters = setFacet(filters, 'assignee', undefined);
+  return { mode: q === 'needs' ? 'needs' : 'all', filters };
+}
+
 /** Facets that are chips (the search box and paging are not). */
 export const CHIP_FACETS = ['assignee', 'project_id', 'instance_id', 'template_id', 'priority', 'tag', 'state', 'action_kind', 'sort'] as const;
 export type ChipFacet = (typeof CHIP_FACETS)[number];
@@ -91,11 +114,14 @@ function facetValueLabel(key: ChipFacet | 'q', value: string, names: FacetNames)
   }
 }
 
-/** One removable chip per active facet, in URL order (the search box included). */
+/** One removable chip per active facet the quick filter does not show, in URL order (the search box included). */
 export function filterChips(mode: QueueMode, f: QueueFilters, names: FacetNames = {}): FilterChip[] {
   const out: FilterChip[] = [];
+  const quick = quickFilter(mode, f);
   for (const [k, v] of queueFilterEntries(effectiveFilters(mode, f))) {
     if (k === 'offset') continue;
+    // The quick filter already shows these.
+    if ((k === 'assignee' && quick === 'mine') || (k === 'state' && v === 'open')) continue;
     out.push({ key: k, label: `${FACET_LABELS[k]}: ${facetValueLabel(k, v, names)}` });
   }
   return out;
@@ -132,6 +158,8 @@ export function buildSearchQuery(mode: QueueMode, f: QueueFilters, limit = QUEUE
     if (k !== 'offset') q[k] = v;
   }
   if (mode === 'needs') q.needs_my_action = true;
+  // The server lists closed items too unless told otherwise.
+  else q.state ??= 'open';
   q.limit = limit;
   const offset = pageOffset(eff);
   if (offset > 0) q.offset = offset;

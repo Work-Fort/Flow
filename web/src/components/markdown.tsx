@@ -25,6 +25,28 @@ function Anchor(props: { href: string; external: boolean; children: JSX.Element 
   );
 }
 
+/** The state of a checklist entry. It cannot be ticked here, so it is a mark and not a control. */
+function TaskMark(props: { done: boolean }) {
+  return (
+    <svg
+      role="img"
+      aria-label={props.done ? 'Done' : 'Not done'}
+      data-task={props.done ? 'done' : 'open'}
+      viewBox="0 0 16 16"
+      width="1em"
+      height="1em"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      style={{ color: props.done ? 'var(--void-color-success)' : 'var(--void-color-text-muted)', position: 'absolute', 'inset-inline-start': '0', 'inset-block-start': '0.25em' }}
+    >
+      {props.done ? <path d="M3 8.5l3.5 3.5L13 4.5" /> : <circle cx="8" cy="8" r="5.5" />}
+    </svg>
+  );
+}
+
 /** Plain text in which only http(s) URLs become links. */
 export function LinkedText(props: { text: string }) {
   const parts = createMemo(() => props.text.split(/(https?:\/\/[^\s<>"'`]*[^\s<>"'`?!.,:;)\]])/i));
@@ -66,8 +88,8 @@ export function Markdown(props: Props) {
 
   function listItem(it: ListItem, tight: boolean): JSX.Element {
     return (
-      <li>
-        {it.checked === undefined ? null : <input type="checkbox" disabled checked={it.checked} aria-label={it.checked ? 'Done' : 'Not done'} />}
+      <li style={it.checked === undefined ? undefined : { 'list-style': 'none', position: 'relative', 'padding-inline-start': '1.625em' }}>
+        {it.checked === undefined ? null : <TaskMark done={it.checked} />}
         {it.c.map((b, i) => (b.t === 'p' && (tight || (it.checked !== undefined && i === 0)) ? inline(b.c) : block(b)))}
       </li>
     );
@@ -90,7 +112,10 @@ export function Markdown(props: Props) {
         return <blockquote>{b.c.map(block)}</blockquote>;
       case 'list': {
         const items = b.items.map((it) => listItem(it, b.tight));
-        return b.ordered ? <ol start={b.start === 1 ? undefined : b.start}>{items}</ol> : <ul>{items}</ul>;
+        if (b.ordered) return <ol start={b.start === 1 ? undefined : b.start}>{items}</ol>;
+        // A checklist without other entries needs no room for bullets.
+        const checklist = b.items.every((it) => it.checked !== undefined);
+        return <ul style={checklist ? { 'padding-inline-start': '0' } : undefined}>{items}</ul>;
       }
       case 'table':
         return (

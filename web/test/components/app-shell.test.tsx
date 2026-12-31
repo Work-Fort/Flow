@@ -3,7 +3,7 @@ import { render } from '@solidjs/web';
 import { flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../../src/components/app-shell';
-import { click, tick } from '../helpers';
+import { click, tick, crowdedRows } from '../helpers';
 
 // AppShell owns routing; its screens are stubbed with buttons that fire the
 // callbacks it passes them.
@@ -134,8 +134,10 @@ const nav = (el: HTMLElement, screen: string) => click(el.querySelector(`a[data-
 const act = (el: HTMLElement, action: string) => click(view(el).querySelector(`[data-action="${action}"]`));
 
 async function back() {
+  // jsdom fires popstate asynchronously, later on a busy machine.
+  const popped = new Promise((done) => window.addEventListener('popstate', done, { once: true }));
   window.history.back();
-  // jsdom fires popstate asynchronously.
+  await popped;
   await tick();
   flush();
 }
@@ -151,6 +153,14 @@ afterEach(() => {
 });
 
 describe('AppShell route sync', () => {
+  it('marks More as a menu with an arrow, which the button name leaves out', async () => {
+    const el = mount('/flow');
+    await tick();
+    const more = el.querySelector('button[data-nav-more]')!;
+    expect(more.textContent!.trim()).toBe('More');
+    expect(more.querySelector('svg[data-caret]')!.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('restores the initial route from props.route without touching history', async () => {
     const el = mount('/forts/main/flow/work-items/wi_7?project_id=prj_1', {
       route: '/forts/main/flow/work-items/wi_7?project_id=prj_1',
@@ -359,17 +369,11 @@ describe('AppShell action queue routing', () => {
     await tick();
     expect(view(el).getAttribute('data-view')).toBe('queue');
     expect(view(el).getAttribute('data-mode')).toBe('needs');
-    expect(el.querySelector('a[data-nav="inbox"]')!.getAttribute('aria-current')).toBe('page');
-    expect(Array.from(el.querySelectorAll('a[data-nav]')).map((a) => a.getAttribute('data-nav'))).toEqual([
-      'inbox',
-      'projects',
-      'work-items',
-      'boards',
-      'milestones',
-      'agents',
-      'audit',
-      'settings',
-    ]);
+    expect(el.querySelector('a[data-nav="work-items"]')!.getAttribute('aria-current')).toBe('page');
+    const names = (sel: string) => Array.from(el.querySelectorAll(`${sel} a[data-nav]`)).map((a) => a.getAttribute('data-nav'));
+    expect(names('void-nav-links')).toEqual(['work-items', 'boards', 'milestones']);
+    expect(names('void-nav-menu-content')).toEqual(['projects', 'agents', 'audit', 'settings']);
+    expect(crowdedRows(el.querySelector('void-nav-bar')!.parentElement!)).toEqual([]);
     expect(push).not.toHaveBeenCalled();
   });
 

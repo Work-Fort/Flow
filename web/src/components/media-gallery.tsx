@@ -96,7 +96,7 @@ export function MediaGallery(props: GalleryProps) {
           fallback={
             <void-button
               size="sm"
-              variant="ghost"
+              variant="outline"
               color="error"
               data-action="delete-attachment"
               aria-label={`Delete ${p.name}`}
@@ -117,7 +117,7 @@ export function MediaGallery(props: GalleryProps) {
           >
             {deleting() === p.id ? 'Deleting…' : 'Confirm delete'}
           </void-button>
-          <void-button size="sm" variant="ghost" data-action="cancel-delete-attachment" disabled={!!deleting()} onClick={() => setConfirming(null)}>
+          <void-button size="sm" variant="outline" data-action="cancel-delete-attachment" disabled={!!deleting()} onClick={() => setConfirming(null)}>
             Cancel
           </void-button>
         </Show>

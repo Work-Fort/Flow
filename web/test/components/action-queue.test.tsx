@@ -6,7 +6,7 @@ import { ActionQueue, type QueueNavigation } from '../../src/components/action-q
 import type { QueueFilters } from '../../src/lib/deeplink';
 import type { QueueMode } from '../../src/lib/queue-filters';
 import { resetPrincipalsCache } from '../../src/stores/principals';
-import { click, input, mockFetch, tick, type Call } from '../helpers';
+import { click, crowdedRows, input, mockFetch, tick, type Call } from '../helpers';
 
 const HA = 'tpl_builtin_human_action';
 
@@ -212,7 +212,8 @@ describe('ActionQueue', () => {
     await tick();
     expect(params(searches(calls)[0])).toEqual({ needs_my_action: 'true', limit: '25' });
     expect(q('h1')!.textContent).toBe('Action Queue');
-    expect(q('[data-count="needs"]')!.textContent).toBe('3');
+    expect(q('select[data-queue-mode] option[value="needs"]')!.textContent).toBe('Needs my action (3)');
+    expect(crowdedRows(el)).toEqual([]);
     const table = q('void-table')!;
     for (const a of ['compact', 'hoverable', 'sticky-header', 'manual']) expect(table.hasAttribute(a)).toBe(true);
     const row = q('tr[data-item="wi_1"]')!;
@@ -259,12 +260,10 @@ describe('ActionQueue', () => {
     mount({ mode: 'all', filters: { action_kind: 'approval' } });
     await tick();
     expect(q('h1')!.textContent).toBe('All Issues');
-    expect(params(searches(calls)[0])).toEqual({ limit: '25' });
+    expect(params(searches(calls)[0])).toEqual({ state: 'open', limit: '25' });
     expect(q('[data-filter="action_kind"]')).toBeNull();
-    const seg = q('[data-queue-mode]')!;
-    seg.dispatchEvent(new CustomEvent('void-change', { detail: { value: 'needs' } }));
-    flush();
-    expect(navs.at(-1)).toEqual({ change: { mode: 'needs', drawerItemId: null }, history: 'push' });
+    input(q('select[data-queue-mode]'), 'needs');
+    expect(navs.at(-1)).toEqual({ change: { mode: 'needs', filters: { action_kind: 'approval' }, drawerItemId: null }, history: 'push' });
     await tick();
     expect(params(searches(calls).at(-1)!)).toEqual({ action_kind: 'approval', needs_my_action: 'true', limit: '25' });
   });
@@ -290,6 +289,31 @@ describe('ActionQueue', () => {
       needs_my_action: 'true',
       limit: '25',
     });
+  });
+
+  it('counts the secondary filters on their button and clears them', async () => {
+    routes({ items: [] });
+    mount({ mode: 'all', filters: { q: 'key', assignee: 'me', priority: 'high' } });
+    await tick();
+    expect(q<HTMLSelectElement>('select[data-queue-mode]')!.value).toBe('mine');
+    // The search text and the quick filter are in sight already.
+    expect(q('[data-action="filters"]')!.textContent).toBe('Filters (1)');
+    expect(q('[data-empty] h3')!.textContent).toBe('No work items match the current filters.');
+    click(q('[data-empty] [data-action="clear-empty"]'));
+    expect(navs.at(-1)!.change.filters).toEqual({ assignee: 'me' });
+    expect(q('[data-action="filters"]')!.textContent).toBe('Filters');
+    input(q('select[data-queue-mode]'), 'open');
+    await tick();
+    expect(q('[data-empty] h3')!.textContent).toBe('No work items yet.');
+  });
+
+  it('says so when closed items show, instead of "All open"', async () => {
+    routes();
+    mount({ mode: 'all', filters: { state: 'closed' } });
+    await tick();
+    expect(q('select[data-queue-mode] option')!.textContent).toBe('State: closed');
+    input(q('select[data-queue-mode]'), 'open');
+    expect(navs.at(-1)!.change).toEqual({ mode: 'all', filters: {}, drawerItemId: null });
   });
 
   it('filters by tags that must all match', async () => {
@@ -347,7 +371,7 @@ describe('ActionQueue', () => {
     flush();
     expect(navs.at(-1)).toEqual({ change: { filters: { offset: '50' } }, history: 'push' });
     await tick();
-    expect(params(searches(calls).at(-1)!)).toEqual({ limit: '25', offset: '50' });
+    expect(params(searches(calls).at(-1)!)).toEqual({ state: 'open', limit: '25', offset: '50' });
   });
 
   it('shows an error with a retry', async () => {
@@ -382,14 +406,17 @@ describe('assignee filter', () => {
     routes();
     mount();
     await tick();
-    const select = q<HTMLSelectElement>('select[data-filter="assignee"]')!;
-    expect(Array.from(select.querySelectorAll(':scope > option')).map((o) => (o as HTMLOptionElement).value)).toEqual(['', 'me', 'unassigned']);
-    expect(Array.from(select.querySelectorAll('optgroup')).map((g) => g.getAttribute('label'))).toEqual(['Humans', 'Agents']);
-    expect(select.querySelector('optgroup[data-group="humans"] option')!.textContent).toBe('Kaz Walker (@kaz)');
-    expect(select.querySelector('optgroup[data-group="agents"] option')!.getAttribute('value')).toBe('agt_dev');
+    const box = q('void-combobox[data-filter="assignee"]')!;
+    const options = Array.from(box.querySelectorAll('void-option'));
+    expect(options.slice(0, 3).map((o) => o.textContent)).toEqual(['Any assignee', 'Me', 'Unassigned']);
+    expect(Array.from(box.querySelectorAll('void-option-group-label')).map((g) => g.textContent)).toEqual(['Humans', 'Agents']);
+    expect(box.querySelector('[data-group="humans"] void-option')!.textContent).toBe('Kaz Walker (@kaz)');
+    expect(box.querySelector('[data-group="agents"] void-option')!.getAttribute('value')).toBe('agt_dev');
     expect(q('[data-assignee-fallback]')).toBeNull();
-    input(select, 'agt_dev');
+    input(box, 'agt_dev');
     expect(navs.at(-1)!.change.filters).toEqual({ assignee: 'agt_dev' });
+    input(box, 'any');
+    expect(navs.at(-1)!.change.filters).toEqual({});
   });
 
   it('falls back to a username field without a directory', async () => {

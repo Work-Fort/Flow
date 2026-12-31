@@ -5,6 +5,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { FilterPills } from './primitives/filter-pills';
 import { isPlainClick } from './primitives/item-link';
+import { OverflowMenu, type OverflowAction } from './primitives/overflow-menu';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { MilestoneCompleteDialog, MilestoneEditDialog, MilestoneLinkDialog } from './milestone-dialogs';
 import { DoneProgress, MilestoneItems } from './milestone-items';
@@ -257,10 +258,6 @@ export function MilestonesView(props: Props) {
     );
   }
 
-  function linkButton(m: Milestone) {
-    return <void-button size="sm" variant="ghost" data-action="links" aria-label={`Link milestones to ${m.name}`} disabled={busy()} onClick={() => setLinking(m)}>Link milestones</void-button>;
-  }
-
   function meta(m: Milestone) {
     return (
       <>
@@ -294,28 +291,30 @@ export function MilestonesView(props: Props) {
     );
   }
 
+  /** What a milestone's menu holds in both groups; `up` and `down` name the reorder. */
+  function menuActions(m: Milestone, group: Milestone[], up: string, down: string): OverflowAction[] {
+    const idx = group.findIndex((x) => x.id === m.id);
+    return [
+      { id: 'ms-up', label: up, disabled: busy() || idx <= 0, onSelect: () => reorder(group, m, -1) },
+      { id: 'ms-down', label: down, disabled: busy() || idx >= group.length - 1, onSelect: () => reorder(group, m, 1) },
+      { id: 'links', label: 'Link milestones', disabled: busy(), onSelect: () => setLinking(m) },
+      { id: 'edit', label: 'Edit', disabled: busy(), onSelect: () => { setEditing(m); setEditOpen(true); } },
+    ];
+  }
+
   function activeActions(m: Milestone) {
-    const idx = () => active().findIndex((x) => x.id === m.id);
     return (
       <>
-        <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Rank ${m.name} higher`} title="Rank higher" disabled={busy() || idx() <= 0} onClick={() => reorder(active(), m, -1)}>↑</void-button>
-        <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Rank ${m.name} lower`} title="Rank lower" disabled={busy() || idx() >= active().length - 1} onClick={() => reorder(active(), m, 1)}>↓</void-button>
-        {linkButton(m)}
-        <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
         <void-button size="sm" variant="outline" color="success" data-action="complete" disabled={busy()} onClick={() => setCompleting(m)}>Complete</void-button>
+        <OverflowMenu size="sm" actions={menuActions(m, active(), 'Rank higher', 'Rank lower')} />
       </>
     );
   }
 
   function plannedActions(m: Milestone) {
-    const idx = () => planned().findIndex((x) => x.id === m.id);
     const at = () => activateAt()[m.id] ?? active().length + 1;
     return (
       <>
-        <void-button size="sm" variant="ghost" data-action="ms-up" aria-label={`Move ${m.name} up`} title="Move up" disabled={busy() || idx() <= 0} onClick={() => reorder(planned(), m, -1)}>↑</void-button>
-        <void-button size="sm" variant="ghost" data-action="ms-down" aria-label={`Move ${m.name} down`} title="Move down" disabled={busy() || idx() >= planned().length - 1} onClick={() => reorder(planned(), m, 1)}>↓</void-button>
-        {linkButton(m)}
-        <void-button size="sm" variant="ghost" data-action="edit" disabled={busy()} onClick={() => { setEditing(m); setEditOpen(true); }}>Edit</void-button>
         <void-select size="sm" aria-label={`Activation rank for ${m.name}`}>
           <select
             data-action="activate-position"
@@ -329,7 +328,13 @@ export function MilestonesView(props: Props) {
         <void-button size="sm" variant="outline" color="info" data-action="activate" disabled={busy()} onClick={() => void run(() => milestonesAPI.activate(m.id, at()))}>
           Activate
         </void-button>
-        <void-button size="sm" variant="ghost" data-action="complete" disabled={busy()} onClick={() => setCompleting(m)}>Complete</void-button>
+        <OverflowMenu
+          size="sm"
+          actions={[
+            ...menuActions(m, planned(), 'Move up', 'Move down'),
+            { id: 'complete', label: 'Complete', disabled: busy(), onSelect: () => setCompleting(m) },
+          ]}
+        />
       </>
     );
   }

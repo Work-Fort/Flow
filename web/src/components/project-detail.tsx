@@ -90,8 +90,8 @@ export function ProjectDetail(props: Props) {
           <p>{props.project.description}</p>
         </Show>
         <void-actions>
-          <void-button variant="ghost" onClick={openEdit}>Edit</void-button>
-          <void-button variant="ghost" color="error" onClick={() => setConfirmDelete(true)}>
+          <void-button variant="outline" onClick={openEdit}>Edit</void-button>
+          <void-button variant="outline" color="error" onClick={() => setConfirmDelete(true)}>
             Delete
           </void-button>
         </void-actions>

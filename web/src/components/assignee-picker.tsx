@@ -26,6 +26,26 @@ function optionLabel(p: Principal): string {
   return p.username && name !== `@${p.username}` ? `${name} (@${p.username})` : name;
 }
 
+/** People and agents as the grouped options of a combobox. */
+function PrincipalOptions(props: { groups: ReturnType<typeof groupPrincipals> }) {
+  return (
+    <>
+      <Show when={props.groups.humans.length > 0}>
+        <void-option-group data-group="humans">
+          <void-option-group-label>Humans</void-option-group-label>
+          <For each={props.groups.humans}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
+        </void-option-group>
+      </Show>
+      <Show when={props.groups.agents.length > 0}>
+        <void-option-group data-group="agents">
+          <void-option-group-label>Agents</void-option-group-label>
+          <For each={props.groups.agents}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
+        </void-option-group>
+      </Show>
+    </>
+  );
+}
+
 interface PickerProps {
   value: string;
   onChange: (principal: string) => void;
@@ -75,23 +95,15 @@ export function AssigneePicker(props: PickerProps) {
           <Show when={props.value && !known()}>
             <void-option value={props.value}>{props.value}</void-option>
           </Show>
-          <Show when={groups().humans.length > 0}>
-            <void-option-group data-group="humans">
-              <void-option-group-label>Humans</void-option-group-label>
-              <For each={groups().humans}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
-            </void-option-group>
-          </Show>
-          <Show when={groups().agents.length > 0}>
-            <void-option-group data-group="agents">
-              <void-option-group-label>Agents</void-option-group-label>
-              <For each={groups().agents}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
-            </void-option-group>
-          </Show>
+          <PrincipalOptions groups={groups()} />
         </void-combobox-content>
       </void-combobox>
     </Show>
   );
 }
+
+/** Option that clears the filter: an option needs a value of its own. */
+const ANYONE = 'any';
 
 interface FilterProps {
   value: string;
@@ -109,46 +121,59 @@ export function AssigneeFilter(props: FilterProps) {
   const special = (v: string) => v === '' || v === 'me' || v === 'unassigned';
   const custom = () => !special(props.value) && !findPrincipal(props.directory?.principals, props.value);
   return (
-    <>
-      <void-select size="sm" aria-label="Assignee filter">
-        <select
-          name="assignee"
-          data-filter="assignee"
-          value={special(props.value) || !custom() || available() ? props.value : ''}
-          onChange={(e: Event) => props.onChange((e.target as HTMLSelectElement).value)}
-        >
-          <option value="" selected={props.value === ''}>Any assignee</option>
-          <option value="me" selected={props.value === 'me'}>Me</option>
-          <option value="unassigned" selected={props.value === 'unassigned'}>Unassigned</option>
-          <Show when={available() && custom()}>
-            <option value={props.value} selected>{props.value}</option>
-          </Show>
-          <Show when={groups().humans.length > 0}>
-            <optgroup label="Humans" data-group="humans">
-              <For each={groups().humans}>
-                {(p) => <option value={p.principal} selected={p.principal === props.value}>{optionLabel(p)}</option>}
-              </For>
-            </optgroup>
-          </Show>
-          <Show when={groups().agents.length > 0}>
-            <optgroup label="Agents" data-group="agents">
-              <For each={groups().agents}>
-                {(p) => <option value={p.principal} selected={p.principal === props.value}>{optionLabel(p)}</option>}
-              </For>
-            </optgroup>
-          </Show>
-        </select>
-      </void-select>
-      <Show when={props.directory && !available()}>
-        <void-input
+    <void-field label="Assignee">
+      <Show
+        when={available()}
+        fallback={
+          <void-stack gap="tight">
+            <void-select size="sm">
+              <select
+                name="assignee"
+                data-filter="assignee"
+                aria-label="Assignee"
+                value={special(props.value) ? props.value : ''}
+                onChange={(e: Event) => props.onChange((e.target as HTMLSelectElement).value)}
+              >
+                <option value="" selected={props.value === ''}>Any assignee</option>
+                <option value="me" selected={props.value === 'me'}>Me</option>
+                <option value="unassigned" selected={props.value === 'unassigned'}>Unassigned</option>
+              </select>
+            </void-select>
+            <Show when={props.directory}>
+              <void-input
+                size="sm"
+                aria-label="Assignee username"
+                placeholder="Assignee username"
+                data-assignee-fallback=""
+                value={special(props.value) ? '' : props.value}
+                ref={listen('void-change', (e: Event) => props.onChange(eventValue(e).trim()))}
+              ></void-input>
+            </Show>
+          </void-stack>
+        }
+      >
+        <void-combobox
           size="sm"
-          aria-label="Assignee username"
-          placeholder="Assignee username"
-          data-assignee-fallback=""
-          value={special(props.value) ? '' : props.value}
-          ref={listen('void-change', (e: Event) => props.onChange(eventValue(e).trim()))}
-        ></void-input>
+          name="assignee"
+          placeholder="Any assignee"
+          data-filter="assignee"
+          value={props.value}
+          ref={listen('void-change', (e: Event) => {
+            const v = eventValue(e).trim();
+            props.onChange(v === ANYONE ? '' : v);
+          })}
+        >
+          <void-combobox-content>
+            <void-option value={ANYONE}>Any assignee</void-option>
+            <void-option value="me">Me</void-option>
+            <void-option value="unassigned">Unassigned</void-option>
+            <Show when={custom()}>
+              <void-option value={props.value}>{props.value}</void-option>
+            </Show>
+            <PrincipalOptions groups={groups()} />
+          </void-combobox-content>
+        </void-combobox>
       </Show>
-    </>
+    </void-field>
   );
 }

@@ -3,7 +3,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
-import { check, choose, click, input, instance, mockFetch, planningItems, planningMilestones, planningTemplate, tick } from '../helpers';
+import { check, click, input, instance, mockFetch, planningItems, planningMilestones, planningTemplate, tick } from '../helpers';
 
 function routes(opts: { view?: string; milestones?: unknown[]; items?: ReturnType<typeof planningItems> } = {}) {
   const items = opts.items ?? planningItems();
@@ -77,6 +77,8 @@ describe('Backlog / list stack', () => {
     expect(patches()[0]).toMatchObject({ url: '/v1/items/wi_a1b', body: { before_item_id: 'wi_a1' } });
     expect(el.querySelector('[data-plan="wi_a1"] [data-action="rank-up"]')!.hasAttribute('disabled')).toBe(true);
 
+    expect(el.querySelector('[data-plan] select')).toBeNull();
+    click(el.querySelector('[data-plan="wi_u1"] [data-action="change-milestone"]'));
     input(el.querySelector('[data-plan="wi_u1"] select') as HTMLSelectElement, 'ms_p1');
     await tick();
     expect(patches()[1]).toMatchObject({ url: '/v1/items/wi_u1', body: { milestone_id: 'ms_p1', bucket: 'backlog' } });
@@ -110,19 +112,22 @@ describe('Backlog / list stack', () => {
 describe('Kanban active milestones', () => {
   const cards = (el: Element) => Array.from(el.querySelectorAll('[data-item]')).map((c) => c.getAttribute('data-item'));
 
-  it('defaults to active milestone items with per-milestone pills and an All toggle', async () => {
+  it('defaults to active milestone items and filters by one milestone or shows all', async () => {
     const { el } = await mount();
-    expect(el.querySelector('void-segmented-control[aria-label="Board scope"]')!.getAttribute('value')).toBe('active');
+    const select = () => el.querySelector('select[data-filter="milestone"]') as HTMLSelectElement;
+    const trigger = () => el.querySelector('[data-action="filters"]')!.textContent;
     expect(cards(el).sort()).toEqual(['wi_a1', 'wi_a1b', 'wi_a2']);
-    const pills = Array.from(el.querySelectorAll('[data-pill]')).map((p) => p.textContent);
-    expect(pills).toEqual(['All active 3', '#1 GA 2', '#2 Polish 1']);
+    expect(Array.from(select().options).map((o) => o.textContent)).toEqual(['Active milestones', '#1 GA', '#2 Polish', 'All']);
+    expect(trigger()).toBe('Filters');
 
-    choose(el.querySelector('void-segmented-control[aria-label="Active milestone"]'), 'ms_a2');
+    input(select(), 'ms_a2');
     expect(cards(el)).toEqual(['wi_a2']);
+    expect(trigger()).toBe('Filters (1)');
+    click(el.querySelector('[data-action="clear-filters"]'));
+    expect(cards(el)).toHaveLength(3);
 
-    choose(el.querySelector('void-segmented-control[aria-label="Board scope"]'), 'all');
+    input(select(), 'all');
     expect(cards(el)).toHaveLength(6);
-    expect(el.querySelector('[data-pill]')).toBeNull();
     expect(el.querySelector('[data-item="wi_p1"] [data-cue="below-cutline"]')).not.toBeNull();
     expect(el.querySelector('[data-item="wi_i1"] [data-cue="icebox"]')).not.toBeNull();
     expect(localStorage.getItem('flow.workspace.scope.ins_1')).toBe('all');
@@ -130,7 +135,7 @@ describe('Kanban active milestones', () => {
 
   it('falls back to every item when the instance has no active milestones', async () => {
     const { el } = await mount(undefined, { milestones: planningMilestones.filter((m) => m.status !== 'active') });
-    expect(el.querySelector('[data-scope]')).toBeNull();
+    expect(el.querySelector('select[data-filter="milestone"]')).toBeNull();
     expect(cards(el)).toHaveLength(6);
   });
 });

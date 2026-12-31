@@ -42,9 +42,8 @@ export function RetentionControls(props: Props) {
         <h2>Audit retention</h2>
       </void-section-head>
       <void-banner color="info">
-        <void-banner-title>Retention is recorded but not yet enforced</void-banner-title>
         <void-banner-description>
-          Events are stored permanently. A future release will add scheduled purging.
+          Flow permanently deletes audit events older than this limit (by default within the hour). Increasing the limit does not restore deleted events.
         </void-banner-description>
       </void-banner>
       <void-field label="Audit retention">

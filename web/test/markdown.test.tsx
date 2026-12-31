@@ -40,9 +40,11 @@ describe('Markdown formatting', () => {
     expect(html('- a\n\npara')).toBe('<ul><li>a</li></ul><p>para</p>');
   });
 
-  it('renders checklists as read-only boxes', () => {
-    const boxes = Array.from(el('- [x] done\n- [ ] open').querySelectorAll('input'));
-    expect(boxes.map((b) => [b.type, b.disabled, b.checked])).toEqual([['checkbox', true, true], ['checkbox', true, false]]);
+  it('renders checklists as marks, not as controls that look switched off', () => {
+    const list = el('- [x] done\n- [ ] open');
+    expect(list.querySelector('input')).toBeNull();
+    expect(Array.from(list.querySelectorAll('[role="img"]')).map((m) => m.getAttribute('aria-label'))).toEqual(['Done', 'Not done']);
+    expect(Array.from(el('- [x] done\n- plain').querySelectorAll('li')).map((li) => li.style.listStyle.includes('none'))).toEqual([true, false]);
   });
 
   it('renders tables with alignment and escaped pipes', () => {

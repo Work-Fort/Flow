@@ -73,7 +73,7 @@ export function BoardsView(props: Props) {
         <h1>Boards</h1>
         <p>Every active workflow you can read, with its progress.</p>
         <void-actions>
-          <void-button variant="ghost" size="sm" data-action="refresh" onClick={() => void refetch()}>
+          <void-button variant="outline" size="sm" data-action="refresh" onClick={() => void refetch()}>
             Refresh
           </void-button>
         </void-actions>
