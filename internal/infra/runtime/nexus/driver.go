@@ -430,7 +430,8 @@ func (d *Driver) stopOn(ctx context.Context, node, vmID string, opts *stopOption
 
 // stopAndDeleteOn stops then deletes a VM. A failed stop does not prevent the
 // delete, which stops a running VM itself; the stop error is only reported
-// when the delete fails too.
+// when the delete fails too. After a stop without an answer, the VM may still be
+// stopping, for which Nexus can refuse the delete: that counts as the outage.
 func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string, opts *stopOptions) error {
 	stopErr := d.stopOn(ctx, node, vmID, opts)
 	if errors.Is(stopErr, domain.ErrNotFound) {
@@ -438,7 +439,10 @@ func (d *Driver) stopAndDeleteOn(ctx context.Context, node, vmID string, opts *s
 	}
 	delErr := d.deleteOn(ctx, node, "/v1/vms/"+vmID)
 	if delErr != nil && stopErr != nil {
-		// %v: callers classify on the delete error alone.
+		// %v: callers classify on one of the errors alone.
+		if isOutage(stopErr) && !isPlacementSkip(delErr) {
+			return fmt.Errorf("%w (delete also failed: %v)", stopErr, delErr)
+		}
 		return fmt.Errorf("%w (stop also failed: %v)", delErr, stopErr)
 	}
 	return delErr

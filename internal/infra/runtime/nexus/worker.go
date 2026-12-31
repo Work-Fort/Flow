@@ -274,6 +274,7 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 		}
 	}
 	var kept *driveInfo
+	uncleared := map[string]error{} // the nodes with an outage during the cleanup
 	if spec.KeepWorkspace {
 		node, drive, err := d.keptDrive(ctx, candidates, spec)
 		if err != nil {
@@ -281,22 +282,30 @@ func (d *Driver) spawnWorker(ctx context.Context, spec domain.WorkerSpec, rolled
 		}
 		// A copy on another node can only be older.
 		others := slices.DeleteFunc(slices.Clone(candidates), func(n string) bool { return n == node })
-		if err := d.teardownOn(ctx, others, spec.WorkItemID, teardownOptions{}); err != nil {
+		if err := d.teardownOn(ctx, others, spec.WorkItemID, teardownOptions{uncleared: uncleared}); err != nil {
 			return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 		}
 		candidates, kept = []string{node}, &drive
 	}
 	// Clear any stale (stopped) worker or orphaned clones before re-creating.
-	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, teardownOptions{keepWork: kept != nil}); err != nil {
+	if err := d.teardownOn(ctx, candidates, spec.WorkItemID, teardownOptions{keepWork: kept != nil, uncleared: uncleared}); err != nil {
 		return domain.WorkerHandle{}, fmt.Errorf("clear stale worker: %w", err)
 	}
 
+	if node := d.maybeRunningOn(spec.WorkItemID); uncleared[node] != nil {
+		return domain.WorkerHandle{}, fmt.Errorf("worker %s may still run on %s: %w: %w", vmName, node, uncleared[node], domain.ErrRuntimeUnavailable)
+	}
 	d.setMaybeRunning(spec.WorkItemID, "") // its node answered, and has been cleared
 
 	var lastErr, fullErr, refusedErr error
 	unreachable := false
 	var full []string
 	for _, node := range candidates {
+		if err := uncleared[node]; err != nil { // what is left there would be in the way
+			lastErr, unreachable = err, true
+			log.Warn("nexus worker placement: node skipped, the stale worker there could not be cleared", "work_item", spec.WorkItemID, "node", node, "err", err)
+			continue
+		}
 		h, err := d.spawnOn(ctx, node, spec, image, vmName, workName, secName, kept, rolledBack)
 		if err == nil {
 			return h, nil
@@ -666,8 +675,11 @@ func (d *Driver) driveID(ctx context.Context, node, name string) string {
 
 type teardownOptions struct {
 	// strict reports an unreachable node, because the worker may still be running
-	// there. Otherwise (pre-spawn cleanup) the node is skipped.
+	// there. Otherwise (pre-spawn cleanup) the node is only added to uncleared.
 	strict bool
+	// uncleared, needed unless strict, gets the errors of each node that had an
+	// outage. A worker or its drives may be left there.
+	uncleared map[string]error
 	// keepWork leaves the work drive.
 	keepWork bool
 	// clone, if set, gets the outcome for the secrets clone.
@@ -675,53 +687,68 @@ type teardownOptions struct {
 }
 
 // teardownOn removes the worker VM and its clones on each node. Missing
-// resources are always fine.
+// resources are always fine. The drives of a VM that may be left by an outage are
+// not touched.
 func (d *Driver) teardownOn(ctx context.Context, nodes []string, workItemID string, opts teardownOptions) error {
 	vmName, workName, secName := workerNames(workItemID)
 	drives := []string{workName, secName}
 	if opts.keepWork {
 		drives = []string{secName}
 	}
-	ignorable := func(err error) bool {
-		if errors.Is(err, domain.ErrNotFound) {
-			return true
-		}
-		if opts.strict {
-			return false
-		}
-		var te transportError
-		return errors.As(err, &te) || errors.Is(err, domain.ErrRuntimeUnavailable)
-	}
 	var errs []error
 	cloneLeft := false // on a node before
+	// noteClone keeps the outcome for the secrets clone on a node. Of several
+	// nodes, one that may still have a clone is reported.
+	noteClone := func(node, id string, left bool) {
+		if c := opts.clone; c != nil && !cloneLeft {
+			c.Node, c.DriveID = node, id
+		}
+		cloneLeft = cloneLeft || left
+	}
 	for _, node := range nodes {
-		if err := d.stopAndDeleteOn(ctx, node, vmName, workerStop); err != nil && !ignorable(err) {
-			// Still try the drives: Nexus refuses to delete attached ones,
-			// and the report should show everything left behind.
-			errs = append(errs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, err))
+		var nodeErrs []error
+		vmErr := d.stopAndDeleteOn(ctx, node, vmName, workerStop)
+		if errors.Is(vmErr, domain.ErrNotFound) {
+			vmErr = nil
 		}
-		for _, drive := range drives {
-			var id string
-			if drive == secName {
-				id = d.driveID(ctx, node, drive)
-			}
-			err := d.deleteOn(ctx, node, "/v1/drives/"+drive)
-			if err != nil && !ignorable(err) {
-				errs = append(errs, fmt.Errorf("%s: delete drive %s: %w", node, drive, err))
-			}
-			if drive != secName {
-				continue
-			}
-			if err == nil {
-				log.Info("secrets clone deleted", "work_item", workItemID, "node", node, "drive", drive, "drive_id", id)
-			}
-			left := err != nil && !errors.Is(err, domain.ErrNotFound)
-			// Of several nodes, one that may still have a clone is reported.
-			if c := opts.clone; c != nil && !cloneLeft && (err == nil || left) {
-				c.Node, c.DriveID = node, id
-			}
-			cloneLeft = cloneLeft || left
+		if vmErr != nil {
+			nodeErrs = append(nodeErrs, fmt.Errorf("%s: delete vm %s: %w", node, vmName, vmErr))
 		}
+		if isOutage(vmErr) {
+			// The drives are still attached: Nexus would refuse to delete them, and
+			// that refusal would hide the outage.
+			if opts.clone != nil {
+				noteClone(node, d.driveID(ctx, node, secName), true)
+			}
+		} else {
+			// After any other failure, still try the drives: the report should show
+			// everything left behind.
+			for _, drive := range drives {
+				var id string
+				if drive == secName {
+					id = d.driveID(ctx, node, drive)
+				}
+				err := d.deleteOn(ctx, node, "/v1/drives/"+drive)
+				if errors.Is(err, domain.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					nodeErrs = append(nodeErrs, fmt.Errorf("%s: delete drive %s: %w", node, drive, err))
+				}
+				if drive != secName {
+					continue
+				}
+				if err == nil {
+					log.Info("secrets clone deleted", "work_item", workItemID, "node", node, "drive", drive, "drive_id", id)
+				}
+				noteClone(node, id, err != nil)
+			}
+		}
+		if !opts.strict && slices.ContainsFunc(nodeErrs, isOutage) {
+			opts.uncleared[node] = errors.Join(nodeErrs...)
+			continue
+		}
+		errs = append(errs, nodeErrs...)
 	}
 	if opts.clone != nil {
 		opts.clone.Deleted = !cloneLeft
